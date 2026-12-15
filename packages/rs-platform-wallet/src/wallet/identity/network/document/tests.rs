@@ -92,7 +92,7 @@ async fn hold_identity(
         revision: 0,
     }
     .into();
-    let mut wm = wallet.identity().wallet_manager.write().await;
+    let mut wm = wallet.identity().core.wallet_manager.write().await;
     wm.get_wallet_info_mut(&wallet.wallet_id())
         .unwrap()
         .identity_manager
@@ -669,7 +669,7 @@ async fn should_refuse_a_document_operation_when_the_signer_holds_no_eligible_ke
 async fn should_skip_document_keys_below_the_type_requirement() {
     let wallet = wallet_with_signing_keys().await;
     {
-        let mut wm = wallet.identity().wallet_manager.write().await;
+        let mut wm = wallet.identity().core.wallet_manager.write().await;
         wm.get_wallet_info_mut(&wallet.wallet_id())
             .unwrap()
             .identity_manager

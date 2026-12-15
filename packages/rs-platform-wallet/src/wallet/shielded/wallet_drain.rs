@@ -1,5 +1,6 @@
 //! Read-only quote for pooled Core → Shielded drains.
 
+use crate::WalletResult;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -52,7 +53,8 @@ impl PlatformWallet {
         &self,
         operation: Arc<AssetLockOperationContext>,
     ) -> AssetLockOperationRegistration {
-        self.asset_locks.register_wallet_drain_operation(operation)
+        self.asset_locks()
+            .register_wallet_drain_operation(operation)
     }
 
     /// Durable row, live row and active context only. Never touches the
@@ -60,8 +62,8 @@ impl PlatformWallet {
     pub async fn shielded_wallet_drain_operation_status(
         &self,
         operation_id: [u8; 16],
-    ) -> Result<AssetLockOperationSnapshot, PlatformWalletError> {
-        self.asset_locks
+    ) -> WalletResult<AssetLockOperationSnapshot> {
+        self.asset_locks()
             .wallet_drain_operation_status(operation_id)
             .await
     }
@@ -70,13 +72,13 @@ impl PlatformWallet {
         &self,
         account_index: u32,
         dummy_outputs: usize,
-    ) -> Result<WalletDrainPreview, PlatformWalletError> {
+    ) -> WalletResult<WalletDrainPreview> {
         let pool_fee_credits = Self::shield_from_asset_lock_pool_fee(
             shield_from_asset_lock_num_actions(dummy_outputs),
-            self.sdk.version(),
+            self.core().sdk.version(),
         )?;
         let (candidates, height) = {
-            let manager = self.wallet_manager.read().await;
+            let manager = self.wallet_manager().read().await;
             let (wallet, info) =
                 manager
                     .get_wallet_and_info(&self.wallet_id())
@@ -121,11 +123,7 @@ impl PlatformWallet {
             estimated_recipient_credits: None,
             estimated_lock_duffs: None,
         };
-        // Dash Core relays at most `max_asset_lock_transaction_inputs` (100)
-        // asset-lock inputs and Platform consensus holds an instant proof to
-        // the same bound — tighter than the builder's standard-transaction
-        // limit — so report it before sizing the payload.
-        if candidates.len() > max_asset_lock_inputs(self.sdk.version()) {
+        if candidates.len() > max_asset_lock_inputs(self.sdk().version()) {
             preview.status = WalletDrainPreviewStatus::InputLimitMayBeExceeded;
             return Ok(preview);
         }

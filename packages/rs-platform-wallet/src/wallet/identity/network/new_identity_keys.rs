@@ -2,6 +2,7 @@
 //! admits them, the credits an identity create carrying them needs, and the check that gives a
 //! registered key its derivation breadcrumb when its type alone does not.
 
+use crate::WalletResult;
 use std::collections::BTreeSet;
 
 use dash_sdk::platform::identity_keys::{
@@ -104,7 +105,7 @@ fn ecdsa_new_identity_key(
     purpose: Purpose,
     security_level: SecurityLevel,
     contract_bounds: Option<ContractBounds>,
-) -> Result<NewIdentityKey, PlatformWalletError> {
+) -> WalletResult<NewIdentityKey> {
     let derived =
         derive_ecdsa_identity_auth_keypair_from_master(master, network, identity_index, key_id)?;
     Ok(NewIdentityKey {
@@ -152,7 +153,7 @@ pub fn classical_new_identity_keys(
     network: Network,
     identity_index: u32,
     key_count: u32,
-) -> Result<Vec<NewIdentityKey>, PlatformWalletError> {
+) -> WalletResult<Vec<NewIdentityKey>> {
     if let Some(last_key_index) = key_count.checked_sub(1) {
         ChildIndex::new(last_key_index).map_err(|e| {
             PlatformWalletError::InvalidIdentityData(format!(
@@ -182,7 +183,7 @@ fn sdk_new_identity_keys(
     seed: &[u8; 64],
     network: Network,
     identity_index: u32,
-) -> Result<Vec<NewIdentityKey>, PlatformWalletError> {
+) -> WalletResult<Vec<NewIdentityKey>> {
     let derived = derive_new_identity_keys(seed, network, identity_index).map_err(|e| {
         PlatformWalletError::InvalidIdentityData(format!(
             "Failed to derive the keys of the new identity at index {identity_index}: {e}"
@@ -230,7 +231,7 @@ pub fn new_identity_keys(
     network: Network,
     identity_index: u32,
     network_version: u32,
-) -> Result<NewIdentityKeys, PlatformWalletError> {
+) -> WalletResult<NewIdentityKeys> {
     let sdk_keys =
         sdk_new_identity_keys(seed, network, identity_index).map_err(|e| e.before_dispatch())?;
     let keys =
@@ -269,7 +270,7 @@ pub fn new_identity_keys(
 pub(crate) fn funding_minimum_for(
     keys: &[NewIdentityKey],
     network_version: u32,
-) -> Result<Credits, PlatformWalletError> {
+) -> WalletResult<Credits> {
     identity_funding_minimum(keys.iter().map(|key| &key.key), network_version, 0)
 }
 
@@ -281,7 +282,7 @@ pub(crate) fn identity_funding_minimum<'a>(
     keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
     network_version: u32,
     user_fee_increase: UserFeeIncrease,
-) -> Result<Credits, PlatformWalletError> {
+) -> WalletResult<Credits> {
     let platform_version = PlatformVersion::get(network_version).map_err(|_| {
         PlatformWalletError::NetworkProtocolVersionUnsupported {
             network: network_version,
@@ -310,7 +311,7 @@ pub async fn new_identity_keys_now(
     seed: &[u8; 64],
     network: Network,
     identity_index: u32,
-) -> Result<NewIdentityKeys, PlatformWalletError> {
+) -> WalletResult<NewIdentityKeys> {
     let network_version = network_protocol_version_now(sdk).await?;
     let keys = new_identity_keys(seed, network, identity_index, network_version)?;
     refuse_keys_the_sdk_cannot_build(
@@ -332,7 +333,7 @@ pub fn new_identity_funding_minimum(
     network: Network,
     include_dashpay_keys: bool,
     network_version: u32,
-) -> Result<Credits, PlatformWalletError> {
+) -> WalletResult<Credits> {
     let keys = new_identity_keys(&FUNDING_MINIMUM_SEED, network, 0, network_version)?;
     funding_minimum_with_dashpay_keys(keys, network, include_dashpay_keys)
 }
@@ -344,7 +345,7 @@ pub async fn new_identity_funding_minimum_now(
     sdk: &Sdk,
     network: Network,
     include_dashpay_keys: bool,
-) -> Result<Credits, PlatformWalletError> {
+) -> WalletResult<Credits> {
     let keys = new_identity_keys_now(sdk, &FUNDING_MINIMUM_SEED, network, 0).await?;
     funding_minimum_with_dashpay_keys(keys, network, include_dashpay_keys)
 }
@@ -353,7 +354,7 @@ fn funding_minimum_with_dashpay_keys(
     keys: NewIdentityKeys,
     network: Network,
     include_dashpay_keys: bool,
-) -> Result<Credits, PlatformWalletError> {
+) -> WalletResult<Credits> {
     if !include_dashpay_keys {
         return Ok(keys.funding_minimum_credits);
     }
@@ -390,9 +391,7 @@ fn funding_minimum_with_dashpay_keys(
     identity_funding_minimum(&public_keys, keys.network_version, 0)
 }
 
-/// The protocol version the network runs as of this call (`Sdk::network_protocol_version_now`),
-/// refused as made before anything was dispatched when it cannot be proved.
-async fn network_protocol_version_now(sdk: &Sdk) -> Result<u32, PlatformWalletError> {
+async fn network_protocol_version_now(sdk: &Sdk) -> WalletResult<u32> {
     sdk.network_protocol_version_now()
         .await
         .map_err(|e| PlatformWalletError::Sdk(e).before_dispatch())
@@ -412,11 +411,11 @@ impl IdentityWallet {
         &self,
         seed: &[u8; 64],
         identity_index: u32,
-    ) -> Result<NewIdentityKeys, PlatformWalletError> {
+    ) -> WalletResult<NewIdentityKeys> {
         self.refuse_a_seed_of_another_wallet(seed)
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
-        new_identity_keys_now(&self.sdk, seed, self.sdk.network, identity_index).await
+        new_identity_keys_now(&self.core.sdk, seed, self.core.sdk.network, identity_index).await
     }
 
     /// [`new_identity_funding_minimum_now`] on this wallet's SDK and network: the credits an
@@ -426,8 +425,13 @@ impl IdentityWallet {
     pub async fn new_identity_funding_minimum_now(
         &self,
         include_dashpay_keys: bool,
-    ) -> Result<Credits, PlatformWalletError> {
-        new_identity_funding_minimum_now(&self.sdk, self.sdk.network, include_dashpay_keys).await
+    ) -> WalletResult<Credits> {
+        new_identity_funding_minimum_now(
+            &self.core.sdk,
+            self.core.sdk.network,
+            include_dashpay_keys,
+        )
+        .await
     }
 
     /// Hands each of `keys`, in order, to `persist`, the host's store for a key's private key,
@@ -448,8 +452,8 @@ impl IdentityWallet {
         &self,
         keys: Vec<NewIdentityKey>,
         mut persist: impl FnMut(&NewIdentityKey) -> Result<(), PlatformWalletError>,
-    ) -> Result<Vec<PersistedNewIdentityKey>, PlatformWalletError> {
-        let _gate = self.generation.payment_guard().await;
+    ) -> WalletResult<Vec<PersistedNewIdentityKey>> {
+        let _gate = self.core.generation().payment_guard().await;
         let mut persisted = Vec::with_capacity(keys.len());
         for key in keys {
             self.refuse_if_wallet_replaced().await?;
@@ -472,10 +476,10 @@ impl IdentityWallet {
     /// wallet is no longer the one the wallet manager holds: it was removed, or re-created under
     /// its id, since the handle was taken. For a caller about to hand a new identity's keys to
     /// the host's store, which must not receive the keys of a wallet that is gone.
-    pub async fn refuse_if_wallet_replaced(&self) -> Result<(), PlatformWalletError> {
-        let wm = self.wallet_manager.read().await;
+    pub async fn refuse_if_wallet_replaced(&self) -> WalletResult<()> {
+        let wm = self.core.wallet_manager.read().await;
         self.current_wallet_info(&wm).map(|_| ()).map_err(|_| {
-            PlatformWalletError::WalletRemovedBeforeKeysStored(hex::encode(self.wallet_id))
+            PlatformWalletError::WalletRemovedBeforeKeysStored(hex::encode(self.core.wallet_id))
         })
     }
 }
@@ -488,7 +492,7 @@ impl IdentityWallet {
 /// that is not this wallet's is not used, as if none was given. The seed is wiped when the
 /// registration drops it.
 pub type IdentityKeySeedResolver<'a> =
-    &'a (dyn Fn() -> Result<Zeroizing<[u8; 64]>, PlatformWalletError> + Send + Sync);
+    &'a (dyn Fn() -> WalletResult<Zeroizing<[u8; 64]>> + Send + Sync);
 
 fn takes_a_breadcrumb_once_checked(key_type: KeyType) -> bool {
     identity_key_derivation(key_type).is_some() && !takes_a_derivation_breadcrumb(key_type)
@@ -583,7 +587,7 @@ impl IdentityWallet {
             );
             return BTreeSet::new();
         }
-        seed_verified_key_ids(&seed, self.sdk.network, identity_index, keys, flow)
+        seed_verified_key_ids(&seed, self.core.sdk.network, identity_index, keys, flow)
     }
 }
 

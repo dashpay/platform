@@ -108,6 +108,7 @@ pub(crate) async fn broadcast_tracking_delivery(
 #[derive(Debug)]
 pub(crate) struct DispatchStopped<E> {
     pub(crate) error: E,
+    #[cfg(any(test, feature = "shielded"))]
     pub(crate) may_have_been_delivered: bool,
 }
 
@@ -130,6 +131,8 @@ pub(crate) async fn broadcast_tracking_delivery_checked<E>(
     })
     .await
 }
+
+#[cfg(any(test, feature = "shielded"))]
 pub(crate) async fn broadcast_tracking_endpoint(
     sdk: &dash_sdk::Sdk,
     state_transition: &dpp::state_transition::StateTransition,
@@ -150,6 +153,8 @@ pub(crate) async fn broadcast_tracking_endpoint(
     })
     .await
 }
+
+#[cfg(any(test, feature = "shielded"))]
 pub(crate) async fn track_endpoint<F, Fut>(
     sdk: &dash_sdk::Sdk,
     state_transition: &dpp::state_transition::StateTransition,
@@ -202,6 +207,8 @@ where
     };
     (delivery, endpoint)
 }
+
+#[cfg(any(test, feature = "shielded"))]
 pub(crate) async fn track_delivery<F, Fut>(
     state_transition: &dpp::state_transition::StateTransition,
     dispatches: usize,
@@ -239,6 +246,7 @@ where
         if let Err(error) = check() {
             return Err(DispatchStopped {
                 error,
+                #[cfg(any(test, feature = "shielded"))]
                 may_have_been_delivered: maybe_delivered.is_some(),
             });
         }
@@ -278,6 +286,8 @@ where
         )),
     })
 }
+
+#[cfg(any(test, feature = "shielded"))]
 pub(crate) fn dispatch_reached_node(result: &Result<(), dash_sdk::Error>) -> bool {
     match result {
         Ok(()) => true,
@@ -363,7 +373,7 @@ pub(crate) mod test_sdks {
         builder(addresses)
             .with_version(PlatformVersion::latest())
             .build()
-            .expect("a network SDK")
+            .unwrap()
     }
 
     fn builder(addresses: AddressList) -> dash_sdk::SdkBuilder {
@@ -380,7 +390,7 @@ pub(crate) mod test_sdks {
         sdk((0..nodes)
             .map(|n| {
                 dash_sdk::sdk::Address::from_str(&format!("http://127.0.0.1:{}", 20_001 + n))
-                    .expect("an address")
+                    .unwrap()
             })
             .collect::<AddressList>())
     }
@@ -398,17 +408,17 @@ pub(crate) mod test_sdks {
 
     pub(crate) fn cold_sdk_refusing_connections() -> (dash_sdk::Sdk, RefusingPort) {
         let (addresses, port) = refusing_port();
-        (builder(addresses).build().expect("a network SDK"), port)
+        (builder(addresses).build().unwrap(), port)
     }
 
     fn refusing_port() -> (AddressList, RefusingPort) {
-        let bound = tokio::net::TcpSocket::new_v4().expect("a socket");
+        let bound = tokio::net::TcpSocket::new_v4().unwrap();
         bound
             .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
-            .expect("a loopback port");
-        let address = bound.local_addr().expect("its address");
+            .unwrap();
+        let address = bound.local_addr().unwrap();
         (
-            AddressList::from_str(&format!("http://{address}")).expect("an address"),
+            AddressList::from_str(&format!("http://{address}")).unwrap(),
             RefusingPort { _bound: bound },
         )
     }

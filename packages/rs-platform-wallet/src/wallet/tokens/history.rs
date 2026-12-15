@@ -1,5 +1,6 @@
 //! A token's event history, read from the token history system contract.
 
+use crate::WalletResult;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -207,7 +208,7 @@ pub async fn token_history_by_date(
     token_id: Identifier,
     kind: TokenHistoryKind,
     page: DocumentsPage,
-) -> Result<TokenHistoryPage, PlatformWalletError> {
+) -> WalletResult<TokenHistoryPage> {
     if !kind.is_indexed_by_date() {
         return Err(PlatformWalletError::TokenError(format!(
             "the token history contract does not index {} events by date alone",
@@ -235,7 +236,7 @@ pub async fn token_history_by_identity(
     role: TokenHistoryRole,
     identity_id: Identifier,
     page: DocumentsPage,
-) -> Result<TokenHistoryPage, PlatformWalletError> {
+) -> WalletResult<TokenHistoryPage> {
     let property = kind.identity_property(role).ok_or_else(|| {
         let by = match role {
             TokenHistoryRole::Actor => "the identity that caused them",
@@ -263,7 +264,7 @@ pub async fn token_emergency_action_history(
     token_id: Identifier,
     action: TokenEmergencyAction,
     page: DocumentsPage,
-) -> Result<TokenHistoryPage, PlatformWalletError> {
+) -> WalletResult<TokenHistoryPage> {
     let action = Value::U8(action as u8);
     let kind = TokenHistoryKind::EmergencyAction;
     read_history_page(sdk, token_id, kind, Some((ACTION, action)), page).await
@@ -282,7 +283,7 @@ pub async fn token_config_update_history(
     token_id: Identifier,
     change_item_type: u8,
     page: DocumentsPage,
-) -> Result<TokenHistoryPage, PlatformWalletError> {
+) -> WalletResult<TokenHistoryPage> {
     let item_type = Value::U8(change_item_type);
     let kind = TokenHistoryKind::ConfigUpdate;
     read_history_page(
@@ -303,7 +304,7 @@ async fn read_history_page(
     kind: TokenHistoryKind,
     selection: Option<Selection>,
     page: DocumentsPage,
-) -> Result<TokenHistoryPage, PlatformWalletError> {
+) -> WalletResult<TokenHistoryPage> {
     sdk.ensure_protocol_requirement(history_requirement())
         .await
         .map_err(read_failed)?;
@@ -340,7 +341,7 @@ fn history_query(
     kind: TokenHistoryKind,
     selection: Option<Selection>,
     page: DocumentsPage,
-) -> Result<DocumentQuery, PlatformWalletError> {
+) -> WalletResult<DocumentQuery> {
     let equal = |field: &str, value| WhereClause {
         field: field.to_string(),
         operator: WhereOperator::Equal,
@@ -367,7 +368,7 @@ fn history_query(
 fn entry_from_document(
     kind: TokenHistoryKind,
     document: &Document,
-) -> Result<TokenHistoryEntry, PlatformWalletError> {
+) -> WalletResult<TokenHistoryEntry> {
     let malformed = |what: String| {
         PlatformWalletError::TokenError(format!(
             "malformed {} history document {}: {what}",

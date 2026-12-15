@@ -1,0 +1,219 @@
+use super::*;
+
+pub(in crate::wallet::shielded) fn queue_shielded_changeset(
+    persister: Option<&WalletPersister>,
+    wallet_id: WalletId,
+    cs: ShieldedChangeSet,
+) {
+    if cs.is_empty() {
+        return;
+    }
+    let Some(persister) = persister else {
+        return;
+    };
+    let full = PlatformWalletChangeSet {
+        shielded: Some(cs),
+        ..Default::default()
+    };
+    if let Err(e) = persister.store(full) {
+        tracing::warn!(
+            wallet_id = %hex::encode(wallet_id),
+            error = %e,
+            "Failed to queue shielded changeset"
+        );
+    }
+}
+
+pub(in crate::wallet::shielded) async fn queue_shielded_activity<S: ShieldedStore>(
+    store: &Arc<RwLock<S>>,
+    persister: Option<&WalletPersister>,
+    wallet_id: WalletId,
+    id: SubwalletId,
+    entry: ShieldedActivityEntry,
+) {
+    if let Err(e) = store.write().await.save_activity(id, &entry) {
+        warn!(
+            entry_id = %hex::encode(entry.id),
+            error = %e,
+            "live activity entry: in-memory save_activity failed; persister still queued"
+        );
+    }
+    queue_shielded_changeset(persister, wallet_id, changeset_for_entry(id, entry));
+}
+
+pub(in crate::wallet::shielded) fn shielded_actions(
+    st: &StateTransition,
+) -> &[dpp::shielded::SerializedAction] {
+    use dpp::state_transition::shield_from_asset_lock_transition::accessors::ShieldFromAssetLockTransitionAccessorsV0;
+    use dpp::state_transition::shield_transition::ShieldTransition;
+    use dpp::state_transition::shielded_transfer_transition::accessors::ShieldedTransferTransitionAccessorsV0;
+    use dpp::state_transition::shielded_withdrawal_transition::accessors::ShieldedWithdrawalTransitionAccessorsV0;
+    use dpp::state_transition::state_transitions::shielded::identity_create_from_shielded_pool_transition::accessors::IdentityCreateFromShieldedPoolTransitionAccessorsV0;
+    use dpp::state_transition::identity_top_up_from_shielded_pool_transition::accessors::IdentityTopUpFromShieldedPoolTransitionAccessorsV0;
+    use dpp::state_transition::shield_from_identity_transition::accessors::ShieldFromIdentityTransitionAccessorsV0;
+    use dpp::state_transition::unshield_transition::accessors::UnshieldTransitionAccessorsV0;
+    use dpp::state_transition::private_document_create_from_shielded_pool_transition::accessors::PrivateDocumentCreateFromShieldedPoolTransitionAccessorsV0;
+    use dpp::state_transition::token_purchase_from_shielded_pool_transition::accessors::TokenPurchaseFromShieldedPoolTransitionAccessorsV0;
+    use dpp::state_transition::token_shielded_transfer_with_shielded_fee_transition::accessors::TokenShieldedTransferWithShieldedFeeTransitionAccessorsV0;
+    use dpp::state_transition::token_unshield_with_shielded_fee_transition::accessors::TokenUnshieldWithShieldedFeeTransitionAccessorsV0;
+
+    match st {
+        StateTransition::Shield(ShieldTransition::V0(v0)) => &v0.actions,
+        StateTransition::ShieldedTransfer(t) => t.actions(),
+        StateTransition::Unshield(t) => t.actions(),
+        StateTransition::ShieldFromAssetLock(t) => t.actions(),
+        StateTransition::ShieldedWithdrawal(t) => t.actions(),
+        StateTransition::IdentityCreateFromShieldedPool(t) => t.actions(),
+        StateTransition::ShieldFromIdentity(t) => t.actions(),
+        StateTransition::IdentityTopUpFromShieldedPool(t) => t.actions(),
+        StateTransition::PrivateDocumentCreateFromShieldedPool(t) => t.actions(),
+        StateTransition::TokenPurchaseFromShieldedPool(t) => t.fee_actions(),
+        StateTransition::TokenShieldedTransferWithShieldedFee(t) => t.fee_actions(),
+        StateTransition::TokenUnshieldWithShieldedFee(t) => t.fee_actions(),
+        _ => &[],
+    }
+}
+
+pub(super) async fn record_pending_activity<S: ShieldedStore>(
+    store: &Arc<RwLock<S>>,
+    persister: Option<&WalletPersister>,
+    wallet_id: WalletId,
+    id: SubwalletId,
+    keys: &AccountViewingKeys,
+    params: LiveEntryParams<'_>,
+) -> Option<ShieldedActivityEntry> {
+    let kind = params.kind.clone();
+    let Some(entry) = build_pending_entry(keys, params) else {
+        warn!(
+            ?kind,
+            "live activity entry skipped: no wallet-visible output cmx recovered from the bundle"
+        );
+        return None;
+    };
+    info!(
+        ?kind,
+        entry_id = %hex::encode(entry.id),
+        cmxs = entry.note_cmxs.len(),
+        "live activity entry recorded (pending)"
+    );
+    queue_shielded_activity(store, persister, wallet_id, id, entry.clone()).await;
+    Some(entry)
+}
+
+pub(super) async fn record_activity_status<S: ShieldedStore>(
+    store: &Arc<RwLock<S>>,
+    persister: Option<&WalletPersister>,
+    wallet_id: WalletId,
+    id: SubwalletId,
+    entry: &Option<ShieldedActivityEntry>,
+    status: ShieldedActivityStatus,
+    block_height: Option<u64>,
+) {
+    write_activity_status(
+        store,
+        persister,
+        wallet_id,
+        id,
+        entry,
+        status,
+        block_height,
+        false,
+    )
+    .await;
+}
+
+pub(super) async fn confirm_unless_proved_failed<S: ShieldedStore>(
+    store: &Arc<RwLock<S>>,
+    persister: Option<&WalletPersister>,
+    wallet_id: WalletId,
+    id: SubwalletId,
+    entry: &Option<ShieldedActivityEntry>,
+) -> bool {
+    write_activity_status(
+        store,
+        persister,
+        wallet_id,
+        id,
+        entry,
+        ShieldedActivityStatus::Confirmed,
+        None,
+        true,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn write_activity_status<S: ShieldedStore>(
+    store: &Arc<RwLock<S>>,
+    persister: Option<&WalletPersister>,
+    wallet_id: WalletId,
+    id: SubwalletId,
+    entry: &Option<ShieldedActivityEntry>,
+    status: ShieldedActivityStatus,
+    block_height: Option<u64>,
+    keep_failed: bool,
+) -> bool {
+    let Some(entry) = entry else {
+        return false;
+    };
+    let next = {
+        let mut store = store.write().await;
+        // A read FAILURE is not "no row": falling back to the captured
+        // entry on Err would queue exactly the stale overwrite this
+        // function exists to prevent, precisely when the invariant
+        // couldn't be checked. Skip the flip instead — the scan
+        // confirmation path reconciles the row's status later.
+        let stored = match store.get_activity_by_entry_id(id, &entry.id) {
+            Ok(stored) => stored,
+            Err(e) => {
+                warn!(
+                    entry_id = %hex::encode(entry.id),
+                    error = %e,
+                    "live activity status flip: get_activity_by_entry_id failed; \
+                     skipping flip to avoid clobbering a richer row"
+                );
+                return false;
+            }
+        };
+        let base = stored.as_ref().unwrap_or(entry);
+        if base.status == ShieldedActivityStatus::Confirmed && base.block_height.is_some() {
+            return false;
+        }
+        if keep_failed && base.status == ShieldedActivityStatus::Failed {
+            return true;
+        }
+        let next = with_status(base, status, block_height);
+        if let Err(e) = store.save_activity(id, &next) {
+            warn!(
+                entry_id = %hex::encode(next.id),
+                error = %e,
+                "live activity status flip: in-memory save_activity failed; persister still queued"
+            );
+        }
+        next
+    };
+    queue_shielded_changeset(persister, wallet_id, changeset_for_entry(id, next));
+    false
+}
+
+pub(in crate::wallet::shielded) async fn record_activity_status_by_id<S: ShieldedStore>(
+    store: &Arc<RwLock<S>>,
+    persister: Option<&WalletPersister>,
+    wallet_id: WalletId,
+    id: SubwalletId,
+    entry_id: &[u8; 32],
+    status: ShieldedActivityStatus,
+) {
+    let entry = match store.read().await.get_activity_by_entry_id(id, entry_id) {
+        Ok(entry) => entry,
+        Err(e) => {
+            warn!(
+                entry_id = %hex::encode(entry_id),
+                error = %e,
+                "activity status flip by id: lookup failed; skipping"
+            );
+            return;
+        }
+    };
+    record_activity_status(store, persister, wallet_id, id, &entry, status, None).await;
+}

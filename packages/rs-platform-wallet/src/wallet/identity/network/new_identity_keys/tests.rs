@@ -263,7 +263,7 @@ async fn should_ask_for_the_seed_only_when_a_key_needs_the_check() {
         wallet_with_signing_keys_on(dash_sdk::Sdk::new_mock(), Arc::new(NoPlatformPersistence))
             .await;
     let wallet = wallet.identity();
-    let network = wallet.sdk.network;
+    let network = wallet.core.sdk.network;
 
     let asked = AtomicUsize::new(0);
     let resolve = || -> Result<Zeroizing<[u8; 64]>, PlatformWalletError> {

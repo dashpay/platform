@@ -48,8 +48,8 @@ async fn should_consume_the_asset_lock_when_the_accepted_identity_cannot_be_stor
     let transaction = fixtures::transaction(3, vec![], vec![]);
     let out_point = OutPoint::new(transaction.txid(), 0);
     {
-        let mut wm = wallet.wallet_manager.write().await;
-        let info = wm.info_mut(&wallet.wallet_id);
+        let mut wm = wallet.core.wallet_manager.write().await;
+        let info = wm.info_mut(&wallet.core.wallet_id);
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
@@ -73,8 +73,8 @@ async fn should_consume_the_asset_lock_when_the_accepted_identity_cannot_be_stor
         .finish_accepted_registration(&identity, 1, Some(out_point), None)
         .await;
 
-    let wm = wallet.wallet_manager.read().await;
-    let info = wm.info(&wallet.wallet_id);
+    let wm = wallet.core.wallet_manager.read().await;
+    let info = wm.info(&wallet.core.wallet_id);
     assert!(info.identity_manager.identity(&identity.id()).is_some());
     assert_eq!(
         info.tracked_asset_locks[&out_point].status,
@@ -120,7 +120,7 @@ async fn should_give_the_post_quantum_keys_of_an_accepted_identity_checked_bread
         let wallet = wallet.identity();
         let keys = new_identity_keys(
             &WALLET_SEED,
-            wallet.sdk.network,
+            wallet.core.sdk.network,
             IDENTITY_INDEX,
             PlatformVersion::latest().protocol_version,
         )
@@ -170,7 +170,7 @@ async fn should_give_no_breadcrumb_to_a_post_quantum_key_another_seed_derived() 
     let wallet = wallet.identity();
     let keys = new_identity_keys(
         &[0x33; 64],
-        wallet.sdk.network,
+        wallet.core.sdk.network,
         IDENTITY_INDEX,
         PlatformVersion::latest().protocol_version,
     )
@@ -202,7 +202,7 @@ async fn should_give_no_breadcrumb_from_the_seed_of_another_wallet() {
     let wallet = wallet.identity();
     let keys = new_identity_keys(
         &OTHER_WALLET_SEED,
-        wallet.sdk.network,
+        wallet.core.sdk.network,
         IDENTITY_INDEX,
         PlatformVersion::latest().protocol_version,
     )
@@ -221,8 +221,8 @@ async fn should_give_no_breadcrumb_from_the_seed_of_another_wallet() {
         .await;
 
     {
-        let wm = wallet.wallet_manager.read().await;
-        let info = wm.info(&wallet.wallet_id);
+        let wm = wallet.core.wallet_manager.read().await;
+        let info = wm.info(&wallet.core.wallet_id);
         assert!(info.identity_manager.identity(&identity.id()).is_some());
     }
     for key in &keys {

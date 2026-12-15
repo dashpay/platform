@@ -3,6 +3,7 @@
 //! looks for it, requested once it may have reached the network. The other
 //! token pool operations of a wallet go through the same handle.
 
+use crate::WalletResult;
 use std::sync::Arc;
 
 use dpp::balances::credits::TokenAmount;
@@ -56,7 +57,7 @@ impl ShieldedTokenPurchaser {
         token_count: TokenAmount,
         total_agreed_price: Credits,
         prover: P,
-    ) -> Result<ShieldedTokenPurchaseOutcome, PlatformWalletError> {
+    ) -> WalletResult<ShieldedTokenPurchaseOutcome> {
         let watch = ShieldedTokenPoolWatch {
             token_id: Identifier::from(calculate_token_id(
                 &data_contract_id.to_buffer(),
@@ -103,7 +104,7 @@ impl ShieldedTokenPurchaser {
         recipient: &OrchardAddress,
         amount: TokenAmount,
         prover: P,
-    ) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError> {
+    ) -> WalletResult<ShieldedTokenSpendOutcome> {
         let result = self
             .wallet
             .shielded_token_transfer(
@@ -143,7 +144,7 @@ impl ShieldedTokenPurchaser {
         amount: TokenAmount,
         signer: &S,
         prover: P,
-    ) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError>
+    ) -> WalletResult<ShieldedTokenSpendOutcome>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         P: OrchardProver,
@@ -186,7 +187,7 @@ impl ShieldedTokenPurchaser {
         recipient_id: &Identifier,
         amount: TokenAmount,
         prover: P,
-    ) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError> {
+    ) -> WalletResult<ShieldedTokenSpendOutcome> {
         let result = self
             .wallet
             .shielded_token_unshield(
@@ -225,7 +226,7 @@ impl ShieldedTokenPurchaser {
         amount: TokenAmount,
         signer: &S,
         prover: P,
-    ) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError>
+    ) -> WalletResult<ShieldedTokenSpendOutcome>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         P: OrchardProver,
@@ -269,7 +270,7 @@ impl ShieldedTokenPurchaser {
         amount: TokenAmount,
         signer: &S,
         prover: P,
-    ) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError>
+    ) -> WalletResult<ShieldedTokenSpendOutcome>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         P: OrchardProver,
@@ -311,7 +312,7 @@ impl ShieldedTokenPurchaser {
         amount: TokenAmount,
         signer: &S,
         prover: P,
-    ) -> Result<TokenAmount, PlatformWalletError>
+    ) -> WalletResult<TokenAmount>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         P: OrchardProver,
@@ -350,7 +351,7 @@ impl ShieldedTokenPurchaser {
         total_agreed_price: Credits,
         signer: &S,
         prover: P,
-    ) -> Result<(), PlatformWalletError>
+    ) -> WalletResult<()>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         P: OrchardProver,
@@ -390,7 +391,7 @@ impl ShieldedTokenPurchaser {
         public_note: Option<String>,
         signer: &S,
         prover: P,
-    ) -> Result<(), PlatformWalletError>
+    ) -> WalletResult<()>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         P: OrchardProver,
@@ -428,7 +429,7 @@ impl ShieldedTokenPurchaser {
         token_contract_position: TokenContractPosition,
         kind: TokenPoolSpendKind,
         amount: TokenAmount,
-    ) -> Result<ShieldedTokenSpendPreview, PlatformWalletError> {
+    ) -> WalletResult<ShieldedTokenSpendPreview> {
         token_pool_spend_preview_for(
             self.wallet.sdk(),
             self.coordinator.store(),
@@ -450,7 +451,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     pub async fn shielded_token_purchaser(
         &self,
         wallet_id: &WalletId,
-    ) -> Result<ShieldedTokenPurchaser, PlatformWalletError> {
+    ) -> WalletResult<ShieldedTokenPurchaser> {
         let wallet = self
             .get_wallet(wallet_id)
             .await
@@ -473,7 +474,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     pub async fn shielded_token_purchaser_before_dispatch(
         &self,
         wallet_id: &WalletId,
-    ) -> Result<ShieldedTokenPurchaser, PlatformWalletError> {
+    ) -> WalletResult<ShieldedTokenPurchaser> {
         self.shielded_token_purchaser(wallet_id)
             .await
             .map_err(PlatformWalletError::before_dispatch)
@@ -492,7 +493,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         token_count: TokenAmount,
         total_agreed_price: Credits,
         prover: Pr,
-    ) -> Result<ShieldedTokenPurchaseOutcome, PlatformWalletError> {
+    ) -> WalletResult<ShieldedTokenPurchaseOutcome> {
         self.shielded_token_purchaser(wallet_id)
             .await?
             .purchase(
@@ -508,13 +509,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     }
 }
 
-/// Whether a token purchase that ended as `result` may be on the network
-/// without being confirmed, so a shielded sync should look for it: accepted
-/// (its proof does not show it executed) or unconfirmed. A refusal before
-/// anything was sent needs none.
-fn purchase_needs_shielded_sync(
-    result: &Result<ShieldedTokenPurchaseOutcome, PlatformWalletError>,
-) -> bool {
+fn purchase_needs_shielded_sync(result: &WalletResult<ShieldedTokenPurchaseOutcome>) -> bool {
     matches!(
         result,
         Ok(ShieldedTokenPurchaseOutcome::Submitted)
@@ -523,12 +518,7 @@ fn purchase_needs_shielded_sync(
     )
 }
 
-/// Whether a token pool spend that ended as `result` may be on the network
-/// without being confirmed, as [`purchase_needs_shielded_sync`] tells for a
-/// purchase.
-fn spend_needs_shielded_sync(
-    result: &Result<ShieldedTokenSpendOutcome, PlatformWalletError>,
-) -> bool {
+fn spend_needs_shielded_sync(result: &WalletResult<ShieldedTokenSpendOutcome>) -> bool {
     matches!(
         result,
         Ok(ShieldedTokenSpendOutcome::Submitted)
@@ -537,13 +527,7 @@ fn spend_needs_shielded_sync(
     )
 }
 
-/// Whether a deposit an identity signed into a token's pool (a shield, a
-/// purchase into the pool) that ended as `result` leaves a shielded sync
-/// something to do: it was accepted or is unconfirmed, so its note may be in
-/// the pool, or it was refused because an earlier deposit is unsettled
-/// ([`PlatformWalletError::ShieldedIdentityDebitPending`]), which only a scan
-/// of the pool settles. Any other refusal needs none.
-fn deposit_needs_shielded_sync<T>(result: &Result<T, PlatformWalletError>) -> bool {
+fn deposit_needs_shielded_sync<T>(result: &WalletResult<T>) -> bool {
     matches!(
         result,
         Ok(_)
@@ -601,10 +585,7 @@ mod tests {
             },
             PlatformWalletError::WalletRemovedBeforeSend("00".to_string()),
         ] {
-            assert!(
-                !purchase_needs_shielded_sync(&Err(refused)),
-                "a refusal before sending needs no sync"
-            );
+            assert!(!purchase_needs_shielded_sync(&Err(refused)));
         }
     }
 
@@ -639,10 +620,7 @@ mod tests {
             },
             PlatformWalletError::IdentityNotFound(Identifier::from([2; 32])),
         ] {
-            assert!(
-                !deposit_needs_shielded_sync::<()>(&Err(refused)),
-                "a refusal before sending needs no sync"
-            );
+            assert!(!deposit_needs_shielded_sync::<()>(&Err(refused)));
         }
     }
 }

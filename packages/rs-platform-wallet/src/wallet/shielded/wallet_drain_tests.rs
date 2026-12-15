@@ -35,14 +35,20 @@ use crate::{
     error::PaymentDelivery,
     events::PlatformEventManager,
     spv::SpvRuntime,
-    test_support::{cold_mock_sdk_on_network_at, pinned_mock_sdk_on_network_at, WalletSigner},
+    test_support::{
+        cold_mock_sdk_on_network_at, fund_test_platform_wallet, pinned_mock_sdk_on_network_at,
+        test_platform_wallet_manager_with, WalletSigner,
+    },
     wallet::asset_lock::{
         tracked::{AssetLockStatus, TrackedAssetLock},
         AssetLockFunding, AssetLockOperationContext, AssetLockOperationState,
     },
 };
 
-use super::{keys::AccountViewingKeys, NetworkShieldedCoordinator};
+use super::{
+    keys::AccountViewingKeys, prover::CachedOrchardProver,
+    viewing_key_bind_tests::CapturingPersistence, NetworkShieldedCoordinator, SubwalletId,
+};
 
 const OPERATION_ID: [u8; 16] = [0x33; 16];
 
@@ -407,7 +413,7 @@ async fn signed_wallet_fixture_on(
         .info_mut(&id)
         .tracked_asset_locks
         .insert(lock.out_point, lock.clone());
-    *wallet.shielded_keys.write().await = Some(keys);
+    *wallet.shielded().keys.write().await = Some(keys);
     let dir =
         TestDirectory(std::env::temp_dir().join(format!("wallet_drain_{}", rand::random::<u64>())));
     std::fs::create_dir_all(&dir.0).unwrap();
@@ -451,7 +457,7 @@ async fn restart_wallet(
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
         crate::changeset::DurableCursors::default(),
     );
-    *wallet.shielded_keys.write().await = old.shielded_keys.read().await.clone();
+    *wallet.shielded().keys.write().await = old.shielded().keys.read().await.clone();
     wallet
 }
 
@@ -527,7 +533,7 @@ async fn should_release_cancelled_drain_waiting_for_the_shield_guard() {
     let (_, _, _, signer) = fixtures::funded_bip44().await;
     let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
     let operation = Arc::new(AssetLockOperationContext::new([0x77; 16]));
-    let blocker = wallet.shield_guard.lock().await;
+    let blocker = wallet.shielded().funding.lock().await;
     let mut future = Box::pin(wallet.shielded_fund_from_asset_lock(
         &coordinator,
         AssetLockFunding::DrainWalletBalance {
@@ -583,7 +589,7 @@ async fn should_refuse_drain_without_viewing_keys_before_core_funding() {
         lock.operation_id = None;
         let recipient = dpp::address_funds::OrchardAddress::from(keys[&0].default_address);
         let (wallet, persistence, coordinator, _dir) = wallet_fixture(&lock, keys.clone()).await;
-        *wallet.shielded_keys.write().await = empty_binding.then(BTreeMap::new);
+        *wallet.shielded().keys.write().await = empty_binding.then(BTreeMap::new);
         let coordinator = Arc::new(coordinator);
         let (_, _, _, signer) = fixtures::funded_bip44().await;
         let prover: &'static super::prover::CachedOrchardProver =
@@ -620,7 +626,7 @@ async fn should_refuse_drain_without_viewing_keys_before_core_funding() {
         assert_eq!(persistence.committed.lock().unwrap().len(), 1);
         assert!(persistence.staged.lock().unwrap().is_empty());
         assert_eq!(wallet.asset_locks().list_tracked_locks().await.len(), 1);
-        *wallet.shielded_keys.write().await = Some(keys);
+        *wallet.shielded().keys.write().await = Some(keys);
         let _registration = wallet.register_wallet_drain_operation(operation.clone());
         assert_eq!(
             wallet
@@ -912,7 +918,7 @@ async fn should_resume_the_same_lock_for_a_reused_uuid_without_a_second_core_loc
 async fn status_reads_durable_state_without_network_or_guards() {
     let (lock, keys) = drain_lock_fixture();
     let (wallet, _, coordinator, _dir) = wallet_fixture(&lock, keys).await;
-    let guard = wallet.shield_guard.lock().await;
+    let guard = wallet.shielded().funding.lock().await;
     let scan = coordinator.store().write().await;
     let mut future = Box::pin(wallet.shielded_wallet_drain_operation_status(OPERATION_ID));
     let result = futures::poll!(&mut future);
@@ -937,6 +943,164 @@ async fn status_reads_durable_state_without_network_or_guards() {
             .state,
         AssetLockOperationState::Completed
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_end_funding_when_rebind_and_removal_follow_peer_relay_without_finality() {
+    for elapsed in [301, 1] {
+        let persistence = Arc::new(CapturingPersistence::default());
+        let (manager, id) = test_platform_wallet_manager_with(persistence.clone()).await;
+        let dir = tempfile::tempdir().unwrap();
+        manager
+            .configure_shielded(dir.path().join("tree.sqlite"))
+            .await
+            .unwrap();
+        let coordinator = manager.shielded_coordinator().await.unwrap();
+        let relay = AcceptingSpv { instant_send: None };
+        let wallet = Arc::new(PlatformWallet::new(
+            manager.sdk.clone(),
+            id,
+            manager.wallet_manager.clone(),
+            manager.registered_wallet(&id).await.generation().clone(),
+            manager.lock_notify.clone(),
+            persistence.clone(),
+            Arc::new(SpvBroadcaster::from_channel(Arc::new(relay))),
+            manager.sync_fault.clone(),
+            manager.durable_cursors.clone(),
+        ));
+        manager
+            .wallets
+            .store(Arc::new(BTreeMap::from([(id, wallet.clone())])));
+        let signer = fund_test_platform_wallet(wallet.wallet_manager(), &id, 100_000_000).await;
+        let keys = fixtures::orchard_keys(&[0x42; 32], 0).viewing_keys();
+        persistence.serve_viewing_keys(BTreeMap::from([(
+            SubwalletId::new(id, 0),
+            keys.to_fvk_bytes().to_vec(),
+        )]));
+        assert!(wallet
+            .bind_shielded_from_persisted(&[0], &coordinator)
+            .await
+            .unwrap());
+        wallet.shielded().fail_proof.store(true, Ordering::SeqCst);
+        let mut funding = Box::pin(wallet.shielded_fund_from_asset_lock(
+            &coordinator,
+            AssetLockFunding::FromWalletBalance {
+                amount_duffs: 5_000_000,
+                account_index: 0,
+                max_fee_duffs: None,
+            },
+            vec![(keys.default_address.into(), None)],
+            &signer,
+            &CachedOrchardProver,
+            None,
+            0,
+            None,
+            None,
+            None,
+        ));
+        if let Ok(result) = tokio::time::timeout(Duration::from_secs(elapsed), &mut funding).await {
+            panic!("expected the post-broadcast proof wait, got {result:?}");
+        }
+        let locks = wallet.asset_locks().list_tracked_locks().await;
+        assert_eq!(locks.len(), 1);
+        assert_eq!(locks[0].status, AssetLockStatus::Broadcast);
+        let out_point = locks[0].out_point;
+        let mut bind = Box::pin(wallet.bind_shielded_from_persisted(&[0], &coordinator));
+        assert!(futures::poll!(bind.as_mut()).is_pending());
+        assert!(!coordinator.has_admitted_operation());
+        let (result, bound, removed) = tokio::time::timeout(Duration::from_secs(30), async {
+            tokio::join!(funding, bind, manager.remove_wallet(&id))
+        })
+        .await
+        .expect("removal must end the proof wait even with a pending rebind");
+        assert!(Arc::ptr_eq(&wallet, &removed.unwrap()));
+        assert_matches!(bound, Err(PlatformWalletError::WalletNotFound(_)));
+        let error = result.unwrap_err();
+        assert_matches!(
+            error.dispatched_source(),
+            PlatformWalletError::WalletNotFound(_)
+        );
+        assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+        assert!(coordinator.registered_subwallets().await.is_empty());
+        let changes = persistence.stored.lock().unwrap();
+        let last = changes
+            .iter()
+            .rev()
+            .find_map(|change| change.asset_locks.as_ref())
+            .unwrap();
+        let recorded = &last.asset_locks[&out_point];
+        assert_eq!(recorded.status, AssetLockStatus::Broadcast);
+        assert!(recorded.proof.is_none());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_end_funding_when_removal_queues_behind_a_rebind_during_transport_wait() {
+    let persistence = Arc::new(CapturingPersistence::default());
+    let (manager, id) = test_platform_wallet_manager_with(persistence.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    manager
+        .configure_shielded(dir.path().join("tree.sqlite"))
+        .await
+        .unwrap();
+    let coordinator = manager.shielded_coordinator().await.unwrap();
+    let wallet = manager.registered_wallet(&id).await;
+    let signer = fund_test_platform_wallet(wallet.wallet_manager(), &id, 100_000_000).await;
+    let (mut lock, keys) = drain_lock_fixture();
+    let recipient = keys[&0].default_address.into();
+    persistence.serve_viewing_keys(BTreeMap::from([(
+        SubwalletId::new(id, 0),
+        keys[&0].to_fvk_bytes().to_vec(),
+    )]));
+    lock.status = AssetLockStatus::Built;
+    lock.operation_id = None;
+    lock.proof = None;
+    let out_point = lock.out_point;
+    wallet
+        .core()
+        .write_info()
+        .await
+        .unwrap()
+        .tracked_asset_locks
+        .insert(out_point, lock);
+    let mut funding = Box::pin(wallet.shielded_fund_from_asset_lock(
+        &coordinator,
+        AssetLockFunding::FromExistingAssetLock {
+            out_point,
+            consume_invitation_voucher: false,
+        },
+        vec![(recipient, None)],
+        &signer,
+        &CachedOrchardProver,
+        None,
+        0,
+        None,
+        None,
+        None,
+    ));
+    assert!(futures::poll!(funding.as_mut()).is_pending());
+    assert!(wallet.shielded().funding.try_lock().is_err());
+    let mut bind = Box::pin(wallet.bind_shielded_from_persisted(&[0], &coordinator));
+    assert!(futures::poll!(bind.as_mut()).is_pending());
+    assert!(wallet.shielded().config.try_lock().is_ok());
+    let active = wallet.core().generation_payment_guard().await;
+    let mut removal = Box::pin(manager.remove_wallet(&id));
+    assert!(futures::poll!(removal.as_mut()).is_pending());
+    let (result, bound, removed) = tokio::time::timeout(Duration::from_secs(30), async {
+        let result = funding.await;
+        drop(active);
+        let (bound, removed) = tokio::join!(bind, removal);
+        (result, bound, removed)
+    })
+    .await
+    .expect("dispatch must not queue a generation reader behind removal");
+    assert_eq!(
+        result.unwrap_err().payment_delivery(),
+        PaymentDelivery::LockHeld(out_point)
+    );
+    assert_matches!(bound, Err(PlatformWalletError::WalletNotFound(_)));
+    assert!(Arc::ptr_eq(&wallet, &removed.unwrap()));
+    assert!(coordinator.registered_subwallets().await.is_empty());
 }
 
 #[tokio::test]
@@ -986,7 +1150,8 @@ async fn should_name_no_held_lock_when_a_resumed_shield_fails_to_prove() {
     let coordinator = Arc::new(coordinator);
     let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
     wallet
-        .fail_shield_from_asset_lock_proof
+        .shielded()
+        .fail_proof
         .store(true, std::sync::atomic::Ordering::SeqCst);
 
     let result = wallet
@@ -1310,9 +1475,7 @@ async fn resume_built_shield_lock_on_a_network_at(
     .await;
     let coordinator = Arc::new(coordinator);
     let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
-    wallet
-        .fail_shield_from_asset_lock_proof
-        .store(true, Ordering::SeqCst);
+    wallet.shielded().fail_proof.store(true, Ordering::SeqCst);
 
     let result = Box::pin(wallet.shielded_fund_from_asset_lock(
         &coordinator,
@@ -1393,9 +1556,7 @@ async fn should_hold_a_fresh_shield_lock_whose_first_proof_fails() {
     let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
     let seen = Mutex::new(Vec::new());
     let observer = |out_point: OutPoint| seen.lock().unwrap().push(out_point);
-    wallet
-        .fail_shield_from_asset_lock_proof
-        .store(true, Ordering::SeqCst);
+    wallet.shielded().fail_proof.store(true, Ordering::SeqCst);
 
     let error = wallet
         .shielded_fund_from_asset_lock(

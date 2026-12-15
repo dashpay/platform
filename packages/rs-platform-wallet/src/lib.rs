@@ -24,6 +24,12 @@ pub mod wallet;
 #[cfg(feature = "spv-context")]
 pub mod spv_context_provider;
 
+pub use address_paths::{
+    derivation_path_for_derived_address, derivation_path_string_for_derived_address,
+};
+pub use dash_sdk::platform::private_document_seal::PrivateDocumentSenderAuth;
+pub(crate) type WalletResult<T> = Result<T, PlatformWalletError>;
+
 pub use error::{
     handback_failure_payment_class, panicked_payment_class, PaymentDelivery, PlatformWalletError,
     ShieldedFreshSelection,
@@ -31,12 +37,6 @@ pub use error::{
 pub use events::{PlatformEventHandler, PlatformEventManager};
 pub use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 pub use key_wallet_manager::DerivedAddress;
-// Re-export the path-rendering helpers so FFI shims and other
-// consumers can render `DerivedAddress.derivation_path` without
-// reimplementing the layout rules.
-pub use address_paths::{
-    derivation_path_for_derived_address, derivation_path_string_for_derived_address,
-};
 #[cfg(feature = "spv-context")]
 pub use manager::claim_spv_quorum_lease;
 pub use manager::dashpay_sync::{
@@ -54,6 +54,10 @@ pub use manager::platform_address_sync::{
     DEFAULT_SYNC_INTERVAL_SECS,
 };
 pub use manager::PlatformWalletManager;
+pub use masternode::{
+    aggregate_masternodes, ListMembership, MasternodeKeyRole, MasternodeRecord, MasternodeSource,
+    MasternodeStatus, TrackedMasternode, TrackedMasternodeSnapshot, WalletMasternodes,
+};
 pub use spv::{SpvQuorumPublicKey, SpvRuntime};
 pub use wallet::asset_lock::manager::AssetLockManager;
 pub use wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
@@ -63,17 +67,6 @@ pub use wallet::core::{
     core_fee_for_size, core_fee_rate, core_transaction_builder, decode_transaction, CoreWallet,
     DecodedTransaction, DecodedTxInput, DecodedTxOutput, SignedCoreTransaction,
     ASSET_LOCK_FUNDING_SOURCES, CORE_FEE_RATE_DUFFS_PER_KB, SEND_FUNDING_SOURCES,
-};
-pub use wallet::signed_payment_registry::{
-    RegisterWrongGeneration, ReservationToken, SignedPaymentError, SignedPaymentRegistry,
-};
-// DashPay types + crypto helpers re-exported through the identity
-// domain (they live under `identity::types::dashpay::*` and
-// `identity::crypto::*` internally).
-pub use dash_sdk::platform::private_document_seal::PrivateDocumentSenderAuth;
-pub use masternode::{
-    aggregate_masternodes, ListMembership, MasternodeKeyRole, MasternodeRecord, MasternodeSource,
-    MasternodeStatus, TrackedMasternode, TrackedMasternodeSnapshot, WalletMasternodes,
 };
 pub use wallet::core_address_key::{CoreAddressKeyError, CoreAddressPrivateKey};
 pub use wallet::identity::network::IdentityFundingInputs;
@@ -132,6 +125,9 @@ pub use wallet::platform_wallet::{PrivateReplyPayment, ShieldedShieldPreflight};
 pub use wallet::provider_key_at_index::{ProviderDerivedKey, ProviderKeyKind};
 #[cfg(feature = "shielded")]
 pub use wallet::shielded::operations::shield_fee_reserve_credits;
+pub use wallet::signed_payment_registry::{
+    RegisterWrongGeneration, ReservationToken, SignedPaymentError, SignedPaymentRegistry,
+};
 pub use wallet::PlatformAddressTag;
 pub use wallet::PlatformWallet;
 pub use wallet::{

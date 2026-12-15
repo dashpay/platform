@@ -35,6 +35,7 @@ pub use document_erase::{
 };
 mod dpns;
 mod dpns_marketplace;
+mod gated_signer;
 mod identity_handle;
 mod key_admission;
 pub(crate) use key_admission::refuse_keys_the_network_refuses_now;
@@ -80,6 +81,8 @@ mod withdrawal;
 pub(crate) use withdrawal::{
     check_withdrawal_destination, select_owner_withdrawal_key, select_transfer_withdrawal_key,
 };
+
+mod contact_claim;
 mod contact_info;
 mod contact_requests;
 mod contact_shielded_address;
@@ -122,7 +125,7 @@ pub use private_document_create::{
 mod profile;
 mod public_keys;
 pub use public_keys::{fetch_identity_public_keys, FetchedIdentityPublicKeys};
-pub(crate) mod sdk_writer;
+mod sdk_writer;
 mod seed_binding;
 mod signing_key;
 pub use seed_binding::SeedBindingVerification;

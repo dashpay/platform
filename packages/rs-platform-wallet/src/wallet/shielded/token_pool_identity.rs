@@ -1,5 +1,6 @@
 //! Deposits into a token's shielded pool that an identity signs and pays for in credits.
 
+use crate::WalletResult;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::Arc;
@@ -89,7 +90,7 @@ impl TokenPoolDepositor {
 pub(super) fn token_pool_batch_credit_floor(
     num_actions: usize,
     platform_version: &PlatformVersion,
-) -> Result<Credits, PlatformWalletError> {
+) -> WalletResult<Credits> {
     let compute_fee =
         compute_shielded_verification_fee(num_actions, platform_version).map_err(|e| {
             PlatformWalletError::ShieldedBuildError(format!("compute token pool batch fee: {e}"))
@@ -164,7 +165,7 @@ fn judge_open_deposits(
 fn pending_deposits(
     conn: &Connection,
     depositor: &TokenPoolDepositor,
-) -> Result<PendingDeposits, PlatformWalletError> {
+) -> WalletResult<PendingDeposits> {
     let token_id = depositor.token_id();
     let mut pending = PendingDeposits::default();
     let mut statement = conn
@@ -211,7 +212,7 @@ fn pending_deposits(
 pub(super) fn scan_covered_through(
     conn: &Connection,
     token_id: Identifier,
-) -> Result<Option<u64>, PlatformWalletError> {
+) -> WalletResult<Option<u64>> {
     let scan = conn
         .query_row(
             "SELECT s.scanned_height, s.pool_note_count, \
@@ -241,7 +242,7 @@ fn record_deposit(
     depositor: &TokenPoolDepositor,
     nonce: IdentityNonce,
     cmx: [u8; 32],
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     conn.execute(
         "INSERT OR REPLACE INTO shielded_token_pool_deposits \
          (wallet_id, token_id, identity_id, cmx, nonce) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -261,7 +262,7 @@ fn forget_deposit(
     conn: &Connection,
     depositor: &TokenPoolDepositor,
     cmx: [u8; 32],
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     conn.execute(
         "DELETE FROM shielded_token_pool_deposits \
          WHERE wallet_id = ?1 AND token_id = ?2 AND identity_id = ?3 AND cmx = ?4",
@@ -280,7 +281,7 @@ fn forget_nonces(
     conn: &Connection,
     depositor: &TokenPoolDepositor,
     nonces: impl IntoIterator<Item = IdentityNonce>,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     for nonce in nonces {
         conn.execute(
             "DELETE FROM shielded_token_pool_deposits \
@@ -302,7 +303,7 @@ fn mark_consumed(
     depositor: &TokenPoolDepositor,
     nonces: &[IdentityNonce],
     height: u64,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     for nonce in nonces {
         conn.execute(
             "UPDATE shielded_token_pool_deposits SET consumed_height = ?5 \
@@ -324,7 +325,7 @@ fn mark_consumed(
 async fn proven_contract_nonce(
     sdk: &dash_sdk::Sdk,
     depositor: &TokenPoolDepositor,
-) -> Result<(Option<IdentityNonce>, u64), PlatformWalletError> {
+) -> WalletResult<(Option<IdentityNonce>, u64)> {
     let (nonce, metadata) = IdentityContractNonceFetcher::fetch_with_metadata(
         sdk,
         (depositor.identity_id, depositor.data_contract_id),
@@ -338,7 +339,7 @@ async fn settle_pending_deposits<S: TokenPoolConnection>(
     sdk: &dash_sdk::Sdk,
     store: &RwLock<S>,
     depositor: &TokenPoolDepositor,
-) -> Result<DepositNonce, PlatformWalletError> {
+) -> WalletResult<DepositNonce> {
     let pending = store.read().await.with_token_pool_conn(|conn| {
         let pending = pending_deposits(conn, depositor)?;
         forget_nonces(conn, depositor, pending.landed.iter().copied())?;
@@ -380,9 +381,7 @@ fn deposit_commitment(state_transition: &StateTransition) -> Option<[u8; 32]> {
         })
 }
 
-/// The admission of a kind of deposit that asks nothing of the token's contract beyond its
-/// pool: the shield and the direct purchase.
-fn any_pool_token(_contract: &DataContract) -> Result<(), PlatformWalletError> {
+fn any_pool_token(_contract: &DataContract) -> WalletResult<()> {
     Ok(())
 }
 
@@ -392,10 +391,10 @@ async fn prepare_deposit<S, A>(
     depositor: &TokenPoolDepositor,
     principal: Credits,
     admit: A,
-) -> Result<IdentityNonce, PlatformWalletError>
+) -> WalletResult<IdentityNonce>
 where
     S: TokenPoolConnection,
-    A: FnOnce(&DataContract) -> Result<(), PlatformWalletError>,
+    A: FnOnce(&DataContract) -> WalletResult<()>,
 {
     sdk.ensure_protocol_requirement(token_pool_batch_requirement())
         .await?;
@@ -451,7 +450,7 @@ async fn dispatch_recorded_deposit<S: TokenPoolConnection>(
     nonce: IdentityNonce,
     state_transition: &StateTransition,
     operation: &'static str,
-) -> Result<(StateTransitionProofResult, ResponseMetadata), PlatformWalletError> {
+) -> WalletResult<(StateTransitionProofResult, ResponseMetadata)> {
     let cmx = deposit_commitment(state_transition).ok_or_else(|| {
         PlatformWalletError::ShieldedBuildError(format!(
             "the built {operation} carries no shielded pool bundle"
@@ -510,12 +509,12 @@ pub(crate) async fn submit_identity_signed_token_pool_deposit<S, A, B, Fut>(
     operation: &'static str,
     admit: A,
     build: B,
-) -> Result<(StateTransitionProofResult, ResponseMetadata), PlatformWalletError>
+) -> WalletResult<(StateTransitionProofResult, ResponseMetadata)>
 where
     S: TokenPoolConnection,
-    A: FnOnce(&DataContract) -> Result<(), PlatformWalletError>,
+    A: FnOnce(&DataContract) -> WalletResult<()>,
     B: FnOnce(IdentityNonce) -> Fut,
-    Fut: Future<Output = Result<StateTransition, PlatformWalletError>>,
+    Fut: Future<Output = WalletResult<StateTransition>>,
 {
     let nonce = prepare_deposit(sdk, store, depositor, principal, admit)
         .await
@@ -542,7 +541,7 @@ pub(in crate::wallet) async fn token_shield_from_identity<S, Sig, P>(
     amount: TokenAmount,
     signer: &Sig,
     prover: &P,
-) -> Result<TokenAmount, PlatformWalletError>
+) -> WalletResult<TokenAmount>
 where
     S: TokenPoolConnection,
     Sig: Signer<IdentityPublicKey>,
@@ -598,7 +597,7 @@ fn expect_pool_balance_proof(
     proved: &StateTransitionProofResult,
     token_id: Identifier,
     operation: &'static str,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     match proved {
         StateTransitionProofResult::VerifiedTokenShieldedPoolBalance(pool, _)
             if *pool == token_id =>
@@ -625,7 +624,7 @@ pub(in crate::wallet) async fn token_direct_purchase_to_pool_from_identity<S, Si
     total_agreed_price: Credits,
     signer: &Sig,
     prover: &P,
-) -> Result<(), PlatformWalletError>
+) -> WalletResult<()>
 where
     S: TokenPoolConnection,
     Sig: Signer<IdentityPublicKey>,
@@ -672,7 +671,7 @@ where
 fn ensure_identity_may_mint_to_pool(
     contract: &DataContract,
     depositor: &TokenPoolDepositor,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     let token_id = depositor.token_id();
     let refused = |reason: &'static str| PlatformWalletError::TokenMintToPoolNotPermitted {
         token_id,
@@ -722,7 +721,7 @@ pub(in crate::wallet) async fn token_mint_to_pool_from_identity<S, Sig, P>(
     public_note: Option<String>,
     signer: &Sig,
     prover: &P,
-) -> Result<(), PlatformWalletError>
+) -> WalletResult<()>
 where
     S: TokenPoolConnection,
     Sig: Signer<IdentityPublicKey>,

@@ -1,12 +1,13 @@
 //! Core wallet functionality: balance, UTXOs, addresses, transaction history.
 
+use crate::WalletResult;
 use std::sync::Arc;
 
 use super::balance::WalletBalance;
 use super::generation::WalletGeneration;
 
 use dashcore::Address as DashAddress;
-use tokio::sync::{RwLock, RwLockReadGuard};
+use tokio::sync::{RwLock, RwLockMappedWriteGuard, RwLockReadGuard, RwLockWriteGuard};
 
 use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::address_pool::KeySource;
@@ -26,6 +27,11 @@ pub struct CoreWallet<B: TransactionBroadcaster + ?Sized> {
     pub(crate) wallet_id: WalletId,
     pub(crate) broadcaster: Arc<B>,
     generation: Arc<WalletGeneration>,
+}
+
+enum AddressBranch {
+    Receive,
+    Change,
 }
 
 impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
@@ -82,6 +88,55 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
         &self.generation
     }
 
+    pub(crate) fn registered_info<'manager>(
+        &self,
+        manager: &'manager WalletManager<PlatformWalletInfo>,
+    ) -> Option<&'manager PlatformWalletInfo> {
+        manager
+            .get_wallet_info(&self.wallet_id)
+            .filter(|info| self.owns(info))
+    }
+
+    pub(crate) fn registered_info_mut<'manager>(
+        &self,
+        manager: &'manager mut WalletManager<PlatformWalletInfo>,
+    ) -> Option<&'manager mut PlatformWalletInfo> {
+        manager
+            .get_wallet_info_mut(&self.wallet_id)
+            .filter(|info| self.owns(info))
+    }
+
+    pub(crate) fn owns(&self, info: &PlatformWalletInfo) -> bool {
+        Arc::ptr_eq(&info.generation, &self.generation)
+    }
+
+    pub(crate) async fn read_info(&self) -> WalletResult<RwLockReadGuard<'_, PlatformWalletInfo>> {
+        RwLockReadGuard::try_map(self.wallet_manager.read().await, |manager| {
+            self.registered_info(manager)
+        })
+        .map_err(|_| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))
+    }
+
+    pub(crate) async fn write_info(
+        &self,
+    ) -> WalletResult<RwLockMappedWriteGuard<'_, PlatformWalletInfo>> {
+        RwLockWriteGuard::try_map(self.wallet_manager.write().await, |manager| {
+            self.registered_info_mut(manager)
+        })
+        .map_err(|_| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))
+    }
+
+    pub(crate) async fn try_asset_lock_dispatch_guard(
+        &self,
+    ) -> WalletResult<RwLockReadGuard<'_, ()>> {
+        let refused = || PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id));
+        let guard = self.generation.try_payment_guard().ok_or_else(refused)?;
+        self.is_current_generation()
+            .await
+            .then_some(guard)
+            .ok_or_else(refused)
+    }
+
     /// Enter THIS generation's lifecycle gate as a payment operation — see
     /// [`WalletGeneration::payment_guard`].
     ///
@@ -113,7 +168,7 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
         account_type: AccountTypePreference,
         account_index: u32,
         gap_limit: u32,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         let mut wm = self.wallet_manager.write().await;
         let (wallet, info) = wm.get_wallet_and_info_mut(&self.wallet_id).ok_or_else(|| {
             PlatformWalletError::WalletNotFound("Wallet not found in wallet manager".to_string())
@@ -157,143 +212,48 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
     pub async fn next_receive_address_for_account(
         &self,
         account_index: u32,
-    ) -> Result<DashAddress, PlatformWalletError> {
-        let mut wm = self.wallet_manager.write().await;
-        let (wallet, info) = wm.get_wallet_and_info_mut(&self.wallet_id).ok_or_else(|| {
-            crate::error::PlatformWalletError::WalletNotFound(
-                "Wallet not found in wallet manager".to_string(),
-            )
-        })?;
-
-        let index = ChildIndex::new(account_index).ok();
-        let xpub = index
-            .and_then(|index| wallet.accounts.standard_bip44_accounts.get(&index))
-            .map(|a| a.account_xpub)
-            .ok_or_else(|| {
-                PlatformWalletError::WalletNotFound(format!(
-                    "BIP-44 account {} not found",
-                    account_index
-                ))
-            })?;
-
-        let account = index
-            .and_then(|index| {
-                info.core_wallet
-                    .accounts
-                    .standard_bip44_accounts
-                    .get_mut(&index)
-            })
-            .ok_or_else(|| {
-                PlatformWalletError::WalletNotFound(format!(
-                    "BIP-44 managed account {} not found",
-                    account_index
-                ))
-            })?;
-
-        account
-            .next_receive_address(Some(&xpub))
-            .map_err(|e| PlatformWalletError::AddressOperation(e.to_string()))
+    ) -> WalletResult<DashAddress> {
+        let mut manager = self.wallet_manager.write().await;
+        self.next_address(&mut manager, account_index, AddressBranch::Receive)
     }
 
     /// Blocking version of `next_receive_address_for_account`.
     pub fn next_receive_address_for_account_blocking(
         &self,
         account_index: u32,
-    ) -> Result<DashAddress, PlatformWalletError> {
-        let mut wm = self.wallet_manager.blocking_write();
-        let (wallet, info) = wm.get_wallet_and_info_mut(&self.wallet_id).ok_or_else(|| {
-            crate::error::PlatformWalletError::WalletNotFound(
-                "Wallet not found in wallet manager".to_string(),
-            )
-        })?;
-
-        // An index of 2^31 or above names no account.
-        let index = ChildIndex::new(account_index).ok();
-        let xpub = index
-            .and_then(|index| wallet.accounts.standard_bip44_accounts.get(&index))
-            .map(|a| a.account_xpub)
-            .ok_or_else(|| {
-                PlatformWalletError::WalletNotFound(format!(
-                    "BIP-44 account {} not found",
-                    account_index
-                ))
-            })?;
-
-        let account = index
-            .and_then(|index| {
-                info.core_wallet
-                    .accounts
-                    .standard_bip44_accounts
-                    .get_mut(&index)
-            })
-            .ok_or_else(|| {
-                PlatformWalletError::WalletNotFound(format!(
-                    "BIP-44 managed account {} not found",
-                    account_index
-                ))
-            })?;
-
-        account
-            .next_receive_address(Some(&xpub))
-            .map_err(|e| PlatformWalletError::AddressOperation(e.to_string()))
+    ) -> WalletResult<DashAddress> {
+        let mut manager = self.wallet_manager.blocking_write();
+        self.next_address(&mut manager, account_index, AddressBranch::Receive)
     }
 
     /// Get the next unused BIP-44 internal (change) address for a specific account.
     pub async fn next_change_address_for_account(
         &self,
         account_index: u32,
-    ) -> Result<DashAddress, PlatformWalletError> {
-        let mut wm = self.wallet_manager.write().await;
-        let (wallet, info) = wm.get_wallet_and_info_mut(&self.wallet_id).ok_or_else(|| {
-            crate::error::PlatformWalletError::WalletNotFound(
-                "Wallet not found in wallet manager".to_string(),
-            )
-        })?;
-
-        // An index of 2^31 or above names no account.
-        let index = ChildIndex::new(account_index).ok();
-        let xpub = index
-            .and_then(|index| wallet.accounts.standard_bip44_accounts.get(&index))
-            .map(|a| a.account_xpub)
-            .ok_or_else(|| {
-                PlatformWalletError::WalletNotFound(format!(
-                    "BIP-44 account {} not found",
-                    account_index
-                ))
-            })?;
-
-        let account = index
-            .and_then(|index| {
-                info.core_wallet
-                    .accounts
-                    .standard_bip44_accounts
-                    .get_mut(&index)
-            })
-            .ok_or_else(|| {
-                PlatformWalletError::WalletNotFound(format!(
-                    "BIP-44 managed account {} not found",
-                    account_index
-                ))
-            })?;
-
-        account
-            .next_change_address(Some(&xpub))
-            .map_err(|e| PlatformWalletError::AddressOperation(e.to_string()))
+    ) -> WalletResult<DashAddress> {
+        let mut manager = self.wallet_manager.write().await;
+        self.next_address(&mut manager, account_index, AddressBranch::Change)
     }
 
     /// Blocking version of `next_change_address_for_account`.
     pub fn next_change_address_for_account_blocking(
         &self,
         account_index: u32,
-    ) -> Result<DashAddress, PlatformWalletError> {
-        let mut wm = self.wallet_manager.blocking_write();
+    ) -> WalletResult<DashAddress> {
+        let mut manager = self.wallet_manager.blocking_write();
+        self.next_address(&mut manager, account_index, AddressBranch::Change)
+    }
+
+    fn next_address(
+        &self,
+        wm: &mut WalletManager<PlatformWalletInfo>,
+        account_index: u32,
+        branch: AddressBranch,
+    ) -> WalletResult<DashAddress> {
         let (wallet, info) = wm.get_wallet_and_info_mut(&self.wallet_id).ok_or_else(|| {
-            crate::error::PlatformWalletError::WalletNotFound(
-                "Wallet not found in wallet manager".to_string(),
-            )
+            PlatformWalletError::WalletNotFound("Wallet not found in wallet manager".to_string())
         })?;
 
-        // An index of 2^31 or above names no account.
         let index = ChildIndex::new(account_index).ok();
         let xpub = index
             .and_then(|index| wallet.accounts.standard_bip44_accounts.get(&index))
@@ -319,9 +279,11 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
                 ))
             })?;
 
-        account
-            .next_change_address(Some(&xpub))
-            .map_err(|e| PlatformWalletError::AddressOperation(e.to_string()))
+        match branch {
+            AddressBranch::Receive => account.next_receive_address(Some(&xpub)),
+            AddressBranch::Change => account.next_change_address(Some(&xpub)),
+        }
+        .map_err(|error| PlatformWalletError::AddressOperation(error.to_string()))
     }
 
     /// Get the network from the SDK.
@@ -357,8 +319,7 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
     /// it gates; on its own this is a point-in-time observation.
     pub async fn is_current_generation(&self) -> bool {
         let wm = self.wallet_manager.read().await;
-        wm.get_wallet_info(&self.wallet_id)
-            .is_some_and(|info| Arc::ptr_eq(&info.generation, self.generation()))
+        self.registered_info(&wm).is_some()
     }
 }
 
@@ -389,14 +350,41 @@ mod tests {
     use key_wallet::account::account_type::StandardAccountType;
 
     use super::WalletGeneration;
-    use crate::test_support::{funded_wallet_manager, AlwaysOkBroadcaster};
+    use crate::test_support::{funded_spv_core_wallet, funded_wallet_manager, AlwaysOkBroadcaster};
     use crate::wallet::core::CoreWallet;
+
+    #[tokio::test]
+    async fn should_select_the_same_address_branches_for_blocking_and_async_callers() {
+        let (core, _) = funded_spv_core_wallet(StandardAccountType::BIP44Account).await;
+        let receive = core.next_receive_address_for_account(0).await.unwrap();
+        let change = core.next_change_address_for_account(0).await.unwrap();
+        assert_ne!(receive, change);
+        let async_error = core.next_receive_address_for_account(42).await.unwrap_err();
+        tokio::task::spawn_blocking(move || {
+            assert_eq!(
+                core.next_receive_address_for_account_blocking(0).unwrap(),
+                receive
+            );
+            assert_eq!(
+                core.next_change_address_for_account_blocking(0).unwrap(),
+                change
+            );
+            assert_eq!(
+                core.next_receive_address_for_account_blocking(42)
+                    .unwrap_err()
+                    .to_string(),
+                async_error.to_string()
+            );
+        })
+        .await
+        .unwrap();
+    }
 
     #[tokio::test]
     async fn is_same_generation_distinguishes_recreation_from_aliases() {
         let (manager, wallet_id, generation, _signer) =
             funded_wallet_manager(StandardAccountType::BIP44Account).await;
-        let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+        let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
         let broadcaster = Arc::new(AlwaysOkBroadcaster);
 
         let generation_a = CoreWallet::new(
@@ -408,10 +396,7 @@ mod tests {
         );
 
         let alias = generation_a.clone();
-        assert!(
-            generation_a.is_same_generation(&alias),
-            "aliases of one generation must compare equal"
-        );
+        assert!(generation_a.is_same_generation(&alias));
         assert!(alias.is_same_generation(&generation_a));
 
         let generation_b = CoreWallet::new(
@@ -421,14 +406,22 @@ mod tests {
             broadcaster,
             Arc::new(WalletGeneration::new()),
         );
-        assert!(
-            !generation_a.is_same_generation(&generation_b),
-            "a re-created generation must NOT match, despite equal wallet_id + manager"
-        );
+        assert!(!generation_a.is_same_generation(&generation_b));
         assert_eq!(generation_a.wallet_id(), generation_b.wallet_id());
         assert!(Arc::ptr_eq(
             &generation_a.wallet_manager,
             &generation_b.wallet_manager
         ));
+        manager
+            .write()
+            .await
+            .get_wallet_info_mut(&wallet_id)
+            .unwrap()
+            .generation = Arc::clone(generation_b.generation());
+        assert!(generation_a.read_info().await.is_err());
+        assert!(alias.write_info().await.is_err());
+        assert!(generation_a.try_asset_lock_dispatch_guard().await.is_err());
+        assert!(generation_b.read_info().await.is_ok());
+        assert!(generation_b.write_info().await.is_ok());
     }
 }

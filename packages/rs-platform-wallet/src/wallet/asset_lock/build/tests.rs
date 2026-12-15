@@ -1,5 +1,6 @@
-use crate::test_support::prelude::*;
+use crate::{test_support::prelude::*, WalletResult};
 use dpp::prelude::AssetLockProof;
+use futures::FutureExt;
 use key_wallet::signer::ExtendedPubKeySigner;
 use std::sync::{atomic::Ordering, mpsc, Mutex};
 
@@ -42,7 +43,7 @@ use crate::{
         },
         core::core_fee_rate,
     },
-    AssetLockFundingType, ASSET_LOCK_FUNDING_SOURCES,
+    AssetLockFundingType, PaymentDelivery, ASSET_LOCK_FUNDING_SOURCES,
 };
 
 use crate::{
@@ -778,8 +779,8 @@ async fn undersized_drain_abandoned_before_broadcast() {
     assert_eq!(err.payment_delivery(), crate::PaymentDelivery::NotSent);
     assert_eq!(broadcaster.calls(), 0);
     {
-        let wm = manager.wallet_manager.read().await;
-        let (_, info) = wm.get_wallet_and_info(&manager.wallet_id).unwrap();
+        let wm = manager.core.wallet_manager.read().await;
+        let (_, info) = wm.get_wallet_and_info(&manager.core.wallet_id).unwrap();
         assert!(
             info.tracked_asset_locks.is_empty(),
             "an abandoned drain must not leave a tracked row, got {:?}",
@@ -882,10 +883,11 @@ async fn should_report_the_built_outpoint_before_persisting_or_broadcast() {
     let seen = Mutex::new(Vec::new());
     let observer = |out_point: OutPoint| {
         let tracked = manager
+            .core
             .wallet_manager
             .try_read()
             .expect("the build holds no wallet-manager lock while observing")
-            .get_wallet_and_info(&manager.wallet_id)
+            .get_wallet_and_info(&manager.core.wallet_id)
             .is_some_and(|(_, info)| info.tracked_asset_locks.contains_key(&out_point));
         let stored = persistence.stored_outpoints().contains(&out_point);
         seen.lock()
@@ -942,8 +944,8 @@ async fn should_keep_a_reported_lock_whose_broadcast_may_have_been_sent() {
     assert_eq!(seen.len(), 1);
     assert!(persistence.removed_outpoints().is_empty());
     assert!(persistence.stored_outpoints().contains(&seen[0]));
-    let wm = manager.wallet_manager.read().await;
-    let (_, info) = wm.get_wallet_and_info(&manager.wallet_id).unwrap();
+    let wm = manager.core.wallet_manager.read().await;
+    let (_, info) = wm.get_wallet_and_info(&manager.core.wallet_id).unwrap();
     assert!(info.tracked_asset_locks.contains_key(&seen[0]));
 }
 
@@ -1143,6 +1145,36 @@ async fn funded_asset_lock_manager_with_persistence<
 }
 
 #[tokio::test]
+async fn should_end_funding_before_building_a_new_lock_when_teardown_is_queued() {
+    let broadcaster = Arc::new(CountingOkBroadcaster::default());
+    let (manager, signer, persistence) = funded_asset_lock_manager(broadcaster.clone()).await;
+    let generation = manager.core.generation();
+    let binding = generation.payment_guard().await;
+    let mut removal = Box::pin(generation.teardown_guard());
+    assert!(futures::poll!(removal.as_mut()).is_pending());
+    let error = manager
+        .broadcast_funded_asset_lock(
+            1_000_000,
+            0,
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            0,
+            &signer,
+        )
+        .now_or_never()
+        .expect("funding must not wait behind teardown")
+        .unwrap_err();
+    assert_matches!(
+        error.dispatched_source(),
+        PlatformWalletError::WalletRemovedBeforeSend(_)
+    );
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert_eq!(broadcaster.calls(), 0);
+    assert!(persistence.stored.lock().unwrap().is_empty());
+    drop(binding);
+    drop(removal.await);
+}
+
+#[tokio::test]
 async fn asset_lock_build_persists_funding_account_used_index() {
     let (manager, signer, persistence) =
         funded_asset_lock_manager(Arc::new(AlwaysRejectedBroadcaster)).await;
@@ -1181,8 +1213,8 @@ async fn rejected_asset_lock_broadcast_untracks_row_and_releases_reservation() {
     assert_matches!(result, Err(PlatformWalletError::TransactionBroadcast(_)));
 
     {
-        let wm = manager.wallet_manager.read().await;
-        let (_, info) = wm.get_wallet_and_info(&manager.wallet_id).unwrap();
+        let wm = manager.core.wallet_manager.read().await;
+        let (_, info) = wm.get_wallet_and_info(&manager.core.wallet_id).unwrap();
         assert!(
             info.tracked_asset_locks.is_empty(),
             "rejected lock must be untracked, got {:?}",
@@ -1213,8 +1245,8 @@ async fn ambiguous_asset_lock_broadcast_keeps_reservation_and_built_row() {
     );
 
     {
-        let wm = manager.wallet_manager.read().await;
-        let (_, info) = wm.get_wallet_and_info(&manager.wallet_id).unwrap();
+        let wm = manager.core.wallet_manager.read().await;
+        let (_, info) = wm.get_wallet_and_info(&manager.core.wallet_id).unwrap();
         assert_eq!(info.tracked_asset_locks.len(), 1);
         let lock = info.tracked_asset_locks.values().next().unwrap();
         assert_eq!(lock.status, AssetLockStatus::Built);
@@ -1292,7 +1324,7 @@ async fn rejected_broadcast_racing_concurrent_resume_keeps_row_and_reservation()
 
     {
         let wm = wallet_manager.read().await;
-        let (_, info) = wm.get_wallet_and_info(&manager.wallet_id).unwrap();
+        let (_, info) = wm.get_wallet_and_info(&manager.core.wallet_id).unwrap();
         assert_eq!(info.tracked_asset_locks.len(), 1);
         let lock = info.tracked_asset_locks.values().next().unwrap();
         assert_eq!(lock.status, AssetLockStatus::Broadcast);
@@ -1486,7 +1518,7 @@ async fn concurrent_invitation_builds_cannot_roll_back_the_used_index_snapshot()
 
     loop {
         let regressed = persistence.pool_stores_seen.load(Ordering::SeqCst) >= 2;
-        let serialized = manager.build_serial_gate.load(Ordering::SeqCst) >= 2;
+        let serialized = manager.operations.build_serial_gate.load(Ordering::SeqCst) >= 2;
         if regressed || serialized {
             break;
         }
@@ -1787,8 +1819,8 @@ async fn should_keep_the_inputs_of_an_abandoned_shielded_funding_whose_removal_i
         .next()
         .unwrap();
     {
-        let wm = manager.wallet_manager.read().await;
-        let (_, info) = wm.get_wallet_and_info(&manager.wallet_id).unwrap();
+        let wm = manager.core.wallet_manager.read().await;
+        let (_, info) = wm.get_wallet_and_info(&manager.core.wallet_id).unwrap();
         assert!(info.generation.in_broadcast_conflict(&unsent).is_some());
     }
 
@@ -1967,8 +1999,8 @@ async fn broadcast_half_leaves_broadcast_row_and_flushed_pool() {
         .unwrap();
 
     {
-        let wm = manager.wallet_manager.read().await;
-        let (_, info) = wm.get_wallet_and_info(&manager.wallet_id).unwrap();
+        let wm = manager.core.wallet_manager.read().await;
+        let (_, info) = wm.get_wallet_and_info(&manager.core.wallet_id).unwrap();
         let lock = info.tracked_asset_locks.get(&out_point).unwrap();
         assert_eq!(lock.status, AssetLockStatus::Broadcast);
     }
@@ -2092,7 +2124,7 @@ async fn pooled_asset_lock_spans_the_standard_families() {
         .await
         .unwrap();
 
-    let wm = manager.wallet_manager.read().await;
+    let wm = manager.core.wallet_manager.read().await;
     let (_, info) = wm.get_wallet_and_info(&wallet_id).unwrap();
     let tracked = info.tracked_asset_locks.get(&out_point).unwrap();
     assert!(
@@ -2123,7 +2155,7 @@ async fn pooled_asset_lock_spends_dashpay_contact_funds() {
         .await
         .unwrap();
 
-    let wm = manager.wallet_manager.read().await;
+    let wm = manager.core.wallet_manager.read().await;
     let (_, info) = wm.get_wallet_and_info(&wallet_id).unwrap();
     let tracked = info.tracked_asset_locks.get(&out_point).unwrap();
     assert!(tracked.transaction.input.len() >= 2);
@@ -2142,7 +2174,7 @@ async fn rejected_pooled_broadcast_releases_every_contributing_account() {
     let rejected = manager.prove_registration(1_000_000, &signer).await;
     assert_matches!(rejected, Err(PlatformWalletError::TransactionBroadcast(_)));
     {
-        let wm = manager.wallet_manager.read().await;
+        let wm = manager.core.wallet_manager.read().await;
         let (_, info) = wm.get_wallet_and_info(&wallet_id).unwrap();
         assert!(info.tracked_asset_locks.is_empty());
     }
@@ -2593,8 +2625,8 @@ async fn cancelling_after_observing_local_proof_keeps_cleanup_excluded() {
         Arc::clone(&persistence),
     )
     .await;
-    let wallet_manager = Arc::clone(&manager.wallet_manager);
-    let wallet_id = manager.wallet_id;
+    let wallet_manager = Arc::clone(&manager.core.wallet_manager);
+    let wallet_id = manager.core.wallet_id;
 
     let build = async { manager.prove_registration(1_000_000, &signer).await };
     let coordinator = async {
@@ -2674,7 +2706,8 @@ async fn a_released_dispatch_claim_lets_the_cleanup_remove_the_row() {
         funded_asset_lock_manager(Arc::new(AlwaysMaybeSentBroadcaster)).await;
 
     let _ = manager.prove_registration(1_000_000, &signer).await;
-    let out_point = the_only_tracked_outpoint(&manager.wallet_manager, manager.wallet_id).await;
+    let out_point =
+        the_only_tracked_outpoint(&manager.core.wallet_manager, manager.core.wallet_id).await;
 
     let first = manager.claim_resume_dispatch(out_point);
     let second = manager.claim_resume_dispatch(out_point);
@@ -2697,8 +2730,8 @@ async fn a_released_dispatch_claim_lets_the_cleanup_remove_the_row() {
         .await
         .removed
         .contains(&out_point));
-    let wm = manager.wallet_manager.read().await;
-    let (_, info) = wm.get_wallet_and_info(&manager.wallet_id).unwrap();
+    let wm = manager.core.wallet_manager.read().await;
+    let (_, info) = wm.get_wallet_and_info(&manager.core.wallet_id).unwrap();
     assert!(!info.tracked_asset_locks.contains_key(&out_point));
 }
 
@@ -2788,7 +2821,7 @@ async fn should_wallet_drain_release_only_the_last_matching_prebuild_registratio
     );
     let _retry = manager.register_wallet_drain_operation(operation.clone());
     assert_eq!(manager.begin_wallet_drain(&operation).await.unwrap(), None);
-    assert_eq!(manager.broadcaster.calls(), 0);
+    assert_eq!(manager.core.broadcaster.calls(), 0);
 }
 
 #[tokio::test]
@@ -2826,7 +2859,7 @@ async fn should_wallet_drain_retry_after_prebuild_load_failure() {
         let _registration = manager.register_wallet_drain_operation(retry.clone());
         assert_eq!(manager.begin_wallet_drain(&retry).await.unwrap(), None);
     }
-    assert_eq!(manager.broadcaster.calls(), 0);
+    assert_eq!(manager.core.broadcaster.calls(), 0);
     assert!(manager.list_tracked_locks().await.is_empty());
 }
 
@@ -2880,7 +2913,7 @@ async fn should_wallet_drain_pool_standard_families_without_change() {
         second.snapshot().state,
         super::AssetLockOperationState::NotSent
     );
-    assert_eq!(manager.broadcaster.calls(), 1);
+    assert_eq!(manager.core.broadcaster.calls(), 1);
     assert!(manager.consume_asset_lock(&outpoint).await.is_err());
     assert_eq!(
         manager
@@ -2951,7 +2984,7 @@ async fn should_wallet_drain_refuse_101_inputs_before_dispatch_and_allow_100() {
                 result.as_ref().unwrap_err().payment_delivery(),
                 crate::PaymentDelivery::NotSent
             );
-            assert_eq!(manager.broadcaster.calls(), 0);
+            assert_eq!(manager.core.broadcaster.calls(), 0);
             assert!(manager.list_tracked_locks().await.is_empty());
         } else {
             result.as_ref().unwrap();
@@ -3016,11 +3049,11 @@ async fn should_refuse_a_fixed_amount_lock_over_100_inputs_before_dispatch() {
                 max: 100,
                 resumed: false,
             }) if count > 100);
-    assert_eq!(manager.broadcaster.calls(), 0);
+    assert_eq!(manager.core.broadcaster.calls(), 0);
     assert!(manager.list_tracked_locks().await.is_empty());
     let retry = broadcast_exact_registration_lock(&manager, &signer, 50_000_000, 33).await;
     retry.as_ref().unwrap();
-    assert_eq!(manager.broadcaster.calls(), 1);
+    assert_eq!(manager.core.broadcaster.calls(), 1);
 }
 
 #[tokio::test]
@@ -3038,7 +3071,7 @@ async fn should_reuse_the_funding_index_after_repeated_input_cap_refusals() {
 
     let retry = broadcast_exact_registration_lock(&manager, &signer, 50_000_000, 48).await;
     let (path, _) = retry.unwrap();
-    assert_eq!(manager.broadcaster.calls(), 1);
+    assert_eq!(manager.core.broadcaster.calls(), 1);
     assert_eq!(
         path.into_iter().last(),
         Some(&ChildNumber::Normal(ChildIndex::ZERO))
@@ -3059,8 +3092,8 @@ async fn should_hand_back_only_the_refused_funding_index() {
     );
 
     {
-        let wm = manager.wallet_manager.read().await;
-        let info = wm.info(&manager.wallet_id);
+        let wm = manager.core.wallet_manager.read().await;
+        let info = wm.info(&manager.core.wallet_id);
         let account = info
             .core_wallet
             .accounts
@@ -3097,7 +3130,7 @@ async fn should_broadcast_a_fixed_amount_lock_of_exactly_100_inputs() {
     let result = broadcast_exact_registration_lock(&manager, &signer, 98_000_000, 50).await;
 
     result.as_ref().unwrap();
-    assert_eq!(manager.broadcaster.calls(), 1);
+    assert_eq!(manager.core.broadcaster.calls(), 1);
     let locks = manager.list_tracked_locks().await;
     assert_eq!(locks[0].transaction.input.len(), 100);
 }
@@ -3197,7 +3230,7 @@ async fn should_checkpoint_drain_before_post_build_cancellation() {
                 )))));
     }
     assert_eq!(persistence.flushes.load(Ordering::SeqCst), 2);
-    assert_eq!(manager.broadcaster.calls(), 0);
+    assert_eq!(manager.core.broadcaster.calls(), 0);
     drop(future);
     drop(registration);
     drop(blocker);
@@ -3227,7 +3260,7 @@ async fn should_checkpoint_drain_before_post_build_cancellation() {
         !matches!(result, Err(PlatformWalletError::AssetLockNotTracked(_))),
         "{result:?}"
     );
-    assert_eq!(manager.broadcaster.calls(), 1);
+    assert_eq!(manager.core.broadcaster.calls(), 1);
     let locks = manager.list_tracked_locks().await;
     assert_eq!(locks.len(), 1);
     assert_eq!(locks[0].out_point, outpoint);
@@ -3493,10 +3526,11 @@ async fn should_report_a_wallet_drain_lock_before_its_row_is_stored() {
     let seen = Mutex::new(Vec::new());
     let observer = |out_point: OutPoint| {
         let tracked = manager
+            .core
             .wallet_manager
             .try_read()
             .expect("the build holds no wallet-manager lock while observing")
-            .get_wallet_and_info(&manager.wallet_id)
+            .get_wallet_and_info(&manager.core.wallet_id)
             .is_some_and(|(_, info)| info.tracked_asset_locks.contains_key(&out_point));
         let stored = persistence.stored_outpoints().contains(&out_point)
             || !persistence.failed_lock_stores.lock().unwrap().is_empty();
@@ -3831,8 +3865,8 @@ async fn should_hold_the_lock_when_the_proof_half_fails_after_the_broadcast() {
         .await
         .unwrap();
     let transaction = {
-        let wm = manager.wallet_manager.read().await;
-        let (_, info) = wm.get_wallet_and_info(&manager.wallet_id).unwrap();
+        let wm = manager.core.wallet_manager.read().await;
+        let (_, info) = wm.get_wallet_and_info(&manager.core.wallet_id).unwrap();
         info.tracked_asset_locks[&out_point].transaction.clone()
     };
     *persistence.record.lock().unwrap() = Some(TransactionRecord::new(

@@ -1,5 +1,6 @@
 //! Identity registration and top-up flows.
 
+use crate::WalletResult;
 use std::collections::BTreeMap;
 
 use dashcore::OutPoint;
@@ -103,7 +104,7 @@ impl IdentityWallet {
         asset_lock_signer: &AS,
         key_seed: Option<IdentityKeySeedResolver<'_>>,
         settings: Option<PutSettings>,
-    ) -> Result<Identity, PlatformWalletError>
+    ) -> WalletResult<Identity>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
@@ -146,7 +147,7 @@ impl IdentityWallet {
                 {
                     let checked = async {
                         let network_version =
-                            refuse_keys_the_network_refuses_now(&self.sdk, keys_map.values())
+                            refuse_keys_the_network_refuses_now(&self.core.sdk, keys_map.values())
                                 .await?;
                         refuse_a_lock_below_the_keys_minimum(
                             amount_duffs,
@@ -166,7 +167,7 @@ impl IdentityWallet {
             }
             _ => {
                 let network_version =
-                    refuse_keys_the_network_refuses_now(&self.sdk, keys_map.values()).await?;
+                    refuse_keys_the_network_refuses_now(&self.core.sdk, keys_map.values()).await?;
                 funding = refuse_funding_below_the_keys_minimum(
                     funding,
                     keys_map.values(),
@@ -222,11 +223,11 @@ impl IdentityWallet {
         let identity = self
             .asset_locks
             .with_funded_lock(tracked_out_point, async {
-                // Again before submitting, at the version the network proves now: waiting for
-                // the lock's proof may have taken it across an upgrade. A refusal here, the
-                // version not being provable included, leaves the lock held for a resume.
-                refuse_keys_the_network_refuses_now(&self.sdk, placeholder.public_keys().values())
-                    .await?;
+                refuse_keys_the_network_refuses_now(
+                    &self.core.sdk,
+                    placeholder.public_keys().values(),
+                )
+                .await?;
                 let (submit_result, effective_proof) = self
                     .asset_locks
                     .submit_with_chain_lock_fallback(
@@ -236,7 +237,7 @@ impl IdentityWallet {
                         "identity registration",
                         |proof, s| {
                             placeholder.put_to_platform_and_wait_for_response_with_signer(
-                                &self.sdk,
+                                &self.core.sdk,
                                 proof,
                                 &path,
                                 asset_lock_signer,
@@ -292,12 +293,12 @@ impl IdentityWallet {
         // re-sync; see `IdentityManager::record_new_identity`. This mirrors
         // `register_from_addresses` Step 3.
         {
-            let mut wm = self.wallet_manager.write().await;
-            match wm.get_wallet_info_mut(&self.wallet_id) {
+            let mut wm = self.core.wallet_manager.write().await;
+            match wm.get_wallet_info_mut(&self.core.wallet_id) {
                 Some(info) => info.identity_manager.record_new_identity(
                     identity.clone(),
                     identity_index,
-                    self.wallet_id,
+                    self.core.wallet_id,
                     NewIdentityKeyOrigin::DerivedAtKeyId { seed_verified },
                     "register_identity_with_funding",
                     &self.persister,
@@ -333,7 +334,7 @@ fn keys_minimum_duffs<'a>(
     keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
     network_version: u32,
     user_fee_increase: UserFeeIncrease,
-) -> Result<u64, PlatformWalletError> {
+) -> WalletResult<u64> {
     Ok(
         identity_funding_minimum(keys, network_version, user_fee_increase)?
             .div_ceil(CREDITS_PER_DUFF),
@@ -345,7 +346,7 @@ fn refuse_funding_below_the_keys_minimum<'a>(
     keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
     network_version: u32,
     user_fee_increase: UserFeeIncrease,
-) -> Result<AssetLockFunding, PlatformWalletError> {
+) -> WalletResult<AssetLockFunding> {
     let minimum_duffs = keys_minimum_duffs(keys, network_version, user_fee_increase)?;
     let raised = |floor: Option<u64>| Some(floor.unwrap_or(0).max(minimum_duffs));
     match funding {
@@ -383,7 +384,7 @@ fn refuse_a_lock_below_the_keys_minimum<'a>(
     keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
     network_version: u32,
     user_fee_increase: UserFeeIncrease,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     let minimum_duffs = keys_minimum_duffs(keys, network_version, user_fee_increase)?;
     if amount_duffs < minimum_duffs {
         return Err(PlatformWalletError::IdentityFundingBelowMinimum {
@@ -417,13 +418,13 @@ impl IdentityWallet {
         funding: AssetLockFunding,
         asset_lock_signer: &AS,
         settings: Option<PutSettings>,
-    ) -> Result<u64, PlatformWalletError>
+    ) -> WalletResult<u64>
     where
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
         let (identity, identity_index) = {
-            let wm = self.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
+            let wm = self.core.wallet_manager.read().await;
+            let info = wm.get_wallet_info(&self.core.wallet_id).ok_or_else(|| {
                 PlatformWalletError::WalletNotFound(
                     "Wallet info not found in wallet manager".to_string(),
                 )
@@ -487,7 +488,7 @@ impl IdentityWallet {
                         "identity top-up",
                         |proof, s| {
                             identity.top_up_identity_with_signer_with_metadata(
-                                &self.sdk,
+                                &self.core.sdk,
                                 proof,
                                 &path,
                                 asset_lock_signer,
@@ -519,8 +520,8 @@ impl IdentityWallet {
         // The stale local balance self-heals on the next identity
         // re-sync. Same posture as register's Step 4.
         {
-            let mut wm = self.wallet_manager.write().await;
-            match wm.get_wallet_info_mut(&self.wallet_id) {
+            let mut wm = self.core.wallet_manager.write().await;
+            match wm.get_wallet_info_mut(&self.core.wallet_id) {
                 Some(info) => {
                     if let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) {
                         new_balance = managed.persist_confirmed_balance(
