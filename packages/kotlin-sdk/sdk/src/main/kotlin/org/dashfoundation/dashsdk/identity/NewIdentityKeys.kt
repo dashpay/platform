@@ -164,40 +164,63 @@ class NewIdentityKeySet(
          * and on a failure zeroes every private key already copied out.
          */
         internal fun decode(identityIndex: Int, blob: ByteArray): NewIdentityKeySet {
+            val decoded = decodeBlob(blob, WHAT)
+            return NewIdentityKeySet(
+                identityIndex = identityIndex,
+                keys = decoded.keys,
+                fundingMinimumCredits = decoded.fundingMinimumCredits,
+                takesClassicalDashPayKeys = decoded.takesClassicalDashPayKeys,
+            )
+        }
+
+        /** The fields of a key blob, its keys owning their private keys. */
+        internal class DecodedKeys(
+            val fundingMinimumCredits: Long,
+            val takesClassicalDashPayKeys: Boolean,
+            val keys: List<NewIdentityKey>,
+        )
+
+        /**
+         * Decodes a blob in the layout [decode] documents, the one
+         * `IdentityNative.newIdentityKeys` and `IdentityNative.keyExchangeKeys`
+         * share, naming it [what] in its errors. Strict, and wipes [blob] and
+         * the private keys already copied out, as [decode] says.
+         */
+        internal fun decodeBlob(blob: ByteArray, what: String): DecodedKeys {
             val decoded = ArrayList<NewIdentityKey>()
             try {
-                val reader = BlobReader(blob, WHAT)
+                val reader = BlobReader(blob, what)
                 val fundingMinimumCredits = reader.u64()
                 val takesClassicalDashPayKeys = when (val takes = reader.u8()) {
                     0 -> false
                     1 -> true
                     else -> throw DashSdkError.SerializationError(
-                        "$WHAT: the classical DashPay pair byte is $takes, not 0 or 1",
+                        "$what: the classical DashPay pair byte is $takes, not 0 or 1",
                     )
                 }
                 repeat(reader.count()) {
                     val keyId = reader.u32()
                     if (keyId > Int.MAX_VALUE) {
-                        throw DashSdkError.SerializationError("$WHAT: key id $keyId does not fit an Int")
+                        throw DashSdkError.SerializationError("$what: key id $keyId does not fit an Int")
                     }
                     val keyType = reader.u8().let { value ->
                         KeyType.entries.firstOrNull { it.ffiValue == value }
-                            ?: throw DashSdkError.SerializationError("$WHAT: unknown key type $value")
+                            ?: throw DashSdkError.SerializationError("$what: unknown key type $value")
                     }
                     val purpose = reader.u8().let { value ->
                         KeyPurpose.entries.firstOrNull { it.ffiValue == value }
-                            ?: throw DashSdkError.SerializationError("$WHAT: unknown purpose $value")
+                            ?: throw DashSdkError.SerializationError("$what: unknown purpose $value")
                     }
                     val securityLevel = reader.u8().let { value ->
                         SecurityLevel.entries.firstOrNull { it.ffiValue == value }
-                            ?: throw DashSdkError.SerializationError("$WHAT: unknown security level $value")
+                            ?: throw DashSdkError.SerializationError("$what: unknown security level $value")
                     }
                     val publicKey = reader.shortBytes()
-                    val derivationPath = strictUtf8(reader.shortBytes(), "a derivation path")
+                    val derivationPath = strictUtf8(reader.shortBytes(), "a derivation path", what)
                     val privateKey = reader.shortBytes()
                     var owned = false
                     try {
-                        val contractBounds = contractBounds(reader)
+                        val contractBounds = contractBounds(reader, what)
                         decoded += NewIdentityKey(
                             keyId = keyId.toInt(),
                             keyType = keyType,
@@ -214,12 +237,7 @@ class NewIdentityKeySet(
                     }
                 }
                 reader.finish()
-                return NewIdentityKeySet(
-                    identityIndex = identityIndex,
-                    keys = decoded,
-                    fundingMinimumCredits = fundingMinimumCredits,
-                    takesClassicalDashPayKeys = takesClassicalDashPayKeys,
-                )
+                return DecodedKeys(fundingMinimumCredits, takesClassicalDashPayKeys, decoded)
             } catch (failure: Throwable) {
                 decoded.forEach { it.privateKey.fill(0) }
                 throw failure
@@ -229,27 +247,27 @@ class NewIdentityKeySet(
         }
 
         /** A row's contract bounds, as the JNI export writes them after the private key. */
-        private fun contractBounds(reader: BlobReader): ContractBounds? =
+        private fun contractBounds(reader: BlobReader, what: String): ContractBounds? =
             when (val kind = reader.u8()) {
                 0 -> null
                 1 -> ContractBounds.SingleContract(reader.fixed(32))
                 2 -> ContractBounds.SingleContractDocumentType(
                     contractId = reader.fixed(32),
-                    documentTypeName = strictUtf8(reader.shortBytes(), "a contract bounds document type"),
+                    documentTypeName = strictUtf8(reader.shortBytes(), "a contract bounds document type", what),
                 )
                 3 -> ContractBounds.ContractGroup(reader.fixed(32))
-                else -> throw DashSdkError.SerializationError("$WHAT: unknown contract bounds kind $kind")
+                else -> throw DashSdkError.SerializationError("$what: unknown contract bounds kind $kind")
             }
 
         /** [bytes] as UTF-8, refusing malformed input instead of replacing it. */
-        private fun strictUtf8(bytes: ByteArray, field: String): String = try {
+        private fun strictUtf8(bytes: ByteArray, field: String, what: String): String = try {
             Charsets.UTF_8.newDecoder()
                 .onMalformedInput(CodingErrorAction.REPORT)
                 .onUnmappableCharacter(CodingErrorAction.REPORT)
                 .decode(ByteBuffer.wrap(bytes))
                 .toString()
         } catch (e: CharacterCodingException) {
-            throw DashSdkError.SerializationError("$WHAT: $field is not UTF-8", e)
+            throw DashSdkError.SerializationError("$what: $field is not UTF-8", e)
         }
     }
 }
