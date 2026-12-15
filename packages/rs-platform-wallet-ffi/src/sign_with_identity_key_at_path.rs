@@ -33,10 +33,12 @@ use crate::unwrap_result_or_return;
 
 /// Whether [`dash_sdk_sign_with_identity_key_at_path_with_resolver`] signs for
 /// identity keys of `key_type`: the two ECDSA forms and the post-quantum
-/// signature types, `0`, `2`, `5`, `8`, `9` and `12`
-/// (`signs_with_derived_identity_key`). A byte that is no key type answers
-/// `false`, and so does a type the wallet derives but does not sign with
-/// (EdDSA, ML-KEM, `ECDSA_P384`, `ML_DSA_65_ECDSA_P384`).
+/// signature types, `0`, `2`, `5`, `8`, `9`, `11` and `12`
+/// (`signs_with_derived_identity_key`, which follows dpp's
+/// `KeyType::signs_with_private_key`; `ML_DSA_65_ECDSA_P384`, 11, signs from
+/// its 80 byte private key). A byte that is no key type answers `false`, and
+/// so does a type the wallet derives but does not sign with (EdDSA, the ML-KEM
+/// types, `ML_KEM_768_ECDH_P384` included, and `ECDSA_P384`).
 ///
 /// For a preflight (a `canSign` check) that has no data to sign. Agrees with
 /// the sign export for every byte: it refuses exactly the types this answers
