@@ -46,17 +46,29 @@
 //!   still takes new documents. This is how a wallet that lost its saved spends (restored from
 //!   its seed, or cleared) finds an exchange that was appended.
 //! - **That reading is held to proved counts.** It is trusted only when every bucket of the
-//!   writer is read up to a count the send proves itself, at a block no older than the one
-//!   the wallet's last key exchange payment settled in. A node that is behind, or a page that
-//!   came back short, refuses the send instead of letting it through.
+//!   writer is read up to a count the send proves itself, at a block no older than the latest
+//!   one a payment of the wallet's was proved settled at. A node that is behind, or a page
+//!   that came back short, refuses the send instead of letting it through.
 //!
-//! One window remains. The block a payment settled in is kept in memory. A wallet restarted
-//! after a payment settled and before the nodes it reads from show the entry, about a block,
-//! has neither a saved spend nor the entry, and a send repeated in that window pays again.
-//! Closing it takes a record that outlives the process, which this module does not keep.
-//! Likewise a payment still waiting in a mempool when the wallet is restored from its seed on
-//! another device shows nowhere. In each case the cost is one more fee and one redundant,
-//! valid exchange.
+//! The block a payment settled in comes from two places. A send keeps the block its own
+//! payment settled in, in memory. The shielded store keeps, across restarts, the block of the
+//! latest scan that marked notes spent, which is what settles a payment a send did not see
+//! settle. The send only reads the store's.
+//!
+//! That height moves with every shielded scan that reads actions, so a send can be refused
+//! with [`PlatformWalletError::KeyExchangeScanBehind`] whenever the node serving its counts is
+//! behind the wallet's shielded scan. It is retryable, and a host must be ready to retry it.
+//!
+//! What remains, each costing one more fee and one redundant, valid exchange:
+//!
+//! - A wallet restarted right after a send's payment settled, before its shielded scan has
+//!   read that block, has neither a saved spend nor a floor.
+//! - A payment still waiting in a mempool when the wallet is restored from its seed on another
+//!   device, or after its shielded store was cleared, shows nowhere.
+//! - The reader stops quietly on a page short of a count it has read, which the recount above
+//!   catches only when it is at least as recent as the reader's own count. The reader
+//!   reporting what it counted and was not served is the read side's change, and the send
+//!   refuses on that report once it has it.
 
 use std::collections::BTreeSet;
 
@@ -455,10 +467,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     ///   31 buckets is read up to its count. A page that came back short of a count, from a
     ///   node behind the one that counted, shows here.
     /// - Those counts are proved recently ([`KEY_EXCHANGE_SEND_MAX_PROOF_AGE_MS`]) and at a
-    ///   block no older than `settled_at_height`, the block the wallet's last key exchange
-    ///   payment settled in (0 when it made none since it started). An entry that payment
-    ///   appended is in counts proved at or after that block, so a reading held to them has
-    ///   passed it.
+    ///   block no older than `settled_at_height`, the latest block a payment that may have
+    ///   appended an exchange of the wallet's was proved settled at (0 when none is known).
+    ///   An entry such a payment appended is in counts proved at or after that block, so a
+    ///   reading held to them has passed it. Counts of an earlier block are read once more.
     ///
     /// The recipient is read for the keys the kept exchanges were written to only, proved, and
     /// only when the wallet keeps an exchange with it. That read must be of a block at or
@@ -493,11 +505,20 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 entries_left: report.deferred_entries,
             });
         }
-        // The reading is held to counts the send proves itself, after the reader is done
-        let (counts, counted_at) = identities
+        // The reading is held to counts the send proves itself, after the reader is done. A
+        // node may serve them from the block before the one the last payment settled in: it
+        // is asked once more, then the send is refused
+        let mut counted = identities
             .bucket_counts()
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
+        if counted.1.height < settled_at_height {
+            counted = identities
+                .bucket_counts()
+                .await
+                .map_err(PlatformWalletError::before_dispatch)?;
+        }
+        let (counts, counted_at) = counted;
         if too_far_from(now(), counted_at.time_ms) || counted_at.height < settled_at_height {
             return Err(PlatformWalletError::KeyExchangeScanBehind { entries_left: 0 });
         }

@@ -555,8 +555,11 @@ pub struct PlatformWallet {
     /// was proved settled at, since this process started: 0 before the first.
     /// A later send trusts its reading of the key exchange buckets only when
     /// it is held to counts proved at or after this block, which hold the
-    /// entry that payment appended ([`Self::send_key_exchange`]). `Arc` so
-    /// cloned wallet handles share it.
+    /// entry that payment appended ([`Self::send_key_exchange`]). It is lost
+    /// when the process ends; the shielded store keeps, across restarts, the
+    /// height of a payment its scan settled
+    /// (`Self::key_exchange_settled_floor`). `Arc` so cloned wallet handles
+    /// share it.
     #[cfg(feature = "shielded")]
     key_exchange_settled_at_height: Arc<AtomicU64>,
     /// Test seam: while set, a shielded fund-from-asset-lock proof of this
@@ -4332,11 +4335,23 @@ impl PlatformWallet {
     /// step 3 once the entry is in its bucket.
     ///
     /// Two cases are not covered, and cost one more fee each. A wallet
-    /// restarted after a payment settled and before the nodes it reads show
-    /// the entry (about a block) has neither a saved spend nor the entry. And
-    /// a payment still waiting in a mempool when the wallet is restored from
+    /// restarted right after a send's payment settled, before its shielded
+    /// scan has read that block, has neither a saved spend nor a floor. And a
+    /// payment still waiting in a mempool when the wallet is restored from
     /// its seed elsewhere, or after its shielded store was cleared, shows
     /// nowhere.
+    ///
+    /// # `KeyExchangeScanBehind` is to be retried
+    ///
+    /// Step 3 holds the wallet's reading of the buckets to counts proved at
+    /// or after the latest block its shielded scan marked notes spent at, or
+    /// one of its own key exchange payments settled in. That block moves with
+    /// every shielded scan that reads actions. So this send can return
+    /// [`PlatformWalletError::KeyExchangeScanBehind`] whenever the node that
+    /// serves its counts is behind the wallet's own shielded scan, also when
+    /// the wallet wrote no exchange lately. The counts are read once more
+    /// first (the SDK picks a node for each read). The error is retryable and
+    /// nothing was paid: a host must be ready to call again.
     ///
     /// # Lock ordering
     ///
@@ -4463,6 +4478,7 @@ impl PlatformWallet {
             .identity
             .read_key_exchange_writer(identities, initiator_id, &now_ms)
             .await?;
+        let settled_at_height = self.key_exchange_settled_floor(coordinator).await?;
         self.identity
             .refuse_established_key_exchange(
                 exchanges,
@@ -4472,7 +4488,7 @@ impl PlatformWallet {
                 initiator_id,
                 recipient_id,
                 &now_ms,
-                self.key_exchange_settled_at_height.load(Ordering::Acquire),
+                settled_at_height,
             )
             .await?;
         let KeyExchangeToSend { entry, sent } = self
@@ -4496,6 +4512,42 @@ impl PlatformWallet {
             .identity
             .key_exchange_send_outcome(exchanges, crypto, initiator_id, sent)
             .await)
+    }
+
+    /// The block a send's reading of the key exchange buckets must have
+    /// reached: the latest block a payment that may have appended an exchange
+    /// of this wallet's was proved settled at. Counts proved at or after it
+    /// hold that entry.
+    ///
+    /// It is the later of two heights. One is kept in memory by this wallet's
+    /// own sends, from the result of each payment, until the process ends.
+    /// The other is the store's (`ShieldedStore::spend_scan_height`), kept
+    /// across restarts: the height of the latest scan that marked notes
+    /// spent, which is what drops the saved record of a payment whose result
+    /// a send did not see. The send only reads it: the shielded scan owns
+    /// that height, and the token sweep reads it too.
+    ///
+    /// So a payment settled by the shielded sync leaves a floor that outlives
+    /// the process, and one settled under a send leaves one until the process
+    /// ends. What neither covers: a restart right after a send's payment
+    /// settled, before the shielded scan has read that block.
+    ///
+    /// The store's height rises with every scan that reads a block with
+    /// shielded actions, not only with key exchange payments. So a send can
+    /// be refused, retryably, whenever the node that serves its counts is
+    /// behind the wallet's own shielded scan.
+    #[cfg(feature = "shielded")]
+    async fn key_exchange_settled_floor(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+    ) -> Result<u64, PlatformWalletError> {
+        let kept = coordinator
+            .store()
+            .read()
+            .await
+            .spend_scan_height()
+            .map_err(|e| PlatformWalletError::from(e).before_dispatch())?;
+        Ok(kept.max(self.key_exchange_settled_at_height.load(Ordering::Acquire)))
     }
 
     /// The `keyExchange` entries of the spends from this wallet's notes that
