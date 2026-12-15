@@ -4,7 +4,9 @@
 //! `fullfsync` on: a record that returned stored survives a power loss. The
 //! file holds signed transitions and no key material.
 
-use std::fs::File;
+use std::fs::{File, OpenOptions};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -149,9 +151,29 @@ impl SqliteOutboxStore {
         let path = canonical_store_path(requested).map_err(refused)?;
         let owner_lock = lock_owner(&path).map_err(refused)?;
 
+        // SQLite gives its journal files the mode of the database file.
+        create_owner_only(&path).map_err(|error| {
+            OutboxStoreError::Storage(format!("create {}: {error}", requested.display()))
+        })?;
         let mut conn = Connection::open(&path).map_err(storage("open sqlite"))?;
         conn.busy_timeout(BUSY_TIMEOUT)
             .map_err(storage("set busy timeout"))?;
+        // Before anything is changed in it: a database that holds tables and
+        // is not a pending operation store is somebody else's file.
+        let (tables, own): (i64, i64) = conn
+            .query_row(
+                "SELECT count(*), coalesce(sum(name = 'outbox_meta'), 0)
+                 FROM sqlite_master WHERE type = 'table'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(storage("read schema"))?;
+        if tables > 0 && own == 0 {
+            return Err(OutboxStoreError::Storage(format!(
+                "{} is a database of something else, not a pending operation store",
+                requested.display()
+            )));
+        }
         // `fullfsync` makes the sync an `F_FULLFSYNC` on Apple platforms,
         // where a plain `fsync` does not flush the drive's own cache.
         for (pragma, value) in [
@@ -726,4 +748,14 @@ impl OutboxStore for SqliteOutboxStore {
             .map_err(storage("purge operations"))
         })
     }
+}
+
+/// Create the file at `path`, when there is none, readable and writable by
+/// its owner alone: it holds wallet ids and signed transitions.
+fn create_owner_only(path: &Path) -> std::io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.append(true).create(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    options.open(path).map(|_| ())
 }

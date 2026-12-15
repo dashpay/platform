@@ -392,12 +392,16 @@ impl PendingOperation {
         Ok(())
     }
 
-    /// Whether the record may be withdrawn: nothing final is known of it.
-    /// Withdrawing a dispatched record is the caller's claim that no dispatch
-    /// was ever sent.
+    /// Whether the record may be withdrawn: nothing final is known of it,
+    /// and it was never rebroadcast. Withdrawing a dispatched record is the
+    /// first send's claim that none of its dispatches was sent, which says
+    /// nothing of a rebroadcast's.
     pub(crate) fn check_withdraw(&self) -> Result<(), NotAllowed> {
         if self.state.is_final() {
             return Err(self.refuse("withdrawing"));
+        }
+        if self.rebroadcasts > 0 {
+            return Err(self.refuse("withdrawing after a rebroadcast"));
         }
         Ok(())
     }

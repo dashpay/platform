@@ -130,6 +130,11 @@ impl Outbox {
     /// `wait` is the proof of the result wait, when the caller has one. The
     /// record is closed only once its outcome is durably in the wallet's
     /// state.
+    ///
+    /// It takes the wallet's generation payment guard itself. The caller
+    /// must not hold it, the one it passed to [`Self::send_recorded`]
+    /// included: a teardown queued between the two would wait for the
+    /// caller's, and this one for the teardown.
     pub(crate) async fn resolve(
         &self,
         source: &impl OutcomeSource,
@@ -207,11 +212,16 @@ impl Outbox {
             return Err(ResolveError::NotDispatched(id));
         }
         let transition = latest_transition(&record)?;
-        let delivery = broadcast_tracking_delivery(sdk, &transition, None).await;
+        // Noted before the dispatch: from here the first send, should it
+        // still be running and end with nothing sent, cannot withdraw the
+        // record. A record withdrawn first is not found, and nothing is sent.
         self.store()
             .note_rebroadcast(id, now())
-            .map_err(ResolveError::Store)?;
-        Ok(delivery)
+            .map_err(|error| match error {
+                OutboxStoreError::NotFound(id) => ResolveError::NotFound(id),
+                other => ResolveError::Store(other),
+            })?;
+        Ok(broadcast_tracking_delivery(sdk, &transition, None).await)
     }
 
     fn load(

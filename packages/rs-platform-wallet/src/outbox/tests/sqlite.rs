@@ -229,3 +229,49 @@ fn should_not_read_an_attempt_whose_bytes_are_not_the_ones_its_hash_names() {
         Some((gate(1), id))
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn should_create_the_file_for_its_owner_alone() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (_directory, path) = file();
+    let _store = open(&path);
+
+    let mode = std::fs::metadata(&path)
+        .expect("the file")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[test]
+fn should_refuse_a_database_of_something_else_and_leave_it_as_it_was() {
+    let (_directory, path) = file();
+    let other = rusqlite::Connection::open(&path).expect("open");
+    other
+        .execute_batch("CREATE TABLE notes (body TEXT)")
+        .expect("create");
+    drop(other);
+
+    let refused = SqliteOutboxStore::open_path(&path, Network::Testnet);
+
+    assert!(
+        matches!(&refused, Err(OutboxStoreError::Storage(why)) if why.contains("something else")),
+        "{:?}",
+        refused.as_ref().err()
+    );
+    let other = rusqlite::Connection::open(&path).expect("open");
+    let tables: Vec<String> = other
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .expect("prepare")
+        .query_map([], |row| row.get(0))
+        .expect("query")
+        .collect::<Result<_, _>>()
+        .expect("rows");
+    assert_eq!(tables, vec!["notes".to_string()]);
+    let journal: String = other
+        .pragma_query_value(None, "journal_mode", |row| row.get(0))
+        .expect("pragma");
+    assert_eq!(journal, "delete");
+}

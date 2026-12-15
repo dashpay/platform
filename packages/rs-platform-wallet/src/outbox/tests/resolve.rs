@@ -24,7 +24,7 @@ use crate::outbox::record::{
     Attempt, CannotLandReason, DispatchState, LandedBy, OperationId, OperationState,
 };
 use crate::outbox::resolve::{OutcomeSource, Resolution, ResolveError, WaitProof};
-use crate::outbox::store::{InMemoryOutboxStore, OutboxStore};
+use crate::outbox::store::{InMemoryOutboxStore, OutboxStore, OutboxStoreError};
 use crate::outbox::Outbox;
 use crate::test_support::persisters::RecordingPersister;
 use crate::test_support::test_platform_wallet_manager_with;
@@ -694,4 +694,25 @@ async fn should_not_rebroadcast_for_a_wallet_that_was_removed() {
         "{delivery:?}"
     );
     assert!(!fixture.store.calls().contains(&"note_rebroadcast"));
+}
+
+#[tokio::test]
+async fn should_keep_an_operation_a_rebroadcast_may_have_sent_when_the_first_send_sent_nothing() {
+    let fixture = Fixture::new().await;
+    let id = fixture.dispatched(probe(Attribution::Unknown));
+    let (sdk, _port) = sdk_refusing_connections();
+    fixture
+        .outbox
+        .rebroadcast_once(&sdk, &fixture.wallet, id)
+        .await
+        .expect("rebroadcast");
+
+    // What the first send does when none of its own dispatches was sent.
+    let withdrawn = fixture.store.withdraw(id);
+
+    assert!(
+        matches!(withdrawn, Err(OutboxStoreError::NotAllowed { .. })),
+        "{withdrawn:?}"
+    );
+    assert!(fixture.is_open_as(id, OperationState::Dispatched));
 }
