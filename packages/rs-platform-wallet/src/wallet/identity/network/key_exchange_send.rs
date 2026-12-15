@@ -474,8 +474,11 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// ([`PlatformWalletError::KeyExchangeScanBehind`], retryable), never let through:
     ///
     /// - The reader left no entry for a later sync. One it left because the host's secure
-    ///   store did not give the key an exchange's secret is wrapped under refuses the send as
-    ///   [`PlatformWalletError::WalletLocked`] instead, which no retry gets past.
+    ///   store is locked, and did not give the key an exchange's secret is wrapped under,
+    ///   refuses the send as [`PlatformWalletError::WalletLocked`] instead, which no retry
+    ///   gets past. A store that is unlocked and fails to keep a new key fails the reader's
+    ///   sync with its own error, which the send passes on: "unlock" would be the wrong
+    ///   answer to it.
     /// - The reader was served every entry it counted in the writer's 31 buckets
     ///   (`KeyExchangeSyncReport::entries_not_served`). A node behind the one that counted
     ///   serves a page short of the count, and only the reader knows it stopped there.
@@ -525,8 +528,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
         // An exchange the reader opened and could not keep, because the host's secure store
-        // did not give the key its secret is wrapped under: the device is locked. Trying
-        // again does not get past it, unlocking does
+        // is locked and did not give the key its secret is wrapped under. Trying again does
+        // not get past it, unlocking does. A store that failed to keep a new key for another
+        // reason is the sync's own error, passed on above
         if report.wrapping_key_unavailable {
             return Err(PlatformWalletError::WalletLocked);
         }

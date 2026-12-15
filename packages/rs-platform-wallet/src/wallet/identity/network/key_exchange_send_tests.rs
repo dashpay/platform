@@ -1318,7 +1318,9 @@ async fn should_judge_an_exchange_written_to_the_writer_by_its_keys_as_read_now(
 /// The reader keeps an exchange only with its secret wrapped under a key the host's secure
 /// store holds. While that store is locked it leaves the exchange for later, and a send cannot
 /// know what the exchange is: refused as locked, which unlocking gets past and a retry does
-/// not. Unlocked, the exchange is kept and the send is refused for it.
+/// not. A store that is unlocked and fails to keep the key is another matter, and ends the
+/// send with its own error. Unlocked and working, the exchange is kept and the send is
+/// refused for it.
 #[tokio::test]
 async fn should_not_send_while_an_exchange_cannot_be_kept_for_a_locked_store() {
     let alice = Party::new(0xA0, &[(5, 0x45)]);
@@ -1341,7 +1343,27 @@ async fn should_not_send_while_an_exchange_cannot_be_kept_for_a_locked_store() {
     assert!(!locked.is_retryable());
     assert!(book_of(&wallet, &alice.id).await.exchanges().is_empty());
 
+    // An unlocked store that fails to keep a new key is not a locked one: the send ends with
+    // the store's own failure, not with advice to unlock
     crypto.reader.store().locked = false;
+    crypto.reader.store().fails_new_keys = true;
+    let failed = may_write(&wallet, &source, &crypto, &alice, &carol, now)
+        .await
+        .expect_err("the store did not keep a wrapping key");
+    assert!(
+        !matches!(failed, PlatformWalletError::WalletLocked),
+        "{failed:?}"
+    );
+    assert!(
+        failed
+            .to_string()
+            .contains("the store failed to keep the key"),
+        "{failed}"
+    );
+    assert_eq!(failed.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(book_of(&wallet, &alice.id).await.exchanges().is_empty());
+
+    crypto.reader.store().fails_new_keys = false;
     let established = may_write(&wallet, &source, &crypto, &alice, &carol, now)
         .await
         .expect_err("carol's exchange is kept now");
