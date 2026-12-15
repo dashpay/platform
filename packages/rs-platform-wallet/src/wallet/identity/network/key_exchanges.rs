@@ -381,6 +381,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// none for (a new or restored identity): nothing proves yet where an identity's history
     /// in a bucket begins, so none of it is skipped.
     ///
+    /// One sync runs at a time per wallet: a second one waits for the first, and a read of the
+    /// documents written under exchanges waits for it too. A secret's use, a find, and an
+    /// identity's removal or load do not wait.
+    ///
     /// Refused with [`PlatformWalletError::SeedMismatch`] before any row is computed or bucket
     /// read when `crypto` does not resolve this wallet's seed (`verify_seed_binds`): another
     /// seed's keys open nothing, so every entry written to the wallet would be passed over and
@@ -402,7 +406,22 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         self.sync_key_exchanges_from(sdk.as_ref(), crypto).await
     }
 
+    /// [`Self::sync_key_exchanges`] over `source`, holding the wallet's key exchange reads for
+    /// its whole run, so no other sync, nor a read of the documents written under exchanges,
+    /// interleaves with it. A failed or dropped sync releases them.
     pub(crate) async fn sync_key_exchanges_from<C>(
+        &self,
+        source: &dyn KeyExchangeSource,
+        crypto: &C,
+    ) -> Result<KeyExchangeSyncReport, PlatformWalletError>
+    where
+        C: KeyExchangeCryptoProvider + ContactCryptoProvider + Sync,
+    {
+        let _reads = self.generation.lock_key_exchange_reads().await;
+        self.sync_key_exchanges_unlocked(source, crypto).await
+    }
+
+    async fn sync_key_exchanges_unlocked<C>(
         &self,
         source: &dyn KeyExchangeSource,
         crypto: &C,

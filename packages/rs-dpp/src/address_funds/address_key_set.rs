@@ -115,7 +115,7 @@ fn key_type_not_allowed(key_type: KeyType) -> ProtocolError {
 /// The number of bytes the variable-length integer encoding of bincode, which state
 /// transitions are encoded with (`PLATFORM_BINCODE_CONFIG`), takes for the length `len`: one
 /// byte below 251, else a marker byte followed by the length as a `u16`, a `u32` or a `u64`.
-const fn encoded_length_size(len: usize) -> usize {
+pub(crate) const fn encoded_length_size(len: usize) -> usize {
     if len < 251 {
         1
     } else if len <= u16::MAX as usize {

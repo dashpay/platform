@@ -1,18 +1,6 @@
 //! Platform's admission rules for the keys of an identity the wallet is about to register,
 //! checked before the registration costs anything.
 //!
-//! A registration whose keys Platform refuses costs the payer: an asset-lock-funded one locks
-//! Core funds (and a key structure refusal is charged to the lock), an address-funded one is
-//! charged to its input addresses. From protocol version 16 Platform refuses the classical keys
-//! a new identity can no longer register, and before it the key types that start at 16. So the
-//! wallet checks the keys at the protocol version the network proves now, before it funds or
-//! submits a registration.
-//!
-//! The SDK builds the identity create at its own protocol version, which a pin can hold below
-//! the network's. A key set the network admits that the SDK's version cannot carry is refused
-//! too, before anything is funded: the SDK would refuse to build it only once the funds are
-//! committed.
-//!
 //! One rule here is the wallet's own, not Platform's: where the network has the key exchange
 //! contract, a new identity does not register the classical DashPay pair
 //! ([`refuse_classical_dashpay_keys`]). Platform still admits the pair; DashPay contacts move to
@@ -118,11 +106,6 @@ pub(crate) async fn refuse_classical_dashpay_keys_now<'a>(
     refuse_classical_dashpay_keys(network_version, keys)
 }
 
-/// Refuses keys that an identity create at `network_version` cannot register, by the SDK's rule
-/// (`dash_sdk::platform::identity_keys::check_identity_create_keys`): a key of a type that does
-/// not exist there yet, or a key set Platform's key structure check of that version refuses. A
-/// version this build has no tables for is refused, as the keys cannot be checked. Every refusal
-/// is marked as made before anything was dispatched.
 pub(crate) fn refuse_keys_the_network_refuses<'a>(
     network_version: u32,
     keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
@@ -130,11 +113,6 @@ pub(crate) fn refuse_keys_the_network_refuses<'a>(
     check_identity_create_keys(network_version, keys).map_err(identity_create_keys_refusal)
 }
 
-/// The wallet's error for the SDK's refusal of an identity create's keys, marked as made before
-/// anything was dispatched: a network version this build has no tables for is
-/// [`PlatformWalletError::NetworkProtocolVersionUnsupported`], a network version that could not
-/// be proved is the SDK's error ([`PlatformWalletError::Sdk`]), any other refusal
-/// [`PlatformWalletError::InvalidIdentityData`] with the SDK's reason.
 pub(crate) fn identity_create_keys_refusal(error: IdentityCreateKeysError) -> PlatformWalletError {
     match error {
         IdentityCreateKeysError::UnknownProtocolVersion {
@@ -186,11 +164,6 @@ pub(crate) fn refuse_keys_the_sdk_cannot_build<'a>(
 /// version. For a new identity's keys only: every create the wallet funds or submits checks
 /// them here. Returns the network's version the keys were checked at: the one this call
 /// proved, never one a concurrent answer proved since.
-///
-/// Refused when that version cannot be proved: the version the network applies is then not
-/// known, and the keys cannot be checked. Every refusal is marked as made before anything was
-/// dispatched, so a caller that has not funded anything can run again, and a caller holding a
-/// lock keeps it for a resume.
 pub(crate) async fn refuse_keys_the_network_refuses_now<'a>(
     sdk: &Sdk,
     keys: impl IntoIterator<Item = &'a IdentityPublicKey> + Clone,

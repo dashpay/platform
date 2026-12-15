@@ -1,12 +1,11 @@
 use super::*;
-use crate::broadcaster::SpvBroadcaster;
-use crate::events::PlatformEventManager;
-use crate::spv::SpvRuntime;
-use crate::test_support::{funded_wallet_manager_with_contact, funded_wallet_manager_with_outputs};
-use crate::wallet::persister::NoPlatformPersistence;
-use key_wallet::account::StandardAccountType;
-use key_wallet::bip32::ChildIndex;
-use std::sync::Arc;
+use crate::test_support::prelude::*;
+use crate::{
+    broadcaster::SpvBroadcaster,
+    events::PlatformEventManager,
+    spv::SpvRuntime,
+    test_support::{funded_wallet_manager_with_contact, funded_wallet_manager_with_outputs},
+};
 use tokio::sync::Notify;
 
 async fn wallet_with_outputs(outputs: &[u64]) -> PlatformWallet {
@@ -17,7 +16,7 @@ async fn wallet_with_outputs(outputs: &[u64]) -> PlatformWallet {
         Arc::new(PlatformEventManager::new(Vec::new())),
     ));
     PlatformWallet::new(
-        Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap()),
+        fixtures::mock_sdk(),
         id,
         manager,
         generation,
@@ -33,14 +32,8 @@ async fn wallet_with_outputs(outputs: &[u64]) -> PlatformWallet {
 async fn should_wallet_drain_preview_report_fees_and_leave_wallet_unchanged() {
     let wallet = wallet_with_outputs(&[100_000, 200_000]).await;
     let before = {
-        let manager = wallet.wallet_manager.read().await;
-        format!(
-            "{:?}",
-            manager
-                .get_wallet_info(&wallet.wallet_id())
-                .unwrap()
-                .core_wallet
-        )
+        let manager = wallet.wallet_manager().read().await;
+        format!("{:?}", manager.info(&wallet.wallet_id()).core_wallet)
     };
     let quote = wallet.shielded_wallet_drain_preview(0, 0).await.unwrap();
     assert_eq!(quote.status, WalletDrainPreviewStatus::Ready);
@@ -62,19 +55,10 @@ async fn should_wallet_drain_preview_report_fees_and_leave_wallet_unchanged() {
         quote
     );
     let after = {
-        let manager = wallet.wallet_manager.read().await;
-        format!(
-            "{:?}",
-            manager
-                .get_wallet_info(&wallet.wallet_id())
-                .unwrap()
-                .core_wallet
-        )
+        let manager = wallet.wallet_manager().read().await;
+        format!("{:?}", manager.info(&wallet.wallet_id()).core_wallet)
     };
-    assert_eq!(
-        before, after,
-        "preview must not consume addresses, reserve coins or mutate state"
-    );
+    assert_eq!(before, after);
 }
 
 #[tokio::test]
@@ -103,8 +87,8 @@ async fn should_wallet_drain_preview_distinguish_limit_and_insufficient_funds() 
 async fn should_wallet_drain_preview_exclude_nonfinal_and_locked_inputs() {
     let wallet = wallet_with_outputs(&[100_000, 200_000, 300_000]).await;
     {
-        let mut manager = wallet.wallet_manager.write().await;
-        let info = manager.get_wallet_info_mut(&wallet.wallet_id()).unwrap();
+        let mut manager = wallet.wallet_manager().write().await;
+        let info = manager.info_mut(&wallet.wallet_id());
         let account = info
             .core_wallet
             .accounts
@@ -135,7 +119,7 @@ async fn should_wallet_drain_preview_include_dashpay_and_newly_final_funds() {
         Arc::new(PlatformEventManager::new(Vec::new())),
     ));
     let wallet = PlatformWallet::new(
-        Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap()),
+        fixtures::mock_sdk(),
         id,
         manager.clone(),
         generation,
@@ -155,7 +139,7 @@ async fn should_wallet_drain_preview_include_dashpay_and_newly_final_funds() {
     );
     {
         let mut manager = manager.write().await;
-        let info = manager.get_wallet_info_mut(&id).unwrap();
+        let info = manager.info_mut(&id);
         for account in info
             .core_wallet
             .accounts
@@ -178,7 +162,7 @@ async fn should_wallet_drain_preview_include_dashpay_and_newly_final_funds() {
     );
     {
         let mut manager = manager.write().await;
-        let info = manager.get_wallet_info_mut(&id).unwrap();
+        let info = manager.info_mut(&id);
         for account in info
             .core_wallet
             .accounts

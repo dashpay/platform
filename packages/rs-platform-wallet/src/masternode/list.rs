@@ -1,17 +1,4 @@
 //! Typed access to the deterministic masternode list (DML) for lookups.
-//!
-//! The SML entry dash-spv holds for each masternode carries its proTxHash,
-//! service address, operator BLS key, voting key id, validity and (for
-//! evonodes) the platform node id and HTTP port — but **not** the owner key
-//! hash, payout script, collateral or registration height; those live only
-//! in the provider transactions and on Platform's masternode identities.
-//! [`MasternodeListSummary`] is exactly what the list knows, typed
-//! (`SocketAddr`, not `"ip:port"`), and [`MasternodeListQuery`] is every way
-//! a host can ask the list for a masternode from a user-supplied locator.
-//!
-//! Lookups are pure over a snapshot (`Vec<MasternodeListSummary>`, ~4 k
-//! entries on mainnet) so they are unit-testable without a live engine and
-//! never hold the engine lock while a host iterates results.
 
 use std::net::{IpAddr, SocketAddr, SocketAddrV4, SocketAddrV6};
 
@@ -26,20 +13,18 @@ use super::locator::MasternodeKeyReference;
 /// What the deterministic masternode list knows about one masternode.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MasternodeListSummary {
-    /// proTxHash in **wire order** — the same orientation as
-    /// `MasternodeRecord::pro_tx_hash` and `MasternodeEntryFFI.pro_tx_hash`
-    /// (a `Txid`'s bytes; explorers, Tenderdash and Platform identity ids
-    /// show the reversal).
+    /// proTxHash in **wire order** — the same orientation as `MasternodeRecord::pro_tx_hash` and
+    /// `MasternodeEntryFFI.pro_tx_hash` (a `Txid`'s bytes; explorers, Tenderdash and Platform
+    /// identity ids show the reversal).
     pub pro_tx_hash: [u8; 32],
     /// Primary routable Core P2P endpoint. `None` for Tor / I2P / CJDNS /
     /// domain-only entries, which have no `SocketAddr` form.
     pub service_address: Option<SocketAddr>,
-    /// EVERY advertised endpoint with a socket form — the primary plus, for
-    /// a v3 extended entry, the rest of its endpoint map across all
-    /// purposes. Core registers each of them as a unique property of the
-    /// masternode (`bad-protx-dup-netinfo-entry`), so uniqueness preflights
-    /// must compare against all of these, never just `service_address`.
-    /// Defaults to the primary alone on pre-field snapshots.
+    /// EVERY advertised endpoint with a socket form — the primary plus, for a v3 extended entry,
+    /// the rest of its endpoint map across all purposes. Core registers each of them as a unique
+    /// property of the masternode (`bad-protx-dup-netinfo-entry`), so uniqueness preflights must
+    /// compare against all of these, never just `service_address`. Defaults to the primary alone on
+    /// pre-field snapshots.
     pub service_addresses: Vec<SocketAddr>,
     /// Platform HTTP (DAPI gRPC) port — evonodes only.
     pub platform_http_port: Option<u16>,
@@ -55,18 +40,15 @@ pub struct MasternodeListSummary {
     pub is_valid: bool,
     /// High-performance (evonode) entry.
     pub is_evonode: bool,
-    /// The entry advertises v3 extended network info (an `ExtNetInfo`
-    /// endpoint map) rather than a single legacy address —
-    /// `service_address` is then only its primary endpoint, and the map
-    /// itself is only on the raw list entry. Snapshots persisted before
-    /// this field existed default to `false`.
+    /// The entry advertises v3 extended network info (an `ExtNetInfo` endpoint map) rather than a
+    /// single legacy address — `service_address` is then only its primary endpoint, and the map
+    /// itself is only on the raw list entry.
     pub has_extended_net_info: bool,
-    /// The entry is version 1 (pre-v19), so `operator_public_key` uses the
-    /// LEGACY BLS serialization. A kept operator key re-entering a
-    /// version-2 payload must then be reserialized to the basic scheme —
-    /// the two serializations of one point differ only in flag bits, so
-    /// this cannot be inferred from the bytes. Defaults to `false` on
-    /// pre-field snapshots; the registrar path reads only live summaries.
+    /// The entry is version 1 (pre-v19), so `operator_public_key` uses the LEGACY BLS
+    /// serialization. A kept operator key re-entering a version-2 payload must then be reserialized
+    /// to the basic scheme — the two serializations of one point differ only in flag bits, so this
+    /// cannot be inferred from the bytes. Defaults to `false` on pre-field snapshots; the registrar
+    /// path reads only live summaries.
     pub operator_key_is_legacy: bool,
 }
 
@@ -74,9 +56,6 @@ impl MasternodeListSummary {
     /// Lift the list entry into the typed summary.
     pub fn from_entry(entry: &MasternodeListEntry) -> Self {
         let mut pro_tx_hash = [0u8; 32];
-        // `pro_reg_tx_hash` on a consensus-decoded entry is the wire
-        // orientation (the DML map keys by the reversed/display form, so
-        // read it off the entry, never the map key).
         pro_tx_hash.copy_from_slice(entry.pro_reg_tx_hash.as_ref());
         let mut operator_public_key = [0u8; 48];
         operator_public_key.copy_from_slice(entry.operator_public_key.as_ref());
@@ -126,14 +105,6 @@ impl MasternodeListSummary {
     }
 }
 
-/// The first of `summaries` whose operator key is `key`, given in the basic
-/// serialization and, when known, the legacy one. A version-1 entry holds
-/// the legacy bytes of the same key, so a comparison against the basic bytes
-/// alone would miss it.
-///
-/// The match is on the serialized bytes, whichever scheme the entry uses.
-/// The registrar update refuses a key on this match, so the key picker
-/// reports as taken exactly the keys that update would refuse.
 pub(crate) fn operator_key_holder<'a>(
     summaries: impl IntoIterator<Item = &'a MasternodeListSummary>,
     key: &[u8; 48],
@@ -156,8 +127,6 @@ pub struct CurrentMasternodeList {
 }
 
 impl CurrentMasternodeList {
-    /// Height and summaries of `list`. Crate-private: only a gated read
-    /// knows the list is current.
     pub(crate) fn from_list(list: &MasternodeList) -> Self {
         Self {
             height: list.known_height,
@@ -175,10 +144,9 @@ impl CurrentMasternodeList {
     }
 }
 
-/// Every endpoint of `net_info` with a socket form, across all purposes —
-/// the shape Core's unique-property index holds them in (each entry of an
-/// extended map is registered individually). Tor / I2P / CJDNS / domain
-/// entries have no `SocketAddr` form and are skipped; a caller-supplied
+/// Every endpoint of `net_info` with a socket form, across all purposes — the shape Core's
+/// unique-property index holds them in (each entry of an extended map is registered individually).
+/// Tor / I2P / CJDNS / domain entries have no `SocketAddr` form and are skipped; a caller-supplied
 /// `ip:port` value can never collide with them anyway.
 pub(crate) fn all_socket_addresses(net_info: &MasternodeNetInfo) -> Vec<SocketAddr> {
     match net_info {
@@ -192,12 +160,6 @@ pub(crate) fn all_socket_addresses(net_info: &MasternodeNetInfo) -> Vec<SocketAd
     }
 }
 
-/// The socket form of one address-map entry: an IPv4 or IPv6 service entry
-/// whose address has its network's length. Tor / I2P / CJDNS, domain and
-/// invalid entries have none.
-///
-/// The one place this crate reads an entry's IP; rust-dashcore decodes the
-/// same two arms privately inside `primary_service_address`.
 pub(crate) fn socket_address(entry: &NetInfoEntry) -> Option<SocketAddr> {
     match entry {
         NetInfoEntry::Service {
@@ -225,9 +187,8 @@ pub(crate) fn socket_address(entry: &NetInfoEntry) -> Option<SocketAddr> {
     }
 }
 
-/// One way of asking the list for a masternode. Every variant is matched
-/// against the list's own fields — nothing here needs the wallet or the
-/// network.
+/// One way of asking the list for a masternode. Every variant is matched against the list's own
+/// fields — nothing here needs the wallet or the network.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MasternodeListQuery {
     /// proTxHash in wire order.
@@ -237,9 +198,8 @@ pub enum MasternodeListQuery {
     ServiceAddress { ip: IpAddr, port: Option<u16> },
     /// hash160 of a voting public key.
     VotingKeyId([u8; 20]),
-    /// Operator BLS public key, in whichever serialization the caller
-    /// has — callers that derive from a secret should query both the basic
-    /// and the legacy form.
+    /// Operator BLS public key, in whichever serialization the caller has — callers that derive
+    /// from a secret should query both the basic and the legacy form.
     OperatorPublicKey([u8; 48]),
     /// Tenderdash node id (`SHA256(ed25519 pk)[..20]`).
     PlatformNodeId([u8; 20]),
@@ -280,9 +240,6 @@ pub(crate) mod test_support {
     use dashcore::{PlatformNodeId, ProTxHash, PubkeyHash};
     use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 
-    /// A regular masternode at `10.0.0.<seed>:9999` whose proTxHash,
-    /// operator key and voting key id are all derived from `seed` so every
-    /// entry is distinct and recognizable.
     pub(crate) fn masternode(seed: u8) -> MasternodeListSummary {
         let primary = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, seed), 9999));
         MasternodeListSummary {
@@ -300,8 +257,6 @@ pub(crate) mod test_support {
         }
     }
 
-    /// An evonode variant of [`masternode`] with a platform node id and
-    /// HTTP port.
     pub(crate) fn evonode(seed: u8) -> MasternodeListSummary {
         MasternodeListSummary {
             platform_http_port: Some(443),
@@ -315,8 +270,6 @@ pub(crate) mod test_support {
         IpAddr::V4(Ipv4Addr::new(10, 0, 0, seed))
     }
 
-    /// The raw list entry [`masternode`] summarizes: a version-2 regular
-    /// masternode with a legacy address.
     pub(crate) fn masternode_entry(seed: u8) -> MasternodeListEntry {
         MasternodeListEntry {
             version: 2,
@@ -333,7 +286,6 @@ pub(crate) mod test_support {
         }
     }
 
-    /// The raw list entry [`evonode`] summarizes.
     pub(crate) fn evonode_entry(seed: u8) -> MasternodeListEntry {
         MasternodeListEntry {
             mn_type: EntryMasternodeType::HighPerformance {

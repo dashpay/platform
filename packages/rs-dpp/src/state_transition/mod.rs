@@ -223,7 +223,9 @@ use crate::state_transition::shield_from_identity_transition::{
     ShieldFromIdentityTransition, ShieldFromIdentityTransitionSignable,
     ShieldFromIdentityTransitionSplitContent,
 };
-use crate::state_transition::shield_transition::{ShieldTransition, ShieldTransitionSignable};
+use crate::state_transition::shield_transition::{
+    ShieldTransition, ShieldTransitionSignable, ShieldTransitionSplitContent,
+};
 use crate::state_transition::shielded_transfer_transition::{
     ShieldedTransferTransition, ShieldedTransferTransitionSignable,
     ShieldedTransferTransitionSplitContent,
@@ -731,6 +733,7 @@ pub enum StateTransition {
     AddressFundsTransfer(AddressFundsTransferTransition),
     AddressFundingFromAssetLock(AddressFundingFromAssetLockTransition),
     AddressCreditWithdrawal(AddressCreditWithdrawalTransition),
+    #[platform_split]
     Shield(ShieldTransition),
     #[platform_split]
     ShieldedTransfer(ShieldedTransferTransition),
@@ -2217,41 +2220,6 @@ impl StateTransition {
         let data = self.signable_bytes()?;
         self.set_signature(signer.sign(identity_public_key, data.as_slice()).await?);
         self.set_signature_public_key_id(identity_public_key.id());
-        Ok(())
-    }
-
-    /// Signs the split form of this transition with the identity key: the signature is made
-    /// over the split signed part ([`split_form::split_signed_part`]), which declares the
-    /// signing key id. The key is checked as for the legacy form. The key id and the signature
-    /// are set together once the signer has signed; on any error the transition is unchanged. A
-    /// transition with a shielded bundle must already carry its proofs and its bundle
-    /// signatures; the signed part declares the hash of each proof and does not contain the
-    /// bundle signatures.
-    #[cfg(feature = "state-transition-signing")]
-    pub async fn sign_external_split<S: Signer<IdentityPublicKey>>(
-        &mut self,
-        identity_public_key: &IdentityPublicKey,
-        signer: &S,
-        get_data_contract_security_level_requirement: Option<
-            impl Fn(Identifier, String) -> Result<SecurityLevel, ProtocolError>,
-        >,
-        options: StateTransitionSigningOptions,
-        platform_version: &PlatformVersion,
-    ) -> Result<(), ProtocolError> {
-        self.verify_external_signing_key(
-            identity_public_key,
-            get_data_contract_security_level_requirement,
-            options,
-        )?;
-        // The signed part is encoded from a copy carrying the new key id, and this transition is
-        // changed only once the signer has returned a signature: a failed encoding, a failed
-        // signer or a dropped future leaves it as it was.
-        let mut candidate = self.clone();
-        candidate.set_signature_public_key_id(identity_public_key.id());
-        let data = split_form::split_signed_part(&candidate, platform_version)?;
-        let signature = signer.sign(identity_public_key, data.as_slice()).await?;
-        self.set_signature_public_key_id(identity_public_key.id());
-        self.set_signature(signature);
         Ok(())
     }
 
