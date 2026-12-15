@@ -646,9 +646,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         Ok(read_by
             .iter()
             .filter(|(id, book)| {
-                info.identity_manager
-                    .wallet_identity(&self.wallet_id, id)
-                    .is_none_or(|managed| !managed.key_exchanges().incarnation().is(book))
+                !info
+                    .identity_manager
+                    .holds_key_exchange_book(&self.wallet_id, id, book)
             })
             .map(|(id, _)| *id)
             .collect())

@@ -698,11 +698,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             readers
                 .iter()
                 .filter(|reader| {
-                    identities
-                        .wallet_identity(&self.wallet_id, &reader.id)
-                        .is_none_or(|managed| {
-                            !managed.key_exchanges().incarnation().is(&reader.book)
-                        })
+                    !identities.holds_key_exchange_book(&self.wallet_id, &reader.id, &reader.book)
                 })
                 .map(|reader| reader.id)
                 .collect()
@@ -933,11 +929,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         let identities = &info.identity_manager;
         let replaced: BTreeSet<Identifier> = read_by
             .iter()
-            .filter(|(id, book)| {
-                identities
-                    .wallet_identity(&self.wallet_id, id)
-                    .is_none_or(|managed| !managed.key_exchanges().incarnation().is(book))
-            })
+            .filter(|(id, book)| !identities.holds_key_exchange_book(&self.wallet_id, id, book))
             .map(|(id, _)| *id)
             .collect();
         let held = |id: &Identifier| {
@@ -1343,11 +1335,14 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     ) -> Result<(), PlatformWalletError> {
         let wm = self.wallet_manager.read().await;
         let info = self.current_wallet_info(&wm)?;
-        info.identity_manager
-            .wallet_identity(&self.wallet_id, owner_id)
-            .filter(|managed| managed.key_exchanges().incarnation().is(book))
-            .map(|_| ())
-            .ok_or(PlatformWalletError::IdentityNotFound(*owner_id))
+        if info
+            .identity_manager
+            .holds_key_exchange_book(&self.wallet_id, owner_id, book)
+        {
+            Ok(())
+        } else {
+            Err(PlatformWalletError::IdentityNotFound(*owner_id))
+        }
     }
 
     /// Drops the key exchange wrapping key this session holds, zeroized: for the host to call
