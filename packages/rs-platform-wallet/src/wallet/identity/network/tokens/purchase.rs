@@ -1,11 +1,6 @@
 //! Token purchase — buy `amount` of `(contract, token_position)` at
 //! the on-chain pricing schedule. Not group-gated; the buyer's
 //! identity is the only actor.
-//!
-//! `total_agreed_price` is the credits the caller agrees to pay in
-//! total for `amount` tokens — Platform rejects the transition if the
-//! on-chain pricing schedule disagrees, protecting the buyer from
-//! price-change races between fetch and submit.
 
 use std::sync::Arc;
 
@@ -76,8 +71,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     ) -> Result<dash_sdk::platform::tokens::transitions::DirectPurchaseResult, PlatformWalletError>
     {
         let data_contract = self.token_fetch_data_contract(token_contract_id).await?;
-        // A key the signer reports unavailable when asked to sign is passed over and the
-        // next eligible key signs: nothing was sent with the first.
         let signer = &SigningAttempts::new(signer);
         let data_contract = &data_contract;
         signer
@@ -104,8 +97,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                         None,
                     )
                     .await
-                    // Keeps the SDK error, so a consensus rejection reaches the FFI
-                    // boundary with its code instead of as rendered text.
                     .map_err(|e| signer.failure("purchase", e))
                 },
             )

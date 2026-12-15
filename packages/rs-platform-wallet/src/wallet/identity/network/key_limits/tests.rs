@@ -1,11 +1,6 @@
 use super::*;
-use dpp::address_funds::AddressWitness;
-use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use dpp::identity::v0::IdentityV0;
-use dpp::identity::{KeyType, Purpose, SecurityLevel};
-use dpp::platform_value::BinaryData;
-use dpp::ProtocolError;
-use std::sync::Arc;
+use crate::test_support::prelude::*;
+use dpp::{address_funds::AddressWitness, ProtocolError};
 use tokio::sync::Notify;
 
 use crate::test_support::test_platform_wallet_manager;
@@ -56,8 +51,6 @@ fn authentication_key(id: KeyID, security_level: SecurityLevel) -> IdentityPubli
     })
 }
 
-/// MASTER key 0, an unlimited HIGH key 1, a HIGH key 2 with a budget, a HIGH key 3 with an
-/// expiry, and a HIGH key 4 with both.
 fn identity() -> Identity {
     let keys = [
         authentication_key(0, SecurityLevel::MASTER),
@@ -81,8 +74,8 @@ fn master_signer() -> KeyIdSigner {
 
 #[test]
 fn should_report_the_limits_a_key_carries_and_the_signing_key_when_no_change_is_asked() {
-    let preview = preview_key_limits_update(&identity(), 2, None, None, None, &master_signer())
-        .expect("expected a budgeted key to be raisable");
+    let preview =
+        preview_key_limits_update(&identity(), 2, None, None, None, &master_signer()).unwrap();
     assert_eq!(
         preview,
         IdentityKeyLimitsUpdatePreview {
@@ -96,8 +89,8 @@ fn should_report_the_limits_a_key_carries_and_the_signing_key_when_no_change_is_
         }
     );
 
-    let preview = preview_key_limits_update(&identity(), 3, None, None, None, &master_signer())
-        .expect("expected an expiring key to be raisable");
+    let preview =
+        preview_key_limits_update(&identity(), 3, None, None, None, &master_signer()).unwrap();
     assert_eq!(preview.current_total_budget, None);
     assert_eq!(preview.current_expires_at, Some(EXPIRES_AT));
 }
@@ -112,7 +105,7 @@ fn should_report_the_absolute_limits_the_update_would_set() {
         None,
         &master_signer(),
     )
-    .expect("expected a raise of both limits");
+    .unwrap();
     assert_eq!(
         preview,
         IdentityKeyLimitsUpdatePreview {
@@ -133,7 +126,7 @@ fn should_refuse_a_key_that_cannot_be_raised() {
     disabled
         .public_keys_mut()
         .get_mut(&2)
-        .expect("expected key 2")
+        .unwrap()
         .set_disabled_at(1);
 
     for (identity, key_id, reason) in [
@@ -144,13 +137,10 @@ fn should_refuse_a_key_that_cannot_be_raised() {
     ] {
         let result =
             preview_key_limits_update(&identity, key_id, None, None, None, &master_signer());
-        assert!(
-            matches!(
+        assert_matches!(
                 &result,
-                Err(PlatformWalletError::InvalidIdentityData(message)) if message.contains(reason)
-            ),
-            "key {key_id} must be refused with `{reason}`: {result:?}"
-        );
+                Err(PlatformWalletError::InvalidIdentityData(message)) if message.contains(reason),
+            "key {key_id} must be refused with `{reason}`: {result:?}");
     }
 }
 
@@ -171,8 +161,9 @@ fn should_refuse_a_change_that_is_not_a_raise() {
             None,
             &master_signer(),
         );
-        assert!(
-            matches!(result, Err(PlatformWalletError::InvalidIdentityData(_))),
+        assert_matches!(
+            result,
+            Err(PlatformWalletError::InvalidIdentityData(_)),
             "key {key_id} {add_budget:?} {expires_at:?} must be refused: {result:?}"
         );
     }
@@ -181,20 +172,15 @@ fn should_refuse_a_change_that_is_not_a_raise() {
 #[test]
 fn should_refuse_to_submit_an_update_that_raises_nothing() {
     let result = preview_to_submit(&identity(), 2, None, None, None, None, &master_signer());
-    assert!(
-        matches!(
+    assert_matches!(
             &result,
-            Err(PlatformWalletError::InvalidIdentityData(message)) if message.contains("needs a budget to add")
-        ),
-        "{result:?}"
-    );
+            Err(PlatformWalletError::InvalidIdentityData(message)) if message.contains("needs a budget to add"));
 }
 
 #[test]
 fn should_submit_only_the_limits_and_signing_key_that_were_reviewed() {
     let reviewed =
-        preview_key_limits_update(&identity(), 2, Some(500), None, None, &master_signer())
-            .expect("expected a raise");
+        preview_key_limits_update(&identity(), 2, Some(500), None, None, &master_signer()).unwrap();
     assert_eq!(reviewed.new_total_budget, Some(1_500));
 
     let submitted = preview_to_submit(
@@ -206,11 +192,9 @@ fn should_submit_only_the_limits_and_signing_key_that_were_reviewed() {
         Some(&reviewed),
         &master_signer(),
     )
-    .expect("expected the reviewed preview to be submitted");
+    .unwrap();
     assert_eq!(submitted, reviewed);
 
-    // The held key's total moved from 1_000 to 1_200 after the review: the same
-    // increment would now sign 1_700, which the user never saw.
     let mut moved = identity();
     let raised = moved.public_keys()[&2]
         .clone()
@@ -225,16 +209,10 @@ fn should_submit_only_the_limits_and_signing_key_that_were_reviewed() {
         Some(&reviewed),
         &master_signer(),
     );
-    assert!(
-        matches!(
+    assert_matches!(
             &result,
-            Err(PlatformWalletError::InvalidIdentityData(message)) if message.contains("changed since they were reviewed")
-        ),
-        "{result:?}"
-    );
+            Err(PlatformWalletError::InvalidIdentityData(message)) if message.contains("changed since they were reviewed"));
 
-    // Key 5 has exactly the limits key 2 had: its preview differs only in its target,
-    // which is part of the comparison, so key 2's preview cannot raise key 5.
     let mut twin = identity();
     twin.public_keys_mut().insert(
         5,
@@ -249,12 +227,8 @@ fn should_submit_only_the_limits_and_signing_key_that_were_reviewed() {
         Some(&reviewed),
         &master_signer(),
     );
-    assert!(
-        matches!(&result, Err(PlatformWalletError::InvalidIdentityData(_))),
-        "{result:?}"
-    );
+    assert_matches!(&result, Err(PlatformWalletError::InvalidIdentityData(_)));
 
-    // Same limits, another signing key: refused too.
     let mut critical = identity();
     critical
         .public_keys_mut()
@@ -268,10 +242,7 @@ fn should_submit_only_the_limits_and_signing_key_that_were_reviewed() {
         Some(&reviewed),
         &KeyIdSigner(vec![5]),
     );
-    assert!(
-        matches!(result, Err(PlatformWalletError::InvalidIdentityData(_))),
-        "{result:?}"
-    );
+    assert_matches!(result, Err(PlatformWalletError::InvalidIdentityData(_)));
 }
 
 #[test]
@@ -284,27 +255,25 @@ fn should_derive_the_change_a_reviewed_preview_stands_for() {
         None,
         &master_signer(),
     )
-    .expect("expected a raise of both limits");
-    assert!(matches!(
+    .unwrap();
+    assert_matches!(
         reviewed_change(4, &reviewed),
-        Ok((Some(500), Some(expires))) if expires == EXPIRES_AT + 1
-    ));
+        Ok((Some(500), Some(expires))) if expires == EXPIRES_AT + 1);
 
     let lowered = IdentityKeyLimitsUpdatePreview {
         new_total_budget: Some(10),
         ..reviewed
     };
-    assert!(matches!(
+    assert_matches!(
         reviewed_change(4, &lowered),
         Err(PlatformWalletError::InvalidIdentityData(_))
-    ));
+    );
 }
 
 #[test]
 fn should_keep_a_later_raise_or_disable_when_a_delayed_proof_is_applied() {
     let proved =
         authentication_key(2, SecurityLevel::HIGH).with_limits(Some(1_500), Some(EXPIRES_AT));
-    // The cache took a further raise and a disable while the proof was on its way.
     let mut held =
         authentication_key(2, SecurityLevel::HIGH).with_limits(Some(2_000), Some(EXPIRES_AT + 5));
     held.set_disabled_at(7);
@@ -313,7 +282,6 @@ fn should_keep_a_later_raise_or_disable_when_a_delayed_proof_is_applied() {
     assert_eq!(merged.expires_at(), Some(EXPIRES_AT + 5));
     assert_eq!(merged.disabled_at(), Some(7));
 
-    // An older held key takes the proved limits.
     let older =
         authentication_key(2, SecurityLevel::HIGH).with_limits(Some(1_000), Some(EXPIRES_AT - 5));
     let merged = merge_proved_key(Some(&older), proved.clone());
@@ -323,7 +291,6 @@ fn should_keep_a_later_raise_or_disable_when_a_delayed_proof_is_applied() {
 
     assert_eq!(merge_proved_key(None, proved.clone()), proved);
 
-    // Both disabled: the later stamp is kept, whichever side carries it.
     let mut proved_disabled = proved.clone();
     proved_disabled.set_disabled_at(3);
     let merged = merge_proved_key(Some(&held), proved_disabled.clone());
@@ -336,11 +303,9 @@ fn should_keep_a_later_raise_or_disable_when_a_delayed_proof_is_applied() {
 
 #[test]
 fn should_refuse_a_change_that_leaves_the_key_expired_at_a_proved_block() {
-    // Key 3 expires at EXPIRES_AT; the wallet proved a block 10 ms after it.
     let proved_time = Some(EXPIRES_AT + 10);
     let signer = master_signer();
 
-    // An extension that is later than the expiry but not past the proved block.
     let result = preview_key_limits_update(
         &identity(),
         3,
@@ -349,17 +314,11 @@ fn should_refuse_a_change_that_leaves_the_key_expired_at_a_proved_block() {
         proved_time,
         &signer,
     );
-    assert!(
-        matches!(
+    assert_matches!(
             &result,
-            Err(PlatformWalletError::InvalidIdentityData(message)) if message.contains("still be expired")
-        ),
-        "{result:?}"
-    );
-    // A budget top-up of key 4, which expires at EXPIRES_AT too, leaves it expired.
+            Err(PlatformWalletError::InvalidIdentityData(message)) if message.contains("still be expired"));
     let result = preview_key_limits_update(&identity(), 4, Some(10), None, proved_time, &signer);
     assert!(result.is_err(), "{result:?}");
-    // So does a reviewed submission of such an extension.
     let result = preview_to_submit(
         &identity(),
         3,
@@ -371,7 +330,6 @@ fn should_refuse_a_change_that_leaves_the_key_expired_at_a_proved_block() {
     );
     assert!(result.is_err(), "{result:?}");
 
-    // An extension past the proved block revives the key.
     let preview = preview_key_limits_update(
         &identity(),
         3,
@@ -380,17 +338,15 @@ fn should_refuse_a_change_that_leaves_the_key_expired_at_a_proved_block() {
         proved_time,
         &signer,
     )
-    .expect("a late enough extension");
+    .unwrap();
     assert_eq!(preview.new_expires_at, Some(EXPIRES_AT + 20));
-    // Asked with no change, the expired key is still answered.
-    let preview = preview_key_limits_update(&identity(), 3, None, None, proved_time, &signer)
-        .expect("no-change answer");
+    let preview =
+        preview_key_limits_update(&identity(), 3, None, None, proved_time, &signer).unwrap();
     assert_eq!(preview.current_expires_at, Some(EXPIRES_AT));
 }
 
 #[test]
 fn should_refuse_a_signer_that_holds_no_key_allowed_to_raise_limits() {
-    // Key 1 is HIGH and key 4 is limited: neither may sign a key limits update.
     let result = preview_key_limits_update(
         &identity(),
         2,
@@ -399,13 +355,9 @@ fn should_refuse_a_signer_that_holds_no_key_allowed_to_raise_limits() {
         None,
         &KeyIdSigner(vec![1, 4]),
     );
-    assert!(
-        matches!(
+    assert_matches!(
             &result,
-            Err(PlatformWalletError::InvalidIdentityData(message)) if message.contains("MASTER")
-        ),
-        "{result:?}"
-    );
+            Err(PlatformWalletError::InvalidIdentityData(message)) if message.contains("MASTER"));
 }
 
 /// Signs once released, after reporting that it was asked: a host signing prompt the
@@ -443,22 +395,15 @@ impl Signer<IdentityPublicKey> for PausingSigner {
     }
 }
 
-/// `submit_key_limits_update` signs through `GatedSigner`, and the SDK broadcasts only a
-/// signature it was handed. A wallet removed while the host signs gets the signature
-/// refused, so nothing is broadcast and the call reports `WalletRemovedBeforeSend`.
 #[tokio::test]
 async fn should_refuse_a_signature_that_returns_after_the_wallet_was_removed() {
     let (manager, wallet_id) = test_platform_wallet_manager().await;
-    let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
+    let wallet = manager.registered_wallet(&wallet_id).await;
     let host = PausingSigner {
         reached: Arc::new(Notify::new()),
         release: Arc::new(Notify::new()),
     };
-    let gated = GatedSigner {
-        signer: &host,
-        wallet: wallet.identity(),
-        gate: std::sync::Mutex::new(SigningGate::Unsigned),
-    };
+    let gated = GatedSigner::new(&host, wallet.identity());
     let key = authentication_key(0, SecurityLevel::MASTER);
 
     let mut signing = Box::pin(gated.sign(&key, b"key limits update"));
@@ -466,8 +411,7 @@ async fn should_refuse_a_signature_that_returns_after_the_wallet_was_removed() {
         signed = &mut signing => panic!("the host signed without being released: {signed:?}"),
         _ = host.reached.notified() => {}
     }
-    // The host's prompt holds no gate, so the removal completes while it is open.
-    manager.remove_wallet(&wallet_id).await.expect("removed");
+    manager.remove_wallet(&wallet_id).await.unwrap();
     host.release.notify_one();
 
     let signed = signing.await;
@@ -475,10 +419,6 @@ async fn should_refuse_a_signature_that_returns_after_the_wallet_was_removed() {
     assert!(gated.removed());
 }
 
-/// An update whose first signing key the host reports unavailable when asked to sign is
-/// signed with the next key allowed to raise limits (#6588): one transition is signed, so
-/// one is sent (see `assert_sent_once_with_the_next_key`). A reviewed update keeps the key
-/// the user was shown: the signer's refusal is its result, and no other key is asked.
 #[tokio::test]
 async fn should_sign_an_update_with_the_next_key_unless_it_was_reviewed() {
     use super::super::signing_key::tests::{
@@ -487,7 +427,6 @@ async fn should_sign_an_update_with_the_next_key_unless_it_was_reviewed() {
     };
     use crate::wallet::persister::NoPlatformPersistence;
 
-    // Keys 1 and 2 are CRITICAL authentication keys without limits; key 3 has a budget.
     let wallet = wallet_with_signing_keys_on(
         sdk_answering_the_identity_nonce().await,
         Arc::new(NoPlatformPersistence),
@@ -497,10 +436,10 @@ async fn should_sign_an_update_with_the_next_key_unless_it_was_reviewed() {
         let identity_wallet = wallet.identity();
         let mut wm = identity_wallet.wallet_manager.write().await;
         wm.get_wallet_info_mut(&identity_wallet.wallet_id)
-            .expect("wallet info")
+            .unwrap()
             .identity_manager
             .managed_identity_mut(&Identifier::default())
-            .expect("the identity")
+            .unwrap()
             .identity
             .add_public_key(
                 authentication_key(3, SecurityLevel::HIGH).with_limits(Some(1_000), None),
@@ -519,7 +458,7 @@ async fn should_sign_an_update_with_the_next_key_unless_it_was_reviewed() {
             None,
         )
         .await
-        .expect_err("the mock answers no broadcast");
+        .unwrap_err();
     assert_sent_once_with_the_next_key(&signer, &[1], 2, &error);
 
     let reviewed = identity_wallet
@@ -531,35 +470,32 @@ async fn should_sign_an_update_with_the_next_key_unless_it_was_reviewed() {
             &MismatchedStoredKeys::new(&[]),
         )
         .await
-        .expect("the preview");
+        .unwrap();
     assert_eq!(reviewed.signing_key_id, 1);
     let signer = MismatchedStoredKeys::new(&[1]);
     let error = identity_wallet
         .update_identity_key_limits_as_reviewed_with_external_signer(&reviewed, &signer, None)
         .await
-        .expect_err("the reviewed key is unavailable");
+        .unwrap_err();
     assert_eq!(signer.asked(), vec![1], "{error:?}");
 }
 
-/// The next key is chosen from the identity as the wallet holds it then: key 2, disabled
-/// while the host refused key 1, is not asked, and key 3 signs the one transition sent.
 #[tokio::test]
 async fn should_not_choose_a_key_disabled_while_the_first_was_refused() {
     use super::super::signing_key::tests::{
         sdk_answering_the_identity_nonce, wallet_and_signer_disabling_key_2,
     };
 
-    // Keys 1, 2 and 3 may raise limits; key 4 has a budget to raise.
     let (wallet, signer) =
         wallet_and_signer_disabling_key_2(sdk_answering_the_identity_nonce().await).await;
     {
         let identity_wallet = wallet.identity();
         let mut wm = identity_wallet.wallet_manager.write().await;
         wm.get_wallet_info_mut(&identity_wallet.wallet_id)
-            .expect("wallet info")
+            .unwrap()
             .identity_manager
             .managed_identity_mut(&Identifier::default())
-            .expect("the identity")
+            .unwrap()
             .identity
             .add_public_key(
                 authentication_key(4, SecurityLevel::HIGH).with_limits(Some(1_000), None),
@@ -577,7 +513,7 @@ async fn should_not_choose_a_key_disabled_while_the_first_was_refused() {
             None,
         )
         .await
-        .expect_err("the mock answers no broadcast");
+        .unwrap_err();
 
     assert_eq!(*signer.asked.lock().unwrap(), vec![1, 3], "{error:?}");
     assert!(

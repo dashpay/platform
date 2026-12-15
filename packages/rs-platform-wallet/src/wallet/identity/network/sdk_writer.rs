@@ -1,20 +1,4 @@
 //! Concrete helper over the SDK's DashPay write/broadcast surface.
-//!
-//! The two operations `IdentityWallet` performs over the SDK —
-//! [`Sdk::sign_prepared_contact_request`](dash_sdk::Sdk::sign_prepared_contact_request)
-//! and a document put — cannot be expressed as plain method calls at
-//! the call sites: `sign_prepared_contact_request` is generic over **seven**
-//! type parameters (the signer plus three ECDH/xpub closure pairs) and
-//! the document put rides on the signer-generic
-//! [`PutDocument`](dash_sdk::platform::transition::put_document::PutDocument)
-//! trait. [`SdkWriter`] erases those generics behind two concrete
-//! methods that take by-value, already-derived inputs plus a borrowed
-//! `&dyn Signer<IdentityPublicKey>`.
-//!
-//! `IdentityWallet` keeps doing all of the derivation (key-index
-//! resolution, ECDH-key derivation, xpub derivation, document
-//! construction); this helper receives the already-derived
-//! primitives and performs the final SDK call.
 
 use std::sync::Arc;
 
@@ -74,22 +58,6 @@ where
 }
 
 /// Pre-derived inputs for a single contact-request broadcast.
-///
-/// Every field is resolved by `IdentityWallet` before the helper is
-/// called: key indices come from the sender / recipient identities,
-/// `shared_secret` is the ECDH secret already derived against the
-/// recipient's encryption key, `xpub_bytes` is the DashPay
-/// receiving-account xpub to share, and `signing_public_key` is the
-/// HIGH/CRITICAL authentication key the document state transition is
-/// signed with. The helper only assembles the SDK `EcdhProvider` + xpub
-/// closure and dispatches.
-///
-/// The ECDH is performed by the caller (client-side), so the helper hands
-/// the SDK the finished shared secret via [`EcdhProvider::ClientSide`] —
-/// no private key crosses into the SDK. Carrying the precomputed secret
-/// (rather than a derivation closure) lets the caller source it from
-/// either the resident seed or the Keychain signer without the helper
-/// knowing which.
 pub(crate) struct SendContactRequestParams<'a> {
     /// The DashPay contract snapshot `signing_public_key` was chosen by;
     /// the document is built and submitted as its `contactRequest` type,
@@ -109,23 +77,19 @@ pub(crate) struct SendContactRequestParams<'a> {
     pub account_label: Option<String>,
     /// Optional unencrypted auto-accept proof.
     pub auto_accept_proof: Option<Vec<u8>>,
-    /// ECDH shared secret, already derived by the caller against the
-    /// recipient's encryption key (client-side ECDH). The SDK encrypts
-    /// the shared xpub with this directly; no private key crosses into
-    /// the helper. Held in [`zeroize::Zeroizing`] so it is scrubbed on
-    /// drop — it is only dereferenced when handed to the SDK's `ClientSide` closure.
+    /// ECDH shared secret, already derived by the caller against the recipient's encryption key
+    /// (client-side ECDH). The SDK encrypts the shared xpub with this directly; no private key
+    /// crosses into the helper. Held in [`zeroize::Zeroizing`] so it is scrubbed on drop — it is
+    /// only dereferenced when handed to the SDK's `ClientSide` closure.
     pub shared_secret: zeroize::Zeroizing<[u8; 32]>,
-    /// The recipient encryption public key the `shared_secret` was
-    /// derived against. The helper's `ClientSide` closure asserts the SDK
-    /// asks for ECDH against this exact key before handing back the
-    /// secret — the client-side equivalent of the old SdkSide key-id
-    /// guard, so a recipient-key mismatch fails loudly instead of
-    /// silently encrypting with the wrong secret.
+    /// The recipient encryption public key the `shared_secret` was derived against. The helper's
+    /// `ClientSide` closure asserts the SDK asks for ECDH against this exact key before handing
+    /// back the secret — the client-side equivalent of the old SdkSide key-id guard, so a
+    /// recipient-key mismatch fails loudly instead of silently encrypting with the wrong secret.
     pub expected_recipient_pubkey: secp256k1::PublicKey,
     /// DashPay receiving-account xpub to share with the recipient, in the
     /// **69-byte DIP-15 compact form** (`parentFingerprint ‖ chainCode ‖
-    /// pubKey`) — NOT `ExtendedPubKey::encode()`. The SDK validates len == 69
-    /// before encrypting.
+    /// pubKey`) — NOT `ExtendedPubKey::encode()`.
     pub xpub_bytes: Vec<u8>,
     /// HIGH/CRITICAL authentication key the transition is signed with.
     pub signing_public_key: IdentityPublicKey,
@@ -134,11 +98,6 @@ pub(crate) struct SendContactRequestParams<'a> {
 }
 
 /// Pre-built inputs for a single DashPay document put.
-///
-/// `IdentityWallet` builds the [`Document`] (contact info) and
-/// resolves the signing key + document type; the helper performs the
-/// `put_to_platform_and_wait_for_response_with_owner_balance_and_metadata`
-/// broadcast.
 pub(crate) struct PutDocumentParams<'a> {
     /// Fully-built document to broadcast.
     pub document: Document,
@@ -223,13 +182,6 @@ impl SdkWriter {
             signer: SignerRef(signer),
         };
 
-        // Client-side ECDH: the caller already derived the shared secret
-        // against `expected_recipient_pubkey`; hand it back, guarding that
-        // the SDK asks for ECDH against that exact recipient key (the
-        // client-side equivalent of the old SdkSide key-id guard). The
-        // `F`/`Fut` (SdkSide) type params are unused here, so a never-called
-        // `fn` placeholder satisfies their bounds.
-        // Aliased so the annotation stays under the type-complexity lint.
         type UnusedSdkSideEcdh =
             fn(
                 &IdentityPublicKey,

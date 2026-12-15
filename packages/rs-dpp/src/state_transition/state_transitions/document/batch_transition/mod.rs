@@ -46,6 +46,7 @@ pub use self::batched_transition::{
 
 use platform_serialization_derive::{
     PlatformDeserializeTrusted, PlatformDeserializeUntrusted, PlatformSerialize, PlatformSignable,
+    PlatformSplitContent,
 };
 use platform_versioning::PlatformVersioned;
 
@@ -87,6 +88,7 @@ pub use v1::*;
     PlatformDeserializeUntrusted,
     PlatformSerialize,
     PlatformSignable,
+    PlatformSplitContent,
     PlatformVersioned,
     From,
     DecodeUntrusted,
@@ -102,8 +104,10 @@ pub use v1::*;
 )]
 pub enum BatchTransition {
     #[cfg_attr(feature = "serde-conversion", serde(rename = "0"))]
+    #[platform_split(fields)]
     V0(BatchTransitionV0),
     #[cfg_attr(feature = "serde-conversion", serde(rename = "1"))]
+    #[platform_split(fields)]
     V1(BatchTransitionV1),
 }
 

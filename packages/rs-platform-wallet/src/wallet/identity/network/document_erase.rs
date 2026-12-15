@@ -169,18 +169,15 @@ fn validate_erasable_type(document_type: &DocumentType) -> Result<(), PlatformWa
 }
 
 impl IdentityWallet {
-    /// Fetch/register the contract, establish a free proved preflight, select a
-    /// usable signer key, and submit at most once. Unreadable preflight fails
-    /// closed. A deleted document requires the newest retained revision owner;
-    /// any loaded identity may continue an erasing document. Key selection uses
-    /// the real type requirement and the supplied signer. An unconfirmed
-    /// submission is an error whose outcome is unknown;
-    /// neither that error nor a successful return triggers automatic retries.
-    /// An unproved consensus refusal after broadcast also has an unknown outcome.
-    /// When more than one revision remains, deleted histories with gaps or
-    /// more than 65,536 retained revisions return `PreflightUnavailable` because
-    /// the newest owner cannot be established. This operation does not walk
-    /// history pages.
+    /// Fetch/register the contract, establish a free proved preflight, select a usable signer key,
+    /// and submit at most once. Unreadable preflight fails closed. A deleted document requires the
+    /// newest retained revision owner; any loaded identity may continue an erasing document. Key
+    /// selection uses the real type requirement and the supplied signer. An unconfirmed submission
+    /// is an error whose outcome is unknown; neither that error nor a successful return triggers
+    /// automatic retries. An unproved consensus refusal after broadcast also has an unknown
+    /// outcome. When more than one revision remains, deleted histories with gaps or more than
+    /// 65,536 retained revisions return `PreflightUnavailable` because the newest owner cannot be
+    /// established. This operation does not walk history pages.
     pub async fn erase_document_and_observe_with_signer<S>(
         &self,
         submitting_identity_id: &Identifier,
@@ -192,9 +189,6 @@ impl IdentityWallet {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        // A key the signer reports unavailable when asked to sign is passed over and the next
-        // eligible key signs: the SDK signs the erase before it broadcasts it, so nothing was
-        // submitted with a key passed over, and the erase is still submitted at most once.
         let attempts = SigningAttempts::new(signer);
         let attempts = &attempts;
         self.erase_and_observe_with_submit(
@@ -229,10 +223,6 @@ impl IdentityWallet {
         }
     }
 
-    /// The body of [`Self::erase_document_and_observe_with_signer`]. `submit` builds, signs
-    /// (through `signer`) and submits the erase with the key it is given. It runs again with
-    /// the next eligible key only when `signer` reports the key unavailable before it signed
-    /// anything ([`SigningAttempts`]), so the erase is submitted at most once.
     #[allow(clippy::too_many_arguments)]
     async fn erase_and_observe_with_submit<S, F, Fut>(
         &self,
@@ -302,14 +292,9 @@ impl IdentityWallet {
         {
             return Ok(DocumentEraseOutcome::NotSubmitted { reason, before });
         }
-        // Each key is chosen from the identity as the wallet holds it then, so a key disabled
-        // while the host refused the previous one is not chosen. Signer callbacks may re-enter
-        // the wallet; the manager lock is released before the signer is asked.
         let select_key = || async {
             let identity = {
                 let manager = self.wallet_manager.read().await;
-                // This handle's wallet generation only: a wallet removed and imported again
-                // while the host signed supplies no key.
                 let info = self.current_wallet_info(&manager)?;
                 info.identity_manager
                     .identity(submitting_identity_id)

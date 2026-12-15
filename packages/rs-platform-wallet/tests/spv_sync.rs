@@ -158,13 +158,13 @@ async fn test_spv_sync_and_balance() {
     // Build SDK with testnet DAPI addresses and no-op context provider.
     let address_list: dash_sdk::dapi_client::AddressList = TESTNET_DAPI_ADDRESSES
         .iter()
-        .map(|s| s.parse().expect("valid DAPI address"))
+        .map(|s| s.parse().unwrap())
         .collect();
     let sdk = dash_sdk::SdkBuilder::new(address_list)
         .with_network(network)
         .with_context_provider(NoopContextProvider)
         .build()
-        .expect("Failed to build SDK");
+        .unwrap();
     let sdk = Arc::new(sdk);
 
     let persister = Arc::new(RecordingPersister::new());
@@ -177,7 +177,7 @@ async fn test_spv_sync_and_balance() {
     ));
 
     // --- Create wallet from mnemonic ---
-    let mnemonic: key_wallet::Mnemonic = mnemonic_str.parse().expect("Failed to parse mnemonic");
+    let mnemonic: key_wallet::Mnemonic = mnemonic_str.parse().unwrap();
     let seed_bytes = mnemonic.to_seed("");
 
     let platform_wallet = manager
@@ -197,7 +197,7 @@ async fn test_spv_sync_and_balance() {
 
     // --- Build SPV config ---
     let spv_data_dir = std::env::temp_dir().join("platform-wallet-spv-test");
-    std::fs::create_dir_all(&spv_data_dir).expect("Failed to create SPV data dir");
+    std::fs::create_dir_all(&spv_data_dir).unwrap();
 
     let mut config = ClientConfig::new(network)
         .with_storage_path(spv_data_dir)
@@ -265,21 +265,12 @@ async fn test_spv_sync_and_balance() {
             // --- Verify persistence ---
             let core_stores = persister_for_check.core_store_count();
             println!("Persistence: {} core changeset store calls", core_stores);
-            assert!(
-                core_stores > 0,
-                "CorePersistenceBridge should have routed core changesets to the persister"
-            );
+            assert!(core_stores > 0);
 
             let persisted_height = persister_for_check.max_synced_height();
             println!("Persistence: max synced_height = {:?}", persisted_height);
-            assert!(
-                persisted_height.is_some(),
-                "At least one store call should carry a synced_height"
-            );
-            assert!(
-                persisted_height.unwrap() > 0,
-                "Persisted synced_height should be non-zero after sync"
-            );
+            assert!(persisted_height.is_some());
+            assert!(persisted_height.unwrap() > 0);
 
             return;
         }

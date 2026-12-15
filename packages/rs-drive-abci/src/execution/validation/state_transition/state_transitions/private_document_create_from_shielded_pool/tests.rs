@@ -593,6 +593,66 @@ fn should_append_private_contact_requests_to_dashpay() {
     );
 }
 
+/// DashPay v4's `privateContactRequestV2` (registered at genesis from protocol version 16)
+/// takes 784-byte entries in each of its 256 buckets: a transition appending one to the last
+/// bucket executes, leaves it there and in no other bucket, and pays the private entry fee
+/// for one 784-byte entry, pinned here.
+#[test]
+fn should_append_a_private_contact_request_v2_to_dashpay() {
+    let platform_version = PlatformVersion::latest();
+    let platform = setup_platform();
+    let dashpay = load_system_data_contract(SystemDataContract::Dashpay, platform_version)
+        .expect("DashPay v4");
+    let request = dashpay
+        .document_type_for_name("privateContactRequestV2")
+        .expect("the privateContactRequestV2 type");
+    let private = request
+        .private_document()
+        .expect("privateContactRequestV2 is private");
+    assert_eq!(private.entry_size(), 784);
+    assert_eq!(private.buckets(), 256);
+
+    let entries = entries(1, private.entry_size());
+    assert_eq!(fee(&entries), 146_498_400);
+    let (st, anchor) = proven_transition_in(
+        dashpay.id(),
+        "privateContactRequestV2",
+        Some(255),
+        entries.clone(),
+    );
+    seed_pool(&platform, &anchor);
+    let platform_state = platform.state.load();
+    let (fee_results, _) = process_state_transitions(
+        &platform,
+        &[st],
+        BlockInfo {
+            height: 3,
+            time_ms: 1_700_000_000_000,
+            ..Default::default()
+        },
+        &platform_state,
+    );
+    assert_eq!(fee_results[0].total_base_fee(), fee(&entries));
+
+    for (bucket, count) in [(255, 1), (0, 0), (254, 0)] {
+        let page = platform
+            .drive
+            .fetch_private_document_entries(
+                dashpay.id().to_buffer(),
+                request,
+                bucket,
+                0,
+                None,
+                platform_version,
+            )
+            .expect("expected to read DashPay's store");
+        assert_eq!(page.total_count, count, "bucket {bucket}");
+        if count == 1 {
+            assert_eq!(page.entries[0].data, entries[0].to_vec());
+        }
+    }
+}
+
 #[test]
 fn should_prove_the_spent_nullifiers_as_the_affected_state() {
     let platform_version = PlatformVersion::latest();
