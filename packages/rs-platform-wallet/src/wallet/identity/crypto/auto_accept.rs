@@ -40,23 +40,17 @@ use crate::error::PlatformWalletError;
 
 /// Default lifetime of a generated auto-accept QR, in seconds (1 hour).
 ///
-/// DIP-15 mandates only that the proof's 4-byte timestamp *is* an expiry (and the
-/// hardened derivation index); it does not prescribe a value. We pick a short
-/// default because the QR carries a usable (bearer) private key and auto-accept
-/// is always-on (no off-switch). The key in the QR is intrinsic to DIP-15 (the
-/// scanner must sign, and the owner cannot pre-sign without the scanner's id); it
-/// only authorizes auto-accept, so a leaked QR can at worst produce unwanted
-/// contact requests (removable with ignore) until it expires, and the short expiry
-/// is the mitigation.
+/// DIP-15 mandates only that the proof's 4-byte timestamp *is* an expiry (and the hardened
+/// derivation index); it does not prescribe a value. We pick a short default because the QR carries
+/// a usable (bearer) private key and auto-accept is always-on (no off-switch). The key in the QR is
+/// intrinsic to DIP-15 (the scanner must sign, and the owner cannot pre-sign without the scanner's
+/// id); it only authorizes auto-accept, so a leaked QR can at worst produce unwanted contact
+/// requests (removable with ignore) until it expires, and the short expiry is the mitigation.
 pub const AUTO_ACCEPT_TTL_SECS: u32 = 3600;
 
-/// `key type` byte for an ECDSA_SECP256K1 auto-accept key/proof (DIP-15).
 const KEY_TYPE_ECDSA: u8 = 0x00;
-/// `key size` byte for a 32-byte secp256k1 private key in the `dapk` blob.
 const ECDSA_KEY_SIZE: u8 = 0x20;
-/// `signature size` byte for a 64-byte compact ECDSA signature in the proof.
 const ECDSA_SIG_SIZE: u8 = 0x40;
-/// Length of the ECDSA `dapk` key blob: `type(1)+timestamp(4)+size(1)+key(32)`.
 const KEY_BLOB_LEN: usize = 38;
 
 // ---------------------------------------------------------------------------
@@ -69,9 +63,6 @@ const KEY_BLOB_LEN: usize = 38;
 // re-derived key. Inverting these silently breaks verification.
 // ---------------------------------------------------------------------------
 
-/// Build the SHA-256 message that is signed / verified.
-///
-/// `SHA256(sender_id(32B) || recipient_id(32B) || account_reference(4B LE))`
 fn build_message_hash(
     sender_id: &Identifier,
     recipient_id: &Identifier,
@@ -129,18 +120,13 @@ pub fn derive_auto_accept_private_key(
     })
 }
 
-// ---------------------------------------------------------------------------
-// Public API
-// ---------------------------------------------------------------------------
-
 /// Sign an auto-accept proof with the `secret_key` handed out in the QR.
 ///
-/// This is the **scanner's** side: the scanner decodes the owner's auto-accept
-/// private key from the `dapk` blob and signs
-/// `SHA256(sender_id || recipient_id || account_reference)` (compact ECDSA),
-/// binding the proof to *this* sender so a leaked key can't be replayed by a
-/// different sender. `timestamp` is the expiry from the key blob, written into
-/// the proof header so the owner can re-derive the key to verify.
+/// This is the **scanner's** side: the scanner decodes the owner's auto-accept private key from the
+/// `dapk` blob and signs `SHA256(sender_id || recipient_id || account_reference)` (compact ECDSA),
+/// binding the proof to *this* sender so a leaked key can't be replayed by a different sender.
+/// `timestamp` is the expiry from the key blob, written into the proof header so the owner can
+/// re-derive the key to verify.
 ///
 /// # Returns
 /// A 70-byte proof: `key_type(1) + timestamp(4 BE) + sig_size(1) + signature(64)`.
@@ -153,7 +139,6 @@ pub fn sign_auto_accept_proof(
 ) -> Vec<u8> {
     let msg_hash = build_message_hash(sender_id, recipient_id, account_reference);
 
-    // Recoverable signing preserves RFC 6979 bytes without low-R grinding.
     let signature = secret_key.sign_recoverable(&msg_hash);
     let compact = signature.to_bytes();
     let sig_bytes = &compact[1..];
@@ -193,11 +178,10 @@ pub fn generate_auto_accept_proof(
     ))
 }
 
-/// The expiry timestamp embedded in a proof header (the `key index` field), or
-/// `None` if the proof is too short. This is the *same* value that selects the
-/// derivation index used to verify, so a forged future expiry derives a
-/// different key and fails the signature check — the expiry can't be lied about
-/// independently of the signature.
+/// The expiry timestamp embedded in a proof header (the `key index` field), or `None` if the proof
+/// is too short. This is the *same* value that selects the derivation index used to verify, so a
+/// forged future expiry derives a different key and fails the signature check — the expiry can't be
+/// lied about independently of the signature.
 pub fn auto_accept_proof_expiry(proof_bytes: &[u8]) -> Option<u32> {
     if proof_bytes.len() < 6 {
         return None;
@@ -212,17 +196,15 @@ pub fn auto_accept_proof_expiry(proof_bytes: &[u8]) -> Option<u32> {
 
 /// Verify an auto-accept proof against a known auto-accept **public** key.
 ///
-/// This is the seedless verify path: the owner (recipient) re-derives its own
-/// auto-accept public key at `m/9'/coin'/16'/expiry'` — through the Keychain
-/// resolver, never a resident seed — and passes it here. Pure: parses the proof,
-/// reconstructs `SHA256(sender_id || recipient_id || account_reference)`, and
-/// checks the compact ECDSA signature. Returns `false` (never errors) on any
-/// malformed input.
+/// This is the seedless verify path: the owner (recipient) re-derives its own auto-accept public
+/// key at `m/9'/coin'/16'/expiry'` — through the Keychain resolver, never a resident seed — and
+/// passes it here. Pure: parses the proof, reconstructs `SHA256(sender_id || recipient_id ||
+/// account_reference)`, and checks the compact ECDSA signature. Returns `false` (never errors) on
+/// any malformed input.
 ///
 /// Does **not** check expiry — callers acting on the proof MUST also compare
-/// [`auto_accept_proof_expiry`] against the current time. (Keeping the crypto
-/// check clock-free makes it deterministically testable; the acceptance path
-/// pairs the two.)
+/// [`auto_accept_proof_expiry`] against the current time. (Keeping the crypto check clock-free
+/// makes it deterministically testable; the acceptance path pairs the two.)
 pub fn verify_auto_accept_proof_with_pubkey(
     pubkey: &EcdsaPublicKey,
     proof_bytes: &[u8],
@@ -247,7 +229,6 @@ pub fn verify_auto_accept_proof_with_pubkey(
         Ok(s) => s,
         Err(_) => return false,
     };
-    // Core's `verify` accepts a high-S signature like its low-S twin; refuse it.
     if !signature.is_low_s() {
         return false;
     }
@@ -256,13 +237,6 @@ pub fn verify_auto_accept_proof_with_pubkey(
 }
 
 /// Verify an auto-accept proof by re-deriving the expected key from `wallet`.
-///
-/// Owner-side convenience that derives the auto-accept key at
-/// `m/9'/coin'/16'/expiry'` from a resident `Wallet` and delegates to
-/// [`verify_auto_accept_proof_with_pubkey`]. **Seedless wallets cannot use this**
-/// (there is no resident `Wallet`); the drain derives the public key via the
-/// `ContactCryptoProvider` and calls the pubkey variant directly. Kept for
-/// owner-side tests. Does not check expiry.
 pub fn verify_auto_accept_proof(
     wallet: &Wallet,
     network: Network,
@@ -285,20 +259,12 @@ pub fn verify_auto_accept_proof(
     ))
 }
 
-// ---------------------------------------------------------------------------
-// QR `dapk` key blob + `dash:?du=…&dapk=…` URI codecs
-// ---------------------------------------------------------------------------
-
 fn invalid(msg: impl Into<String>) -> PlatformWalletError {
     PlatformWalletError::InvalidIdentityData(msg.into())
 }
 
 /// Encode the DIP-15 `dapk` key blob:
 /// `key_type(1) | expiry(4 BE) | key_size(1) | key(32)` (38 bytes for ECDSA).
-///
-/// The blob carries the auto-accept **private** key — a deliberate, expiry-
-/// bounded bearer credential the owner shares in the QR so any scanner can
-/// produce a per-sender-bound proof (DIP-15). Scoped to auto-accept only.
 pub fn encode_auto_accept_key_blob(secret_key: &SecretKey, expiry: u32) -> Vec<u8> {
     let mut blob = Vec::with_capacity(KEY_BLOB_LEN);
     blob.push(KEY_TYPE_ECDSA);
@@ -356,7 +322,6 @@ pub fn parse_dashpay_contact_uri(uri: &str) -> Result<(String, Vec<u8>), Platfor
     let rest = uri
         .strip_prefix("dash:")
         .ok_or_else(|| invalid("not a dash: URI"))?;
-    // Query is everything after the first '?'; an address may precede it.
     let query = rest.split_once('?').map(|(_, q)| q).unwrap_or(rest);
 
     let mut username: Option<String> = None;
@@ -391,10 +356,6 @@ pub fn parse_dashpay_contact_uri(uri: &str) -> Result<(String, Vec<u8>), Platfor
         .map_err(|e| invalid(format!("dapk is not valid base58: {e}")))?;
     Ok((username, key_blob))
 }
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests;

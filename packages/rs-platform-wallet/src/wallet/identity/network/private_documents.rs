@@ -1,25 +1,5 @@
 //! The entries of any private document type (protocol version 15) a wallet's
 //! identities can open.
-//!
-//! A private type's store holds fixed-size entries in the standard private
-//! document envelope, each sealed to one key of one identity, and names nobody
-//! in the clear. A wallet finds its own by trying every entry: with the keys
-//! its identities may be sealed to, and with the outgoing viewing keys they
-//! seal with, which recover what they sent.
-//! [`IdentityWallet::read_private_document_entries`] reads a store that way,
-//! from a [`PrivateDocumentCursor`] the caller keeps, and reads each opened
-//! entry's payload against the type's schema.
-//!
-//! Which keys those are is decided here for every private type
-//! ([`PrivateDocumentKeyPaths::add_identity`]), and each is checked to derive
-//! its registered key before it is scanned with. DashPay's private contact
-//! request sync keeps its own key rule, as its reads gate sends and replies.
-//! The keys are derived inside the [`ContactCryptoProvider`], which keeps
-//! them.
-//!
-//! The read keeps nothing: no cursor, no entry. What an entry means, and
-//! whether the sender it names wrote it, is its type's rule; DashPay's is in
-//! [`DashPayView::sync_private_contact_requests`](super::DashPayView::sync_private_contact_requests).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -63,9 +43,8 @@ pub struct PrivateDocumentKeyPaths {
 }
 
 impl PrivateDocumentKeyPaths {
-    /// The scan keys these paths derive to, `derive` deriving the secret key at
-    /// a path: for a provider implementation to build inside the signer and
-    /// drop there.
+    /// The scan keys these paths derive to, `derive` deriving the secret key at a path: for a
+    /// provider implementation to build inside the signer and drop there.
     pub fn scan_keys<E>(
         &self,
         derive: impl FnMut(&DerivationPath) -> Result<SecretKey, E>,
@@ -73,13 +52,6 @@ impl PrivateDocumentKeyPaths {
         PrivateDocumentScanKeys::derive(&self.recipients, &self.senders, derive)
     }
 
-    /// Adds `identity`, held at the HD index `identity_index` of a wallet on
-    /// `network`, with the paths of its keys: every key an entry can be sealed
-    /// to ([`scanning_key`]) as a recipient key, and every such `ENCRYPTION`
-    /// key as a sender's, one outgoing viewing key each. A key whose id names
-    /// no hardened slot (`2^31` or above) has no path and is left out, and
-    /// reported: the wallet derives no key there. An identity index that
-    /// names no hardened slot fails, as it is the wallet's own record.
     pub(super) fn add_identity(
         &mut self,
         network: Network,
@@ -87,8 +59,6 @@ impl PrivateDocumentKeyPaths {
         identity: &Identity,
     ) -> Result<AddedIdentity, PlatformWalletError> {
         let identity_id = identity.id();
-        // The identity's own slot: a failure here is the wallet's record, not
-        // a key the read can leave out.
         identity_auth_derivation_path_for_type(
             network,
             KeyDerivationType::ECDSA,
@@ -128,9 +98,7 @@ impl PrivateDocumentKeyPaths {
     }
 
     /// A fingerprint of these paths: every identity, key id and path, as a
-    /// recipient and as a sender. Paths with the same fingerprint open the
-    /// same entries, so a position read with one set holds nothing more for
-    /// the other.
+    /// recipient and as a sender.
     pub fn fingerprint(&self) -> [u8; 32] {
         let mut hasher = Sha256::new();
         hasher.update((self.recipients.len() as u64).to_le_bytes());
@@ -152,7 +120,6 @@ impl PrivateDocumentKeyPaths {
     }
 }
 
-/// Adds `path` to `hasher`, length-prefixed so two paths cannot run together.
 fn hash_path(hasher: &mut Sha256, path: &DerivationPath) {
     let path = path.to_string();
     hasher.update((path.len() as u64).to_le_bytes());
@@ -162,42 +129,25 @@ fn hash_path(hasher: &mut Sha256, path: &DerivationPath) {
 /// What [`PrivateDocumentKeyPaths::add_identity`] did with an identity.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct AddedIdentity {
-    /// Whether it was added: it has a key, with a path, an entry can be
-    /// sealed to.
     pub(super) added: bool,
-    /// Its keys an entry can be sealed to whose id names no hardened slot:
-    /// they have no path and were left out.
     pub(super) keys_without_slot: Vec<KeyID>,
 }
 
-/// Whether `key` is one a private document entry can be sealed to, which a
-/// wallet scans a private type's store with: an `ECDSA_SECP256K1` `DECRYPTION`
-/// or `ENCRYPTION` key, disabled ones included, as an entry sealed before a
-/// key was disabled still opens with it ([`is_private_document_key`], the rule
-/// a generic create seals to as well). The rule of this read, for every
-/// private type: not the policy for the contact requests DashPay seals, which
-/// may change on its own.
 fn scanning_key(key: &IdentityPublicKey) -> bool {
     is_private_document_key(key)
 }
 
-/// The public key data of each key of the wallet's identities an entry may be
-/// sealed to, by identity and key id.
 type RegisteredKeys = BTreeMap<(Identifier, KeyID), Vec<u8>>;
 
 /// The keys the wallet's identities read a private document type's store
 /// with, before any is checked against its registered key.
 struct KeyPathsOfWallet {
-    /// The identities with a key that has a path.
     identities: Vec<Identifier>,
     paths: PrivateDocumentKeyPaths,
     registered: RegisteredKeys,
-    /// The keys an entry can be sealed to whose id names no slot.
     keys_without_slot: Vec<(Identifier, KeyID)>,
 }
 
-/// How many fetched pages a read scans at once, one key derivation for them
-/// all: at most the pages in flight.
 const PRIVATE_DOCUMENT_SCAN_BATCH_PAGES: usize = MAX_CONCURRENT_PRIVATE_DOCUMENT_PAGE_FETCHES;
 
 /// Which way an opened entry went.
@@ -211,8 +161,7 @@ pub enum PrivateDocumentDirection {
 }
 
 /// An entry of a private document type's store one of the wallet's identities
-/// opened or recovered. An entry from one of the wallet's identities to
-/// another is read twice, once each way.
+/// opened or recovered.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OpenedPrivateDocument {
     /// The entry's position in the store.
@@ -234,46 +183,36 @@ pub struct OpenedPrivateDocument {
     /// How the entry tells its recipient who wrote it.
     pub auth_mode: PrivateDocumentAuthMode,
     /// The identity and key the entry names as its sender, `None` when it is
-    /// anonymous. A claim: this read does not check it against the sender
-    /// identity's keys, which is the type's rule to set.
+    /// anonymous.
     pub claimed_sender: Option<(Identifier, KeyID)>,
     /// The entry's commitment: two entries with the same one are copies.
     pub commitment: [u8; 32],
-    /// The properties its payload holds, decoded and checked against the
-    /// type's schema, or why they are refused. The contract is fetched once a
-    /// read, before its first page: a refusal of an entry appended after that
-    /// fetch may come from a newer version of the type, which a later read
-    /// from the store's start reads under the newer contract.
+    /// The properties its payload holds, decoded and checked against the type's schema, or why they
+    /// are refused. The contract is fetched once a read, before its first page: a refusal of an
+    /// entry appended after that fetch may come from a newer version of the type, which a later
+    /// read from the store's start reads under the newer contract.
     pub properties: Result<BTreeMap<String, Value>, String>,
 }
 
-/// Where reading a private document type's store goes on from: the caller
-/// keeps it between reads ([`IdentityWallet::read_private_document_entries`])
-/// and hands it back as it got it.
+/// Where reading a private document type's store goes on from: the caller keeps it between reads
+/// ([`IdentityWallet::read_private_document_entries`]) and hands it back as it got it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PrivateDocumentCursor {
     /// The position the next read starts at.
     pub position: u64,
     /// The largest store size a page proved, in the reads this cursor comes
-    /// from; `None` before any page was read. A later page from a node
-    /// behind shows an older, smaller store: the store holds at least this
-    /// many entries, so a read reaches its end only there.
+    /// from; `None` before any page was read.
     pub proved_total_count: Option<u64>,
     /// The fingerprint of the keys those reads scanned with
-    /// ([`PrivateDocumentKeyPaths::fingerprint`]). When the wallet's keys no
-    /// longer match it, the next read starts over from the store's start:
-    /// the positions read before may hold entries the new keys open.
+    /// ([`PrivateDocumentKeyPaths::fingerprint`]).
     pub key_set: [u8; 32],
-    /// The store those reads read, on its network
-    /// ([`private_document_store_fingerprint`]): a cursor is refused by a
-    /// read of another store, whose position and size it does not describe.
+    /// The store those reads read, on its network ([`private_document_store_fingerprint`]): a
+    /// cursor is refused by a read of another store, whose position and size it does not describe.
     pub store: [u8; 32],
 }
 
 /// A fingerprint of the store of the private type `document_type_name` of
 /// `data_contract_id` on `network`, which a [`PrivateDocumentCursor`] names.
-/// The network is named: a system contract such as DashPay has the same id on
-/// every network.
 pub fn private_document_store_fingerprint(
     network: Network,
     data_contract_id: &Identifier,
@@ -302,27 +241,19 @@ pub struct PrivateDocumentRead {
     pub entries: Vec<OpenedPrivateDocument>,
     /// Entries that decrypted under one of the wallet's keys but are refused.
     pub rejected: Vec<RejectedPrivateDocumentEntry>,
-    /// Keys of the wallet's identities an entry could be sealed to that the
-    /// wallet does not derive at their identity key slot, such as a DashPay
-    /// Connect application key: the read did not scan with them, so no entry
-    /// sealed to them is in it, whether or not the read is complete.
+    /// Keys of the wallet's identities an entry could be sealed to that the wallet does not derive
+    /// at their identity key slot, such as a DashPay Connect application key: the read did not scan
+    /// with them, so no entry sealed to them is in it, whether or not the read is complete.
     pub unscanned_keys: Vec<(Identifier, KeyID)>,
     /// The store pages read.
     pub pages_read: usize,
     /// Where to read on from: hand it to the next read.
     pub cursor: PrivateDocumentCursor,
-    /// The wallet's keys changed since the cursor the read was given, so it
-    /// read from the store's start: its entries replace those of the earlier
-    /// reads rather than follow them.
+    /// The wallet's keys changed since the cursor the read was given, so it read from the store's
+    /// start: its entries replace those of the earlier reads rather than follow them.
     pub restarted: bool,
     /// Whether the read reached the store's last entry, as large a store as
-    /// any page proved, with every key but [`Self::unscanned_keys`]. A later
-    /// read from [`Self::cursor`] reads the entries appended since. `false`
-    /// with no page read means nothing was read, and reading again changes
-    /// nothing until the wallet's keys or the budget do: the page budget was
-    /// 0, or no identity has a key the wallet can scan with. See
-    /// [`IdentityWallet::read_private_document_entries`] for which of those
-    /// reads asked the signer.
+    /// any page proved, with every key but [`Self::unscanned_keys`].
     pub complete: bool,
 }
 
@@ -339,8 +270,6 @@ struct PageEntry<'a> {
 }
 
 impl PageEntry<'_> {
-    /// The entry as the read reports it, with `properties` read from its
-    /// payload.
     fn into_document(
         self,
         properties: Result<BTreeMap<String, Value>, String>,
@@ -382,8 +311,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         let mut paths = PrivateDocumentKeyPaths::default();
         let mut registered = RegisteredKeys::new();
         let mut keys_without_slot = Vec::new();
-        // The identities this wallet owns, not those of another wallet the
-        // manager holds or the contacts it observes.
         for managed in info
             .identity_manager
             .wallet_managed_identities(&self.wallet_id)
@@ -417,14 +344,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         })
     }
 
-    /// `paths` with only the keys whose path derives, inside `crypto`, the
-    /// public key the identity registered under that key id, and every key of
-    /// `registered` left out: one registered from another path, such as a
-    /// DashPay Connect application key, derives some other key at its
-    /// identity key slot, which would open nothing sealed to it, and one whose
-    /// id names no slot has no path at all. They are reported, not scanned
-    /// with. An identity left with no key is dropped. The public keys are
-    /// derived in one call, so a provider resolves its seed once.
     async fn keys_the_wallet_derives<C>(
         crypto: &C,
         paths: PrivateDocumentKeyPaths,
@@ -482,16 +401,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         Ok((derived, unscanned))
     }
 
-    /// The contract `data_contract_id` as the network proves it now, when it is
-    /// newer than `held` and still declares `document_type_name` private, and
-    /// `None` otherwise. A type can gain optional properties, and a payload
-    /// written under the newer type does not read under an older one, which
-    /// DPP refuses for the reader to fetch the contract again. The context
-    /// provider is given the newer contract, so it verifies the next pages,
-    /// and the contract it then holds is returned when it is at least as new
-    /// and declares the type: another operation may have given it a newer one
-    /// while this fetch ran, and the pages and their payloads are then read
-    /// under the same contract.
     async fn newer_private_document_contract(
         &self,
         held: &DataContract,
@@ -527,55 +436,15 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         Ok(Some(fetched))
     }
 
-    /// Read the store of the private document type `document_type_name` of
-    /// `data_contract_id` for the wallet's identities, at most `max_pages`
-    /// proved pages from `from` (the store's start when `None`): the entries
-    /// sealed to them, opened, and the entries they sealed, recovered from the
-    /// store alone, each with its payload read against the type's schema.
+    /// Read the store of the private document type `document_type_name` of `data_contract_id` for
+    /// the wallet's identities, at most `max_pages` proved pages from `from` (the store's start
+    /// when `None`): the entries sealed to them, opened, and the entries they sealed, recovered
+    /// from the store alone, each with its payload read against the type's schema.
     ///
-    /// The keys are derived inside `crypto` and stay there. Nothing is kept:
-    /// the caller hands [`PrivateDocumentRead::cursor`] to the next read, and
-    /// a store only grows, so a later read from there holds what was appended
-    /// since. The cursor carries the largest store size proved so far, so a
-    /// later page from a node behind does not end the reading early, and the
-    /// keys it was read with: when they changed, the read starts over from the
-    /// store's start and says so ([`PrivateDocumentRead::restarted`]). A failed
-    /// page fetch fails the read; the caller reads again from the cursor it
-    /// had.
-    ///
-    /// Every read that reads a page fetches the contract once, before the
-    /// first page, and reads every payload under the newer of it and the one
-    /// held: the type may have gained properties since. It is fetched on every
-    /// such read, whatever the pages hold for the wallet, so the requests a
-    /// node sees do not show whether an entry opened.
-    ///
-    /// Each key is scanned with only once the public key its identity key
-    /// slot derives inside `crypto` is the one registered: a key registered
-    /// from another path, such as a DashPay Connect application key, is left
-    /// out and listed in [`PrivateDocumentRead::unscanned_keys`], rather than
-    /// scanned with a key that opens nothing sealed to it.
-    ///
-    /// A cursor of another store is refused with
-    /// [`PlatformWalletError::InvalidParameter`].
-    ///
-    /// An entry's sender is what the entry claims
-    /// ([`OpenedPrivateDocument::claimed_sender`]): whether that identity
-    /// wrote it is not checked here.
-    ///
-    /// Refused with [`PlatformWalletError::SeedMismatch`], before any page is
-    /// read, when `crypto` does not resolve this wallet's seed: another seed
-    /// derives valid but unrelated keys, which open nothing, so the read
-    /// would show a store holding nothing for the wallet. Refused with the
-    /// SDK's `ProtocolVersionNotActive` below protocol version 15, and when
-    /// the contract declares no such private type.
-    ///
-    /// Two reads read no page. With `max_pages` 0, or no identity holding a
-    /// key with a path, it returns before the signer, the seed check, the
-    /// protocol version check and any request: its success shows none of
-    /// them. When keys have paths but none derives its registered key, it runs
-    /// the seed check and the key derivation in the signer first, so it fails
-    /// as they fail (a locked resolver, another seed), and then returns before
-    /// the protocol version check and any request to the store.
+    /// Every read that reads a page fetches the contract once, before the first page, and reads
+    /// every payload under the newer of it and the one held: the type may have gained properties
+    /// since. It is fetched on every such read, whatever the pages hold for the wallet, so the
+    /// requests a node sees do not show whether an entry opened.
     pub async fn read_private_document_entries<C>(
         &self,
         crypto: &C,
@@ -605,8 +474,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             keys_without_slot,
         } = self.private_document_key_paths().await?;
         if identities.is_empty() || max_pages == 0 {
-            // Nothing is read, and the signer is not asked: the cursor goes
-            // back as it came, with the keys known unscanned without it.
             return Ok(PrivateDocumentRead {
                 identities,
                 unscanned_keys: keys_without_slot,
@@ -635,7 +502,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             unscanned_keys,
             cursor: PrivateDocumentCursor {
                 position: start_position,
-                // The store's size does not depend on the keys.
                 proved_total_count: from.and_then(|cursor| cursor.proved_total_count),
                 key_set,
                 store,
@@ -646,18 +512,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         if read.identities.is_empty() {
             return Ok(read);
         }
-        // The contract the pages are verified against, with the type, which
-        // each payload is read against.
         let mut contract = self
             .sdk
             .fetch_private_document_contract(data_contract_id, document_type_name)
             .await?;
-        // Fetched again on every read, whatever opens: a fetch only when a
-        // payload is refused would tell the node that the reader opened an
-        // entry. Also when the resolver above has just fetched it, on a cold
-        // cache: skipping it then would rest on a look at the cache that
-        // another operation, or the resolver's own protocol version gate, can
-        // change before the resolver looks.
         if let Some(newer) = self
             .newer_private_document_contract(&contract, data_contract_id, document_type_name)
             .await?
@@ -667,9 +525,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         ensure_one_private_document_bucket(&contract, data_contract_id, document_type_name)?;
         let platform_version = self.sdk.version();
 
-        // The pages are fetched many at once while earlier ones are scanned,
-        // in batches of those ready, one key derivation a batch; no more at
-        // once than the read takes, so few are fetched only to be dropped.
         let mut batches = std::pin::pin!(self
             .sdk
             .private_document_pages(
@@ -708,8 +563,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 }
                 read.pages_read += 1;
                 read.cursor.position = scan.next_position;
-                // A later page from a node behind shows an older, smaller
-                // store: the largest size proved is the store's.
                 read.cursor.proved_total_count = Some(
                     read.cursor
                         .proved_total_count
@@ -734,8 +587,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                     entry: &sent.entry,
                 });
                 let mut page_entries: Vec<PageEntry> = received.chain(sent).collect();
-                // Pages come in store order, so only this page's entries are
-                // put in order: the received one first at a position.
                 page_entries.sort_by_key(|entry| (entry.position, entry.direction));
                 for page_entry in page_entries {
                     let properties = read_private_document_payload(
