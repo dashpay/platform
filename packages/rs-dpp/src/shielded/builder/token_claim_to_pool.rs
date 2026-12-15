@@ -14,7 +14,6 @@ use crate::state_transition::batch_transition::methods::v1::DocumentsBatchTransi
 use crate::state_transition::batch_transition::BatchTransition;
 use crate::state_transition::StateTransition;
 use crate::ProtocolError;
-use platform_version::version::feature_initial_protocol_versions::TOKEN_CLAIM_TO_POOL_V1_INITIAL_PROTOCOL_VERSION;
 use platform_version::version::PlatformVersion;
 
 use super::{build_output_only_bundle, serialize_authorized_bundle, OrchardProver};
@@ -68,6 +67,23 @@ pub async fn build_token_claim_to_pool_transition<
         ));
     }
 
+    let signed_amount = match platform_version
+        .dpp
+        .state_transition_serialization_versions
+        .token_claim_to_pool_state_transition
+        .default_current_version
+    {
+        0 => None,
+        1 => Some(amount),
+        version => {
+            return Err(ProtocolError::UnknownVersionMismatch {
+                method: "build_token_claim_to_pool_transition".to_string(),
+                known_versions: vec![0, 1],
+                received: version,
+            });
+        }
+    };
+
     let extra_sighash_data = token_pool_output_only_extra_sighash_data(
         TokenTransitionActionType::ClaimToPool,
         token_id.as_bytes(),
@@ -100,9 +116,7 @@ pub async fn build_token_claim_to_pool_transition<
         distribution_type,
         claim_up_to,
         TokenClaimToPoolBundle {
-            amount: (platform_version.protocol_version
-                >= TOKEN_CLAIM_TO_POOL_V1_INITIAL_PROTOCOL_VERSION)
-                .then_some(amount),
+            amount: signed_amount,
             bundle: OrchardBundleParams {
                 actions: sb.actions,
                 anchor: sb.anchor,
@@ -127,19 +141,27 @@ mod tests {
     use crate::shielded::builder::test_helpers::{
         test_identity_key, test_orchard_address, DummyIdentitySigner, TestProver,
     };
+    use crate::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
+    use crate::state_transition::batch_transition::batched_transition::token_transition::TokenTransition;
+    use crate::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
+    use crate::state_transition::batch_transition::TokenClaimToPoolTransition;
 
-    #[tokio::test]
-    async fn perpetual_claim_needs_a_moment() {
+    const AMOUNT: TokenAmount = 100;
+
+    async fn build_claim(
+        claim_up_to: Option<u64>,
+        platform_version: &PlatformVersion,
+    ) -> Result<StateTransition, ProtocolError> {
         let key = test_identity_key();
-        let err = build_token_claim_to_pool_transition(
+        build_token_claim_to_pool_transition(
             Identifier::from([1u8; 32]),
             Identifier::from([2u8; 32]),
             Identifier::from([3u8; 32]),
             0,
             &test_orchard_address(),
-            100,
+            AMOUNT,
             TokenDistributionType::Perpetual,
-            None,
+            claim_up_to,
             [0u8; 36],
             None,
             None,
@@ -148,11 +170,73 @@ mod tests {
             0,
             &DummyIdentitySigner,
             &TestProver,
-            PlatformVersion::latest(),
+            platform_version,
         )
         .await
-        .expect_err("perpetual claim without a moment must be rejected")
-        .to_string();
+    }
+
+    fn claim_from(transition: &StateTransition) -> &TokenClaimToPoolTransition {
+        let StateTransition::Batch(batch) = transition else {
+            panic!("expected a batch transition");
+        };
+        let Some(BatchedTransitionRef::Token(TokenTransition::ClaimToPool(claim))) =
+            batch.transitions_iter().next()
+        else {
+            panic!("expected a token claim to pool");
+        };
+        claim
+    }
+
+    #[tokio::test]
+    async fn should_build_v0_regardless_of_protocol_number_when_the_table_selects_v0() {
+        let v15 = PlatformVersion::get(15).expect("protocol version 15");
+        let mut high_protocol = v15.clone();
+        high_protocol.protocol_version = 1 << 30;
+
+        for platform_version in [v15, &high_protocol] {
+            let transition = build_claim(Some(42), platform_version)
+                .await
+                .expect("claim");
+            assert!(
+                matches!(claim_from(&transition), TokenClaimToPoolTransition::V0(_)),
+                "expected V0 at protocol version {}",
+                platform_version.protocol_version
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn should_build_v1_with_the_proved_amount() {
+        let transition = build_claim(Some(42), PlatformVersion::latest())
+            .await
+            .expect("claim");
+        let TokenClaimToPoolTransition::V1(claim) = claim_from(&transition) else {
+            panic!("expected a version 1 claim");
+        };
+        assert_eq!(claim.amount, AMOUNT);
+    }
+
+    #[tokio::test]
+    async fn should_reject_an_unknown_claim_version() {
+        let mut version = PlatformVersion::latest().clone();
+        version
+            .dpp
+            .state_transition_serialization_versions
+            .token_claim_to_pool_state_transition
+            .default_current_version = 99;
+        assert!(matches!(
+            build_claim(Some(42), &version).await,
+            Err(ProtocolError::UnknownVersionMismatch { method, known_versions, received: 99 })
+                if method == "build_token_claim_to_pool_transition" && known_versions == [0, 1]
+        ));
+    }
+
+    #[tokio::test]
+    async fn perpetual_claim_needs_a_moment() {
+        let err = build_claim(None, PlatformVersion::latest())
+            .await
+            .expect_err("perpetual claim without a moment must be rejected")
+            .to_string();
         assert!(err.contains("claims up to"), "unexpected error: {err}");
     }
 }
