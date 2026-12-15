@@ -2,11 +2,12 @@
 //!
 //! A store decides where a record lives and how it survives a restart. What
 //! a record may become is defined once, on
-//! [`PendingOperation`](super::record::PendingOperation). Calls are
-//! synchronous and short, and are never held across an `.await`.
+//! [`PendingOperation`](super::record::PendingOperation). The wallet ships
+//! the store that keeps nothing across a restart ([`InMemoryOutboxStore`]);
+//! one that does lives with the host's other storage and implements
+//! [`OutboxStore`] over the same database.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -20,11 +21,11 @@ use super::record::{
 use crate::wallet::platform_wallet::WalletId;
 
 /// How long a closed operation is kept before a store drops it.
-pub(crate) const CLOSED_RETENTION: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+pub const CLOSED_RETENTION: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 /// Why a store could not do what it was asked.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum OutboxStoreError {
+pub enum OutboxStoreError {
     /// The store holds no operation with this id: it was purged with its
     /// wallet, withdrawn, or never recorded.
     #[error("no pending operation {0}")]
@@ -43,31 +44,14 @@ pub(crate) enum OutboxStoreError {
     /// its intent key and its gates.
     #[error("pending operation {0} cannot be read by this build")]
     Unreadable(OperationId),
-    /// Another live store, in this process or another, has the file open.
-    #[error("the pending operation store {} is already open", path.display())]
-    AlreadyOpen {
-        /// The path the caller gave.
-        path: PathBuf,
-    },
-    /// The file belongs to another network.
-    #[error("the pending operation store was created for {found}, not for {expected}")]
-    WrongNetwork {
-        /// The network the file names.
-        found: String,
-        /// The network asked for.
-        expected: String,
-    },
-    /// The file was written by a build with a newer schema.
-    #[error("the pending operation store has schema version {0}, which this build does not know")]
-    UnknownSchema(String),
-    /// The backend failed.
+    /// The backend failed. Nothing the call asked for is stored.
     #[error("pending operation store: {0}")]
     Storage(String),
 }
 
 impl OutboxStoreError {
     /// The refusal of `change` for the operation `id`.
-    pub(crate) fn not_allowed(id: OperationId, change: NotAllowed) -> Self {
+    pub fn not_allowed(id: OperationId, change: NotAllowed) -> Self {
         OutboxStoreError::NotAllowed {
             id,
             action: change.action,
@@ -78,7 +62,7 @@ impl OutboxStoreError {
 
 /// What recording a new operation came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum InsertOutcome {
+pub enum InsertOutcome {
     /// It is recorded under this id.
     Inserted(OperationId),
     /// An open operation of the wallet already holds its intent key.
@@ -95,23 +79,84 @@ pub(crate) enum InsertOutcome {
     },
 }
 
-/// A store of pending operations.
+/// A store of pending operations: the operations a wallet manager sent, or
+/// is about to send, and does not know the outcome of.
 ///
-/// Every change by id answers [`OutboxStoreError::NotFound`] for an operation
-/// the store does not hold, so an operation whose wallet was removed since it
-/// started writes nothing.
-pub(crate) trait OutboxStore: Send + Sync + 'static {
-    /// Record `new`, unless an open operation of its wallet holds its intent
-    /// key or one of its gates. The check and the insert are one step: of two
-    /// concurrent calls with the same key, one is refused.
+/// A manager is given its store when it is built
+/// (`PlatformWalletManager::with_pending_operation_store`) and uses it for
+/// every wallet it holds. A store that keeps its records across a restart is
+/// implemented beside the host's other storage, over the same database:
+/// `platform-wallet-storage` has the SQLite one, and a Rust host with a
+/// database of its own implements this trait over it.
+///
+/// A mobile host (Swift, Kotlin) is not expected to implement this trait
+/// method by method: that would put the rules of a record in the host's
+/// language. It supplies a plain row store through FFI, and an adapter in
+/// this crate implements this trait over it, with the rows in the stored
+/// form the record types give ([`OperationKind::tag`] and
+/// [`OperationKind::payload`], [`OperationState::encode`], [`Gate::kind_tag`]
+/// and [`Gate::resource`], [`DispatchState::tag`]), the same form the SQLite
+/// store writes.
+///
+/// # What an implementation must do
+///
+/// - **Every call that changes something is durable before it returns.**
+///   The engine sends a transition as soon as
+///   [`claim_dispatch`](Self::claim_dispatch) returns, so a claim a power
+///   loss can still undo is a transition on the network with no record of
+///   it. A store that buffers, or that answers before its write is synced
+///   to disk, breaks this.
+/// - **A call is one atomic step.** It takes effect whole or not at all, and
+///   a concurrent call sees it either way. For
+///   [`insert`](Self::insert) that covers the check of the intent key and
+///   the gates together with the insert: of two concurrent calls that would
+///   collide, exactly one is taken.
+/// - **Calls are synchronous and short, and never call back into the
+///   wallet.** The engine calls a store from async code without yielding and
+///   while it holds its own locks, so a store that waits on the wallet, or
+///   on anything that waits on it, deadlocks.
+/// - **What a record may become is not the store's to decide.** A change is
+///   made by reading the record, applying the function of
+///   [`PendingOperation`] that has the call's name (`record_attempt`,
+///   `claim_dispatch`, `note_delivery`, `set_outcome`, `mark_applied`,
+///   `note_rebroadcast`; `check_withdraw` for
+///   [`withdraw`](Self::withdraw)) and writing the result. What that
+///   function refuses is answered as [`OutboxStoreError::NotAllowed`]
+///   ([`OutboxStoreError::not_allowed`]), with the record left as it was.
+/// - **Every change by id answers [`OutboxStoreError::NotFound`] for an
+///   operation the store does not hold**, so an operation whose wallet was
+///   removed since it started writes nothing.
+/// - **A record this build cannot read stays, and stays in the way.** A
+///   stored kind, state or gate whose `decode` answers `None`, or an attempt
+///   whose bytes do not hash to the hash stored with them, makes the record
+///   unreadable: it is answered as [`OutboxStoreError::Unreadable`] by id,
+///   left out of [`open_operations`](Self::open_operations), never dropped,
+///   and while it is open its intent key and its gates still refuse an
+///   [`insert`](Self::insert). Only
+///   [`purge_wallet`](Self::purge_wallet) removes it.
+/// - **A store that outlives the process cleans up when it is opened**: it
+///   drops every record still [`OperationState::Recorded`] (its dispatch was
+///   never claimed, so nothing of it left the wallet) and every closed
+///   record older than [`CLOSED_RETENTION`].
+///
+/// `platform_wallet::outbox::store_contract` (feature `test-utils`) holds
+/// the tests every store passes; an implementation runs them against itself
+/// with `outbox_store_contract_tests!`.
+pub trait OutboxStore: Send + Sync + 'static {
+    /// Record `new` as [`PendingOperation::recorded`] under an id no
+    /// operation of this store has had, unless an open operation of its
+    /// wallet holds its intent key or one of its gates. The check and the
+    /// insert are one step: of two concurrent calls with the same key, one
+    /// is refused.
     fn insert(&self, new: NewOperation) -> Result<InsertOutcome, OutboxStoreError>;
 
     /// Keep `attempt`'s bytes, before anything is dispatched.
     fn record_attempt(&self, id: OperationId, attempt: Attempt) -> Result<(), OutboxStoreError>;
 
-    /// Mark the operation dispatched. It must be durable before the first
-    /// dispatch is sent: a record still [`OperationState::Recorded`] is one
-    /// whose bytes never left the wallet.
+    /// Mark the operation dispatched. It must be durable before this
+    /// returns, because the first dispatch is sent next: a record still
+    /// [`OperationState::Recorded`] is one whose bytes never left the
+    /// wallet.
     fn claim_dispatch(&self, id: OperationId, at: u64) -> Result<(), OutboxStoreError>;
 
     /// Note what the dispatches of the latest attempt proved.
@@ -137,7 +182,8 @@ pub(crate) trait OutboxStore: Send + Sync + 'static {
     /// The operation with this id, open or closed.
     fn get(&self, id: OperationId) -> Result<Option<PendingOperation>, OutboxStoreError>;
 
-    /// The wallet's open operations this build can read, oldest first.
+    /// The wallet's open operations this build can read, oldest first (by
+    /// `created_at`, then by id).
     fn open_operations(
         &self,
         wallet_id: WalletId,
@@ -151,8 +197,8 @@ pub(crate) trait OutboxStore: Send + Sync + 'static {
         gates: &[Gate],
     ) -> Result<Option<(Gate, OperationId)>, OutboxStoreError>;
 
-    /// Remove every operation of the wallet, open or closed, returning how
-    /// many there were.
+    /// Remove every operation of the wallet, open or closed, readable or
+    /// not, returning how many there were.
     fn purge_wallet(&self, wallet_id: WalletId) -> Result<usize, OutboxStoreError>;
 }
 
@@ -161,17 +207,17 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// A store that keeps its records in memory: what a manager uses when its
-/// host gave it no file. A restart forgets every record, which is the
+/// host gave it no other. A restart forgets every record, which is the
 /// wallet's behaviour without the engine.
 #[derive(Default)]
-pub(crate) struct InMemoryOutboxStore {
+pub struct InMemoryOutboxStore {
     operations: Mutex<BTreeMap<OperationId, PendingOperation>>,
     minted: AtomicU64,
 }
 
 impl InMemoryOutboxStore {
     /// An empty store.
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self::default()
     }
 

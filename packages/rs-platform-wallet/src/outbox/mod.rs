@@ -14,14 +14,19 @@
 //!
 //! An operation keeps only what is its own ([`kind`]): recognising its
 //! outcome, and writing it.
+//!
+//! Where the records are kept is the manager's host's choice: a store is an
+//! implementation of [`store::OutboxStore`], and this crate has only the one
+//! that keeps them in memory. The types a store reads and writes are public
+//! for that; the engine itself is not.
 
-// No operation sends through the engine yet: the manager opens the store
-// and purges a removed wallet's records, and the rest waits for its first
-// caller. Outside tests there is no kind of operation either, so a record
-// cannot be built and the code that handles one is unreachable. Each
+// No operation sends through the engine yet: the manager is given the
+// store and purges a removed wallet's records, and the rest waits for its
+// first caller. Outside tests there is no kind of operation either, so a
+// record cannot be built and the code that handles one is unreachable. Each
 // expectation fails by itself once the first kind exists.
 #![cfg_attr(
-    not(test),
+    not(any(test, feature = "test-utils")),
     expect(
         dead_code,
         unreachable_code,
@@ -31,31 +36,31 @@
     )
 )]
 // The tests drive the engine through a scripted kind, which reads no
-// evidence and never fails, so what only a real kind reads is unused there.
+// evidence and never fails, so what only a real kind reads is unused there;
+// a build with `test-utils` has that kind and still no caller of the engine.
 #![cfg_attr(
-    test,
+    any(test, feature = "test-utils"),
     allow(
         dead_code,
         reason = "the scripted test kind reads no evidence and never fails"
     )
 )]
 
-pub(crate) mod kind;
-pub(crate) mod record;
+pub mod kind;
+pub mod record;
 pub(crate) mod resolve;
-pub(crate) mod sqlite_store;
-pub(crate) mod store;
+pub mod store;
+#[cfg(any(test, feature = "test-utils"))]
+pub mod store_contract;
 #[cfg(test)]
 mod tests;
 
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dash_sdk::platform::transition::broadcast_request::checked_broadcast_request;
 use dash_sdk::platform::transition::put_settings::PutSettings;
-use dashcore::Network;
 use dpp::serialization::{PlatformDeserializableTrusted, PlatformSerializable};
 use dpp::state_transition::StateTransition;
 use dpp::util::hash::hash_single;
@@ -65,8 +70,7 @@ use self::kind::OperationKind;
 use self::record::{
     Attempt, DispatchState, Gate, IntentKey, NewOperation, OperationId, PendingOperation,
 };
-use self::sqlite_store::SqliteOutboxStore;
-use self::store::{InMemoryOutboxStore, InsertOutcome, OutboxStore, OutboxStoreError};
+use self::store::{InsertOutcome, OutboxStore, OutboxStoreError};
 use crate::broadcast_outcome::{
     broadcast_tracking_delivery_checked, BroadcastDelivery, DispatchStopped,
 };
@@ -78,43 +82,6 @@ pub(crate) fn now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())
 }
-
-/// Where a wallet manager keeps the operations it sent and does not know the
-/// outcome of.
-///
-/// [`Self::in_memory`] forgets them when the process ends.
-/// [`Self::open_path`] keeps them in a file, so an operation interrupted by
-/// a restart is still known after it.
-pub struct PendingOperationStore(pub(crate) Arc<dyn OutboxStore>);
-
-impl PendingOperationStore {
-    /// A store that lives as long as the process.
-    pub fn in_memory() -> Self {
-        Self(Arc::new(InMemoryOutboxStore::new()))
-    }
-
-    /// Open, or create, the store in the SQLite file at `path`, for
-    /// `network`.
-    ///
-    /// The file belongs to this store alone: it is not a host's database,
-    /// and one live store has it open at a time. It holds signed transitions
-    /// and no key material. Opening is refused while another store has the
-    /// file open, for a file created for another network, and for a file a
-    /// newer build wrote with a schema this one does not know.
-    pub fn open_path(
-        path: impl AsRef<Path>,
-        network: Network,
-    ) -> Result<Self, PendingOperationStoreError> {
-        SqliteOutboxStore::open_path(path.as_ref(), network)
-            .map(|store| Self(Arc::new(store)))
-            .map_err(PendingOperationStoreError)
-    }
-}
-
-/// Why a [`PendingOperationStore`] could not be opened.
-#[derive(Debug, thiserror::Error)]
-#[error(transparent)]
-pub struct PendingOperationStoreError(OutboxStoreError);
 
 /// Why an operation was not reserved.
 #[derive(Debug, thiserror::Error)]

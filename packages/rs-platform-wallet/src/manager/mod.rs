@@ -57,7 +57,8 @@ use crate::manager::platform_address_sync::PlatformAddressSyncManager;
 use crate::manager::shielded_sync::ShieldedSyncManager;
 use crate::manager::state_transition_watch::StateTransitionWatch;
 use crate::manager::txo_reconcile::TxoReconcileSchedule;
-use crate::outbox::{Outbox, PendingOperationStore};
+use crate::outbox::store::{InMemoryOutboxStore, OutboxStore};
+use crate::outbox::Outbox;
 use crate::spv::SpvRuntime;
 use crate::wallet::asset_lock::LockNotifyHandler;
 use crate::wallet::core::{BalanceUpdateHandler, SpendObservationHandler};
@@ -657,13 +658,14 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             sdk,
             persister,
             app_handler,
-            PendingOperationStore::in_memory(),
+            Arc::new(InMemoryOutboxStore::new()),
         )
     }
 
     /// [`Self::new`], keeping the operations whose outcome is not known yet
     /// in `pending_operations` rather than in memory, so that they are still
-    /// known after a restart ([`PendingOperationStore::open_path`]).
+    /// known after a restart: a store that keeps them in the host's own
+    /// database ([`OutboxStore`]).
     ///
     /// The store is the manager's from here on: a removed wallet's records
     /// are purged from it, and a removal whose purge fails is refused.
@@ -671,7 +673,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         sdk: Arc<dash_sdk::Sdk>,
         persister: Arc<P>,
         app_handler: Arc<dyn PlatformEventHandler>,
-        pending_operations: PendingOperationStore,
+        pending_operations: Arc<dyn OutboxStore>,
     ) -> Self {
         // Take the manager's lossless, unbounded persistence receiver BEFORE
         // the manager is wrapped in the shared `Arc<RwLock>` and handed to any
@@ -813,7 +815,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             #[cfg(any(test, feature = "shielded"))]
             event_manager,
             persister,
-            outbox: Arc::new(Outbox::new(pending_operations.0)),
+            outbox: Arc::new(Outbox::new(pending_operations)),
             tracked_masternodes: std::sync::Arc::new(Default::default()),
             event_adapter_cancel,
             event_adapter_join: tokio::sync::Mutex::new(Some(event_adapter_join)),

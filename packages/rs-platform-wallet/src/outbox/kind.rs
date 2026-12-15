@@ -19,27 +19,27 @@ use crate::wallet::PlatformWallet;
 /// its outcome.
 ///
 /// No operation sends through the engine yet, so the only kind is the one
-/// the engine's own tests use.
+/// the tests of the engine and of its stores use.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum OperationKind {
-    /// A scripted kind for the engine's tests.
-    #[cfg(test)]
+pub enum OperationKind {
+    /// A scripted kind for the tests of the engine and of its stores.
+    #[cfg(any(test, feature = "test-utils"))]
     Probe(Probe),
 }
 
 /// The scripted handler of [`OperationKind::Probe`].
-#[cfg(test)]
+#[cfg(any(test, feature = "test-utils"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Probe {
+pub struct Probe {
     /// What it answers when asked whether an outcome is its own.
-    pub(crate) attribution: Attribution,
+    pub attribution: Attribution,
     /// Whether applying an outcome stores a changeset.
-    pub(crate) stores: bool,
+    pub stores: bool,
 }
 
 /// The stored tag of [`OperationKind::Probe`]. Tags are never reused; real
 /// kinds start at 1.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-utils"))]
 const KIND_PROBE: u16 = 0;
 
 /// What the engine found, which a kind is asked to read.
@@ -67,7 +67,7 @@ pub(crate) enum Evidence<'a> {
 
 /// A kind's answer to whether an outcome is its operation's own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Attribution {
+pub enum Attribution {
     /// Proved state shows the operation's effect.
     Landed {
         /// The height it is shown at.
@@ -133,17 +133,17 @@ pub(crate) struct HandlerContext<'a> {
 
 impl OperationKind {
     /// The stored tag of the kind.
-    pub(crate) fn tag(&self) -> u16 {
+    pub fn tag(&self) -> u16 {
         match *self {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-utils"))]
             OperationKind::Probe(_) => KIND_PROBE,
         }
     }
 
     /// The stored payload of the kind: one version byte, then its fields.
-    pub(crate) fn payload(&self) -> Vec<u8> {
+    pub fn payload(&self) -> Vec<u8> {
         match *self {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-utils"))]
             OperationKind::Probe(probe) => {
                 let (attribution, height) = match probe.attribution {
                     Attribution::Landed { height } => (0u8, height),
@@ -159,9 +159,9 @@ impl OperationKind {
 
     /// The kind stored as `tag` and `payload`, or `None` when this build
     /// does not know the tag or cannot read the payload.
-    pub(crate) fn decode(tag: u16, payload: &[u8]) -> Option<Self> {
+    pub fn decode(tag: u16, payload: &[u8]) -> Option<Self> {
         match tag {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-utils"))]
             KIND_PROBE => {
                 let &[1, attribution, stores, ref height @ ..] = payload else {
                     return None;
@@ -189,7 +189,7 @@ impl OperationKind {
         _evidence: Evidence<'_>,
     ) -> Result<Attribution, PlatformWalletError> {
         match *self {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-utils"))]
             OperationKind::Probe(probe) => Ok(probe.attribution),
         }
     }
@@ -204,7 +204,7 @@ impl OperationKind {
         _outcome: &OperationState,
     ) -> Result<DurablyApplied, ApplyError> {
         match *self {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-utils"))]
             OperationKind::Probe(probe) => {
                 assert_eq!(
                     &_record.state, _outcome,

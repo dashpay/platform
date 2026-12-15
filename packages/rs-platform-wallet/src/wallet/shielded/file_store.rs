@@ -14,8 +14,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error as StdError;
 use std::fmt;
-use std::fs::File;
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::ops::{Deref, DerefMut};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -33,7 +35,6 @@ use super::store::{
 };
 use super::tip_recipients::{self, ConfirmedTipRecipient};
 use crate::error::PlatformWalletError;
-use crate::store_file::{canonical_store_path, lock_owner, StoreFileError};
 use crate::wallet::platform_wallet::WalletId;
 
 /// The note-spend kind of a private document create from the shielded pool
@@ -60,40 +61,6 @@ pub enum FileShieldedStoreError {
     /// `path` names a symlink rather than the database file itself. Nothing
     /// was opened; open the file it points to.
     DatabasePathIsSymlink { path: PathBuf },
-}
-
-/// A store file refusal ([`StoreFileError`]) as the shielded store reports
-/// it, naming `requested`, the path the caller gave.
-fn store_file_error(error: StoreFileError, requested: &Path) -> FileShieldedStoreError {
-    match error {
-        StoreFileError::NoFileName => FileShieldedStoreError::Storage(format!(
-            "shielded store path {} has no file name",
-            requested.display()
-        )),
-        StoreFileError::ResolveDirectory { directory, source } => {
-            FileShieldedStoreError::Storage(format!(
-                "resolve shielded store directory {}: {source}",
-                directory.display()
-            ))
-        }
-        StoreFileError::IsSymlink => FileShieldedStoreError::DatabasePathIsSymlink {
-            path: requested.to_path_buf(),
-        },
-        StoreFileError::Inspect { path, source } => FileShieldedStoreError::Storage(format!(
-            "inspect shielded store {}: {source}",
-            path.display()
-        )),
-        StoreFileError::OpenLock { lock_path, source } => FileShieldedStoreError::Storage(format!(
-            "open store lock {}: {source}",
-            lock_path.display()
-        )),
-        StoreFileError::AlreadyOpen => FileShieldedStoreError::AlreadyOpen {
-            path: requested.to_path_buf(),
-        },
-        StoreFileError::Lock { lock_path, source } => {
-            FileShieldedStoreError::Storage(format!("lock store {}: {source}", lock_path.display()))
-        }
-    }
 }
 
 impl fmt::Display for FileShieldedStoreError {
@@ -855,7 +822,36 @@ impl FileBackedShieldedStore {
     /// with its file name, so a file that does not exist yet is created through
     /// the canonical parent. A last component that is a symlink is refused.
     fn canonical_store_path(requested: &Path) -> Result<PathBuf, FileShieldedStoreError> {
-        canonical_store_path(requested).map_err(|error| store_file_error(error, requested))
+        let name = requested.file_name().ok_or_else(|| {
+            FileShieldedStoreError::Storage(format!(
+                "shielded store path {} has no file name",
+                requested.display()
+            ))
+        })?;
+        let parent = requested
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let parent = parent.canonicalize().map_err(|e| {
+            FileShieldedStoreError::Storage(format!(
+                "resolve shielded store directory {}: {e}",
+                parent.display()
+            ))
+        })?;
+        let path = parent.join(name);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                Err(FileShieldedStoreError::DatabasePathIsSymlink {
+                    path: requested.to_path_buf(),
+                })
+            }
+            Ok(_) => Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(path),
+            Err(e) => Err(FileShieldedStoreError::Storage(format!(
+                "inspect shielded store {}: {e}",
+                path.display()
+            ))),
+        }
     }
 
     /// Take the store's lifetime lock on the sidecar `<path>.lock`, where
@@ -863,7 +859,28 @@ impl FileBackedShieldedStore {
     /// path the caller gave. The SQLite file itself is never locked here, so
     /// SQLite's own locking is untouched.
     fn lock_owner(path: &Path, requested: &Path) -> Result<File, FileShieldedStoreError> {
-        lock_owner(path).map_err(|error| store_file_error(error, requested))
+        let mut lock_path = path.as_os_str().to_owned();
+        lock_path.push(".lock");
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let lock = options.open(&lock_path).map_err(|e| {
+            FileShieldedStoreError::Storage(format!(
+                "open store lock {}: {e}",
+                Path::new(&lock_path).display()
+            ))
+        })?;
+        match lock.try_lock() {
+            Ok(()) => Ok(lock),
+            Err(TryLockError::WouldBlock) => Err(FileShieldedStoreError::AlreadyOpen {
+                path: requested.to_path_buf(),
+            }),
+            Err(TryLockError::Error(e)) => Err(FileShieldedStoreError::Storage(format!(
+                "lock store {}: {e}",
+                Path::new(&lock_path).display()
+            ))),
+        }
     }
 
     /// Raise the largest commitment tree size the store keeps durably to
