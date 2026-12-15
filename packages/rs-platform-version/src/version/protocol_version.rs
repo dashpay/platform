@@ -175,7 +175,7 @@ mod authorization_split_tests {
     /// Generation 1 of `process_state_transition` hands execution a transition without its
     /// identity signature, its asset lock signature, the witnesses of its address inputs, the
     /// proofs of possession of the keys it adds and the witness of the shielded bundles it
-    /// carries of its own, and only the generations that ask the authorization step for them
+    /// carries, and only the generations that ask the authorization step for them
     /// verify them: generation 3 of the identity-signed check, generation 1 of the transforms of
     /// an identity create, an identity top up and an address funding from asset lock, generation
     /// 2 of the address witness check, generation 3 of the advanced structure of an identity
@@ -195,6 +195,37 @@ mod authorization_split_tests {
                 continue;
             }
             let state_transitions = &validation.state_transitions;
+            let batch = &state_transitions.batch_state_transition;
+            let ops = &version
+                .drive
+                .methods
+                .state_transitions
+                .convert_to_high_level_operations;
+            for generation in [
+                version
+                    .dpp
+                    .state_transitions
+                    .documents
+                    .documents_batch_transition
+                    .validation
+                    .validate_base_structure,
+                ops.token_mint_to_pool_transition,
+                ops.token_burn_from_pool_transition,
+                batch.state,
+                batch.token_shield_transition_state_validation,
+                batch.token_unshield_transition_state_validation,
+                batch.token_shielded_transfer_transition_state_validation,
+                batch.token_mint_to_pool_transition_state_validation,
+                batch.token_burn_from_pool_transition_state_validation,
+                batch.token_claim_to_pool_transition_state_validation,
+                batch.token_direct_purchase_to_pool_transition_state_validation,
+            ] {
+                assert!(
+                    generation >= 1,
+                    "protocol version {}: batch bundle authorization",
+                    version.protocol_version
+                );
+            }
             assert!(
                 state_transitions
                     .common_validation_methods

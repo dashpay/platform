@@ -816,6 +816,11 @@ pub(crate) fn validate_shielded_proof(
         1 => validate_shielded_proof_v1(to_check.legacy_form()?, platform_version),
         2 => validate_shielded_proof_v2(to_check.legacy_form()?, platform_version),
         3 => match to_check {
+            // Only admission asks for the stateless batch check. It needs the original
+            // witnessed form and keeps its skips for state-dependent bundles.
+            ShieldedProofToCheck::LegacyForm(StateTransition::Batch(batch)) => {
+                validate_batch_token_shielded_proofs(batch, platform_version)
+            }
             // The legacy form is its own authorization, and execution reads it without the
             // witness of its bundles, as generation 1 of the processing does
             ShieldedProofToCheck::LegacyForm(state_transition) => validate_shielded_proof_v3(
@@ -2154,8 +2159,8 @@ fn verify_token_bundle_bound_to_its_fee_bundle(
 ///
 /// Execution refuses, in generation 2's order and with its errors, an identity create from the
 /// shielded pool adding a key bound to a contract group or carrying limits, and one whose keys
-/// do not have a valid structure, and verifies the bundles of a batch, which are in the
-/// execution input, as generation 2 does. Where generation 2 verified the proofs of possession
+/// do not have a valid structure. The batch state validator requests each bundle after
+/// resolving its public inputs. Where generation 2 verified the proofs of possession
 /// of an identity create from the shielded pool and the bundles a transition carries of its
 /// own, it asks the authorization step, whose refusal is returned as it is, without a fee. A
 /// shield from asset lock verifies its bundle in its transform, so it is not asked here.
@@ -2167,9 +2172,6 @@ fn validate_shielded_proof_v3(
     let state_transition = execution_input.state_transition();
     if let Some(error) = key_not_allowed_in_shielded_creation(state_transition) {
         return Ok(SimpleConsensusValidationResult::new_with_error(error));
-    }
-    if let StateTransition::Batch(batch) = state_transition {
-        return validate_batch_token_shielded_proofs(batch, platform_version);
     }
     if let StateTransition::IdentityCreateFromShieldedPool(
         IdentityCreateFromShieldedPoolTransition::V0(v0),
@@ -2200,8 +2202,8 @@ fn validate_shielded_proof_v3(
         | StateTransition::IdentityCreateFromShieldedPool(_) => {
             authorization.authorize_shielded_bundles(state_transition, platform_version)
         }
-        // Deliberately exhaustive, as in generation 2: the remaining kinds carry no bundle of
-        // their own, or, for a shield from asset lock, verify it in their transform.
+        // Batch members verify during state validation, and a shield from asset lock
+        // verifies in its transform. The remaining kinds carry no bundle.
         StateTransition::ShieldFromAssetLock(_)
         | StateTransition::DataContractCreate(_)
         | StateTransition::DataContractUpdate(_)

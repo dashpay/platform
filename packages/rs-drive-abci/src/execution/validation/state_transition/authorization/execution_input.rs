@@ -1,3 +1,4 @@
+use super::batch_shielded_bundle::group_actions_digests;
 use crate::error::Error;
 use crate::execution::validation::state_transition::authorization::address_input_declaration::address_input_declarations_of_legacy_form;
 use crate::execution::validation::state_transition::authorization::address_witness::set_address_witnesses;
@@ -14,6 +15,7 @@ use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::state_transition::StateTransition;
 use dpp::util::hash::hash_double;
 use dpp::version::PlatformVersion;
+use std::collections::BTreeMap;
 
 /// A state transition as the execution step reads it: without the bytes that only authorize
 /// it.
@@ -23,7 +25,7 @@ use dpp::version::PlatformVersion;
 /// shield from asset lock, no signature, redeem script, key hash or checked public key of the
 /// witness of an address input, no proof of possession of a key being added, and no proof,
 /// binding signature or spend authorization signature of a shielded bundle the transition
-/// carries of its own: those are verified by the authorization step, which execution asks once
+/// carries: those are verified by the authorization step, which execution asks once
 /// it has read what each is checked against. For each address input it holds the input's
 /// declaration instead, which execution charges the verification of its witness by, and the
 /// transition holds the witness reduced to that declaration
@@ -31,8 +33,7 @@ use dpp::version::PlatformVersion;
 /// shape of its witness, a proof of zero bytes as long as its proof and zero signatures.
 /// Everything else the transition carries is here, including the id of the signing key, the
 /// public keys a witness asks to have stored, and every action, anchor and amount of a bundle.
-/// The bundles of a batch are in its sub-transitions and are here too, which execution verifies
-/// in the checks that read them.
+/// A group mint or burn also keeps the digest of its signed actions.
 ///
 /// For a shield from asset lock it also holds the hash of the signable bytes of the transition
 /// as they are signed. They hold the witness of the transition's bundle, so execution cannot
@@ -44,6 +45,7 @@ pub(crate) struct ExecutionInput {
     state_transition: StateTransition,
     address_input_declarations: Vec<AddressInputDeclaration>,
     signable_bytes_hash: Option<Bytes32>,
+    group_actions_digests: BTreeMap<usize, [u8; 32]>,
 }
 
 impl ExecutionInput {
@@ -52,7 +54,7 @@ impl ExecutionInput {
     /// - its own signature is emptied when the authorization step verifies it;
     /// - the witness of each address input is reduced to the input's declaration;
     /// - the keys it adds carry no proof of possession;
-    /// - the witness of each shielded bundle it carries of its own is reduced to its shape.
+    /// - the witness of each shielded bundle it carries is reduced to its shape.
     pub(crate) fn from_legacy_form(
         state_transition: &StateTransition,
         platform_version: &PlatformVersion,
@@ -65,6 +67,7 @@ impl ExecutionInput {
             ))),
             _ => None,
         };
+        let group_actions_digests = group_actions_digests(state_transition);
         let mut state_transition = state_transition.clone();
         // Exhaustive, so a kind added later is placed in one of the arms before it builds.
         match state_transition {
@@ -133,12 +136,19 @@ impl ExecutionInput {
             state_transition,
             address_input_declarations,
             signable_bytes_hash,
+            group_actions_digests,
         })
     }
 
     /// The transition without its authorizing bytes, which every execution check reads.
     pub(crate) fn state_transition(&self) -> &StateTransition {
         &self.state_transition
+    }
+
+    /// Legacy group mints and burns commit to the spend signatures in the action id and
+    /// stored event. Only those members have a digest, keyed by their position in the batch.
+    pub(crate) fn group_actions_digests(&self) -> &BTreeMap<usize, [u8; 32]> {
+        &self.group_actions_digests
     }
 
     /// The declaration of each address input of the transition, in the order of its witnesses.
