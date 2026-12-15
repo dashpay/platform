@@ -764,3 +764,347 @@ impl Party {
         identity
     }
 }
+
+/// `PlatformWallet::send_key_exchange` as a whole, from its first check to its outcome, with
+/// the network replaced by canned sources and the payment by a step that takes the sealed entry
+/// and its bucket (`PlatformWallet::send_key_exchange_through`). Everything between is the
+/// send's own: the funds check on a real shielded store, the saved spends read, the bucket
+/// scan, the two proved reads, the SDK's prepare, the signer's signature, the seal, the
+/// recovery self-check, and the read back that decides the outcome.
+#[cfg(feature = "shielded")]
+mod whole_send {
+    use tokio::sync::Mutex as AsyncMutex;
+
+    use super::*;
+    use crate::events::{EventHandler, PlatformEventHandler};
+    use crate::wallet::shielded::viewing_key_bind_tests::CapturingPersistence;
+    use crate::wallet::shielded::{
+        NetworkShieldedCoordinator, ShieldedNote, ShieldedStore, SubwalletId,
+    };
+    use crate::PlatformWalletManager;
+    use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+
+    const SEED: [u8; 64] = [0x42; 64];
+
+    struct Events;
+    impl EventHandler for Events {}
+    impl PlatformEventHandler for Events {}
+
+    /// The canned buckets, shared with the payment step so that it can append to them while
+    /// the send reads them.
+    struct SharedSource(AsyncMutex<TestSource>);
+
+    #[async_trait::async_trait]
+    impl KeyExchangeSource for SharedSource {
+        async fn counts(&self) -> Result<[u64; KEY_EXCHANGE_BUCKETS], PlatformWalletError> {
+            self.0.lock().await.counts().await
+        }
+
+        async fn page(
+            &self,
+            bucket: u8,
+            start_position: u64,
+        ) -> Result<KeyExchangePage, PlatformWalletError> {
+            self.0.lock().await.page(bucket, start_position).await
+        }
+
+        async fn identity(&self, id: Identifier) -> Result<ProvedIdentity, PlatformWalletError> {
+            self.0.lock().await.identity(id).await
+        }
+
+        async fn identity_keys(
+            &self,
+            id: Identifier,
+            key_ids: &BTreeSet<KeyID>,
+        ) -> Result<ProvedKeys, PlatformWalletError> {
+            self.0.lock().await.identity_keys(id, key_ids).await
+        }
+    }
+
+    /// A wallet holding `writer` at identity index 0, bound to a shielded store under `dir`
+    /// whose account 0 holds one note when `funded`.
+    async fn bound_wallet_of(
+        dir: &std::path::Path,
+        writer: &Party,
+        funded: bool,
+    ) -> (
+        Arc<PlatformWalletManager<CapturingPersistence>>,
+        Arc<PlatformWallet>,
+        Arc<NetworkShieldedCoordinator>,
+    ) {
+        let sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_network(dashcore::Network::Testnet)
+            .build()
+            .expect("mock sdk");
+        let manager = Arc::new(PlatformWalletManager::new(
+            Arc::new(sdk),
+            Arc::new(CapturingPersistence::default()),
+            Arc::new(Events),
+        ));
+        manager
+            .configure_shielded(dir.join("tree.sqlite"))
+            .await
+            .expect("configured");
+        let coordinator = manager.shielded_coordinator().await.expect("coordinator");
+        let wallet = manager
+            .create_wallet_from_seed_bytes(
+                dashcore::Network::Testnet,
+                &SEED,
+                WalletAccountCreationOptions::Default,
+                Some(0),
+            )
+            .await
+            .expect("wallet");
+        wallet
+            .bind_shielded(&SEED, &[0], &coordinator)
+            .await
+            .expect("bound");
+        {
+            let mut wm = manager.wallet_manager.write().await;
+            let info = wm.get_wallet_info_mut(&wallet.wallet_id()).unwrap();
+            info.identity_manager
+                .add_identity(
+                    writer.identity(),
+                    0,
+                    wallet.wallet_id(),
+                    &wallet.identity().persister,
+                )
+                .unwrap();
+        }
+        if funded {
+            let note = ShieldedNote {
+                position: 0,
+                cmx: [1; 32],
+                nullifier: [0x5F; 32],
+                block_height: 1,
+                is_spent: false,
+                value: 1_000_000_000,
+                note_data: vec![],
+            };
+            coordinator
+                .store()
+                .write()
+                .await
+                .save_note(SubwalletId::new(wallet.wallet_id(), 0), &note)
+                .expect("a funded note");
+        }
+        (manager, wallet, coordinator)
+    }
+
+    /// The parties' proved reads, as a send judges them at the device's real clock.
+    struct Now;
+
+    impl Now {
+        fn proved_at() -> KeyExchangeProvedAt {
+            KeyExchangeProvedAt {
+                height: 990,
+                time_ms: crate::util::now_ms(),
+            }
+        }
+
+        fn write_source(writer: &Party, recipient: &Party) -> WriteSource {
+            let mut source = WriteSource::new(writer, recipient, 5);
+            source.initiator_proved_at = Self::proved_at();
+            source.recipient = KeyExchangeRecipientKeyRead::Key {
+                key: key_of(&recipient.identity(), 5),
+                proved_at: Self::proved_at(),
+            };
+            source
+        }
+    }
+
+    /// The whole send, twice. First the payment takes the entry and its bucket and the node
+    /// does not show the entry yet: the outcome is "not yet proved", and the wallet keeps
+    /// nothing. Then the entry is in its bucket: a second call is refused by the wallet's own
+    /// scan, before the signer or the payment is asked for anything, and the exchange the
+    /// first call wrote is the one the wallet keeps. To another recipient, with a payment that
+    /// appends the entry, the outcome is "proved". A payment whose result is unknown ends the
+    /// send with the payment's own error, and one from an account without notes is refused
+    /// before any key is read.
+    #[tokio::test]
+    async fn should_send_a_key_exchange_from_its_first_check_to_its_outcome() {
+        let alice = Party::new(0xA0, &[(5, 0x45)]);
+        let bob = Party::new(0xB0, &[(5, 0x47)]);
+        let carol = Party::new(0xC0, &[(5, 0x49)]);
+        let dir = tempfile::tempdir().expect("temporary shielded store");
+        let (_manager, wallet, coordinator) = bound_wallet_of(dir.path(), &alice, true).await;
+        let crypto = WriterCrypto::of(&[&alice]);
+        let source = SharedSource(AsyncMutex::new(TestSource::new(&[&alice, &bob, &carol])));
+
+        // The node does not show the entry yet
+        let paid: AsyncMutex<Vec<(u8, Vec<u8>)>> = AsyncMutex::new(Vec::new());
+        let to_bob = Now::write_source(&alice, &bob);
+        let outcome = wallet
+            .send_key_exchange_through(
+                &coordinator,
+                0,
+                &alice.id,
+                &bob.id,
+                &crypto,
+                &source,
+                &to_bob,
+                |bucket, entry| {
+                    let paid = &paid;
+                    async move {
+                        paid.lock().await.push((bucket, entry));
+                        Ok(())
+                    }
+                },
+            )
+            .await
+            .expect("paid for");
+        let (bucket, entry) = paid.lock().await.pop().expect("the payment took the entry");
+        assert_eq!(bucket, key_exchange_bucket(alice.row(), bob.column()));
+        assert_eq!(entry.len(), KEY_EXCHANGE_ENTRY_LEN);
+        let KeyExchangeSendOutcome::NotYetProved(sent) = outcome else {
+            panic!("the entry is not in its bucket yet: {outcome:?}");
+        };
+        assert_eq!(
+            (sent.bucket, sent.initiator_key_id, sent.recipient_key_id),
+            (bucket, 1, 5)
+        );
+        assert_eq!(crypto.signatures(), 1);
+        assert!(book_of(&wallet, &alice.id).await.exchanges().is_empty());
+
+        // Now it is: the wallet's scan finds it, and no second exchange is written
+        source.0.lock().await.append(bucket, entry);
+        let again = wallet
+            .send_key_exchange_through(
+                &coordinator,
+                0,
+                &alice.id,
+                &bob.id,
+                &crypto,
+                &source,
+                &to_bob,
+                |_, _| async { panic!("nothing is paid for") },
+            )
+            .await
+            .expect_err("the first exchange landed");
+        assert!(
+            matches!(again, PlatformWalletError::KeyExchangeAlreadyEstablished { counterparty } if counterparty == bob.id),
+            "{again:?}"
+        );
+        assert_eq!(again.payment_delivery(), PaymentDelivery::NotSent);
+        assert_eq!(crypto.signatures(), 1, "nothing more was signed");
+        assert!(book_of(&wallet, &alice.id)
+            .await
+            .exchange(&alice.id, &sent.exchange_id)
+            .is_some());
+
+        // To carol, with a payment that appends the entry: read back, proved
+        let to_carol = Now::write_source(&alice, &carol);
+        let outcome = wallet
+            .send_key_exchange_through(
+                &coordinator,
+                0,
+                &alice.id,
+                &carol.id,
+                &crypto,
+                &source,
+                &to_carol,
+                |bucket, entry| {
+                    let source = &source;
+                    async move {
+                        source.0.lock().await.append(bucket, entry);
+                        Ok(())
+                    }
+                },
+            )
+            .await
+            .expect("paid for");
+        let KeyExchangeSendOutcome::Proved(to_carol_sent) = outcome else {
+            panic!("the entry is in its bucket: {outcome:?}");
+        };
+        assert_eq!(
+            to_carol_sent.bucket,
+            key_exchange_bucket(alice.row(), carol.column())
+        );
+        let kept = book_of(&wallet, &alice.id).await;
+        let kept = kept
+            .exchange(&alice.id, &to_carol_sent.exchange_id)
+            .expect("the reader kept it");
+        assert_eq!((kept.initiator_id, kept.recipient_id), (alice.id, carol.id));
+        // Carol's wallet opens it from her column
+        let (carols_wallet, _) = wallet_of(&[&carol]).await;
+        carols_wallet
+            .identity()
+            .sync_key_exchanges_from(&source, &TestCrypto::of(&[&carol]))
+            .await
+            .expect("carol syncs");
+        assert!(book_of(&carols_wallet, &carol.id)
+            .await
+            .exchange(&alice.id, &to_carol_sent.exchange_id)
+            .is_some());
+    }
+
+    /// A payment whose result is unknown ends the send with the payment's own error and class:
+    /// the caller must not send again. One from an account without notes is refused before
+    /// any key is read or anything is signed.
+    #[tokio::test]
+    async fn should_end_a_send_with_its_payment_s_error_and_refuse_one_without_notes() {
+        let alice = Party::new(0xA0, &[(5, 0x45)]);
+        let bob = Party::new(0xB0, &[(5, 0x47)]);
+        let crypto = WriterCrypto::of(&[&alice]);
+        let source = SharedSource(AsyncMutex::new(TestSource::new(&[&alice, &bob])));
+        let to_bob = Now::write_source(&alice, &bob);
+
+        let dir = tempfile::tempdir().expect("temporary shielded store");
+        let (_manager, wallet, coordinator) = bound_wallet_of(dir.path(), &alice, true).await;
+        let unconfirmed = wallet
+            .send_key_exchange_through(
+                &coordinator,
+                0,
+                &alice.id,
+                &bob.id,
+                &crypto,
+                &source,
+                &to_bob,
+                |_, _| async {
+                    Err(PlatformWalletError::ShieldedSpendUnconfirmed {
+                        operation: "private document create from shielded pool",
+                        reason: "the node stopped answering".to_string(),
+                    })
+                },
+            )
+            .await
+            .expect_err("the payment's result is unknown");
+        assert!(
+            matches!(
+                unconfirmed,
+                PlatformWalletError::ShieldedSpendUnconfirmed { .. }
+            ),
+            "{unconfirmed:?}"
+        );
+        assert_eq!(unconfirmed.payment_delivery(), PaymentDelivery::MaybeSent);
+        assert!(!unconfirmed.is_retryable());
+        assert_eq!(crypto.signatures(), 1);
+
+        let dir = tempfile::tempdir().expect("temporary shielded store");
+        let (_manager, unfunded, coordinator) = bound_wallet_of(dir.path(), &alice, false).await;
+        let crypto = WriterCrypto::of(&[&alice]);
+        let refused = unfunded
+            .send_key_exchange_through(
+                &coordinator,
+                0,
+                &alice.id,
+                &bob.id,
+                &crypto,
+                &source,
+                &to_bob,
+                |_, _| async { panic!("nothing is paid for") },
+            )
+            .await
+            .expect_err("no notes pay for it");
+        assert!(
+            matches!(
+                refused,
+                PlatformWalletError::KeyExchangeNoShieldedFunds { account: 0 }
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+        assert_eq!(crypto.signatures(), 0);
+        assert!(source.0.lock().await.pages_read().is_empty());
+    }
+}

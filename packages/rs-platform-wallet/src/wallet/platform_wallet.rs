@@ -67,7 +67,7 @@ use dpp::state_transition::batch_transition::batched_transition::token_transitio
 use {
     super::identity::network::{
         dashpay_contract, restore_journaled_private_payments, seed_verified_key_ids,
-        JournaledPrivatePayment, KeyExchangeToSend,
+        JournaledPrivatePayment, KeyExchangeSource, KeyExchangeToSend, KeyExchangeWriteSource,
     },
     super::shielded::operations::{
         discharge_read_back_private_payments, private_document_create_from_pool_with_metadata,
@@ -4338,6 +4338,72 @@ impl PlatformWallet {
         C: KeyExchangeWriterCryptoProvider + Sync,
         P: OrchardProver,
     {
+        let sdk = Arc::clone(&self.sdk);
+        self.send_key_exchange_through(
+            coordinator,
+            account,
+            initiator_id,
+            recipient_id,
+            crypto,
+            sdk.as_ref(),
+            sdk.as_ref(),
+            |bucket, entry| async move {
+                // Taken once the seal has returned, and held until the spend
+                // returns: the liveness check is made again under the gate.
+                let _admission = self.admit_shielded_payment(coordinator).await?;
+                let keyset = self.derive_spend_keyset(seed, account).await?;
+                private_document_create_from_pool_with_metadata(
+                    &self.sdk,
+                    coordinator.store(),
+                    Some(&self.persister),
+                    self.wallet_id,
+                    &keyset,
+                    account,
+                    key_exchange_contract::ID,
+                    KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
+                    Some(u16::from(bucket)),
+                    vec![BinaryData::new(entry)],
+                    PrivateDocumentPurpose::Entry,
+                    &PaymentStarted::default(),
+                    &prover,
+                )
+                .await
+                .map(|_| ())
+            },
+        )
+        .await
+    }
+
+    /// [`Self::send_key_exchange`] with where it reads from and how it pays
+    /// given: `exchanges` serves the key exchange buckets and the keys kept
+    /// exchanges name, `identities` the writer and the recipient's key, and
+    /// `pay` appends the sealed `entry` to `bucket` of the `keyExchange` type
+    /// (steps 1 to 4, then `pay`, then step 6). The send passes the SDK for
+    /// both sources and the shielded private document create for `pay`; a
+    /// test passes canned ones.
+    ///
+    /// `pay` is called once, with nothing held but this wallet's key exchange
+    /// turn, only after every refusal of steps 1 to 4 has passed. Its error is
+    /// returned as it is, with the class the payment gave it, and the buckets
+    /// are not read again: an unconfirmed payment is found by a later sync.
+    #[cfg(feature = "shielded")]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn send_key_exchange_through<C, Pay, Paid>(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        account: u32,
+        initiator_id: &Identifier,
+        recipient_id: &Identifier,
+        crypto: &C,
+        exchanges: &dyn KeyExchangeSource,
+        identities: &dyn KeyExchangeWriteSource,
+        pay: Pay,
+    ) -> Result<KeyExchangeSendOutcome, PlatformWalletError>
+    where
+        C: KeyExchangeWriterCryptoProvider + Sync,
+        Pay: FnOnce(u8, Vec<u8>) -> Paid,
+        Paid: Future<Output = Result<(), PlatformWalletError>>,
+    {
         if !self.core().is_current_generation().await {
             return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
                 self.wallet_id,
@@ -4364,10 +4430,9 @@ impl PlatformWallet {
         self.identity
             .refuse_pending_key_exchange(crypto, identity_index, initiator_id, recipient_id, &saved)
             .await?;
-        let sdk = Arc::clone(&self.sdk);
         self.identity
             .refuse_established_key_exchange(
-                sdk.as_ref(),
+                exchanges,
                 crypto,
                 initiator_id,
                 recipient_id,
@@ -4377,7 +4442,7 @@ impl PlatformWallet {
         let KeyExchangeToSend { entry, sent } = self
             .identity
             .seal_key_exchange_to_send(
-                sdk.as_ref(),
+                identities,
                 crypto,
                 identity_index,
                 initiator_id,
@@ -4385,31 +4450,10 @@ impl PlatformWallet {
                 now_ms(),
             )
             .await?;
-        {
-            // Taken once the seal has returned, and held until the spend
-            // returns: the liveness check is made again under the gate.
-            let _admission = self.admit_shielded_payment(coordinator).await?;
-            let keyset = self.derive_spend_keyset(seed, account).await?;
-            private_document_create_from_pool_with_metadata(
-                &self.sdk,
-                coordinator.store(),
-                Some(&self.persister),
-                self.wallet_id,
-                &keyset,
-                account,
-                key_exchange_contract::ID,
-                KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
-                Some(u16::from(sent.bucket)),
-                vec![BinaryData::new(entry)],
-                PrivateDocumentPurpose::Entry,
-                &PaymentStarted::default(),
-                &prover,
-            )
-            .await?;
-        }
+        pay(sent.bucket, entry).await?;
         Ok(self
             .identity
-            .key_exchange_send_outcome(sdk.as_ref(), crypto, initiator_id, sent)
+            .key_exchange_send_outcome(exchanges, crypto, initiator_id, sent)
             .await)
     }
 
