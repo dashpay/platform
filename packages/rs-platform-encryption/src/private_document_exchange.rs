@@ -9,36 +9,41 @@
 //! tag (16) | salt (16) | ct (entry_size - 48) | aead_tag (16)
 //! ```
 //!
-//! where, for the writer's `counter` (a u64, one per entry the writer writes under that use
-//! key, from 0), a fresh 16-byte `salt` and the entry's `bucket` (0 for a type without
-//! buckets), `H` being SHA-256 and `||` concatenation:
+//! where, for the entry's `bucket` (0 for a type without buckets), the writer's `counter` in
+//! that bucket (a u64, one per entry the writer writes under that use key to that bucket, from
+//! 0), a fresh 16-byte `salt`, `H` being SHA-256 and `||` concatenation:
 //!
 //! ```text
-//! tag   = H("Dash/PrivDoc/v2/tag" || use || u64le(counter))[..16]
-//! k     = H("Dash/PrivDoc/v2/key" || use || u64le(counter) || salt)
+//! tag   = H("Dash/PrivDoc/v2/tag" || use || u8(bucket) || u64le(counter))[..16]
+//! k     = H("Dash/PrivDoc/v2/key" || use || u8(bucket) || u64le(counter) || salt)
 //! aad   = "Dash/PrivDoc/v2" || u8(bucket) || tag || salt
 //! ct || aead_tag = ChaCha20-Poly1305(k, nonce 0, aad, plaintext)
 //! plaintext (entry_size - 48) = version (1) = 2 | payload length (u16le) | payload | zero padding
 //! ```
 //!
-//! The use key binds the exchange, the contract, the type and the writer; the counter is bound
-//! through the tag and the key; the AEAD covers the clear tag, salt and bucket and the whole
-//! plaintext. So an entry copied to another bucket, type, contract or exchange does not open.
+//! The use key binds the exchange, the contract, the type and the writer; the bucket and the
+//! counter are bound through the tag and the key; the AEAD covers the clear tag, salt and
+//! bucket and the whole plaintext. So an entry copied to another bucket, type, contract or
+//! exchange does not open. Each bucket is a sequence of its own: a reader reads a type's
+//! buckets one at a time, in any order, and the tags of one writer's entries in two buckets
+//! have nothing in common.
 //! A byte-identical copy appended again to the same bucket does open: telling it apart is the
 //! reader's (`dash_sdk::platform::private_document_exchange`), which ignores an entry it has
 //! opened before.
 //!
 //! The reader recognises an entry by its tag: it computes the tags of the counters it expects
 //! from each writer ([`PRIVATE_DOCUMENT_EXCHANGE_LOOKAHEAD`] ahead of the highest counter it
-//! has opened, [`PRIVATE_DOCUMENT_EXCHANGE_TRAILING`] at and below it) and opens only an entry
-//! whose first 16 bytes are one of them, with no trial decryption. An entry of version 1 of the
-//! envelope has no tag; the two versions share a store, and neither has a marker in clear.
+//! has opened, [`PRIVATE_DOCUMENT_EXCHANGE_TRAILING`] at and below it, in each bucket it
+//! follows) and opens only an entry whose first 16 bytes are one of them, with no trial
+//! decryption. An entry of version 1 of the envelope has no tag. The two versions can share a
+//! store and neither has an explicit version marker in clear, but their formats are not
+//! guaranteed to be indistinguishable to an observer.
 //!
 //! The salt makes each key used once with the zero nonce, even when two devices of one writer
 //! use one counter. Their two entries then carry the same clear tag, which shows anyone that
 //! they belong together; nothing in either links them to an identity or to other entries.
-//! Writers avoid it by reading the type's store to the current height before writing and
-//! taking the highest counter seen plus one.
+//! Writers avoid it by reading the bucket they write to, to the current height, before writing
+//! and taking the highest counter seen there plus one.
 //!
 //! There is no forward secrecy: whoever learns the exchange's secret reads every document keyed
 //! by it, past and future, of every contract. A new exchange is the remedy; when to write one is
@@ -69,8 +74,15 @@ const CLEAR_LEN: usize = PRIVATE_DOCUMENT_EXCHANGE_TAG_LEN + PRIVATE_DOCUMENT_EX
 pub const PRIVATE_DOCUMENT_EXCHANGE_OVERHEAD_LEN: usize =
     CLEAR_LEN + AEAD_TAG_LEN + VERSION_LEN + PAYLOAD_LENGTH_LEN;
 
+/// The largest entry sealed: one whose payload capacity is the most a two-byte payload length
+/// states (65,535 bytes). An entry larger than that could not be filled, and a private type's
+/// entries are far smaller (`max_private_document_entry_size`).
+pub const PRIVATE_DOCUMENT_EXCHANGE_MAX_ENTRY_LEN: usize =
+    PRIVATE_DOCUMENT_EXCHANGE_OVERHEAD_LEN + u16::MAX as usize;
+
 /// How many counters past the highest one a reader has opened from a writer it expects, the
-/// next one included, under one use key. Part of the interoperable convention: a writer that
+/// next one included, under one use key in one bucket. Part of the interoperable convention: a
+/// writer that
 /// takes the highest counter it has seen plus one is always inside it, and an entry further
 /// ahead is not recognised until the reader opens one closer. Before the reader has opened any
 /// entry of the writer, it expects counters 0 to `PRIVATE_DOCUMENT_EXCHANGE_LOOKAHEAD - 1`.
@@ -88,6 +100,17 @@ const DOMAIN_AAD: &[u8] = b"Dash/PrivDoc/v2";
 /// Why an exchange-keyed entry was not sealed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PrivateDocumentExchangeError {
+    /// An entry of `entry_size` bytes is not one this envelope seals: smaller than its overhead
+    /// or larger than [`PRIVATE_DOCUMENT_EXCHANGE_MAX_ENTRY_LEN`].
+    #[error("an entry of {entry_size} bytes is not sealed: entries take {min} to {max} bytes")]
+    UnsupportedEntrySize {
+        /// The entry's bytes.
+        entry_size: usize,
+        /// The fewest bytes of an entry: the overhead.
+        min: usize,
+        /// The most bytes of an entry.
+        max: usize,
+    },
     /// The payload does not fit an entry of `entry_size` bytes.
     #[error(
         "a payload of {payload_len} bytes does not fit an entry of {entry_size} bytes, which \
@@ -101,6 +124,10 @@ pub enum PrivateDocumentExchangeError {
         /// The most payload bytes such an entry holds.
         capacity: usize,
     },
+    /// The AEAD refused to encrypt. It refuses only messages longer than 2^38 bytes, far past
+    /// any entry, so this is not expected.
+    #[error("the entry's encryption failed")]
+    Encryption,
 }
 
 fn hash(parts: &[&[u8]]) -> [u8; 32] {
@@ -111,12 +138,14 @@ fn hash(parts: &[&[u8]]) -> [u8; 32] {
     hasher.finalize().into()
 }
 
-/// The clear tag of the entry a writer writes under `use_key` at `counter`.
+/// The clear tag of the entry a writer writes under `use_key` to `bucket` (0 for a type
+/// without buckets) at its `counter` in that bucket.
 pub fn private_document_exchange_tag(
     use_key: &[u8; 32],
+    bucket: u8,
     counter: u64,
 ) -> [u8; PRIVATE_DOCUMENT_EXCHANGE_TAG_LEN] {
-    let digest = hash(&[DOMAIN_TAG, use_key, &counter.to_le_bytes()]);
+    let digest = hash(&[DOMAIN_TAG, use_key, &[bucket], &counter.to_le_bytes()]);
     let mut tag = [0u8; PRIVATE_DOCUMENT_EXCHANGE_TAG_LEN];
     tag.copy_from_slice(&digest[..PRIVATE_DOCUMENT_EXCHANGE_TAG_LEN]);
     tag
@@ -134,10 +163,17 @@ pub fn private_document_exchange_entry_tag(
 
 fn entry_key(
     use_key: &[u8; 32],
+    bucket: u8,
     counter: u64,
     salt: &[u8; PRIVATE_DOCUMENT_EXCHANGE_SALT_LEN],
 ) -> Zeroizing<[u8; 32]> {
-    Zeroizing::new(hash(&[DOMAIN_KEY, use_key, &counter.to_le_bytes(), salt]))
+    Zeroizing::new(hash(&[
+        DOMAIN_KEY,
+        use_key,
+        &[bucket],
+        &counter.to_le_bytes(),
+        salt,
+    ]))
 }
 
 fn associated_data(bucket: u8, clear: &[u8]) -> Vec<u8> {
@@ -148,9 +184,9 @@ fn associated_data(bucket: u8, clear: &[u8]) -> Vec<u8> {
     aad
 }
 
-/// Seals `payload` into one entry of `entry_size` bytes, written under `use_key` at `counter`,
-/// for the store's `bucket` (0 for a type without buckets). `salt` must be 16 fresh random
-/// bytes for every entry, a retry included.
+/// Seals `payload` into one entry of `entry_size` bytes, written under `use_key` to the
+/// store's `bucket` (0 for a type without buckets) at the writer's `counter` in that bucket.
+/// `salt` must be 16 fresh random bytes for every entry, a retry included.
 pub fn seal_private_document_exchange_entry(
     use_key: &[u8; 32],
     counter: u64,
@@ -159,29 +195,43 @@ pub fn seal_private_document_exchange_entry(
     entry_size: usize,
     payload: &[u8],
 ) -> Result<Vec<u8>, PrivateDocumentExchangeError> {
-    let capacity = entry_size.saturating_sub(PRIVATE_DOCUMENT_EXCHANGE_OVERHEAD_LEN);
-    if entry_size < PRIVATE_DOCUMENT_EXCHANGE_OVERHEAD_LEN
-        || payload.len() > capacity
-        || payload.len() > usize::from(u16::MAX)
+    if !(PRIVATE_DOCUMENT_EXCHANGE_OVERHEAD_LEN..=PRIVATE_DOCUMENT_EXCHANGE_MAX_ENTRY_LEN)
+        .contains(&entry_size)
     {
+        return Err(PrivateDocumentExchangeError::UnsupportedEntrySize {
+            entry_size,
+            min: PRIVATE_DOCUMENT_EXCHANGE_OVERHEAD_LEN,
+            max: PRIVATE_DOCUMENT_EXCHANGE_MAX_ENTRY_LEN,
+        });
+    }
+    // At most u16::MAX, by the bound above
+    let capacity = entry_size - PRIVATE_DOCUMENT_EXCHANGE_OVERHEAD_LEN;
+    let Ok(payload_len) = u16::try_from(payload.len()) else {
         return Err(PrivateDocumentExchangeError::PayloadTooLarge {
             payload_len: payload.len(),
             entry_size,
-            capacity: capacity.min(usize::from(u16::MAX)),
+            capacity,
+        });
+    };
+    if payload.len() > capacity {
+        return Err(PrivateDocumentExchangeError::PayloadTooLarge {
+            payload_len: payload.len(),
+            entry_size,
+            capacity,
         });
     }
     let mut entry = Vec::with_capacity(entry_size);
-    entry.extend_from_slice(&private_document_exchange_tag(use_key, counter));
+    entry.extend_from_slice(&private_document_exchange_tag(use_key, bucket, counter));
     entry.extend_from_slice(salt);
 
     let mut plaintext = Zeroizing::new(vec![0u8; entry_size - CLEAR_LEN - AEAD_TAG_LEN]);
     plaintext[0] = PRIVATE_DOCUMENT_EXCHANGE_VERSION;
     plaintext[VERSION_LEN..VERSION_LEN + PAYLOAD_LENGTH_LEN]
-        .copy_from_slice(&(payload.len() as u16).to_le_bytes());
+        .copy_from_slice(&payload_len.to_le_bytes());
     let payload_at = VERSION_LEN + PAYLOAD_LENGTH_LEN;
     plaintext[payload_at..payload_at + payload.len()].copy_from_slice(payload);
 
-    let key = entry_key(use_key, counter, salt);
+    let key = entry_key(use_key, bucket, counter, salt);
     let aad = associated_data(bucket, &entry);
     let sealed = ChaCha20Poly1305::new(Key::from_slice(key.as_slice()))
         .encrypt(
@@ -191,14 +241,14 @@ pub fn seal_private_document_exchange_entry(
                 aad: &aad,
             },
         )
-        // ChaCha20-Poly1305 fails only on a message longer than 2^38 bytes
-        .expect("an entry is far below the AEAD's message limit");
+        .map_err(|_| PrivateDocumentExchangeError::Encryption)?;
     entry.extend_from_slice(&sealed);
     Ok(entry)
 }
 
 /// The payload of `entry`, read from the store's `bucket` (0 for a type without buckets), when
-/// it was written under `use_key` at `counter`: its tag is that counter's, it authenticates, its
+/// it was written under `use_key` to that bucket at `counter`: its tag is that counter's in
+/// that bucket, it authenticates, its
 /// version is 2, its payload length fits and its padding is zero. `None` otherwise: the entry
 /// is not that writer's at that counter, or was tampered with, and is passed over. Wiped on drop.
 pub fn open_private_document_exchange_entry(
@@ -208,14 +258,14 @@ pub fn open_private_document_exchange_entry(
     entry: &[u8],
 ) -> Option<Zeroizing<Vec<u8>>> {
     let tag = private_document_exchange_entry_tag(entry)?;
-    if tag != private_document_exchange_tag(use_key, counter) {
+    if tag != private_document_exchange_tag(use_key, bucket, counter) {
         return None;
     }
     let salt: &[u8; PRIVATE_DOCUMENT_EXCHANGE_SALT_LEN] = entry
         [PRIVATE_DOCUMENT_EXCHANGE_TAG_LEN..CLEAR_LEN]
         .try_into()
         .ok()?;
-    let key = entry_key(use_key, counter, salt);
+    let key = entry_key(use_key, bucket, counter, salt);
     let aad = associated_data(bucket, &entry[..CLEAR_LEN]);
     let plaintext = Zeroizing::new(
         ChaCha20Poly1305::new(Key::from_slice(key.as_slice()))
@@ -272,11 +322,16 @@ mod tests {
         let entry =
             seal_private_document_exchange_entry(&key, 3, &SALT, 0, 128, b"hello").expect("sealed");
         assert_eq!(entry.len(), 128);
-        assert_eq!(entry[..16], private_document_exchange_tag(&key, 3));
+        assert_eq!(entry[..16], private_document_exchange_tag(&key, 0, 3));
         assert_eq!(entry[16..32], SALT);
         assert_eq!(
             private_document_exchange_entry_tag(&entry),
-            Some(private_document_exchange_tag(&key, 3))
+            Some(private_document_exchange_tag(&key, 0, 3))
+        );
+        // Each bucket is a sequence of its own: one counter's tags in two buckets differ
+        assert_ne!(
+            private_document_exchange_tag(&key, 0, 3),
+            private_document_exchange_tag(&key, 1, 3)
         );
         assert_eq!(
             open_private_document_exchange_entry(&key, 3, 0, &entry)
@@ -342,8 +397,8 @@ mod tests {
         );
     }
 
-    /// A payload fills an entry up to the overhead and no further, and an entry smaller than
-    /// the overhead holds nothing.
+    /// A payload fills an entry up to the overhead and no further. An entry smaller than the
+    /// overhead, or larger than a two-byte payload length can fill, is not sealed at all.
     #[test]
     fn should_refuse_a_payload_the_entry_does_not_hold() {
         let key = use_key("note");
@@ -364,7 +419,29 @@ mod tests {
                 capacity: 45,
             })
         );
-        assert!(seal_private_document_exchange_entry(&key, 0, &SALT, 0, 50, b"").is_err());
+        for entry_size in [50, PRIVATE_DOCUMENT_EXCHANGE_MAX_ENTRY_LEN + 1, usize::MAX] {
+            assert_eq!(
+                seal_private_document_exchange_entry(&key, 0, &SALT, 0, entry_size, b""),
+                Err(PrivateDocumentExchangeError::UnsupportedEntrySize {
+                    entry_size,
+                    min: 51,
+                    max: 65_586,
+                })
+            );
+        }
+        let largest = seal_private_document_exchange_entry(
+            &key,
+            0,
+            &SALT,
+            0,
+            PRIVATE_DOCUMENT_EXCHANGE_MAX_ENTRY_LEN,
+            &[5u8; u16::MAX as usize],
+        )
+        .expect("the largest entry, full");
+        assert_eq!(
+            open_private_document_exchange_entry(&key, 0, 0, &largest).map(|payload| payload.len()),
+            Some(usize::from(u16::MAX))
+        );
         let empty =
             seal_private_document_exchange_entry(&key, 0, &SALT, 0, 51, b"").expect("no payload");
         assert_eq!(
@@ -389,10 +466,10 @@ mod tests {
                 .expect("sealed");
         let figures = [
             hex(&unbucketed),
-            hex(&private_document_exchange_tag(&unbucketed, 0)),
+            hex(&private_document_exchange_tag(&unbucketed, 0, 0)),
             hex(&Sha256::digest(&entry)),
             hex(&bucketed),
-            hex(&private_document_exchange_tag(&bucketed, 5)),
+            hex(&private_document_exchange_tag(&bucketed, 108, 5)),
             hex(&Sha256::digest(&bucketed_entry)),
         ];
         assert_eq!(figures, VECTORS, "{figures:#?}");
@@ -401,10 +478,10 @@ mod tests {
     /// The use keys, the tags, and the SHA-256 of each entry, which pins the AEAD's output.
     const VECTORS: [&str; 6] = [
         "1d116486e5d802e911b7ede2b2cfc627ccfd6d22e5f72d0873c72b559bb2c232",
-        "2aa3c95300f765e34b7441e78ea86719",
-        "f86e49851f59574f909a83a12f6f481ae7370bdbaf162ff9b4a856417d8bb003",
+        "b2506ead1f25ab200d248bef3b344065",
+        "a2b6580852683d36ecff435f785e6264bd73d7d6dacc76d372e3e299432218d9",
         "93c71336d62caa428941dc4228b4d5883f5c094d4c7f3189e016cfe4fec8158e",
-        "590fe1bf97f1ecf050afeee1de1a54a6",
-        "347bb85514b00fbc8d05af4c51627ae76618c4c91c39a84ae57ea1f8aa8be08d",
+        "2b96250c1e007c127fdb8ca74b637a2e",
+        "c2e306ea6c4a65fa229c53454fb221931e22fc90ac5a7897ae12bd66fc131bb4",
     ];
 }

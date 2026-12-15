@@ -311,21 +311,25 @@ An entry of a private type whose `entrySize` is `E` bytes is
 
 ```text
 use   = the application key above, for the document's contract, type and writer
-tag   = H("Dash/PrivDoc/v2/tag" || use || u64le(counter))[..16]
-k     = H("Dash/PrivDoc/v2/key" || use || u64le(counter) || salt)
+tag   = H("Dash/PrivDoc/v2/tag" || use || u8(bucket) || u64le(counter))[..16]
+k     = H("Dash/PrivDoc/v2/key" || use || u8(bucket) || u64le(counter) || salt)
 aad   = "Dash/PrivDoc/v2" || u8(bucket) || tag || salt
 ```
 
-`counter` is the writer's: one per entry it writes under that application
-key, from 0. `bucket` is the bucket of the type's store the entry is appended
-to, 0 for a type without buckets. The plaintext, `E - 48` bytes, is a version
+`bucket` is the bucket of the type's store the entry is appended to, 0 for a
+type without buckets. `counter` is the writer's in that bucket: one per entry
+it writes under that application key to that bucket, from 0. Each bucket is a
+sequence of its own, so a reader can read a type's buckets one at a time, in
+any order, and one writer's tags in two buckets have nothing in common. The
+plaintext, `E - 48` bytes, is a version
 byte `2`, the payload length as a two-byte little-endian integer, the payload
 (the type's properties, encoded as version 1 encodes them) and zero padding.
 The overhead is 51 bytes: an entry of `E` bytes holds a payload of up to
 `E - 51`.
 
 The application key binds the exchange, the contract, the type and the
-writer; the counter is bound through the tag and `k`; the authentication
+writer; the bucket and the counter are bound through the tag and `k`; the
+authentication
 covers the clear tag, salt and bucket and the whole plaintext. A reader
 rejects a version other than `2`, a payload length past the plaintext, and
 nonzero padding. An entry copied to another bucket, type, contract or
@@ -334,8 +338,8 @@ exchange does not open.
 ### Reading
 
 A reader recognises an entry by its tag, with no trial decryption. For each
-writer it follows under each exchange, it keeps the tags of the counters it
-expects:
+writer it follows under each exchange in each bucket it reads (a channel), it
+keeps the tags of the counters it expects:
 
 - 32 counters past the highest it has opened from that writer
   (`PRIVATE_DOCUMENT_EXCHANGE_LOOKAHEAD`), and counters 0 to 31 before it has
@@ -352,15 +356,19 @@ entry under one counter opens too, before or after the range has moved past
 it. An entry outside the range is not recognised.
 
 An entry that does not open is not the reader's and is passed over, never an
-error; only a local failure is one. Neither version has a marker in clear, so
-version 1 and version 2 entries share a store and an observer cannot tell them
-apart. A reader tries version 2 by the tag, and version 1 only for identities
-that still hold the keys it needs.
+error; only a local failure is one. Neither version has an explicit version
+marker in clear, so version 1 and version 2 entries can share a store. Their
+wire formats are not guaranteed to be indistinguishable to an observer. A
+reader tries version 2 by the tag, and version 1 only for identities that
+still hold the keys it needs.
 
 Anyone can copy an entry's bytes and append them again. A copy in the same
 bucket authenticates, so a reader ignores an entry byte-identical to one it
 has already opened from that bucket. A copy in another bucket does not
-authenticate.
+authenticate. A reader knows the entries it opened only while it runs: one
+restored from a channel's highest counter reads each bucket on from its
+cursor, so it is not handed an entry it read before, and keeps what it reads
+by the entry's bucket and position, so a page read twice changes nothing.
 
 A reader judges an entry only once it has read every exchange appended up to
 the entry's block. Its exchanges are read to height `H`, the lowest height to
@@ -377,8 +385,9 @@ the entry, a failed read) holds `H`, and so the documents, back with it.
 
 ### Writing
 
-Read the type's store to the current height first, and take the highest
-counter seen from your identity under that application key plus one, or 0.
+Read the bucket you write to, to the current height, first, and take the
+highest counter seen there from your identity under that application key plus
+one, or 0. A writer reads only that bucket, not the type's other buckets.
 Use a fresh salt for every entry, a retry included. Write under an exchange
 only once a proof shows it appended: an entry appended in a block before its
 exchange's may be passed over by a reader that judged it before reading that
@@ -418,5 +427,5 @@ Both use a shared secret of 32 × `0x11`, its exchange ID, a contract ID of
 | Output | Type without buckets | Bucketed type |
 | --- | --- | --- |
 | Application key | `1d116486e5d802e911b7ede2b2cfc627ccfd6d22e5f72d0873c72b559bb2c232` | `93c71336d62caa428941dc4228b4d5883f5c094d4c7f3189e016cfe4fec8158e` |
-| Tag | `2aa3c95300f765e34b7441e78ea86719` | `590fe1bf97f1ecf050afeee1de1a54a6` |
-| SHA-256 of the entry | `f86e49851f59574f909a83a12f6f481ae7370bdbaf162ff9b4a856417d8bb003` | `347bb85514b00fbc8d05af4c51627ae76618c4c91c39a84ae57ea1f8aa8be08d` |
+| Tag | `b2506ead1f25ab200d248bef3b344065` | `2b96250c1e007c127fdb8ca74b637a2e` |
+| SHA-256 of the entry | `a2b6580852683d36ecff435f785e6264bd73d7d6dacc76d372e3e299432218d9` | `c2e306ea6c4a65fa229c53454fb221931e22fc90ac5a7897ae12bd66fc131bb4` |
