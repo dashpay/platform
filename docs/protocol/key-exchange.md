@@ -418,6 +418,27 @@ The rule above avoids it. A writer that skips counters loses its later
 entries for a reader until the reader opens one closer, so a writer never
 takes more than the highest seen plus one.
 
+### Choosing the bucket
+
+A bucketed type may define its own routing. The recommended default for a
+type read through exchanges: every entry written under an exchange, by
+either party, goes to the exchange's own bucket reduced to the type's bucket
+count `B`.
+
+```text
+bucket = exchange_bucket mod B      (exchange_bucket = (row << 4) | column)
+```
+
+Both parties know the exchange's bucket: the initiator wrote the exchange
+there and the recipient read it there. So each writer's entries under an
+exchange form one channel in one bucket, and a reader expects their tags in
+that bucket alone. For a type of 256 buckets, a reader finds the entries
+written to it and by it in the 31 buckets it already reads for exchanges
+(its column and its row), and the serving node learns nothing new from those
+reads. For 16 buckets or fewer, the bucket depends on the recipient's column
+alone and a reader reads every bucket of the type. The entries of a pair sit
+in the bucket of their exchange, which the timing of the two already shows.
+
 ### What an exchange does not protect
 
 There is no forward secrecy. Whoever learns an exchange's secret reads every
