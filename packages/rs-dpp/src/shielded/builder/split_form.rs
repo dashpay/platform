@@ -11,12 +11,25 @@ use grovedb_commitment_tree::{
 };
 use rand::rngs::OsRng;
 
-use super::{serialize_authorized_bundle, OrchardProver, SerializedBundle};
+use super::{serialize_authorized_bundle, OrchardProver, SerializedBundle, SpendableNote};
+use crate::balances::credits::TokenAmount;
+use crate::group::GroupStateTransitionInfo;
+use crate::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use crate::identity::signer::Signer;
+use crate::identity::{IdentityPublicKey, SecurityLevel};
+use crate::prelude::{Identifier, IdentityNonce, UserFeeIncrease};
 use crate::shielded::split_bundle_sighash;
-use crate::state_transition::split_form::{
-    require_split_form, split_signed_part, RawStateTransition,
+use crate::state_transition::batch_transition::batched_transition::{
+    BatchedTransition, TokenTransition,
 };
-use crate::state_transition::StateTransition;
+use crate::state_transition::batch_transition::token_base_transition::v0::TokenBaseTransitionV0;
+use crate::state_transition::batch_transition::token_base_transition::TokenBaseTransition;
+use crate::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
+use crate::state_transition::split_form::{
+    require_split_form, split_bundle_sighashes, split_signed_part, RawStateTransition,
+};
+use crate::state_transition::state_transitions::shielded::common_validation::validate_action_count;
+use crate::state_transition::{StateTransition, StateTransitionSigningOptions};
 use crate::ProtocolError;
 use platform_version::version::PlatformVersion;
 
@@ -131,14 +144,34 @@ fn prove_unsigned<P: OrchardProver>(
     Ok(ProvedBundle { unsigned, sign })
 }
 
+/// Refuses a bundle whose action count the protocol version does not allow, before it is
+/// proved: the split form refuses to encode it, and proving it would be wasted work.
+fn check_action_counts(
+    bundles: &[UnprovenBundle],
+    platform_version: &PlatformVersion,
+) -> Result<(), ProtocolError> {
+    let max_actions = platform_version
+        .system_limits
+        .max_shielded_transition_actions;
+    for bundle in bundles {
+        let validation = validate_action_count(bundle.action_count(), max_actions);
+        if let Some(error) = validation.errors.first() {
+            return Err(ProtocolError::ShieldedBuildError(format!(
+                "invalid shielded bundle action count: {error}"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Proves and signs `bundles`, the bundles of one transition in slot order, and returns the
 /// split form of the signed transition: its transaction and its witness.
 ///
 /// `assemble` builds the transition from serialized bundles given in the same order. It is
 /// called twice: with the proofs and zeroed signatures, which fixes the signed part, and then
 /// with the signatures. The bundle at position `i` is signed over the split sighash of bundle
-/// index `i`. The protocol version must have the split form; that is checked before anything is
-/// proved.
+/// index `i`. The protocol version must have the split form and every bundle an action count it
+/// allows; both are checked before anything is proved.
 pub(crate) fn prove_and_sign_split<P: OrchardProver>(
     bundles: Vec<UnprovenBundle>,
     prover: &P,
@@ -146,6 +179,7 @@ pub(crate) fn prove_and_sign_split<P: OrchardProver>(
     platform_version: &PlatformVersion,
 ) -> Result<RawStateTransition, ProtocolError> {
     require_split_form(platform_version)?;
+    check_action_counts(&bundles, platform_version)?;
     let proved = bundles
         .into_iter()
         .map(|bundle| prove_unsigned(bundle, prover))
@@ -193,4 +227,207 @@ pub(crate) fn token_and_fee_bundles(
         ProtocolError::ShieldedBuildError("expected a token bundle and a fee bundle".to_string())
     })?;
     Ok((token, fee))
+}
+
+/// Refuses a pool amount of zero or above the largest Orchard value balance. `what` names the
+/// amount in the error.
+pub(crate) fn check_pool_amount(what: &str, amount: TokenAmount) -> Result<(), ProtocolError> {
+    if amount == 0 {
+        return Err(ProtocolError::ShieldedBuildError(format!(
+            "{what} must be greater than zero"
+        )));
+    }
+    if amount > i64::MAX as u64 {
+        return Err(ProtocolError::ShieldedBuildError(format!(
+            "{what} {amount} exceeds maximum allowed value {}",
+            i64::MAX as u64
+        )));
+    }
+    Ok(())
+}
+
+/// The change of spending `spends` for `amount`: what returns to the pool. `what` names the
+/// amount in the error.
+pub(crate) fn spend_change(
+    what: &str,
+    spends: &[SpendableNote],
+    amount: TokenAmount,
+) -> Result<u64, ProtocolError> {
+    let total_spent = spends
+        .iter()
+        .try_fold(0u64, |total, spend| {
+            total.checked_add(spend.note.value().inner())
+        })
+        .ok_or_else(|| {
+            ProtocolError::ShieldedBuildError("total spendable value overflows u64".to_string())
+        })?;
+    total_spent.checked_sub(amount).ok_or_else(|| {
+        ProtocolError::ShieldedBuildError(format!(
+            "{what} {amount} exceeds total spendable value {total_spent}"
+        ))
+    })
+}
+
+/// Refuses a built bundle whose value balance is not `expected`. `what` names the transition.
+pub(crate) fn check_value_balance(
+    what: &str,
+    bundle: &UnprovenBundle,
+    expected: i64,
+) -> Result<(), ProtocolError> {
+    if bundle.value_balance() != expected {
+        return Err(ProtocolError::ShieldedBuildError(format!(
+            "{what} bundle value balance {} does not equal {expected}",
+            bundle.value_balance()
+        )));
+    }
+    Ok(())
+}
+
+/// The base of a token transition.
+pub(crate) fn token_base(
+    token_id: Identifier,
+    data_contract_id: Identifier,
+    token_contract_position: u16,
+    identity_contract_nonce: IdentityNonce,
+    using_group_info: Option<GroupStateTransitionInfo>,
+) -> TokenBaseTransition {
+    TokenBaseTransition::V0(TokenBaseTransitionV0 {
+        identity_contract_nonce,
+        token_contract_position,
+        data_contract_id,
+        token_id,
+        using_group_info,
+    })
+}
+
+/// Refuses a protocol version whose batches cannot carry a token transition in the split form:
+/// one without the split form, or one that builds batches at a version other than 1, the only
+/// batch version with token transitions. Builders call it before building or proving anything.
+pub(crate) fn require_split_token_batch(
+    platform_version: &PlatformVersion,
+) -> Result<(), ProtocolError> {
+    require_split_form(platform_version)?;
+    match platform_version
+        .dpp
+        .state_transition_serialization_versions
+        .batch_state_transition
+        .default_current_version
+    {
+        1 => Ok(()),
+        version => Err(ProtocolError::UnknownVersionMismatch {
+            method: "split form token batch".to_string(),
+            known_versions: vec![1],
+            received: version,
+        }),
+    }
+}
+
+/// The batch of one token transition, before it is signed. The batch is version 1, the only
+/// version with token transitions; a protocol version that builds another is refused.
+pub(crate) fn unsigned_token_batch(
+    owner_id: Identifier,
+    transition: TokenTransition,
+    user_fee_increase: UserFeeIncrease,
+    platform_version: &PlatformVersion,
+) -> Result<StateTransition, ProtocolError> {
+    require_split_token_batch(platform_version)?;
+    Ok(BatchTransition::V1(BatchTransitionV1 {
+        owner_id,
+        transitions: vec![BatchedTransition::Token(transition)],
+        user_fee_increase,
+        signature_public_key_id: 0,
+        signature: Default::default(),
+    })
+    .into())
+}
+
+/// Signs a batch whose bundles already carry their signatures with the identity key, over the
+/// split signed part, and returns its split form. `document_security_level` is the security
+/// level the document type of a batch with a document transition requires; a batch of token
+/// transitions requires a critical key and takes `None`.
+pub(crate) async fn sign_split_batch<S: Signer<IdentityPublicKey>>(
+    mut transition: StateTransition,
+    document_security_level: Option<SecurityLevel>,
+    identity_public_key: &IdentityPublicKey,
+    signer: &S,
+    platform_version: &PlatformVersion,
+) -> Result<RawStateTransition, ProtocolError> {
+    let security_level_requirement =
+        document_security_level.map(|level| move |_: Identifier, _: String| Ok(level));
+    transition
+        .sign_external_split(
+            identity_public_key,
+            signer,
+            security_level_requirement,
+            StateTransitionSigningOptions::default(),
+            platform_version,
+        )
+        .await?;
+    RawStateTransition::split(
+        &transition,
+        Some(identity_public_key.key_type()),
+        platform_version,
+    )
+}
+
+/// Proves `bundles`, the bundles of one batch in slot order, and signs each of them; returns the
+/// batch with its bundle signatures and without its identity signature, which
+/// [`sign_split_batch`] adds.
+///
+/// `assemble` builds the batch from serialized bundles given in the same order, without an
+/// identity signature. It is called twice: with the proofs and zeroed signatures, which fixes
+/// the signed part, and then with the bundle signatures. Each bundle signs its sighash from
+/// [`split_bundle_sighashes`]: the split sighash of its slot, or the group sighash for the
+/// bundle of a group action, which is known once the bundle is proved and is the same for every
+/// signer of the action. The signed part declares the signing key id of `identity_public_key`,
+/// so it is set before any sighash is computed. The protocol version must have the split form
+/// and every bundle an action count it allows; both are checked before anything is proved.
+///
+/// It is synchronous on purpose: the unproved bundles and their signing steps are not `Send`, and
+/// the async builders drop them here, before they await the identity signer, so their futures
+/// are `Send`.
+pub(crate) fn prove_and_sign_batch_bundles<P: OrchardProver>(
+    bundles: Vec<UnprovenBundle>,
+    prover: &P,
+    assemble: impl Fn(Vec<SerializedBundle>) -> Result<StateTransition, ProtocolError>,
+    identity_public_key: &IdentityPublicKey,
+    platform_version: &PlatformVersion,
+) -> Result<StateTransition, ProtocolError> {
+    require_split_form(platform_version)?;
+    check_action_counts(&bundles, platform_version)?;
+    let signing_key_id = identity_public_key.id();
+    let assemble = |bundles| {
+        let mut transition = assemble(bundles)?;
+        transition.set_signature_public_key_id(signing_key_id);
+        Ok::<_, ProtocolError>(transition)
+    };
+    let proved = bundles
+        .into_iter()
+        .map(|bundle| prove_unsigned(bundle, prover))
+        .collect::<Result<Vec<_>, _>>()?;
+    let unsigned = assemble(
+        proved
+            .iter()
+            .map(|bundle| bundle.unsigned.clone())
+            .collect(),
+    )?;
+    let signed_part = split_signed_part(&unsigned, platform_version)?;
+    let sighashes = split_bundle_sighashes(&unsigned, platform_version)?;
+    if sighashes.len() != proved.len() {
+        return Err(ProtocolError::ShieldedBuildError(
+            "the batch does not carry every built bundle".to_string(),
+        ));
+    }
+    let signed = proved
+        .into_iter()
+        .zip(sighashes)
+        .map(|(bundle, sighash)| Ok(serialize_authorized_bundle(&(bundle.sign)(sighash)?)))
+        .collect::<Result<Vec<_>, ProtocolError>>()?;
+    let transition = assemble(signed)?;
+    if split_signed_part(&transition, platform_version)? != signed_part {
+        return Err(ProtocolError::ShieldedBuildError(
+            "signing changed the signed part of the split form".to_string(),
+        ));
+    }
+    Ok(transition)
 }

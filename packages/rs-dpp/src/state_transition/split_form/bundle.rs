@@ -1,8 +1,11 @@
 use super::wire::{invalid, invalid_write, put_varint, take, varint};
 use crate::shielded::SerializedAction;
 use crate::state_transition::batch_transition::batched_transition::{
-    document_transition::DocumentTransitionV0Methods, BatchedTransition, TokenTransition,
+    document_transition::DocumentTransitionV0Methods, token_transition::TokenTransitionV0Methods,
+    BatchedTransition, TokenTransition,
 };
+use crate::state_transition::batch_transition::token_base_transition::token_base_transition_accessors::TokenBaseTransitionAccessors;
+use crate::state_transition::batch_transition::token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods;
 use crate::state_transition::batch_transition::{
     document_base_transition::DocumentBaseTransition, BatchTransition, TokenBurnFromPoolTransition,
     TokenClaimToPoolTransition, TokenDirectPurchaseToPoolTransition, TokenMintToPoolTransition,
@@ -144,6 +147,77 @@ macro_rules! bundles {
 
 pub(super) fn bundles(transition: &StateTransition) -> Vec<Bundle<'_>> {
     bundles!(transition, Bundle, base, as_ref)
+}
+
+/// The group action whose bundle signs the group sighash: the Orchard commitment of the bundle
+/// and the id of the action, both taken from the content.
+pub(super) struct GroupBundle {
+    pub commitment: [u8; 32],
+    pub action_id: [u8; 32],
+}
+
+fn group_bundle<T>(
+    transition: &T,
+    split_bundle_digest: impl Fn(&T) -> Result<[u8; 32], ProtocolError>,
+) -> Result<Option<GroupBundle>, ProtocolError>
+where
+    T: TokenBaseTransitionAccessors,
+{
+    match transition.base().using_group_info() {
+        Some(info) => Ok(Some(GroupBundle {
+            commitment: split_bundle_digest(transition)?,
+            action_id: info.action_id.to_buffer(),
+        })),
+        None => Ok(None),
+    }
+}
+
+/// For each shielded bundle of `transition`, in the order of [`bundles`], the group action it
+/// signs for, or `None` for a bundle that signs the split sighash of its slot. Only a
+/// `MintToPool` or `BurnFromPool` token transition with group information is a group bundle,
+/// the proposer's and every other signer's alike.
+pub(super) fn group_bundles(
+    transition: &StateTransition,
+) -> Result<Vec<Option<GroupBundle>>, ProtocolError> {
+    let StateTransition::Batch(BatchTransition::V1(batch)) = transition else {
+        return Ok(bundles(transition).iter().map(|_| None).collect());
+    };
+    let mut groups = Vec::new();
+    for item in &batch.transitions {
+        match item {
+            BatchedTransition::Document(doc) => {
+                let payment = match doc.base() {
+                    DocumentBaseTransition::V0(_) => None,
+                    DocumentBaseTransition::V1(base) => base.token_payment_info.as_ref(),
+                    DocumentBaseTransition::V2(base) => base.token_payment_info.as_ref(),
+                };
+                if let Some(TokenPaymentInfo::V1(_)) = payment {
+                    groups.push(None);
+                }
+            }
+            BatchedTransition::Token(TokenTransition::MintToPool(mint)) => {
+                groups.push(group_bundle(
+                    mint,
+                    TokenMintToPoolTransition::split_bundle_digest,
+                )?);
+            }
+            BatchedTransition::Token(TokenTransition::BurnFromPool(burn)) => {
+                groups.push(group_bundle(
+                    burn,
+                    TokenBurnFromPoolTransition::split_bundle_digest,
+                )?);
+            }
+            BatchedTransition::Token(TokenTransition::ClaimToPool(
+                TokenClaimToPoolTransition::V0(_),
+            )) => return Err(invalid_write("a version 0 claim to pool has no split form")),
+            BatchedTransition::Token(token) => {
+                if token.shielded_pool_actions().is_some() {
+                    groups.push(None);
+                }
+            }
+        }
+    }
+    Ok(groups)
 }
 
 pub(super) fn bundles_mut(transition: &mut StateTransition) -> Vec<BundleMut<'_>> {

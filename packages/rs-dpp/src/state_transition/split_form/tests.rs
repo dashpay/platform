@@ -562,8 +562,9 @@ fn should_commit_the_id_to_every_signature_byte_and_the_signed_part_to_the_key_i
 
 /// Wire vectors use existing signature-shaped bytes to exercise framing independently
 /// of the signature verifier. The identity create carries the historical chain-lock proof.
-/// A vector with shielded bundles also pins each declared proof hash and the split sighash of
-/// each bundle slot, the digest its bundle signatures sign.
+/// A vector with shielded bundles also pins each declared proof hash and the sighash of each
+/// bundle slot, the digest its bundle signatures sign: the split sighash of the slot, or the
+/// group sighash for the bundle of a group action.
 #[test]
 fn should_reproduce_the_reference_pair_and_signed_bytes_for_each_slot_kind() {
     #[derive(serde::Deserialize)]
@@ -627,8 +628,9 @@ fn should_reproduce_the_reference_pair_and_signed_bytes_for_each_slot_kind() {
         );
         bundle_slots.push(split_sighashes.len());
     }
-    // Two vectors without a shielded bundle, one with one bundle and one with two.
-    assert_eq!(bundle_slots, [0, 0, 1, 2]);
+    // Two vectors without a shielded bundle, one with one bundle, one with two, and a batch
+    // whose one bundle is a group action's, signed over the group sighash.
+    assert_eq!(bundle_slots, [0, 0, 1, 2, 1]);
 }
 
 #[test]
