@@ -1,60 +1,33 @@
 //! A wallet's `P2pqkh` addresses in the balance sync, against a model of the chain.
-//!
-//! The design rests on one sentence: a pass follows balance changes only when the address
-//! book says its states are current up to the very cursor the pass starts at
-//! ([`P2pqkhAddressBook::is_current_up_to`]), and nothing but a pass that ended well ever
-//! says so. Otherwise the pass scans.
-//!
-//! The chain is the truth: for each address, the changes of its balance by block. A wallet,
-//! registered on a store that keeps what it is given the way the SQLite store does, is taken
-//! through random steps: a block, a transition's proof (read at the tip or from a node that
-//! lags), a sync pass, a derivation of further addresses, a write the store refuses, a reset,
-//! a restart from the store, a rebuild of the provider, a reload of the stored state into
-//! the running wallet, a replay of stored changesets, and a cursor handed back by the host.
-//! After every step the wallet is checked against the chain, and the store against the
-//! wallet.
-//!
-//! A pass runs through the wallet's own code
-//! ([`run_pass`](super::PlatformAddressWallet::run_pass)) with [`pass_over`] in the place of
-//! the SDK: it answers from the chain by the SDK's contract. A scan says what each address it
-//! was asked for held at a checkpoint, or leaves the address unresolved. The catch-up applies
-//! the changes from the cursor on (from the checkpoint, after a scan) to the state it has for
-//! an address, and only the ones after that state's height. Its query can fail, which does
-//! not fail the pass.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
-
-use dash_sdk::platform::address_sync::{
-    AddressFunds, AddressProvider, AddressSyncConfig, AddressSyncResult,
+use crate::test_support::prelude::*;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex, OnceLock,
 };
-use dash_sdk::query_types::{AddressInfo, AddressInfos};
-use dpp::address_funds::PlatformAddress;
-use key_wallet::mnemonic::Mnemonic;
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-use key_wallet::Network;
 
-use super::lock_order_tests::{stored_state, MNEMONIC};
-use super::p2pqkh::book::{shows_use, P2pqkhPass};
-use super::p2pqkh::scan::{ScanProvider, ScanTag};
-use super::p2pqkh::{
-    derive_p2pqkh_address_from_seed, P2pqkhAddressBook, P2pqkhAddressBranch, P2pqkhAddressEntry,
-    P2pqkhAddressHash, DEFAULT_P2PQKH_KEY_TYPE,
+use dash_sdk::{
+    platform::address_sync::{AddressFunds, AddressProvider, AddressSyncConfig, AddressSyncResult},
+    query_types::{AddressInfo, AddressInfos},
 };
-use crate::changeset::{
-    ClientStartState, PersistenceCapabilities, PersistenceError, PlatformAddressBalanceEntry,
-    PlatformAddressChangeSet, PlatformAddressSyncStartState, PlatformWalletChangeSet,
-    PlatformWalletPersistence,
-};
-use crate::error::PlatformWalletError;
-use crate::events::{EventHandler, PlatformEventHandler};
-use crate::wallet::platform_wallet::WalletId;
-use crate::wallet::PlatformWallet;
-use crate::PlatformWalletManager;
 
-/// The sync cursor: the height the next pass catches up from, the time of the last scan
-/// (zero: the next pass has to scan), and the recent block the last pass saw.
+use super::{
+    lock_order_tests::{stored_state, MNEMONIC},
+    p2pqkh::{
+        book::{shows_use, P2pqkhPass},
+        derive_p2pqkh_address_from_seed,
+        scan::{ScanProvider, ScanTag},
+        P2pqkhAddressBook, P2pqkhAddressBranch, P2pqkhAddressEntry, P2pqkhAddressHash,
+        DEFAULT_P2PQKH_KEY_TYPE,
+    },
+};
+use crate::{
+    changeset::{
+        PlatformAddressBalanceEntry, PlatformAddressChangeSet, PlatformAddressSyncStartState,
+    },
+    events::EventHandler,
+};
+
 type Cursor = (u64, u64, u64);
 
 /// What a store holds of a wallet's `P2pqkh` addresses, and its cursor.
@@ -62,7 +35,6 @@ type Cursor = (u64, u64, u64);
 struct Stored {
     cursor: Cursor,
     rows: BTreeMap<P2pqkhAddressHash, P2pqkhAddressEntry>,
-    /// The `P2pkh` rows, in the order they were written.
     p2pkh_rows: Vec<PlatformAddressBalanceEntry>,
 }
 
@@ -74,16 +46,14 @@ struct Stored {
 struct ModelStore {
     stored: Mutex<Stored>,
     refuse_next_write: AtomicBool,
-    /// What the next load returns for the wallet: [`ModelStore::hand_back`] puts it here.
     to_load: Mutex<Option<(WalletId, PlatformAddressSyncStartState)>>,
 }
 
 impl ModelStore {
     fn stored(&self) -> Stored {
-        self.stored.lock().expect("lock").clone()
+        self.stored.lock().unwrap().clone()
     }
 
-    /// Has the next load return what the store holds for `wallet`.
     async fn hand_back(&self, wallet: &PlatformWallet) {
         let stored = self.stored();
         let (height, timestamp, recent_block) = stored.cursor;
@@ -95,7 +65,7 @@ impl ModelStore {
                 .p2pqkh
                 .restore(row.slot, row.hash, row.funds, row.used));
         }
-        *self.to_load.lock().expect("lock") = Some((wallet.wallet_id(), state));
+        *self.to_load.lock().unwrap() = Some((wallet.wallet_id(), state));
     }
 }
 
@@ -113,7 +83,7 @@ impl PlatformWalletPersistence for ModelStore {
                 "the store refuses this write",
             )));
         }
-        let mut stored = self.stored.lock().expect("lock");
+        let mut stored = self.stored.lock().unwrap();
         let (height, timestamp, recent_block) = stored.cursor;
         stored.cursor = (
             addresses.sync_height.unwrap_or(height),
@@ -140,7 +110,7 @@ impl PlatformWalletPersistence for ModelStore {
 
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
         let mut state = ClientStartState::default();
-        if let Some((wallet_id, stored)) = self.to_load.lock().expect("lock").take() {
+        if let Some((wallet_id, stored)) = self.to_load.lock().unwrap().take() {
             state.platform_addresses.insert(wallet_id, stored);
         }
         Ok(state)
@@ -151,7 +121,7 @@ impl PlatformWalletPersistence for ModelStore {
     }
 
     fn reset_platform_address_state(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-        let mut stored = self.stored.lock().expect("lock");
+        let mut stored = self.stored.lock().unwrap();
         stored.cursor = (0, 0, 0);
         for row in stored.rows.values_mut() {
             row.funds = None;
@@ -165,13 +135,9 @@ impl EventHandler for NoopEventHandler {}
 impl PlatformEventHandler for NoopEventHandler {}
 
 fn seed() -> [u8; 64] {
-    *Mnemonic::from_phrase(MNEMONIC)
-        .expect("valid mnemonic")
-        .to_seed("")
+    *Mnemonic::from_phrase(MNEMONIC).unwrap().to_seed("")
 }
 
-/// The wallet of [`MNEMONIC`], registered on a [`ModelStore`]. It holds the first `P2pqkh`
-/// addresses of its platform payment account, none with a proven state.
 async fn registered_wallet() -> (Arc<PlatformWallet>, Arc<ModelStore>) {
     let (_, wallet, store) = registered_wallet_and_manager().await;
     (wallet, store)
@@ -182,7 +148,7 @@ async fn registered_wallet_and_manager() -> (
     Arc<PlatformWallet>,
     Arc<ModelStore>,
 ) {
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+    let sdk = fixtures::mock_sdk();
     let store = Arc::new(ModelStore::default());
     let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
     let manager = Arc::new(PlatformWalletManager::new(
@@ -190,24 +156,14 @@ async fn registered_wallet_and_manager() -> (
         Arc::clone(&store),
         event_handler,
     ));
-    let wallet = manager
-        .create_wallet_from_seed_bytes(
-            Network::Testnet,
-            &seed(),
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .expect("the wallet registers");
+    let wallet = manager.seeded_wallet(Network::Testnet, &seed()).await;
     (manager, wallet, store)
 }
 
 /// One change of an address's balance in a block.
 #[derive(Clone, Copy, Debug)]
 enum Change {
-    /// The address was paid this many credits.
     Credit(u64),
-    /// The address spent, and this many credits are left.
     Spend(u64),
 }
 
@@ -219,9 +175,6 @@ struct Chain {
 }
 
 impl Chain {
-    /// What the address holds at `height`, and its nonce. `None` for an address that is not
-    /// in the address tree then: nothing has happened to it yet, or it was spent in full,
-    /// after which its nonce starts over.
     fn held_at(&self, hash: &P2pqkhAddressHash, height: u64) -> Option<(u64, u32)> {
         let changes = self.changes.get(hash)?.range(..=height);
         changes.fold(None, |held, (_, change)| {
@@ -234,7 +187,6 @@ impl Chain {
         })
     }
 
-    /// The changes of the address in the blocks from `from` to the tip.
     fn changes_from(
         &self,
         hash: &P2pqkhAddressHash,
@@ -247,7 +199,6 @@ impl Chain {
             .map(|(height, change)| (*height, *change))
     }
 
-    /// The last block from `from` to the tip in which any address changed.
     fn last_changed_block_from(&self, from: u64) -> Option<u64> {
         self.changes
             .values()
@@ -256,10 +207,6 @@ impl Chain {
             .max()
     }
 
-    /// Whether the states say what the chain does up to the block before `cursor_height`:
-    /// each is what its address held at the state's height, and the address has not changed
-    /// from then to that block. A pass that only follows changes from the cursor on then
-    /// misses nothing.
     fn covers<'a>(
         &self,
         cursor_height: u64,
@@ -319,19 +266,12 @@ fn hash_of(address: &PlatformAddress) -> Option<P2pqkhAddressHash> {
 /// What goes wrong in a pass, and how far behind the tip its scan is answered.
 #[derive(Clone, Copy, Default, Debug)]
 struct Plan {
-    /// No node answers: the pass fails.
     fails: bool,
-    /// How many blocks behind the tip the checkpoint of a scan lies.
     scan_lags_by: u64,
-    /// The scan leaves unresolved every address whose place among the ones asked for, plus
-    /// this, is a multiple of 30.
     unresolved: Option<u64>,
-    /// The catch-up's query fails, which does not fail the pass.
     catch_up_fails: bool,
 }
 
-/// What a pass of the SDK returns for the wallet's `P2pqkh` addresses over `chain`, at the
-/// time `now`, when it goes by `plan`.
 async fn pass_over(
     chain: &Chain,
     now: u64,
@@ -358,15 +298,11 @@ async fn pass_over(
     }
 
     let scans = config.is_some_and(|config| config.force_full_scan) || last_scan.is_none();
-    assert!(
-        scans || handed_in.len() == asked.len(),
-        "a pass that only follows changes was asked for an address it was handed no state of"
-    );
+    assert!(scans || handed_in.len() == asked.len());
     let from = if scans {
         let checkpoint = chain.tip.saturating_sub(plan.scan_lags_by).max(1);
         result.scanned = true;
         result.checkpoint_height = checkpoint;
-        // The time of the checkpoint's block, which lies before the tip's when the scan lags.
         result.new_sync_timestamp = now.saturating_sub(plan.scan_lags_by);
         for (place, (tag, address, hash)) in asked.iter().enumerate() {
             let key = (*tag, *address);
@@ -403,8 +339,6 @@ async fn pass_over(
     }
 
     result.new_sync_height = from;
-    // The catch-up, unless its query fails. A pass that did not scan has no time to report
-    // then.
     if !plan.catch_up_fails {
         for (tag, address, hash) in &asked {
             let key = (*tag, *address);
@@ -451,7 +385,6 @@ async fn pass_over(
         .collect();
     result.seen_used.extend(used);
 
-    // The end of a pass.
     if result.scanned {
         result.new_sync_height = result.new_sync_height.max(result.checkpoint_height + 1);
     }
@@ -462,8 +395,6 @@ async fn pass_over(
     Ok(result)
 }
 
-/// Runs a pass of `wallet` over `chain` by `plan`. Returns whether it scanned, when it ended
-/// well.
 async fn run_pass(wallet: &PlatformWallet, chain: &Chain, now: u64, plan: Plan) -> Option<bool> {
     let mut scanned = false;
     wallet
@@ -478,10 +409,9 @@ async fn run_pass(wallet: &PlatformWallet, chain: &Chain, now: u64, plan: Plan) 
         .map(|_| scanned)
 }
 
-/// The cursor the wallet holds.
 async fn cursor_of(wallet: &PlatformWallet) -> Cursor {
     let guard = wallet.platform().provider.read().await;
-    let provider = guard.as_ref().expect("provider");
+    let provider = guard.as_ref().unwrap();
     (
         provider.last_sync_height(),
         provider.last_sync_timestamp().unwrap_or(0),
@@ -489,7 +419,6 @@ async fn cursor_of(wallet: &PlatformWallet) -> Cursor {
     )
 }
 
-/// What the wallet holds: its cursor and its addresses.
 async fn held_by(wallet: &PlatformWallet) -> Stored {
     Stored {
         cursor: cursor_of(wallet).await,
@@ -504,25 +433,11 @@ async fn held_by(wallet: &PlatformWallet) -> Stored {
     }
 }
 
-/// Whether the wallet's next pass may follow balance changes only: the address book says
-/// its states are current up to the cursor the wallet holds.
 async fn follows_changes(wallet: &PlatformWallet) -> bool {
     let (height, _, _) = cursor_of(wallet).await;
     wallet.platform().p2pqkh_book().is_current_up_to(height)
 }
 
-/// Checks the address book against the chain, two ways.
-///
-/// Whenever the book says that its states are current up to a cursor, whatever cursor the
-/// wallet holds at the moment: each state the book holds is then what the chain held at its
-/// height, and the chain has no change of the address from there to the block before that
-/// cursor. A cursor can come back (a reload, a replay, the host), so what the book says has
-/// to be true all the time, not only while the wallet's cursor is the one it names.
-///
-/// And whenever the wallet's next pass may follow changes only: the same of the cursor the
-/// wallet holds, which is the one that pass starts at.
-///
-/// Returns whether there was something to check, and whether an address holds credits.
 async fn assert_current(
     chain: &Chain,
     wallet: &PlatformWallet,
@@ -557,18 +472,16 @@ async fn assert_current(
     (said_current_up_to.is_some(), credits_held)
 }
 
-/// Whether the wallet holds no `P2pqkh` row the store did not take.
 fn nothing_awaits_storage(wallet: &PlatformWallet) -> bool {
     wallet.platform().p2pqkh_unstored().is_empty()
 }
 
-/// The wallet as a restart leaves it: holding what the store holds, and nothing else.
 async fn restart(wallet: &PlatformWallet, stored: &Stored) {
     let mut guard = wallet.platform().provider.write().await;
     let (height, timestamp, recent_block) = stored.cursor;
     guard
         .as_mut()
-        .expect("provider")
+        .unwrap()
         .set_stored_sync_state(height, timestamp, recent_block);
     let mut book = P2pqkhAddressBook::default();
     for row in stored.rows.values() {
@@ -578,7 +491,6 @@ async fn restart(wallet: &PlatformWallet, stored: &Stored) {
     wallet.platform().p2pqkh_unstored().clear();
 }
 
-/// What the store holds of the wallet, as a changeset a host replays.
 fn stored_as_a_changeset(stored: &Stored) -> PlatformWalletChangeSet {
     let (height, timestamp, recent_block) = stored.cursor;
     PlatformAddressChangeSet {
@@ -591,10 +503,6 @@ fn stored_as_a_changeset(stored: &Stored) -> PlatformWalletChangeSet {
     .into()
 }
 
-/// The addresses the chain pays and spends from: a few of the wallet's first twenty, the
-/// last of them among them, so that the wallet comes to need further addresses, and two of
-/// those further ones. The chain can pay an address before the wallet has derived it, as
-/// when another device of the same seed received at it.
 fn busy_addresses() -> &'static [P2pqkhAddressHash] {
     static BUSY: OnceLock<Vec<P2pqkhAddressHash>> = OnceLock::new();
     BUSY.get_or_init(|| {
@@ -607,13 +515,12 @@ fn busy_addresses() -> &'static [P2pqkhAddressHash] {
                     Network::Testnet,
                     branch.slot(address_index),
                 )
-                .expect("the address derives")
+                .unwrap()
             })
             .collect()
     })
 }
 
-/// How many walks the model test takes.
 const WALKS: u64 = 300;
 
 /// What the checks found worth counting, to see that the walk reached the states they are
@@ -628,8 +535,6 @@ struct Reached {
     credits_held: bool,
 }
 
-/// One walk of `steps` steps from `seed_of_walk`, by `wallet` on `store`, both as they were
-/// when the wallet was registered.
 async fn walk(
     wallet: &PlatformWallet,
     store: &ModelStore,
@@ -649,11 +554,7 @@ async fn walk(
         let before = held_by(wallet).await;
         let said_current_before = platform.p2pqkh_book().current_up_to();
         let stored_before = store.stored();
-        // A reset forgets states and a restart goes back to the stored ones; every other
-        // step only ever moves a state on.
         let mut may_go_back = false;
-        // Only a pass, which stores its own, and a reset, which forgets it, change the
-        // stored cursor.
         let mut may_change_the_stored_cursor = false;
         let mut ended_well = false;
         let what = match rng.below(24) {
@@ -675,7 +576,6 @@ async fn walk(
                 format!("block {}: {change:?}", chain.tip)
             }
             6..=9 => {
-                // A proof speaks for an address of the wallet.
                 let busy: Vec<_> = busy_addresses()
                     .iter()
                     .filter(|hash| platform.p2pqkh_book().slot_of(hash).is_some())
@@ -703,7 +603,6 @@ async fn walk(
             10..=14 => {
                 may_change_the_stored_cursor = true;
                 now += 60;
-                // Now and then the store refuses the write of this very pass.
                 if rng.one_in(4) {
                     store.refuse_next_write.store(true, Ordering::SeqCst);
                 }
@@ -718,7 +617,6 @@ async fn walk(
                 match ended {
                     Some(scanned) => {
                         ended_well = true;
-                        // The sentence the design rests on.
                         assert!(
                             scanned || may_follow_changes,
                             "seed {seed_of_walk} step {step}: a pass followed changes from a \
@@ -728,16 +626,8 @@ async fn walk(
                         reached.passes_that_followed_changes += usize::from(!scanned);
                     }
                     None => {
-                        assert_eq!(
-                            held_by(wallet).await,
-                            before,
-                            "a failed pass writes nothing"
-                        );
-                        assert_eq!(
-                            store.stored(),
-                            stored_before,
-                            "a failed pass stores nothing"
-                        );
+                        assert_eq!(held_by(wallet).await, before);
+                        assert_eq!(store.stored(), stored_before);
                     }
                 }
                 format!("pass by {plan:?}, scanned: {ended:?}")
@@ -766,7 +656,6 @@ async fn walk(
                 "restart".to_string()
             }
             20 => {
-                // What adding an account does: the provider is built anew.
                 platform.initialize().await;
                 "the provider is rebuilt".to_string()
             }
@@ -800,8 +689,6 @@ async fn walk(
         let (checked, credits) = assert_current(&chain, wallet, context).await;
         reached.checked_against_the_chain += usize::from(checked);
         reached.credits_held |= credits;
-        // Nothing but a pass that ended well says that the states are current up to a
-        // cursor: any other step leaves what was said, or takes it back.
         if !ended_well {
             let said_current = platform.p2pqkh_book().current_up_to();
             assert!(
@@ -816,7 +703,6 @@ async fn walk(
                 "seed {seed_of_walk} step {step} ({what}) changed the stored cursor"
             );
         }
-        // The store holds the rows the wallet does, but for what awaits storage.
         if nothing_awaits_storage(wallet) {
             reached.store_equal_to_the_wallet += 1;
             let differing: Vec<_> = held
@@ -833,7 +719,6 @@ async fn walk(
         }
         for (hash, row) in &held.rows {
             let earlier = before.rows.get(hash);
-            // A used marker says the address was paid or spent from, and stays.
             assert!(
                 !row.used
                     || chain
@@ -851,8 +736,6 @@ async fn walk(
                 "a used marker was cleared: {}",
                 context()
             );
-            // A state is replaced only by a later one: a later height, or the same height
-            // and a nonce that is not lower.
             if let Some(earlier) = earlier.and_then(|earlier| earlier.funds) {
                 let now_held = row
                     .funds
@@ -868,20 +751,18 @@ async fn walk(
     }
 }
 
-/// See the module doc. Every walk starts from a wallet no pass has run for.
 #[tokio::test]
 async fn should_follow_changes_only_from_a_cursor_the_states_are_current_up_to() {
     let (wallet, store) = registered_wallet().await;
     let registered = store.stored();
     let mut reached = Reached::default();
     for seed_of_walk in 0..WALKS {
-        *store.stored.lock().expect("lock") = registered.clone();
+        *store.stored.lock().unwrap() = registered.clone();
         store.refuse_next_write.store(false, Ordering::SeqCst);
         wallet.platform().initialize().await;
         restart(&wallet, &registered).await;
         walk(&wallet, &store, seed_of_walk, 150, &mut reached).await;
     }
-    // The checks are conditional: see that the walks reached the states they are about.
     assert!(reached.checked_against_the_chain > 2_000, "{reached:?}");
     assert!(reached.passes_that_followed_changes > 500, "{reached:?}");
     assert!(reached.passes_that_scanned > 500, "{reached:?}");
@@ -890,7 +771,6 @@ async fn should_follow_changes_only_from_a_cursor_the_states_are_current_up_to()
     assert!(reached.credits_held, "{reached:?}");
 }
 
-/// A wallet as registered, its store, and a chain on which nothing has happened yet.
 async fn at_the_start() -> (Arc<PlatformWallet>, Arc<ModelStore>, Chain) {
     let (wallet, store) = registered_wallet().await;
     let chain = Chain {
@@ -900,20 +780,16 @@ async fn at_the_start() -> (Arc<PlatformWallet>, Arc<ModelStore>, Chain) {
     (wallet, store, chain)
 }
 
-/// The time the passes of the tests below run at.
 const NOW: u64 = 1_700_000_000;
 
-/// The `P2pqkh` address of the wallet at `address_index`: of [`busy_addresses`], so the
-/// chain can know it before the wallet does.
 fn address(address_index: u32) -> P2pqkhAddressHash {
     let place = [0, 1, 19, 20, 40]
         .iter()
         .position(|index| *index == address_index)
-        .expect("a busy address");
+        .unwrap();
     busy_addresses()[place]
 }
 
-/// A block in which `hash` is paid `credits`.
 fn pay(chain: &mut Chain, hash: P2pqkhAddressHash, credits: u64) {
     chain.tip += 1;
     chain
@@ -923,7 +799,6 @@ fn pay(chain: &mut Chain, hash: P2pqkhAddressHash, credits: u64) {
         .insert(chain.tip, Change::Credit(credits));
 }
 
-/// A transition's proof of what `hash` held at `height`.
 async fn prove(wallet: &PlatformWallet, chain: &Chain, hash: P2pqkhAddressHash, height: u64) {
     let address = PlatformAddress::P2pqkh(hash);
     let mut proof = AddressInfos::new();
@@ -941,11 +816,9 @@ async fn prove(wallet: &PlatformWallet, chain: &Chain, hash: P2pqkhAddressHash, 
         .platform()
         .try_reconcile_address_infos(&proof, height, "test", &[])
         .await
-        .expect("the wallet is registered");
+        .unwrap();
 }
 
-/// As [`prove`], when the store refuses the write: the state is recorded in the wallet and
-/// awaits storage.
 async fn prove_refused(
     wallet: &PlatformWallet,
     chain: &Chain,
@@ -956,19 +829,15 @@ async fn prove_refused(
     assert!(wallet.platform().p2pqkh_unstored().contains(&hash));
 }
 
-/// Hands the wallet its seed, and returns how many addresses it derived.
 async fn derive(wallet: &PlatformWallet) -> usize {
     wallet
         .platform()
         .derive_p2pqkh_addresses(&seed(), DEFAULT_P2PQKH_KEY_TYPE)
         .await
-        .expect("the addresses derive")
+        .unwrap()
         .len()
 }
 
-/// A wallet whose first twenty addresses all have a state and whose cursor is at block 14,
-/// after the last of them was paid (which makes the wallet need further addresses), and
-/// after the first of those further ones was paid in block 12, before the wallet derived it.
 async fn synced_and_paid_at_an_address_not_yet_derived(
 ) -> (Arc<PlatformWallet>, Arc<ModelStore>, Chain) {
     let (wallet, store, mut chain) = at_the_start().await;
@@ -988,7 +857,6 @@ async fn synced_and_paid_at_an_address_not_yet_derived(
     (wallet, store, chain)
 }
 
-/// What the wallet and the store hold for `hash`.
 async fn held_and_stored(
     wallet: &PlatformWallet,
     store: &ModelStore,
@@ -998,16 +866,10 @@ async fn held_and_stored(
     (balance(&held_by(wallet).await), balance(&store.stored()))
 }
 
-/// Runs a pass that goes well and returns whether it scanned.
 async fn pass_scans(wallet: &PlatformWallet, chain: &Chain, now: u64) -> bool {
-    run_pass(wallet, chain, now, Plan::default())
-        .await
-        .expect("the pass ends well")
+    run_pass(wallet, chain, now, Plan::default()).await.unwrap()
 }
 
-/// A pass that only follows balance changes knows what an address holds from the state it
-/// is handed. An address derived since the last pass has none, so the next pass scans, and
-/// the one after it does not.
 #[tokio::test]
 async fn should_scan_while_an_address_has_no_proven_state() {
     let (wallet, store, chain) = synced_and_paid_at_an_address_not_yet_derived().await;
@@ -1016,31 +878,21 @@ async fn should_scan_while_an_address_has_no_proven_state() {
     assert!(pass_scans(&wallet, &chain, NOW + 60).await);
     assert_eq!(
         held_and_stored(&wallet, &store, address(20)).await,
-        (Some(7), Some(7)),
-        "the scan found what the address was paid before the wallet derived it"
+        (Some(7), Some(7))
     );
     assert!(!pass_scans(&wallet, &chain, NOW + 120).await);
 }
 
-/// A proof gives an address its first state. When that state is older than the block
-/// before the cursor, the changes between the two are never fetched by a pass that starts
-/// at the cursor, so the next pass scans. A first state as late as the block before the
-/// cursor needs none. Neither proof writes a cursor: only a pass does.
 #[tokio::test]
 async fn should_scan_after_a_first_state_older_than_the_cursor() {
     let (wallet, store, chain) = synced_and_paid_at_an_address_not_yet_derived().await;
     assert_eq!(derive(&wallet).await, 20);
-    // Every new address but the one paid in block 12 gets a first state as of block 13.
     for record in &wallet.platform().p2pqkh_addresses()[21..] {
         prove(&wallet, &chain, record.hash, 13).await;
     }
     prove(&wallet, &chain, address(20), 13).await;
-    assert!(
-        follows_changes(&wallet).await,
-        "late enough: nothing is missed"
-    );
+    assert!(follows_changes(&wallet).await);
 
-    // The same from a node that lags: it proves what the address held at block 11.
     let (wallet, store_of_the_lagging, chain) = {
         drop((wallet, store));
         synced_and_paid_at_an_address_not_yet_derived().await
@@ -1065,8 +917,6 @@ async fn should_scan_after_a_first_state_older_than_the_cursor() {
     );
 }
 
-/// Nothing the store holds says that the states are current up to its cursor: the first
-/// pass of a wallet opened from the store scans, and the one after it follows changes.
 #[tokio::test]
 async fn should_scan_first_after_a_restart() {
     let (wallet, store, chain) = synced_and_paid_at_an_address_not_yet_derived().await;
@@ -1078,11 +928,6 @@ async fn should_scan_first_after_a_restart() {
     assert!(!pass_scans(&wallet, &chain, NOW + 180).await);
 }
 
-/// Adding an account builds the provider anew, with no cursor, while the store keeps the
-/// one it has. A proof from a node that lags then gives a new address a first state from
-/// before a payment, and the store takes that row under its own cursor, which lies past
-/// the payment. Neither the running wallet nor one opened from that store follows changes
-/// from there: both scan, and find the payment.
 #[tokio::test]
 async fn should_scan_after_the_provider_is_rebuilt() {
     let (wallet, store, chain) = synced_and_paid_at_an_address_not_yet_derived().await;
@@ -1095,16 +940,14 @@ async fn should_scan_after_the_provider_is_rebuilt() {
     assert_eq!(cursor_of(&wallet).await, (0, 0, 0));
     prove(&wallet, &chain, address(20), 10).await;
     let stored = store.stored();
-    assert_eq!(stored.cursor, (14, NOW, 13), "the store keeps its cursor");
+    assert_eq!(stored.cursor, (14, NOW, 13));
     assert!(stored.rows.values().all(|row| row.funds.is_some()));
     assert_eq!(
         held_and_stored(&wallet, &store, address(20)).await,
-        (Some(0), Some(0)),
-        "a state from before the payment in block 12"
+        (Some(0), Some(0))
     );
     assert!(!follows_changes(&wallet).await);
 
-    // Opened from the store, before any pass.
     restart(&wallet, &stored).await;
     assert_eq!(cursor_of(&wallet).await, (14, NOW, 13));
     assert!(pass_scans(&wallet, &chain, NOW + 60).await);
@@ -1114,10 +957,6 @@ async fn should_scan_after_the_provider_is_rebuilt() {
     );
 }
 
-/// A reload of the stored state into a running wallet replaces the provider, and with it
-/// the cursor, by the store's. The address book keeps a state the store does not hold
-/// (its write was refused), here a first state from before a payment. The wallet does not
-/// follow changes from the reloaded cursor: it scans.
 #[tokio::test]
 async fn should_scan_after_a_reload_into_a_running_wallet() {
     let (wallet, store, chain) = synced_and_paid_at_an_address_not_yet_derived().await;
@@ -1133,15 +972,11 @@ async fn should_scan_after_a_reload_into_a_running_wallet() {
     );
 
     store.hand_back(&wallet).await;
-    wallet
-        .load_and_apply_persisted()
-        .await
-        .expect("the stored state is reloaded");
+    wallet.load_and_apply_persisted().await.unwrap();
     assert_eq!(cursor_of(&wallet).await, (14, NOW, 13));
     assert_eq!(
         held_and_stored(&wallet, &store, address(20)).await,
-        (Some(0), None),
-        "the wallet keeps the state the store does not hold"
+        (Some(0), None)
     );
     assert!(!follows_changes(&wallet).await);
 
@@ -1152,9 +987,6 @@ async fn should_scan_after_a_reload_into_a_running_wallet() {
     );
 }
 
-/// A replayed changeset that brings a state the wallet did not hold says nothing of the
-/// blocks after that state: the next pass scans. One that brings only what the wallet
-/// already holds changes nothing, and the next pass follows changes.
 #[tokio::test]
 async fn should_scan_after_a_replay_that_brings_a_state() {
     let (wallet, store, chain) = synced_and_paid_at_an_address_not_yet_derived().await;
@@ -1162,38 +994,29 @@ async fn should_scan_after_a_replay_that_brings_a_state() {
     wallet
         .apply(stored_as_a_changeset(&store.stored()))
         .await
-        .expect("the changeset is replayed");
+        .unwrap();
     assert!(!pass_scans(&wallet, &chain, NOW + 60).await);
 
-    // A later state of one address, as another device of the same seed could have stored it.
     let mut stored = store.stored();
-    let row = stored.rows.get_mut(&address(1)).expect("the row");
+    let row = stored.rows.get_mut(&address(1)).unwrap();
     row.funds = Some(AddressFunds {
         balance: 5,
         nonce: 0,
         as_of_height: 13,
     });
-    wallet
-        .apply(stored_as_a_changeset(&stored))
-        .await
-        .expect("the changeset is replayed");
+    wallet.apply(stored_as_a_changeset(&stored)).await.unwrap();
     assert_eq!(
         held_and_stored(&wallet, &store, address(1)).await,
-        (Some(5), Some(0)),
-        "the replayed state is the later one, so the wallet takes it"
+        (Some(5), Some(0))
     );
     assert!(!follows_changes(&wallet).await);
     assert!(pass_scans(&wallet, &chain, NOW + 120).await);
     assert_eq!(
         held_and_stored(&wallet, &store, address(1)).await,
-        (Some(0), Some(0)),
-        "the scan says what the address holds: the chain never paid it"
+        (Some(0), Some(0))
     );
 }
 
-/// A changeset replayed while a pass runs brings an address the pass was not asked for,
-/// with a state from before a payment. The pass ends well and still does not leave the
-/// states current up to its cursor: the next pass scans, and finds the payment.
 #[tokio::test]
 async fn should_scan_after_a_replay_that_brings_a_state_while_a_pass_runs() {
     let (wallet, store, chain) = synced_and_paid_at_an_address_not_yet_derived().await;
@@ -1225,7 +1048,7 @@ async fn should_scan_after_a_replay_that_brings_a_state_while_a_pass_runs() {
             result
         })
         .await
-        .expect("the pass ends well");
+        .unwrap();
 
     assert!(!result.scanned);
     let held = held_by(&wallet).await.rows[&address(20)].funds;
@@ -1238,18 +1061,11 @@ async fn should_scan_after_a_replay_that_brings_a_state_while_a_pass_runs() {
     );
 }
 
-/// A scan that leaves an address unresolved gives a newly derived address its first state
-/// all the same, here from a checkpoint before a payment. The store refuses that pass, and
-/// a reload brings back the cursor of the last pass that ended well. The wallet does not
-/// follow changes from it: a pass that could not resolve every address takes back what an
-/// earlier pass said.
 #[tokio::test]
 async fn should_scan_after_an_incomplete_scan_and_a_reload() {
     let (wallet, store, chain) = synced_and_paid_at_an_address_not_yet_derived().await;
     assert_eq!(derive(&wallet).await, 20);
 
-    // The checkpoint lies at block 10, before the payment of block 12; the address at
-    // index 15, which has a state, stays unresolved; the catch-up's query fails.
     store.refuse_next_write.store(true, Ordering::SeqCst);
     let incomplete = Plan {
         scan_lags_by: 3,
@@ -1270,10 +1086,7 @@ async fn should_scan_after_an_incomplete_scan_and_a_reload() {
     );
 
     store.hand_back(&wallet).await;
-    wallet
-        .load_and_apply_persisted()
-        .await
-        .expect("the stored state is reloaded");
+    wallet.load_and_apply_persisted().await.unwrap();
     assert_eq!(cursor_of(&wallet).await, (14, NOW, 13));
     assert!(!follows_changes(&wallet).await);
 
@@ -1284,8 +1097,6 @@ async fn should_scan_after_an_incomplete_scan_and_a_reload() {
     );
 }
 
-/// A row the store refused goes with the next write, also when that write is a pass's and
-/// the pass learned nothing new of the address.
 #[tokio::test]
 async fn should_store_a_row_that_awaits_with_the_next_pass() {
     let (wallet, store, mut chain) = synced_and_paid_at_an_address_not_yet_derived().await;
@@ -1306,9 +1117,6 @@ async fn should_store_a_row_that_awaits_with_the_next_pass() {
     assert!(nothing_awaits_storage(&wallet));
 }
 
-/// A pass the store refused is still a pass: the wallet holds what it learned, and its
-/// next pass follows changes. The rows the store did not take go with the next write. The
-/// store keeps the cursor it had, and that does no harm: a wallet opened from it scans.
 #[tokio::test]
 async fn should_follow_changes_after_a_pass_the_store_refused_and_scan_after_a_restart() {
     let (wallet, store, mut chain) = synced_and_paid_at_an_address_not_yet_derived().await;
@@ -1321,14 +1129,9 @@ async fn should_follow_changes_after_a_pass_the_store_refused_and_scan_after_a_r
         (Some(3), Some(0))
     );
     assert_eq!(cursor_of(&wallet).await, (15, NOW + 60, 14));
-    assert_eq!(
-        store.stored().cursor,
-        (14, NOW, 13),
-        "the store took nothing"
-    );
+    assert_eq!(store.stored().cursor, (14, NOW, 13));
     assert!(!nothing_awaits_storage(&wallet));
 
-    // The next write is a proof's, for another address. It carries the row, and no cursor.
     prove(&wallet, &chain, address(0), 14).await;
     assert_eq!(
         held_and_stored(&wallet, &store, address(1)).await,
@@ -1342,9 +1145,6 @@ async fn should_follow_changes_after_a_pass_the_store_refused_and_scan_after_a_r
     assert!(pass_scans(&wallet, &chain, NOW + 180).await);
 }
 
-/// A row that awaits storage goes whole with the next write, also when that write records
-/// a used marker alone for its address: a proof older than the state the wallet holds shows
-/// that the address was used, and changes no state.
 #[tokio::test]
 async fn should_store_the_state_that_awaits_with_a_used_marker_recorded_later() {
     let (wallet, store, mut chain) = at_the_start().await;
@@ -1356,9 +1156,6 @@ async fn should_store_the_state_that_awaits_with_a_used_marker_recorded_later() 
         .or_default()
         .insert(chain.tip, Change::Spend(0));
 
-    // A scan after the address was emptied proves it absent, and the store refuses the write.
-    // Its catch-up fails, so the pass sees no change of the address and does not mark it
-    // used.
     store.refuse_next_write.store(true, Ordering::SeqCst);
     let without_catch_up = Plan {
         catch_up_fails: true,
@@ -1377,7 +1174,6 @@ async fn should_store_the_state_that_awaits_with_a_used_marker_recorded_later() 
     assert_eq!(held_by(&wallet).await.rows[&address(0)].funds, emptied);
     assert_eq!(store.stored().rows[&address(0)].funds, None);
 
-    // A node that lags proves what the address held in block 11.
     prove(&wallet, &chain, address(0), 11).await;
     let held = held_by(&wallet).await.rows[&address(0)];
     assert_eq!((held.funds, held.used), (emptied, true));
@@ -1385,10 +1181,6 @@ async fn should_store_the_state_that_awaits_with_a_used_marker_recorded_later() 
     assert!(nothing_awaits_storage(&wallet));
 }
 
-/// A scan that cannot resolve a `P2pqkh` address returns no time of a scan, and the wallet
-/// and the store take that: the next pass scans. The result the caller gets says so too,
-/// and names no unresolved address, because it only names `P2pkh` ones. The address keeps
-/// what it had, here nothing.
 #[tokio::test]
 async fn should_take_a_scan_owed_for_a_p2pqkh_address_from_the_pass() {
     let (wallet, store, mut chain) = at_the_start().await;
@@ -1412,7 +1204,7 @@ async fn should_take_a_scan_owed_for_a_p2pqkh_address_from_the_pass() {
             .await
         })
         .await
-        .expect("the pass ends well");
+        .unwrap();
 
     assert_eq!(result.new_sync_timestamp, 0);
     assert!(result.unresolved.is_empty());
@@ -1430,18 +1222,14 @@ async fn should_take_a_scan_owed_for_a_p2pqkh_address_from_the_pass() {
     assert!(pass_scans(&wallet, &chain, NOW + 60).await);
 }
 
-/// A pass whose wallet was removed while it ran records nothing in the address book.
 #[tokio::test]
 async fn should_record_nothing_of_a_pass_whose_wallet_was_removed() {
     let (manager, wallet, store) = registered_wallet_and_manager().await;
     let before = held_by(&wallet).await;
     let stored = store.stored();
     let mut guard = wallet.platform().provider.write().await;
-    let provider = guard.as_mut().expect("provider");
-    manager
-        .remove_wallet(&wallet.wallet_id())
-        .await
-        .expect("the wallet is removed");
+    let provider = guard.as_mut().unwrap();
+    manager.remove_wallet(&wallet.wallet_id()).await.unwrap();
 
     let mut result = AddressSyncResult::new();
     result.new_sync_height = 12;
@@ -1462,10 +1250,7 @@ async fn should_record_nothing_of_a_pass_whose_wallet_was_removed() {
         .await;
     drop(guard);
 
-    assert!(
-        matches!(ended, Err(PlatformWalletError::WalletNotFound(_))),
-        "{ended:?}"
-    );
+    assert_matches!(ended, Err(PlatformWalletError::WalletNotFound(_)));
     assert_eq!(held_by(&wallet).await, before);
     assert_eq!(store.stored(), stored);
     assert!(wallet
@@ -1474,20 +1259,15 @@ async fn should_record_nothing_of_a_pass_whose_wallet_was_removed() {
         .is_empty());
 }
 
-/// The first pass after a start scans, and a scan answers as of a checkpoint. Here the
-/// checkpoint lies before a transfer from a `P2pkh` address of the wallet to a `P2pqkh`
-/// one, which the wallet has the proof of, and the catch-up's query fails. The `P2pkh`
-/// account keeps the balance of the proof, so the credits moved are not counted at both
-/// addresses.
 #[tokio::test]
 async fn should_not_count_a_transfer_twice_after_a_scan_from_before_it() {
     let (wallet, store, _) = at_the_start().await;
     let platform = wallet.platform();
     let (_, sender) = {
         let guard = platform.provider.read().await;
-        let provider = guard.as_ref().expect("provider");
+        let provider = guard.as_ref().unwrap();
         let first = provider.pending_addresses().next();
-        first.expect("the wallet has a P2pkh address")
+        first.unwrap()
     };
     let sender = PlatformAddress::P2pkh(sender.to_bytes());
     let receiver = PlatformAddress::P2pqkh(address(0));
@@ -1504,9 +1284,8 @@ async fn should_not_count_a_transfer_twice_after_a_scan_from_before_it() {
         platform
             .try_reconcile_address_infos(&proof, height, "test", &[])
             .await
-            .expect("the wallet is registered");
+            .unwrap();
     };
-    // 100 credits at the `P2pkh` address as of block 80; 40 of them moved in block 90.
     reconcile(&[(sender, 100)], 80).await;
     reconcile(&[(sender, 60), (receiver, 40)], 90).await;
     assert_eq!(platform.total_credits().await, 100);
@@ -1544,15 +1323,13 @@ async fn should_not_count_a_transfer_twice_after_a_scan_from_before_it() {
             Ok(result)
         })
         .await
-        .expect("the pass ends well");
+        .unwrap();
 
     assert!(found_the_sender);
     assert_eq!(platform.p2pqkh_balance().proven, 40);
     assert_eq!(platform.total_credits().await, 100);
 }
 
-/// A scan that finds the first address of each kind it is asked for holding 70 credits and
-/// proves every other one absent.
 async fn scan_finding_the_first_of_each_kind(
     provider: &mut ScanProvider<'_>,
 ) -> Result<AddressSyncResult<ScanTag, PlatformAddress>, dash_sdk::Error> {
@@ -1582,10 +1359,6 @@ async fn scan_finding_the_first_of_each_kind(
     Ok(result)
 }
 
-/// What a pass does with the wallet's `P2pkh` addresses does not depend on whether the
-/// wallet also holds `P2pqkh` ones: the result the caller gets, the balances the wallet
-/// keeps for its next pass, and the rows and the cursor it stores are those of a wallet
-/// that holds none.
 #[tokio::test]
 async fn should_treat_p2pkh_addresses_as_a_wallet_without_p2pqkh_addresses_does() {
     let (with, store_with) = registered_wallet().await;
@@ -1600,13 +1373,9 @@ async fn should_treat_p2pkh_addresses_as_a_wallet_without_p2pqkh_addresses_does(
                 scan_finding_the_first_of_each_kind(provider).await
             })
             .await
-            .expect("the pass ends well");
+            .unwrap();
         let guard = wallet.platform().provider.read().await;
-        let kept: Vec<_> = guard
-            .as_ref()
-            .expect("provider")
-            .current_balances()
-            .collect();
+        let kept: Vec<_> = guard.as_ref().unwrap().current_balances().collect();
         let stored = store.stored();
         outcomes.push((
             (
@@ -1624,10 +1393,9 @@ async fn should_treat_p2pkh_addresses_as_a_wallet_without_p2pqkh_addresses_does(
 
     let (found, absent, _, _) = &outcomes[0].0;
     assert_eq!((found.len(), absent.is_empty()), (1, false));
-    assert_eq!(outcomes[0].3.len(), 1, "the one row that changed");
+    assert_eq!(outcomes[0].3.len(), 1);
     assert_eq!(outcomes[0].4, (6, NOW, 0));
     assert_eq!(outcomes[0], outcomes[1]);
-    // And the wallet that holds `P2pqkh` addresses had them scanned in that same pass.
     assert_eq!(with.platform().p2pqkh_balance().proven, 70);
     assert!(with.platform().p2pqkh_balance().is_complete());
 }

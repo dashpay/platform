@@ -2,58 +2,56 @@
 //! status over a recording persistence backend. The Type18 network path is
 //! covered at the manager level in `fund_from_asset_lock.rs`.
 
-use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use crate::test_support::prelude::*;
 
-use dashcore::blockdata::transaction::special_transaction::asset_lock::AssetLockPayload;
-use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
-use dashcore::{Network, OutPoint, ScriptBuf, Transaction, TxOut};
-use dpp::address_funds::PlatformAddress;
-use dpp::consensus::basic::BasicError;
-use dpp::consensus::ConsensusError;
-use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
-use dpp::prelude::AssetLockProof;
-use dpp::version::PlatformVersion;
-use key_wallet::account::StandardAccountType;
-use key_wallet::bip32::ChildIndex;
-use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
-use key_wallet::wallet::managed_wallet_info::asset_lock_builder::{
-    AssetLockFundingAccount, AssetLockFundingType,
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex,
 };
-use key_wallet::wallet::ManagedWalletInfo;
-use key_wallet::Wallet;
+
+use dashcore::{
+    blockdata::transaction::special_transaction::{
+        asset_lock::AssetLockPayload, TransactionPayload,
+    },
+    OutPoint, ScriptBuf, Transaction, TxOut,
+};
+
+use dpp::{
+    consensus::{basic::BasicError, ConsensusError},
+    identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof,
+    prelude::AssetLockProof,
+};
+
+use key_wallet::{
+    wallet::{
+        managed_wallet_info::asset_lock_builder::{AssetLockFundingAccount, AssetLockFundingType},
+        ManagedWalletInfo,
+    },
+    Wallet,
+};
+
 use tokio::sync::Notify;
 
-use crate::broadcast_outcome::test_sdks::cold_sdk_refusing_connections;
-use crate::broadcaster::SpvBroadcaster;
-use crate::changeset::{
-    AssetLockEntry, ClientStartState, ClientWalletStartState, PersistenceCapabilities,
-    PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
+use crate::{
+    broadcast_outcome::test_sdks::cold_sdk_refusing_connections,
+    broadcaster::{BroadcastError, SpvBroadcaster, SpvChannel},
+    changeset::{AssetLockEntry, ClientWalletStartState},
+    error::PaymentDelivery,
+    events::PlatformEventManager,
+    spv::SpvRuntime,
+    test_support::{cold_mock_sdk_on_network_at, pinned_mock_sdk_on_network_at, WalletSigner},
+    wallet::asset_lock::{
+        tracked::{AssetLockStatus, TrackedAssetLock},
+        AssetLockFunding, AssetLockOperationContext, AssetLockOperationState,
+    },
 };
-use crate::error::{PaymentDelivery, PlatformWalletError};
-use crate::events::PlatformEventManager;
-use crate::spv::SpvRuntime;
-use crate::test_support::{
-    cold_mock_sdk_on_network_at, funded_wallet_manager, pinned_mock_sdk_on_network_at, WalletSigner,
-};
-use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
-use crate::wallet::asset_lock::{
-    AssetLockFunding, AssetLockOperationContext, AssetLockOperationState,
-};
-use crate::wallet::PlatformWallet;
 
-use super::keys::AccountViewingKeys;
-use super::{FileBackedShieldedStore, NetworkShieldedCoordinator, OrchardKeySet};
+use super::{keys::AccountViewingKeys, NetworkShieldedCoordinator};
 
 const OPERATION_ID: [u8; 16] = [0x33; 16];
 
-/// A pending drain lock (Core finality proven, Platform side unresolved)
-/// tagged with [`OPERATION_ID`], plus the viewing keys of its recipient.
 fn drain_lock_fixture() -> (TrackedAssetLock, BTreeMap<u32, AccountViewingKeys>) {
-    let keys = OrchardKeySet::from_seed(&[0x42; 32], Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys();
+    let keys = fixtures::orchard_keys(&[0x42; 32], 0).viewing_keys();
     let secret = dpp::dashcore::crypto::ecdsa::EcdsaSecretKey::from_bytes(&[0x11; 32]).unwrap();
     let public = dashcore::PublicKey::new(secret.public_key());
     let transaction = Transaction {
@@ -103,16 +101,11 @@ struct RecoveryPersistence {
     staged: Mutex<BTreeMap<OutPoint, AssetLockEntry>>,
     fail_store: AtomicBool,
     fail_flush: AtomicBool,
-    /// Fails the next store that carries an asset-lock row, and only it.
     fail_next_lock_store: AtomicBool,
-    /// Fails the next flush only.
     fail_next_flush: AtomicBool,
     commits_inline: AtomicBool,
     fail_load: AtomicBool,
     records_recipients: AtomicBool,
-    /// Transactions [`InstantSendingSpv`] accepted, with the InstantLock it
-    /// recorded for each: their Core record reads as locked by it, so a
-    /// fresh lock's proof resolves at once.
     instant_locked: Mutex<
         BTreeMap<
             dashcore::Txid,
@@ -153,8 +146,6 @@ impl PlatformWalletPersistence for RecoveryPersistence {
         if let Some(cs) = cs.asset_locks {
             let mut staged = self.staged.lock().unwrap();
             staged.extend(cs.asset_locks);
-            // A removal cancels a row that is still only staged; committed
-            // rows are kept so tests can read what a broadcast saw.
             for out_point in &cs.removed {
                 staged.remove(out_point);
             }
@@ -193,7 +184,7 @@ impl PlatformWalletPersistence for RecoveryPersistence {
             .map(|(tx, lock)| {
                 TransactionRecord::new(
                     tx.clone(),
-                    key_wallet::account::AccountType::Standard {
+                    AccountType::Standard {
                         index: ChildIndex::ZERO,
                         standard_account_type: StandardAccountType::BIP44Account,
                     },
@@ -266,6 +257,7 @@ impl RecoveryPersistence {
 }
 
 struct TestDirectory(std::path::PathBuf);
+
 impl Drop for TestDirectory {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
@@ -285,8 +277,6 @@ async fn wallet_fixture(
     (wallet, persistence, coordinator, dir)
 }
 
-/// [`wallet_fixture`] plus a signer over the fixture wallet's own seed, for
-/// tests whose funding has to build and sign a fresh Core lock.
 async fn signed_wallet_fixture(
     lock: &TrackedAssetLock,
     keys: BTreeMap<u32, AccountViewingKeys>,
@@ -300,43 +290,37 @@ async fn signed_wallet_fixture(
     signed_wallet_fixture_with(lock, keys, false).await
 }
 
-/// An SPV channel that accepts every broadcast and records the transaction
-/// as InstantSend-locked in the persistence backend, so a fresh lock is
-/// broadcast and gets its proof without a network.
-struct InstantSendingSpv {
-    persistence: Arc<RecoveryPersistence>,
+struct AcceptingSpv {
+    instant_send: Option<Arc<RecoveryPersistence>>,
 }
 
 #[async_trait::async_trait]
-impl crate::broadcaster::SpvChannel for InstantSendingSpv {
+impl SpvChannel for AcceptingSpv {
     async fn broadcast_and_wait(
         &self,
         transaction: &Transaction,
-        _timeout: Option<std::time::Duration>,
-    ) -> Result<dash_spv::BroadcastResult, crate::broadcaster::BroadcastError> {
-        // A lock of this transaction: its txid and the outpoints Dash Core
-        // locks for it. The quorum fields keep their defaults (no signature
-        // is checked).
-        let lock = dashcore::ephemerealdata::instant_lock::InstantLock {
-            txid: transaction.txid(),
-            inputs: dashcore::ephemerealdata::instant_lock::InstantLock::lock_inputs(transaction),
-            ..Default::default()
-        };
-        self.persistence
-            .instant_locked
-            .lock()
-            .unwrap()
-            .insert(transaction.txid(), (transaction.clone(), lock));
+        _timeout: Option<Duration>,
+    ) -> Result<dash_spv::BroadcastResult, BroadcastError> {
+        if let Some(persistence) = &self.instant_send {
+            let lock = dashcore::InstantLock {
+                txid: transaction.txid(),
+                inputs: dashcore::InstantLock::lock_inputs(transaction),
+                ..Default::default()
+            };
+            persistence
+                .instant_locked
+                .lock()
+                .unwrap()
+                .insert(transaction.txid(), (transaction.clone(), lock));
+        }
         Ok(dash_spv::BroadcastResult::Accepted { relayed_by: 1 })
     }
 
-    async fn wait_until_ready(&self, _timeout: std::time::Duration) -> bool {
+    async fn wait_until_ready(&self, _timeout: Duration) -> bool {
         true
     }
 }
 
-/// [`signed_wallet_fixture`]; with `instant_send`, Core broadcasts go
-/// through [`InstantSendingSpv`] instead of a never-started SPV client.
 async fn signed_wallet_fixture_with(
     lock: &TrackedAssetLock,
     keys: BTreeMap<u32, AccountViewingKeys>,
@@ -351,7 +335,6 @@ async fn signed_wallet_fixture_with(
     signed_wallet_fixture_at(lock, keys, instant_send, PlatformVersion::latest()).await
 }
 
-/// [`signed_wallet_fixture_with`], with the SDK pinned to `platform_version`.
 async fn signed_wallet_fixture_at(
     lock: &TrackedAssetLock,
     keys: BTreeMap<u32, AccountViewingKeys>,
@@ -372,7 +355,6 @@ async fn signed_wallet_fixture_at(
     signed_wallet_fixture_on(lock, keys, instant_send, Arc::new(sdk)).await
 }
 
-/// [`signed_wallet_fixture_with`], on `sdk`.
 async fn signed_wallet_fixture_on(
     lock: &TrackedAssetLock,
     keys: BTreeMap<u32, AccountViewingKeys>,
@@ -385,8 +367,7 @@ async fn signed_wallet_fixture_on(
     TestDirectory,
     WalletSigner,
 ) {
-    let (manager, id, generation, signer) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (manager, id, generation, signer) = fixtures::funded_bip44().await;
     let (stored_wallet, info) = {
         let manager = manager.read().await;
         let (wallet, info) = manager.get_wallet_and_info(&id).unwrap();
@@ -401,16 +382,14 @@ async fn signed_wallet_fixture_on(
         fail_flush: AtomicBool::new(false),
         fail_next_lock_store: AtomicBool::new(false),
         fail_next_flush: AtomicBool::new(false),
-        // Drains admit inline-committing backends only; the buffered mode
-        // exists for `should_refuse_drain_on_a_buffered_persistence_backend`.
         commits_inline: AtomicBool::new(true),
         fail_load: AtomicBool::new(false),
         records_recipients: AtomicBool::new(true),
         instant_locked: Mutex::new(BTreeMap::new()),
     });
     let broadcaster = if instant_send {
-        SpvBroadcaster::from_channel(Arc::new(InstantSendingSpv {
-            persistence: persistence.clone(),
+        SpvBroadcaster::from_channel(Arc::new(AcceptingSpv {
+            instant_send: Some(persistence.clone()),
         }))
     } else {
         SpvBroadcaster::new(Arc::new(SpvRuntime::new(
@@ -432,8 +411,7 @@ async fn signed_wallet_fixture_on(
     manager
         .write()
         .await
-        .get_wallet_info_mut(&id)
-        .unwrap()
+        .info_mut(&id)
         .tracked_asset_locks
         .insert(lock.out_point, lock.clone());
     *wallet.shielded_keys.write().await = Some(keys);
@@ -441,13 +419,11 @@ async fn signed_wallet_fixture_on(
         TestDirectory(std::env::temp_dir().join(format!("wallet_drain_{}", rand::random::<u64>())));
     std::fs::create_dir_all(&dir.0).unwrap();
     let path = dir.0.join("shielded.sqlite");
-    let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let store = fixtures::open_store(&path);
     let coordinator = NetworkShieldedCoordinator::new(sdk, Network::Testnet, path, store);
     (wallet, persistence, coordinator, dir, signer)
 }
 
-/// A fresh wallet handle whose live tracked locks come from `persistence`'s
-/// committed rows, as after a process restart.
 async fn restart_wallet(
     old: PlatformWallet,
     persistence: Arc<RecoveryPersistence>,
@@ -458,25 +434,24 @@ async fn restart_wallet(
         .wallets
         .remove(&old.wallet_id())
         .unwrap();
-    old.wallet_manager
+    old.wallet_manager()
         .write()
         .await
-        .get_wallet_info_mut(&old.wallet_id())
-        .unwrap()
+        .info_mut(&old.wallet_id())
         .tracked_asset_locks = restored
         .unused_asset_locks
         .into_values()
         .flatten()
         .collect();
     let spv = Arc::new(SpvRuntime::new(
-        old.wallet_manager.clone(),
+        old.wallet_manager().clone(),
         Arc::new(PlatformEventManager::new(vec![])),
     ));
     let wallet = PlatformWallet::new(
-        old.sdk.clone(),
+        old.sdk_arc(),
         old.wallet_id(),
-        old.wallet_manager.clone(),
-        old.generation.clone(),
+        old.wallet_manager().clone(),
+        old.generation().clone(),
         Arc::new(Notify::new()),
         persistence,
         Arc::new(SpvBroadcaster::new(spv)),
@@ -489,7 +464,7 @@ async fn restart_wallet(
 
 async fn live_status(wallet: &PlatformWallet, out_point: &OutPoint) -> AssetLockStatus {
     wallet
-        .asset_locks
+        .asset_locks()
         .list_tracked_locks()
         .await
         .into_iter()
@@ -504,7 +479,7 @@ async fn should_release_registration_after_returned_prebuild_load_failure() {
     lock.operation_id = None;
     let (wallet, persistence, coordinator, _dir) = wallet_fixture(&lock, keys).await;
     let coordinator = Arc::new(coordinator);
-    let (_, _, _, signer) = funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (_, _, _, signer) = fixtures::funded_bip44().await;
     let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
     let operation = Arc::new(AssetLockOperationContext::new([0x78; 16]));
     for failed_load in [true, false] {
@@ -528,17 +503,14 @@ async fn should_release_registration_after_returned_prebuild_load_failure() {
             )
             .await;
         if failed_load {
-            assert!(matches!(result, Err(PlatformWalletError::Persistence(_))));
+            assert_matches!(result, Err(PlatformWalletError::Persistence(_)));
             assert_eq!(operation.snapshot().state, AssetLockOperationState::Pending);
         } else {
-            // Reaching ordinary recipient validation proves the abandoned
-            // registration no longer blocks this same-context UUID retry.
-            // The refusal comes before any lock, so it is `NotSent`.
             let error = result.unwrap_err();
-            assert!(matches!(
+            assert_matches!(
                 error.dispatched_source(),
                 PlatformWalletError::AddressOperation(_)
-            ));
+            );
             assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
         }
     }
@@ -559,7 +531,7 @@ async fn should_release_cancelled_drain_waiting_for_the_shield_guard() {
     lock.operation_id = None;
     let (wallet, _, coordinator, _dir) = wallet_fixture(&lock, keys).await;
     let coordinator = Arc::new(coordinator);
-    let (_, _, _, signer) = funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (_, _, _, signer) = fixtures::funded_bip44().await;
     let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
     let operation = Arc::new(AssetLockOperationContext::new([0x77; 16]));
     let blocker = wallet.shield_guard.lock().await;
@@ -602,7 +574,7 @@ async fn should_release_cancelled_drain_waiting_for_the_shield_guard() {
     let _registration = wallet.register_wallet_drain_operation(operation.clone());
     assert_eq!(
         wallet
-            .asset_locks
+            .asset_locks()
             .begin_wallet_drain(&operation)
             .await
             .unwrap(),
@@ -620,7 +592,7 @@ async fn should_refuse_drain_without_viewing_keys_before_core_funding() {
         let (wallet, persistence, coordinator, _dir) = wallet_fixture(&lock, keys.clone()).await;
         *wallet.shielded_keys.write().await = empty_binding.then(BTreeMap::new);
         let coordinator = Arc::new(coordinator);
-        let (_, _, _, signer) = funded_wallet_manager(StandardAccountType::BIP44Account).await;
+        let (_, _, _, signer) = fixtures::funded_bip44().await;
         let prover: &'static super::prover::CachedOrchardProver =
             &super::prover::CachedOrchardProver;
         let operation = Arc::new(AssetLockOperationContext::new([0x97; 16]));
@@ -650,18 +622,16 @@ async fn should_refuse_drain_without_viewing_keys_before_core_funding() {
             "{error}"
         );
         assert_eq!(operation.snapshot().state, AssetLockOperationState::NotSent);
-        // The error the host gets says what the operation records.
         assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
         assert!(operation.snapshot().out_point.is_none());
         assert_eq!(persistence.committed.lock().unwrap().len(), 1);
         assert!(persistence.staged.lock().unwrap().is_empty());
-        assert_eq!(wallet.asset_locks.list_tracked_locks().await.len(), 1);
-        // Binding keys leaves the same UUID available for a fresh attempt.
+        assert_eq!(wallet.asset_locks().list_tracked_locks().await.len(), 1);
         *wallet.shielded_keys.write().await = Some(keys);
         let _registration = wallet.register_wallet_drain_operation(operation.clone());
         assert_eq!(
             wallet
-                .asset_locks
+                .asset_locks()
                 .begin_wallet_drain(&operation)
                 .await
                 .unwrap(),
@@ -675,15 +645,13 @@ async fn should_keep_a_consumed_legacy_drain_row_pending_and_refuse_generic_cons
     let (mut lock, keys) = drain_lock_fixture();
     lock.status = AssetLockStatus::Consumed;
     let (wallet, persistence, _, _dir) = wallet_fixture(&lock, keys).await;
-    // Generic consumption never manufactures a drain completion, and nothing
-    // short of `complete_wallet_drain` can write the receipt.
     assert!(wallet
-        .asset_locks
+        .asset_locks()
         .consume_asset_lock(&lock.out_point)
         .await
         .is_err());
     assert!(wallet
-        .asset_locks
+        .asset_locks()
         .advance_asset_lock_status(&lock.out_point, AssetLockStatus::DrainCompleted, None)
         .await
         .is_err());
@@ -717,14 +685,11 @@ async fn should_evict_completed_context_after_last_lease_and_keep_pending_contex
             Some((owner, contender))
         } else {
             drop((owner, contender));
-            assert!(
-                weak.upgrade().is_some(),
-                "pending checkpoint must remain retained"
-            );
+            assert!(weak.upgrade().is_some());
             None
         };
         wallet
-            .asset_locks
+            .asset_locks()
             .complete_wallet_drain(lock.out_point, OPERATION_ID)
             .await
             .unwrap();
@@ -734,15 +699,10 @@ async fn should_evict_completed_context_after_last_lease_and_keep_pending_contex
                 AssetLockOperationState::Completed
             );
             drop(owner);
-            assert!(weak.upgrade().is_some(), "queued caller still owns a lease");
+            assert!(weak.upgrade().is_some());
             drop(contender);
         }
-        assert!(
-            weak.upgrade().is_none(),
-            "completed context must be evicted"
-        );
-        // A later status read of the durable receipt also releases a newly
-        // registered context once that caller's final lease leaves.
+        assert!(weak.upgrade().is_none());
         let restored = Arc::new(AssetLockOperationContext::new(OPERATION_ID));
         let weak = Arc::downgrade(&restored);
         let lease = wallet.register_wallet_drain_operation(restored.clone());
@@ -767,7 +727,7 @@ async fn should_complete_drain_when_an_inline_commit_flush_notification_fails() 
     persistence.commits_inline.store(true, Ordering::SeqCst);
     persistence.fail_flush.store(true, Ordering::SeqCst);
     wallet
-        .asset_locks
+        .asset_locks()
         .complete_wallet_drain(lock.out_point, OPERATION_ID)
         .await
         .unwrap();
@@ -793,13 +753,13 @@ async fn should_keep_drain_pending_when_completion_persistence_fails() {
     let (wallet, persistence, _, _dir) = wallet_fixture(&lock, keys).await;
     {
         persistence.fail_store.store(true, Ordering::SeqCst);
-        assert!(matches!(
+        assert_matches!(
             wallet
-                .asset_locks
+                .asset_locks()
                 .complete_wallet_drain(lock.out_point, OPERATION_ID)
                 .await,
             Err(PlatformWalletError::Persistence(_))
-        ));
+        );
         assert_ne!(
             persistence.committed_status(&lock.out_point),
             AssetLockStatus::DrainCompleted
@@ -817,7 +777,7 @@ async fn should_keep_drain_pending_when_completion_persistence_fails() {
     }
     persistence.fail_store.store(false, Ordering::SeqCst);
     wallet
-        .asset_locks
+        .asset_locks()
         .complete_wallet_drain(lock.out_point, OPERATION_ID)
         .await
         .unwrap();
@@ -832,16 +792,13 @@ async fn should_keep_drain_pending_when_completion_persistence_fails() {
     );
 }
 
-/// A buffered backend could commit a retained changeset through a later,
-/// unrelated flush, so every drain entry point refuses it before any Core
-/// funds move or any row is written; the stored state is left untouched.
 #[tokio::test]
 async fn should_refuse_drain_on_a_buffered_persistence_backend() {
     let (lock, keys) = drain_lock_fixture();
     let (wallet, persistence, _, _dir) = wallet_fixture(&lock, keys).await;
     persistence.commits_inline.store(false, Ordering::SeqCst);
 
-    fn refused<T: std::fmt::Debug>(result: Result<T, PlatformWalletError>) {
+    fn refused<T: std::fmt::Debug>(result: WalletResult<T>) {
         match result {
             Err(PlatformWalletError::Persistence(message)) => {
                 assert!(message.contains("commits each store inline"), "{message}");
@@ -857,22 +814,20 @@ async fn should_refuse_drain_on_a_buffered_persistence_backend() {
     );
     refused(
         wallet
-            .asset_locks
+            .asset_locks()
             .complete_wallet_drain(lock.out_point, OPERATION_ID)
             .await,
     );
     let fresh = Arc::new(AssetLockOperationContext::new([0x77; 16]));
     let _registration = wallet
-        .asset_locks
+        .asset_locks()
         .register_wallet_drain_operation(fresh.clone());
-    refused(wallet.asset_locks.begin_wallet_drain(&fresh).await);
+    refused(wallet.asset_locks().begin_wallet_drain(&fresh).await);
     assert!(fresh.snapshot().out_point.is_none());
-    // The generic exact-outpoint resume of a drain's lock applies the same
-    // admission policy before anything is built or submitted.
-    let (_, _, _, signer) = funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (_, _, _, signer) = fixtures::funded_bip44().await;
     refused(
         wallet
-            .asset_locks
+            .asset_locks()
             .resolve_funding_with_is_timeout_fallback(
                 AssetLockFunding::FromExistingAssetLock {
                     out_point: lock.out_point,
@@ -889,7 +844,7 @@ async fn should_refuse_drain_on_a_buffered_persistence_backend() {
     );
     refused(
         wallet
-            .asset_locks
+            .asset_locks()
             .resume_asset_lock(&lock.out_point, None)
             .await
             .map(|_| ()),
@@ -900,9 +855,8 @@ async fn should_refuse_drain_on_a_buffered_persistence_backend() {
         AssetLockStatus::DrainCompleted
     );
     assert!(persistence.staged.lock().unwrap().is_empty());
-    assert_eq!(wallet.asset_locks.list_tracked_locks().await.len(), 1);
+    assert_eq!(wallet.asset_locks().list_tracked_locks().await.len(), 1);
 
-    // The same backend in inline-commit mode is admitted unchanged.
     persistence.commits_inline.store(true, Ordering::SeqCst);
     assert_eq!(
         wallet
@@ -922,22 +876,18 @@ async fn should_resume_the_same_lock_for_a_reused_uuid_without_a_second_core_loc
     let registration = wallet.register_wallet_drain_operation(operation.clone());
     assert_eq!(
         wallet
-            .asset_locks
+            .asset_locks()
             .begin_wallet_drain(&operation)
             .await
             .unwrap(),
         Some(lock.out_point)
     );
-    assert_eq!(
-        persistence.committed.lock().unwrap().len(),
-        1,
-        "a reused UUID must never create a second Core lock"
-    );
+    assert_eq!(persistence.committed.lock().unwrap().len(), 1);
     assert_eq!(operation.snapshot().state, AssetLockOperationState::Pending);
     assert_eq!(operation.snapshot().out_point, Some(lock.out_point));
 
     wallet
-        .asset_locks
+        .asset_locks()
         .complete_wallet_drain(lock.out_point, OPERATION_ID)
         .await
         .unwrap();
@@ -946,20 +896,21 @@ async fn should_resume_the_same_lock_for_a_reused_uuid_without_a_second_core_loc
         AssetLockOperationState::Completed
     );
 
-    // A retry under the completed UUID is refused with the typed error and
-    // reports completion; a new UUID is free to start.
     let retry = Arc::new(AssetLockOperationContext::new(OPERATION_ID));
     let _retry_registration = wallet.register_wallet_drain_operation(retry.clone());
-    assert!(matches!(
-        wallet.asset_locks.begin_wallet_drain(&retry).await,
-        Err(PlatformWalletError::AssetLockAlreadyConsumed(out_point)) if out_point == lock.out_point
-    ));
+    assert_matches!(
+        wallet.asset_locks().begin_wallet_drain(&retry).await,
+        Err(PlatformWalletError::AssetLockAlreadyConsumed(out_point)) if out_point == lock.out_point);
     assert_eq!(retry.snapshot().state, AssetLockOperationState::Completed);
     drop(registration);
     let fresh = Arc::new(AssetLockOperationContext::new([0x44; 16]));
     let _fresh_registration = wallet.register_wallet_drain_operation(fresh.clone());
     assert_eq!(
-        wallet.asset_locks.begin_wallet_drain(&fresh).await.unwrap(),
+        wallet
+            .asset_locks()
+            .begin_wallet_drain(&fresh)
+            .await
+            .unwrap(),
         None
     );
 }
@@ -973,16 +924,15 @@ async fn status_reads_durable_state_without_network_or_guards() {
     let mut future = Box::pin(wallet.shielded_wallet_drain_operation_status(OPERATION_ID));
     let result = futures::poll!(&mut future);
     drop(future);
-    assert!(matches!(
+    assert_matches!(
         result,
         std::task::Poll::Ready(Ok(snapshot))
             if snapshot.state == AssetLockOperationState::Pending
-                && snapshot.out_point == Some(lock.out_point)
-    ));
+                && snapshot.out_point == Some(lock.out_point));
     drop(scan);
     drop(guard);
     wallet
-        .asset_locks
+        .asset_locks()
         .complete_wallet_drain(lock.out_point, OPERATION_ID)
         .await
         .unwrap();
@@ -996,30 +946,23 @@ async fn status_reads_durable_state_without_network_or_guards() {
     );
 }
 
-/// A resume whose bundle proof fails, through the production prove step:
-/// the lock may already have been submitted by the earlier call that left it
-/// `ChainLocked`, so the failure is `MaybeSent`, names no lock to resume, and
-/// leaves the row as it was.
 #[tokio::test]
 async fn should_name_no_held_lock_when_a_resumed_shield_fails_to_prove() {
     let (fixture_lock, keys) = drain_lock_fixture();
     let recipient = dpp::address_funds::OrchardAddress::from(keys[&0].default_address);
     let (wallet, persistence, coordinator, _dir, signer) =
         signed_wallet_fixture(&fixture_lock, keys).await;
-    // A lock large enough to pay the pool fee, so the call reaches proving,
-    // paying a credit output of the wallet's own shielded funding account, so
-    // the resume can re-derive its key.
     let lock = {
-        let mut manager = wallet.wallet_manager.write().await;
-        let info = manager.get_wallet_info_mut(&wallet.wallet_id()).unwrap();
+        let mut manager = wallet.wallet_manager().write().await;
+        let info = manager.info_mut(&wallet.wallet_id());
         let credit_address = info
             .core_wallet
             .accounts
             .asset_lock_shielded_address_topup
             .as_mut()
-            .expect("shielded funding account")
+            .unwrap()
             .next_address(None)
-            .expect("an unused funding address");
+            .unwrap();
         let mut lock = fixture_lock.clone();
         lock.transaction.special_transaction_payload =
             Some(TransactionPayload::AssetLockPayloadType(AssetLockPayload {
@@ -1049,7 +992,6 @@ async fn should_name_no_held_lock_when_a_resumed_shield_fails_to_prove() {
         .insert(lock.out_point, (&lock).into());
     let coordinator = Arc::new(coordinator);
     let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
-    // Scoped to this test's wallet: no other test's wallet sees the fault.
     wallet
         .fail_shield_from_asset_lock_proof
         .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -1072,14 +1014,14 @@ async fn should_name_no_held_lock_when_a_resumed_shield_fails_to_prove() {
         )
         .await;
 
-    let error = result.expect_err("the proof failed");
+    let error = result.unwrap_err();
     assert!(
         error
             .to_string()
             .contains("simulated Orchard proving failure"),
         "the call failed at proving: {error}"
     );
-    assert_eq!(error.held_asset_lock(), None, "{error}");
+    assert_eq!(error.held_asset_lock(), None);
     assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
     assert_eq!(
         persistence.committed_status(&lock.out_point),
@@ -1087,10 +1029,6 @@ async fn should_name_no_held_lock_when_a_resumed_shield_fails_to_prove() {
     );
 }
 
-/// `shielded_fund_from_asset_lock` hands its `on_asset_lock_built` to the
-/// lock builder: the caller hears the outpoint of a fresh lock from the
-/// wallet balance, here one the never-started SPV client refuses to send, so
-/// the lock is untracked again when the call fails.
 #[tokio::test]
 async fn should_report_a_fresh_shield_lock_to_the_caller() {
     let (mut lock, keys) = drain_lock_fixture();
@@ -1121,25 +1059,20 @@ async fn should_report_a_fresh_shield_lock_to_the_caller() {
             Some(&observer),
         )
         .await
-        .expect_err("a lock the SPV client refuses to send must fail the call");
+        .unwrap_err();
 
     let seen = seen.into_inner().unwrap();
     assert_eq!(seen.len(), 1);
     assert!(!wallet
-        .asset_locks
+        .asset_locks()
         .list_tracked_locks()
         .await
         .iter()
         .any(|tracked| tracked.out_point == seen[0]));
 }
 
-/// The P2PKH surplus address of [`shield_with_surplus_output_on`]'s tests.
 const P2PKH_SURPLUS_OUTPUT: PlatformAddress = PlatformAddress::P2pkh([0x44; 20]);
 
-/// Shields a fresh lock of the wallet balance to the fixture's own Orchard
-/// address, its surplus paid to `surplus_output`, on `sdk`. Returns the call's
-/// error, the outpoints the lock builder reported, and the outpoints tracked
-/// before and after the call.
 async fn shield_with_surplus_output_on(
     sdk: dash_sdk::Sdk,
     surplus_output: PlatformAddress,
@@ -1162,7 +1095,7 @@ async fn shield_with_surplus_output_on(
             .map(|tracked| tracked.out_point)
             .collect::<Vec<_>>()
     };
-    let tracked_before = tracked(wallet.asset_locks.list_tracked_locks().await);
+    let tracked_before = tracked(wallet.asset_locks().list_tracked_locks().await);
     let seen = Mutex::new(Vec::new());
     let observer = |out_point: OutPoint| seen.lock().unwrap().push(out_point);
 
@@ -1186,7 +1119,7 @@ async fn shield_with_surplus_output_on(
         .await
         .expect_err("the call cannot complete without Core or Platform");
 
-    let tracked_after = tracked(wallet.asset_locks.list_tracked_locks().await);
+    let tracked_after = tracked(wallet.asset_locks().list_tracked_locks().await);
     (
         error,
         seen.into_inner().unwrap(),
@@ -1195,9 +1128,6 @@ async fn shield_with_surplus_output_on(
     )
 }
 
-/// `error` is the consensus refusal of [`P2PKH_SURPLUS_OUTPUT`] the SDK's
-/// structure check gives, and it came before any lock was built, tracked or
-/// sent.
 fn assert_surplus_refused_as_deprecated_before_any_lock(
     error: &PlatformWalletError,
     seen: &[OutPoint],
@@ -1205,35 +1135,25 @@ fn assert_surplus_refused_as_deprecated_before_any_lock(
     tracked_after: &[OutPoint],
 ) {
     assert!(seen.is_empty(), "no lock may be built: {seen:?}");
-    assert_eq!(tracked_after, tracked_before, "no lock may be tracked");
+    assert_eq!(tracked_after, tracked_before);
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     let PlatformWalletError::Sdk(source) = error.dispatched_source() else {
         panic!("expected the SDK's consensus refusal, got {error:?}");
     };
-    assert!(
-        matches!(
+    assert_matches!(
             source.consensus_error(),
             Some(ConsensusError::BasicError(
                 BasicError::DeprecatedPlatformAddressTypeError(refused)
-            )) if refused.address() == &P2PKH_SURPLUS_OUTPUT
-        ),
-        "{error:?}"
-    );
+            )) if refused.address() == &P2PKH_SURPLUS_OUTPUT);
 }
 
-/// `error` ended a call that built a lock: the lock builder reported one, the
-/// never-started SPV client refused to send it so it is untracked again, and no
-/// consensus rule refused the request.
 fn assert_shield_lock_built(
     error: &PlatformWalletError,
     seen: &[OutPoint],
     tracked_after: &[OutPoint],
 ) {
     assert_eq!(seen.len(), 1, "one lock is built: {error:?}");
-    assert!(
-        !tracked_after.contains(&seen[0]),
-        "a lock that was never sent is untracked again"
-    );
+    assert!(!tracked_after.contains(&seen[0]));
     assert!(
         !matches!(
             error.dispatched_source(),
@@ -1243,10 +1163,6 @@ fn assert_shield_lock_built(
     );
 }
 
-/// At the latest protocol version a P2PKH address may not be credited, so a
-/// shield whose surplus would be paid to one is refused before any lock is
-/// built or broadcast. The refusal is the consensus error the SDK's structure
-/// check gives, and nothing was sent.
 #[tokio::test]
 async fn should_refuse_a_p2pkh_surplus_output_before_building_a_shield_lock() {
     let sdk = dash_sdk::SdkBuilder::new_mock()
@@ -1265,10 +1181,6 @@ async fn should_refuse_a_p2pkh_surplus_output_before_building_a_shield_lock() {
     );
 }
 
-/// A cold SDK, unpinned and still at its starting protocol version (14),
-/// admits a P2PKH surplus address by its own version. A verified answer showing
-/// the network at protocol version 16 refuses it all the same, before any lock
-/// is built.
 #[tokio::test]
 async fn should_refuse_a_p2pkh_surplus_output_before_building_a_shield_lock_on_a_network_proven_at_protocol_version_16(
 ) {
@@ -1283,9 +1195,6 @@ async fn should_refuse_a_p2pkh_surplus_output_before_building_a_shield_lock_on_a
     );
 }
 
-/// On a network a verified answer shows at protocol version 15 the same shield
-/// from a cold SDK is admitted as before: the lock is built, and the call fails
-/// only when the never-started SPV client refuses to send it.
 #[tokio::test]
 async fn should_build_the_shield_lock_for_a_p2pkh_surplus_output_on_a_network_proven_at_protocol_version_15(
 ) {
@@ -1295,10 +1204,6 @@ async fn should_build_the_shield_lock_for_a_p2pkh_surplus_output_on_a_network_pr
     assert_shield_lock_built(&error, &seen, &tracked_after);
 }
 
-/// A cold SDK whose query for the network's protocol version fails (its only
-/// node refuses the connection) has no evidence the network still credits a
-/// P2PKH surplus address, so the shield is refused before any lock is built,
-/// and nothing was sent. The caller gets the SDK's own error, typed.
 #[tokio::test]
 async fn should_refuse_a_p2pkh_surplus_output_before_building_a_shield_lock_when_the_network_version_cannot_be_verified(
 ) {
@@ -1307,28 +1212,18 @@ async fn should_refuse_a_p2pkh_surplus_output_before_building_a_shield_lock_when
         shield_with_surplus_output_on(sdk, P2PKH_SURPLUS_OUTPUT).await;
 
     assert!(seen.is_empty(), "no lock may be built: {seen:?}");
-    assert_eq!(tracked_after, tracked_before, "no lock may be tracked");
+    assert_eq!(tracked_after, tracked_before);
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
-    assert!(
-        matches!(
-            error.dispatched_source(),
-            PlatformWalletError::Sdk(
-                dash_sdk::Error::DapiClientError(_)
-                    | dash_sdk::Error::NoAvailableAddressesToRetry(_)
-            )
-        ),
-        "the probe's transport failure: {error:?}"
+    assert_matches!(
+        error.dispatched_source(),
+        PlatformWalletError::Sdk(
+            dash_sdk::Error::DapiClientError(_) | dash_sdk::Error::NoAvailableAddressesToRetry(_)
+        )
     );
 }
 
-/// The post-quantum surplus address of the tests below.
 const POST_QUANTUM_SURPLUS_OUTPUT: PlatformAddress = PlatformAddress::P2pqkh([0x45; 32]);
 
-/// A post-quantum address exists from protocol version 16: a node at 15 cannot
-/// decode a transition naming one. A cold SDK, unpinned and still at 14, on a
-/// network a verified answer shows at 15 refuses a shield whose surplus is
-/// paid to one before any lock is built, with the consensus error Platform
-/// gives, and nothing was sent.
 #[tokio::test]
 async fn should_refuse_a_post_quantum_surplus_output_before_building_a_shield_lock_on_a_network_proven_at_protocol_version_15(
 ) {
@@ -1337,7 +1232,7 @@ async fn should_refuse_a_post_quantum_surplus_output_before_building_a_shield_lo
             .await;
 
     assert!(seen.is_empty(), "no lock may be built: {seen:?}");
-    assert_eq!(tracked_after, tracked_before, "no lock may be tracked");
+    assert_eq!(tracked_after, tracked_before);
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     let PlatformWalletError::Sdk(source) = error.dispatched_source() else {
         panic!("expected the consensus refusal, got {error:?}");
@@ -1355,9 +1250,6 @@ async fn should_refuse_a_post_quantum_surplus_output_before_building_a_shield_lo
     }
 }
 
-/// On a network a verified answer shows at protocol version 16 the same shield
-/// from a cold SDK builds its lock: the call fails only when the never-started
-/// SPV client refuses to send it.
 #[tokio::test]
 async fn should_build_the_shield_lock_for_a_post_quantum_surplus_output_on_a_network_proven_at_protocol_version_16(
 ) {
@@ -1368,11 +1260,6 @@ async fn should_build_the_shield_lock_for_a_post_quantum_surplus_output_on_a_net
     assert_shield_lock_built(&error, &seen, &tracked_after);
 }
 
-/// An SDK pinned at the latest protocol version admits a post-quantum surplus
-/// address by its own version, but the network it faces is what decodes the
-/// transition. On one a verified answer shows at protocol version 15 the shield
-/// is refused before the lock builder runs, with the consensus error Platform
-/// gives, and nothing was sent.
 #[tokio::test]
 async fn should_refuse_a_post_quantum_surplus_output_from_an_sdk_pinned_at_the_latest_version_on_a_network_proven_at_protocol_version_15(
 ) {
@@ -1383,7 +1270,7 @@ async fn should_refuse_a_post_quantum_surplus_output_from_an_sdk_pinned_at_the_l
     .await;
 
     assert!(seen.is_empty(), "no lock may be built: {seen:?}");
-    assert_eq!(tracked_after, tracked_before, "no lock may be tracked");
+    assert_eq!(tracked_after, tracked_before);
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     let PlatformWalletError::Sdk(source) = error.dispatched_source() else {
         panic!("expected the consensus refusal, got {error:?}");
@@ -1401,9 +1288,6 @@ async fn should_refuse_a_post_quantum_surplus_output_from_an_sdk_pinned_at_the_l
     }
 }
 
-/// On a network a verified answer shows at protocol version 16 the same shield
-/// from the pinned SDK builds its lock: the call fails only when the
-/// never-started SPV client refuses to send it.
 #[tokio::test]
 async fn should_build_the_shield_lock_for_a_post_quantum_surplus_output_from_an_sdk_pinned_at_the_latest_version_on_a_network_proven_at_protocol_version_16(
 ) {
@@ -1416,20 +1300,9 @@ async fn should_build_the_shield_lock_for_a_post_quantum_surplus_output_from_an_
     assert_shield_lock_built(&error, &seen, &tracked_after);
 }
 
-/// A `Built` lock with no proof whose Core transaction an earlier attempt may
-/// never have sent, its surplus paid to [`P2PKH_SURPLUS_OUTPUT`], resumed through
-/// a wallet whose broadcasts are accepted at once, on a cold SDK on a network a
-/// verified answer shows at `network`. Returns the call's result, whether the
-/// lock's Core transaction was broadcast, and the row's status afterwards, live
-/// and stored.
 async fn resume_built_shield_lock_on_a_network_at(
     network: u32,
-) -> (
-    Result<(), PlatformWalletError>,
-    bool,
-    AssetLockStatus,
-    AssetLockStatus,
-) {
+) -> (WalletResult<()>, bool, AssetLockStatus, AssetLockStatus) {
     let (mut lock, keys) = drain_lock_fixture();
     lock.operation_id = None;
     lock.status = AssetLockStatus::Built;
@@ -1444,12 +1317,10 @@ async fn resume_built_shield_lock_on_a_network_at(
     .await;
     let coordinator = Arc::new(coordinator);
     let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
-    // A resume that gets past the lock's broadcast ends at proving, before Platform.
     wallet
         .fail_shield_from_asset_lock_proof
         .store(true, Ordering::SeqCst);
 
-    // Boxed: the resume's future is too large for the test thread's stack.
     let result = Box::pin(wallet.shielded_fund_from_asset_lock(
         &coordinator,
         AssetLockFunding::FromExistingAssetLock {
@@ -1480,18 +1351,13 @@ async fn resume_built_shield_lock_on_a_network_at(
     )
 }
 
-/// The resume of a `Built` lock with no proof would broadcast its Core
-/// transaction, perhaps for the first time, so a P2PKH surplus address on a
-/// network a verified answer shows at protocol version 16 is refused before
-/// that: nothing is broadcast and the row stays `Built`. The refusal is never
-/// `NotSent` and names no lock, as an earlier attempt may have sent the lock.
 #[tokio::test]
 async fn should_refuse_resuming_a_built_shield_lock_for_a_p2pkh_surplus_output_on_a_network_proven_at_protocol_version_16(
 ) {
     let (result, broadcast, live, stored) = resume_built_shield_lock_on_a_network_at(16).await;
 
-    let error = result.expect_err("the surplus address is refused");
-    assert!(!broadcast, "the lock's Core transaction was not broadcast");
+    let error = result.unwrap_err();
+    assert!(!broadcast);
     assert_eq!(live, AssetLockStatus::Built);
     assert_eq!(stored, AssetLockStatus::Built);
     assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
@@ -1499,28 +1365,21 @@ async fn should_refuse_resuming_a_built_shield_lock_for_a_p2pkh_surplus_output_o
     let PlatformWalletError::Sdk(source) = error.dispatched_source() else {
         panic!("expected the consensus refusal, got {error:?}");
     };
-    assert!(
-        matches!(
+    assert_matches!(
             source.consensus_error(),
             Some(ConsensusError::BasicError(
                 BasicError::DeprecatedPlatformAddressTypeError(refused)
-            )) if refused.address() == &P2PKH_SURPLUS_OUTPUT
-        ),
-        "{error:?}"
-    );
+            )) if refused.address() == &P2PKH_SURPLUS_OUTPUT);
 }
 
-/// On a network a verified answer shows at protocol version 15 the same resume
-/// goes on: the lock's Core transaction is broadcast, and the call ends only
-/// later, at the proving this test fails.
 #[tokio::test]
 async fn should_resume_a_built_shield_lock_for_a_p2pkh_surplus_output_on_a_network_proven_at_protocol_version_15(
 ) {
     let (result, broadcast, live, _stored) = resume_built_shield_lock_on_a_network_at(15).await;
 
-    assert!(broadcast, "the lock's Core transaction was broadcast");
-    assert_ne!(live, AssetLockStatus::Built, "the resume moved the row on");
-    let error = result.expect_err("the proving fails");
+    assert!(broadcast);
+    assert_ne!(live, AssetLockStatus::Built);
+    let error = result.unwrap_err();
     assert!(
         !matches!(
             error.dispatched_source(),
@@ -1530,10 +1389,6 @@ async fn should_resume_a_built_shield_lock_for_a_p2pkh_surplus_output_on_a_netwo
     );
 }
 
-/// A fresh lock whose first Orchard proof fails is held: the call built
-/// it, nothing was ever submitted for it, and it is still resumable, so the
-/// error names its exact outpoint for the host to resume. The proof failure
-/// is the error, so nothing reached Platform.
 #[tokio::test]
 async fn should_hold_a_fresh_shield_lock_whose_first_proof_fails() {
     let (mut lock, keys) = drain_lock_fixture();
@@ -1567,7 +1422,7 @@ async fn should_hold_a_fresh_shield_lock_whose_first_proof_fails() {
             Some(&observer),
         )
         .await
-        .expect_err("the first proof fails");
+        .unwrap_err();
 
     assert!(
         error
@@ -1576,11 +1431,10 @@ async fn should_hold_a_fresh_shield_lock_whose_first_proof_fails() {
         "the call failed at proving, before any submit: {error}"
     );
     let seen = seen.into_inner().unwrap();
-    assert_eq!(seen.len(), 1, "one fresh lock was built");
-    // The lock the proof rests on is the funding transaction's own.
+    assert_eq!(seen.len(), 1);
     {
         let locked = persistence.instant_locked.lock().unwrap();
-        let (tx, instant_lock) = locked.get(&seen[0].txid).expect("the broadcast was locked");
+        let (tx, instant_lock) = locked.get(&seen[0].txid).unwrap();
         assert_eq!(instant_lock.txid, tx.txid());
         assert_eq!(
             instant_lock.inputs,
@@ -1594,19 +1448,17 @@ async fn should_hold_a_fresh_shield_lock_whose_first_proof_fails() {
     assert_eq!(error.payment_delivery(), PaymentDelivery::LockHeld(seen[0]));
     assert_eq!(error.held_asset_lock(), Some(seen[0]));
     let tracked = wallet
-        .asset_locks
+        .asset_locks()
         .list_tracked_locks()
         .await
         .into_iter()
         .find(|tracked| tracked.out_point == seen[0])
-        .expect("the held lock stays tracked for the resume");
+        .unwrap();
     assert!(
         !matches!(tracked.status, AssetLockStatus::Consumed),
         "{:?}",
         tracked.status
     );
-    // The row the resume reads carries the InstantSend proof of its own
-    // funding transaction: the lock names that txid and its inputs.
     let Some(AssetLockProof::Instant(proof)) = &tracked.proof else {
         panic!(
             "the held row keeps its InstantSend proof: {:?}",
@@ -1625,10 +1477,6 @@ async fn should_hold_a_fresh_shield_lock_whose_first_proof_fails() {
     assert_eq!(proof.instant_lock().inputs, funding_inputs);
 }
 
-/// The pooled wallet drain reaches the observer through
-/// `create_wallet_drain_asset_lock_proof`, before its row is stored: the
-/// caller hears the drained lock's outpoint even when the broadcast is then
-/// refused.
 #[tokio::test]
 async fn should_report_a_wallet_drain_lock_to_the_caller() {
     let (mut lock, keys) = drain_lock_fixture();
@@ -1660,19 +1508,14 @@ async fn should_report_a_wallet_drain_lock_to_the_caller() {
             Some(&observer),
         )
         .await
-        .expect_err("a lock the SPV client refuses to send must fail the call");
+        .unwrap_err();
 
-    // A definite rejection removed the lock again, so the operation records
-    // that nothing was sent.
     assert_eq!(seen.into_inner().unwrap().len(), 1);
     let snapshot = operation.snapshot();
     assert_eq!(snapshot.state, AssetLockOperationState::NotSent);
     assert!(snapshot.out_point.is_none());
 }
 
-/// A generic outpoint resume that names a different recipient than the row
-/// recorded is refused before any funding resolution: no send, no staged
-/// write, the row unchanged.
 #[tokio::test]
 async fn should_refuse_a_generic_resume_to_a_recipient_other_than_the_recorded_one() {
     let (mut lock, keys) = drain_lock_fixture();
@@ -1682,7 +1525,7 @@ async fn should_refuse_a_generic_resume_to_a_recipient_other_than_the_recorded_o
     lock.shielded_recipient = Some(recorded.to_raw_bytes());
     let (wallet, persistence, coordinator, _dir) = wallet_fixture(&lock, keys).await;
     let coordinator = Arc::new(coordinator);
-    let (_, _, _, signer) = funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (_, _, _, signer) = fixtures::funded_bip44().await;
     let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
 
     let error = wallet
@@ -1703,19 +1546,13 @@ async fn should_refuse_a_generic_resume_to_a_recipient_other_than_the_recorded_o
         )
         .await
         .unwrap_err();
-    assert!(
-        matches!(
+    assert_matches!(
             error.dispatched_source(),
             PlatformWalletError::AssetLockRecipientMismatch {
                 out_point,
                 recorded: r,
                 requested: q,
-            } if *out_point == lock.out_point && *r == recorded.to_raw_bytes() && *q == other.to_raw_bytes()
-        ),
-        "{error}"
-    );
-    // The row is consumption-unknown (`RecoveredFromChain`): the mismatch
-    // names no lock to resume.
+            } if *out_point == lock.out_point && *r == recorded.to_raw_bytes() && *q == other.to_raw_bytes());
     assert_eq!(error.held_asset_lock(), None);
     assert!(persistence.staged.lock().unwrap().is_empty());
     assert_eq!(
@@ -1728,10 +1565,6 @@ async fn should_refuse_a_generic_resume_to_a_recipient_other_than_the_recorded_o
     );
 }
 
-/// A repeated-UUID drain that names a different recipient is refused the
-/// same way, and the operation stays Pending with its outpoint: the lock
-/// exists and nothing was sent, so a later resume with the recorded
-/// recipient can still complete it.
 #[tokio::test]
 async fn should_refuse_a_repeated_uuid_drain_to_a_recipient_other_than_the_recorded_one() {
     let (mut lock, keys) = drain_lock_fixture();
@@ -1740,7 +1573,7 @@ async fn should_refuse_a_repeated_uuid_drain_to_a_recipient_other_than_the_recor
     lock.shielded_recipient = Some(recorded.to_raw_bytes());
     let (wallet, persistence, coordinator, _dir) = wallet_fixture(&lock, keys).await;
     let coordinator = Arc::new(coordinator);
-    let (_, _, _, signer) = funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (_, _, _, signer) = fixtures::funded_bip44().await;
     let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
     let operation = Arc::new(AssetLockOperationContext::new(OPERATION_ID));
 
@@ -1763,12 +1596,9 @@ async fn should_refuse_a_repeated_uuid_drain_to_a_recipient_other_than_the_recor
         )
         .await
         .unwrap_err();
-    assert!(
-        matches!(
-            error.dispatched_source(),
-            PlatformWalletError::AssetLockRecipientMismatch { .. }
-        ),
-        "{error}"
+    assert_matches!(
+        error.dispatched_source(),
+        PlatformWalletError::AssetLockRecipientMismatch { .. }
     );
     assert_eq!(error.held_asset_lock(), None);
     let snapshot = operation.snapshot();
@@ -1789,9 +1619,6 @@ async fn should_refuse_a_repeated_uuid_drain_to_a_recipient_other_than_the_recor
     );
 }
 
-/// A row tracked before recipients were recorded carries none and accepts
-/// the resuming caller's recipient: the resume gets past the recipient check
-/// (and fails later, at the network, in this fixture).
 #[tokio::test]
 async fn should_accept_the_callers_recipient_for_a_legacy_row_without_one() {
     let (mut lock, keys) = drain_lock_fixture();
@@ -1800,7 +1627,7 @@ async fn should_accept_the_callers_recipient_for_a_legacy_row_without_one() {
     let recipient = crate::test_support::orchard_address_fixture(0x55);
     let (wallet, _persistence, coordinator, _dir) = wallet_fixture(&lock, keys).await;
     let coordinator = Arc::new(coordinator);
-    let (_, _, _, signer) = funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (_, _, _, signer) = fixtures::funded_bip44().await;
     let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
 
     let error = wallet
@@ -1816,23 +1643,14 @@ async fn should_accept_the_callers_recipient_for_a_legacy_row_without_one() {
             None,
             0,
             None,
-            Some(std::time::Duration::from_millis(10)),
+            Some(Duration::from_millis(10)),
             None,
         )
         .await
         .unwrap_err();
-    // The recipient check passed and funding resolution ran: this fixture's
-    // lock address is not in the funding account, which is where it fails.
-    assert!(
-        matches!(error, PlatformWalletError::AssetLockTransaction(_)),
-        "a legacy row must not refuse the caller's recipient: {error}"
-    );
+    assert_matches!(error, PlatformWalletError::AssetLockTransaction(_));
 }
 
-/// A fresh shielded funding records its recipient on the row before the
-/// lock is dispatched: the drain's durable checkpoint and the typed-amount
-/// path's flushed row both carry it, even when the broadcast is then refused.
-/// The typed-amount run is on a buffered backend, where only a flush commits.
 #[tokio::test]
 async fn should_record_the_recipient_with_the_lock_before_dispatch() {
     for drain in [false, true] {
@@ -1875,7 +1693,7 @@ async fn should_record_the_recipient_with_the_lock_before_dispatch() {
                 Some(&observer),
             )
             .await
-            .expect_err("a lock the SPV client refuses to send must fail the call");
+            .unwrap_err();
         let seen = seen.into_inner().unwrap();
         assert_eq!(seen.len(), 1);
         let stored = persistence
@@ -1884,7 +1702,7 @@ async fn should_record_the_recipient_with_the_lock_before_dispatch() {
             .unwrap()
             .get(&seen[0])
             .cloned()
-            .expect("the built lock's row was committed before the broadcast");
+            .unwrap();
         assert_eq!(
             stored.shielded_recipient,
             Some(recipient.to_raw_bytes()),
@@ -1894,8 +1712,6 @@ async fn should_record_the_recipient_with_the_lock_before_dispatch() {
     }
 }
 
-/// One typed-amount shielded funding against the fixture, returning the call's
-/// error and the outpoints the caller was told about.
 async fn fund_typed_amount(
     wallet: &PlatformWallet,
     coordinator: &Arc<NetworkShieldedCoordinator>,
@@ -1905,7 +1721,6 @@ async fn fund_typed_amount(
     let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
     let seen = Mutex::new(Vec::new());
     let observer = |out_point: OutPoint| seen.lock().unwrap().push(out_point);
-    // Boxed: the funding future is too large for a test thread's stack.
     let error = Box::pin(wallet.shielded_fund_from_asset_lock(
         coordinator,
         AssetLockFunding::FromWalletBalance {
@@ -1943,7 +1758,6 @@ async fn should_abort_typed_amount_funding_when_the_recipient_cannot_be_made_dur
             signed_wallet_fixture(&lock, keys).await;
         let coordinator = Arc::new(coordinator);
         persistence.commits_inline.store(false, Ordering::SeqCst);
-        // The row's own store or flush fails; its removal's goes through.
         let switch = if fail_flush {
             &persistence.fail_next_flush
         } else {
@@ -1952,14 +1766,12 @@ async fn should_abort_typed_amount_funding_when_the_recipient_cannot_be_made_dur
 
         switch.store(true, Ordering::SeqCst);
         let (error, seen) = fund_typed_amount(&wallet, &coordinator, &signer, recipient).await;
-        assert!(
-            matches!(&error, PlatformWalletError::AssetLockAbandonedBeforeSend { reason: message, .. }
-                if message.contains("shielded recipient was not made durable")),
-            "fail_flush={fail_flush}: {error}"
-        );
+        assert_matches!(&error, PlatformWalletError::AssetLockAbandonedBeforeSend { reason: message, .. }
+                if message.contains("shielded recipient was not made durable"),
+            "fail_flush={fail_flush}: {error}");
         assert_eq!(seen.len(), 1, "fail_flush={fail_flush}");
         assert!(!wallet
-            .asset_locks
+            .asset_locks()
             .list_tracked_locks()
             .await
             .iter()
@@ -1982,11 +1794,6 @@ async fn should_abort_typed_amount_funding_when_the_recipient_cannot_be_made_dur
     }
 }
 
-/// Where the backend keeps failing, so the abandoned row's removal cannot be
-/// confirmed either, the funding is not reported as failed: a store or flush
-/// that failed is no proof the row is on no disk, and a restart that finds
-/// it resumes and sends it. The outcome is unknown, for a rejected store and
-/// for a rejected flush alike, and nothing is sent or tracked.
 #[tokio::test]
 async fn should_report_a_typed_amount_funding_as_unconfirmed_when_its_row_removal_fails_too() {
     for fail_flush in [false, true] {
@@ -2005,14 +1812,12 @@ async fn should_report_a_typed_amount_funding_as_unconfirmed_when_its_row_remova
 
         switch.store(true, Ordering::SeqCst);
         let (error, seen) = fund_typed_amount(&wallet, &coordinator, &signer, recipient).await;
-        assert!(
-            matches!(&error, PlatformWalletError::TransactionBroadcastUnconfirmed(message)
-                if message.contains("a restart may still resume it")),
-            "fail_flush={fail_flush}: {error}"
-        );
+        assert_matches!(&error, PlatformWalletError::TransactionBroadcastUnconfirmed(message)
+                if message.contains("a restart may still resume it"),
+            "fail_flush={fail_flush}: {error}");
         assert_eq!(seen.len(), 1, "fail_flush={fail_flush}");
         assert!(!wallet
-            .asset_locks
+            .asset_locks()
             .list_tracked_locks()
             .await
             .iter()
@@ -2021,8 +1826,6 @@ async fn should_report_a_typed_amount_funding_as_unconfirmed_when_its_row_remova
     }
 }
 
-/// A backend that cannot record a recipient keeps the best-effort row every
-/// other funding has: a rejected store does not stop the dispatch.
 #[tokio::test]
 async fn should_keep_best_effort_dispatch_on_a_backend_without_recipient_support() {
     let (mut lock, keys) = drain_lock_fixture();
@@ -2044,11 +1847,6 @@ async fn should_keep_best_effort_dispatch_on_a_backend_without_recipient_support
     assert_eq!(seen.len(), 1);
 }
 
-/// A batch no proof can carry (one output and sixteen fillers: seventeen actions, above the
-/// sixteen one shielded transition carries from protocol version 16) is refused before anything
-/// is funded on every funding path: no lock reaches the observer or the Core broadcaster, a
-/// drain records that nothing was sent, a resumed lock stays as it was, and the drain preview
-/// quotes no fee for it.
 #[tokio::test]
 async fn should_refuse_a_batch_no_proof_can_carry_before_any_core_funding() {
     let dummy_outputs = 16;
@@ -2059,7 +1857,7 @@ async fn should_refuse_a_batch_no_proof_can_carry_before_any_core_funding() {
         signed_wallet_fixture(&lock, keys).await;
     let coordinator = Arc::new(coordinator);
     let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
-    let tracked_before = wallet.asset_locks.list_tracked_locks().await.len();
+    let tracked_before = wallet.asset_locks().list_tracked_locks().await.len();
     let operation = Arc::new(AssetLockOperationContext::new([0x6b; 16]));
     let fundings = [
         AssetLockFunding::FromWalletBalance {
@@ -2072,8 +1870,6 @@ async fn should_refuse_a_batch_no_proof_can_carry_before_any_core_funding() {
             minimum_lock_duffs: None,
             operation: operation.clone(),
         },
-        // The sizing refusal runs before the account is resolved, so the
-        // account needs no funds.
         AssetLockFunding::DrainAccountBalance {
             account: AssetLockFundingAccount::CoinJoin {
                 account_index: ChildIndex::ZERO,
@@ -2088,7 +1884,6 @@ async fn should_refuse_a_batch_no_proof_can_carry_before_any_core_funding() {
 
     for funding in fundings {
         let label = format!("{funding:?}");
-        // A fresh lock proves nothing was sent; a resumed one may have been used before.
         let expected_delivery = match &funding {
             AssetLockFunding::FromExistingAssetLock { .. } => PaymentDelivery::MaybeSent,
             AssetLockFunding::FromWalletBalance { .. }
@@ -2111,11 +1906,9 @@ async fn should_refuse_a_batch_no_proof_can_carry_before_any_core_funding() {
                 Some(&observer),
             )
             .await
-            .expect_err("a batch no proof can carry is refused");
-        assert!(
-            matches!(error.dispatched_source(), PlatformWalletError::ShieldedBuildError(m) if m.contains("17 actions")),
-            "{label}: got {error:?}"
-        );
+            .unwrap_err();
+        assert_matches!(error.dispatched_source(), PlatformWalletError::ShieldedBuildError(m) if m.contains("17 actions"),
+            "{label}: got {error:?}");
         assert_eq!(error.payment_delivery(), expected_delivery, "{label}");
         assert!(!error.is_retryable(), "{label}");
         assert!(
@@ -2123,7 +1916,7 @@ async fn should_refuse_a_batch_no_proof_can_carry_before_any_core_funding() {
             "{label}: no lock built"
         );
         assert_eq!(
-            wallet.asset_locks.list_tracked_locks().await.len(),
+            wallet.asset_locks().list_tracked_locks().await.len(),
             tracked_before,
             "{label}: no lock tracked or removed"
         );
@@ -2136,20 +1929,13 @@ async fn should_refuse_a_batch_no_proof_can_carry_before_any_core_funding() {
         .shielded_wallet_drain_preview(0, dummy_outputs)
         .await
         .map(|_| ());
-    assert!(
-        matches!(preview, Err(PlatformWalletError::ShieldedBuildError(_))),
-        "the preview quotes no fee for it: {preview:?}"
-    );
-    // Fifteen fillers (sixteen actions) still fit.
+    assert_matches!(preview, Err(PlatformWalletError::ShieldedBuildError(_)));
     wallet
         .shielded_wallet_drain_preview(0, dummy_outputs - 1)
         .await
-        .expect("sixteen actions fit one transition");
+        .unwrap();
 }
 
-/// A spend plan only reads the notes, so a failed plan (a zero amount, an
-/// account with no bound keys) is `NotSent` and keeps its diagnostic: the
-/// caller is never told to reconcile a payment no plan could have sent.
 #[tokio::test]
 async fn should_class_a_failed_spend_plan_as_never_sent() {
     let (lock, keys) = drain_lock_fixture();
@@ -2166,13 +1952,10 @@ async fn should_class_a_failed_spend_plan_as_never_sent() {
             super::note_selection::ShieldedSpendAmount::Exact(0),
         )
         .await
-        .expect_err("a zero amount is refused");
-    assert!(
-        matches!(
-            zero.dispatched_source(),
-            PlatformWalletError::ShieldedBuildError(_)
-        ),
-        "{zero:?}"
+        .unwrap_err();
+    assert_matches!(
+        zero.dispatched_source(),
+        PlatformWalletError::ShieldedBuildError(_)
     );
     assert_eq!(zero.payment_delivery(), PaymentDelivery::NotSent);
 
@@ -2184,13 +1967,10 @@ async fn should_class_a_failed_spend_plan_as_never_sent() {
             super::note_selection::ShieldedSpendAmount::Exact(1),
         )
         .await
-        .expect_err("an unbound account is refused");
-    assert!(
-        matches!(
-            unbound.dispatched_source(),
-            PlatformWalletError::ShieldedKeyDerivation(_)
-        ),
-        "{unbound:?}"
+        .unwrap_err();
+    assert_matches!(
+        unbound.dispatched_source(),
+        PlatformWalletError::ShieldedKeyDerivation(_)
     );
     assert_eq!(unbound.payment_delivery(), PaymentDelivery::NotSent);
 }
