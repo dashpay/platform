@@ -1,5 +1,6 @@
 use super::*;
 use crate::error::PaymentDelivery;
+use crate::wallet::identity::network::new_identity_takes_classical_dashpay_keys;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::SecurityLevel;
 use dpp::util::{ecdsa_p384, ml_dsa_65};
@@ -318,6 +319,25 @@ fn should_refuse_the_classical_dashpay_pair_only_where_the_network_has_key_excha
     let before = before_key_exchanges();
     assert!(refuse_classical_dashpay_keys(before, &keys).is_ok());
     assert!(refuse_classical_dashpay_keys(latest, [&ml_dsa_65_master()]).is_ok());
+}
+
+/// The answer a host asks before adding the pair ([`new_identity_takes_classical_dashpay_keys`])
+/// and the refusal of the pair apply one rule: the pair is refused exactly where a new identity
+/// does not take it.
+#[test]
+fn should_refuse_the_classical_dashpay_pair_exactly_where_a_new_identity_does_not_take_it() {
+    let [encryption, decryption] = classical_dashpay_pair();
+    let keys = [ml_dsa_65_master(), encryption, decryption];
+    for network_version in [
+        before_key_exchanges(),
+        PlatformVersion::latest().protocol_version,
+    ] {
+        assert_eq!(
+            refuse_classical_dashpay_keys(network_version, &keys).is_ok(),
+            new_identity_takes_classical_dashpay_keys(network_version).expect("a known version"),
+            "protocol version {network_version}"
+        );
+    }
 }
 
 /// Only the classical pair is refused: a secp256k1 ENCRYPTION key unbound or bound to another

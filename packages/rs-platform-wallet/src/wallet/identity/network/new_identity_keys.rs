@@ -252,6 +252,31 @@ pub struct NewIdentityKeys {
     pub funding_minimum_credits: Credits,
 }
 
+impl NewIdentityKeys {
+    /// Whether a new identity created with these keys may also register the classical DashPay
+    /// pair, at the protocol version they were decided at
+    /// ([`new_identity_takes_classical_dashpay_keys`]).
+    pub fn takes_classical_dashpay_keys(&self) -> Result<bool, PlatformWalletError> {
+        new_identity_takes_classical_dashpay_keys(self.network_version)
+    }
+}
+
+/// Whether a new identity, created when the network runs protocol version `network_version`,
+/// may register the classical DashPay pair (an ENCRYPTION and a DECRYPTION secp256k1 key bound
+/// to DashPay's `contactRequest` documents) after its keys: `true` where the network has no key
+/// exchange contract, `false` where it has, as every create refuses the pair there
+/// ([`PlatformWalletError::NewIdentityClassicalDashPayKeys`]). The one rule, decided here and by
+/// the refusal alike ([`network_has_key_exchanges_at`]): a host asks this, through
+/// [`IdentityWallet::new_identity_takes_classical_dashpay_keys_now`] or
+/// [`NewIdentityKeys::takes_classical_dashpay_keys`], and never infers it from the keys or the
+/// funding minimum. A version this build has no tables for is refused, marked as made before
+/// anything was dispatched.
+pub fn new_identity_takes_classical_dashpay_keys(
+    network_version: u32,
+) -> Result<bool, PlatformWalletError> {
+    Ok(!network_has_key_exchanges_at(network_version)?)
+}
+
 /// A key of a new identity the host has stored, without its private key, which was wiped once
 /// the host took it ([`IdentityWallet::persist_new_identity_keys`]).
 #[derive(Debug, Clone)]
@@ -815,6 +840,17 @@ impl IdentityWallet {
         identity_id: &Identifier,
     ) -> Result<bool, PlatformWalletError> {
         Ok(self.key_exchange_key_slot(identity_id).await?.is_some())
+    }
+
+    /// [`new_identity_takes_classical_dashpay_keys`] at the protocol version the network runs as
+    /// of this call (one proved query, as the funding minimum proves it): whether a new identity
+    /// of this wallet may register the classical DashPay pair, for a screen to decide before
+    /// any key is derived. Needs no seed. Refused, as made before anything was dispatched, when
+    /// the network's version cannot be proved or is one this build has no tables for.
+    pub async fn new_identity_takes_classical_dashpay_keys_now(
+        &self,
+    ) -> Result<bool, PlatformWalletError> {
+        new_identity_takes_classical_dashpay_keys(network_protocol_version_now(&self.sdk).await?)
     }
 
     /// [`new_identity_funding_minimum_now`] on this wallet's SDK and network: the credits an
