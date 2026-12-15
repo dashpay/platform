@@ -14,6 +14,7 @@
 //!
 //! [`SqlitePersister`]: crate::sqlite::persister::SqlitePersister
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -46,6 +47,10 @@ const SYNCHRONOUS_EXTRA: i64 = 3;
 /// [`OutboxStoreError::Storage`].
 pub struct SqliteOutboxStore {
     conn: Weak<Mutex<Connection>>,
+    /// Set by the persister as it is dropped, under the connection's lock:
+    /// a call in flight then can keep the connection alive for a moment, and
+    /// must not let a later call through.
+    closed: AtomicBool,
     /// The `synchronous` setting the persister runs at between this store's
     /// writes.
     steady_synchronous: Synchronous,
@@ -153,6 +158,7 @@ impl SqliteOutboxStore {
     ) -> Result<Self, OutboxStoreError> {
         let store = Self {
             conn,
+            closed: AtomicBool::new(false),
             steady_synchronous,
         };
         let horizon = now().saturating_sub(CLOSED_RETENTION.as_secs());
@@ -191,16 +197,28 @@ impl SqliteOutboxStore {
     ) -> Result<T, OutboxStoreError> {
         // The persister holds the connection; with it gone the database is
         // closed, and its path may be open again under another persister.
-        let conn = self.conn.upgrade().ok_or_else(|| {
+        let closed = || {
             OutboxStoreError::Storage(
                 "the wallet database is closed: its persister was dropped".to_string(),
             )
-        })?;
+        };
+        let conn = self.conn.upgrade().ok_or_else(closed)?;
         // A poisoned lock is a connection its persister no longer uses.
         let mut conn = conn.lock().map_err(|_| {
             OutboxStoreError::Storage("the database connection lock is poisoned".to_string())
         })?;
+        // Read under the lock the persister sets it under: the connection
+        // can outlive the persister for as long as a call in flight holds it.
+        if self.closed.load(Ordering::Acquire) {
+            return Err(closed());
+        }
         work(&mut conn)
+    }
+
+    /// Refuse every later call. The persister calls it as it is dropped,
+    /// holding the connection's lock, so no call is in flight.
+    pub(crate) fn close(&self) {
+        self.closed.store(true, Ordering::Release);
     }
 
     /// Run `work` on one snapshot of the database, so what it reads with
@@ -713,6 +731,8 @@ pub(crate) fn purge_wallet_rows(conn: &Connection, wallet_id: WalletId) -> rusql
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
 
     fn settings(conn: &Connection) -> (i64, i64) {
@@ -741,6 +761,26 @@ mod tests {
         // 3 is EXTRA, 1 is NORMAL.
         assert_eq!(during, (3, 1));
         assert_eq!(settings(&conn), (1, 0));
+    }
+
+    /// A call in flight when the persister is dropped holds the connection,
+    /// so a later call still finds it: it is the persister's mark that
+    /// refuses that one.
+    #[test]
+    fn should_refuse_a_call_after_its_persister_closed_it_while_the_connection_lives() {
+        let held_by_a_call_in_flight = Arc::new(Mutex::new(connection_at(Synchronous::Normal)));
+        let store = SqliteOutboxStore {
+            conn: Arc::downgrade(&held_by_a_call_in_flight),
+            closed: AtomicBool::new(false),
+            steady_synchronous: Synchronous::Normal,
+        };
+
+        store.close();
+
+        assert!(matches!(
+            store.get(OperationId([1; 16])),
+            Err(OutboxStoreError::Storage(why)) if why.contains("closed")
+        ));
     }
 
     #[test]

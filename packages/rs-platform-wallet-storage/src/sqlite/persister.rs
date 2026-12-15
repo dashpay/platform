@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use rusqlite::{Connection, OptionalExtension};
 
@@ -1400,6 +1400,19 @@ impl SqlitePersister {
 /// would be worse than a loud log. `Immediate` mode never trips this.
 impl Drop for SqlitePersister {
     fn drop(&mut self) {
+        // Close the pending operation store before the path is free again:
+        // under the connection's lock, so a call of it in flight is over,
+        // and no later one runs on this connection.
+        {
+            let _conn = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
+            let store = self
+                .pending_operations
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(store) = store.as_ref() {
+                store.close();
+            }
+        }
         // Release the path claim FIRST so it happens regardless of flush
         // mode (the warning below early-returns for Immediate).
         release_open_path(&self.registered_path);
