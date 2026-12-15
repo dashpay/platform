@@ -1193,6 +1193,26 @@ class DashSdkErrorTest {
         assertEquals(PaymentDelivery.NOT_SENT, mapped.delivery)
         assertFalse("register without the pair, not a retry", mapped.isRetryable)
         assertSame(native, mapped.native)
+        // The type does not claim what was paid: Rust's class does.
+        assertFalse(mapped.message!!.contains("nothing was sent"))
+
+        // The resume of a funded lock refused for the pair keeps the lock: the
+        // typed error carries Rust's LOCK_HELD class and the lock.
+        val held = DashSdkError.fromNative(
+            DashSDKException(
+                DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 105,
+                """{"keyIds":[4,5],"networkVersion":16}""",
+                0,
+                0,
+                LOCK_HELD,
+                false,
+                heldOutPoint,
+            ),
+        )
+        assertTrue("$held", held is DashSdkError.PlatformWallet.NewIdentityClassicalDashPayKeys)
+        assertEquals(PaymentDelivery.LOCK_HELD, held.delivery)
+        assertFalse(held.isRetryable)
+        assertArrayEquals(ByteArray(32) { 7 }, held.heldAssetLock!!.txid)
 
         // The largest u32 key id decodes exactly.
         val large = DashSdkError.fromNative(

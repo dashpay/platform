@@ -1160,9 +1160,12 @@ sealed class DashSdkError(
          * `contactRequest`, at [keyIds]) on a network with the key exchange
          * contract (protocol version [networkVersion], 16 on), where a new
          * identity registers the two keys for key exchanges instead. Refused
-         * before anything was funded or sent, by every identity create and by
-         * an invitation claim; Rust classes it not sent and not retryable as
-         * it is: register without the pair, as
+         * by every identity create and by an invitation claim. Whether
+         * anything was paid is Rust's class, not this type: a fresh create is
+         * refused before anything is funded ([PaymentDelivery.NOT_SENT]),
+         * while the resume of an already funded asset lock keeps the lock
+         * ([PaymentDelivery.LOCK_HELD], with [heldAssetLock]). Not retryable
+         * as it is: register without the pair, as
          * `NewIdentityKeySet.takesClassicalDashPayKeys` and
          * `IdentityRegistration.newIdentityTakesClassicalDashPayKeys` say.
          * Both values come from the native message, the stable JSON
@@ -1175,15 +1178,17 @@ sealed class DashSdkError(
             cause: Throwable? = null,
         ) : PlatformWallet(
             "A new identity no longer registers the classical DashPay keys $keyIds on a " +
-                "network with key exchanges (protocol version $networkVersion); nothing was sent.",
+                "network with key exchanges (protocol version $networkVersion).",
             cause,
         )
 
         /**
          * `ErrorIdentityUpdateKeysAlreadyHeld` (native code 106). An identity
-         * update would add a key the identity [identityId] (base58) already
-         * holds, by key id or as the same key (its type and data, or its
-         * hash); [keyIds] are the update's key ids it holds. Refused before
+         * update would add keys that conflict with keys the identity
+         * [identityId] (base58) already holds: by key id, or as the same key
+         * (its type and data, or its hash) under another id. [keyIds] are the
+         * ids of the update's proposed keys that conflict, not necessarily
+         * ids the identity holds. Refused before
          * anything was signed; Rust classes it not sent and not retryable as
          * it is: plan the addition again from the identity as the network
          * holds it now (for the key exchange keys, ask Rust for them again).
@@ -1196,7 +1201,7 @@ sealed class DashSdkError(
             val keyIds: List<Long>,
             cause: Throwable? = null,
         ) : PlatformWallet(
-            "The identity $identityId already holds the keys $keyIds this update would add; " +
+            "The proposed keys $keyIds conflict with keys the identity $identityId already holds; " +
                 "nothing was sent.",
             cause,
         )

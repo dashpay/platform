@@ -28,7 +28,7 @@ import org.dashfoundation.dashsdk.ffi.BlobReader
  *   AUTHENTICATION key) are bound to the key exchange contract's
  *   `keyExchange` document type.
  */
-class NewIdentityKey(
+class NewIdentityKey @JvmOverloads constructor(
     val keyId: Int,
     val keyType: KeyType,
     val purpose: KeyPurpose,
@@ -165,12 +165,14 @@ class NewIdentityKeySet(
          */
         internal fun decode(identityIndex: Int, blob: ByteArray): NewIdentityKeySet {
             val decoded = decodeBlob(blob, WHAT)
-            return NewIdentityKeySet(
-                identityIndex = identityIndex,
-                keys = decoded.keys,
-                fundingMinimumCredits = decoded.fundingMinimumCredits,
-                takesClassicalDashPayKeys = decoded.takesClassicalDashPayKeys,
-            )
+            return decoded.handOver {
+                NewIdentityKeySet(
+                    identityIndex = identityIndex,
+                    keys = decoded.keys,
+                    fundingMinimumCredits = decoded.fundingMinimumCredits,
+                    takesClassicalDashPayKeys = decoded.takesClassicalDashPayKeys,
+                )
+            }
         }
 
         /** The fields of a key blob, its keys owning their private keys. */
@@ -178,7 +180,19 @@ class NewIdentityKeySet(
             val fundingMinimumCredits: Long,
             val takesClassicalDashPayKeys: Boolean,
             val keys: List<NewIdentityKey>,
-        )
+        ) {
+            /**
+             * Builds the owner of [keys] with [build], or zeroes every private
+             * key if that fails (an allocation failure included), so the keys
+             * are never left with no owner to close them.
+             */
+            inline fun <T> handOver(build: () -> T): T = try {
+                build()
+            } catch (failure: Throwable) {
+                keys.forEach { it.privateKey.fill(0) }
+                throw failure
+            }
+        }
 
         /**
          * Decodes a blob in the layout [decode] documents, the one

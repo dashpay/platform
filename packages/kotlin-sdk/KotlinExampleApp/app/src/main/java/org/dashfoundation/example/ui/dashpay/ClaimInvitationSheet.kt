@@ -51,8 +51,9 @@ import org.dashfoundation.example.util.toHex
  * (no key exchange contract, below protocol version 16), the classical
  * DashPay ENCRYPTION/DECRYPTION pair at the next two key ids, so the new
  * identity can send contact requests immediately. From protocol version 16
- * the own keys already include the two keys for key exchanges, and no pair
- * is added. On success, a link that carried a `du` username
+ * the own keys already include the two keys for key exchanges, no pair is
+ * added, and the "Add <username>?" prompt is not offered for the new
+ * identity: a public contact request needs a classical DashPay key. On success, a link that carried a `du` username
  * prompts "Add <username>?" — confirm resolves the inviter via DPNS and
  * sends a normal contact request from the new identity.
  *
@@ -137,6 +138,12 @@ fun ClaimInvitationSheet(
         errorMessage = null
         container.applicationScope.launch {
             try {
+                // Whether the claim registered the new identity without the
+                // classical DashPay pair, as Rust's key set said (protocol
+                // version 16 on). Such an identity has no secp256k1 ENCRYPTION
+                // key, which a public contact request is sealed with, so the
+                // "Add <username>?" prompt below is not offered for it.
+                var registeredWithoutDashPayPair = false
                 val newIdentityId = withContext(NonCancellable) {
                     // Next-unused spans BOTH committed identities (Room) and
                     // slots held by in-flight registrations on the app-scoped
@@ -161,6 +168,7 @@ fun ClaimInvitationSheet(
                         mnemonicResolverHandle = mgr.mnemonicResolverHandle,
                         identityIndex = identityIndex,
                     ).use { ownKeys ->
+                        registeredWithoutDashPayPair = !ownKeys.takesClassicalDashPayKeys
                         DashpayKeyProvisioning.provision(
                             keys = ownKeys,
                             includeDashPayKeys = true,
@@ -186,6 +194,9 @@ fun ClaimInvitationSheet(
                         // wallet already lists it, the claim continues with it;
                         // otherwise the outer handler points to a rescan.
                         val claimedId = Base58.decodeIdentifier(e.identityId) ?: throw e
+                        // An identity this wallet already holds: its keys are
+                        // not the set derived above, so the prompt stays.
+                        registeredWithoutDashPayPair = false
                         walletOwned.firstOrNull {
                             it.walletId?.contentEquals(wallet.walletId) == true &&
                                 it.identityId.contentEquals(claimedId)
@@ -193,7 +204,7 @@ fun ClaimInvitationSheet(
                     }
                 }
                 val username = preview.inviterUsername
-                if (username != null) {
+                if (username != null && !registeredWithoutDashPayPair) {
                     contactPrompt = username to newIdentityId
                 } else {
                     onClose()

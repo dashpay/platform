@@ -11,15 +11,16 @@ import org.junit.Test
 class CreateIdentityFundingPolicyTest {
 
     /**
-     * Rust's minimum is in credits; a lock holds whole duffs, so it rounds up
-     * (the figures are Rust's for version 16 and 15).
+     * Rust's minimum is in credits; a lock holds whole duffs, so it rounds up.
+     * 514,610,140 is Rust's pinned version 16 figure and 228,000,000 version
+     * 15's classical four keys; the others are rounding examples.
      */
     @Test
     fun `should round Rust's credits up to whole duffs`() {
         // Version 16's six keys, pinned in Rust by platform-wallet's
         // should_pin_the_funding_minimum_of_the_six_keys_at_the_latest_protocol_version.
         assertEquals(514_611L, creditsToDuffsRoundingUp(514_610_140L))
-        assertEquals(434_954L, creditsToDuffsRoundingUp(434_954_000L))
+        assertEquals(434_954L, creditsToDuffsRoundingUp(434_954_000L)) // a whole number of duffs
         assertEquals(228_000L, creditsToDuffsRoundingUp(228_000_000L))
         assertEquals(0L, creditsToDuffsRoundingUp(0L))
         assertEquals(1L, creditsToDuffsRoundingUp(1L))
@@ -103,6 +104,7 @@ class CreateIdentityFundingPolicyTest {
         assertFalse(isCreateIdentityFundingAmountValid(core, 514_610L, minimum))
         assertTrue(isCreateIdentityFundingAmountValid(core, 514_611L, minimum))
 
+        // A minimum that is a whole number of duffs (an example figure).
         val whole = CoreFundingMinimum.Known(duffs = 434_954L, credits = 434_954_000L)
         assertFalse(isCreateIdentityFundingAmountValid(core, 434_953L, whole))
         assertTrue(isCreateIdentityFundingAmountValid(core, 434_954L, whole))

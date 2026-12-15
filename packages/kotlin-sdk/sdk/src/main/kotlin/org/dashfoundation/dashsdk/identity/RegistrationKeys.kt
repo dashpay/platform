@@ -39,7 +39,7 @@ class RegistrationKeySet(
  *
  * | keyId        | keyType         | purpose    | securityLevel | bounds                   |
  * |--------------|-----------------|------------|---------------|--------------------------|
- * | own keys     | Rust's          | Rust's     | Rust's        | none                     |
+ * | own keys     | Rust's          | Rust's     | Rust's        | Rust's                   |
  * | count        | ECDSA_SECP256K1 | ENCRYPTION | MEDIUM        | DashPay / contactRequest |
  * | count + 1    | ECDSA_SECP256K1 | DECRYPTION | MEDIUM        | DashPay / contactRequest |
  *

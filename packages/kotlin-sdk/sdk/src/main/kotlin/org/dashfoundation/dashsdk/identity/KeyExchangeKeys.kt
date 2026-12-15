@@ -8,9 +8,11 @@ import org.dashfoundation.dashsdk.errors.DashSdkError
  * returns them: Rust decides whether a key is needed, which (the
  * `ML_KEM_768_ECDH_P384` DECRYPTION MEDIUM key an exchange is written to, the
  * `ML_DSA_65_ECDSA_P384` AUTHENTICATION HIGH key that signs the exchanges the
- * identity writes, whichever it lacks), their key ids (after the identity's
- * highest, recipient key first) and their bounds (the key exchange contract's
- * `keyExchange` type). Kotlin stores each private key and adds the rows with
+ * identity writes, whichever it lacks), their key ids (ids the wallet can
+ * derive a key at: normally after the identity's highest, otherwise a lower
+ * free one) and their bounds (the key exchange contract's `keyExchange`
+ * type). The keys come in key id order, so read each key's [NewIdentityKey.keyType]
+ * and [NewIdentityKey.purpose] for its role, never its position. Kotlin stores each private key and adds the rows with
  * one identity update; it decides nothing. Empty when the identity needs no
  * key.
  *
@@ -20,9 +22,10 @@ import org.dashfoundation.dashsdk.errors.DashSdkError
  * update is signed: the signer makes the signing key's proof of possession
  * from its stored private key.
  *
- * The Swift SDK reaches the same keys through
- * `platform_wallet_key_exchange_keys`, whose persister takes the private keys;
- * Kotlin takes them in the rows instead, as it does for a new identity
+ * Bridged before either example app calls it, so a host can give identities
+ * created before protocol version 16 these keys. For Swift the FFI offers
+ * `platform_wallet_key_exchange_keys`, whose persister takes the private
+ * keys; Kotlin takes them in the rows instead, as it does for a new identity
  * (`platform_wallet_key_exchange_keys_with_private_keys`). The same Rust
  * helper decides both.
  */
@@ -67,7 +70,7 @@ class KeyExchangeKeySet(keys: List<NewIdentityKey>) : AutoCloseable {
                         "classical DashPay pair byte of ${decoded.takesClassicalDashPayKeys}, not 0 and 0",
                 )
             }
-            return KeyExchangeKeySet(decoded.keys)
+            return decoded.handOver { KeyExchangeKeySet(decoded.keys) }
         }
     }
 }

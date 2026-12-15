@@ -340,12 +340,15 @@ class IdentityRegistration internal constructor(
      * onboarding path. ← Swift `ManagedPlatformWallet.claimInvitation`
      * (packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/ManagedPlatformWallet.swift).
      *
-     * [keys] carries the full fresh-registration set (the new identity's own
-     * keys from [newIdentityKeys] PLUS the DashPay ENCRYPTION/DECRYPTION pair
-     * after them, [RegistrationKeys.buildRegistrationRows]). Unlike
-     * asset-lock resume, a claim funds a brand-new transition, so the invitee
-     * gets DashPay capability from the start. Each row's private key must
-     * already be persisted. No core signer: the asset-lock's outer signature
+     * [keys] carries the full fresh-registration set: the new identity's own
+     * keys from [newIdentityKeys], with their contract bounds, and after them
+     * the classical DashPay ENCRYPTION/DECRYPTION pair
+     * ([RegistrationKeys.buildRegistrationRows]) only where
+     * [NewIdentityKeySet.takesClassicalDashPayKeys] is true. From protocol
+     * version 16 the own keys already include the two keys for key exchanges
+     * and Rust refuses a claim carrying the pair. Unlike asset-lock resume, a
+     * claim funds a brand-new transition, so the invitee gets its DashPay keys
+     * from the start. Each row's private key must already be persisted. No core signer: the asset-lock's outer signature
      * uses the link's raw voucher key.
      *
      * The [uri] is a bearer credential (it embeds the one-time voucher

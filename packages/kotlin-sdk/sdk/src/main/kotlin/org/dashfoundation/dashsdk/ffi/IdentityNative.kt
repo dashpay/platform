@@ -201,15 +201,17 @@ internal object IdentityNative {
      * `platform_wallet_key_exchange_keys_with_private_keys`: Rust decides
      * whether a key is needed (the network proves a version with key
      * exchanges and the identity, as the network holds it, lacks an enabled
-     * key of either role), picks the key ids after the identity's highest,
-     * recipient key first, and derives the keys from the wallet's seed,
+     * key of either role), picks the key ids (normally after the identity's
+     * highest, otherwise a lower free id the wallet can derive at), and
+     * derives the keys from the wallet's seed,
      * resolved through [resolverHandle] only when a key is needed. Blocks on
      * the network, so it is called off the main thread.
      *
      * Returns the [newIdentityKeys] blob layout, decoded by
      * [org.dashfoundation.dashsdk.identity.KeyExchangeKeySet.decode]: a
      * funding minimum of 0 and a classical DashPay pair byte of 0, then the
-     * rows, each with its private key (112 bytes for the
+     * rows in key id order (a key's role is its type and purpose, not its
+     * position), each with its private key (112 bytes for the
      * `ML_KEM_768_ECDH_P384` key, 80 for the `ML_DSA_65_ECDSA_P384` key) and
      * its bounds (kind 2, the key exchange contract, `keyExchange`); no rows
      * when the identity needs no key. The caller zeroes the array once it has
