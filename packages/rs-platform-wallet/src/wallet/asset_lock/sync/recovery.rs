@@ -218,7 +218,8 @@ impl AssetLockCatchUpReport {
             | PlatformWalletError::KeyExchangeNoShieldedFunds { .. }
             | PlatformWalletError::KeyExchangeSendUnsupported
             | PlatformWalletError::KeyExchangeSecretNotReopened { .. }
-            | PlatformWalletError::KeyExchangeSecretNotYetReopened { .. } => Self::NotReported,
+            | PlatformWalletError::KeyExchangeSecretNotYetReopened { .. }
+            | PlatformWalletError::KeyExchangeNotKept { .. } => Self::NotReported,
         }
     }
 }

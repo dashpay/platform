@@ -2165,7 +2165,8 @@ impl PlatformWalletFFIResult {
             | PlatformWalletError::KeyExchangeNoShieldedFunds { .. }
             | PlatformWalletError::KeyExchangeSendUnsupported
             | PlatformWalletError::KeyExchangeSecretNotReopened { .. }
-            | PlatformWalletError::KeyExchangeSecretNotYetReopened { .. } => {
+            | PlatformWalletError::KeyExchangeSecretNotYetReopened { .. }
+            | PlatformWalletError::KeyExchangeNotKept { .. } => {
                 PlatformWalletFFIResultCode::ErrorUnknown
             }
             // Never reach this match: the two payment-class wrappers are
