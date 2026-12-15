@@ -63,6 +63,8 @@ impl StateTransitionIdentityTopUpTransitionActionTransformer for IdentityTopUpTr
             .identity_top_up_state_transition
             .transform_into_action
         {
+            // Generation 0 receives only legacy messages. Into wraps the original
+            // Vec and legacy_bytes returns it unchanged, without re-encoding.
             0 => self.transform_into_action_v0(
                 platform,
                 signable_bytes.into().legacy_bytes()?,

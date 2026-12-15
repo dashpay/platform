@@ -5,7 +5,9 @@ use crate::execution::types::execution_operation::ValidationOperation;
 use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
 };
-use crate::execution::validation::state_transition::authorization::StateTransitionAuthorization;
+use crate::execution::validation::state_transition::authorization::{
+    StateTransitionAuthorization, TransitionForm,
+};
 use dpp::consensus::state::identity::invalid_identity_revision_error::InvalidIdentityRevisionError;
 use dpp::consensus::state::state_error::StateError;
 use dpp::identity::PartialIdentity;
@@ -23,6 +25,7 @@ pub(in crate::execution::validation::state_transition) trait IdentityUpdateState
         &self,
         signable_bytes: Vec<u8>,
         partial_identity: &PartialIdentity,
+        form: TransitionForm,
         authorization: &dyn StateTransitionAuthorization,
         execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
@@ -30,15 +33,13 @@ pub(in crate::execution::validation::state_transition) trait IdentityUpdateState
 }
 
 impl IdentityUpdateStateTransitionIdentityAndSignaturesValidationV2 for IdentityUpdateTransition {
-    /// Like v1, except that the proofs of possession of the added keys are verified by the
-    /// authorization step, over `signable_bytes`, the signable bytes of this transition, and
-    /// with the keys this transition adds. Execution reads no proof: it charges the
-    /// verification of each added key's proof, by its key type, as v1 does, and then asks for
-    /// the verdict. A failure is refused unpaid, as in v1, and the revision is checked first.
+    /// Split proofs must authorize even a paid refusal. Legacy execution checks
+    /// proofs only after the revision matches.
     fn validate_identity_update_state_transition_signatures_v2(
         &self,
         signable_bytes: Vec<u8>,
         partial_identity: &PartialIdentity,
+        form: TransitionForm,
         authorization: &dyn StateTransitionAuthorization,
         execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
@@ -49,7 +50,25 @@ impl IdentityUpdateStateTransitionIdentityAndSignaturesValidationV2 for Identity
             )));
         };
 
-        if revision.checked_add(1) != Some(self.revision()) {
+        let revision_matches = revision.checked_add(1) == Some(self.revision());
+        if form == TransitionForm::Split || revision_matches {
+            for key in self.public_keys_to_add() {
+                execution_context.add_operation(ValidationOperation::SignatureVerification(
+                    SignatureVerificationOperation::for_proof_of_possession(key.key_type()),
+                ));
+            }
+            let proofs = authorization.authorize_proofs_of_possession(
+                self.public_keys_to_add(),
+                &signable_bytes,
+                platform_version,
+            )?;
+
+            if !proofs.is_valid() {
+                return Ok(ConsensusValidationResult::new_with_errors(proofs.errors));
+            }
+        }
+
+        if !revision_matches {
             let bump_action = StateTransitionAction::BumpIdentityNonceAction(
                 BumpIdentityNonceAction::from_borrowed_identity_update_transition(self),
             );
@@ -66,26 +85,6 @@ impl IdentityUpdateStateTransitionIdentityAndSignaturesValidationV2 for Identity
             ));
         }
 
-        // The operations of verifying the proof of each added key, in order, as v1 charges
-        // them for an update whose proofs verify
-        for key in self.public_keys_to_add() {
-            execution_context.add_operation(ValidationOperation::SignatureVerification(
-                SignatureVerificationOperation::for_proof_of_possession(key.key_type()),
-            ));
-        }
-        let validation_result = authorization.authorize_proofs_of_possession(
-            self.public_keys_to_add(),
-            &signable_bytes,
-            platform_version,
-        )?;
-
-        if validation_result.is_valid() {
-            Ok(ConsensusValidationResult::new())
-        } else {
-            // No action: the failure is refused unpaid
-            Ok(ConsensusValidationResult::new_with_errors(
-                validation_result.errors,
-            ))
-        }
+        Ok(ConsensusValidationResult::new())
     }
 }

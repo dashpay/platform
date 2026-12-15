@@ -193,7 +193,7 @@ macro_rules! document_bundle {
                 let inner = info.shielded_payment.$borrow();
                 Some($fields!(inner))
             }
-            _ => None,
+            Some(TokenPaymentInfo::V0(_)) | None => None,
         }
     }};
 }

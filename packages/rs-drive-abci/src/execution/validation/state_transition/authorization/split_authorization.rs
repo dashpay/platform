@@ -3,6 +3,7 @@ use super::{
     BatchBundleToCheck, BatchShieldedBundleAuthorization, ExecutionInput,
     IdentitySignatureAuthorization, ProofOfPossessionAuthorization, StateTransitionAuthorization,
 };
+use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use dpp::address_funds::{AddressPublicKey, PlatformAddress};
 use dpp::consensus::basic::UnsupportedFeatureError;
@@ -117,7 +118,15 @@ impl IdentitySignatureAuthorization for SplitStateTransitionAuthorization<'_> {
         if transition.signature_public_key_id() == Some(signing_key.id())
             && self
                 .bound_input(platform_version)
-                .is_some_and(|input| input.state_transition() == transition)
+                .is_some_and(|input| {
+                    let expected = input.state_transition();
+                    expected.state_transition_type() == transition.state_transition_type()
+                        && expected.signature_public_key_id() == transition.signature_public_key_id()
+                })
+            // A document or vote may carry NaN, which is unequal to itself.
+            // Signing mode omits the witness and preserves the exact content bytes.
+            && split_signed_part(transition, platform_version)
+                .is_ok_and(|bytes| bytes == split.signed_part)
             && split.transition.signature().is_some_and(|signature| {
                 verify_identity_key_entry(
                     &split.signed_part,
@@ -234,7 +243,9 @@ impl BatchShieldedBundleAuthorization for SplitStateTransitionAuthorization<'_> 
         &self,
         _: BatchBundleToCheck<'_>,
     ) -> Result<SimpleConsensusValidationResult, Error> {
-        Ok(invalid_signature())
+        Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
+            "split execution input must exclude batches with shielded bundles",
+        )))
     }
 }
 

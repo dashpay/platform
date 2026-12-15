@@ -22,3 +22,25 @@ pub const TEST_PLATFORM_V8: PlatformVersion = PlatformVersion {
     },
     ..TEST_PLATFORM_V7
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_differ_from_v7_only_in_protocol_version_and_split_form() {
+        let mut expected = TEST_PLATFORM_V7;
+        expected.protocol_version = TEST_PROTOCOL_VERSION_8;
+        let split = &mut expected
+            .dpp
+            .state_transition_serialization_versions
+            .split_form;
+        assert!(split.is_none());
+        *split = TEST_PLATFORM_V8
+            .dpp
+            .state_transition_serialization_versions
+            .split_form;
+        assert!(split.is_some());
+        assert_eq!(format!("{TEST_PLATFORM_V8:?}"), format!("{expected:?}"));
+    }
+}

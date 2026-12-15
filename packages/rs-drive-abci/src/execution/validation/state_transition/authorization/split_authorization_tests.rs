@@ -2,9 +2,13 @@ use super::shielded_bundle::clear_split_bundle_witnesses;
 use super::shielded_bundle_tests::transitions_with_a_bundle;
 use super::tests::{transitions_with_a_moved_signature, WitnessOmitted};
 use super::{
-    AssetLockSignatureAuthorization, ExecutionInput, IdentitySignatureAuthorization,
-    ProofOfPossessionAuthorization, SplitStateTransitionAuthorization,
-    StateTransitionAuthorization,
+    AssetLockSignatureAuthorization, BatchBundleToCheck, BatchShieldedBundleAuthorization,
+    ExecutionInput, IdentitySignatureAuthorization, ProofOfPossessionAuthorization,
+    SplitStateTransitionAuthorization, StateTransitionAuthorization,
+};
+use crate::error::{execution::ExecutionError, Error};
+use crate::execution::types::execution_operation::{
+    signature_verification_operation::SignatureVerificationOperation, OperationLike,
 };
 use crate::execution::validation::state_transition::processor::v1::{
     address_witness_and_proof_tests::{
@@ -41,14 +45,18 @@ use dpp::identity::identity_public_key::accessors::v0::{
 };
 use dpp::identity::signer::Signer;
 use dpp::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel};
-use dpp::platform_value::{Bytes32, Bytes36, Identifier};
+use dpp::platform_value::{Bytes32, Bytes36, Identifier, Value};
 use dpp::prelude::AssetLockProof;
 use dpp::serialization::Signable;
 use dpp::state_transition::address_credit_withdrawal_transition::{
     methods::AddressCreditWithdrawalTransitionMethodsV0, AddressCreditWithdrawalTransition,
 };
 use dpp::state_transition::batch_transition::{
-    batched_transition::{BatchedTransition, TokenTransition},
+    accessors::DocumentsBatchTransitionAccessorsV0,
+    batched_transition::{
+        document_transition::DocumentTransitionV0Methods, BatchedTransition,
+        BatchedTransitionMutRef, TokenTransition,
+    },
     token_shield_transition::{TokenShieldTransition, TokenShieldTransitionV0},
     BatchTransition, BatchTransitionV1,
 };
@@ -142,9 +150,10 @@ fn apply(
     split: &SplitStateTransitionV0,
     authorization: &dyn StateTransitionAuthorization,
     expect_success: bool,
+    version: &PlatformVersion,
 ) -> Result<(Option<FeeResult>, FeeResult, [u8; 32]), ConsensusError> {
     let before = root(platform);
-    let state = state_at(platform, VERSION.protocol_version);
+    let state = state_at(platform, version.protocol_version);
     let platform_ref = PlatformRef {
         drive: &platform.drive,
         state: &state,
@@ -159,16 +168,24 @@ fn apply(
         &input(split),
         authorization,
         Some(&tx),
-        VERSION,
+        version,
     )
     .unwrap();
     let Some(event) = validation.data else {
-        assert_eq!(before, root(platform));
+        assert_eq!(
+            before,
+            platform
+                .drive
+                .grove
+                .root_hash(Some(&tx), &version.drive.grove_version)
+                .unwrap()
+                .unwrap()
+        );
         return Err(validation.errors.into_iter().next().unwrap());
     };
     let result = platform
         .platform
-        .execute_event(event, validation.errors, &block, &tx, None, &mut 0, VERSION)
+        .execute_event(event, validation.errors, &block, &tx, None, &mut 0, version)
         .unwrap();
     let (estimated, charged) = match result {
         EventExecutionResult::SuccessfulPaidExecution(estimated, fee) if expect_success => {
@@ -197,9 +214,10 @@ fn commit_both(platforms: &[Platform; 2], st: &StateTransition) {
         &complete,
         &SplitStateTransitionAuthorization(&complete),
         true,
+        VERSION,
     )
     .unwrap();
-    let replay = apply(&platforms[1], &pruned, &WitnessOmitted, true).unwrap();
+    let replay = apply(&platforms[1], &pruned, &WitnessOmitted, true, VERSION).unwrap();
     assert_eq!(full, replay);
 }
 
@@ -209,6 +227,7 @@ fn assert_unpaid(platform: &Platform, split: &SplitStateTransitionV0) -> Consens
         split,
         &SplitStateTransitionAuthorization(split),
         true,
+        VERSION,
     )
     .unwrap_err()
 }
@@ -365,6 +384,7 @@ async fn should_bind_the_identity_signature_to_the_input_and_refuse_non_signing_
         assert_unpaid(&p, &changed),
         ConsensusError::SignatureError(SignatureError::InvalidStateTransitionSignatureError(_))
     );
+    let mut executed = input(&complete).state_transition().clone();
     executed.set_signature_public_key_id(key.id() + 1);
     assert!(!check(&complete, &executed, key));
     complete.signed_part[2] ^= 1;
@@ -399,6 +419,33 @@ async fn should_authorize_all_other_ordinary_identity_kinds_and_strip_their_sign
     }
     kinds.sort_unstable();
     assert_eq!(kinds, [6, 8, 9, 23, 24, 25]);
+}
+
+#[tokio::test]
+async fn should_bind_a_signed_document_containing_nan_by_its_bytes() {
+    let mut p = platform();
+    let owner = sender(&mut p, 400, dash_to_credits!(5.0));
+    let id = owner.identity.id();
+    let notes = note_contract(&mut p, id);
+    let key = &owner.critical_key;
+    let mut doc = note_create(&notes, id, key, &owner.signer, 1, 401).await;
+    let StateTransition::Batch(batch) = &mut doc else {
+        unreachable!()
+    };
+    let Some(BatchedTransitionMutRef::Document(member)) = batch.first_transition_mut() else {
+        unreachable!()
+    };
+    member
+        .data_mut()
+        .unwrap()
+        .insert("number".into(), Value::Float(f64::NAN));
+    let signed = sign(doc, &owner.signer, key).await;
+    let split = decode(&RawStateTransition::split(&signed, None, VERSION).unwrap());
+    let authorization = SplitStateTransitionAuthorization(&split);
+    assert!(authorization
+        .authorize_identity_signature(input(&split).state_transition(), key, VERSION)
+        .unwrap()
+        .is_valid());
 }
 
 #[tokio::test]
@@ -447,14 +494,54 @@ async fn should_commit_contracts_and_an_unshielded_document_batch() {
     assert_eq!(contract_nonce(), Some(2));
 }
 
+// Compare actual settlement with the same pruned execution at a zero rate for
+// the added keys. The signing key and the asset lock use different fee entries.
+fn paid_refusal(platforms: &[Platform; 2], control: &Platform, st: &StateTransition) -> FeeResult {
+    let (complete, pruned) = pair(st);
+    let full = apply(
+        &platforms[0],
+        &complete,
+        &SplitStateTransitionAuthorization(&complete),
+        false,
+        VERSION,
+    )
+    .unwrap();
+    let replay = apply(&platforms[1], &pruned, &WitnessOmitted, false, VERSION).unwrap();
+    assert_eq!(full, replay);
+    let mut free = VERSION.clone();
+    let keys = match st {
+        StateTransition::IdentityCreate(create) => {
+            free.fee_version.signature.verify_signature_ecdsa_secp256k1 = 0;
+            create.public_keys()
+        }
+        StateTransition::IdentityUpdate(update) => {
+            free.fee_version.signature.verify_signature_ml_dsa_65 = 0;
+            update.public_keys_to_add()
+        }
+        _ => unreachable!(),
+    };
+    let cost: u64 = keys
+        .iter()
+        .map(|key| {
+            SignatureVerificationOperation::for_proof_of_possession(key.key_type())
+                .processing_cost(VERSION)
+                .unwrap()
+        })
+        .sum();
+    assert!(cost > 0);
+    let (_, baseline, _) = apply(control, &pruned, &WitnessOmitted, false, &free).unwrap();
+    assert_eq!(full.1.processing_fee, baseline.processing_fee + cost);
+    full.1
+}
+
 #[tokio::test]
 async fn should_require_possession_before_committing_an_update_or_charging_a_wrong_revision() {
-    let mut platforms = [platform(), platform()];
-    let [owner, _] = platforms
-        .each_mut()
-        .map(|p| sender(p, 800, dash_to_credits!(5.0)));
-    let master = owner.identity.get_public_key_by_id(0).unwrap();
     for revision in [2, 1] {
+        let mut platforms = [platform(), platform()];
+        let [owner, _] = platforms
+            .each_mut()
+            .map(|p| sender(p, 800, dash_to_credits!(5.0)));
+        let master = owner.identity.get_public_key_by_id(0).unwrap();
         let mut st = update_adding(&owner, KeyType::ML_DSA_65, revision, 1, 865).await;
         let message = split_signed_part(&st, VERSION).unwrap();
         let (key, secret) = IdentityPublicKey::random_key_with_known_attributes(
@@ -483,7 +570,13 @@ async fn should_require_possession_before_committing_an_update_or_charging_a_wro
         assert_eq!(nonce(&platforms[0], owner.identity.id()), 0);
         if revision == 1 {
             commit_both(&platforms, &st);
-            assert_eq!(nonce(&platforms[0], owner.identity.id()), 1);
+        } else {
+            let mut control = platform();
+            sender(&mut control, 800, dash_to_credits!(5.0));
+            paid_refusal(&platforms, &control, &st);
+        }
+        for p in &platforms {
+            assert_eq!(nonce(p, owner.identity.id()), 1);
         }
     }
 }
@@ -617,37 +710,37 @@ async fn should_commit_identity_create_and_top_up_and_check_only_the_split_repla
 
 #[tokio::test]
 async fn should_store_the_signed_part_tag_on_a_paid_identity_create_and_refuse_its_replay() {
-    let p = platform();
+    let platforms = [platform(), platform()];
     let st = create(904, KeyType::ECDSA_SECP256K1).await;
     let (tampered, _) = pair(&with_tampered_proof(st.clone()));
     assert_matches!(
-        assert_unpaid(&p, &tampered),
+        assert_unpaid(&platforms[0], &tampered),
         ConsensusError::SignatureError(SignatureError::BasicECDSAError(_))
     );
     let (complete, _) = pair(&st);
-    apply(
-        &p,
-        &complete,
-        &SplitStateTransitionAuthorization(&complete),
-        false,
-    )
-    .unwrap();
-    let outpoint = Bytes36::new(asset_lock(904).0.out_point().unwrap().into());
-    let StoredAssetLockInfo::PartiallyConsumed(value) = p
-        .drive
-        .fetch_asset_lock_outpoint_info(&outpoint, None, &VERSION.drive)
-        .unwrap()
-    else {
-        panic!("expected a partially used lock")
-    };
-    assert_eq!(
-        value.used_tags_ref(),
-        &[Bytes32::new(hash_double(&complete.signed_part))]
-    );
-    assert_matches!(
-        assert_unpaid(&p, &complete),
-        ConsensusError::BasicError(BasicError::IdentityAssetLockStateTransitionReplayError(_))
-    );
+    let charged = paid_refusal(&platforms, &platform(), &st);
+    for p in &platforms {
+        let outpoint = Bytes36::new(asset_lock(904).0.out_point().unwrap().into());
+        let StoredAssetLockInfo::PartiallyConsumed(value) = p
+            .drive
+            .fetch_asset_lock_outpoint_info(&outpoint, None, &VERSION.drive)
+            .unwrap()
+        else {
+            panic!("expected a partially used lock")
+        };
+        assert_eq!(
+            value.initial_credit_value() - value.remaining_credit_value(),
+            charged.processing_fee
+        );
+        assert_eq!(
+            value.used_tags_ref(),
+            &[Bytes32::new(hash_double(&complete.signed_part))]
+        );
+        assert_matches!(
+            assert_unpaid(p, &complete),
+            ConsensusError::BasicError(BasicError::IdentityAssetLockStateTransitionReplayError(_))
+        );
+    }
 }
 
 #[tokio::test]
@@ -740,6 +833,23 @@ async fn should_refuse_unwired_transactions_with_a_consensus_code_even_when_prun
                     BasicError::UnsupportedFeatureError(_)
                 ))
             );
+            if matches!(split.transition, StateTransition::Batch(_)) {
+                // Even if the input gate were bypassed, this slot must never yield
+                // a paid batch refusal that a pruned node would skip.
+                let slot = BatchBundleToCheck {
+                    index: 0,
+                    actions: &[],
+                    flags: 0,
+                    value_balance: 0,
+                    anchor: &[0; 32],
+                    proof_len: 0,
+                    extra_sighash_data: &[],
+                };
+                assert_matches!(
+                    SplitStateTransitionAuthorization(&split).authorize_batch_shielded_bundle(slot),
+                    Err(Error::Execution(ExecutionError::CorruptedCodeExecution(_)))
+                );
+            }
             raw.witness = None;
         }
     }

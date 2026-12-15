@@ -61,7 +61,7 @@ pub use batch_shielded_bundle::{BatchBundleToCheck, BatchShieldedBundleAuthoriza
 pub(crate) use dpp::state_transition::split_form::StateTransitionForm as TransitionForm;
 pub(crate) use execution_input::ExecutionInput;
 pub use identity_signature::IdentitySignatureAuthorization;
-pub use proof_of_possession::ProofOfPossessionAuthorization;
+pub use proof_of_possession::{ProofOfPossessionAuthorization, ProofOfPossessionMessage};
 pub use shielded_bundle::ShieldedBundleAuthorization;
 pub use split_authorization::SplitStateTransitionAuthorization;
 pub use split_authorization::SplitStateTransitionAuthorization as SplitShieldedBundleAuthorization;

@@ -5,7 +5,7 @@ use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
 use crate::execution::validation::state_transition::address_funding_from_asset_lock::StateTransitionAddressFundingFromAssetLockTransitionActionTransformer;
 use crate::execution::validation::state_transition::authorization::{
-    ExecutionInput, StateTransitionAuthorization, TransitionForm,
+    ExecutionInput, ProofOfPossessionMessage, StateTransitionAuthorization, TransitionForm,
 };
 use crate::execution::validation::state_transition::common::validate_state_transition_identity_signed::ValidateStateTransitionIdentitySignature;
 use crate::execution::validation::state_transition::identity_create::StateTransitionActionTransformerForIdentityCreateTransitionV0;
@@ -54,8 +54,6 @@ use dpp::fee::Credits;
 use dpp::identity::PartialIdentity;
 use dpp::prelude::{AddressNonce, ConsensusValidationResult};
 use dpp::serialization::Signable;
-use dpp::state_transition::identity_create_transition::accessors::IdentityCreateTransitionAccessorsV0;
-use dpp::state_transition::identity_update_transition::accessors::IdentityUpdateTransitionAccessorsV0;
 use dpp::state_transition::split_form::split_signed_part;
 use dpp::state_transition::StateTransition;
 use dpp::version::{DefaultForPlatformVersion, PlatformVersion};
@@ -330,20 +328,6 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
         )?;
 
         if !consensus_result.is_valid() {
-            // The legacy paid refusal precedes the possession check. In split form
-            // an invalid possession must still prevent the action from being charged.
-            if execution_input.form() == TransitionForm::Split && consensus_result.has_data() {
-                if let StateTransition::IdentityUpdate(transition) = state_transition {
-                    let proofs = authorization.authorize_proofs_of_possession(
-                        transition.public_keys_to_add(),
-                        &possession_message(execution_input, platform_version)?,
-                        platform_version,
-                    )?;
-                    if !proofs.is_valid() {
-                        return Ok(ConsensusValidationResult::new_with_errors(proofs.errors));
-                    }
-                }
-            }
             return consensus_result.map_result(|action| {
                 ExecutionEvent::create_from_state_transition_action(
                     action,
@@ -391,20 +375,6 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
             platform_version,
         )?;
         if !result.is_valid() {
-            // The legacy paid refusal precedes the possession check. In split form
-            // an invalid possession must still prevent the action from being charged.
-            if execution_input.form() == TransitionForm::Split && result.has_data() {
-                if let StateTransition::IdentityCreate(transition) = state_transition {
-                    let proofs = authorization.authorize_proofs_of_possession(
-                        transition.public_keys(),
-                        &possession_message(execution_input, platform_version)?,
-                        platform_version,
-                    )?;
-                    if !proofs.is_valid() {
-                        return Ok(ConsensusValidationResult::new_with_errors(proofs.errors));
-                    }
-                }
-            }
             return result.map_result(|action| {
                 ExecutionEvent::create_from_state_transition_action(
                     action,
@@ -544,12 +514,14 @@ fn validate_identity_signed_state_transition(
 fn possession_message(
     execution_input: &ExecutionInput,
     platform_version: &PlatformVersion,
-) -> Result<Vec<u8>, Error> {
+) -> Result<ProofOfPossessionMessage, Error> {
     let transition = execution_input.state_transition();
-    Ok(match execution_input.form() {
+    let form = execution_input.form();
+    let bytes = match form {
         TransitionForm::Legacy => transition.signable_bytes()?,
         TransitionForm::Split => split_signed_part(transition, platform_version)?,
-    })
+    };
+    Ok(ProofOfPossessionMessage { form, bytes })
 }
 
 /// The advanced structure validation of `state_transition` without state, with the proofs of
