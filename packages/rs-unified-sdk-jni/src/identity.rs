@@ -1729,6 +1729,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_update
 #[cfg(test)]
 mod tests {
     use super::{encode_new_identity_keys, NewIdentityKeyFFI, NewIdentityKeysFFI};
+    use dpp::data_contracts::SystemDataContract;
+    use dpp::identity::contract_bounds::ContractBounds;
+    use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+    use dpp::identity::KeyType;
     use platform_wallet_ffi::derive_connect_key::{
         CONNECT_KEY_PURPOSE_DECRYPTION, CONNECT_KEY_PURPOSE_ENCRYPTION,
         CONNECT_KEY_SUB_FEATURE_APP_ENCRYPTION, CONNECT_KEY_SUB_FEATURE_SESSION_AUTHENTICATION,
@@ -1909,6 +1913,116 @@ mod tests {
                     },
                 ]
             )
+        );
+    }
+
+    /// The protocol version 16 golden fixture (`new_identity_keys_v16.bin`): the
+    /// `newIdentityKeys` blob for the six keys a new identity registers there, as Rust encodes
+    /// them, Kotlin's decoder reading the same file. It pins the byte after the funding minimum
+    /// (0: no classical DashPay pair at 16), each row's type and roles, the private key sizes (80
+    /// bytes for the two `ML_DSA_65_ECDSA_P384` keys, 112 for the `ML_KEM_768_ECDH_P384` key, 32
+    /// for the ML-DSA keys) and the bounds at the end of each row. The funding minimum is a fixed
+    /// figure, so a fee change does not move the fixture.
+    #[test]
+    fn should_encode_the_v16_keys_as_the_cross_language_golden_fixture() {
+        const FUNDING_MINIMUM: u64 = 514_610_140;
+        let keys = crate::golden_v16::keys();
+        let mut public_keys: Vec<Vec<u8>> = keys
+            .keys
+            .iter()
+            .map(|key| key.key.data().to_vec())
+            .collect();
+        let mut private_keys: Vec<Vec<u8>> = keys
+            .keys
+            .iter()
+            .map(|key| key.private_key.to_vec())
+            .collect();
+        let paths: Vec<CString> = keys
+            .keys
+            .iter()
+            .map(|key| CString::new(key.derivation_path.to_string()).expect("a path"))
+            .collect();
+        let document_types: Vec<Option<CString>> = keys
+            .keys
+            .iter()
+            .map(|key| match key.key.contract_bounds() {
+                Some(ContractBounds::SingleContractDocumentType {
+                    document_type_name, ..
+                }) => Some(CString::new(document_type_name.as_str()).expect("a name")),
+                None => None,
+                Some(other) => panic!("a new identity's key is bound as {other:?}"),
+            })
+            .collect();
+        let mut rows: Vec<NewIdentityKeyFFI> = keys
+            .keys
+            .iter()
+            .zip(public_keys.iter_mut())
+            .zip(private_keys.iter_mut())
+            .zip(paths.iter().zip(&document_types))
+            .map(
+                |(((key, public_key), private_key), (path, document_type))| {
+                    let mut row = row(
+                        key.key.id(),
+                        key.key.key_type() as u8,
+                        public_key,
+                        path,
+                        private_key,
+                    );
+                    row.purpose = key.key.purpose() as u8;
+                    row.security_level = key.key.security_level() as u8;
+                    if let Some(ContractBounds::SingleContractDocumentType { id, .. }) =
+                        key.key.contract_bounds()
+                    {
+                        row.contract_bounds_kind = 2;
+                        row.contract_bounds_id = id.to_buffer();
+                        row.contract_bounds_document_type = document_type
+                            .as_ref()
+                            .map_or(std::ptr::null_mut(), |name| name.as_ptr() as *mut _);
+                    }
+                    row
+                },
+            )
+            .collect();
+        let ffi = NewIdentityKeysFFI {
+            items: rows.as_mut_ptr(),
+            count: rows.len(),
+            funding_minimum_credits: FUNDING_MINIMUM,
+            takes_classical_dashpay_keys: keys.takes_classical_dashpay_keys().expect("known"),
+        };
+
+        let blob = unsafe { encode_new_identity_keys(&ffi) }.expect("a blob");
+        crate::golden_v16::check_or_write("new_identity_keys_v16.bin", &blob);
+
+        let (funding_minimum, takes_classical_dashpay_keys, decoded) = decode(&blob);
+        assert_eq!(funding_minimum, FUNDING_MINIMUM);
+        assert!(!takes_classical_dashpay_keys);
+        assert_eq!(
+            decoded
+                .iter()
+                .map(|key| (key.key_id, key.key_type, key.private_key.len()))
+                .collect::<Vec<_>>(),
+            vec![
+                (0, KeyType::ML_DSA_65_ECDSA_P384 as u8, 80),
+                (1, KeyType::ML_DSA_44 as u8, 32),
+                (2, KeyType::ML_DSA_65 as u8, 32),
+                (3, KeyType::ML_DSA_65 as u8, 32),
+                (4, KeyType::ML_KEM_768_ECDH_P384 as u8, 112),
+                (5, KeyType::ML_DSA_65_ECDSA_P384 as u8, 80),
+            ]
+        );
+        let key_exchange = SystemDataContract::KeyExchange.id().to_buffer();
+        for key in &decoded {
+            let expected = if key.key_id >= 4 {
+                (2, Some(key_exchange), Some("keyExchange".to_string()))
+            } else {
+                (0, None, None)
+            };
+            assert_eq!(key.bounds, expected, "key {}", key.key_id);
+        }
+        assert_eq!(
+            crate::golden_v16::PROTOCOL_VERSION,
+            keys.network_version,
+            "the fixture's protocol version"
         );
     }
 
