@@ -378,7 +378,7 @@ fn should_refuse_legacy_only_claims_even_when_the_batch_version_is_active() {
     let mut earlier = TEST_PLATFORM_V8;
     earlier.protocol_version = 15;
     assert!(valid.decode(None, &earlier).is_err());
-    assert_write_error(RawStateTransition::split(&v1, None, &earlier));
+    assert_inactive_error(RawStateTransition::split(&v1, None, &earlier));
 }
 
 #[test]
@@ -430,18 +430,17 @@ fn should_check_both_limits_before_hashing_or_decoding_a_batch() {
     raw.transaction[2] ^= 1;
     raw.transaction[36] = 255;
     version.system_limits.max_witness_size = Some(witness_len - 1);
-    let err = raw.decode(None, &version).unwrap_err();
-    assert!(err.to_string().contains("max_witness_size"), "{err}");
-    assert_write_error(RawStateTransition::split(&st, None, &version));
+    assert_size_error(raw.decode(None, &version));
+    assert_size_error(RawStateTransition::split(&st, None, &version));
     version.system_limits.max_witness_size = None;
     version.system_limits.max_state_transition_size -= 1;
     let err = raw.decode(None, &version).unwrap_err();
     assert!(err.to_string().contains(&(total - 1).to_string()), "{err}");
-    assert_write_error(RawStateTransition::split(&st, None, &version));
+    assert_size_error(RawStateTransition::split(&st, None, &version));
 
     let oversized = batch(vec![shield(16), paid_document(16)]);
-    assert_write_error(split_signed_part(&oversized, &TEST_PLATFORM_V8));
-    assert_write_error(RawStateTransition::split(
+    assert_size_error(split_signed_part(&oversized, &TEST_PLATFORM_V8));
+    assert_size_error(RawStateTransition::split(
         &oversized,
         None,
         &TEST_PLATFORM_V8,

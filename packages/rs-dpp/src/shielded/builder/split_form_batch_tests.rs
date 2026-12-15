@@ -1315,7 +1315,7 @@ fn should_refuse_what_the_split_form_cannot_carry_before_proving() {
     ))
     .expect_err("no split form");
     assert!(
-        error.to_string().contains("split form is unavailable"),
+        matches!(error, ProtocolError::UnsupportedVersionMismatch { .. }),
         "{error}"
     );
     let error = block_on(build_split_token_mint_to_pool_group_confirmation(
@@ -1343,7 +1343,7 @@ fn should_refuse_what_the_split_form_cannot_carry_before_proving() {
     ))
     .expect_err("no split form");
     assert!(
-        error.to_string().contains("split form is unavailable"),
+        matches!(error, ProtocolError::UnsupportedVersionMismatch { .. }),
         "{error}"
     );
 
@@ -1907,7 +1907,7 @@ fn should_leave_the_transition_unchanged_when_split_signing_fails() {
     ))
     .expect_err("no split form to encode");
     assert!(
-        error.to_string().contains("split form is unavailable"),
+        matches!(error, ProtocolError::UnsupportedVersionMismatch { .. }),
         "{error}"
     );
     assert_eq!(transition, original);

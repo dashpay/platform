@@ -1010,7 +1010,7 @@ fn should_refuse_to_build_the_split_form_where_the_protocol_has_none() {
     )
     .expect_err("no split form at the latest network version");
     assert!(
-        error.to_string().contains("split form is unavailable"),
+        matches!(error, ProtocolError::UnsupportedVersionMismatch { .. }),
         "{error}"
     );
 }
