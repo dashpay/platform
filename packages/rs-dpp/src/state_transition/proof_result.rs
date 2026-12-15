@@ -23,6 +23,9 @@ use crate::voting::votes::Vote;
 use platform_value::Identifier;
 use std::collections::BTreeMap;
 
+mod batch;
+pub use batch::*;
+
 #[derive(Debug, PartialEq, strum::Display, derive_more::TryInto)]
 #[cfg_attr(
     feature = "serde-conversion",
@@ -218,6 +221,8 @@ pub enum StateTransitionProofResult {
     /// so the proof holds while the approval stands: one deleted because its member left the
     /// team no longer proves.
     VerifiedContractTeamActionSignature(Identifier, Identifier, GroupActionStatus),
+    /// Final state of the keys named by a multi-item batch, in wire order.
+    VerifiedBatchFinalState(VerifiedBatchFinalState),
 }
 
 /// The guarantee a verified state-transition proof establishes.
@@ -272,6 +277,12 @@ pub struct StateTransitionProofOutcome {
 impl StateTransitionProofOutcome {
     /// An outcome whose proof binds the execution of the transition.
     pub fn execution_proved(result: StateTransitionProofResult) -> Self {
+        if matches!(
+            result,
+            StateTransitionProofResult::VerifiedBatchFinalState(_)
+        ) {
+            return Self::affected_state(result);
+        }
         Self {
             guarantee: StateTransitionProofGuarantee::ExecutionProved,
             result,

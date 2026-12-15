@@ -12,7 +12,7 @@ use crate::query::masternode_yes_no_vote_query::MasternodeYesNoVoteDriveQuery;
 use crate::query::{
     IdentityBasedVoteDriveQuery, SingleDocumentDriveQuery, SingleDocumentDriveQueryContestedStatus,
 };
-use crate::verify::state_transition::state_transition_execution_path_queries::TryTransitionIntoPathQuery;
+use crate::util::common::batch_proof::{batch_item_query, merged_batch};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::config::moderation::ContractModerationList;
 use dpp::data_contract::config::v0::DataContractConfigGettersV0;
@@ -25,13 +25,7 @@ use dpp::state_transition::address_credit_withdrawal_transition::accessors::Addr
 use dpp::state_transition::address_funding_from_asset_lock_transition::accessors::AddressFundingFromAssetLockTransitionAccessorsV0;
 use dpp::state_transition::address_funds_transfer_transition::accessors::AddressFundsTransferTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
-use dpp::state_transition::batch_transition::batched_transition::document_transition::{
-    DocumentTransition, DocumentTransitionV0Methods,
-};
-use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
-use dpp::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
-use dpp::state_transition::batch_transition::document_create_transition::v0::v0_methods::DocumentCreateTransitionV0Methods;
 use dpp::state_transition::contract_fee_claim_transition::accessors::ContractFeeClaimTransitionAccessorsV0;
 use dpp::state_transition::contract_user_moderation_transition::accessors::ContractUserModerationTransitionAccessorsV0;
 use dpp::state_transition::contract_user_moderation_transition::ContractUserModerationAction;
@@ -122,6 +116,14 @@ impl Drive {
                 }
             }
             StateTransition::Batch(st) => {
+                // Protocol versions through 15 have no merged prover slot.
+                if let Some(batch) = merged_batch(st, platform_version)? {
+                    return self.prove_multi_item_batch_state_transition_v0(
+                        batch,
+                        transaction,
+                        platform_version,
+                    );
+                }
                 if st.transitions_len() > 1 {
                     return Ok(ProofCreationResult::new_with_error(
                         ProofError::InvalidTransition(
@@ -138,127 +140,36 @@ impl Drive {
                     ));
                 };
 
-                let owner_id = st.owner_id();
-
-                match transition {
-                    BatchedTransitionRef::Document(document_transition) => {
-                        let data_contract_id = document_transition.data_contract_id();
-
-                        let Some(contract_fetch_info) = self.get_contract_with_fetch_info(
-                            data_contract_id.to_buffer(),
-                            false,
-                            None,
-                            platform_version,
-                        )?
-                        else {
-                            return Err(Error::Proof(ProofError::UnknownContract(format!(
+                let id = transition.data_contract_id();
+                let Some(info) = self.get_contract_with_fetch_info(
+                    id.to_buffer(),
+                    false,
+                    None,
+                    platform_version,
+                )?
+                else {
+                    return match transition {
+                        BatchedTransitionRef::Document(_) => {
+                            Err(Error::Proof(ProofError::UnknownContract(format!(
                                 "unknown contract with id {} in document proving",
-                                data_contract_id
-                            ))));
-                        };
-
-                        let contract = &contract_fetch_info.contract;
-
-                        let document_type = contract
-                            .document_type_for_name(document_transition.document_type_name())
-                            .map_err(|e| {
-                                Error::Proof(ProofError::UnknownContract(format!(
-                                    "cannot fetch contract for document {} with id {}: {}",
-                                    document_transition.document_type_name(),
-                                    document_transition.data_contract_id(),
-                                    e
-                                )))
-                            })?;
-
-                        // indexOnly documents have no primary row to prove by
-                        // id: the executed transition is proven against the
-                        // entry its values produce under the proof index —
-                        // the same single-entry path query the verifier
-                        // rebuilds from the transition.
-                        let document_path_query = {
-                            use dpp::data_contract::document_type::accessors::DocumentTypeV2Getters;
-                            use dpp::state_transition::batch_transition::batched_transition::document_index_only_delete_transition::v0::v0_methods::DocumentIndexOnlyDeleteTransitionV0Methods;
-                            if document_type.index_only() {
-                                let values = match document_transition {
-                                    DocumentTransition::Create(create_transition) => {
-                                        create_transition.data().clone()
-                                    }
-                                    // The indexOnlyDelete kind always carries
-                                    // its values — no fallible access needed.
-                                    DocumentTransition::IndexOnlyDelete(delete_transition) => {
-                                        delete_transition.data().clone()
-                                    }
-                                    _ => {
-                                        return Ok(ProofCreationResult::new_with_error(
-                                            ProofError::InvalidTransition(
-                                                "indexOnly documents only support create and \
-                                                 indexOnlyDelete"
-                                                    .to_string(),
-                                            ),
-                                        ));
-                                    }
-                                };
-                                crate::query::index_only_synthesis::index_only_transition_entry_path_query(
-                                    contract.id(),
-                                    document_type,
-                                    &values,
-                                    owner_id,
-                                    platform_version,
-                                )?
-                            } else {
-                                let contested_status =
-                                    SingleDocumentDriveQueryContestedStatus::of_document_transition(
-                                        document_transition,
-                                    );
-
-                                let query = SingleDocumentDriveQuery {
-                                    contract_id: document_transition
-                                        .data_contract_id()
-                                        .into_buffer(),
-                                    document_type_name: document_transition
-                                        .document_type_name()
-                                        .clone(),
-                                    document_type_keeps_history: document_type
-                                        .documents_keep_history(),
-                                    document_id: document_transition.base().id().into_buffer(),
-                                    block_time_ms: None, //None because we want latest
-                                    contested_status,
-                                };
-
-                                let mut path_query =
-                                    query.construct_path_query(platform_version)?;
-                                path_query.query.limit = None;
-                                path_query
-                            }
-                        };
-
-                        document_path_query
+                                id
+                            ))))
+                        }
+                        BatchedTransitionRef::Token(_) => Ok(ProofCreationResult::new_with_error(
+                            ProofError::UnknownContract(format!(
+                                "unknown contract with id {} in token proving",
+                                id
+                            )),
+                        )),
+                    };
+                };
+                // The same singleton query and error channels are used at every shipped version.
+                match batch_item_query(transition, &info.contract, st.owner_id(), platform_version)
+                {
+                    Err(Error::Proof(error @ ProofError::InvalidTransition(_))) => {
+                        return Ok(ProofCreationResult::new_with_error(error))
                     }
-                    BatchedTransitionRef::Token(token_transition) => {
-                        let data_contract_id = token_transition.data_contract_id();
-
-                        let Some(contract_fetch_info) = self.get_contract_with_fetch_info(
-                            data_contract_id.to_buffer(),
-                            false,
-                            None,
-                            platform_version,
-                        )?
-                        else {
-                            return Ok(ProofCreationResult::new_with_error(
-                                ProofError::UnknownContract(format!(
-                                    "unknown contract with id {} in token proving",
-                                    data_contract_id
-                                )),
-                            ));
-                        };
-
-                        let contract = &contract_fetch_info.contract;
-                        token_transition.try_transition_into_path_query_with_contract(
-                            contract,
-                            owner_id,
-                            platform_version,
-                        )?
-                    }
+                    result => result?,
                 }
             }
             StateTransition::IdentityCreate(st) => Drive::full_identity_query(
