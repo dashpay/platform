@@ -663,16 +663,18 @@ mod tests {
         assert!(receive_address(handle, DEFAULT_KEY_TYPE).is_err());
 
         let refused = to_derive(handle, DEFAULT_KEY_TYPE).expect_err("no storage");
-        assert!(
-            message(&refused).contains("platform_p2pqkh_addresses"),
-            "{}",
-            message(&refused)
+        assert_eq!(
+            refused.code,
+            PlatformWalletFFIResultCode::ErrorP2pqkhAddressStorageUnsupported
         );
 
         let asked = AtomicUsize::new(0);
         let resolver = counting_resolver(&asked);
         let refused = derive(handle, DEFAULT_KEY_TYPE, resolver).expect_err("no storage");
-        assert!(message(&refused).contains("platform_p2pqkh_addresses"));
+        assert_eq!(
+            refused.code,
+            PlatformWalletFFIResultCode::ErrorP2pqkhAddressStorageUnsupported
+        );
         assert_eq!(asked.load(Ordering::SeqCst), 0, "the seed is not asked for");
         unsafe { rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver) };
 
