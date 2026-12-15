@@ -288,3 +288,119 @@ symmetric key alone cannot prove which party wrote a message. Keep any
 exchange identifier inside the application's authenticated ciphertext.
 Publishing it would let observers link uses of the same exchange. These
 client conventions require independent cryptographic review before deployment.
+
+## Private documents through an exchange
+
+Two identities that share an exchange write each other private documents of
+any private type under its application keys. This is version 2 of the private
+document envelope. No identity key is used per entry, and one exchange serves a
+pair in both directions and for every contract and type: the application key
+takes the contract, the type and the writer. The `dash-sdk` module
+`private_document_exchange` seals and reads these entries; it takes the
+exchange's secret and ID from the caller, never a private key.
+
+### Entry layout, version 2
+
+An entry of a private type whose `entrySize` is `E` bytes is
+
+| Offset | Length | Field |
+| --- | --- | --- |
+| 0 | 16 | `tag`, in clear |
+| 16 | 16 | `salt`, in clear, 16 fresh random bytes |
+| 32 | `E - 32` | ChaCha20-Poly1305(`k`, nonce 0, `aad`, plaintext), with its 16-byte tag |
+
+```text
+use   = the application key above, for the document's contract, type and writer
+tag   = H("Dash/PrivDoc/v2/tag" || use || u64le(counter))[..16]
+k     = H("Dash/PrivDoc/v2/key" || use || u64le(counter) || salt)
+aad   = "Dash/PrivDoc/v2" || u8(bucket) || tag || salt
+```
+
+`counter` is the writer's: one per entry it writes under that application
+key, from 0. `bucket` is the bucket of the type's store the entry is appended
+to, 0 for a type without buckets. The plaintext, `E - 48` bytes, is a version
+byte `2`, the payload length as a two-byte little-endian integer, the payload
+(the type's properties, encoded as version 1 encodes them) and zero padding.
+The overhead is 51 bytes: an entry of `E` bytes holds a payload of up to
+`E - 51`.
+
+The application key binds the exchange, the contract, the type and the
+writer; the counter is bound through the tag and `k`; the authentication
+covers the clear tag, salt and bucket and the whole plaintext. A reader
+rejects a version other than `2`, a payload length past the plaintext, and
+nonzero padding. An entry copied to another bucket, type, contract or
+exchange does not open.
+
+### Reading
+
+A reader recognises an entry by its tag, with no trial decryption. For each
+writer it follows under each exchange, it keeps the tags of the counters it
+expects:
+
+- 32 counters past the highest it has opened from that writer
+  (`PRIVATE_DOCUMENT_EXCHANGE_LOOKAHEAD`), and counters 0 to 31 before it has
+  opened any. This is part of the convention: writers and readers must agree
+  on it.
+- 32 counters up to and including the highest it has opened
+  (`PRIVATE_DOCUMENT_EXCHANGE_TRAILING`), whether opened already or not.
+
+A counter moves only on an entry that authenticates. An entry whose first 16
+bytes copy an expected tag but that does not open changes nothing: the tag
+stays expected, and the entry is tried as version 1 or passed over. A tag
+stays expected after it is matched, while its counter is in range, so a second
+entry under one counter opens too, before or after the range has moved past
+it. An entry outside the range is not recognised.
+
+An entry that does not open is not the reader's and is passed over, never an
+error; only a local failure is one. Neither version has a marker in clear, so
+version 1 and version 2 entries share a store and an observer cannot tell them
+apart. A reader tries version 2 by the tag, and version 1 only for identities
+that still hold the keys it needs.
+
+Anyone can copy an entry's bytes and append them again. A copy in the same
+bucket authenticates, so a reader ignores an entry byte-identical to one it
+has already opened from that bucket. A copy in another bucket does not
+authenticate.
+
+### Writing
+
+Read the type's store to the current height first, and take the highest
+counter seen from your identity under that application key plus one, or 0.
+Use a fresh salt for every entry, a retry included.
+
+Two devices of one identity that write at once can take the same counter.
+The salts keep each key to one use, so nothing is exposed, but the two
+entries carry the same clear tag, which shows anyone that they belong
+together. Nothing in either links them to an identity or to other entries.
+The rule above avoids it. A writer that skips counters loses its later
+entries for a reader until the reader opens one closer, so a writer never
+takes more than the highest seen plus one.
+
+### What an exchange does not protect
+
+There is no forward secrecy. Whoever learns an exchange's secret reads every
+document keyed by it, past and future, of every contract and type. Writing a
+new exchange is the remedy, and when to rotate is the wallet's policy: when the
+recipient's key the exchange was written to is disabled or expires, when a
+compromise is suspected, or by its own schedule. Documents keyed by the old
+exchange stay readable to both parties.
+
+### Vectors
+
+Both use a shared secret of 32 × `0x11`, its exchange ID, a contract ID of
+32 × `0x77` and a writer ID of 32 × `0x22`.
+
+| Input | Type without buckets | Bucketed type |
+| --- | --- | --- |
+| Document type | `note` | `mail` |
+| Counter | 0 | 5 |
+| Salt | 16 × `0x33` | 16 × `0x44` |
+| Bucket | 0 | 108 |
+| Entry size | 128 | 384 |
+| Payload | `hello` (5 bytes) | 290 × `0x55` |
+
+| Output | Type without buckets | Bucketed type |
+| --- | --- | --- |
+| Application key | `1d116486e5d802e911b7ede2b2cfc627ccfd6d22e5f72d0873c72b559bb2c232` | `93c71336d62caa428941dc4228b4d5883f5c094d4c7f3189e016cfe4fec8158e` |
+| Tag | `2aa3c95300f765e34b7441e78ea86719` | `590fe1bf97f1ecf050afeee1de1a54a6` |
+| SHA-256 of the entry | `f86e49851f59574f909a83a12f6f481ae7370bdbaf162ff9b4a856417d8bb003` | `347bb85514b00fbc8d05af4c51627ae76618c4c91c39a84ae57ea1f8aa8be08d` |

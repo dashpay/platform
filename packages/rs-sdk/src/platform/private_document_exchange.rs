@@ -1,0 +1,891 @@
+//! Private documents keyed by a key exchange: version 2 of the private document envelope
+//! (`platform_encryption`'s `private_document_exchange`).
+//!
+//! Two identities that share a key exchange write each other private documents of any private
+//! type under the exchange's use key for that contract, type and writer. One exchange serves a
+//! pair in both directions and for every type; no identity key is used per entry, and the
+//! caller hands over the exchange's secret and id ([`ExchangeSecret`]), never a private key.
+//!
+//! - Writing: [`seal_private_document_with_exchange`] checks the properties against the type and
+//!   seals one entry for one bucket of its store, at the writer's next counter
+//!   ([`ExchangeDocumentReader::next_counter`] of the writer's own channel).
+//! - Reading: an [`ExchangeDocumentReader`] holds, for each writer it follows under each
+//!   exchange (a channel), the tags of the counters it expects, and opens an entry only when
+//!   its first bytes are one of them, with no trial decryption. An entry that does not open is
+//!   not the reader's and is passed over ([`ExchangeEntryOutcome::NotMine`]), never an error.
+//!
+//! The reader's rules:
+//! - It expects, per channel, [`PRIVATE_DOCUMENT_EXCHANGE_LOOKAHEAD`] counters past the highest
+//!   it has opened (from 0 before any) and [`PRIVATE_DOCUMENT_EXCHANGE_TRAILING`] up to and
+//!   including it. An entry outside that range is not recognised: one behind it is from a writer
+//!   that did not read the store before writing, one ahead of it from a writer that skipped
+//!   counters, and neither happens to a writer that takes the highest counter it has seen plus
+//!   one after reading the type's store to the current height.
+//! - A counter moves only on an entry that opens. An entry that copies a tag but does not open
+//!   changes nothing: the tag stays expected.
+//! - A tag stays expected after it is matched, as long as its counter is in range: a second
+//!   entry under one counter (another device of the writer, which used it too, with another
+//!   salt) opens as well, before or after the range has moved past it.
+//! - A byte-identical entry the reader has opened before is a copy, appended again by anyone
+//!   who read the first one, and is ignored ([`ExchangeEntryOutcome::Duplicate`]). A copy into
+//!   another bucket does not open: the bucket is authenticated.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt;
+use std::ops::Range;
+
+use dpp::dashcore::hashes::sha256;
+use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::document_type::accessors::DocumentTypeV2Getters;
+use dpp::data_contract::document_type::encode_private_document_payload;
+use dpp::data_contract::DataContract;
+use dpp::platform_value::{BinaryData, Identifier, Value};
+use dpp::version::PlatformVersion;
+use platform_encryption::{
+    key_exchange_use_key, open_private_document_exchange_entry,
+    private_document_exchange_entry_tag, private_document_exchange_tag,
+    seal_private_document_exchange_entry, KEY_EXCHANGE_SHARED_SECRET_LEN,
+    PRIVATE_DOCUMENT_EXCHANGE_LOOKAHEAD, PRIVATE_DOCUMENT_EXCHANGE_OVERHEAD_LEN,
+    PRIVATE_DOCUMENT_EXCHANGE_SALT_LEN, PRIVATE_DOCUMENT_EXCHANGE_TAG_LEN,
+    PRIVATE_DOCUMENT_EXCHANGE_TRAILING,
+};
+use zeroize::Zeroizing;
+
+#[cfg(feature = "key-exchange-contract")]
+use crate::platform::key_exchange::KeyExchange;
+use crate::platform::private_document_scan::validate_private_document_properties;
+use crate::platform::private_document_seal::PrivateDocumentSealError;
+
+/// A key exchange's secret and id, borrowed from the caller, which opened the exchange: all a
+/// document keyed by it needs. Neither is printed: the secret reads every document of the
+/// exchange, and the id links them.
+#[derive(Clone, Copy)]
+pub struct ExchangeSecret<'a> {
+    /// The exchange's shared secret.
+    pub shared_secret: &'a [u8; KEY_EXCHANGE_SHARED_SECRET_LEN],
+    /// The exchange's id, derived from the secret (`platform_encryption::key_exchange_id`).
+    pub exchange_id: &'a [u8; 32],
+}
+
+impl fmt::Debug for ExchangeSecret<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExchangeSecret").finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "key-exchange-contract")]
+impl<'a> From<&'a KeyExchange> for ExchangeSecret<'a> {
+    fn from(exchange: &'a KeyExchange) -> Self {
+        Self {
+            shared_secret: &exchange.shared_secret,
+            exchange_id: &exchange.exchange_id,
+        }
+    }
+}
+
+/// The use key of `exchange` for the documents of `document_type_name` of `contract_id` that
+/// `writer_id` writes (`platform_encryption::key_exchange_use_key`). Wiped on drop.
+fn use_key(
+    exchange: ExchangeSecret,
+    contract_id: &[u8; 32],
+    document_type_name: &str,
+    writer_id: &Identifier,
+) -> Zeroizing<[u8; 32]> {
+    Zeroizing::new(key_exchange_use_key(
+        exchange.shared_secret,
+        exchange.exchange_id,
+        contract_id,
+        document_type_name,
+        writer_id.as_bytes(),
+    ))
+}
+
+/// One entry to write under an exchange.
+pub struct ExchangeDocumentRequest<'a> {
+    /// The contract declaring the private type.
+    pub contract: &'a DataContract,
+    /// The private type's name.
+    pub document_type_name: &'a str,
+    /// The bucket of the type's store the entry is appended to: 0 for a type without buckets.
+    pub bucket: u16,
+    /// The writing identity, one of the exchange's two parties.
+    pub writer_id: Identifier,
+    /// The writer's counter for this entry: the highest it has seen of its own under this
+    /// exchange, type and contract, plus one, after reading the type's store to the current
+    /// height (0 for its first).
+    pub counter: u64,
+    /// The entry's properties, checked against the type's schema.
+    pub properties: &'a BTreeMap<String, Value>,
+}
+
+impl fmt::Debug for ExchangeDocumentRequest<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExchangeDocumentRequest")
+            .field("contract_id", &self.contract.id())
+            .field("document_type_name", &self.document_type_name)
+            .field("bucket", &self.bucket)
+            .field("writer_id", &self.writer_id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Why an entry under an exchange was not sealed. Every refusal is of the request; nothing is
+/// a local failure.
+#[derive(Debug, thiserror::Error)]
+pub enum ExchangeDocumentSealError {
+    /// The type or the properties, refused as a version 1 entry's are: an unknown type, a type
+    /// that is not private, properties the schema refuses or a payload the entry does not hold.
+    #[error(transparent)]
+    Request(#[from] PrivateDocumentSealError),
+    /// The bucket is not one of the type's store.
+    #[error(
+        "bucket {bucket} is not one of the {buckets} buckets of private type \
+         \"{document_type_name}\""
+    )]
+    BucketOutOfRange {
+        /// The type.
+        document_type_name: String,
+        /// The bucket asked for.
+        bucket: u16,
+        /// How many buckets the type has.
+        buckets: u16,
+    },
+}
+
+/// Seals `request` into one entry of its type's store, of the type's entry size, keyed by
+/// `exchange` (the exchange's use key for the type and the writer, at the request's counter).
+/// `salt` must be 16 fresh random bytes for every entry, never reused, not even on a retry.
+pub fn seal_private_document_with_exchange(
+    request: &ExchangeDocumentRequest,
+    exchange: ExchangeSecret,
+    salt: &[u8; PRIVATE_DOCUMENT_EXCHANGE_SALT_LEN],
+    platform_version: &PlatformVersion,
+) -> Result<BinaryData, ExchangeDocumentSealError> {
+    let contract_id = request.contract.id();
+    let document_type_name = || request.document_type_name.to_string();
+    let document_type = request
+        .contract
+        .document_type_for_name(request.document_type_name)
+        .map_err(|error| PrivateDocumentSealError::UnknownDocumentType {
+            contract_id,
+            document_type_name: document_type_name(),
+            reason: error.to_string(),
+        })?;
+    let config =
+        document_type
+            .private_document()
+            .ok_or_else(|| PrivateDocumentSealError::NotPrivate {
+                contract_id,
+                document_type_name: document_type_name(),
+            })?;
+    let entry_size = config.entry_size() as usize;
+    let bucket = u8::try_from(request.bucket)
+        .ok()
+        .filter(|bucket| u16::from(*bucket) < config.buckets())
+        .ok_or_else(|| ExchangeDocumentSealError::BucketOutOfRange {
+            document_type_name: document_type_name(),
+            bucket: request.bucket,
+            buckets: config.buckets(),
+        })?;
+    validate_private_document_properties(
+        request.contract,
+        request.document_type_name,
+        request.properties,
+        platform_version,
+    )
+    .map_err(|reason| PrivateDocumentSealError::InvalidProperties {
+        document_type_name: document_type_name(),
+        reason,
+    })?;
+    let payload = Zeroizing::new(
+        encode_private_document_payload(document_type, request.properties.clone()).map_err(
+            |source| PrivateDocumentSealError::PayloadEncoding {
+                document_type_name: document_type_name(),
+                source: Box::new(source),
+            },
+        )?,
+    );
+    let capacity = entry_size.saturating_sub(PRIVATE_DOCUMENT_EXCHANGE_OVERHEAD_LEN);
+    if payload.len() > capacity {
+        return Err(PrivateDocumentSealError::PayloadTooLarge {
+            document_type_name: document_type_name(),
+            payload_len: payload.len(),
+            entry_size,
+            capacity,
+        }
+        .into());
+    }
+    let key = use_key(
+        exchange,
+        contract_id.as_bytes(),
+        request.document_type_name,
+        &request.writer_id,
+    );
+    let entry = seal_private_document_exchange_entry(
+        &key,
+        request.counter,
+        salt,
+        bucket,
+        entry_size,
+        &payload,
+    )
+    .map_err(|_| PrivateDocumentSealError::PayloadTooLarge {
+        document_type_name: document_type_name(),
+        payload_len: payload.len(),
+        entry_size,
+        capacity,
+    })?;
+    Ok(BinaryData::new(entry))
+}
+
+/// A writer an [`ExchangeDocumentReader`] follows under one exchange.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ExchangeChannelId(usize);
+
+/// How an entry read by an [`ExchangeDocumentReader`] came out.
+pub enum ExchangeEntryOutcome {
+    /// The entry opened: written by the channel's writer at `counter`. Its payload is the
+    /// type's properties, encoded (`private_document_scan::read_private_document_payload`
+    /// decodes and checks them). Wiped on drop.
+    Opened {
+        /// The channel it was written in.
+        channel: ExchangeChannelId,
+        /// The writer's counter.
+        counter: u64,
+        /// The payload.
+        payload: Zeroizing<Vec<u8>>,
+    },
+    /// A byte-identical copy of an entry the reader has opened, appended again: ignored.
+    Duplicate {
+        /// The channel the original was written in.
+        channel: ExchangeChannelId,
+    },
+    /// Not an entry of a channel the reader follows, at a counter it expects, or not one that
+    /// opens there: passed over. Nothing changed.
+    NotMine,
+}
+
+impl fmt::Debug for ExchangeEntryOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The counter is an input of the entry's tag, so it is no more printed than the key
+        match self {
+            Self::Opened { channel, .. } => f
+                .debug_struct("Opened")
+                .field("channel", channel)
+                .finish_non_exhaustive(),
+            Self::Duplicate { channel } => f
+                .debug_struct("Duplicate")
+                .field("channel", channel)
+                .finish(),
+            Self::NotMine => f.write_str("NotMine"),
+        }
+    }
+}
+
+/// One writer's entries under one exchange, as a reader follows them.
+struct Channel {
+    use_key: Zeroizing<[u8; 32]>,
+    highest_opened: Option<u64>,
+    /// The SHA-256 of each entry opened, with its bucket, by counter, for the counters still
+    /// expected.
+    opened: BTreeMap<u64, BTreeSet<[u8; 32]>>,
+}
+
+impl Channel {
+    /// The counters expected: [`PRIVATE_DOCUMENT_EXCHANGE_LOOKAHEAD`] past the highest opened
+    /// (from 0 before any) and [`PRIVATE_DOCUMENT_EXCHANGE_TRAILING`] up to and including it.
+    fn expected(&self) -> Range<u64> {
+        match self.highest_opened {
+            None => 0..PRIVATE_DOCUMENT_EXCHANGE_LOOKAHEAD,
+            Some(highest) => {
+                let next = highest.saturating_add(1);
+                next.saturating_sub(PRIVATE_DOCUMENT_EXCHANGE_TRAILING)
+                    ..next.saturating_add(PRIVATE_DOCUMENT_EXCHANGE_LOOKAHEAD)
+            }
+        }
+    }
+}
+
+/// Reads the entries of one private type, of one contract, that the writers it follows wrote
+/// under their exchanges, by their tags (see the module's rules). A reader restored from what a
+/// wallet kept is given each channel's highest counter opened again
+/// ([`Self::add_channel`]); a reader that starts over reads the store from its start.
+pub struct ExchangeDocumentReader {
+    contract_id: [u8; 32],
+    document_type_name: String,
+    channels: Vec<Channel>,
+    tags: HashMap<[u8; PRIVATE_DOCUMENT_EXCHANGE_TAG_LEN], (usize, u64)>,
+}
+
+impl fmt::Debug for ExchangeDocumentReader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExchangeDocumentReader")
+            .field("document_type_name", &self.document_type_name)
+            .field("channels", &self.channels.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl ExchangeDocumentReader {
+    /// A reader of the private type `document_type_name` of `contract_id`, following no writer
+    /// yet.
+    pub fn new(contract_id: Identifier, document_type_name: &str) -> Self {
+        Self {
+            contract_id: contract_id.to_buffer(),
+            document_type_name: document_type_name.to_string(),
+            channels: Vec::new(),
+            tags: HashMap::new(),
+        }
+    }
+
+    /// Follows the entries `writer_id` writes under `exchange`: the counterparty's to read
+    /// them, the reader's own identity's to find its own (and its next counter). `highest_opened`
+    /// is the highest counter of them already opened, as kept from an earlier read, `None` for
+    /// none. Only the channel's use key is kept, not the exchange's secret.
+    pub fn add_channel(
+        &mut self,
+        exchange: ExchangeSecret,
+        writer_id: &Identifier,
+        highest_opened: Option<u64>,
+    ) -> ExchangeChannelId {
+        let index = self.channels.len();
+        self.channels.push(Channel {
+            use_key: use_key(
+                exchange,
+                &self.contract_id,
+                &self.document_type_name,
+                writer_id,
+            ),
+            highest_opened,
+            opened: BTreeMap::new(),
+        });
+        self.expect(index, 0..0);
+        ExchangeChannelId(index)
+    }
+
+    /// The highest counter opened in `channel`, `None` before any.
+    pub fn highest_opened(&self, channel: ExchangeChannelId) -> Option<u64> {
+        self.channels
+            .get(channel.0)
+            .and_then(|channel| channel.highest_opened)
+    }
+
+    /// The counter the writer of `channel` takes for its next entry: the highest opened plus
+    /// one, 0 before any. Right only once the type's store has been read to the current height.
+    pub fn next_counter(&self, channel: ExchangeChannelId) -> u64 {
+        self.highest_opened(channel)
+            .map_or(0, |highest| highest.saturating_add(1))
+    }
+
+    /// Updates the tags of the channel at `index` from the counters `before` to those it
+    /// expects now, and drops the record of entries opened at counters no longer expected.
+    fn expect(&mut self, index: usize, before: Range<u64>) {
+        let Some(channel) = self.channels.get_mut(index) else {
+            return;
+        };
+        let now = channel.expected();
+        for counter in before.clone().filter(|counter| !now.contains(counter)) {
+            self.tags
+                .remove(&private_document_exchange_tag(&channel.use_key, counter));
+        }
+        for counter in now.clone().filter(|counter| !before.contains(counter)) {
+            self.tags.insert(
+                private_document_exchange_tag(&channel.use_key, counter),
+                (index, counter),
+            );
+        }
+        channel.opened.retain(|counter, _| now.contains(counter));
+    }
+
+    /// Reads `entry`, read from the type's store at `bucket` (0 for a type without buckets).
+    pub fn open_entry(&mut self, bucket: u16, entry: &[u8]) -> ExchangeEntryOutcome {
+        let Ok(bucket) = u8::try_from(bucket) else {
+            return ExchangeEntryOutcome::NotMine;
+        };
+        let Some(tag) = private_document_exchange_entry_tag(entry) else {
+            return ExchangeEntryOutcome::NotMine;
+        };
+        let Some(&(index, counter)) = self.tags.get(&tag) else {
+            return ExchangeEntryOutcome::NotMine;
+        };
+        let Some(channel) = self.channels.get_mut(index) else {
+            return ExchangeEntryOutcome::NotMine;
+        };
+        // A copy is one of the same bytes in the same bucket; one in another bucket goes on to
+        // the authentication, which the bucket is part of
+        let digest = {
+            let mut bytes = Vec::with_capacity(1 + entry.len());
+            bytes.push(bucket);
+            bytes.extend_from_slice(entry);
+            sha256::Hash::hash(&bytes).to_byte_array()
+        };
+        if channel
+            .opened
+            .get(&counter)
+            .is_some_and(|opened| opened.contains(&digest))
+        {
+            return ExchangeEntryOutcome::Duplicate {
+                channel: ExchangeChannelId(index),
+            };
+        }
+        let Some(payload) =
+            open_private_document_exchange_entry(&channel.use_key, counter, bucket, entry)
+        else {
+            return ExchangeEntryOutcome::NotMine;
+        };
+        channel.opened.entry(counter).or_default().insert(digest);
+        if channel
+            .highest_opened
+            .is_none_or(|highest| counter > highest)
+        {
+            let before = channel.expected();
+            channel.highest_opened = Some(counter);
+            self.expect(index, before);
+        }
+        ExchangeEntryOutcome::Opened {
+            channel: ExchangeChannelId(index),
+            counter,
+            payload,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::private_document_scan::read_private_document_payload;
+    use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
+    use dpp::platform_value::platform_value;
+    use dpp::platform_value::string_encoding::Encoding;
+    use platform_encryption::key_exchange_id;
+
+    const CONTRACT_ID: [u8; 32] = [7; 32];
+    const SECRET: [u8; 32] = [0x11; 32];
+    const ALICE: [u8; 32] = [0xA1; 32];
+    const BOB: [u8; 32] = [0xB2; 32];
+
+    /// A contract with the private type `note` (no buckets) and the bucketed private type
+    /// `mail` (4 buckets), each holding a required `text` of at most 80 characters.
+    fn contract() -> DataContract {
+        let note = |private: Value| {
+            platform_value!({
+                "type": "object",
+                "private": private,
+                "documentsMutable": false,
+                "canBeDeleted": false,
+                "properties": {
+                    "text": { "type": "string", "minLength": 1, "maxLength": 80, "position": 0 }
+                },
+                "required": ["text"],
+                "additionalProperties": false
+            })
+        };
+        DataContract::from_value(
+            platform_value!({
+                "$formatVersion": "1",
+                "id": Identifier::from(CONTRACT_ID).to_string(Encoding::Base58),
+                "ownerId": Identifier::from([8; 32]).to_string(Encoding::Base58),
+                "version": 1,
+                "documentSchemas": {
+                    "note": note(platform_value!({ "entrySize": 160 })),
+                    "mail": note(platform_value!({ "entrySize": 160, "buckets": 4 })),
+                }
+            }),
+            true,
+            PlatformVersion::latest(),
+        )
+        .expect("the contract registers")
+    }
+
+    fn exchange_id() -> [u8; 32] {
+        key_exchange_id(&SECRET)
+    }
+
+    fn text(value: &str) -> BTreeMap<String, Value> {
+        BTreeMap::from([("text".to_string(), Value::Text(value.to_string()))])
+    }
+
+    fn seal(
+        contract: &DataContract,
+        type_name: &str,
+        bucket: u16,
+        writer: [u8; 32],
+        counter: u64,
+        salt: u8,
+        value: &str,
+    ) -> Vec<u8> {
+        let id = exchange_id();
+        seal_private_document_with_exchange(
+            &ExchangeDocumentRequest {
+                contract,
+                document_type_name: type_name,
+                bucket,
+                writer_id: Identifier::new(writer),
+                counter,
+                properties: &text(value),
+            },
+            ExchangeSecret {
+                shared_secret: &SECRET,
+                exchange_id: &id,
+            },
+            &[salt; 16],
+            PlatformVersion::latest(),
+        )
+        .expect("sealed")
+        .to_vec()
+    }
+
+    /// A reader of `type_name` following Alice's entries, as Bob does.
+    fn bobs_reader(
+        contract: &DataContract,
+        type_name: &str,
+    ) -> (ExchangeDocumentReader, ExchangeChannelId) {
+        let id = exchange_id();
+        let mut reader = ExchangeDocumentReader::new(contract.id(), type_name);
+        let alice = reader.add_channel(
+            ExchangeSecret {
+                shared_secret: &SECRET,
+                exchange_id: &id,
+            },
+            &Identifier::new(ALICE),
+            None,
+        );
+        (reader, alice)
+    }
+
+    fn opened(outcome: ExchangeEntryOutcome) -> (u64, String) {
+        let ExchangeEntryOutcome::Opened {
+            counter, payload, ..
+        } = outcome
+        else {
+            panic!("expected the entry to open, got {outcome:?}");
+        };
+        let properties =
+            read_private_document_payload(&contract(), "note", &payload, PlatformVersion::latest())
+                .expect("the type's properties");
+        let Some(Value::Text(text)) = properties.get("text") else {
+            panic!("a text");
+        };
+        (counter, text.clone())
+    }
+
+    /// An entry Alice seals under the exchange opens for Bob's reader, in a type without
+    /// buckets and in a bucketed one, and only from the bucket it was sealed for.
+    #[test]
+    fn should_seal_and_open_an_entry_through_an_exchange() {
+        let contract = contract();
+        let entry = seal(&contract, "note", 0, ALICE, 0, 1, "hello");
+        assert_eq!(entry.len(), 160);
+        let (mut reader, alice) = bobs_reader(&contract, "note");
+        let outcome = reader.open_entry(0, &entry);
+        assert!(
+            matches!(&outcome, ExchangeEntryOutcome::Opened { channel, .. } if *channel == alice)
+        );
+        assert_eq!(opened(outcome), (0, "hello".to_string()));
+        assert_eq!(reader.next_counter(alice), 1);
+
+        let mail = seal(&contract, "mail", 3, ALICE, 0, 1, "hello");
+        let (mut reader, _) = bobs_reader(&contract, "mail");
+        assert!(matches!(
+            reader.open_entry(2, &mail),
+            ExchangeEntryOutcome::NotMine
+        ));
+        assert!(matches!(
+            reader.open_entry(3, &mail),
+            ExchangeEntryOutcome::Opened { counter: 0, .. }
+        ));
+    }
+
+    /// A bucket the type does not have is refused before anything is sealed, and so are
+    /// properties its schema refuses, a type that is not private and an unknown type.
+    #[test]
+    fn should_refuse_a_bucket_or_properties_the_type_does_not_take() {
+        let contract = contract();
+        let id = exchange_id();
+        let exchange = ExchangeSecret {
+            shared_secret: &SECRET,
+            exchange_id: &id,
+        };
+        let request = |type_name, bucket, properties| ExchangeDocumentRequest {
+            contract: &contract,
+            document_type_name: type_name,
+            bucket,
+            writer_id: Identifier::new(ALICE),
+            counter: 0,
+            properties,
+        };
+        let seal = |request: &ExchangeDocumentRequest| {
+            seal_private_document_with_exchange(
+                request,
+                exchange,
+                &[1; 16],
+                PlatformVersion::latest(),
+            )
+        };
+        let hello = text("hello");
+        let too_long = text(&"x".repeat(81));
+        assert!(matches!(
+            seal(&request("mail", 4, &hello)),
+            Err(ExchangeDocumentSealError::BucketOutOfRange {
+                bucket: 4,
+                buckets: 4,
+                ..
+            })
+        ));
+        assert!(matches!(
+            seal(&request("note", 1, &hello)),
+            Err(ExchangeDocumentSealError::BucketOutOfRange {
+                bucket: 1,
+                buckets: 1,
+                ..
+            })
+        ));
+        assert!(matches!(
+            seal(&request("note", 0, &too_long)),
+            Err(ExchangeDocumentSealError::Request(
+                PrivateDocumentSealError::InvalidProperties { .. }
+            ))
+        ));
+        assert!(matches!(
+            seal(&request("missing", 0, &hello)),
+            Err(ExchangeDocumentSealError::Request(
+                PrivateDocumentSealError::UnknownDocumentType { .. }
+            ))
+        ));
+    }
+
+    /// A byte-identical copy of an entry, appended again to the same bucket by anyone, is a
+    /// duplicate and changes nothing; a copy into another bucket does not open.
+    #[test]
+    fn should_ignore_a_copy_of_an_entry_already_opened() {
+        let contract = contract();
+        let entry = seal(&contract, "mail", 1, ALICE, 0, 1, "hello");
+        let (mut reader, alice) = bobs_reader(&contract, "mail");
+        assert!(matches!(
+            reader.open_entry(1, &entry),
+            ExchangeEntryOutcome::Opened { .. }
+        ));
+        assert!(matches!(
+            reader.open_entry(1, &entry),
+            ExchangeEntryOutcome::Duplicate { channel } if channel == alice
+        ));
+        assert!(matches!(
+            reader.open_entry(2, &entry),
+            ExchangeEntryOutcome::NotMine
+        ));
+        assert_eq!(reader.highest_opened(alice), Some(0));
+    }
+
+    /// Two entries under one counter with different salts (two devices of Alice) both open, in
+    /// either order, and the second still opens after the expected range has moved past the
+    /// counter, while it trails within the trailing range.
+    #[test]
+    fn should_open_two_entries_of_one_counter_in_either_order_and_after_the_window_moved() {
+        let contract = contract();
+        let first = seal(&contract, "note", 0, ALICE, 4, 1, "first");
+        let second = seal(&contract, "note", 0, ALICE, 4, 2, "second");
+        for order in [[&first, &second], [&second, &first]] {
+            let (mut reader, _) = bobs_reader(&contract, "note");
+            assert!(matches!(
+                reader.open_entry(0, order[0]),
+                ExchangeEntryOutcome::Opened { counter: 4, .. }
+            ));
+            assert!(matches!(
+                reader.open_entry(0, order[1]),
+                ExchangeEntryOutcome::Opened { counter: 4, .. }
+            ));
+        }
+
+        let (mut reader, alice) = bobs_reader(&contract, "note");
+        assert!(matches!(
+            reader.open_entry(0, &first),
+            ExchangeEntryOutcome::Opened { .. }
+        ));
+        let later = seal(&contract, "note", 0, ALICE, 20, 3, "later");
+        assert!(matches!(
+            reader.open_entry(0, &later),
+            ExchangeEntryOutcome::Opened { counter: 20, .. }
+        ));
+        assert_eq!(reader.highest_opened(alice), Some(20));
+        assert!(matches!(
+            reader.open_entry(0, &second),
+            ExchangeEntryOutcome::Opened { counter: 4, .. }
+        ));
+        // Neither moves the highest counter back
+        assert_eq!(reader.highest_opened(alice), Some(20));
+    }
+
+    /// The expected range: before any entry, counters 0 to LOOKAHEAD - 1; after counter c,
+    /// c + 1 - TRAILING to c + LOOKAHEAD. An entry past the range, or behind it, is not
+    /// recognised.
+    #[test]
+    fn should_expect_the_lookahead_past_the_highest_counter_and_the_trailing_range() {
+        let contract = contract();
+        let (mut reader, alice) = bobs_reader(&contract, "note");
+        let too_far = seal(
+            &contract,
+            "note",
+            0,
+            ALICE,
+            PRIVATE_DOCUMENT_EXCHANGE_LOOKAHEAD,
+            1,
+            "far",
+        );
+        assert!(matches!(
+            reader.open_entry(0, &too_far),
+            ExchangeEntryOutcome::NotMine
+        ));
+        let last_expected = seal(
+            &contract,
+            "note",
+            0,
+            ALICE,
+            PRIVATE_DOCUMENT_EXCHANGE_LOOKAHEAD - 1,
+            1,
+            "edge",
+        );
+        assert!(matches!(
+            reader.open_entry(0, &last_expected),
+            ExchangeEntryOutcome::Opened { .. }
+        ));
+        // Now the one that was too far is next
+        assert!(matches!(
+            reader.open_entry(0, &too_far),
+            ExchangeEntryOutcome::Opened { .. }
+        ));
+        let highest = PRIVATE_DOCUMENT_EXCHANGE_LOOKAHEAD;
+        assert_eq!(reader.highest_opened(alice), Some(highest));
+        let behind = seal(
+            &contract,
+            "note",
+            0,
+            ALICE,
+            highest + 1 - PRIVATE_DOCUMENT_EXCHANGE_TRAILING - 1,
+            1,
+            "behind",
+        );
+        assert!(matches!(
+            reader.open_entry(0, &behind),
+            ExchangeEntryOutcome::NotMine
+        ));
+        let trailing = seal(
+            &contract,
+            "note",
+            0,
+            ALICE,
+            highest + 1 - PRIVATE_DOCUMENT_EXCHANGE_TRAILING,
+            1,
+            "trailing",
+        );
+        assert!(matches!(
+            reader.open_entry(0, &trailing),
+            ExchangeEntryOutcome::Opened { .. }
+        ));
+    }
+
+    /// An entry that copies an expected tag but does not authenticate changes nothing: it is
+    /// passed over, no counter moves and the tag stays expected, so the real entry still opens.
+    #[test]
+    fn should_move_no_counter_on_an_entry_that_does_not_authenticate() {
+        let contract = contract();
+        let real = seal(&contract, "note", 0, ALICE, 0, 1, "real");
+        let mut forged = real.clone();
+        let last = forged.len() - 1;
+        forged[last] ^= 1;
+        let (mut reader, alice) = bobs_reader(&contract, "note");
+        assert!(matches!(
+            reader.open_entry(0, &forged),
+            ExchangeEntryOutcome::NotMine
+        ));
+        assert_eq!(reader.highest_opened(alice), None);
+        assert_eq!(reader.next_counter(alice), 0);
+        assert!(matches!(
+            reader.open_entry(0, &real),
+            ExchangeEntryOutcome::Opened { counter: 0, .. }
+        ));
+        // An entry of another writer, or of no writer at all, is passed over too
+        let bobs = seal(&contract, "note", 0, BOB, 0, 1, "bob's");
+        assert!(matches!(
+            reader.open_entry(0, &bobs),
+            ExchangeEntryOutcome::NotMine
+        ));
+        assert!(matches!(
+            reader.open_entry(0, &[0u8; 160]),
+            ExchangeEntryOutcome::NotMine
+        ));
+        assert!(matches!(
+            reader.open_entry(0, &[0u8; 10]),
+            ExchangeEntryOutcome::NotMine
+        ));
+    }
+
+    /// A reader restored with a channel's highest counter expects from there on, and gives the
+    /// writer's next counter from it.
+    #[test]
+    fn should_restore_a_channel_from_its_highest_counter() {
+        let contract = contract();
+        let id = exchange_id();
+        let mut reader = ExchangeDocumentReader::new(contract.id(), "note");
+        let alice = reader.add_channel(
+            ExchangeSecret {
+                shared_secret: &SECRET,
+                exchange_id: &id,
+            },
+            &Identifier::new(ALICE),
+            Some(40),
+        );
+        assert_eq!(reader.next_counter(alice), 41);
+        let next = seal(&contract, "note", 0, ALICE, 41, 1, "next");
+        assert!(matches!(
+            reader.open_entry(0, &next),
+            ExchangeEntryOutcome::Opened { counter: 41, .. }
+        ));
+        let first = seal(&contract, "note", 0, ALICE, 0, 1, "first");
+        assert!(matches!(
+            reader.open_entry(0, &first),
+            ExchangeEntryOutcome::NotMine
+        ));
+    }
+
+    /// No secret, use key, tag input or exchange id is printed.
+    #[test]
+    fn should_print_no_secret_key_counter_or_exchange_id() {
+        let contract = contract();
+        let id = exchange_id();
+        let exchange = ExchangeSecret {
+            shared_secret: &SECRET,
+            exchange_id: &id,
+        };
+        assert_eq!(format!("{exchange:?}"), "ExchangeSecret { .. }");
+        let (mut reader, _) = bobs_reader(&contract, "note");
+        assert_eq!(
+            format!("{reader:?}"),
+            "ExchangeDocumentReader { document_type_name: \"note\", channels: 1, .. }"
+        );
+        let entry = seal(&contract, "note", 0, ALICE, 7, 1, "hello");
+        let outcome = reader.open_entry(0, &entry);
+        assert_eq!(
+            format!("{outcome:?}"),
+            "Opened { channel: ExchangeChannelId(0), .. }"
+        );
+        assert_eq!(
+            format!("{:?}", reader.open_entry(0, &entry)),
+            "Duplicate { channel: ExchangeChannelId(0) }"
+        );
+        assert_eq!(format!("{:?}", ExchangeEntryOutcome::NotMine), "NotMine");
+        let properties = text("hello");
+        let request = ExchangeDocumentRequest {
+            contract: &contract,
+            document_type_name: "note",
+            bucket: 0,
+            writer_id: Identifier::new(ALICE),
+            counter: 7,
+            properties: &properties,
+        };
+        let printed = format!("{request:?}");
+        assert!(
+            !printed.contains("counter") && !printed.contains("hello"),
+            "{printed}"
+        );
+    }
+}
