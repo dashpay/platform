@@ -1,8 +1,13 @@
+use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::validation::state_transition::authorization::address_input_declaration::address_input_declarations_of_legacy_form;
 use crate::execution::validation::state_transition::authorization::address_witness::set_address_witnesses;
-use crate::execution::validation::state_transition::authorization::shielded_bundle::take_out_shielded_bundle_witnesses;
-use crate::execution::validation::state_transition::authorization::AddressInputDeclaration;
+use crate::execution::validation::state_transition::authorization::shielded_bundle::{
+    clear_split_bundle_witnesses, take_out_shielded_bundle_witnesses,
+};
+use crate::execution::validation::state_transition::authorization::{
+    AddressInputDeclaration, TransitionForm,
+};
 use dpp::platform_value::{BinaryData, Bytes32};
 use dpp::serialization::Signable;
 use dpp::state_transition::identity_create_from_addresses_transition::accessors::IdentityCreateFromAddressesTransitionAccessorsV0;
@@ -11,6 +16,7 @@ use dpp::state_transition::identity_create_transition::accessors::IdentityCreate
 use dpp::state_transition::identity_update_transition::accessors::IdentityUpdateTransitionAccessorsV0;
 use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Setters;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
+use dpp::state_transition::split_form::SplitStateTransitionV0;
 use dpp::state_transition::StateTransition;
 use dpp::util::hash::hash_double;
 use dpp::version::PlatformVersion;
@@ -41,6 +47,7 @@ use dpp::version::PlatformVersion;
 /// for it, so no other transition pays for serializing and hashing its signable bytes.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ExecutionInput {
+    form: TransitionForm,
     state_transition: StateTransition,
     address_input_declarations: Vec<AddressInputDeclaration>,
     signable_bytes_hash: Option<Bytes32>,
@@ -130,10 +137,67 @@ impl ExecutionInput {
         }
         take_out_shielded_bundle_witnesses(&mut state_transition);
         Ok(ExecutionInput {
+            form: TransitionForm::Legacy,
             state_transition,
             address_input_declarations,
             signable_bytes_hash,
         })
+    }
+
+    /// The decoder bounds each action count and derives the identity id even when the
+    /// witness is pruned. Only the content determines the shape execution sees.
+    pub(crate) fn from_split_form(
+        split: &SplitStateTransitionV0,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, Error> {
+        if platform_version
+            .dpp
+            .state_transition_serialization_versions
+            .split_form
+            .is_none()
+        {
+            return Err(Error::Execution(ExecutionError::VersionNotActive {
+                method: "ExecutionInput::from_split_form".to_string(),
+                known_versions: vec![0],
+            }));
+        }
+        let mut state_transition = split.transition.clone();
+        match &mut state_transition {
+            StateTransition::IdentityCreateFromShieldedPool(
+                IdentityCreateFromShieldedPoolTransition::V0(create),
+            ) => remove_proofs_of_possession(&mut create.public_keys),
+            StateTransition::ShieldedTransfer(_)
+            | StateTransition::Unshield(_)
+            | StateTransition::ShieldedWithdrawal(_)
+            | StateTransition::IdentityTopUpFromShieldedPool(_)
+            | StateTransition::TokenShieldedTransferWithShieldedFee(_)
+            | StateTransition::TokenUnshieldWithShieldedFee(_)
+            | StateTransition::TokenPurchaseFromShieldedPool(_)
+            | StateTransition::PrivateDocumentCreateFromShieldedPool(_) => {}
+            _ => {
+                return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                    "unsupported transition kind for split shielded execution",
+                )))
+            }
+        }
+        clear_split_bundle_witnesses(&mut state_transition);
+        Ok(Self {
+            form: TransitionForm::Split,
+            state_transition,
+            address_input_declarations: Vec::new(),
+            signable_bytes_hash: None,
+        })
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "no network version dispatches split execution yet"
+        )
+    )]
+    pub(crate) fn form(&self) -> TransitionForm {
+        self.form
     }
 
     /// The transition without its authorizing bytes, which every execution check reads.

@@ -90,7 +90,7 @@ fn key_with_proof_of_possession() -> IdentityPublicKeyInCreation {
 /// One transition of each kind and version that carries a shielded bundle of its own, every
 /// bundle with a proof, a binding signature and spend authorization signatures that are not
 /// zero.
-fn transitions_with_a_bundle() -> Vec<StateTransition> {
+pub(super) fn transitions_with_a_bundle() -> Vec<StateTransition> {
     let mut inputs = BTreeMap::new();
     inputs.insert(create_platform_address(1), (1, 1_000));
     vec![

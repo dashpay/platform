@@ -26,6 +26,7 @@ use dpp::state_transition::unshield_transition::UnshieldTransition;
 use dpp::state_transition::StateTransition;
 use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersion;
+use grovedb_commitment_tree::Proof;
 
 /// Verifies the shielded bundles of a state transition.
 pub trait ShieldedBundleAuthorization {
@@ -300,6 +301,20 @@ fn shielded_bundles(state_transition: &StateTransition) -> Vec<BundleWitnessFiel
 /// The fields of each shielded bundle `state_transition` carries of its own, in order, to change.
 fn shielded_bundles_mut(state_transition: &mut StateTransition) -> Vec<BundleWitnessFieldsMut<'_>> {
     shielded_bundles_of!(state_transition, bundle_witness_fields_mut)
+}
+
+/// A pruned proof has no bytes to count. Use the circuit size for both forms of delivery.
+pub(super) fn clear_split_bundle_witnesses(transition: &mut StateTransition) {
+    for bundle in shielded_bundles_mut(transition) {
+        bundle.proof.clear();
+        bundle
+            .proof
+            .resize(Proof::expected_proof_size(bundle.actions.len()), 0);
+        *bundle.binding_signature = [0; 64];
+        for action in bundle.actions {
+            action.spend_auth_sig = [0; 64];
+        }
+    }
 }
 
 /// Takes the witness of each shielded bundle `state_transition` carries of its own out of it,

@@ -34,6 +34,7 @@ mod execution_input;
 mod identity_signature;
 mod proof_of_possession;
 mod shielded_bundle;
+mod split_shielded_bundle;
 mod state_transition_authorization;
 
 #[cfg(test)]
@@ -41,14 +42,18 @@ mod address_witness_and_proof_tests;
 #[cfg(test)]
 mod shielded_bundle_tests;
 #[cfg(test)]
+mod split_shielded_bundle_tests;
+#[cfg(test)]
 pub(in crate::execution::validation::state_transition) mod tests;
 
 pub(crate) use address_input_declaration::declared_verification_operations;
 pub use address_input_declaration::AddressInputDeclaration;
 pub use address_witness::AddressWitnessAuthorization;
 pub use asset_lock_signature::AssetLockSignatureAuthorization;
+pub(crate) use dpp::state_transition::split_form::StateTransitionForm as TransitionForm;
 pub(crate) use execution_input::ExecutionInput;
 pub use identity_signature::IdentitySignatureAuthorization;
 pub use proof_of_possession::ProofOfPossessionAuthorization;
 pub use shielded_bundle::ShieldedBundleAuthorization;
+pub use split_shielded_bundle::{SplitAuthorizationOutcome, SplitShieldedBundleAuthorization};
 pub use state_transition_authorization::StateTransitionAuthorization;
