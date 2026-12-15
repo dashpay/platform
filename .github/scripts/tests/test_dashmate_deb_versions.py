@@ -34,10 +34,10 @@ UNITS = ['dashmate-auto-update@.timer', 'dashmate-auto-update@.service']
 # The keyring infra handed over for the repository: its digest, its primary key and its two
 # signing subkeys, the online one and the standby. A renewed or replaced keyring has to come
 # with a deliberate change here.
-REPOSITORY_KEYRING_SHA256 = '08006df56f24e282f19012a29e539dad431654abefefd697832ac61918b01230'
+REPOSITORY_KEYRING_SHA256 = '125c88496371e021c9a141662799563263e18b5b169c447bca4f617fe6e75ba0'
 REPOSITORY_KEY_FINGERPRINT = 'A5F90926475EF25346DCE26836EF5BF853D100FE'
-REPOSITORY_SUBKEY_FINGERPRINTS = ['94E1AA9232F710AF51400D2242D07EC597C92A74',
-                                  '51C0AF253270F3DACE9F40078A30392F222E0ACC']
+REPOSITORY_SUBKEY_FINGERPRINTS = ['51C0AF253270F3DACE9F40078A30392F222E0ACC',
+                                  'DC18F6BCA9E18230382A5DE8DB2BE49D413AFC33']
 
 # The stanza infra specified for the repository. The suite stays `stable` for every version,
 # prereleases included: switching to `testing` is the operator's choice, and the file is a

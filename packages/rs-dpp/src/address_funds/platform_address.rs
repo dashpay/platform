@@ -1,3 +1,4 @@
+use crate::address_funds::verify_p2sh_witness::verify_p2sh_witness;
 use crate::address_funds::witness_verification_operations::sha256_blocks;
 use crate::address_funds::AddressKeySet;
 use crate::address_funds::AddressKeySetKey;
@@ -19,8 +20,7 @@ use bech32::{Bech32m, Hrp};
 use bincode::{Decode, DecodeUntrusted, Encode};
 use dashcore::address::Payload;
 use dashcore::blockdata::script::ScriptBuf;
-use dashcore::hashes::sha256d;
-use dashcore::{sign_message, Address, Network, PrivateKey, PubkeyHash, PublicKey, ScriptHash};
+use dashcore::{Address, Network, PrivateKey, PubkeyHash, ScriptHash};
 use platform_serialization_derive::{
     PlatformDeserializeTrusted, PlatformDeserializeUntrusted, PlatformSerialize,
 };
@@ -675,7 +675,9 @@ impl PlatformAddress {
     /// For P2SH addresses:
     /// - The witness must be `AddressWitness::P2sh`
     /// - The redeem script must hash to this address
-    /// - For multisig scripts: M valid signatures must be provided for the signable bytes
+    /// - For multisig scripts: M valid signatures must be provided for the signable bytes, in
+    ///   the order of their keys. From protocol version 16 the witness carries exactly M
+    ///   entries, each a 65-byte compact signature in its one form (see `verify_p2sh_witness`)
     ///
     /// For P2PQKH addresses:
     /// - The witness must be `AddressWitness::P2pqkh`, which carries the public key: the key
@@ -710,12 +712,15 @@ impl PlatformAddress {
     ///   state is, and a key of any other origin must not be passed
     /// * `signable_bytes` - The data that was signed (will be double-SHA256 hashed internally)
     /// * `platform_version` - Selects `verify_hash_signature` for a P2PKH witness: from protocol
-    ///   version 15 a high-S signature and a header naming an uncompressed key are refused.
+    ///   version 15 a high-S signature and a header naming an uncompressed key are refused. And
+    ///   selects `verify_p2sh_witness` for a P2SH witness: from protocol version 16 an entry
+    ///   the check would not read, a placeholder and a signature in any but its one form are
+    ///   refused.
     ///
     /// # Returns
     /// * `Ok(AddressWitnessVerificationOperations)` - Operations performed if verification succeeds
     /// * `Err(ProtocolError::UnknownVersionMismatch)` if this build does not know the selected
-    ///   `verify_hash_signature` version
+    ///   `verify_hash_signature` or `verify_p2sh_witness` version
     /// * `Err(ProtocolError)` of another kind if verification fails
     pub fn verify_bytes_against_witness(
         &self,
@@ -757,80 +762,13 @@ impl PlatformAddress {
                     signatures,
                     redeem_script,
                 },
-            ) => {
-                // First verify the redeem script hashes to the address
-                let script = ScriptBuf::from_bytes(redeem_script.to_vec());
-                let computed_hash = script.script_hash();
-                if computed_hash.as_byte_array() != script_hash {
-                    return Err(ProtocolError::AddressWitnessError(format!(
-                        "Script hash {} does not match address hash {}",
-                        hex::encode(computed_hash.as_byte_array()),
-                        hex::encode(script_hash)
-                    )));
-                }
-
-                // Parse the redeem script to extract public keys and threshold
-                // Expected format for multisig: OP_M <pubkey1> <pubkey2> ... <pubkeyN> OP_N OP_CHECKMULTISIG
-                let (threshold, pubkeys) = Self::parse_multisig_script(&script)?;
-
-                // Filter out empty signatures (OP_0 placeholders for CHECKMULTISIG bug)
-                let valid_signatures: Vec<_> = signatures
-                    .iter()
-                    .filter(|sig| !sig.is_empty() && sig.as_slice() != [0x00])
-                    .collect();
-
-                if valid_signatures.len() < threshold {
-                    return Err(ProtocolError::AddressWitnessError(format!(
-                        "Not enough signatures: got {}, need {}",
-                        valid_signatures.len(),
-                        threshold
-                    )));
-                }
-
-                // Verify signatures against public keys
-                // In standard multisig, signatures must match public keys in order
-                let mut sig_idx = 0;
-                let mut pubkey_idx = 0;
-                let mut matched = 0;
-                let mut signature_verifications: u16 = 0;
-
-                let signable_bytes_hash = sha256d::Hash::hash(signable_bytes).to_byte_array();
-
-                while sig_idx < valid_signatures.len() && pubkey_idx < pubkeys.len() {
-                    signature_verifications += 1;
-
-                    let sig = sign_message::from_slice(valid_signatures[sig_idx].as_slice())
-                        .and_then(|signature| signature.signature().map_err(Into::into))
-                        .map_err(|e| {
-                            ProtocolError::AddressWitnessError(format!(
-                                "Invalid signature format: {}",
-                                e
-                            ))
-                        })?;
-
-                    let pub_key = PublicKey::from_slice(&pubkeys[pubkey_idx]).map_err(|e| {
-                        ProtocolError::AddressWitnessError(format!("Invalid public key: {}", e))
-                    })?;
-
-                    if ecdsa::verify_digest(&pub_key.inner, &signable_bytes_hash, sig).is_ok() {
-                        matched += 1;
-                        sig_idx += 1;
-                    }
-                    pubkey_idx += 1;
-                }
-
-                if matched >= threshold {
-                    Ok(AddressWitnessVerificationOperations::for_p2sh_multisig(
-                        signature_verifications,
-                        signable_bytes.len(),
-                    ))
-                } else {
-                    Err(ProtocolError::AddressWitnessError(format!(
-                        "Not enough valid signatures: verified {}, need {}",
-                        matched, threshold
-                    )))
-                }
-            }
+            ) => verify_p2sh_witness(
+                script_hash,
+                signatures,
+                redeem_script,
+                signable_bytes,
+                platform_version,
+            ),
             (
                 PlatformAddress::P2pqkh(address_hash),
                 AddressWitness::P2pqkh {
@@ -1054,7 +992,9 @@ impl PlatformAddress {
     /// - Implementing a complete script interpreter
     ///
     /// For Platform's authorization use cases, multisig is the primary expected P2SH pattern.
-    fn parse_multisig_script(script: &ScriptBuf) -> Result<(usize, Vec<Vec<u8>>), ProtocolError> {
+    pub(in crate::address_funds) fn parse_multisig_script(
+        script: &ScriptBuf,
+    ) -> Result<(usize, Vec<Vec<u8>>), ProtocolError> {
         use dashcore::blockdata::opcodes::all::*;
 
         let mut instructions = script.instructions();

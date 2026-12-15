@@ -36,6 +36,7 @@ pub const SYSTEM_LIMITS_V1: SystemLimits = SystemLimits {
     max_property_constraint_nodes: 32,
     max_property_constraint_aggregates: 4,
     max_state_transition_size: 20480, //20 KiB
+    max_witness_size: None,
     max_contract_state_transition_size: 20_480,
     // TODO: this is currently capped at 1 because the batch state-transition
     // pipeline has known correctness issues with multi-transition batches:

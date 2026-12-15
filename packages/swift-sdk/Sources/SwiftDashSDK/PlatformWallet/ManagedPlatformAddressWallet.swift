@@ -793,7 +793,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// The signer must be able to sign for the selected inputs — i.e.
     /// the `KeychainSigner` resolves their derivation paths via
     /// SwiftData + the wallet mnemonic (the `0xFF` branch in
-    /// `KeychainSigner.swift`). Pass `KeychainSigner(modelContainer:)`.
+    /// `KeychainSigner.swift`). Pass `KeychainSigner(modelContainer:network:)`.
     ///
     /// Returns the per-address `UpdatedBalance`s the Rust changeset
     /// reports (drained inputs read `0`; the fee-source input retains the

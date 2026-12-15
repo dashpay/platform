@@ -574,7 +574,7 @@ struct FundFromAssetLockPlatformAddressView: View {
             submitError = SubmitError(message: "Couldn't acquire platform-address wallet: \(error.localizedDescription)")
             return
         }
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: wallet.network ?? platformState.currentNetwork)
         let walletId = wallet.walletId
         let recipientHash = recipient.addressHash
         let recipientType = recipient.addressType

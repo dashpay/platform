@@ -15,6 +15,7 @@ use versioned_feature_core::FeatureVersionBounds;
 
 pub const STATE_TRANSITION_SERIALIZATION_VERSIONS_V3: DPPStateTransitionSerializationVersions =
     DPPStateTransitionSerializationVersions {
+        split_form: None,
         identity_public_key_in_creation: FeatureVersionBounds {
             min_version: 0,
             max_version: 0,

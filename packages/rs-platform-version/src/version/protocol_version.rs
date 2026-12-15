@@ -12,6 +12,10 @@ use crate::version::mocks::v4_test::TEST_PLATFORM_V4;
 #[cfg(feature = "mock-versions")]
 use crate::version::mocks::v6_test::TEST_PLATFORM_V6;
 #[cfg(feature = "mock-versions")]
+use crate::version::mocks::v7_test::TEST_PLATFORM_V7;
+#[cfg(feature = "mock-versions")]
+use crate::version::mocks::v8_test::TEST_PLATFORM_V8;
+#[cfg(feature = "mock-versions")]
 use crate::version::mocks::TEST_PROTOCOL_VERSION_SHIFT_BYTES;
 use crate::version::system_data_contract_versions::SystemDataContractVersions;
 #[cfg(feature = "mock-versions")]
@@ -80,6 +84,8 @@ const DEFAULT_PLATFORM_TEST_VERSIONS: &[PlatformVersion] = &[
     TEST_PLATFORM_V3,
     TEST_PLATFORM_V4,
     TEST_PLATFORM_V6,
+    TEST_PLATFORM_V7,
+    TEST_PLATFORM_V8,
 ];
 
 pub const LATEST_PLATFORM_VERSION: &PlatformVersion = &PLATFORM_V16;
@@ -94,17 +100,11 @@ impl PlatformVersion {
                 if version >> TEST_PROTOCOL_VERSION_SHIFT_BYTES > 0 {
                     let test_version = version - (1 << TEST_PROTOCOL_VERSION_SHIFT_BYTES);
 
-                    // Init default set of test versions
-                    let versions = PLATFORM_TEST_VERSIONS
-                        .get_or_init(|| Vec::from(DEFAULT_PLATFORM_TEST_VERSIONS));
-
-                    // Found by its number, not by its place: the list holds no version 5
-                    return versions
-                        .iter()
-                        .find(|platform_version| platform_version.protocol_version == version)
-                        .ok_or(PlatformVersionError::UnknownVersionError(format!(
+                    return Self::get_optional(version).ok_or_else(|| {
+                        PlatformVersionError::UnknownVersionError(format!(
                             "no test platform version {test_version}"
-                        )));
+                        ))
+                    });
                 }
             }
             PLATFORM_VERSIONS.get(version as usize - 1).ok_or_else(|| {
@@ -122,14 +122,10 @@ impl PlatformVersion {
             #[cfg(feature = "mock-versions")]
             {
                 if version >> TEST_PROTOCOL_VERSION_SHIFT_BYTES > 0 {
-                    // Init default set of test versions
-                    let versions = PLATFORM_TEST_VERSIONS
-                        .get_or_init(|| Vec::from(DEFAULT_PLATFORM_TEST_VERSIONS));
-
-                    // Found by its number, not by its place: the list holds no version 5
-                    return versions
+                    return PLATFORM_TEST_VERSIONS
+                        .get_or_init(|| Vec::from(DEFAULT_PLATFORM_TEST_VERSIONS))
                         .iter()
-                        .find(|platform_version| platform_version.protocol_version == version);
+                        .find(|mock| mock.protocol_version == version);
                 }
             }
             PLATFORM_VERSIONS.get(version as usize - 1)
@@ -141,38 +137,9 @@ impl PlatformVersion {
     pub fn get_version_or_latest<'a>(
         version: Option<ProtocolVersion>,
     ) -> Result<&'a Self, PlatformVersionError> {
-        if let Some(version) = version {
-            if version > 0 {
-                #[cfg(feature = "mock-versions")]
-                {
-                    if version >> TEST_PROTOCOL_VERSION_SHIFT_BYTES > 0 {
-                        let test_version = version - (1 << TEST_PROTOCOL_VERSION_SHIFT_BYTES);
-
-                        // Init default set of test versions
-                        let versions = PLATFORM_TEST_VERSIONS
-                            .get_or_init(|| Vec::from(DEFAULT_PLATFORM_TEST_VERSIONS));
-
-                        // Found by its number, not by its place: the list holds no version 5
-                        return versions
-                            .iter()
-                            .find(|platform_version| platform_version.protocol_version == version)
-                            .ok_or(PlatformVersionError::UnknownVersionError(format!(
-                                "no test platform version {test_version}"
-                            )));
-                    }
-                }
-                PLATFORM_VERSIONS.get(version as usize - 1).ok_or(
-                    PlatformVersionError::UnknownVersionError(format!(
-                        "no platform version {version}"
-                    )),
-                )
-            } else {
-                Err(PlatformVersionError::UnknownVersionError(format!(
-                    "no platform version {version}"
-                )))
-            }
-        } else {
-            Ok(Self::latest())
+        match version {
+            Some(version) => Self::get(version),
+            None => Ok(Self::latest()),
         }
     }
 
@@ -198,6 +165,103 @@ impl PlatformVersion {
         PLATFORM_TEST_VERSIONS
             .set(versions)
             .expect("failed to set test versions")
+    }
+}
+
+#[cfg(test)]
+mod authorization_split_tests {
+    use super::*;
+
+    /// Generation 1 of `process_state_transition` hands execution a transition without its
+    /// identity signature, its asset lock signature, the witnesses of its address inputs and the
+    /// proofs of possession of the keys it adds, and only the generations that ask the
+    /// authorization step for them verify them: generation 3 of the identity-signed check,
+    /// generation 1 of the transforms of an identity create, an identity top up and an address
+    /// funding from asset lock, generation 2 of the address witness check, and generation 3 of
+    /// the advanced structure of an identity create and 2 of an identity update and an identity
+    /// create from addresses. A version that selected the processing without them would refuse
+    /// every such transition, or fail on it, so every version, the test versions included, that
+    /// selects the processing selects them too.
+    #[test]
+    fn should_select_the_generations_that_verify_what_the_processing_takes_out() {
+        let versions = PLATFORM_VERSIONS.iter();
+        #[cfg(feature = "mock-versions")]
+        let versions = versions.chain(DEFAULT_PLATFORM_TEST_VERSIONS.iter());
+        for version in versions {
+            let validation = &version.drive_abci.validation_and_processing;
+            if validation.process_state_transition < 1 {
+                continue;
+            }
+            let state_transitions = &validation.state_transitions;
+            assert!(
+                state_transitions
+                    .common_validation_methods
+                    .validate_state_transition_identity_signed
+                    >= 3,
+                "protocol version {}: the identity-signed check",
+                version.protocol_version
+            );
+            for (name, transform_into_action) in [
+                (
+                    "identity create",
+                    state_transitions
+                        .identity_create_state_transition
+                        .transform_into_action,
+                ),
+                (
+                    "identity top up",
+                    state_transitions
+                        .identity_top_up_state_transition
+                        .transform_into_action,
+                ),
+                (
+                    "address funding from asset lock",
+                    state_transitions
+                        .address_funds_from_asset_lock
+                        .transform_into_action,
+                ),
+            ] {
+                assert!(
+                    transform_into_action >= 1,
+                    "protocol version {}: the {name} transform",
+                    version.protocol_version
+                );
+            }
+            assert!(
+                validation.validate_address_witnesses >= 2,
+                "protocol version {}: the address witness check",
+                version.protocol_version
+            );
+            for (name, advanced_structure, generation) in [
+                (
+                    "identity create",
+                    state_transitions
+                        .identity_create_state_transition
+                        .advanced_structure,
+                    3,
+                ),
+                (
+                    "identity update",
+                    state_transitions
+                        .identity_update_state_transition
+                        .advanced_structure,
+                    2,
+                ),
+                (
+                    "identity create from addresses",
+                    state_transitions
+                        .identity_create_from_addresses_state_transition
+                        .advanced_structure,
+                    2,
+                ),
+            ] {
+                assert!(
+                    advanced_structure >= Some(generation),
+                    "protocol version {}: the {name} advanced structure",
+                    version.protocol_version
+                );
+            }
+        }
     }
 }
 

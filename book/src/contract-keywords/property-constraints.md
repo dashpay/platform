@@ -159,7 +159,7 @@ An identifier property compares in the same three ways: `{ "equal": ["paymentTok
 - `{ "equal": ["authorId", "$ownerId"] }` holds the `authorId` property to the owner.
 - `{ "in": ["$ownerId", ["<base58>", "<base58>"]] }` lets only the listed identities own a document of the type.
 
-It is not a property: `present`, `absent` and integer expressions refuse it, and comparing it with itself is refused. On create and replace it is the writer. A transfer or purchase is judged with the new owner, as described in [How it works](#how-it-works). An [index-only](index-only.md) type may not declare a rule that reads it.
+It is not a property: `present`, `absent` and integer expressions refuse it, and comparing it with itself is refused. On create it is the writer; on replace it is the stored owner, who on a type with [`permissions`](permissions.md) may not be the identity signing (`$actorId`). A transfer or purchase is judged with the new owner, as described in [How it works](#how-it-works). An [index-only](index-only.md) type may not declare a rule that reads it.
 
 From protocol version 16, `$actorId`, the identity that signs the write, is an identifier operand of the same comparisons, and the needle of `contains` over an identifier array:
 
@@ -258,7 +258,7 @@ A path under `$old.` reads the stored version of the document a write replaces i
 | Write | `$old.<property>` | `$old.$ownerId`, a stored time, height or `$old.$revision` | Rules judged |
 |---|---|---|---|
 | Create | Nothing: it reads as a property the document leaves out does (0 or its `ifAbsent` value in an integer expression, absent to `present`, equal to no string or identifier) | No owner, which equals no identifier; 0 | Every rule |
-| Replace | The stored document's | The stored document's: its owner (the writer), the previous update's time and heights, the previous revision | Every rule |
+| Replace | The stored document's | The stored document's: its owner (the writer on a type without permissions), the previous update's time and heights, the previous revision | Every rule |
 | Transfer, purchase | The stored document's, which are the document's | The previous owner, the previous transfer's time and heights, the previous revision | Those reading the owner, a transfer time or height, `$revision`, or a total depending on the owner, of either version, or `$actorId` |
 | Price update | The stored document's, which are the document's | The previous update's time and heights, the previous revision | Those reading an update time or height or `$revision`, of either version, or `$actorId` |
 | Moderator field change | The stored document's | The stored document's | Those reading a field it changes, of either version, `$revision`, or a total, and not `$actorId` |

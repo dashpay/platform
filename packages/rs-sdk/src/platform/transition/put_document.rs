@@ -1,4 +1,5 @@
 use super::broadcast::{wait_after_broadcast, BroadcastStateTransition};
+use super::broadcast_request::TransitionSubmission;
 use super::validation::ensure_valid_state_transition_structure;
 use super::waitable::{
     proof_binds_document_write, wait_for_document_and_owner_balance,
@@ -70,6 +71,9 @@ pub trait PutDocument<S: Signer<IdentityPublicKey>>: Waitable {
     /// the document from protocol version 14 (a snapshot at the proof's block;
     /// `None` for a proof made at an earlier version). That is the document's
     /// owner unless the creation options name another signer.
+    ///
+    /// The default implementation expects a legacy-form broadcast from
+    /// [`put_to_platform`](Self::put_to_platform).
     #[allow(clippy::too_many_arguments)]
     async fn put_to_platform_and_wait_for_response_with_owner_balance(
         &self,
@@ -108,6 +112,9 @@ pub trait PutDocument<S: Signer<IdentityPublicKey>>: Waitable {
     /// is indexOnly or the write is a replace on a document type with
     /// permissions. [`put_to_platform_and_wait_for_response_with_owner_balance`](Self::put_to_platform_and_wait_for_response_with_owner_balance)
     /// accepts an affected-state snapshot for any document type.
+    ///
+    /// The default implementation expects a legacy-form broadcast from
+    /// [`put_to_platform`](Self::put_to_platform).
     #[allow(clippy::too_many_arguments)]
     async fn put_to_platform_and_wait_for_response_with_owner_balance_and_metadata(
         &self,
@@ -201,18 +208,12 @@ impl<S: Signer<IdentityPublicKey>> PutDocument<S> for Document {
         )
         .await?;
 
-        let broadcast = state_transition.broadcast(sdk, settings).await;
-        wait_after_broadcast(broadcast, async move {
-            // The proof of a write to an indexOnly document, or of a replace on a type with
-            // permissions, shows the state the write leaves, not that this write executed, and
-            // no stronger proof exists for it
-            if !proves_execution {
-                return wait_for_document_and_owner_balance(sdk, state_transition, settings)
-                    .await
-                    .map(|(document, _owner_balance)| document);
-            }
-            Self::wait_for_response(sdk, state_transition, settings).await
-        })
+        let (submission, broadcast) =
+            TransitionSubmission::submit(&state_transition, sdk, settings).await?;
+        wait_after_broadcast(
+            broadcast,
+            submission.wait_for_document(sdk, settings, proves_execution),
+        )
         .await
     }
 
@@ -238,11 +239,14 @@ impl<S: Signer<IdentityPublicKey>> PutDocument<S> for Document {
         )
         .await?;
 
-        let broadcast = state_transition.broadcast(sdk, settings).await;
-        wait_after_broadcast(broadcast, async move {
-            wait_for_document_and_owner_balance(sdk, state_transition, settings).await
-        })
+        let (submission, broadcast) =
+            TransitionSubmission::submit(&state_transition, sdk, settings).await?;
+        wait_after_broadcast(
+            broadcast,
+            submission.wait_for_document_with_metadata(sdk, settings, false),
+        )
         .await
+        .map(|(document, owner_balance, _)| (document, owner_balance))
     }
 
     async fn put_to_platform_and_wait_for_response_with_owner_balance_and_metadata(
@@ -271,16 +275,12 @@ impl<S: Signer<IdentityPublicKey>> PutDocument<S> for Document {
         )
         .await?;
 
-        let broadcast = state_transition.broadcast(sdk, settings).await;
-        wait_after_broadcast(broadcast, async move {
-            wait_for_document_and_owner_balance_with_metadata(
-                sdk,
-                state_transition,
-                settings,
-                execution_proof_required,
-            )
-            .await
-        })
+        let (submission, broadcast) =
+            TransitionSubmission::submit(&state_transition, sdk, settings).await?;
+        wait_after_broadcast(
+            broadcast,
+            submission.wait_for_document_with_metadata(sdk, settings, execution_proof_required),
+        )
         .await
     }
 }

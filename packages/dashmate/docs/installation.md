@@ -22,7 +22,7 @@ On Debian and Ubuntu, installing it from Dash's apt repository is recommended fo
 
 Dash publishes dashmate in a signed apt repository, `https://apt.services.dash.org/dashmate`, for amd64 and arm64. Its `stable` suite carries final releases.
 
-Add the repository with these commands. They download the repository's signing key to a temporary file and install it only if its sha256 is `08006df56f24e282f19012a29e539dad431654abefefd697832ac61918b01230`, and they stop at the first command that fails. On a system without `sha256sum`, `shasum -a 256 -c -` does the same check.
+Add the repository with these commands. They download the repository's signing key to a temporary file and install it only if its sha256 is `125c88496371e021c9a141662799563263e18b5b169c447bca4f617fe6e75ba0`, and they stop at the first command that fails. On a system without `sha256sum`, `shasum -a 256 -c -` does the same check.
 
 ```bash
 (
@@ -30,7 +30,7 @@ set -e
 keyring=$(mktemp)
 trap 'rm -f "$keyring"' EXIT
 curl --proto '=https' -fsSL https://apt.services.dash.org/dashmate/dashmate-archive-keyring.gpg -o "$keyring"
-echo "08006df56f24e282f19012a29e539dad431654abefefd697832ac61918b01230  $keyring" | sha256sum -c -
+echo "125c88496371e021c9a141662799563263e18b5b169c447bca4f617fe6e75ba0  $keyring" | sha256sum -c -
 sudo install -d -m 0755 /etc/apt/keyrings
 sudo install -m 0644 "$keyring" /etc/apt/keyrings/dashmate-archive-keyring.gpg
 sudo tee /etc/apt/sources.list.d/dashmate.sources > /dev/null <<'EOF'
@@ -149,7 +149,7 @@ if [ ! -e /etc/apt/keyrings/dashmate-archive-keyring.gpg ]; then
   keyring=$(mktemp)
   trap 'rm -f "$keyring"' EXIT
   curl --proto '=https' -fsSL https://apt.services.dash.org/dashmate/dashmate-archive-keyring.gpg -o "$keyring"
-  echo "08006df56f24e282f19012a29e539dad431654abefefd697832ac61918b01230  $keyring" | sha256sum -c -
+  echo "125c88496371e021c9a141662799563263e18b5b169c447bca4f617fe6e75ba0  $keyring" | sha256sum -c -
   sudo install -d -m 0755 /etc/apt/keyrings
   sudo install -m 0644 "$keyring" /etc/apt/keyrings/dashmate-archive-keyring.gpg
 fi

@@ -658,7 +658,7 @@ struct AddContactView: View {
                 let wallet = try requireWallet()
                 let label = accountLabel.trimmingCharacters(in: .whitespacesAndNewlines)
                 // Both sends sign with the same identity signer.
-                let signer = KeychainSigner(modelContainer: modelContext.container)
+                let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
                 if sendPrivately {
                     _ = try await walletManager.sendPrivateContactRequest(
                         walletId: wallet.walletId,
@@ -736,7 +736,7 @@ struct AddContactView: View {
                     errorMessage = "Their request isn't in local state — pull to refresh and accept it from Requests."
                     return
                 }
-                let signer = KeychainSigner(modelContainer: modelContext.container)
+                let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
                 switch accept {
                 case .privateReply:
                     // A private reply, paid from the shielded balance, even to

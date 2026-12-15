@@ -1,10 +1,4 @@
-//! Broadcast trait representing the action of broadcasting a state transition to Platform.
-//!
-//! The [`BroadcastRequestForStateTransition`] trait is designed for serializing state transitions
-//! into transport requests suitable for broadcasting to Platform.
-//!
-//! This trait is expected to be implemented by objects that encapsulate the necessary data and logic
-//! to serialize a state transition and prepare it for transport.
+//! Broadcast and wait requests for state transitions.
 use std::fmt::Debug;
 
 use dapi_grpc::platform::v0::wait_for_state_transition_result_request::{
@@ -17,24 +11,19 @@ use dapi_grpc::platform::v0::{
 use dpp::serialization::PlatformSerializable;
 
 use dpp::state_transition::{validate_state_transition_bytes_size, StateTransition};
+use dpp::util::hash::hash_single;
 use dpp::version::PlatformVersion;
 
 use crate::error::Error;
 
-/// Trait implemented by objects that can be used to create broadcast requests for state transitions.
-///
-/// [`BroadcastRequestForStateTransition`] trait is used when a state transition needs to be broadcasted on Platform.
-/// It encapsulates the serialization logic required to convert a state transition into a transport request.
-///
-/// Implementors of this trait will typically be responsible for serializing a state transition
-/// and preparing it for transport to Platform.
+/// Helpers for building requests for the legacy state transition form.
 ///
 /// ## Example
 ///
 /// To broadcast a [`StateTransition`] and wait for
 /// Platform to confirm it, use the higher-level
-/// [`BroadcastStateTransition`](super::broadcast::BroadcastStateTransition) trait which wraps
-/// this trait with retry logic, error handling, and proof verification:
+/// [`BroadcastStateTransition`](super::broadcast::BroadcastStateTransition) trait, which
+/// handles retries and proof verification using the submitted bytes:
 ///
 /// ```rust,ignore
 /// use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
@@ -64,6 +53,7 @@ pub trait BroadcastRequestForStateTransition: Send + Debug + Clone {
         &self,
     ) -> Result<BroadcastStateTransitionRequest, Error>;
 
+    /// Builds a proof wait request for the hash of the legacy serialization.
     fn wait_for_state_transition_result_request(
         &self,
     ) -> Result<WaitForStateTransitionResultRequest, Error>;
@@ -81,28 +71,15 @@ impl BroadcastRequestForStateTransition for StateTransition {
     fn wait_for_state_transition_result_request(
         &self,
     ) -> Result<WaitForStateTransitionResultRequest, Error> {
-        Ok(WaitForStateTransitionResultRequest {
-            version: Some(Version::V0(WaitForStateTransitionResultRequestV0 {
-                state_transition_hash: self.transaction_id()?.to_vec(),
-                prove: true,
-                // A proof of an owned, fee-paying transition carries the owner's balance itself.
-                request_user_balance: false,
-                // The SDK does not read the state before the block yet.
-                prove_state_before_block: false,
-            })),
-        })
+        Ok(wait_request(self.transaction_id()?))
     }
 }
 
-/// The broadcast request for `transition`, refused with the typed
+/// The legacy broadcast request for `transition`, refused with the typed
 /// `StateTransitionMaxSizeExceededError` if the transition is over
 /// its wire limit ([`validate_state_transition_bytes_size`]): DAPI
-/// would refuse it with an untyped `InvalidArgument`. Every SDK path that
-/// sends a transition builds its request through this, and so should a caller
-/// that sends one through the DAPI client directly;
-/// [`BroadcastRequestForStateTransition::broadcast_request_for_state_transition`]
-/// alone does not check the size, because the wait path rebuilds the request
-/// of a transition that has already executed.
+/// would refuse it with an untyped `InvalidArgument`. Use this when submitting
+/// a legacy transition through the DAPI client directly.
 pub fn checked_broadcast_request(
     transition: &StateTransition,
     platform_version: &PlatformVersion,
@@ -110,6 +87,57 @@ pub fn checked_broadcast_request(
     let request = transition.broadcast_request_for_state_transition()?;
     validate_state_transition_bytes_size(&request.state_transition, platform_version)?;
     Ok(request)
+}
+
+/// The exact request and id shared by dispatch, retries, and proof verification.
+pub(crate) struct TransitionSubmission<'a> {
+    pub(super) transition: &'a StateTransition,
+    request: BroadcastStateTransitionRequest,
+    id: [u8; 32],
+}
+
+impl<'a> TransitionSubmission<'a> {
+    pub(crate) fn from_request(
+        transition: &'a StateTransition,
+        request: BroadcastStateTransitionRequest,
+    ) -> Self {
+        let id = hash_single(&request.state_transition);
+        Self {
+            transition,
+            request,
+            id,
+        }
+    }
+
+    pub(super) fn for_legacy_wait(transition: &'a StateTransition) -> Result<Self, Error> {
+        let request = transition.broadcast_request_for_state_transition()?;
+        Ok(Self::from_request(transition, request))
+    }
+
+    pub(super) fn request(&self) -> &BroadcastStateTransitionRequest {
+        &self.request
+    }
+
+    pub(super) fn id(&self) -> [u8; 32] {
+        self.id
+    }
+
+    pub(super) fn wait_request(&self) -> WaitForStateTransitionResultRequest {
+        wait_request(self.id)
+    }
+}
+
+fn wait_request(id: [u8; 32]) -> WaitForStateTransitionResultRequest {
+    WaitForStateTransitionResultRequest {
+        version: Some(Version::V0(WaitForStateTransitionResultRequestV0 {
+            state_transition_hash: id.to_vec(),
+            prove: true,
+            // A proof of an owned, fee-paying transition carries the owner's balance itself.
+            request_user_balance: false,
+            // The SDK does not read the state before the block yet.
+            prove_state_before_block: false,
+        })),
+    }
 }
 
 #[cfg(test)]
