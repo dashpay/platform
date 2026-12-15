@@ -2737,6 +2737,44 @@ struct ShieldedSyncStateStorageDetailView: View {
     }
 }
 
+// MARK: - PersistentPlatformP2pqkhAddress
+
+struct PlatformP2pqkhAddressStorageDetailView: View {
+    let record: PersistentPlatformP2pqkhAddress
+
+    var body: some View {
+        Form {
+            Section("Wallet") {
+                FieldRow(label: "Network", value: Network(rawValue: record.networkRaw)?.displayName ?? "raw \(record.networkRaw)")
+                FieldRow(label: "Wallet ID", value: hexString(record.walletId))
+            }
+            Section("Address") {
+                FieldRow(label: "Hash", value: hexString(record.addressHash))
+                FieldRow(label: "Account", value: "\(record.accountIndex)")
+                FieldRow(label: "Key Class", value: "\(record.keyClass)")
+                FieldRow(label: "Key Type", value: "\(record.keyType)")
+                FieldRow(label: "Index", value: "\(record.addressIndex)")
+                FieldRow(label: "Used", value: record.isUsed ? "Yes" : "No")
+            }
+            Section {
+                FieldRow(label: "Balance", value: record.balance.map { "\($0) credits" } ?? "Not known")
+                FieldRow(label: "Nonce", value: record.nonce.map(String.init) ?? "Not known")
+                FieldRow(label: "As Of Height", value: record.asOfHeight.map(String.init) ?? "Not known")
+            } header: {
+                Text("Proven State")
+            } footer: {
+                Text("Not known until a sync or a lookup has proved what the address holds.")
+            }
+            Section("Timestamps") {
+                FieldRow(label: "Created", value: dateString(record.createdAt))
+                FieldRow(label: "Last Updated", value: dateString(record.lastUpdated))
+            }
+        }
+        .navigationTitle("Post-Quantum Address")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 // MARK: - PersistentLockedOutpoint
 
 struct LockedOutpointStorageDetailView: View {

@@ -22,6 +22,7 @@ use dpp::state_transition::batch_transition::batched_transition::document_delete
 use dpp::state_transition::batch_transition::batched_transition::document_purchase_transition::DocumentPurchaseTransitionV0;
 use dpp::state_transition::batch_transition::batched_transition::document_transfer_transition::DocumentTransferTransitionV0;
 use dpp::state_transition::batch_transition::batched_transition::document_update_price_transition::DocumentUpdatePriceTransitionV0;
+use dpp::state_transition::batch_transition::batched_transition::BatchedTransition;
 use dpp::state_transition::batch_transition::batched_transition::{
     DocumentDeleteTransition, DocumentPurchaseTransition, DocumentTransferTransition,
     DocumentUpdatePriceTransition,
@@ -31,8 +32,11 @@ use dpp::state_transition::batch_transition::document_base_transition::DocumentB
 use dpp::state_transition::batch_transition::document_replace_transition::{
     DocumentReplaceTransition, DocumentReplaceTransitionV0,
 };
-use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV0};
+use dpp::state_transition::batch_transition::{
+    BatchTransition, BatchTransitionV0, BatchTransitionV1,
+};
 use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::state_transition::proof_result::{CellState, StateValue};
 use serde_json::json;
 use std::sync::Arc;
 
@@ -617,4 +621,57 @@ fn should_check_the_document_each_write_leaves_at_its_revision() {
         !outcome.is_execution_proved(),
         "a transfer on a type with permissions proves the affected state: {outcome:?}"
     );
+}
+
+#[test]
+fn should_read_the_stored_owner_and_price_in_a_merged_grantee_proof() {
+    let fixture = fixture_written_by_grantee(true);
+    let signer = fixture.grantee.id();
+    let mut version = PlatformVersion::latest().clone();
+    version.system_limits.max_transitions_in_documents_batch = 10;
+    let StateTransition::Batch(BatchTransition::V0(replace)) =
+        fixture.replace_with_text_by(signer, "earlier")
+    else {
+        unreachable!()
+    };
+    let mut other = fixture.base();
+    other.set_id(Identifier::new([0x56; 32]));
+    let st = StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
+        owner_id: signer,
+        transitions: vec![
+            BatchedTransition::Document(replace.transitions[0].clone()),
+            BatchedTransition::Document(DocumentTransition::Delete(DocumentDeleteTransition::V0(
+                DocumentDeleteTransitionV0 { base: other },
+            ))),
+        ],
+        ..Default::default()
+    }));
+    let proof = fixture
+        .drive
+        .prove_state_transition(&st, None, &version)
+        .unwrap()
+        .into_data()
+        .unwrap();
+    let (_, outcome) = Drive::verify_state_transition_was_executed_with_proof(
+        &st,
+        &BlockInfo::default(),
+        &proof,
+        &|_| Ok(Some(Arc::new(fixture.contract.clone()))),
+        &version,
+    )
+    .unwrap();
+    let StateTransitionProofResult::VerifiedBatchFinalState(snapshot) = outcome.into_result()
+    else {
+        panic!("expected snapshot")
+    };
+    let CellState::Value(StateValue::Document(doc)) = &snapshot.items[0].cells[0].state else {
+        panic!("expected the stored document")
+    };
+    assert_eq!(doc.owner_id(), fixture.owner.id());
+    assert_eq!(doc.properties().get(PRICE), Some(&Value::U64(LISTED_PRICE)));
+    assert_eq!(
+        doc.properties().get("text"),
+        Some(&Value::Text("edited".into()))
+    );
+    assert_eq!(snapshot.items[1].cells[0].state, CellState::Absent);
 }

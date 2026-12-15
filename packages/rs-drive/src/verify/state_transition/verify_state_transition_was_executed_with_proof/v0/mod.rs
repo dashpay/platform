@@ -1,3 +1,4 @@
+use crate::util::common::batch_proof::{batch_item_query, document_query};
 use std::collections::BTreeMap;
 use std::io::BufReader;
 use crate::verify::with_proved_root_on_budget_exceeded;
@@ -35,7 +36,6 @@ use dpp::state_transition::data_contract_create_transition::accessors::DataContr
 use dpp::state_transition::data_contract_update_transition::accessors::DataContractUpdateTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
-use dpp::state_transition::batch_transition::document_create_transition::v0::v0_methods::DocumentCreateTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
 use dpp::state_transition::identity_create_from_addresses_transition::accessors::IdentityCreateFromAddressesTransitionAccessorsV0;
 use dpp::state_transition::identity_create_transition::accessors::IdentityCreateTransitionAccessorsV0;
@@ -315,32 +315,21 @@ impl Drive {
                         // prover used.
                         {
                             use dpp::data_contract::document_type::accessors::DocumentTypeV2Getters;
-                            use dpp::state_transition::batch_transition::batched_transition::document_index_only_delete_transition::v0::v0_methods::DocumentIndexOnlyDeleteTransitionV0Methods;
                             if document_type.index_only() {
-                                let values = match document_transition {
-                                    DocumentTransition::Create(create_transition) => {
-                                        create_transition.data().clone()
-                                    }
-                                    // The indexOnlyDelete kind always
-                                    // carries its values.
-                                    DocumentTransition::IndexOnlyDelete(delete_transition) => {
-                                        delete_transition.data().clone()
-                                    }
-                                    _ => {
-                                        return Err(Error::Proof(ProofError::IncorrectProof(
-                                            "indexOnly documents only support create and \
-                                             indexOnlyDelete"
-                                                .to_string(),
-                                        )));
-                                    }
-                                };
-                                let path_query = crate::query::index_only_synthesis::index_only_transition_entry_path_query(
-                                    contract.id(),
-                                    document_type,
-                                    &values,
-                                    documents_batch_transition.owner_id(),
+                                // The shared builder targets the same proof index at every
+                                // version. Retain the singleton verifier's error classification.
+                                let path_query = batch_item_query(
+                                    transition,
+                                    &contract,
+                                    owner_id,
                                     platform_version,
-                                )?;
+                                )
+                                .map_err(|error| match error {
+                                    Error::Proof(ProofError::InvalidTransition(reason)) => {
+                                        Error::Proof(ProofError::IncorrectProof(reason))
+                                    }
+                                    other => other,
+                                })?;
                                 let (root_hash, entry_element, owner_balance) =
                                     if carries_owner_balance {
                                         // One strict verification of the prover's
@@ -528,19 +517,6 @@ impl Drive {
                             }
                         }
 
-                        let contested_status =
-                            SingleDocumentDriveQueryContestedStatus::of_document_transition(
-                                document_transition,
-                            );
-
-                        let query = SingleDocumentDriveQuery {
-                            contract_id: document_transition.data_contract_id().into_buffer(),
-                            document_type_name: document_transition.document_type_name().clone(),
-                            document_type_keeps_history: document_type.documents_keep_history(),
-                            document_id: document_transition.base().id().into_buffer(),
-                            block_time_ms: None, //None because we want latest
-                            contested_status,
-                        };
                         let mut verification_version = platform_version.clone();
                         verification_version
                             .drive
@@ -551,9 +527,13 @@ impl Drive {
                             // One strict verification of the prover's merged query:
                             // the document (present or proven absent) and the
                             // owner's balance, and nothing else.
-                            let mut document_path_query =
-                                query.construct_path_query(&verification_version)?;
-                            document_path_query.query.limit = None;
+                            // The producer's history layout still selects the same singleton key.
+                            let document_path_query = batch_item_query(
+                                transition,
+                                &contract,
+                                owner_id,
+                                &verification_version,
+                            )?;
                             let owner_balance_query =
                                 Drive::identity_balance_query(&owner_id.to_buffer());
                             let mut merged_query = PathQuery::merge(
@@ -598,6 +578,7 @@ impl Drive {
                         } else {
                             // Only the stored path follows the signed producer version.
                             // Verification dispatch and decoding keep the caller's tables.
+                            let query = document_query(document_transition, document_type);
                             let (root_hash, document) = query.verify_proof(
                                 false,
                                 proof,
