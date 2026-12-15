@@ -173,13 +173,15 @@ mod authorization_split_tests {
     use super::*;
 
     /// Generation 1 of `process_state_transition` hands execution a transition without its
-    /// identity signature, its asset lock signature, the witnesses of its address inputs and the
-    /// proofs of possession of the keys it adds, and only the generations that ask the
-    /// authorization step for them verify them: generation 3 of the identity-signed check,
-    /// generation 1 of the transforms of an identity create, an identity top up and an address
-    /// funding from asset lock, generation 2 of the address witness check, and generation 3 of
-    /// the advanced structure of an identity create and 2 of an identity update and an identity
-    /// create from addresses. A version that selected the processing without them would refuse
+    /// identity signature, its asset lock signature, the witnesses of its address inputs, the
+    /// proofs of possession of the keys it adds and the witness of the shielded bundles it
+    /// carries of its own, and only the generations that ask the authorization step for them
+    /// verify them: generation 3 of the identity-signed check, generation 1 of the transforms of
+    /// an identity create, an identity top up and an address funding from asset lock, generation
+    /// 2 of the address witness check, generation 3 of the advanced structure of an identity
+    /// create and 2 of an identity update and an identity create from addresses, generation 3 of
+    /// the shielded proof check, and generation 2 of the transform of a shield from asset lock
+    /// and 1 of a shield from identity. A version that selected the processing without them would refuse
     /// every such transition, or fail on it, so every version, the test versions included, that
     /// selects the processing selects them too.
     #[test]
@@ -258,6 +260,33 @@ mod authorization_split_tests {
                 assert!(
                     advanced_structure >= Some(generation),
                     "protocol version {}: the {name} advanced structure",
+                    version.protocol_version
+                );
+            }
+            assert!(
+                validation.validate_shielded_proof >= 3,
+                "protocol version {}: the shielded proof check",
+                version.protocol_version
+            );
+            for (name, transform_into_action, generation) in [
+                (
+                    "shield from asset lock",
+                    state_transitions
+                        .shield_from_asset_lock_state_transition
+                        .transform_into_action,
+                    2,
+                ),
+                (
+                    "shield from identity",
+                    state_transitions
+                        .shield_from_identity_state_transition
+                        .transform_into_action,
+                    1,
+                ),
+            ] {
+                assert!(
+                    transform_into_action >= generation,
+                    "protocol version {}: the {name} transform",
                     version.protocol_version
                 );
             }
