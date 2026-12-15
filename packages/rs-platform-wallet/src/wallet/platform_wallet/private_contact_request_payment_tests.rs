@@ -2,7 +2,7 @@ use super::*;
 #[cfg(feature = "shielded")]
 use crate::test_support::fixtures;
 use crate::wallet::shielded::{
-    viewing_key_bind_tests::CapturingPersistence, ShieldedStore, SubwalletId,
+    viewing_key_bind_tests::CapturingPersistence, ShieldedNote, ShieldedStore, SubwalletId,
 };
 use crate::{events::EventHandler, test_support::prelude::*};
 use grovedb_commitment_tree::ProvingKey;
@@ -619,4 +619,173 @@ async fn should_not_hold_a_private_contact_request_payment_behind_a_bind_queued_
 #[tokio::test]
 async fn should_not_hold_a_token_purchase_from_the_pool_behind_a_bind_queued_on_a_funding() {
     does_not_wait_for_a_bind_queued_behind_a_funding(PoolPayment::TokenPurchase).await;
+}
+
+/// The key exchange send never reaches its crypto: each refusal comes
+/// before anything is sealed or signed.
+struct UnreachableKeyExchangeCrypto;
+
+#[async_trait::async_trait]
+impl crate::KeyExchangeCryptoProvider for UnreachableKeyExchangeCrypto {
+    async fn key_exchange_row(
+        &self,
+        _identity_index: u32,
+        _identity_id: &Identifier,
+    ) -> Result<u8, PlatformWalletError> {
+        panic!("nothing is routed")
+    }
+
+    async fn open_key_exchange_recovery(
+        &self,
+        _identity_index: u32,
+        _entry: &[u8],
+    ) -> Result<Option<zeroize::Zeroizing<[u8; 32]>>, PlatformWalletError> {
+        panic!("nothing is opened")
+    }
+
+    async fn key_exchange_decapsulate(
+        &self,
+        _identity_index: u32,
+        _key: &IdentityPublicKey,
+        _kem_ciphertext: &[u8; platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN],
+    ) -> Result<crate::KeyExchangeDecapsulation, PlatformWalletError> {
+        panic!("nothing is decapsulated")
+    }
+
+    async fn key_exchange_wrapping_key(
+        &self,
+    ) -> Result<crate::KeyExchangeWrappingKey, PlatformWalletError> {
+        panic!("nothing is wrapped")
+    }
+
+    async fn store_key_exchange_wrapping_key(
+        &self,
+        _key: &[u8; 32],
+    ) -> Result<(), PlatformWalletError> {
+        panic!("nothing is wrapped")
+    }
+}
+
+/// Write a key exchange from `wallet`'s account 0.
+async fn send_key_exchange(
+    wallet: &PlatformWallet,
+    coordinator: &Arc<NetworkShieldedCoordinator>,
+) -> Result<crate::KeyExchangeSent, PlatformWalletError> {
+    send_key_exchange_from(wallet, coordinator, 0).await
+}
+
+/// Write a key exchange from `wallet`'s `account`.
+async fn send_key_exchange_from(
+    wallet: &PlatformWallet,
+    coordinator: &Arc<NetworkShieldedCoordinator>,
+    account: u32,
+) -> Result<crate::KeyExchangeSent, PlatformWalletError> {
+    let recipient = Identity::V0(dpp::identity::v0::IdentityV0 {
+        id: Identifier::from([0xB2; 32]),
+        public_keys: Default::default(),
+        balance: 0,
+        revision: 0,
+    });
+    wallet
+        .send_key_exchange(
+            coordinator,
+            &SEED,
+            account,
+            &Identifier::from([0xA2; 32]),
+            &recipient,
+            &UnreachableKeyExchangeCrypto,
+            UnreachableProver,
+        )
+        .await
+}
+
+/// An account with no notes is refused as any other is, not as one without funds: the stub
+/// reads no balance, so a balance the wallet has not scanned yet is not taken for zero. Nothing
+/// was sent.
+#[tokio::test]
+async fn should_refuse_a_key_exchange_from_an_account_without_notes_as_unsupported() {
+    let dir = tempfile::tempdir().expect("temporary shielded store");
+    let (_manager, wallet, coordinator) = manager_with_bound_wallet(dir.path()).await;
+
+    for account in [0, 7] {
+        let refused = send_key_exchange_from(&wallet, &coordinator, account)
+            .await
+            .expect_err("the wallet cannot sign it yet");
+        assert!(
+            matches!(refused, PlatformWalletError::KeyExchangeSendUnsupported),
+            "{refused:?}"
+        );
+        assert_eq!(refused.payment_delivery(), crate::PaymentDelivery::NotSent);
+    }
+    assert!(!coordinator.has_admitted_operation());
+}
+
+/// With notes to pay, the send is still refused: the wallet does not sign
+/// with an `ML_DSA_65_ECDSA_P384` key yet. Nothing was sent.
+#[tokio::test]
+async fn should_refuse_a_funded_key_exchange_until_the_wallet_signs_with_a_composite_key() {
+    let dir = tempfile::tempdir().expect("temporary shielded store");
+    let (_manager, wallet, coordinator) = manager_with_bound_wallet(dir.path()).await;
+    let note = ShieldedNote {
+        position: 0,
+        cmx: [1; 32],
+        nullifier: [0x5F; 32],
+        block_height: 1,
+        is_spent: false,
+        value: 1_000_000_000,
+        note_data: vec![],
+    };
+    coordinator
+        .store()
+        .write()
+        .await
+        .save_note(SubwalletId::new(wallet.wallet_id(), 0), &note)
+        .expect("a funded note");
+
+    let refused = send_key_exchange(&wallet, &coordinator)
+        .await
+        .expect_err("the wallet cannot sign it yet");
+    assert!(
+        matches!(refused, PlatformWalletError::KeyExchangeSendUnsupported),
+        "{refused:?}"
+    );
+    assert!(refused.to_string().contains("ML_DSA_65_ECDSA_P384"));
+    assert_eq!(refused.payment_delivery(), crate::PaymentDelivery::NotSent);
+    assert!(!coordinator.has_admitted_operation());
+}
+
+/// A wallet not bound to the coordinator is refused as not bound.
+#[tokio::test]
+async fn should_refuse_a_key_exchange_from_a_wallet_not_bound() {
+    let dir = tempfile::tempdir().expect("temporary shielded store");
+    let coordinator = coordinator_at(dir.path());
+    let (_manager, unbound) = manager_with_wallet().await;
+    let refused = send_key_exchange(&unbound, &coordinator)
+        .await
+        .expect_err("not bound");
+    assert!(
+        matches!(refused, PlatformWalletError::ShieldedNotBound),
+        "{refused:?}"
+    );
+}
+
+/// A handle to a removed wallet writes no key exchange.
+#[tokio::test]
+async fn should_refuse_a_key_exchange_from_a_wallet_no_longer_current() {
+    let dir = tempfile::tempdir().expect("temporary shielded store");
+    let coordinator = coordinator_at(dir.path());
+    let (manager, removed) = manager_with_wallet().await;
+    manager
+        .remove_wallet(&removed.wallet_id())
+        .await
+        .expect("removed");
+
+    let refused = send_key_exchange(&removed, &coordinator)
+        .await
+        .expect_err("the wallet is gone");
+    assert!(
+        matches!(refused, PlatformWalletError::WalletRemovedBeforeSend(_)),
+        "{refused:?}"
+    );
+    assert_eq!(refused.payment_delivery(), crate::PaymentDelivery::NotSent);
 }

@@ -93,6 +93,15 @@ pub use invitation::{
     Invitation, InvitationClaimStatus, MAX_INVITATION_DUFFS, MAX_INVITATION_TTL_SECS,
     MIN_INVITATION_DUFFS,
 };
+// Private key exchanges: found in the key exchange contract's buckets, kept, and opened in
+// the signer.
+mod key_exchanges;
+pub use key_exchanges::{
+    KeyExchangeCryptoProvider, KeyExchangeDecapsulation, KeyExchangeSent, KeyExchangeSyncReport,
+    KeyExchangeWrappingKey,
+};
+// The wrap of a key exchange's secret the wallet keeps.
+mod key_exchange_wrap;
 mod payment_handler;
 #[cfg(test)]
 pub(crate) use payment_handler::run_dashpay_payment_hooks;

@@ -1697,6 +1697,15 @@ pub struct PlatformWalletChangeSet {
     /// spent marks, sync watermarks, nullifier checkpoints.
     #[cfg_attr(all(feature = "serde", not(feature = "shielded")), serde(skip))]
     pub shielded: Option<crate::changeset::ShieldedChangeSet>,
+    /// Private key exchange deltas: the identities' cursors over the key exchange buckets, the
+    /// exchanges they opened and the secrets wrapped again. Persistence-only on replay; see
+    /// [`KeyExchangeChangeSet`](crate::changeset::key_exchange::KeyExchangeChangeSet).
+    ///
+    /// Last, after `shielded`, so that a changeset saved before it keeps every field's position
+    /// in a sequence encoding that admits missing trailing fields. A raw bincode payload still
+    /// needs a format version of its own, as the `CoreChangeSet` note says.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub key_exchanges: Option<crate::changeset::key_exchange::KeyExchangeChangeSet>,
 }
 
 macro_rules! wallet_deltas {
@@ -1781,6 +1790,7 @@ impl Merge for PlatformWalletChangeSet {
             .extend(other.pending_contact_crypto_added);
         self.pending_contact_crypto_cleared
             .extend(other.pending_contact_crypto_cleared);
+        self.key_exchanges.merge(other.key_exchanges);
         self.shielded.merge(other.shielded);
     }
 
@@ -1807,7 +1817,8 @@ impl Merge for PlatformWalletChangeSet {
             && self.account_address_pools.is_empty()
             && self.account_pool_resets.is_empty()
             && self.pending_contact_crypto_added.is_empty()
-            && self.pending_contact_crypto_cleared.is_empty();
+            && self.pending_contact_crypto_cleared.is_empty()
+            && self.key_exchanges.is_empty();
         core_empty && self.shielded.as_ref().is_none_or(|s| s.is_empty())
     }
 }

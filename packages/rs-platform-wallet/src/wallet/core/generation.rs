@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use dashcore::{OutPoint, Transaction};
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, RwLockReadGuard};
+use zeroize::Zeroizing;
 
 use super::balance::WalletBalance;
 
@@ -38,8 +39,38 @@ pub struct WalletGeneration {
     balance: WalletBalance,
     lifecycle: Arc<RwLock<()>>,
     in_broadcast: Arc<InBroadcastFences>,
+    /// This session's key exchange wrapping key: per generation, so a wallet re-created under
+    /// the same id asks the host's secure store again.
+    key_exchange_wrapping_key: KeyExchangeWrappingKeySlot,
+    /// Held for a whole key exchange sync: two never interleave on one wallet. Nothing a host
+    /// calls on its UI path takes it (a secret's use, a find, an identity's removal or load).
+    key_exchange_reads: tokio::sync::Mutex<()>,
     #[cfg(test)]
     settle_boundary_hook: SettleBoundaryHook,
+}
+
+/// Holder for the session's key exchange wrapping key, a newtype so [`WalletGeneration`] keeps
+/// its derived [`Debug`] without printing the key.
+///
+/// The key is held with the session's epoch, which every forget advances: a key the host's store
+/// gave before a forget returned is not kept after it ([`WalletGeneration::keep_key_exchange_wrapping_key`]).
+/// `acquiring` lets one caller at a time ask the store, so two first uses never make two keys.
+#[derive(Default)]
+struct KeyExchangeWrappingKeySlot {
+    held: Mutex<HeldWrappingKey>,
+    acquiring: tokio::sync::Mutex<()>,
+}
+
+#[derive(Default)]
+struct HeldWrappingKey {
+    key: Option<Zeroizing<[u8; 32]>>,
+    epoch: u64,
+}
+
+impl std::fmt::Debug for KeyExchangeWrappingKeySlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("KeyExchangeWrappingKeySlot(..)")
+    }
 }
 
 /// Holder for the test-only settle-boundary hook.
@@ -131,9 +162,78 @@ impl WalletGeneration {
             balance: WalletBalance::new(),
             lifecycle: Arc::new(RwLock::new(())),
             in_broadcast: fences,
+            key_exchange_wrapping_key: KeyExchangeWrappingKeySlot::default(),
+            key_exchange_reads: tokio::sync::Mutex::new(()),
             #[cfg(test)]
             settle_boundary_hook: SettleBoundaryHook::default(),
         }
+    }
+
+    /// The key exchange wrapping key this session holds, if the host's secure store gave it.
+    pub(crate) fn key_exchange_wrapping_key(&self) -> Option<Zeroizing<[u8; 32]>> {
+        self.key_exchange_wrapping_key
+            .held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .key
+            .clone()
+    }
+
+    /// The session's epoch, which [`Self::forget_key_exchange_wrapping_key`] advances: read
+    /// before asking the host's store, and handed to [`Self::keep_key_exchange_wrapping_key`].
+    pub(crate) fn key_exchange_wrapping_key_epoch(&self) -> u64 {
+        self.key_exchange_wrapping_key
+            .held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .epoch
+    }
+
+    /// Holds `key` as this session's key exchange wrapping key, if no forget has happened since
+    /// `epoch` was read; whether it holds it. A key the store gave while the host locked the
+    /// wallet is not kept, nor used.
+    pub(crate) fn keep_key_exchange_wrapping_key(
+        &self,
+        key: Zeroizing<[u8; 32]>,
+        epoch: u64,
+    ) -> bool {
+        let mut held = self
+            .key_exchange_wrapping_key
+            .held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if held.epoch != epoch {
+            return false;
+        }
+        held.key = Some(key);
+        true
+    }
+
+    /// Waits for, then holds, the wallet's key exchange reads (`key_exchange_reads`): released
+    /// when the guard drops, a failed or cancelled read included.
+    pub(crate) async fn lock_key_exchange_reads(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.key_exchange_reads.lock().await
+    }
+
+    /// Lets one caller at a time ask the host's store for the wrapping key: held across the ask,
+    /// so that a second first use finds the key the first one got rather than making another.
+    pub(crate) async fn acquire_key_exchange_wrapping_key(
+        &self,
+    ) -> tokio::sync::MutexGuard<'_, ()> {
+        self.key_exchange_wrapping_key.acquiring.lock().await
+    }
+
+    /// Drops this session's key exchange wrapping key (zeroized) and advances the epoch, so the
+    /// next use asks the host's secure store again and a key an ask still in flight gets is not
+    /// kept.
+    pub(crate) fn forget_key_exchange_wrapping_key(&self) {
+        let mut held = self
+            .key_exchange_wrapping_key
+            .held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        held.key = None;
+        held.epoch = held.epoch.wrapping_add(1);
     }
 
     /// This generation's lock-free balance.
