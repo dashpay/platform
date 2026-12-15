@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { generateKeyPairSync, sign, verify } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { compareVersion, checkEntries, payloadFor, predecessor, resolveReleaseSeed, seedTrack, selectSeed, verifyPredecessorSeed } from '../../../scripts/release/image_lock.mjs';
 import {
   checkApproval, cosignVerifyArgs, images, reconcile, signWithDiskKey, signWithPiv,
@@ -270,7 +272,8 @@ const fs = require('node:fs');
 const crypto = require('node:crypto');
 const args = process.argv.slice(2);
 const keys = args.flatMap((arg, i) => (args[i - 1] === '--key' ? [fs.readFileSync(arg, 'utf8')] : []));
-fs.writeFileSync(${JSON.stringify(path.join(bin, 'calls.json'))}, JSON.stringify({ args, keys }));
+const stdin = process.env.RECORD_STDIN ? fs.readFileSync(0, 'utf8') : null;
+fs.writeFileSync(${JSON.stringify(path.join(bin, 'calls.json'))}, JSON.stringify({ args, keys, stdin }));
 const pairs = args.slice(2 + 2 * keys.length);
 for (let i = 0; i < pairs.length; i += 2) {
   const signature = crypto.sign(${JSON.stringify(algorithm)}, fs.readFileSync(pairs[i]), ${JSON.stringify(privateKey.export({ type: 'pkcs8', format: 'pem' }))});
@@ -318,4 +321,110 @@ test('the finalizer verifies with Cosign by SHA-384 and without a transparency l
     'verify', '--key', 'key.pub', '--signature-digest-algorithm', 'sha384', '--insecure-ignore-tlog=true',
     '-a', `version=${version}`, 'docker.io/dashpay/drive@sha256:1',
   ]);
+});
+
+test('the token signer never inherits the stdin that holds the SLH-DSA passphrase', () => {
+  const { directory, missing } = releaseDirectory();
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'dashmate-piv-'));
+  try {
+    // A process of its own, so its stdin can hold what sign_dashmate_checksums.sh pipes in.
+    const child = path.join(bin, 'child.mjs');
+    fs.writeFileSync(child, `import fs from 'node:fs';
+import { createPublicKey } from 'node:crypto';
+import { signWithPiv } from ${JSON.stringify(new URL('../../../scripts/release/image_approvals.mjs', import.meta.url).href)};
+const { pending, pem, python } = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const trusted = [{ id: 'first', key: createPublicKey(pem) }];
+const scopes = new Map(pending.map(({ repository: repo }) => [repo, { threshold: 2, trusted }]));
+signWithPiv('first', pending.map((pair) => ({ ...pair, payload: fs.readFileSync(pair.file) })), scopes, python);
+`);
+    const spec = path.join(bin, 'spec.json');
+    fs.writeFileSync(spec, JSON.stringify({
+      pending: missing.map(({ repository: repo, file, sig }) => ({ repository: repo, file, sig })),
+      pem: pairs[0].publicKey.export({ type: 'spki', format: 'pem' }),
+      python: fakePivPython(bin, pairs[0].privateKey),
+    }));
+    execFileSync(process.execPath, [child, spec], {
+      input: 'slh-dsa passphrase\n', env: { ...process.env, RECORD_STDIN: '1' }, timeout: 30000, stdio: ['pipe', 'ignore', 'inherit'],
+    });
+    assert.equal(JSON.parse(fs.readFileSync(path.join(bin, 'calls.json'), 'utf8')).stdin, '');
+  } finally {
+    fs.rmSync(directory, { recursive: true });
+    fs.rmSync(bin, { recursive: true });
+  }
+});
+
+// Cosign attaches a signature file byte for byte, and a registry annotation with a
+// newline makes nodes drop every signature of that digest, so none is tolerated.
+test('an approval with a trailing newline is refused before any key is used', async () => {
+  const { directory, missing, registry } = releaseDirectory();
+  try {
+    fs.writeFileSync(missing[0].sig, `${sign('sha384', missing[0].payload, pairs[0].privateKey).toString('base64')}\n`);
+    let called = false;
+    await assert.rejects(images(directory, version, 'sign', ['first'], undefined, undefined, {
+      registry, scopes: releaseScopes, signMissing: async () => { called = true; },
+    }), /Invalid image signature encoding/);
+    assert.equal(called, false);
+  } finally {
+    fs.rmSync(directory, { recursive: true });
+  }
+});
+
+test('an approval with a trailing newline is never attached to the registry', async () => {
+  const { directory, missing, registry } = releaseDirectory();
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'dashmate-cosign-'));
+  const cosign = process.env.COSIGN;
+  try {
+    for (const [index, signer] of ['first', 'second'].entries()) {
+      for (const { payload: bytes, sig } of missing) {
+        const file = sig.replace('.first.cosig', `.${signer}.cosig`);
+        fs.writeFileSync(file, `${sign('sha384', bytes, pairs[index].privateKey).toString('base64')}\n`);
+      }
+    }
+    process.env.COSIGN = path.join(bin, 'cosign');
+    fs.writeFileSync(process.env.COSIGN, `#!/bin/sh\ntouch ${JSON.stringify(path.join(bin, 'called'))}\n`, { mode: 0o700 });
+    const withSignatures = async (repo) => ({ ...(await registry(repo)), signatures: async () => [] });
+    await assert.rejects(images(directory, version, 'attach', ['first', 'second'], undefined, undefined, {
+      registry: withSignatures, scopes: releaseScopes,
+    }), /Invalid image signature encoding/);
+    assert.equal(fs.existsSync(path.join(bin, 'called')), false, 'cosign never ran');
+  } finally {
+    if (cosign === undefined) { delete process.env.COSIGN; } else { process.env.COSIGN = cosign; }
+    fs.rmSync(directory, { recursive: true });
+    fs.rmSync(bin, { recursive: true });
+  }
+});
+
+const approvalsScript = fileURLToPath(new URL('../../../scripts/release/image_approvals.mjs', import.meta.url));
+const cli = (...args) => spawnSync(process.execPath, [approvalsScript, ...args], {
+  encoding: 'utf8', input: '', timeout: 30000,
+});
+
+test('the command line dispatches each mode and refuses arguments it does not know', () => {
+  const { directory, missing } = releaseDirectory();
+  try {
+    const ids = '["first"]';
+    for (const [args, error] of [
+      [['bogus', directory, version, ids], /Invalid image approval mode/],
+      [['sign', directory, version, ids, '--image-key=key.pem', '--image-piv'], /Invalid image signing arguments/],
+      [['sign', directory, version, '["first","second"]', '--image-piv'], /Invalid image signing arguments/],
+      [['sign', directory, version, ids, '--image-foo'], /Invalid image signing mode/],
+      // Past the argument checks, sign starts with the packages, which this directory lacks.
+      [['sign', directory, version, ids], /Expected one Debian package per architecture/],
+      [['sign', directory, version, ids, '--image-piv'], /Expected one Debian package per architecture/],
+      // The repository and digest are the fifth and sixth arguments of the finalizer's modes.
+      [['attach', directory, version, ids, 'dashpay/unknown', `sha256:${'3'.repeat(64)}`], /Unknown image repository/],
+      [['attach', directory, version, ids, 'dashpay/drive', `sha256:${'9'.repeat(64)}`], /Finalizer matrix digest differs from lock/],
+    ]) {
+      const result = cli(...args);
+      assert.notEqual(result.status, 0, args.join(' '));
+      assert.match(result.stderr, error, args.join(' '));
+    }
+    // The first image differs, so the run stops before it asks a registry anything.
+    fs.writeFileSync(missing[0].file, '{}');
+    const plan = cli('plan', directory, version, '[]');
+    assert.notEqual(plan.status, 0);
+    assert.match(plan.stderr, /Published payload and Debian lock differ/);
+  } finally {
+    fs.rmSync(directory, { recursive: true });
+  }
 });

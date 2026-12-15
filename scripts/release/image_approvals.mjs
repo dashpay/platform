@@ -14,7 +14,7 @@ import {
 } from '../../packages/dashmate/src/update/images/verify.js';
 import { payloadFor } from './image_lock.mjs';
 
-const run = (command, args) => execFileSync(command, args, { stdio: ['inherit', 'inherit', 'inherit'] });
+const run = (command, args, stdin = 'inherit') => execFileSync(command, args, { stdio: [stdin, 'inherit', 'inherit'] });
 const script = (name) => fileURLToPath(new URL(name, import.meta.url));
 
 export function checkApproval(repository, signer, payload, signature, scopes = SCOPED_REPOSITORIES) {
@@ -74,8 +74,12 @@ export function signWithDiskKey(pem, passphrase, signer, pending, scopes = SCOPE
 
 /**
  * Sign the pending image payloads on the signer's YubiKey: one run of
- * piv_sign.py, so one PIN entry and a touch per payload. It gets the signer's
- * enrolled keys to select the token by, and writes each signature itself.
+ * piv_sign.py, so one PIN entry; the token asks for a touch as its slot's touch
+ * policy says. It gets the signer's enrolled keys to select the token by, and
+ * writes each signature itself.
+ *
+ * piv_sign.py gets no stdin: the signing script's stdin can hold the SLH-DSA
+ * passphrase, and the PIN is read from the terminal only.
  *
  * @param {string} signer
  * @param {{repository: string, file: string, payload: Buffer, sig: string}[]} pending
@@ -94,7 +98,7 @@ export function signWithPiv(signer, pending, scopes = SCOPED_REPOSITORIES, pytho
       return file;
     });
     run(python, ['-I', script('piv_sign.py'), ...files.flatMap((file) => ['--key', file]),
-      ...pending.flatMap(({ file, sig }) => [file, sig])]);
+      ...pending.flatMap(({ file, sig }) => [file, sig])], 'ignore');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -152,8 +156,9 @@ export async function images(dir, version, action, ids, selected, expected, {
       if (!/^[a-z0-9-]+$/.test(signer)) { throw new Error('Invalid signer id'); }
       const sig = path.join(dir, `image-${name}.${signer}.cosig`);
       // An approval already on the release is reused, and checked before any key is used.
+      // Its bytes are what Cosign attaches, so a trailing newline is refused, not trimmed.
       if (fs.existsSync(sig)) {
-        checkApproval(repo, signer, payload, fs.readFileSync(sig, 'utf8').replace(/\n$/, ''), scopes);
+        checkApproval(repo, signer, payload, fs.readFileSync(sig, 'utf8'), scopes);
       } else if (action === 'sign') {
         pending.push({
           repository: repo, digest, file, payload, sig, signer,
@@ -176,7 +181,7 @@ export async function images(dir, version, action, ids, selected, expected, {
     const approvals = [];
     for (const signer of ids) {
       const sig = path.join(dir, `image-${name}.${signer}.cosig`);
-      const signature = fs.readFileSync(sig, 'utf8').replace(/\n$/, '');
+      const signature = fs.readFileSync(sig, 'utf8');
       checkApproval(repo, signer, payload, signature, scopes);
       approvals.push({
         signer, payload, signature, sig,

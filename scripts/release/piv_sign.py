@@ -7,11 +7,15 @@ pairs of a payload path and a signature path:
     piv_sign.py --key KEY.pem [--key KEY.pem ...] PAYLOAD SIGNATURE [PAYLOAD SIGNATURE ...]
 
 The token is chosen by its key: every attached YubiKey's slot 9C public key is
-read without a PIN, and exactly one must hold an enrolled key. The slot must
-hold an ECCP384 key whose PIN and touch policies are not NEVER. The PIN is asked
-for once; each payload then takes a touch, is signed with ECDSA over SHA-384, is
-verified with the slot's public key, and is written as base64 DER without a
-newline to a file this script creates. Nodes check each signature again.
+read without a PIN, and exactly one must hold an enrolled key. A key whose PIV
+application is disabled holds none. Where the firmware reports slot metadata,
+the slot must hold an ECCP384 key with a PIN policy of ONCE or ALWAYS and a
+touch policy of ALWAYS or CACHED; firmware before 5.3 reports none, and the
+script then warns that it could not check them. The PIN is read once, from the
+terminal and never from stdin. Each payload is signed with ECDSA over SHA-384,
+after a touch unless a CACHED touch is still fresh, is verified with the slot's
+public key, and is written as base64 DER without a newline to a file this
+script creates. Nodes check each signature again.
 
 yubikey-manager and cryptography are imported only where a token is opened or a
 signature verified, so the rest of the script runs without them.
@@ -20,10 +24,11 @@ signature verified, so the rest of the script runs without them.
 import argparse
 import base64
 import contextlib
+import getpass
 import os
 import sys
+import warnings
 from dataclasses import dataclass
-from getpass import getpass
 from pathlib import Path
 
 PAYLOAD_LIMIT = 8192
@@ -32,6 +37,9 @@ PAYLOAD_LIMIT = 8192
 P384_SPKI_PREFIX = bytes.fromhex('3076301006072a8648ce3d020106052b8104002203620004')
 P384_SPKI_LENGTH = 120
 BUSY_HINT = 'If another program holds the token, `gpgconf --kill scdaemon` releases it.'
+# On slot 9C a DEFAULT touch policy means no touch, so only explicit policies pass.
+PIN_POLICIES = ('ONCE', 'ALWAYS')
+TOUCH_POLICIES = ('ALWAYS', 'CACHED')
 
 
 class PivSignError(Exception):
@@ -95,7 +103,11 @@ def select_token(tokens, enrolled):
     if not matches:
         raise PivSignError(' '.join(['No attached YubiKey holds an enrolled image key in PIV slot 9C.', *errors]))
     token, slot = matches[0]
-    if slot.key_type not in (None, 'ECCP384') or 'NEVER' in (slot.pin_policy, slot.touch_policy):
+    if slot.key_type is None:
+        print(f'Warning: YubiKey {token.serial} reports no slot metadata, so the PIN and touch policies of '
+              'PIV slot 9C could not be checked.', file=sys.stderr)
+    elif (slot.key_type != 'ECCP384' or slot.pin_policy not in PIN_POLICIES
+          or slot.touch_policy not in TOUCH_POLICIES):
         raise PivSignError(f'PIV slot 9C of YubiKey {token.serial} must hold an ECCP384 key that needs the PIN '
                            f'and a touch (key {slot.key_type}, PIN {slot.pin_policy}, touch {slot.touch_policy})')
     return token, slot
@@ -149,7 +161,7 @@ class YubiKeyToken:
 
     def read_slot(self):
         from cryptography.hazmat.primitives import serialization
-        from yubikit.core import NotSupportedError
+        from yubikit.core import ApplicationNotAvailableError, NotSupportedError
         from yubikit.core.smartcard import ApduError
         from yubikit.piv import SLOT, PivSession
 
@@ -157,7 +169,11 @@ class YubiKeyToken:
             return key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
 
         with self.connect() as connection:
-            piv = PivSession(connection)
+            try:
+                piv = PivSession(connection)
+            except ApplicationNotAvailableError:
+                # PIV is disabled on this key, so it holds no image key.
+                return Slot(None, None, None, None)
             try:
                 metadata = piv.get_slot_metadata(SLOT.SIGNATURE)
                 return Slot(spki(metadata.public_key), metadata.key_type.name, metadata.pin_policy.name,
@@ -201,7 +217,18 @@ def open_yubikeys():
     return [YubiKeyToken(device, info.serial) for device, info in list_all_devices([SmartCardConnection])]
 
 
-def main(argv=None, open_tokens=open_yubikeys, read_pin=lambda: getpass('PIV PIN: '), verify=verify_p384):
+def read_pin():
+    """The PIV PIN, from the terminal. Without one getpass falls back to stdin, which can hold
+    the SLH-DSA passphrase the signing script was given, so that is refused instead."""
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', getpass.GetPassWarning)
+        try:
+            return getpass.getpass('PIV PIN: ')
+        except getpass.GetPassWarning as error:
+            raise PivSignError('The PIV PIN can only be entered on a terminal; run the signing script from one') from error
+
+
+def main(argv=None, open_tokens=open_yubikeys, read_pin=read_pin, verify=verify_p384):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n', 1)[0])
     parser.add_argument('--key', action='append', required=True, help='an enrolled image public key (PEM)')
     parser.add_argument('paths', nargs='+', metavar='PAYLOAD SIGNATURE')

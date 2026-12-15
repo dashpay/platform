@@ -2,10 +2,16 @@
 import hashlib
 import json
 from pathlib import Path
+import os
 import runpy
+import shutil
+import subprocess
+import sys
+import tempfile
 import unittest
 
-finalize = runpy.run_path(str(Path(__file__).resolve().parents[3] / 'scripts/release/finalize_dashmate.py'))['finalize']
+ROOT = Path(__file__).resolve().parents[3]
+finalize = runpy.run_path(str(ROOT / 'scripts/release/finalize_dashmate.py'))['finalize']
 
 
 class FinalizerTests(unittest.TestCase):
@@ -123,3 +129,55 @@ class FinalizerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'manifest changed'):
             self.run_finalizer()
         self.assertEqual(self.writes, [])
+
+
+@unittest.skipUnless(shutil.which('node'), 'needs node')
+class ImageApprovalsContractTests(unittest.TestCase):
+    """The finalizer's call of image_approvals.mjs, run for real against a release directory.
+
+    Each case stops at a check that needs every argument in its place, before any registry is
+    asked, so a change in the arguments' number or order on either side fails here.
+    """
+
+    VERSION = '5.2.5'
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir)
+        program = """
+            import fs from 'node:fs';
+            import path from 'node:path';
+            import { firstParty } from './packages/dashmate/src/update/images/lock.js';
+            import { payloadFor } from './scripts/release/image_lock.mjs';
+            const [dir, version] = process.argv.slice(1);
+            const images = {};
+            Object.entries(firstParty).forEach(([service, repo], i) => {
+              const digest = `sha256:${String(i + 3).repeat(64)}`;
+              images[service] = { ref: `${repo}:${version}`, digest };
+              fs.writeFileSync(path.join(dir, `image-${repo.split('/')[1]}.payload`), payloadFor(repo, digest, version));
+            });
+            fs.writeFileSync(path.join(dir, 'image-lock.json'), JSON.stringify({ flavor: 'deb', images }));
+        """
+        subprocess.run(['node', '--input-type=module', '-e', program, str(self.dir), self.VERSION], cwd=ROOT, check=True)
+
+    def image_approvals(self, mode, **env):
+        program = ('import json, runpy, sys\n'
+                   'approvals = runpy.run_path(sys.argv[1])["image_approvals"]\n'
+                   'approvals(sys.argv[2], sys.argv[3], sys.argv[4], [], json.loads(sys.argv[5]))\n')
+        return subprocess.run([sys.executable, '-c', program, str(ROOT / 'scripts/release/finalize_dashmate.py'),
+                               str(self.dir), mode, 'v' + self.VERSION, json.dumps(env)],
+                              capture_output=True, text=True, timeout=120, env=dict(os.environ))
+
+    def test_attach_should_pass_the_repository_and_digest_of_the_matrix_entry(self):
+        result = self.image_approvals('attach', IMAGE_REPO='dashpay/drive', IMAGE_DIGEST='sha256:' + '9' * 64)
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Finalizer matrix digest differs from lock', result.stderr)
+
+    def test_plan_should_read_the_release_directory_and_version(self):
+        (self.dir / 'image-drive.payload').write_bytes(b'{}')
+
+        result = self.image_approvals('plan')
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Published payload and Debian lock differ', result.stderr)

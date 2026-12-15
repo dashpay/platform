@@ -37,12 +37,15 @@ else:
 # Python it is told to run piv_sign.py with.
 NODE_STUB = '''#!/bin/sh
 printf '%s\\n' "$@" > "$RECORD/args"
-cat > "$RECORD/stdin"
 printf '%s' "${DASHMATE_PIV_PYTHON:-}" > "$RECORD/python"
+if [ -n "${REAL_NODE:-}" ]; then
+  exec "$REAL_NODE" "$@"
+fi
+cat > "$RECORD/stdin"
 '''
 
 
-@unittest.skipUnless(shutil.which('jq'), 'needs jq')
+@unittest.skipUnless(shutil.which('jq') and shutil.which('node'), 'needs jq and node')
 class SignImageAssetsTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -122,6 +125,23 @@ class SignImageAssetsTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn('cannot import yubikey-manager', result.stderr)
         self.assertIsNone(self.recorded('args'))
+
+    def test_should_call_image_approvals_with_arguments_it_accepts(self):
+        # The real image_approvals.mjs parses what the shell passes and goes on to check the
+        # packages, which this directory lacks; an argument it did not accept would stop it first.
+        key = self.tmp / 'image.pem'
+        key.write_text('stands in for an encrypted image key\n')
+        for signed, mode in [(IMAGES, ()), (IMAGES[:1], (f'--image-key={key}',)), (IMAGES[1:], ('--image-piv',))]:
+            with self.subTest(mode=mode):
+                self.release(signed)
+                for name in IMAGES:
+                    (self.dir / f'image-{name}.first.cosig').unlink(missing_ok=True)
+
+                result = self.run_sign(*mode, REAL_NODE=shutil.which('node'), DASHMATE_PIV_PYTHON=self.python(0))
+
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn('Expected one Debian package per architecture', result.stderr)
+                self.assertNotIn('Invalid image', result.stderr)
 
     def test_should_refuse_a_missing_approval_without_a_signing_mode(self):
         self.release(IMAGES[:2])

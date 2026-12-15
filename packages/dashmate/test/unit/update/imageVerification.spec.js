@@ -54,6 +54,33 @@ function compressedP384(publicKey) {
   return createPublicKey({ key: der, format: 'der', type: 'spki' });
 }
 
+/**
+ * The SubjectPublicKeyInfo of a P-384 key with its point in hybrid form (0x06 or
+ * 0x07 and both coordinates): as long as the canonical encoding, other bytes.
+ */
+function hybridP384(publicKey) {
+  const der = Buffer.from(publicKey.export({ format: 'der', type: 'spki' }));
+  der[23] = 6 + (der[119] % 2);
+  return createPublicKey({ key: der, format: 'der', type: 'spki' });
+}
+
+// Everything of an explicit-parameter P-384 SubjectPublicKeyInfo before the point:
+// the curve's prime, coefficients, generator and order in place of its name.
+const EXPLICIT_P384_PREFIX = Buffer.from('308201cc3082016406072a8648ce3d020130820157020101303c06072a8648ce3d0101023100'
+  + 'fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff307b0430'
+  + 'fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000fffffffc0430'
+  + 'b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef031500'
+  + 'a335926aa319a27a1d00896a6773a4827acdac73046104aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e0'
+  + '82542a385502f25dbf55296c3a545e3872760ab73617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8'
+  + 'c00a60b1ce1d7e819d7a431d7c90ea0e5f023100ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372d'
+  + 'df581a0db248b0a77aecec196accc52973020101036200', 'hex');
+
+/** The same P-384 key with its curve given by explicit parameters. */
+function explicitP384(publicKey) {
+  const point = publicKey.export({ format: 'der', type: 'spki' }).subarray(23);
+  return createPublicKey({ key: Buffer.concat([EXPLICIT_P384_PREFIX, point]), format: 'der', type: 'spki' });
+}
+
 describe('image signatures', () => {
   for (const [name, raw] of [
     ['missing version', statement(repository, digest, null)],
@@ -105,8 +132,14 @@ describe('image signatures', () => {
     ['an RSA key', generateKeyPairSync('rsa', { modulusLength: 2048 }).publicKey],
     ['a P-256 key', generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).publicKey],
     ['a P-384 key in compressed form', compressedP384(keys[0].publicKey)],
+    ['a P-384 key in hybrid form', hybridP384(keys[0].publicKey)],
+    ['a P-384 key with explicit curve parameters', explicitP384(keys[0].publicKey)],
   ]) {
     it(`should reject ${name} at load`, () => {
+      if (name.includes('P-384')) {
+        // Node reads each of these as secp384r1, so only the encoding check can refuse it.
+        assert.equal(publicKey.asymmetricKeyDetails.namedCurve, 'secp384r1');
+      }
       assert.throws(() => compileScopes([scopeWith(publicKey)]), /Expected an uncompressed ECDSA P-384 public key/);
     });
   }
