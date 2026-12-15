@@ -9,6 +9,7 @@ use super::wire::{
     byte, invalid, invalid_write, put_varint, take, varint, write_error, ENVELOPE_LEN,
     ENVELOPE_MARKER, ENVELOPE_VERSION,
 };
+use crate::address_funds::PlatformAddress;
 use crate::consensus::ConsensusError;
 use crate::identifier::Identifier;
 use crate::identity::KeyType;
@@ -25,6 +26,7 @@ use crate::state_transition::{
 use crate::util::hash::hash_single;
 use crate::version::PlatformVersion;
 use crate::ProtocolError;
+use std::collections::BTreeMap;
 
 fn check_sizes(
     body: &[u8],
@@ -64,9 +66,13 @@ enum EncodeMode {
     Complete { signing_key_type: Option<KeyType> },
 }
 
+/// Encodes the body, and the witness in complete mode. `p2sh_checks` declares, by input
+/// address, a P2SH check bound other than the script's key count, which an `AddressWitness`
+/// cannot hold; every address it names must be a P2SH input.
 fn encode_parts(
     transition: &StateTransition,
     mode: EncodeMode,
+    p2sh_checks: Option<&BTreeMap<PlatformAddress, u8>>,
     platform_version: &PlatformVersion,
 ) -> Result<(Vec<u8>, Vec<u8>), ProtocolError> {
     let version = split_version(None, platform_version).map_err(write_error)?;
@@ -104,10 +110,13 @@ fn encode_parts(
         return Err(invalid_write("address witness count differs from inputs"));
     }
     let mut pending_address_bytes = 0usize;
+    let mut bounds_used = 0usize;
     for (address, input) in slots.addresses.into_iter().zip(witnesses) {
         let entry = matches!(mode, EncodeMode::Complete { .. }).then_some(&mut witness);
-        let (slot, entry_len) =
-            AddressSlot::split(address, input, entry, platform_version).map_err(write_error)?;
+        let checks = p2sh_checks.and_then(|bounds| bounds.get(address)).copied();
+        bounds_used += usize::from(checks.is_some());
+        let (slot, entry_len) = AddressSlot::split(address, input, checks, entry, platform_version)
+            .map_err(write_error)?;
         if matches!(mode, EncodeMode::Signing) {
             pending_address_bytes = pending_address_bytes
                 .checked_add(entry_len)
@@ -116,6 +125,11 @@ fn encode_parts(
         SlotDeclaration::Address(slot)
             .encode(&mut body)
             .map_err(write_error)?;
+    }
+    if bounds_used != p2sh_checks.map_or(0, BTreeMap::len) {
+        return Err(invalid_write(
+            "P2SH check bound for an address that is not an input",
+        ));
     }
     // Budget every bundle before copying or hashing proofs. Even before
     // signing, the action counts determine the size of these witness entries.
@@ -177,7 +191,24 @@ pub fn split_signed_part(
     transition: &StateTransition,
     platform_version: &PlatformVersion,
 ) -> Result<Vec<u8>, ProtocolError> {
-    let (body, _) = encode_parts(transition, EncodeMode::Signing, platform_version)?;
+    let (body, _) = encode_parts(transition, EncodeMode::Signing, None, platform_version)?;
+    Ok(signed_part(&body))
+}
+
+/// [`split_signed_part`] of a transition whose P2SH inputs declare the check bounds of
+/// `p2sh_checks` instead of their scripts' key counts.
+#[cfg(feature = "state-transition-signing")]
+pub(crate) fn split_signed_part_with_p2sh_checks(
+    transition: &StateTransition,
+    p2sh_checks: &BTreeMap<PlatformAddress, u8>,
+    platform_version: &PlatformVersion,
+) -> Result<Vec<u8>, ProtocolError> {
+    let (body, _) = encode_parts(
+        transition,
+        EncodeMode::Signing,
+        Some(p2sh_checks),
+        platform_version,
+    )?;
     Ok(signed_part(&body))
 }
 
@@ -189,9 +220,36 @@ impl RawStateTransition {
         signing_key_type: Option<KeyType>,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
+        Self::split_with_bounds(transition, signing_key_type, None, platform_version)
+    }
+
+    /// [`Self::split`] of a transition whose P2SH inputs declare the check bounds of
+    /// `p2sh_checks` instead of their scripts' key counts.
+    #[cfg(feature = "state-transition-signing")]
+    pub(crate) fn split_with_p2sh_checks(
+        transition: &StateTransition,
+        signing_key_type: Option<KeyType>,
+        p2sh_checks: &BTreeMap<PlatformAddress, u8>,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
+        Self::split_with_bounds(
+            transition,
+            signing_key_type,
+            Some(p2sh_checks),
+            platform_version,
+        )
+    }
+
+    fn split_with_bounds(
+        transition: &StateTransition,
+        signing_key_type: Option<KeyType>,
+        p2sh_checks: Option<&BTreeMap<PlatformAddress, u8>>,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
         let (body, witness) = encode_parts(
             transition,
             EncodeMode::Complete { signing_key_type },
+            p2sh_checks,
             platform_version,
         )?;
         let mut transaction = vec![ENVELOPE_MARKER, ENVELOPE_VERSION];

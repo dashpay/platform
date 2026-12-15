@@ -153,13 +153,19 @@ impl AddressSlot {
     /// A signer supplies the witness form, script and signer choices before signing.
     /// Return the exact entry length even when the witness-only keys and signatures
     /// are absent. Script and key counts are bounded before computing their sizes.
+    /// `checks` declares the bound of a P2SH input, from the script's threshold through its
+    /// key count; without it the bound is the key count. Any other input refuses one.
     pub(super) fn split(
         address: &PlatformAddress,
         witness: &AddressWitness,
+        checks: Option<u8>,
         entry: Option<&mut Vec<u8>>,
         platform_version: &PlatformVersion,
     ) -> Result<(Self, usize), ProtocolError> {
         let compact = SignatureScheme::Secp256k1.signature_len();
+        if checks.is_some() && !matches!(witness, AddressWitness::P2sh { .. }) {
+            return Err(invalid("P2SH check bound for an input that is not P2SH"));
+        }
         match (address, witness) {
             (PlatformAddress::P2pkh(_), AddressWitness::P2pkh { signature }) => {
                 if let Some(out) = entry {
@@ -176,7 +182,14 @@ impl AddressSlot {
             ) => {
                 // The legacy witness has no bound. The script's n covers every possible
                 // last match and is known before the signatures over this declaration exist.
-                let (threshold, checks) = multisig(redeem_script)?;
+                // A smaller bound must still leave room for the threshold of signatures.
+                let (threshold, n) = multisig(redeem_script)?;
+                let checks = checks.unwrap_or(n);
+                if usize::from(checks) < threshold || checks > n {
+                    return Err(invalid(
+                        "P2SH check bound outside the threshold through the key count",
+                    ));
+                }
                 if let Some(out) = entry {
                     if signatures.len() != threshold {
                         return Err(invalid("wrong multisig signature count"));
