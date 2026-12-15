@@ -67,11 +67,12 @@ pub use private_document_envelope::{
 };
 pub use private_document_exchange::{
     open_private_document_exchange_entry, private_document_exchange_entry_tag,
-    private_document_exchange_tag, seal_private_document_exchange_entry,
-    PrivateDocumentExchangeError, PRIVATE_DOCUMENT_EXCHANGE_LOOKAHEAD,
-    PRIVATE_DOCUMENT_EXCHANGE_MAX_ENTRY_LEN, PRIVATE_DOCUMENT_EXCHANGE_OVERHEAD_LEN,
-    PRIVATE_DOCUMENT_EXCHANGE_SALT_LEN, PRIVATE_DOCUMENT_EXCHANGE_TAG_LEN,
-    PRIVATE_DOCUMENT_EXCHANGE_TRAILING, PRIVATE_DOCUMENT_EXCHANGE_VERSION,
+    private_document_exchange_tag, private_document_exchange_tag_key,
+    seal_private_document_exchange_entry, PrivateDocumentExchangeError,
+    PRIVATE_DOCUMENT_EXCHANGE_LOOKAHEAD, PRIVATE_DOCUMENT_EXCHANGE_MAX_ENTRY_LEN,
+    PRIVATE_DOCUMENT_EXCHANGE_OVERHEAD_LEN, PRIVATE_DOCUMENT_EXCHANGE_SALT_LEN,
+    PRIVATE_DOCUMENT_EXCHANGE_TAG_LEN, PRIVATE_DOCUMENT_EXCHANGE_TRAILING,
+    PRIVATE_DOCUMENT_EXCHANGE_VERSION,
 };
 pub use shielded_address::{
     decrypt_shielded_address, encrypt_shielded_address, is_shielded_contact_index,

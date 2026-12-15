@@ -296,8 +296,9 @@ any private type under its application keys. This is version 2 of the private
 document envelope. No identity key is used per entry, and one exchange serves a
 pair in both directions and for every contract and type: the application key
 takes the contract, the type and the writer. The `dash-sdk` module
-`private_document_exchange` seals and reads these entries; it takes the
-exchange's secret and ID from the caller, never a private key.
+`private_document_exchange` seals and reads these entries. It takes the
+exchange's secret from the caller, never a private key, and its reader scans
+with tag keys alone, taking the secret only to open an entry that matched.
 
 ### Entry layout, version 2
 
@@ -310,10 +311,11 @@ An entry of a private type whose `entrySize` is `E` bytes is
 | 32 | `E - 32` | ChaCha20-Poly1305(`k`, nonce 0, `aad`, plaintext), with its 16-byte tag |
 
 ```text
-use   = the application key above, for the document's contract, type and writer
-tag   = H("Dash/PrivDoc/v2/tag" || use || u8(bucket) || u64le(counter))[..16]
-k     = H("Dash/PrivDoc/v2/key" || use || u8(bucket) || u64le(counter) || salt)
-aad   = "Dash/PrivDoc/v2" || u8(bucket) || tag || salt
+use     = the application key above, for the document's contract, type and writer
+tag_key = H("Dash/PrivDoc/v2/tag-key" || use)
+tag     = H("Dash/PrivDoc/v2/tag" || tag_key || u8(bucket) || u64le(counter))[..16]
+k       = H("Dash/PrivDoc/v2/key" || use || u8(bucket) || u64le(counter) || salt)
+aad     = "Dash/PrivDoc/v2" || u8(bucket) || tag || salt
 ```
 
 `bucket` is the bucket of the type's store the entry is appended to, 0 for a
@@ -336,6 +338,14 @@ nonzero padding. An entry copied to another bucket, type, contract or
 exchange does not open.
 
 ### Reading
+
+The tag key recognises entries and opens none. Whoever holds it can tell which
+entries are that writer's, under that exchange, contract and type, and can
+compute the tags of its later ones. It cannot open them, cannot write one that
+opens, and cannot give back the application key or the exchange's secret,
+since SHA-256 is one-way. So a wallet keeps each channel's tag key with its
+ordinary data, builds the expected tags from it, and takes the exchange's
+secret out of its secure store only for an entry whose tag matches.
 
 A reader recognises an entry by its tag, with no trial decryption. For each
 writer it follows under each exchange in each bucket it reads (a channel), it
@@ -427,5 +437,6 @@ Both use a shared secret of 32 × `0x11`, its exchange ID, a contract ID of
 | Output | Type without buckets | Bucketed type |
 | --- | --- | --- |
 | Application key | `1d116486e5d802e911b7ede2b2cfc627ccfd6d22e5f72d0873c72b559bb2c232` | `93c71336d62caa428941dc4228b4d5883f5c094d4c7f3189e016cfe4fec8158e` |
-| Tag | `b2506ead1f25ab200d248bef3b344065` | `2b96250c1e007c127fdb8ca74b637a2e` |
-| SHA-256 of the entry | `a2b6580852683d36ecff435f785e6264bd73d7d6dacc76d372e3e299432218d9` | `c2e306ea6c4a65fa229c53454fb221931e22fc90ac5a7897ae12bd66fc131bb4` |
+| Tag key | `097f8c3d0a9979fd268826d338e8a0debe7165b889826f57652ff134a3860475` | `d14d5668b0845842ddbaeb2e711017d6d06442a828910ead062d1938a0c64fec` |
+| Tag | `645db5e075530067d4f8d9f545082b27` | `744054a5685f964461535b221eee08ad` |
+| SHA-256 of the entry | `3b2c083d409f20cf1a41ee4df91ef3daf9303d2ea57ac8d499a233d0e5e18cc0` | `e8cb6cd233f1c2e2926cb26e73a679279f5f5b8bf66f542e574fcb8459d7ff91` |

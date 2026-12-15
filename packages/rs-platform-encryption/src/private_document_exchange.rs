@@ -14,9 +14,10 @@
 //! 0), a fresh 16-byte `salt`, `H` being SHA-256 and `||` concatenation:
 //!
 //! ```text
-//! tag   = H("Dash/PrivDoc/v2/tag" || use || u8(bucket) || u64le(counter))[..16]
-//! k     = H("Dash/PrivDoc/v2/key" || use || u8(bucket) || u64le(counter) || salt)
-//! aad   = "Dash/PrivDoc/v2" || u8(bucket) || tag || salt
+//! tag_key = H("Dash/PrivDoc/v2/tag-key" || use)
+//! tag     = H("Dash/PrivDoc/v2/tag" || tag_key || u8(bucket) || u64le(counter))[..16]
+//! k       = H("Dash/PrivDoc/v2/key" || use || u8(bucket) || u64le(counter) || salt)
+//! aad     = "Dash/PrivDoc/v2" || u8(bucket) || tag || salt
 //! ct || aead_tag = ChaCha20-Poly1305(k, nonce 0, aad, plaintext)
 //! plaintext (entry_size - 48) = version (1) = 2 | payload length (u16le) | payload | zero padding
 //! ```
@@ -30,6 +31,13 @@
 //! A byte-identical copy appended again to the same bucket does open: telling it apart is the
 //! reader's (`dash_sdk::platform::private_document_exchange`), which ignores an entry it has
 //! opened before.
+//!
+//! The tag key recognises entries and opens none ([`private_document_exchange_tag_key`]).
+//! Whoever holds it can tell which entries are that writer's under that use key, and compute
+//! the tags of its later ones, but cannot open them, cannot write one that opens, and cannot
+//! derive the use key or the exchange's secret from it (SHA-256 is one-way). So a reader keeps
+//! tag keys with its ordinary data, scans with them, and takes the exchange's secret only for
+//! an entry whose tag matches.
 //!
 //! The reader recognises an entry by its tag: it computes the tags of the counters it expects
 //! from each writer ([`PRIVATE_DOCUMENT_EXCHANGE_LOOKAHEAD`] ahead of the highest counter it
@@ -93,6 +101,7 @@ pub const PRIVATE_DOCUMENT_EXCHANGE_LOOKAHEAD: u64 = 32;
 /// counter) or skipped (one indexed late) is still recognised. An entry further behind is not.
 pub const PRIVATE_DOCUMENT_EXCHANGE_TRAILING: u64 = 32;
 
+const DOMAIN_TAG_KEY: &[u8] = b"Dash/PrivDoc/v2/tag-key";
 const DOMAIN_TAG: &[u8] = b"Dash/PrivDoc/v2/tag";
 const DOMAIN_KEY: &[u8] = b"Dash/PrivDoc/v2/key";
 const DOMAIN_AAD: &[u8] = b"Dash/PrivDoc/v2";
@@ -138,14 +147,22 @@ fn hash(parts: &[&[u8]]) -> [u8; 32] {
     hasher.finalize().into()
 }
 
-/// The clear tag of the entry a writer writes under `use_key` to `bucket` (0 for a type
-/// without buckets) at its `counter` in that bucket.
+/// The tag key of `use_key`: what recognises the entries written under the use key, without
+/// opening any. It cannot open an entry or give back the use key, so a reader may keep it with
+/// its ordinary data.
+pub fn private_document_exchange_tag_key(use_key: &[u8; 32]) -> [u8; 32] {
+    hash(&[DOMAIN_TAG_KEY, use_key])
+}
+
+/// The clear tag of the entry a writer writes, under the use key whose tag key is `tag_key`
+/// ([`private_document_exchange_tag_key`]), to `bucket` (0 for a type without buckets) at its
+/// `counter` in that bucket.
 pub fn private_document_exchange_tag(
-    use_key: &[u8; 32],
+    tag_key: &[u8; 32],
     bucket: u8,
     counter: u64,
 ) -> [u8; PRIVATE_DOCUMENT_EXCHANGE_TAG_LEN] {
-    let digest = hash(&[DOMAIN_TAG, use_key, &[bucket], &counter.to_le_bytes()]);
+    let digest = hash(&[DOMAIN_TAG, tag_key, &[bucket], &counter.to_le_bytes()]);
     let mut tag = [0u8; PRIVATE_DOCUMENT_EXCHANGE_TAG_LEN];
     tag.copy_from_slice(&digest[..PRIVATE_DOCUMENT_EXCHANGE_TAG_LEN]);
     tag
@@ -221,7 +238,11 @@ pub fn seal_private_document_exchange_entry(
         });
     }
     let mut entry = Vec::with_capacity(entry_size);
-    entry.extend_from_slice(&private_document_exchange_tag(use_key, bucket, counter));
+    entry.extend_from_slice(&private_document_exchange_tag(
+        &private_document_exchange_tag_key(use_key),
+        bucket,
+        counter,
+    ));
     entry.extend_from_slice(salt);
 
     let mut plaintext = Zeroizing::new(vec![0u8; entry_size - CLEAR_LEN - AEAD_TAG_LEN]);
@@ -258,7 +279,13 @@ pub fn open_private_document_exchange_entry(
     entry: &[u8],
 ) -> Option<Zeroizing<Vec<u8>>> {
     let tag = private_document_exchange_entry_tag(entry)?;
-    if tag != private_document_exchange_tag(use_key, bucket, counter) {
+    if tag
+        != private_document_exchange_tag(
+            &private_document_exchange_tag_key(use_key),
+            bucket,
+            counter,
+        )
+    {
         return None;
     }
     let salt: &[u8; PRIVATE_DOCUMENT_EXCHANGE_SALT_LEN] = entry
@@ -322,16 +349,18 @@ mod tests {
         let entry =
             seal_private_document_exchange_entry(&key, 3, &SALT, 0, 128, b"hello").expect("sealed");
         assert_eq!(entry.len(), 128);
-        assert_eq!(entry[..16], private_document_exchange_tag(&key, 0, 3));
+        let tag_key = private_document_exchange_tag_key(&key);
+        assert_ne!(tag_key, key);
+        assert_eq!(entry[..16], private_document_exchange_tag(&tag_key, 0, 3));
         assert_eq!(entry[16..32], SALT);
         assert_eq!(
             private_document_exchange_entry_tag(&entry),
-            Some(private_document_exchange_tag(&key, 0, 3))
+            Some(private_document_exchange_tag(&tag_key, 0, 3))
         );
         // Each bucket is a sequence of its own: one counter's tags in two buckets differ
         assert_ne!(
-            private_document_exchange_tag(&key, 0, 3),
-            private_document_exchange_tag(&key, 1, 3)
+            private_document_exchange_tag(&tag_key, 0, 3),
+            private_document_exchange_tag(&tag_key, 1, 3)
         );
         assert_eq!(
             open_private_document_exchange_entry(&key, 3, 0, &entry)
@@ -453,8 +482,8 @@ mod tests {
     }
 
     /// The interoperable vectors: a type without buckets (bucket 0) and a bucketed one, with the
-    /// use key, the tag and the SHA-256 of the whole entry. `docs/protocol/key-exchange.md`
-    /// states the same figures.
+    /// use key, the tag key, the tag and the SHA-256 of the whole entry.
+    /// `docs/protocol/key-exchange.md` states the same figures.
     #[test]
     fn should_reproduce_the_documented_vectors() {
         let unbucketed = use_key("note");
@@ -464,24 +493,31 @@ mod tests {
         let bucketed_entry =
             seal_private_document_exchange_entry(&bucketed, 5, &[0x44; 16], 108, 384, &[0x55; 290])
                 .expect("sealed");
+        let unbucketed_tag_key = private_document_exchange_tag_key(&unbucketed);
+        let bucketed_tag_key = private_document_exchange_tag_key(&bucketed);
         let figures = [
             hex(&unbucketed),
-            hex(&private_document_exchange_tag(&unbucketed, 0, 0)),
+            hex(&unbucketed_tag_key),
+            hex(&private_document_exchange_tag(&unbucketed_tag_key, 0, 0)),
             hex(&Sha256::digest(&entry)),
             hex(&bucketed),
-            hex(&private_document_exchange_tag(&bucketed, 108, 5)),
+            hex(&bucketed_tag_key),
+            hex(&private_document_exchange_tag(&bucketed_tag_key, 108, 5)),
             hex(&Sha256::digest(&bucketed_entry)),
         ];
         assert_eq!(figures, VECTORS, "{figures:#?}");
     }
 
-    /// The use keys, the tags, and the SHA-256 of each entry, which pins the AEAD's output.
-    const VECTORS: [&str; 6] = [
+    /// The use keys, the tag keys, the tags, and the SHA-256 of each entry, which pins the
+    /// AEAD's output.
+    const VECTORS: [&str; 8] = [
         "1d116486e5d802e911b7ede2b2cfc627ccfd6d22e5f72d0873c72b559bb2c232",
-        "b2506ead1f25ab200d248bef3b344065",
-        "a2b6580852683d36ecff435f785e6264bd73d7d6dacc76d372e3e299432218d9",
+        "097f8c3d0a9979fd268826d338e8a0debe7165b889826f57652ff134a3860475",
+        "645db5e075530067d4f8d9f545082b27",
+        "3b2c083d409f20cf1a41ee4df91ef3daf9303d2ea57ac8d499a233d0e5e18cc0",
         "93c71336d62caa428941dc4228b4d5883f5c094d4c7f3189e016cfe4fec8158e",
-        "2b96250c1e007c127fdb8ca74b637a2e",
-        "c2e306ea6c4a65fa229c53454fb221931e22fc90ac5a7897ae12bd66fc131bb4",
+        "d14d5668b0845842ddbaeb2e711017d6d06442a828910ead062d1938a0c64fec",
+        "744054a5685f964461535b221eee08ad",
+        "e8cb6cd233f1c2e2926cb26e73a679279f5f5b8bf66f542e574fcb8459d7ff91",
     ];
 }
