@@ -38,6 +38,12 @@ const ALLOWLIST: &[&str] = &[
     "public material",
     "do not derive private keys",
     "private keys are NOT",
+];
+
+/// Names that hold a forbidden token without being secret material. Unlike an
+/// [`ALLOWLIST`] phrase, a name exempts only itself: the rest of its line is
+/// still scanned.
+const ALLOWED_NAMES: &[&str] = &[
     // `key_exchanges.wrapped_secret` holds a key exchange's shared key only as
     // ChaCha20-Poly1305 ciphertext under the wallet's wrapping key, which the
     // host keeps in its secure store and never in this file: the `.db` alone
@@ -53,9 +59,28 @@ const ALLOWLIST: &[&str] = &[
 /// inside `unwrapped_secret`) is still reported.
 const NEVER_ALLOWLISTED: &[&str] = &["unwrapped"];
 
-fn line_is_allowlisted(line: &str) -> bool {
-    !NEVER_ALLOWLISTED.iter().any(|needle| line.contains(needle))
-        && ALLOWLIST.iter().any(|needle| line.contains(needle))
+/// The forbidden tokens the scan reports in `line`: none on a line an
+/// [`ALLOWLIST`] phrase exempts, otherwise those left once the
+/// [`ALLOWED_NAMES`] are taken out of it. A line holding a never-allow-listed
+/// name is read whole.
+fn forbidden_in(line: &str) -> Vec<&'static str> {
+    let never = NEVER_ALLOWLISTED.iter().any(|needle| line.contains(needle));
+    if !never && ALLOWLIST.iter().any(|needle| line.contains(needle)) {
+        return Vec::new();
+    }
+    let rest = if never {
+        line.to_string()
+    } else {
+        ALLOWED_NAMES
+            .iter()
+            .fold(line.to_string(), |rest, name| rest.replace(name, " "))
+    };
+    let lower = rest.to_ascii_lowercase();
+    FORBIDDEN
+        .iter()
+        .copied()
+        .filter(|needle| lower.contains(needle))
+        .collect()
 }
 
 fn scan_dir(dir: &Path, offenders: &mut Vec<String>) {
@@ -93,19 +118,29 @@ fn scan_dir(dir: &Path, offenders: &mut Vec<String>) {
             Err(_) => continue,
         };
         for (idx, line) in body.lines().enumerate() {
-            let lower = line.to_ascii_lowercase();
-            for needle in FORBIDDEN {
-                if lower.contains(needle) && !line_is_allowlisted(line) {
-                    offenders.push(format!(
-                        "{}:{}: contains `{needle}` — {}",
-                        p.display(),
-                        idx + 1,
-                        line.trim()
-                    ));
-                }
+            for needle in forbidden_in(line) {
+                offenders.push(format!(
+                    "{}:{}: contains `{needle}` — {}",
+                    p.display(),
+                    idx + 1,
+                    line.trim()
+                ));
             }
         }
     }
+}
+
+/// An allowed name exempts only itself: a forbidden token elsewhere on its
+/// line is reported, and so is a never-allow-listed name holding one.
+#[test]
+fn should_exempt_only_the_allowed_name_of_a_line() {
+    assert!(forbidden_in("    wrapped_secret BLOB NOT NULL,").is_empty());
+    assert_eq!(forbidden_in("seed TEXT, wrapped_secret BLOB"), vec!["seed"]);
+    assert_eq!(forbidden_in("unwrapped_secret BLOB"), vec!["secret"]);
+    assert_eq!(
+        forbidden_in("WrappedKeyExchangeSecret, mnemonic"),
+        vec!["mnemonic"]
+    );
 }
 
 #[test]

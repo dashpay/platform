@@ -898,7 +898,8 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::KeyExchangeNoShieldedFunds { .. }
         | E::KeyExchangeSendUnsupported
         | E::KeyExchangeSecretNotReopened { .. }
-        | E::KeyExchangeSecretNotYetReopened { .. } => false,
+        | E::KeyExchangeSecretNotYetReopened { .. }
+        | E::KeyExchangeNotKept { .. } => false,
     }
 }
 

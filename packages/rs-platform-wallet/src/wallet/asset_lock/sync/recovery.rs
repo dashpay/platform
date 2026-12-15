@@ -220,7 +220,8 @@ impl AssetLockCatchUpReport {
             | PlatformWalletError::KeyExchangeSendUnsupported
             | PlatformWalletError::IdentityUpdateKeysAlreadyHeld { .. }
             | PlatformWalletError::KeyExchangeSecretNotReopened { .. }
-            | PlatformWalletError::KeyExchangeSecretNotYetReopened { .. } => Self::NotReported,
+            | PlatformWalletError::KeyExchangeSecretNotYetReopened { .. }
+            | PlatformWalletError::KeyExchangeNotKept { .. } => Self::NotReported,
         }
     }
 }
