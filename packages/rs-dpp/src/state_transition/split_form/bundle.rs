@@ -13,6 +13,7 @@ use crate::state_transition::identity_top_up_from_shielded_pool_transition::Iden
 use crate::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
 use crate::state_transition::shield_from_asset_lock_transition::ShieldFromAssetLockTransition;
 use crate::state_transition::shield_from_identity_transition::ShieldFromIdentityTransition;
+use crate::state_transition::shield_transition::ShieldTransition;
 use crate::state_transition::shielded_transfer_transition::ShieldedTransferTransition;
 use crate::state_transition::shielded_withdrawal_transition::ShieldedWithdrawalTransition;
 use crate::state_transition::token_purchase_from_shielded_pool_transition::TokenPurchaseFromShieldedPoolTransition;
@@ -124,6 +125,7 @@ macro_rules! bundles {
                 }
                 views
             }
+            StateTransition::Shield(ShieldTransition::V0(st)) => single!(st),
             StateTransition::ShieldedTransfer(ShieldedTransferTransition::V0(st)) => single!(st),
             StateTransition::Unshield(UnshieldTransition::V0(st)) => single!(st),
             StateTransition::ShieldFromAssetLock(ShieldFromAssetLockTransition::V0(st)) => single!(st),
