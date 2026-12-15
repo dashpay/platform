@@ -1840,15 +1840,17 @@ pub enum PlatformWalletError {
     MasternodeVotingKeyNotInWallet { voting_key_hash: [u8; 20] },
 
     /// A key exchange was not written: the shielded account that would pay
-    /// for it (`account`) has no unspent notes, as of a note scan completed
-    /// in this process (not as of the chain's tip). An account that shows
-    /// none before such a scan gives
+    /// for it (`account`) has no currently spendable notes in its local
+    /// ledger, as of a note scan completed in this process (not as of the
+    /// chain's tip). Pending spends may have reserved its unspent notes. An
+    /// account that shows none before such a scan gives
     /// [`Self::KeyExchangeShieldedBalanceNotKnown`] instead. Raised before
     /// anything is sealed, signed or sent, so nothing left the wallet. Not
-    /// retryable as it is: shield funds into the account first.
+    /// retryable as it is: wait for pending spends to settle, or shield
+    /// funds into the account, before trying again.
     #[error(
-        "Shielded account {account} has no notes to pay for a key exchange; nothing was signed \
-         or sent"
+        "Shielded account {account} has no spendable notes to pay for a key exchange; nothing \
+         was signed or sent"
     )]
     KeyExchangeNoShieldedFunds { account: u32 },
 

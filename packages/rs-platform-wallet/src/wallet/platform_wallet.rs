@@ -4327,8 +4327,9 @@ impl PlatformWallet {
     ///
     /// A balance that is not known is never taken for zero. An account with
     /// spendable notes goes ahead, whatever its ledger rests on. One that
-    /// shows none is told to shield funds
-    /// ([`PlatformWalletError::KeyExchangeNoShieldedFunds`]) only when a note
+    /// shows none is told it has no currently spendable notes, and to wait
+    /// for pending spends to settle or to shield funds
+    /// ([`PlatformWalletError::KeyExchangeNoShieldedFunds`]), only when a note
     /// scan completed in this process and found none. Until then the send is
     /// refused with the retryable
     /// [`PlatformWalletError::KeyExchangeShieldedBalanceNotKnown`]: a wallet
@@ -4340,7 +4341,10 @@ impl PlatformWallet {
     /// The check comes after step 2's pending check because the balance
     /// leaves out notes a pending spend reserved: a wallet whose only note
     /// pays for its own unconfirmed exchange with the recipient is told the
-    /// exchange is pending, not to fund the account.
+    /// exchange is pending, not to fund the account. Notes another pending
+    /// payment reserved (a transfer, or an exchange with someone else) are
+    /// left out too, which is why the error says to wait for pending spends
+    /// as well.
     ///
     /// # A second exchange, and when the outcome is unknown
     ///
@@ -4556,8 +4560,9 @@ impl PlatformWallet {
     /// (`NetworkShieldedCoordinator::local_balance_snapshot`, the amount
     /// with the evidence behind it):
     ///
-    /// - [`PlatformWalletError::KeyExchangeNoShieldedFunds`], "shield funds
-    ///   first", only when a note scan completed in this process
+    /// - [`PlatformWalletError::KeyExchangeNoShieldedFunds`], "no currently
+    ///   spendable notes: wait for pending spends to settle or shield
+    ///   funds", only when a note scan completed in this process
     ///   (`ShieldedBalanceSource::ScannedThisSession`) and still shows none.
     /// - [`PlatformWalletError::KeyExchangeShieldedBalanceNotKnown`],
     ///   retryable, otherwise: a ledger with no history (a wallet restored
