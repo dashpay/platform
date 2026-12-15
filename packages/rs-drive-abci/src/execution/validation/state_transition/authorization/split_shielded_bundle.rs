@@ -1,7 +1,8 @@
 use super::{
     AddressInputDeclaration, AddressWitnessAuthorization, AssetLockSignatureAuthorization,
-    ExecutionInput, IdentitySignatureAuthorization, ProofOfPossessionAuthorization,
-    ShieldedBundleAuthorization, StateTransitionAuthorization,
+    BatchBundleToCheck, BatchShieldedBundleAuthorization, ExecutionInput,
+    IdentitySignatureAuthorization, ProofOfPossessionAuthorization, ShieldedBundleAuthorization,
+    StateTransitionAuthorization,
 };
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
@@ -163,6 +164,15 @@ fn unexpected_slot() -> Error {
     Error::Execution(ExecutionError::CorruptedCodeExecution(
         "unexpected ordinary authorization for a standalone split shielded bundle",
     ))
+}
+
+impl BatchShieldedBundleAuthorization for SplitShieldedBundleAuthorization<'_> {
+    fn authorize_batch_shielded_bundle(
+        &self,
+        _: BatchBundleToCheck<'_>,
+    ) -> Result<SimpleConsensusValidationResult, Error> {
+        Err(unexpected_slot())
+    }
 }
 
 impl IdentitySignatureAuthorization for SplitShieldedBundleAuthorization<'_> {

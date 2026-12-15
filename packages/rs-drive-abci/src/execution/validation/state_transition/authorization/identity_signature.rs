@@ -25,7 +25,7 @@ pub trait IdentitySignatureAuthorization {
 
 impl IdentitySignatureAuthorization for StateTransition {
     /// The legacy form carries the signature. It is verified over `transition` with the
-    /// signature put back, and the witness of the shielded bundle of a shield from identity,
+    /// signature put back, and the witness of the shielded bundle of a shield from identity or a batch,
     /// which the signature covers, so for the transition it was taken from this is the check
     /// generations 0 to 2 of the identity-signed check make, with their errors. A transition
     /// that carries no identity signature authorizes nothing, and a bundle witness of another
