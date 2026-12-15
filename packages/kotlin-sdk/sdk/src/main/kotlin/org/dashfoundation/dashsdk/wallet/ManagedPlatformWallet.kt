@@ -651,9 +651,10 @@ class ManagedPlatformWallet internal constructor(
     /**
      * The derivation path of [address] within Rust's BIP-44 account 0 scan,
      * such as `m/44'/5'/0'/0/7`, or null when the scan does not reach it.
-     * Port of Swift's `ManagedPlatformWallet.findBIP44AddressPath(address:)`,
-     * bridging `platform_wallet_find_bip44_address_path`. How far the scan
-     * goes is Rust's decision.
+     * Port of Swift's `ManagedPlatformWallet.findBIP44AddressPath(address:)`
+     * (`SwiftDashSDK/PlatformWallet/ManagedPlatformWallet.swift`), bridging
+     * `platform_wallet_find_bip44_address_path`. How far the scan goes is
+     * Rust's decision.
      *
      * @throws org.dashfoundation.dashsdk.errors.DashSdkError when [address]
      *   is not valid on this wallet's network, or (`NotFound`) when the wallet
@@ -665,8 +666,9 @@ class ManagedPlatformWallet internal constructor(
 
     /**
      * The extended public key of BIP-44 account 0, as an `xpub…` or `tpub…`
-     * string. Port of Swift's `ManagedPlatformWallet.bip44AccountXpub()`,
-     * bridging `platform_wallet_bip44_account_xpub`.
+     * string. Port of Swift's `ManagedPlatformWallet.bip44AccountXpub()`
+     * (`SwiftDashSDK/PlatformWallet/ManagedPlatformWallet.swift`), bridging
+     * `platform_wallet_bip44_account_xpub`.
      *
      * @throws org.dashfoundation.dashsdk.errors.DashSdkError (`NotFound`) when
      *   the wallet has no BIP-44 account 0.

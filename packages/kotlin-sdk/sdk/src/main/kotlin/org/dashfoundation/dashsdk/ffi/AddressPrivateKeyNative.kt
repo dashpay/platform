@@ -37,7 +37,8 @@ internal object AddressPrivateKeyNative {
      * The private key of [address] at the path [findBip44AddressPath] finds,
      * in the [revealCoreAddressPrivateKey] layout and with its key source.
      * Bridges `platform_wallet_bip44_address_private_key` (Swift
-     * `ManagedPlatformWallet.bip44AddressPrivateKey(address:storage:)`).
+     * `ManagedPlatformWallet.bip44AddressPrivateKey(address:storage:)`, in
+     * `SwiftDashSDK/PlatformWallet/ManagedPlatformWallet.swift`).
      *
      * @throws DashSDKException with the platform-wallet error when the scan
      *   does not reach [address], the wallet has no BIP-44 account 0, or the
@@ -53,7 +54,8 @@ internal object AddressPrivateKeyNative {
      * The derivation path of [address] within the BIP-44 account 0 scan, such
      * as `m/44'/5'/0'/0/7`, or null when the scan does not reach it. Bridges
      * `platform_wallet_find_bip44_address_path` (Swift
-     * `ManagedPlatformWallet.findBIP44AddressPath(address:)`).
+     * `ManagedPlatformWallet.findBIP44AddressPath(address:)`, in
+     * `SwiftDashSDK/PlatformWallet/ManagedPlatformWallet.swift`).
      *
      * @throws DashSDKException with the platform-wallet error when [address]
      *   is not valid on the wallet's network or the wallet has no BIP-44
@@ -64,7 +66,8 @@ internal object AddressPrivateKeyNative {
     /**
      * The `xpub…` / `tpub…` of BIP-44 account 0. Bridges
      * `platform_wallet_bip44_account_xpub` (Swift
-     * `ManagedPlatformWallet.bip44AccountXpub()`).
+     * `ManagedPlatformWallet.bip44AccountXpub()`, in
+     * `SwiftDashSDK/PlatformWallet/ManagedPlatformWallet.swift`).
      *
      * @throws DashSDKException with the platform-wallet error when the wallet
      *   has no BIP-44 account 0.

@@ -39,8 +39,9 @@ use platform_wallet_ffi::error::{
     platform_wallet_ffi_result_free, PlatformWalletFFIResult, PlatformWalletFFIResultCode,
 };
 use platform_wallet_ffi::mnemonic_words::{
-    platform_wallet_mnemonic_cleanup_phrase, platform_wallet_mnemonic_normalize_phrase,
-    platform_wallet_mnemonic_validate, platform_wallet_mnemonic_word_list,
+    platform_wallet_mnemonic_cleanup_phrase, platform_wallet_mnemonic_free,
+    platform_wallet_mnemonic_normalize_phrase, platform_wallet_mnemonic_validate,
+    platform_wallet_mnemonic_word_list,
 };
 use platform_wallet_ffi::utils::platform_wallet_address_validate;
 use platform_wallet_ffi::xpub_render::platform_wallet_free_string;
@@ -70,14 +71,16 @@ fn read_phrase(env: &mut JNIEnv, s: &JString, field: &str) -> Option<Zeroizing<V
 
 /// Run `call`, which writes a C string to its out pointer, and take that
 /// string: copied into a zeroizing buffer, then freed with
-/// `platform_wallet_free_string`. With `secret`, the C buffer is zeroed
-/// before the free, which does not zero it. `Err` carries the call's failed
+/// `platform_wallet_free_string`, or with `secret` by
+/// `platform_wallet_mnemonic_free`, which zeroes it. The free finds the
+/// allocation's size by the first NUL, so the buffer is never written here.
+/// `Err` carries the call's failed
 /// result, or `ErrorNullPointer` for a success with no string. JNI-free, so
 /// the tests run it as the exports do.
 ///
 /// # Safety
 /// `call` must write either null or a string `platform_wallet_free_string`
-/// frees.
+/// frees, and with `secret` one `platform_wallet_mnemonic_free` frees.
 unsafe fn take_c_string(
     function: &str,
     secret: bool,
@@ -98,9 +101,10 @@ unsafe fn take_c_string(
     let bytes = CStr::from_ptr(out).to_bytes();
     let text = Zeroizing::new(String::from_utf8_lossy(bytes).into_owned());
     if secret {
-        std::slice::from_raw_parts_mut(out.cast::<u8>(), bytes.len()).fill(0);
+        platform_wallet_mnemonic_free(out);
+    } else {
+        platform_wallet_free_string(out);
     }
-    platform_wallet_free_string(out);
     Ok(text)
 }
 

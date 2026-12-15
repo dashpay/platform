@@ -168,7 +168,9 @@ pub unsafe extern "C" fn platform_wallet_mnemonic_validate(
 ///
 /// # Safety
 /// `mnemonic` must be null or a pointer returned by
-/// [`platform_wallet_mnemonic_generate`] that has not been freed yet. The
+/// [`platform_wallet_mnemonic_generate`],
+/// [`platform_wallet_mnemonic_normalize_phrase`] or
+/// [`platform_wallet_mnemonic_cleanup_phrase`] that has not been freed yet. The
 /// caller must not have written to the buffer: the free finds its length by
 /// the first NUL, so a moved terminator frees the wrong size and leaves the
 /// rest of the phrase unwiped.
@@ -182,7 +184,8 @@ pub unsafe extern "C" fn platform_wallet_mnemonic_free(mnemonic: *mut c_char) {
 
 /// NFKD + lowercase + whitespace-collapse (`normalizePhrase:`). Raw key-wallet
 /// primitive (no platform policy). On success the caller owns `*out_string`
-/// and must free it via [`crate::xpub_render::platform_wallet_free_string`].
+/// and must free it via [`crate::xpub_render::platform_wallet_free_string`],
+/// or via [`platform_wallet_mnemonic_free`] to zero the phrase first.
 ///
 /// # Safety
 /// `phrase` must point to a valid null-terminated UTF-8 C string; `out_string`
@@ -205,7 +208,8 @@ pub unsafe extern "C" fn platform_wallet_mnemonic_normalize_phrase(
 
 /// Minimal cleanup + CJK auto-split (`cleanupPhrase:`). Raw key-wallet
 /// primitive. On success the caller owns `*out_string` and must free it via
-/// [`crate::xpub_render::platform_wallet_free_string`].
+/// [`crate::xpub_render::platform_wallet_free_string`],
+/// or via [`platform_wallet_mnemonic_free`] to zero the phrase first.
 ///
 /// # Safety
 /// `phrase` must point to a valid null-terminated UTF-8 C string; `out_string`

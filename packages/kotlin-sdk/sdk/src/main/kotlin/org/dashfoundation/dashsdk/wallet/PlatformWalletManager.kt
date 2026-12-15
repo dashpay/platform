@@ -1749,8 +1749,8 @@ class PlatformWalletManager(
      * Reveal the private key of [address] at the path
      * [ManagedPlatformWallet.findBip44AddressPath] finds in the wallet
      * [walletId], as hex and WIF. Port of Swift's
-     * `ManagedPlatformWallet.bip44AddressPrivateKey(address:storage:)`,
-     * bridging `platform_wallet_bip44_address_private_key`.
+     * `ManagedPlatformWallet.bip44AddressPrivateKey(address:storage:)`
+     * (`SwiftDashSDK/PlatformWallet/ManagedPlatformWallet.swift`), bridging `platform_wallet_bip44_address_private_key`.
      *
      * Unlike [coreAddressPrivateKey], the address need not be one the wallet
      * tracks: Rust scans BIP-44 account 0 for it. The key source, the resolver
