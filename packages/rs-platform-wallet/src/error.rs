@@ -1480,6 +1480,90 @@ pub enum PlatformWalletError {
         hex::encode(voting_key_hash)
     )]
     MasternodeVotingKeyNotInWallet { voting_key_hash: [u8; 20] },
+
+    /// A key exchange was not written: the shielded account that would pay
+    /// for it (`account`) has no unspent notes. Raised before anything is
+    /// sealed, signed or sent, so nothing left the wallet. Not retryable as
+    /// it is: shield funds into the account first.
+    #[error(
+        "Shielded account {account} has no notes to pay for a key exchange; nothing was signed \
+         or sent"
+    )]
+    KeyExchangeNoShieldedFunds { account: u32 },
+
+    /// A key exchange was not written: its initiator signs it with an
+    /// `ML_DSA_65_ECDSA_P384` key, and the wallet does not sign with one yet.
+    /// Raised before anything is sealed, signed or sent, so nothing left the
+    /// wallet. Not retryable with this build.
+    #[error(
+        "The wallet cannot write key exchanges yet: it does not sign with an \
+         ML_DSA_65_ECDSA_P384 key; nothing was signed or sent"
+    )]
+    KeyExchangeSendUnsupported,
+
+    /// The secret the wallet keeps for a key exchange did not open under its wrapping key, and
+    /// the exchange's entry, read again at `bucket` and `position` and opened with the seed,
+    /// did not reopen to that exchange. The exchange is kept as it is and named by where its
+    /// entry is, never by its id. Raised before anything is sealed, signed or sent. Not
+    /// retryable as it is.
+    #[error(
+        "The key exchange of identity {owner_id} at position {position} of bucket {bucket} \
+         could not be opened again; nothing was signed or sent"
+    )]
+    KeyExchangeSecretNotReopened {
+        owner_id: Identifier,
+        bucket: u8,
+        position: u64,
+    },
+
+    /// The secret the wallet keeps for a key exchange did not open under its wrapping key, and
+    /// its entry cannot be read again yet: the node serving the page at `bucket` and `position`
+    /// is behind `block_height`, the block that appended it (`proved_at_height` is `None`), or
+    /// the owner's identity, read for the key the exchange was written to, is proved only at
+    /// `proved_at_height`, below that block. Nothing is judged: the exchange is kept as it is
+    /// and named by where its entry is, never by its id. Raised before anything is sealed,
+    /// signed or sent. Retryable: the same call opens it once the node serving it has the
+    /// block.
+    #[error(
+        "The key exchange of identity {owner_id} at position {position} of bucket {bucket} cannot \
+         be read again yet: {}; nothing was signed or sent",
+        not_yet_reopened_reason(*.block_height, *.proved_at_height)
+    )]
+    KeyExchangeSecretNotYetReopened {
+        owner_id: Identifier,
+        bucket: u8,
+        position: u64,
+        block_height: u64,
+        proved_at_height: Option<u64>,
+    },
+
+    /// The secret of a key exchange `owner_id`'s book does not keep was asked for: the exchange
+    /// was handed out (by `IdentityWallet::find_key_exchange`, say) from a book the wallet has
+    /// replaced since, the identity removed and loaded again, or the book never kept it. It is
+    /// named by where its entry is, never by its id. Raised before the store or the network is
+    /// asked, and before anything is sealed, signed or sent. Retryable: once a key exchange
+    /// sync has read the new book, find the exchange again.
+    #[error(
+        "Identity {owner_id} does not keep the key exchange at position {position} of bucket \
+         {bucket}; nothing was signed or sent"
+    )]
+    KeyExchangeNotKept {
+        owner_id: Identifier,
+        bucket: u8,
+        position: u64,
+    },
+}
+
+/// Which read of a lost key exchange copy was behind its block: the owner's identity proof, at
+/// `proved_at_height`, or the page of its entry.
+fn not_yet_reopened_reason(block_height: u64, proved_at_height: Option<u64>) -> String {
+    match proved_at_height {
+        Some(height) => format!(
+            "the identity is proved only at height {height}, below the exchange's block \
+             {block_height}"
+        ),
+        None => format!("the node serving its entry is behind its block {block_height}"),
+    }
 }
 
 impl From<InvitationError> for PlatformWalletError {
@@ -1730,6 +1814,10 @@ impl PlatformWalletError {
             | Self::PrivateContactStoreNotRead(_)
             | Self::PrivateContactPaymentsNotRestored
             | Self::PrivateContactRecoveryUnsupported => NotSent,
+            Self::KeyExchangeNoShieldedFunds { .. } | Self::KeyExchangeSendUnsupported => NotSent,
+            Self::KeyExchangeSecretNotReopened { .. }
+            | Self::KeyExchangeSecretNotYetReopened { .. }
+            | Self::KeyExchangeNotKept { .. } => NotSent,
             Self::ContractNotFound { .. }
             | Self::DocumentNotFound { .. }
             | Self::BalanceHistoryInconsistentHeights { .. }
@@ -1920,6 +2008,9 @@ impl PlatformWalletError {
                 | Self::PlatformAddressStateBusy
                 | Self::ShieldedOperationInProgress
                 | Self::TokenConfigurationUnavailable { .. } => true,
+                Self::KeyExchangeSecretNotYetReopened { .. } | Self::KeyExchangeNotKept { .. } => {
+                    true
+                }
                 Self::ShieldedSpendNotExecuted { .. } => true,
                 // A lock removed with its inputs released, never sent: a new
                 // call builds another and cannot pay twice, but gets past the
@@ -2022,6 +2113,9 @@ impl PlatformWalletError {
                 | Self::PrivateContactRequestNeedsPrivateReply(_)
                 | Self::PrivateContactPaymentsNotRestored
                 | Self::PrivateContactRecoveryUnsupported
+                | Self::KeyExchangeNoShieldedFunds { .. }
+                | Self::KeyExchangeSendUnsupported
+                | Self::KeyExchangeSecretNotReopened { .. }
                 | Self::TransactionBroadcast(_)
                 | Self::Sdk(_)
                 | Self::TokenOperationFailed { .. } => false,

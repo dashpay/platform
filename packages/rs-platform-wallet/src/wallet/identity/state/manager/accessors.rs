@@ -2,6 +2,7 @@
 
 use super::{IdentityLocation, IdentityManager, RegistrationIndex};
 use crate::wallet::identity::state::managed_identity::ManagedIdentity;
+use crate::wallet::identity::BookIncarnation;
 use crate::wallet::platform_wallet::WalletId;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::Identity;
@@ -28,6 +29,20 @@ impl IdentityManager {
         self.wallet_identities
             .get(wallet_id)?
             .get(&registration_index)
+    }
+
+    /// Whether `wallet_id` still holds `identity_id` with the key exchange book `book`, the one a
+    /// reader or a call started from: neither removed nor removed and loaded again since, which
+    /// gives the identity a new book. The one rule every key exchange reader, the keep step and
+    /// a secret's use apply.
+    pub(crate) fn holds_key_exchange_book(
+        &self,
+        wallet_id: &WalletId,
+        identity_id: &Identifier,
+        book: &BookIncarnation,
+    ) -> bool {
+        self.wallet_identity(wallet_id, identity_id)
+            .is_some_and(|managed| managed.key_exchanges().incarnation().is(book))
     }
 
     /// Mutable counterpart to [`Self::wallet_identity`].
