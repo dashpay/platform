@@ -2519,3 +2519,183 @@ mod key_exchange_tests {
         }
     }
 }
+
+#[cfg(all(test, feature = "dashpay-contract", feature = "validation"))]
+mod dashpay_private_contact_request_v2_tests {
+    use super::*;
+    use crate::data_contract::accessors::v0::DataContractV0Getters;
+    use crate::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
+    use crate::data_contract::document_type::accessors::{
+        DocumentTypeV0Getters, DocumentTypeV2Getters,
+    };
+    use crate::data_contract::document_type::encode_private_document_payload;
+    use crate::data_contract::document_type::property_constraints::DocumentSystemValues;
+    use crate::data_contract::validate_document::DataContractDocumentValidationMethodsV0;
+    use data_contracts::dashpay_contract;
+    use platform_value::Value;
+
+    const NAME: &str = "privateContactRequestV2";
+
+    /// The bytes an entry of version 2 of the private document envelope (exchange mode) adds
+    /// to its payload: tag, salt, AEAD tag, version and payload length
+    /// (`platform_encryption`'s `PRIVATE_DOCUMENT_EXCHANGE_OVERHEAD_LEN`).
+    const EXCHANGE_ENVELOPE_OVERHEAD: usize = 51;
+
+    /// DashPay as registered from its definitions under full validation, at `platform_version`.
+    fn dashpay(platform_version: &PlatformVersion) -> DataContract {
+        let loaded = load_system_data_contract(SystemDataContract::Dashpay, platform_version)
+            .expect("DashPay loads");
+        DataContract::from_value(
+            loaded.to_value(platform_version).expect("as a value"),
+            true,
+            platform_version,
+        )
+        .expect("DashPay registers under full validation")
+    }
+
+    /// The largest request the type takes: every field present, each at its longest.
+    fn largest_request() -> BTreeMap<String, Value> {
+        BTreeMap::from([
+            ("accountReference".to_string(), Value::U32(u32::MAX)),
+            (
+                "addressRoots".to_string(),
+                Value::Bytes(vec![0x11; 16 * 32]),
+            ),
+            ("accountLabel".to_string(), Value::Text("a".repeat(63))),
+            ("autoAcceptProof".to_string(), Value::Bytes(vec![0x22; 102])),
+            ("shieldedAddress".to_string(), Value::Bytes(vec![0x33; 43])),
+        ])
+    }
+
+    fn refusal(
+        contract: &DataContract,
+        properties: BTreeMap<String, Value>,
+        platform_version: &PlatformVersion,
+    ) -> Option<String> {
+        contract
+            .validate_document_properties(
+                NAME,
+                Value::from(properties),
+                &DocumentSystemValues::default(),
+                platform_version,
+            )
+            .expect("validates")
+            .errors
+            .first()
+            .map(|error| error.to_string())
+    }
+
+    /// The type registers under full validation in DashPay v4 with exactly the decided shape: a
+    /// private type of 784-byte entries in 256 buckets, immutable, not deletable, with no bounded
+    /// key requirement, and these five properties in this order, two of them required.
+    #[test]
+    fn should_register_the_private_contact_request_v2_with_exactly_its_properties() {
+        let platform_version = PlatformVersion::latest();
+        let contract = dashpay(platform_version);
+        let document_type = contract.document_type_for_name(NAME).expect("the type");
+        let private = document_type.private_document().expect("a private type");
+        assert_eq!(private.entry_size(), 784);
+        assert_eq!(private.buckets(), 256);
+        assert!(!document_type.documents_mutable());
+        assert!(!document_type.documents_can_be_deleted());
+        assert_eq!(
+            document_type.requires_identity_encryption_bounded_key(),
+            None
+        );
+        assert_eq!(
+            document_type.requires_identity_decryption_bounded_key(),
+            None
+        );
+        assert_eq!(
+            document_type
+                .properties()
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            vec![
+                "accountReference",
+                "addressRoots",
+                "accountLabel",
+                "autoAcceptProof",
+                "shieldedAddress"
+            ]
+        );
+        assert_eq!(
+            document_type
+                .required_fields()
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            vec!["accountReference", "addressRoots"]
+        );
+    }
+
+    /// The largest request the type takes encodes to the entry size less version 2's envelope
+    /// overhead, so it fills the entry exactly; each field one byte longer, or 16 roots one byte
+    /// short, is refused by the type's schema.
+    #[test]
+    fn should_fill_the_entry_exactly_with_the_largest_request() {
+        let platform_version = PlatformVersion::latest();
+        let contract = dashpay(platform_version);
+        let document_type = contract.document_type_for_name(NAME).expect("the type");
+        let entry_size = document_type
+            .private_document()
+            .expect("a private type")
+            .entry_size() as usize;
+        assert_eq!(
+            refusal(&contract, largest_request(), platform_version),
+            None
+        );
+        let payload =
+            encode_private_document_payload(document_type, largest_request()).expect("the payload");
+        assert_eq!(payload.len() + EXCHANGE_ENVELOPE_OVERHEAD, entry_size);
+
+        for (name, longer) in [
+            ("addressRoots", Value::Bytes(vec![0x11; 16 * 32 + 1])),
+            ("addressRoots", Value::Bytes(vec![0x11; 16 * 32 - 1])),
+            ("accountLabel", Value::Text("a".repeat(64))),
+            ("autoAcceptProof", Value::Bytes(vec![0x22; 103])),
+            ("shieldedAddress", Value::Bytes(vec![0x33; 44])),
+        ] {
+            let mut request = largest_request();
+            request.insert(name.to_string(), longer);
+            assert!(
+                refusal(&contract, request, platform_version).is_some(),
+                "{name} out of its bounds"
+            );
+        }
+    }
+
+    /// DashPay v3, the contract protocol version 15 has, has no such type.
+    #[test]
+    fn should_not_have_the_type_below_protocol_version_16() {
+        let platform_version = PlatformVersion::get(15).expect("protocol version 15");
+        let contract = load_system_data_contract(SystemDataContract::Dashpay, platform_version)
+            .expect("DashPay loads");
+        assert!(contract.document_type_for_name(NAME).is_err());
+        assert!(dashpay(PlatformVersion::latest())
+            .document_type_for_name(NAME)
+            .is_ok());
+    }
+
+    /// The classical private contact request's definition in DashPay v4 is the one v3 has,
+    /// to the byte: the new type is added beside it and changes nothing in it. It keeps its
+    /// 589-byte entries.
+    #[test]
+    fn should_keep_the_classical_private_contact_request_as_it_is() {
+        let v3 = dashpay_contract::v3::load_documents_schemas().expect("DashPay v3");
+        let v4 = dashpay_contract::v4::load_documents_schemas().expect("DashPay v4");
+        assert_eq!(
+            serde_json::to_vec(&v4["privateContactRequest"]).expect("serializes"),
+            serde_json::to_vec(&v3["privateContactRequest"]).expect("serializes")
+        );
+        assert_eq!(
+            dashpay(PlatformVersion::latest())
+                .document_type_for_name("privateContactRequest")
+                .expect("the classical type")
+                .private_document()
+                .map(|private| private.entry_size()),
+            Some(589)
+        );
+    }
+}

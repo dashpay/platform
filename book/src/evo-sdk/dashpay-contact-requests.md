@@ -215,6 +215,42 @@ the representation expected by the SDK call being used. The contract stores
 helpers accept the base58 identity string and perform the conversion
 internally.
 
+## Private contact requests through a key exchange (protocol version 16)
+
+From protocol version 16, DashPay v4 has a private type,
+`privateContactRequestV2`, for contact requests nobody else can see. Two
+identities first share a key exchange (`docs/protocol/key-exchange.md` in the
+repository); each then writes the other a request as an entry of version 2 of
+the private document envelope, keyed by that exchange. An entry is 784 bytes,
+the largest valid request exactly, and is appended without an identity by a
+transition paid from the shielded pool. The chain stores it without reading it.
+
+| Property | Bytes | Required | Holds |
+|---|---|---|---|
+| `accountReference` | integer, 0 to 2^32 - 1 | yes | as in `contactRequest` |
+| `addressRoots` | 512 | yes | the 16 script tree roots, 32 bytes each, of the Core post-quantum addresses the recipient pays the sender to |
+| `accountLabel` | up to 63 | no | the sender's label for the account |
+| `autoAcceptProof` | 38 to 102 | no | as in `contactRequest` |
+| `shieldedAddress` | 43 | no | an Orchard receiving address for this contact |
+
+Two rules are the clients', not the chain's, and every wallet must follow them
+to read the others' requests and pay them:
+
+- **The bucket.** Every entry written under an exchange, by either party, goes
+  to the exchange's own bucket: the initiator's row and the recipient's column
+  of the key exchange contract's 256. Both parties know it, so each reads the
+  other's entries in one bucket, among the 31 it reads for exchanges anyway.
+- **Paying.** An address of the request pays to `OP_2 <root>`. A payer pays the
+  lowest of the 16 that it has seen no payment to, in the mempool or on chain.
+  Once all 16 have been paid, it picks one of the 16 uniformly at random for
+  each payment. The payee watches all 16 for as long as the contact lasts.
+
+The output these addresses pay to is not active on mainnet or testnet yet
+(dashpay/dips#202). Until it is, a request carries nothing payable there.
+
+`privateContactRequest`, the 589-byte private request of protocol version 15
+encrypted to the recipient's secp256k1 DashPay key, is unchanged.
+
 ## Current SDK boundary
 
 `wallet.deriveDashpayContactKey` handles DIP-15 path derivation. It does not
