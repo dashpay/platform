@@ -1,50 +1,80 @@
+use super::batch_shielded_bundle::group_actions_digests;
+use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::validation::state_transition::authorization::address_input_declaration::address_input_declarations_of_legacy_form;
 use crate::execution::validation::state_transition::authorization::address_witness::set_address_witnesses;
-use crate::execution::validation::state_transition::authorization::AddressInputDeclaration;
-use dpp::platform_value::BinaryData;
+use crate::execution::validation::state_transition::authorization::shielded_bundle::{
+    clear_split_bundle_witnesses, take_out_shielded_bundle_witnesses,
+};
+use crate::execution::validation::state_transition::authorization::{
+    AddressInputDeclaration, TransitionForm,
+};
+use dpp::platform_value::{BinaryData, Bytes32};
+use dpp::serialization::Signable;
 use dpp::state_transition::identity_create_from_addresses_transition::accessors::IdentityCreateFromAddressesTransitionAccessorsV0;
+use dpp::state_transition::identity_create_from_shielded_pool_transition::IdentityCreateFromShieldedPoolTransition;
 use dpp::state_transition::identity_create_transition::accessors::IdentityCreateTransitionAccessorsV0;
 use dpp::state_transition::identity_update_transition::accessors::IdentityUpdateTransitionAccessorsV0;
 use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Setters;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
+use dpp::state_transition::split_form::SplitStateTransitionV0;
 use dpp::state_transition::StateTransition;
+use dpp::util::hash::hash_double;
 use dpp::version::PlatformVersion;
+use std::collections::BTreeMap;
 
 /// A state transition as the execution step reads it: without the bytes that only authorize
 /// it.
 ///
 /// It holds no signature of an identity-signed transition, no signature made with the key of
-/// the asset lock that funds an identity create, an identity top up or an address funding, no
-/// signature, redeem script, key hash or checked public key of the witness of an address input,
-/// and no proof of possession of a key being added: those are verified by the authorization
-/// step, which execution asks once it has read what each is checked against. For each address
-/// input it holds the input's declaration instead, which execution charges the verification of
-/// its witness by, and the transition holds the witness reduced to that declaration
-/// ([`AddressInputDeclaration::witness_without_signatures`]). Everything else the transition
-/// carries is here, including the id of the signing key and the public keys a witness asks to
-/// have stored. The asset lock signature of a shield from asset lock and every shielded bundle
-/// are here too, which execution verifies in the checks that read them.
+/// the asset lock that funds an identity create, an identity top up, an address funding or a
+/// shield from asset lock, no signature, redeem script, key hash or checked public key of the
+/// witness of an address input, no proof of possession of a key being added, and no proof,
+/// binding signature or spend authorization signature of a shielded bundle the transition
+/// carries: those are verified by the authorization step, which execution asks once
+/// it has read what each is checked against. For each address input it holds the input's
+/// declaration instead, which execution charges the verification of its witness by, and the
+/// transition holds the witness reduced to that declaration
+/// ([`AddressInputDeclaration::witness_without_signatures`]); each shielded bundle keeps the
+/// shape of its witness, a proof of zero bytes as long as its proof and zero signatures.
+/// Everything else the transition carries is here, including the id of the signing key, the
+/// public keys a witness asks to have stored, and every action, anchor and amount of a bundle.
+/// A group mint or burn also keeps the digest of its signed actions.
+///
+/// For a shield from asset lock it also holds the hash of the signable bytes of the transition
+/// as they are signed. They hold the witness of the transition's bundle, so execution cannot
+/// compute it from the transition it reads; it is what the asset lock records as used by the
+/// transition, as a transaction id commits to the transaction. No other transition is asked
+/// for it, so no other transition pays for serializing and hashing its signable bytes.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ExecutionInput {
+    form: TransitionForm,
     state_transition: StateTransition,
     address_input_declarations: Vec<AddressInputDeclaration>,
+    signable_bytes_hash: Option<Bytes32>,
+    group_actions_digests: BTreeMap<usize, [u8; 32]>,
 }
 
 impl ExecutionInput {
     /// The execution input of a transition in the legacy form, which carries its witness: a
     /// copy of it in which:
-    /// - its own signature is emptied when the authorization step verifies it. A shield from
-    ///   asset lock keeps its asset lock signature, which its transform verifies;
+    /// - its own signature is emptied when the authorization step verifies it;
     /// - the witness of each address input is reduced to the input's declaration;
-    /// - the keys it adds carry no proof of possession, except the keys of an identity create
-    ///   from the shielded pool, verified with its shielded bundle.
+    /// - the keys it adds carry no proof of possession;
+    /// - the witness of each shielded bundle it carries is reduced to its shape.
     pub(crate) fn from_legacy_form(
         state_transition: &StateTransition,
         platform_version: &PlatformVersion,
     ) -> Result<Self, Error> {
         let address_input_declarations =
             address_input_declarations_of_legacy_form(state_transition, platform_version)?;
+        let signable_bytes_hash = match state_transition {
+            StateTransition::ShieldFromAssetLock(_) => Some(Bytes32::new(hash_double(
+                state_transition.signable_bytes()?,
+            ))),
+            _ => None,
+        };
+        let group_actions_digests = group_actions_digests(state_transition);
         let mut state_transition = state_transition.clone();
         // Exhaustive, so a kind added later is placed in one of the arms before it builds.
         match state_transition {
@@ -61,14 +91,13 @@ impl ExecutionInput {
             | StateTransition::MasternodeVote(_)
             | StateTransition::IdentityCreditTransferToAddresses(_)
             | StateTransition::AddressFundingFromAssetLock(_)
+            | StateTransition::ShieldFromAssetLock(_)
             | StateTransition::ShieldFromIdentity(_)
             | StateTransition::IdentityKeyLimitsUpdate(_)
             | StateTransition::ContractUserModeration(_)
             | StateTransition::ContractFeeClaim(_) => {
                 state_transition.set_signature(BinaryData::default());
             }
-            // Its transform reads and verifies the asset lock signature itself.
-            StateTransition::ShieldFromAssetLock(_) => {}
             // No signature of its own.
             StateTransition::IdentityCreateFromAddresses(_)
             | StateTransition::IdentityTopUpFromAddresses(_)
@@ -104,12 +133,76 @@ impl ExecutionInput {
             StateTransition::IdentityCreateFromAddresses(transition) => {
                 remove_proofs_of_possession(transition.public_keys_mut())
             }
+            StateTransition::IdentityCreateFromShieldedPool(
+                IdentityCreateFromShieldedPoolTransition::V0(transition),
+            ) => remove_proofs_of_possession(&mut transition.public_keys),
             _ => {}
         }
+        take_out_shielded_bundle_witnesses(&mut state_transition);
         Ok(ExecutionInput {
+            form: TransitionForm::Legacy,
             state_transition,
             address_input_declarations,
+            signable_bytes_hash,
+            group_actions_digests,
         })
+    }
+
+    /// The decoder bounds each action count and derives the identity id even when the
+    /// witness is pruned. Only the content determines the shape execution sees.
+    pub(crate) fn from_split_form(
+        split: &SplitStateTransitionV0,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, Error> {
+        if platform_version
+            .dpp
+            .state_transition_serialization_versions
+            .split_form
+            .is_none()
+        {
+            return Err(Error::Execution(ExecutionError::VersionNotActive {
+                method: "ExecutionInput::from_split_form".to_string(),
+                known_versions: vec![0],
+            }));
+        }
+        let mut state_transition = split.transition.clone();
+        match &mut state_transition {
+            StateTransition::IdentityCreateFromShieldedPool(
+                IdentityCreateFromShieldedPoolTransition::V0(create),
+            ) => remove_proofs_of_possession(&mut create.public_keys),
+            StateTransition::ShieldedTransfer(_)
+            | StateTransition::Unshield(_)
+            | StateTransition::ShieldedWithdrawal(_)
+            | StateTransition::IdentityTopUpFromShieldedPool(_)
+            | StateTransition::TokenShieldedTransferWithShieldedFee(_)
+            | StateTransition::TokenUnshieldWithShieldedFee(_)
+            | StateTransition::TokenPurchaseFromShieldedPool(_)
+            | StateTransition::PrivateDocumentCreateFromShieldedPool(_) => {}
+            _ => {
+                return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                    "unsupported transition kind for split shielded execution",
+                )))
+            }
+        }
+        clear_split_bundle_witnesses(&mut state_transition);
+        Ok(Self {
+            form: TransitionForm::Split,
+            state_transition,
+            address_input_declarations: Vec::new(),
+            signable_bytes_hash: None,
+            group_actions_digests: BTreeMap::new(),
+        })
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "no network version dispatches split execution yet"
+        )
+    )]
+    pub(crate) fn form(&self) -> TransitionForm {
+        self.form
     }
 
     /// The transition without its authorizing bytes, which every execution check reads.
@@ -117,10 +210,22 @@ impl ExecutionInput {
         &self.state_transition
     }
 
+    /// Legacy group mints and burns commit to the spend signatures in the action id and
+    /// stored event. Only those members have a digest, keyed by their position in the batch.
+    pub(crate) fn group_actions_digests(&self) -> &BTreeMap<usize, [u8; 32]> {
+        &self.group_actions_digests
+    }
+
     /// The declaration of each address input of the transition, in the order of its witnesses.
     /// Empty for a transition that spends from no address.
     pub(crate) fn address_input_declarations(&self) -> &[AddressInputDeclaration] {
         &self.address_input_declarations
+    }
+
+    /// The double SHA-256 hash of the signable bytes of a shield from asset lock as they are
+    /// signed, which the asset lock records as used by it. `None` for every other transition.
+    pub(crate) fn signable_bytes_hash(&self) -> Option<Bytes32> {
+        self.signable_bytes_hash
     }
 }
 

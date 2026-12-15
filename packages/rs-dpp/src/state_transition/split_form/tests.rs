@@ -1,21 +1,21 @@
+mod address_slots;
+mod batch_shielded;
 mod shielded;
 
 use super::*;
+use crate::consensus::basic::BasicError;
+use crate::consensus::ConsensusError;
 use crate::identity::KeyType;
 use crate::serialization::{PlatformSerializable, Signable};
 use crate::state_transition::batch_transition::batched_transition::document_create_transition::{
     json_convertible_tests as create_fixtures, DocumentCreateTransition,
 };
-use crate::state_transition::batch_transition::batched_transition::document_delete_transition::{
-    json_convertible_tests as delete_fixtures, DocumentDeleteTransition,
-};
+use crate::state_transition::batch_transition::batched_transition::document_delete_transition::json_convertible_tests as delete_fixtures;
 use crate::state_transition::batch_transition::batched_transition::document_transition::DocumentTransition;
 use crate::state_transition::batch_transition::batched_transition::token_transition::TokenTransition;
 use crate::state_transition::batch_transition::batched_transition::BatchedTransition;
-use crate::state_transition::batch_transition::document_base_transition::{
-    v1::DocumentBaseTransitionV1, DocumentBaseTransition,
-};
 use crate::state_transition::batch_transition::{BatchTransition, BatchTransitionV0};
+use crate::state_transition::errors::StateTransitionError;
 use crate::state_transition::identity_create_transition::IdentityCreateTransition;
 use crate::state_transition::identity_credit_transfer_transition::json_convertible_tests as transfers;
 use crate::state_transition::identity_update_transition::IdentityUpdateTransition;
@@ -27,10 +27,6 @@ use crate::state_transition::signable_content::tests::{
     contract_transitions_carrying, every_kind_and_generation,
 };
 use crate::state_transition::StateTransition;
-use crate::tokens::token_payment_info::{
-    v1::{TokenPaymentInfoV1, TokenShieldedPayment},
-    TokenPaymentInfo,
-};
 use crate::util::hash::hash_single;
 use crate::util::witness_signature::identity_entry_len;
 use crate::ProtocolError;
@@ -83,6 +79,22 @@ fn assert_write_error<T>(result: Result<T, ProtocolError>) {
     assert!(matches!(
         result,
         Err(ProtocolError::PlatformSerializationError(_))
+    ));
+}
+
+#[track_caller]
+fn assert_size_error<T>(result: Result<T, ProtocolError>) {
+    assert!(matches!(result, Err(ProtocolError::ConsensusError(err))
+        if matches!(*err, ConsensusError::BasicError(BasicError::StateTransitionMaxSizeExceededError(_)))));
+}
+
+#[track_caller]
+fn assert_inactive_error<T>(result: Result<T, ProtocolError>) {
+    assert!(matches!(
+        result,
+        Err(ProtocolError::StateTransitionError(
+            StateTransitionError::StateTransitionIsNotActiveError { .. }
+        ))
     ));
 }
 
@@ -193,75 +205,26 @@ fn should_join_every_eligible_kind_and_generation_with_or_without_its_sidecar() 
 }
 
 #[test]
-fn should_refuse_every_address_input_kind_including_shield_on_both_paths() {
-    let mut seen = std::collections::BTreeSet::new();
-    for (_, st) in every_kind_and_generation() {
-        let kind = st.signable_bytes().unwrap()[0];
-        if matches!(kind, 10..=15) {
-            assert!(RawStateTransition::split(&st, None, &TEST_PLATFORM_V8).is_err());
-            assert_refused(&st, &[1, 0, 0], None);
-            seen.insert(kind);
-        }
-    }
-    assert_eq!(seen.len(), 6);
-}
-
-#[test]
-fn should_refuse_a_batch_with_a_shielded_token() {
+fn should_refuse_shield_on_both_paths() {
     let (_, st) = every_kind_and_generation()
         .into_iter()
-        .find(|(label, _)| *label == "Batch V1")
+        .find(|(_, st)| matches!(st, StateTransition::Shield(_)))
         .unwrap();
-    let StateTransition::Batch(BatchTransition::V1(batch)) = st else {
-        panic!("expected batch V1")
-    };
-    let mut count = 0;
-    for item in batch
-        .transitions
-        .iter()
-        .filter(|item| is_shielded_token_fixture(item))
-    {
-        let mut single = batch.clone();
-        single.transitions = vec![item.clone()];
-        let st = StateTransition::Batch(BatchTransition::V1(single));
-        assert!(RawStateTransition::split(&st, None, &TEST_PLATFORM_V8).is_err());
-        let error = raw_with_declarations(&st, &[1, 0, 2], None)
-            .decode(None, &TEST_PLATFORM_V8)
-            .unwrap_err();
-        assert!(error.to_string().contains("shielded bundle"), "{error}");
-        count += 1;
+    assert_eq!(st.signable_bytes().unwrap()[0], 15);
+    assert_write_error(RawStateTransition::split(&st, None, &TEST_PLATFORM_V8));
+    assert_write_error(split_signed_part(&st, &TEST_PLATFORM_V8));
+    let mut entry = vec![65];
+    entry.extend([0xaa; 65]);
+    for witness in [Some(entry), None] {
+        let raw = raw_with_declarations(&st, &[1, 3], witness);
+        let error = raw.decode(None, &TEST_PLATFORM_V8).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("unsupported split-form transition kind"),
+            "{error}"
+        );
     }
-    assert_eq!(count, 7);
-}
-
-#[test]
-fn should_refuse_a_batch_with_a_shielded_document_payment() {
-    let DocumentDeleteTransition::V0(mut delete) = delete_fixtures::fixture();
-    delete.base = DocumentBaseTransition::V1(DocumentBaseTransitionV1 {
-        token_payment_info: Some(TokenPaymentInfo::V1(TokenPaymentInfoV1::from_v0(
-            Default::default(),
-            TokenShieldedPayment {
-                proof: vec![0x44; 100],
-                ..Default::default()
-            },
-        ))),
-        ..Default::default()
-    });
-    let (_, mut st) = every_kind_and_generation()
-        .into_iter()
-        .find(|(label, _)| *label == "Batch V0")
-        .unwrap();
-    let StateTransition::Batch(BatchTransition::V0(b)) = &mut st else {
-        panic!("expected batch V0")
-    };
-    b.transitions = vec![DocumentTransition::Delete(DocumentDeleteTransition::V0(
-        delete,
-    ))];
-    assert!(RawStateTransition::split(&st, None, &TEST_PLATFORM_V8).is_err());
-    let error = raw_with_declarations(&st, &[1, 0, 4], None)
-        .decode(None, &TEST_PLATFORM_V8)
-        .unwrap_err();
-    assert!(error.to_string().contains("shielded bundle"), "{error}");
 }
 
 #[test]
@@ -468,7 +431,7 @@ fn should_apply_the_contract_limit_to_legacy_and_split_transactions() {
         at_limit.decode(None, &TEST_PLATFORM_V8).unwrap();
 
         let too_large = at_size(limit + 1);
-        assert_write_error(RawStateTransition::split(
+        assert_size_error(RawStateTransition::split(
             &too_large,
             None,
             &TEST_PLATFORM_V8,
@@ -482,7 +445,7 @@ fn should_apply_the_contract_limit_to_legacy_and_split_transactions() {
         let mut bounded = TEST_PLATFORM_V8;
         bounded.system_limits.max_contract_state_transition_size =
             pair.transaction.len() as u64 - 1;
-        assert_write_error(split_signed_part(&too_large, &bounded));
+        assert_size_error(split_signed_part(&too_large, &bounded));
         assert!(pair.decode(None, &bounded).is_err());
     }
 }
@@ -506,8 +469,8 @@ fn should_refuse_a_split_batch_above_the_general_limit() {
     let raw = RawStateTransition::split(&st, None, &permissive).unwrap();
     raw.decode(None, &permissive).unwrap();
     assert!(raw.decode(None, &TEST_PLATFORM_V8).is_err());
-    assert_write_error(RawStateTransition::split(&st, None, &TEST_PLATFORM_V8));
-    assert_write_error(split_signed_part(&st, &TEST_PLATFORM_V8));
+    assert_size_error(RawStateTransition::split(&st, None, &TEST_PLATFORM_V8));
+    assert_size_error(split_signed_part(&st, &TEST_PLATFORM_V8));
 }
 
 #[test]
@@ -521,21 +484,18 @@ fn should_enforce_both_size_limits_at_the_byte_boundary() {
     assert!(raw.decode(None, &version).is_ok());
     assert!(RawStateTransition::split(&st, None, &version).is_ok());
     version.system_limits.max_witness_size = Some(size - 1);
-    assert!(matches!(
-        raw.decode(None, &version),
-        Err(ProtocolError::PlatformDeserializationError(_))
-    ));
-    assert_write_error(RawStateTransition::split(&st, None, &version));
+    assert_size_error(raw.decode(None, &version));
+    assert_size_error(RawStateTransition::split(&st, None, &version));
     version.system_limits.max_witness_size = None;
     version.system_limits.max_state_transition_size -= 1;
     assert!(raw.decode(None, &version).is_err());
-    assert_write_error(RawStateTransition::split(&st, None, &version));
+    assert_size_error(RawStateTransition::split(&st, None, &version));
     let mut pruned = raw;
     pruned.witness = None;
     assert!(pruned.decode(None, &version).is_ok());
     version.system_limits.max_state_transition_size = pruned.transaction.len() as u64 - 1;
     assert!(pruned.decode(None, &version).is_err());
-    assert_write_error(split_signed_part(&st, &version));
+    assert_size_error(split_signed_part(&st, &version));
 }
 
 #[test]
@@ -552,8 +512,22 @@ fn should_read_v0_but_never_write_it_in_place_of_an_unsupported_default() {
             default_current_version,
         });
         assert_eq!(raw.decode(None, &version).is_ok(), min_version == 0);
-        assert_write_error(split_signed_part(&st, &version));
-        assert_write_error(RawStateTransition::split(&st, None, &version));
+        for error in [
+            split_signed_part(&st, &version).unwrap_err(),
+            RawStateTransition::split(&st, None, &version).unwrap_err(),
+        ] {
+            if min_version == 0 {
+                assert!(matches!(
+                    error,
+                    ProtocolError::PlatformSerializationError(_)
+                ));
+            } else {
+                assert!(matches!(
+                    error,
+                    ProtocolError::UnsupportedVersionMismatch { .. }
+                ));
+            }
+        }
     }
 }
 
@@ -588,6 +562,9 @@ fn should_commit_the_id_to_every_signature_byte_and_the_signed_part_to_the_key_i
 
 /// Wire vectors use existing signature-shaped bytes to exercise framing independently
 /// of the signature verifier. The identity create carries the historical chain-lock proof.
+/// A vector with shielded bundles also pins each declared proof hash and the sighash of each
+/// bundle slot, the digest its bundle signatures sign: the split sighash of the slot, or the
+/// group sighash for the bundle of a group action.
 #[test]
 fn should_reproduce_the_reference_pair_and_signed_bytes_for_each_slot_kind() {
     #[derive(serde::Deserialize)]
@@ -599,8 +576,13 @@ fn should_reproduce_the_reference_pair_and_signed_bytes_for_each_slot_kind() {
         signed_part: String,
         witness_hash: String,
         transition_id: String,
+        #[serde(default)]
+        proof_hashes: Vec<String>,
+        #[serde(default)]
+        split_sighashes: Vec<String>,
     }
     let vectors: Vec<Vector> = serde_json::from_str(include_str!("vectors.json")).unwrap();
+    let mut bundle_slots = Vec::new();
     for v in vectors {
         let legacy = hex::decode(v.legacy).unwrap();
         let st = StateTransition::deserialize_from_bytes_untrusted_exact_in_version(
@@ -618,8 +600,37 @@ fn should_reproduce_the_reference_pair_and_signed_bytes_for_each_slot_kind() {
             hex::encode(split_signed_part(&st, &TEST_PLATFORM_V8).unwrap()),
             v.signed_part
         );
-        assert_eq!(decoded(&raw).transition, st);
+        let decoded = decoded(&raw);
+        assert_eq!(decoded.transition, st);
+        let proof_hashes: Vec<String> = decoded
+            .slots
+            .iter()
+            .filter_map(|slot| match slot {
+                SlotDeclaration::ShieldedBundle { proof_hash, .. } => Some(hex::encode(proof_hash)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(proof_hashes, v.proof_hashes, "{}", v.name);
+        let split_sighashes: Vec<String> = decoded
+            .bundle_sighashes()
+            .unwrap()
+            .iter()
+            .map(hex::encode)
+            .collect();
+        assert_eq!(split_sighashes, v.split_sighashes, "{}", v.name);
+        assert_eq!(
+            split_bundle_sighashes(&st, &TEST_PLATFORM_V8)
+                .unwrap()
+                .iter()
+                .map(hex::encode)
+                .collect::<Vec<_>>(),
+            v.split_sighashes
+        );
+        bundle_slots.push(split_sighashes.len());
     }
+    // Two vectors without a shielded bundle, one with one bundle, one with two, and a batch
+    // whose one bundle is a group action's, signed over the group sighash.
+    assert_eq!(bundle_slots, [0, 0, 1, 2, 1]);
 }
 
 #[test]
@@ -646,7 +657,7 @@ fn should_check_the_active_generation_of_split_content() {
     let mut version = TEST_PLATFORM_V8;
     version.protocol_version = 13;
     assert!(raw.decode(None, &version).is_err());
-    assert_write_error(split_signed_part(&st, &version));
+    assert_inactive_error(split_signed_part(&st, &version));
 }
 
 #[test]
