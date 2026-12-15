@@ -1,24 +1,4 @@
 //! On-demand private-key derivation for a single core (Layer-1) address.
-//!
-//! The wallet already knows the full BIP-32 derivation path of every
-//! address it tracks (it is stored on the address's
-//! [`AddressInfo`](key_wallet::managed_account::address_pool::AddressInfo)
-//! inside the managed account collection). This module joins that path
-//! back to key material so a caller can reveal the private key for one
-//! address without knowing anything about derivation-path shapes — the
-//! whole lookup-and-derive happens here, on the Rust side, in a single
-//! call.
-//!
-//! # Key source
-//!
-//! The wallets the iOS app holds are external-signable (watch-only from
-//! Rust's point of view): the BIP-39 seed lives in the iOS Keychain, not
-//! in the `WalletManager`. Each reveal takes a `master_key` callback and
-//! calls it only for such a wallet, after the address is found and with
-//! the wallet-manager lock released, because the host may block on a
-//! Keychain prompt. A wallet with resident private keys derives straight
-//! from the in-process key-wallet and never calls it. The master's scalar
-//! is wiped after use, and the returned scalar is wrapped in [`Zeroizing`].
 
 use std::str::FromStr;
 
@@ -32,19 +12,11 @@ use super::mnemonic::key_derivation;
 use super::platform_wallet::PlatformWallet;
 use crate::error::PlatformWalletError;
 
-/// How many indexes of each chain of BIP-44 account 0
-/// [`PlatformWallet::find_bip44_address_path`] searches. It is the bound of
-/// the scan dashwallet-ios ran on `KeyWallet` to find a CrowdNode account
-/// address, which can sit past the gap limit the account pools keep.
 const BIP44_ADDRESS_SCAN_LIMIT: u32 = 300;
 
 /// The private key for one of a wallet's core addresses, in the two
 /// forms a caller wants to display: raw 32-byte scalar (sensitive, held
 /// in a [`Zeroizing`] buffer) and its network-aware compressed WIF.
-///
-/// The raw scalar backs the hex rendering the FFI produces; both it and
-/// the WIF are wiped by the FFI free function once marshalled to the
-/// host.
 pub struct CoreAddressPrivateKey {
     /// The address's full BIP-32 derivation path (informational — the
     /// same value already stored on the address row).
@@ -72,10 +44,9 @@ impl PlatformWallet {
     /// Derive the private key for `address_str`, one of this wallet's
     /// tracked core addresses.
     ///
-    /// Looks the address up across *every* managed account pool (standard
-    /// BIP44/BIP32, CoinJoin, identity registration/top-up funding,
-    /// provider keys, DashPay) to find its full derivation path, then
-    /// derives the secp256k1 private key at that path.
+    /// Looks the address up across *every* managed account pool (standard BIP44/BIP32, CoinJoin,
+    /// identity registration/top-up funding, provider keys, DashPay) to find its full derivation
+    /// path, then derives the secp256k1 private key at that path.
     ///
     /// `master_key` supplies the master key of a wallet without resident
     /// private keys (see the module docs).
@@ -120,9 +91,8 @@ impl PlatformWallet {
     /// [`BIP44_ADDRESS_SCAN_LIMIT`] indexes of BIP-44 account 0, external
     /// chain before internal, or `None` when the scan does not reach it.
     ///
-    /// The account pools are not consulted, so an address on any other
-    /// account is not found. The scan derives public keys from the account
-    /// xpub, so it needs no private key.
+    /// The account pools are not consulted, so an address on any other account is not found. The
+    /// scan derives public keys from the account xpub, so it needs no private key.
     ///
     /// Takes a short `blocking_read` on the wallet manager, so call it off
     /// the async runtime's worker.
@@ -213,11 +183,6 @@ impl PlatformWallet {
         self.private_key_from_source(path, &address, master_key)
     }
 
-    /// Derives the key at `path` from the wallet's resident keys, or from
-    /// the master key `master_key` supplies when the wallet has none.
-    ///
-    /// `master_key` runs without the wallet-manager lock, so the wallet may
-    /// be removed meanwhile.
     fn private_key_from_source<E>(
         &self,
         path: DerivationPath,
@@ -290,12 +255,6 @@ fn parse_address(address_str: &str, network: Network) -> Result<Address, Platfor
         })
 }
 
-/// Derives the private key at `path` from `master`, or from `wallet`'s
-/// resident keys when it is `None` (see the module docs).
-///
-/// The key must control `address`. A resolved master of another wallet
-/// derives a valid key at the same path, so the result is checked rather
-/// than trusted.
 fn private_key_at(
     path: DerivationPath,
     address: &Address,
@@ -303,7 +262,6 @@ fn private_key_at(
     master: Option<&ExtendedPrivKey>,
     network: Network,
 ) -> Result<CoreAddressPrivateKey, PlatformWalletError> {
-    // Derive the raw scalar from the selected key source.
     let secret_bytes: Zeroizing<[u8; 32]> = match master {
         Some(master) => {
             let derived = master.derive_priv(&path).map_err(|e| {
@@ -314,7 +272,6 @@ fn private_key_at(
             derived.private_key.to_bytes()
         }
         None => {
-            // Resident key-bearing wallet — derive from its own root.
             let secret_key = wallet.derive_private_key(&path).map_err(|e| {
                 PlatformWalletError::KeyDerivation(format!(
                     "failed to derive private key at {path} from resident wallet: {e}"
@@ -324,9 +281,6 @@ fn private_key_at(
         }
     };
 
-    // Build the network-aware compressed WIF. `SecretKey::from_secret_bytes`
-    // over the just-derived bytes is infallible, but map its error
-    // rather than unwrap to keep the boundary panic-free.
     let secret_key = EcdsaSecretKey::from_bytes(&secret_bytes).map_err(|e| {
         PlatformWalletError::KeyDerivation(format!(
             "derived private key bytes were not a valid secp256k1 scalar: {e}"

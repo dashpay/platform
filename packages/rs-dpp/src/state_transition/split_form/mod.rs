@@ -4,6 +4,8 @@ mod address;
 mod bundle;
 mod codec;
 mod sighash;
+#[cfg(feature = "state-transition-signing")]
+pub mod sign;
 mod slots;
 mod types;
 mod verify;

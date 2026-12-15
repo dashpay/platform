@@ -1,56 +1,41 @@
-use super::*;
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use crate::{test_support::prelude::*, wallet::identity::DashPayProfile};
+use key_wallet::{
+    managed_account::managed_platform_account::ManagedPlatformAccount, PlatformP2PKHAddress,
+};
 
 use dashcore::OutPoint;
-use dpp::identity::v0::IdentityV0;
-use dpp::identity::Identity;
-use dpp::prelude::Identifier;
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-use key_wallet::Network;
 
-use crate::changeset::{
-    AssetLockChangeSet, AssetLockEntry, ContactChangeSet, ContactRequestEntry, IdentityChangeSet,
-    IdentityEntry, PlatformAddressChangeSet, PlatformWalletChangeSet, ReceivedContactRequestKey,
-    SentContactRequestKey, TokenBalanceChangeSet,
+use crate::{
+    changeset::{
+        AssetLockChangeSet, AssetLockEntry, ContactChangeSet, ContactRequestEntry,
+        IdentityChangeSet, IdentityEntry, PlatformAddressChangeSet, ReceivedContactRequestKey,
+        SentContactRequestKey, TokenBalanceChangeSet,
+    },
+    wallet::{
+        asset_lock::tracked::AssetLockStatus,
+        identity::{state::managed_identity::ManagedIdentity, ContactRequest, EstablishedContact},
+    },
 };
-use crate::wallet::asset_lock::tracked::AssetLockStatus;
-use crate::wallet::core::WalletGeneration;
-use crate::wallet::identity::state::managed_identity::ManagedIdentity;
-use crate::wallet::identity::IdentityManager;
-use crate::wallet::identity::{ContactRequest, EstablishedContact};
-use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
-use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
-use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
-use key_wallet::wallet::Wallet;
+use key_wallet::wallet::{
+    managed_wallet_info::{asset_lock_builder::AssetLockFundingType, ManagedWalletInfo},
+    Wallet,
+};
 
 fn noop_persister() -> WalletPersister {
     WalletPersister::new([0u8; 32], Arc::new(NoPlatformPersistence))
 }
 
 fn build_test_wallet() -> Wallet {
-    Wallet::new_random(Network::Testnet, WalletAccountCreationOptions::None).expect("test wallet")
+    Wallet::new_random(Network::Testnet, WalletAccountCreationOptions::None).unwrap()
 }
 
 fn empty_info(wallet: &Wallet) -> PlatformWalletInfo {
-    PlatformWalletInfo {
-        core_wallet: ManagedWalletInfo::from_wallet(wallet, 0),
-        generation: std::sync::Arc::new(WalletGeneration::new()),
-        identity_manager: IdentityManager::new(),
-        tracked_asset_locks: BTreeMap::new(),
-        observed_input_conflicts: Default::default(),
-        finalized_spends: Default::default(),
-        dpns_name_states: BTreeMap::new(),
-        dashpay_backfill: Default::default(),
-        rewind_barrier: Default::default(),
-        tracked_collaterals: Default::default(),
-        funding_issuance_floors: Default::default(),
-    }
+    PlatformWalletInfo::fixture(ManagedWalletInfo::from_wallet(wallet, 0))
 }
 
 fn make_test_identity(id_byte: u8, revision: u64) -> Identity {
     Identity::V0(IdentityV0 {
-        id: Identifier::from([id_byte; 32]),
+        id: identifier(id_byte),
         public_keys: BTreeMap::new(),
         balance: 0,
         revision,
@@ -58,16 +43,7 @@ fn make_test_identity(id_byte: u8, revision: u64) -> Identity {
 }
 
 fn make_test_contact_request(sender: u8, recipient: u8) -> ContactRequest {
-    ContactRequest::new(
-        Identifier::from([sender; 32]),
-        Identifier::from([recipient; 32]),
-        0,
-        0,
-        0,
-        vec![0u8; 96],
-        100_000,
-        0,
-    )
+    fixtures::request(identifier(sender), identifier(recipient), 100_000, 0)
 }
 
 #[test]
@@ -75,7 +51,7 @@ fn apply_empty_changeset_is_noop() {
     let mut wallet = build_test_wallet();
     let mut info = empty_info(&wallet);
     let cs = PlatformWalletChangeSet::default();
-    info.apply_changeset(&mut wallet, cs).expect("apply");
+    info.apply_changeset(&mut wallet, cs).unwrap();
     assert!(info.identity_manager.is_empty());
     assert!(info.tracked_asset_locks.is_empty());
 }
@@ -85,10 +61,9 @@ fn apply_identity_insert_then_remove() {
     let mut wallet = build_test_wallet();
     let mut info = empty_info(&wallet);
 
-    let id_a = Identifier::from([1u8; 32]);
-    let id_b = Identifier::from([2u8; 32]);
+    let id_a = identifier(1u8);
+    let id_b = identifier(2u8);
 
-    // Insert two identities into the wallet bucket.
     let mut cs = PlatformWalletChangeSet::default();
     let mut id_cs = IdentityChangeSet::default();
     let mut managed_a = ManagedIdentity::new(make_test_identity(1, 0), 0);
@@ -103,17 +78,15 @@ fn apply_identity_insert_then_remove() {
         .insert(id_b, IdentityEntry::from_managed(&managed_b));
     cs.identities = Some(id_cs);
 
-    info.apply_changeset(&mut wallet, cs).expect("apply insert");
+    info.apply_changeset(&mut wallet, cs).unwrap();
     assert_eq!(info.identity_manager.identity_count(), 2);
 
-    // Remove id_a — apply walks both buckets, drops it, and leaves
-    // id_b in place. No primary fixup; selection is a UI concern.
     let mut cs = PlatformWalletChangeSet::default();
     let mut id_cs = IdentityChangeSet::default();
     id_cs.removed.insert(id_a);
     cs.identities = Some(id_cs);
 
-    info.apply_changeset(&mut wallet, cs).expect("apply remove");
+    info.apply_changeset(&mut wallet, cs).unwrap();
     assert_eq!(info.identity_manager.identity_count(), 1);
     assert!(info.identity_manager.identity(&id_b).is_some());
 }
@@ -123,9 +96,7 @@ fn apply_identity_double_apply_is_idempotent() {
     let mut wallet = build_test_wallet();
     let mut info = empty_info(&wallet);
 
-    let id = Identifier::from([7u8; 32]);
-    // Wallet-owned identity at index 3 — verifies the bucket key
-    // stays correct under double-apply.
+    let id = identifier(7u8);
     let mut managed = ManagedIdentity::new(make_test_identity(7, 1), 3);
     managed.wallet_id = Some([2u8; 32]);
 
@@ -136,17 +107,10 @@ fn apply_identity_double_apply_is_idempotent() {
         .insert(id, IdentityEntry::from_managed(&managed));
     cs.identities = Some(id_cs);
 
-    // Idempotent double-apply: clone explicitly because apply
-    // consumes the changeset by value to avoid hidden clones in
-    // the persister-load hot path.
-    info.apply_changeset(&mut wallet, cs.clone())
-        .expect("first apply");
-    info.apply_changeset(&mut wallet, cs).expect("second apply");
+    info.apply_changeset(&mut wallet, cs.clone()).unwrap();
+    info.apply_changeset(&mut wallet, cs).unwrap();
 
-    let restored = info
-        .identity_manager
-        .managed_identity(&id)
-        .expect("present");
+    let restored = info.managed(&id);
     assert_eq!(restored.identity_index, Some(3));
     assert_eq!(restored.wallet_id, Some([2u8; 32]));
 }
@@ -156,9 +120,8 @@ fn apply_contacts_with_orphan_owner_skips_silently() {
     let mut wallet = build_test_wallet();
     let mut info = empty_info(&wallet);
 
-    // No identities in the manager — every contact entry is orphaned.
-    let owner = Identifier::from([99u8; 32]);
-    let other = Identifier::from([1u8; 32]);
+    let owner = identifier(99u8);
+    let other = identifier(1u8);
     let mut cs = PlatformWalletChangeSet::default();
     let mut contact_cs = ContactChangeSet::default();
     contact_cs.sent_requests.insert(
@@ -173,7 +136,7 @@ fn apply_contacts_with_orphan_owner_skips_silently() {
     cs.contacts = Some(contact_cs);
 
     // Apply must not error.
-    info.apply_changeset(&mut wallet, cs).expect("apply");
+    info.apply_changeset(&mut wallet, cs).unwrap();
 }
 
 #[test]
@@ -181,9 +144,8 @@ fn apply_established_drops_pending_entries() {
     let mut wallet = build_test_wallet();
     let mut info = empty_info(&wallet);
 
-    // Set up an owning identity with pre-existing pending requests.
-    let owner_id = Identifier::from([1u8; 32]);
-    let other_id = Identifier::from([2u8; 32]);
+    let owner_id = identifier(1u8);
+    let other_id = identifier(2u8);
 
     let mut id_cs = IdentityChangeSet::default();
     let mut managed = ManagedIdentity::new(make_test_identity(1, 0), 0);
@@ -194,10 +156,8 @@ fn apply_established_drops_pending_entries() {
         .insert(owner_id, IdentityEntry::from_managed(&managed));
     let mut cs = PlatformWalletChangeSet::default();
     cs.identities = Some(id_cs);
-    info.apply_changeset(&mut wallet, cs)
-        .expect("apply identity");
+    info.apply_changeset(&mut wallet, cs).unwrap();
 
-    // Now apply an established contact for the same pair.
     let established = EstablishedContact::new(
         other_id,
         make_test_contact_request(1, 2),
@@ -213,13 +173,9 @@ fn apply_established_drops_pending_entries() {
     );
     let mut cs = PlatformWalletChangeSet::default();
     cs.contacts = Some(contact_cs);
-    info.apply_changeset(&mut wallet, cs)
-        .expect("apply established");
+    info.apply_changeset(&mut wallet, cs).unwrap();
 
-    let managed = info
-        .identity_manager
-        .managed_identity(&owner_id)
-        .expect("owner present");
+    let managed = info.managed(&owner_id);
     assert!(managed
         .dashpay()
         .established_contacts()
@@ -238,13 +194,10 @@ fn apply_established_drops_pending_entries() {
 fn apply_platform_addresses_insert_and_remove() {
     use key_wallet::bip32::{ChildNumber, DerivationPath};
     use key_wallet::managed_account::address_pool::{AddressPool, AddressPoolType};
-    use key_wallet::managed_account::managed_platform_account::ManagedPlatformAccount;
-    use key_wallet::PlatformP2PKHAddress;
 
     let mut wallet = build_test_wallet();
     let mut info = empty_info(&wallet);
 
-    // Set up a platform payment account so apply has somewhere to write.
     let base_path = DerivationPath::from(vec![
         ChildNumber::Hardened(ChildIndex::new_const(9)),
         ChildNumber::Hardened(ChildIndex::new_const(1)),
@@ -273,7 +226,7 @@ fn apply_platform_addresses_insert_and_remove() {
         nonce,
         as_of_height: 0,
     };
-    let wallet_id: crate::wallet::platform_wallet::WalletId = [0u8; 32];
+    let wallet_id: WalletId = [0u8; 32];
     let entry = |address_index, address, funds| crate::PlatformAddressBalanceEntry {
         wallet_id,
         account_index: 0,
@@ -282,13 +235,12 @@ fn apply_platform_addresses_insert_and_remove() {
         funds,
     };
 
-    // Insert two.
     let mut addr_cs = PlatformAddressChangeSet::default();
     addr_cs.addresses.push(entry(0, p2pkh1, funds(100, 0)));
     addr_cs.addresses.push(entry(1, p2pkh2, funds(200, 0)));
     let mut cs = PlatformWalletChangeSet::default();
     cs.platform_addresses = Some(addr_cs);
-    info.apply_changeset(&mut wallet, cs).expect("apply insert");
+    info.apply_changeset(&mut wallet, cs).unwrap();
     let account = info
         .core_wallet
         .first_platform_payment_managed_account()
@@ -296,15 +248,12 @@ fn apply_platform_addresses_insert_and_remove() {
     assert_eq!(account.address_credit_balance(&p2pkh1), 100);
     assert_eq!(account.address_credit_balance(&p2pkh2), 200);
 
-    // Update one, drain the other to zero (per the new
-    // PlatformAddressChangeSet model: drained addresses carry
-    // balance 0 instead of being explicitly removed).
     let mut addr_cs = PlatformAddressChangeSet::default();
     addr_cs.addresses.push(entry(0, p2pkh1, funds(150, 0)));
     addr_cs.addresses.push(entry(1, p2pkh2, funds(0, 0)));
     let mut cs = PlatformWalletChangeSet::default();
     cs.platform_addresses = Some(addr_cs);
-    info.apply_changeset(&mut wallet, cs).expect("apply remove");
+    info.apply_changeset(&mut wallet, cs).unwrap();
     let account = info
         .core_wallet
         .first_platform_payment_managed_account()
@@ -326,13 +275,7 @@ fn apply_asset_locks_field_rename() {
             operation_id: None,
             shielded_recipient: None,
             out_point,
-            transaction: dashcore::Transaction {
-                version: 3,
-                lock_time: 0,
-                input: vec![],
-                output: vec![],
-                special_transaction_payload: None,
-            },
+            transaction: fixtures::transaction(3, vec![], vec![]),
             account_index: 0,
             funding_type: AssetLockFundingType::IdentityRegistration,
             identity_index: 0,
@@ -343,16 +286,10 @@ fn apply_asset_locks_field_rename() {
     );
     let mut cs = PlatformWalletChangeSet::default();
     cs.asset_locks = Some(al_cs);
-    info.apply_changeset(&mut wallet, cs).expect("apply");
-    let lock = info
-        .tracked_asset_locks
-        .get(&out_point)
-        .expect("lock present");
+    info.apply_changeset(&mut wallet, cs).unwrap();
+    let lock = info.tracked_asset_locks.get(&out_point).unwrap();
     assert_eq!(lock.amount, 5_000);
 
-    // A restart replays the persisted Consumed upsert. Retain that
-    // terminal snapshot so an exact-outpoint retry is still classified
-    // as already consumed rather than unknown.
     let mut consumed_entry: AssetLockEntry = lock.into();
     consumed_entry.status = AssetLockStatus::Consumed;
     consumed_entry.proof = None;
@@ -360,22 +297,17 @@ fn apply_asset_locks_field_rename() {
     al_cs.asset_locks.insert(out_point, consumed_entry);
     let mut cs = PlatformWalletChangeSet::default();
     cs.asset_locks = Some(al_cs);
-    info.apply_changeset(&mut wallet, cs)
-        .expect("apply consumed replay");
+    info.apply_changeset(&mut wallet, cs).unwrap();
     assert_eq!(
-        info.tracked_asset_locks
-            .get(&out_point)
-            .expect("consumed tombstone restored")
-            .status,
+        info.tracked_asset_locks.get(&out_point).unwrap().status,
         AssetLockStatus::Consumed
     );
 
-    // A stale removal cannot discard the terminal recovery tombstone.
     let mut al_cs = AssetLockChangeSet::default();
     al_cs.removed.insert(out_point);
     let mut cs = PlatformWalletChangeSet::default();
     cs.asset_locks = Some(al_cs);
-    info.apply_changeset(&mut wallet, cs).expect("apply remove");
+    info.apply_changeset(&mut wallet, cs).unwrap();
     assert_eq!(
         info.tracked_asset_locks[&out_point].status,
         AssetLockStatus::Consumed
@@ -386,13 +318,7 @@ fn recovery_asset_lock(status: AssetLockStatus, operation_id: Option<[u8; 16]>) 
     AssetLockEntry {
         operation_id,
         out_point: OutPoint::default(),
-        transaction: dashcore::Transaction {
-            version: 3,
-            lock_time: 0,
-            input: vec![],
-            output: vec![],
-            special_transaction_payload: None,
-        },
+        transaction: fixtures::transaction(3, vec![], vec![]),
         account_index: 0,
         funding_type: AssetLockFundingType::AssetLockShieldedAddressTopUp,
         identity_index: 0,
@@ -417,7 +343,7 @@ fn apply_recovery_asset_lock(
             ..Default::default()
         },
     )
-    .expect("apply asset-lock snapshot");
+    .unwrap();
 }
 
 #[test]
@@ -431,7 +357,6 @@ fn should_preserve_asset_lock_recovery_metadata_when_applying_stale_snapshots() 
         recovery_asset_lock(AssetLockStatus::Broadcast, operation_id),
     );
 
-    // A stale snapshot without the UUID keeps the association.
     apply_recovery_asset_lock(
         &mut info,
         &mut wallet,
@@ -458,7 +383,6 @@ fn should_preserve_the_shielded_recipient_when_applying_stale_snapshots() {
     recorded.shielded_recipient = Some(recipient);
     apply_recovery_asset_lock(&mut info, &mut wallet, recorded);
 
-    // A stale snapshot without the recipient keeps it.
     apply_recovery_asset_lock(
         &mut info,
         &mut wallet,
@@ -468,7 +392,6 @@ fn should_preserve_the_shielded_recipient_when_applying_stale_snapshots() {
     assert_eq!(restored.shielded_recipient, Some(recipient));
     assert_eq!(restored.status, AssetLockStatus::RecoveredFromChain);
 
-    // A snapshot naming another recipient is dropped whole.
     let mut redirected = recovery_asset_lock(AssetLockStatus::ChainLocked, None);
     redirected.shielded_recipient = Some([0x82; crate::changeset::SHIELDED_RECIPIENT_SIZE]);
     apply_recovery_asset_lock(&mut info, &mut wallet, redirected);
@@ -501,7 +424,7 @@ fn should_keep_consumed_asset_locks_terminal_when_applying_stale_snapshots() {
             ..Default::default()
         },
     )
-    .expect("apply stale removal");
+    .unwrap();
     let restored = &info.tracked_asset_locks[&OutPoint::default()];
     assert_eq!(restored.operation_id, operation_id);
     assert_eq!(restored.status, AssetLockStatus::Consumed);
@@ -562,62 +485,25 @@ fn should_ignore_conflicting_asset_lock_operation_snapshots() {
     );
 }
 
-/// Token-balance changesets are accepted by `apply_changeset` for
-/// shape compatibility but are not replayed onto
-/// `PlatformWalletInfo` (which has no token_balances /
-/// token_watched fields). The canonical balance cache lives on
-/// `IdentitySyncManager` and is rebuilt by the next sync pass; the
-/// FFI persister surfaces the upserts/tombstones to the Swift side
-/// directly. This test pins the no-replay contract: applying a
-/// non-empty token-balance changeset must not error.
 #[test]
 fn apply_token_balance_changeset_is_noop_on_info() {
     let mut wallet = build_test_wallet();
     let mut info = empty_info(&wallet);
 
-    let identity = Identifier::from([5u8; 32]);
-    let token = Identifier::from([10u8; 32]);
+    let identity = identifier(5u8);
+    let token = identifier(10u8);
 
     let mut tok_cs = TokenBalanceChangeSet::default();
     tok_cs.balances.insert((identity, token), 999);
     tok_cs.removed_balances.insert((identity, token));
     let mut cs = PlatformWalletChangeSet::default();
     cs.token_balances = Some(tok_cs);
-    info.apply_changeset(&mut wallet, cs).expect("apply token");
+    info.apply_changeset(&mut wallet, cs).unwrap();
 
     // No assertion against `info` — the field is gone. The point
     // of this test is the call must not error.
 }
 
-// ----------------------------------------------------------------------
-// Round-trip tests
-//
-// The shape of every test is identical:
-//   1. Build two empty `PlatformWalletInfo`s — A is the wallet that gets
-//      mutated, B is the sibling that will receive the changeset.
-//   2. Mutate A via the new mutation methods (which now return sub-
-//      changesets).
-//   3. Wrap the returned sub-changeset into a `PlatformWalletChangeSet`
-//      and apply it to B.
-//   4. Assert B's state matches A's state on the field(s) the mutation
-//      touched.
-//
-// These verify the round-trip contract: changesets emitted by mutations
-// are faithful enough that apply rebuilds the same in-memory state. This
-// is what makes the persister adapter safe — it can
-// serialize the captured changeset and deserialize it back into a
-// sibling wallet on restart with no information loss.
-//
-// Out of scope: AssetLockManager / token sync / PlatformAddressWallet
-// mutations are async and require an `Sdk` + broadcaster + Notify, so
-// they can't run as plain unit tests. Their round-trip coverage will
-// come from integration tests (not written yet). The
-// synthesized-data tests above already cover the apply side; the gap
-// is verifying the *mutation side* emits a faithful changeset.
-// ----------------------------------------------------------------------
-
-/// Helper: wrap an `IdentityChangeSet` into a top-level
-/// `PlatformWalletChangeSet` for apply.
 fn wrap_id(id_cs: IdentityChangeSet) -> PlatformWalletChangeSet {
     PlatformWalletChangeSet {
         identities: Some(id_cs),
@@ -625,8 +511,6 @@ fn wrap_id(id_cs: IdentityChangeSet) -> PlatformWalletChangeSet {
     }
 }
 
-/// Helper: wrap a `ContactChangeSet` into a top-level
-/// `PlatformWalletChangeSet` for apply.
 fn wrap_contacts(contact_cs: ContactChangeSet) -> PlatformWalletChangeSet {
     PlatformWalletChangeSet {
         contacts: Some(contact_cs),
@@ -634,9 +518,6 @@ fn wrap_contacts(contact_cs: ContactChangeSet) -> PlatformWalletChangeSet {
     }
 }
 
-/// Wallet id used by every wallet-owned round-trip test below.
-/// Same value on A and B so the manager's two-bucket lookup hits
-/// the same slot on both sides.
 const ROUND_TRIP_WALLET_ID: [u8; 32] = [9u8; 32];
 
 #[test]
@@ -647,28 +528,24 @@ fn round_trip_add_identity() {
     let mut info_b = empty_info(&wallet_b);
     let p = noop_persister();
 
-    // Mutate A (persister is a no-op, so state changes but nothing persists).
     info_a
         .identity_manager
         .add_identity(make_test_identity(1, 1), 7, ROUND_TRIP_WALLET_ID, &p)
-        .expect("add");
-    let id = Identifier::from([1u8; 32]);
+        .unwrap();
+    let id = identifier(1u8);
 
-    // Build the replay changeset from A's mutated state.
-    let managed = info_a.identity_manager.managed_identity(&id).expect("a");
+    let managed = info_a.managed(&id);
     let mut id_cs = IdentityChangeSet::default();
     id_cs
         .identities
         .insert(id, IdentityEntry::from_managed(managed));
 
-    // Apply the constructed changeset to B.
     info_b
         .apply_changeset(&mut wallet_b, wrap_id(id_cs))
-        .expect("apply");
+        .unwrap();
 
-    // Both wallets should now hold the identity with matching fields.
-    let a = info_a.identity_manager.managed_identity(&id).expect("a");
-    let b = info_b.identity_manager.managed_identity(&id).expect("b");
+    let a = info_a.managed(&id);
+    let b = info_b.managed(&id);
     assert_eq!(a.identity_index, b.identity_index);
     assert_eq!(a.identity_index, Some(7));
     assert_eq!(a.wallet_id, b.wallet_id);
@@ -691,34 +568,26 @@ fn round_trip_remove_identity() {
     let mut info_b = empty_info(&wallet_b);
     let p = noop_persister();
 
-    // Both A and B start with two identities in the wallet bucket.
     for info in [&mut info_a, &mut info_b] {
         info.identity_manager
             .add_identity(make_test_identity(1, 1), 0, ROUND_TRIP_WALLET_ID, &p)
-            .expect("add 1");
+            .unwrap();
         info.identity_manager
             .add_identity(make_test_identity(2, 1), 1, ROUND_TRIP_WALLET_ID, &p)
-            .expect("add 2");
+            .unwrap();
     }
-    let id1 = Identifier::from([1u8; 32]);
-    let id2 = Identifier::from([2u8; 32]);
+    let id1 = identifier(1u8);
+    let id2 = identifier(2u8);
 
-    // Remove id1 on A.
-    info_a
-        .identity_manager
-        .remove_identity(&id1, &p)
-        .expect("remove");
+    info_a.identity_manager.remove_identity(&id1, &p).unwrap();
 
-    // Build the replay changeset: tombstone id1.
     let mut id_cs = IdentityChangeSet::default();
     id_cs.removed.insert(id1);
 
-    // Replay the changeset on B.
     info_b
         .apply_changeset(&mut wallet_b, wrap_id(id_cs))
-        .expect("apply");
+        .unwrap();
 
-    // Both converge: id1 gone, id2 still present.
     assert_eq!(info_a.identity_manager.identity_count(), 1);
     assert_eq!(info_b.identity_manager.identity_count(), 1);
     assert!(info_a.identity_manager.identity(&id2).is_some());
@@ -738,25 +607,19 @@ fn round_trip_dpns_name() {
     for info in [&mut info_a, &mut info_b] {
         info.identity_manager
             .add_identity(make_test_identity(1, 1), 0, ROUND_TRIP_WALLET_ID, &p)
-            .expect("add");
+            .unwrap();
     }
-    let id = Identifier::from([1u8; 32]);
+    let id = identifier(1u8);
 
-    // Add a DPNS name on A's managed identity (persists internally).
-    info_a
-        .identity_manager
-        .managed_identity_mut(&id)
-        .expect("a managed")
-        .add_dpns_name(
-            DpnsNameInfo {
-                label: "alice".into(),
-                acquired_at: Some(123_456),
-            },
-            &p,
-        );
+    info_a.managed_mut(&id).add_dpns_name(
+        DpnsNameInfo {
+            label: "alice".into(),
+            acquired_at: Some(123_456),
+        },
+        &p,
+    );
 
-    // Build the replay changeset from A's mutated state.
-    let managed = info_a.identity_manager.managed_identity(&id).expect("a");
+    let managed = info_a.managed(&id);
     let mut id_cs = IdentityChangeSet::default();
     id_cs
         .identities
@@ -764,10 +627,10 @@ fn round_trip_dpns_name() {
 
     info_b
         .apply_changeset(&mut wallet_b, wrap_id(id_cs))
-        .expect("apply dpns");
+        .unwrap();
 
-    let a = info_a.identity_manager.managed_identity(&id).expect("a");
-    let b = info_b.identity_manager.managed_identity(&id).expect("b");
+    let a = info_a.managed(&id);
+    let b = info_b.managed(&id);
     assert_eq!(a.dpns_names.len(), b.dpns_names.len());
     assert_eq!(
         a.dpns_names.first().map(|n| n.label.as_str()),
@@ -792,25 +655,15 @@ fn round_trip_block_time_updates() {
     for info in [&mut info_a, &mut info_b] {
         info.identity_manager
             .add_identity(make_test_identity(1, 1), 0, ROUND_TRIP_WALLET_ID, &p)
-            .expect("add");
+            .unwrap();
     }
-    let id = Identifier::from([1u8; 32]);
+    let id = identifier(1u8);
     let bt = BlockTime::new(100, 200, 1_700_000_000);
 
-    // Update both timestamps on A (persists internally via noop persister).
-    info_a
-        .identity_manager
-        .managed_identity_mut(&id)
-        .expect("a")
-        .update_balance_block_time(bt, &p);
-    info_a
-        .identity_manager
-        .managed_identity_mut(&id)
-        .expect("a")
-        .update_keys_sync_block_time(bt, &p);
+    info_a.managed_mut(&id).update_balance_block_time(bt, &p);
+    info_a.managed_mut(&id).update_keys_sync_block_time(bt, &p);
 
-    // Build a single replay changeset from A's final state (both block times set).
-    let managed = info_a.identity_manager.managed_identity(&id).expect("a");
+    let managed = info_a.managed(&id);
     let mut id_cs = IdentityChangeSet::default();
     id_cs
         .identities
@@ -818,10 +671,10 @@ fn round_trip_block_time_updates() {
 
     info_b
         .apply_changeset(&mut wallet_b, wrap_id(id_cs))
-        .expect("apply block times");
+        .unwrap();
 
-    let a = info_a.identity_manager.managed_identity(&id).expect("a");
-    let b = info_b.identity_manager.managed_identity(&id).expect("b");
+    let a = info_a.managed(&id);
+    let b = info_b.managed(&id);
     assert_eq!(
         a.last_updated_balance_block_time,
         b.last_updated_balance_block_time
@@ -832,10 +685,6 @@ fn round_trip_block_time_updates() {
 
 #[test]
 fn highest_registration_index_advances_on_add() {
-    // Replaces the old `last_scanned_index` watermark test —
-    // gap-limit scan resume is now derived from the highest
-    // already-registered slot in the wallet bucket. See
-    // `IdentityManager::highest_registration_index`.
     let wallet_a = build_test_wallet();
     let mut info_a = empty_info(&wallet_a);
     let p = noop_persister();
@@ -849,11 +698,11 @@ fn highest_registration_index_advances_on_add() {
     info_a
         .identity_manager
         .add_identity(make_test_identity(1, 1), 0, ROUND_TRIP_WALLET_ID, &p)
-        .expect("add 0");
+        .unwrap();
     info_a
         .identity_manager
         .add_identity(make_test_identity(2, 1), 5, ROUND_TRIP_WALLET_ID, &p)
-        .expect("add 5");
+        .unwrap();
 
     assert_eq!(
         info_a
@@ -871,26 +720,19 @@ fn round_trip_sent_contact_request_no_auto_establish() {
     let mut info_b = empty_info(&wallet_b);
     let p = noop_persister();
 
-    // Both wallets host the same owning identity so contact routing works.
     for info in [&mut info_a, &mut info_b] {
         info.identity_manager
             .add_identity(make_test_identity(1, 1), 0, ROUND_TRIP_WALLET_ID, &p)
-            .expect("add owner");
+            .unwrap();
     }
-    let owner = Identifier::from([1u8; 32]);
-    let recipient = Identifier::from([2u8; 32]);
+    let owner = identifier(1u8);
+    let recipient = identifier(2u8);
 
-    // Send a contact request on A (persists internally via noop persister).
     info_a
-        .identity_manager
-        .managed_identity_mut(&owner)
-        .expect("a owner")
+        .managed_mut(&owner)
         .add_sent_contact_request(make_test_contact_request(1, 2), &p)
-        .expect("setup persists");
+        .unwrap();
 
-    // Build the replay changeset from A's state: the request ended up in
-    // `sent_contact_requests` (no auto-establishment because there was no
-    // matching incoming request).
     let request = make_test_contact_request(1, 2);
     let mut contact_cs = ContactChangeSet::default();
     contact_cs.sent_requests.insert(
@@ -900,17 +742,13 @@ fn round_trip_sent_contact_request_no_auto_establish() {
         },
         ContactRequestEntry { request },
     );
-    // Plain insert path — no matching incoming, so `established` is empty.
     assert!(contact_cs.established.is_empty());
 
     info_b
         .apply_changeset(&mut wallet_b, wrap_contacts(contact_cs))
-        .expect("apply");
+        .unwrap();
 
-    let b_owner = info_b
-        .identity_manager
-        .managed_identity(&owner)
-        .expect("b owner");
+    let b_owner = info_b.managed(&owner);
     assert!(b_owner
         .dashpay()
         .sent_contact_requests()
@@ -930,21 +768,16 @@ fn round_trip_auto_establish_contact() {
     for info in [&mut info_a, &mut info_b] {
         info.identity_manager
             .add_identity(make_test_identity(1, 1), 0, ROUND_TRIP_WALLET_ID, &p)
-            .expect("add owner");
+            .unwrap();
     }
-    let owner = Identifier::from([1u8; 32]);
-    let other = Identifier::from([2u8; 32]);
+    let owner = identifier(1u8);
+    let other = identifier(2u8);
 
-    // First the incoming arrives. Then the outgoing arrives — at which
-    // point auto-establishment fires.
     info_a
-        .identity_manager
-        .managed_identity_mut(&owner)
-        .expect("a owner")
+        .managed_mut(&owner)
         .add_incoming_contact_request(make_test_contact_request(2, 1), &p)
-        .expect("setup persists");
+        .unwrap();
 
-    // Snapshot the incoming request changeset for B replay step 1.
     let incoming_req = make_test_contact_request(2, 1);
     let mut cs_in = ContactChangeSet::default();
     cs_in.incoming_requests.insert(
@@ -957,26 +790,19 @@ fn round_trip_auto_establish_contact() {
         },
     );
 
-    // Now the outgoing arrives — auto-establishment fires in A.
     info_a
-        .identity_manager
-        .managed_identity_mut(&owner)
-        .expect("a owner")
+        .managed_mut(&owner)
         .add_sent_contact_request(make_test_contact_request(1, 2), &p)
-        .expect("setup persists");
+        .unwrap();
 
-    // After auto-establishment: A's established_contacts should have `other`.
     let a_established = info_a
-        .identity_manager
-        .managed_identity(&owner)
-        .expect("a owner")
+        .managed(&owner)
         .dashpay()
         .established_contacts()
         .get(&other)
         .cloned()
-        .expect("established in A");
+        .unwrap();
 
-    // Build the auto-establish changeset for B replay step 2.
     let mut cs_out = ContactChangeSet::default();
     cs_out.established.insert(
         SentContactRequestKey {
@@ -985,26 +811,17 @@ fn round_trip_auto_establish_contact() {
         },
         a_established,
     );
-    // auto-establish path: sent_requests is empty (contact goes straight to established).
     assert!(cs_out.sent_requests.is_empty());
 
-    // Replay both onto B in mutation order.
     info_b
         .apply_changeset(&mut wallet_b, wrap_contacts(cs_in))
-        .expect("apply incoming");
+        .unwrap();
     info_b
         .apply_changeset(&mut wallet_b, wrap_contacts(cs_out))
-        .expect("apply auto-establish");
+        .unwrap();
 
-    // B converges: established present, both pending sets drained.
-    let a_owner = info_a
-        .identity_manager
-        .managed_identity(&owner)
-        .expect("a owner");
-    let b_owner = info_b
-        .identity_manager
-        .managed_identity(&owner)
-        .expect("b owner");
+    let a_owner = info_a.managed(&owner);
+    let b_owner = info_b.managed(&owner);
     assert!(a_owner
         .dashpay()
         .established_contacts()
@@ -1030,19 +847,15 @@ fn round_trip_remove_contact_request() {
     for info in [&mut info_a, &mut info_b] {
         info.identity_manager
             .add_identity(make_test_identity(1, 1), 0, ROUND_TRIP_WALLET_ID, &p)
-            .expect("add owner");
+            .unwrap();
     }
-    let owner = Identifier::from([1u8; 32]);
-    let recipient = Identifier::from([2u8; 32]);
+    let owner = identifier(1u8);
+    let recipient = identifier(2u8);
 
-    // Both A and B start with a sent request — build the insert changeset
-    // manually and apply it to both.
     info_a
-        .identity_manager
-        .managed_identity_mut(&owner)
-        .expect("a")
+        .managed_mut(&owner)
         .add_sent_contact_request(make_test_contact_request(1, 2), &p)
-        .expect("setup persists");
+        .unwrap();
     let mut insert_cs = ContactChangeSet::default();
     insert_cs.sent_requests.insert(
         SentContactRequestKey {
@@ -1055,14 +868,10 @@ fn round_trip_remove_contact_request() {
     );
     info_b
         .apply_changeset(&mut wallet_b, wrap_contacts(insert_cs))
-        .expect("apply insert");
+        .unwrap();
 
-    // Now remove on A (returns changeset directly — `remove_sent_contact_request`
-    // still returns a `ContactChangeSet` because it has no `persister` param).
     let (_, remove_cs) = info_a
-        .identity_manager
-        .managed_identity_mut(&owner)
-        .expect("a")
+        .managed_mut(&owner)
         .remove_sent_contact_request(&recipient);
     assert!(remove_cs.removed_sent.contains(&SentContactRequestKey {
         owner_id: owner,
@@ -1071,56 +880,44 @@ fn round_trip_remove_contact_request() {
 
     info_b
         .apply_changeset(&mut wallet_b, wrap_contacts(remove_cs))
-        .expect("apply remove");
+        .unwrap();
 
-    let a_owner = info_a.identity_manager.managed_identity(&owner).expect("a");
-    let b_owner = info_b.identity_manager.managed_identity(&owner).expect("b");
+    let a_owner = info_a.managed(&owner);
+    let b_owner = info_b.managed(&owner);
     assert!(a_owner.dashpay().sent_contact_requests().is_empty());
     assert!(b_owner.dashpay().sent_contact_requests().is_empty());
 }
 
-// ----------------------------------------------------------------------
-// Reviewer test gaps
-// ----------------------------------------------------------------------
-
-/// Reviewer #6a: removing the sole identity drops it cleanly.
-/// (Old test name referenced "primary" — primary selection no
-/// longer lives on the manager; the bucket just empties.)
 #[test]
 fn apply_remove_sole_identity_empties_bucket() {
     let mut wallet = build_test_wallet();
     let mut info = empty_info(&wallet);
 
-    let id = Identifier::from([1u8; 32]);
+    let id = identifier(1u8);
     let mut id_cs = IdentityChangeSet::default();
     let mut managed = ManagedIdentity::new(make_test_identity(1, 0), 0);
     managed.wallet_id = Some([3u8; 32]);
     id_cs
         .identities
         .insert(id, IdentityEntry::from_managed(&managed));
-    info.apply_changeset(&mut wallet, wrap_id(id_cs))
-        .expect("apply insert");
+    info.apply_changeset(&mut wallet, wrap_id(id_cs)).unwrap();
     assert!(info.identity_manager.identity(&id).is_some());
 
     let mut id_cs = IdentityChangeSet::default();
     id_cs.removed.insert(id);
-    info.apply_changeset(&mut wallet, wrap_id(id_cs))
-        .expect("apply remove");
+    info.apply_changeset(&mut wallet, wrap_id(id_cs)).unwrap();
 
     assert_eq!(info.identity_manager.identity_count(), 0);
     assert!(info.identity_manager.is_empty());
 }
 
-/// Reviewer #6b: applying a tombstone twice is a no-op (the second
-/// apply must not error or panic on the missing-key remove).
 #[test]
 fn apply_remove_tombstone_double_apply_is_noop() {
     let mut wallet = build_test_wallet();
     let mut info = empty_info(&wallet);
 
-    // Insert two so the removal isn't a complete-clear case.
-    let id_a = Identifier::from([1u8; 32]);
-    let id_b = Identifier::from([2u8; 32]);
+    let id_a = identifier(1u8);
+    let id_b = identifier(2u8);
     let mut id_cs = IdentityChangeSet::default();
     let mut m_a = ManagedIdentity::new(make_test_identity(1, 0), 0);
     m_a.wallet_id = Some([3u8; 32]);
@@ -1132,43 +929,33 @@ fn apply_remove_tombstone_double_apply_is_noop() {
     id_cs
         .identities
         .insert(id_b, IdentityEntry::from_managed(&m_b));
-    info.apply_changeset(&mut wallet, wrap_id(id_cs))
-        .expect("apply insert");
+    info.apply_changeset(&mut wallet, wrap_id(id_cs)).unwrap();
 
     let mut tombstone = IdentityChangeSet::default();
     tombstone.removed.insert(id_a);
     let cs = wrap_id(tombstone);
 
-    info.apply_changeset(&mut wallet, cs.clone())
-        .expect("first remove");
-    info.apply_changeset(&mut wallet, cs)
-        .expect("second remove (no-op)");
+    info.apply_changeset(&mut wallet, cs.clone()).unwrap();
+    info.apply_changeset(&mut wallet, cs).unwrap();
 
     assert_eq!(info.identity_manager.identity_count(), 1);
     assert!(info.identity_manager.managed_identity(&id_a).is_none());
     assert!(info.identity_manager.managed_identity(&id_b).is_some());
 }
 
-/// Reviewer #6c: a stale entry with a lower revision must NOT
-/// clobber an in-place identity blob with a higher revision. This
-/// locks in the merge-policy invariant on `apply_identity_entry`
-/// (matching `IdentityChangeSet::merge`).
 #[test]
 fn apply_lower_revision_does_not_overwrite_higher() {
     let mut wallet = build_test_wallet();
     let mut info = empty_info(&wallet);
 
-    // Seed with revision 5.
-    let id = Identifier::from([1u8; 32]);
+    let id = identifier(1u8);
     let high = ManagedIdentity::new(make_test_identity(1, 5), 0);
     let mut high_cs = IdentityChangeSet::default();
     high_cs
         .identities
         .insert(id, IdentityEntry::from_managed(&high));
-    info.apply_changeset(&mut wallet, wrap_id(high_cs))
-        .expect("seed");
+    info.apply_changeset(&mut wallet, wrap_id(high_cs)).unwrap();
 
-    // Stale revision 2 entry.
     use dpp::identity::accessors::IdentityGettersV0;
     let stale = ManagedIdentity::new(make_test_identity(1, 2), 0);
     let mut stale_cs = IdentityChangeSet::default();
@@ -1176,48 +963,36 @@ fn apply_lower_revision_does_not_overwrite_higher() {
         .identities
         .insert(id, IdentityEntry::from_managed(&stale));
     info.apply_changeset(&mut wallet, wrap_id(stale_cs))
-        .expect("stale apply");
+        .unwrap();
 
-    // The on-chain blob must still carry revision 5.
-    let restored = info
-        .identity_manager
-        .managed_identity(&id)
-        .expect("present");
+    let restored = info.managed(&id);
     assert_eq!(restored.identity.revision(), 5);
 }
 
-/// A contact tombstone for a present (non-orphan) owner
-/// must drop the matching pending request.
 #[test]
 fn apply_contact_tombstone_drops_pending_for_present_owner() {
     let mut wallet = build_test_wallet();
     let mut info = empty_info(&wallet);
 
-    // Set up an owner with a pending sent request.
-    let owner = Identifier::from([1u8; 32]);
-    let other = Identifier::from([2u8; 32]);
+    let owner = identifier(1u8);
+    let other = identifier(2u8);
     let mut managed = ManagedIdentity::new(make_test_identity(1, 0), 0);
     managed.apply_sent_contact_request(make_test_contact_request(1, 2));
     let mut id_cs = IdentityChangeSet::default();
     id_cs
         .identities
         .insert(owner, IdentityEntry::from_managed(&managed));
-    info.apply_changeset(&mut wallet, wrap_id(id_cs))
-        .expect("seed identity");
+    info.apply_changeset(&mut wallet, wrap_id(id_cs)).unwrap();
 
-    // Apply a tombstone for that pair.
     let mut contact_cs = ContactChangeSet::default();
     contact_cs.removed_sent.insert(SentContactRequestKey {
         owner_id: owner,
         recipient_id: other,
     });
     info.apply_changeset(&mut wallet, wrap_contacts(contact_cs))
-        .expect("apply tombstone");
+        .unwrap();
 
-    let restored = info
-        .identity_manager
-        .managed_identity(&owner)
-        .expect("present");
+    let restored = info.managed(&owner);
     assert!(!restored
         .dashpay()
         .sent_contact_requests()
@@ -1226,8 +1001,6 @@ fn apply_contact_tombstone_drops_pending_for_present_owner() {
 
 #[test]
 fn round_trip_set_dashpay_profile() {
-    use crate::wallet::identity::DashPayProfile;
-
     let wallet_a = build_test_wallet();
     let mut info_a = empty_info(&wallet_a);
     let mut wallet_b = build_test_wallet();
@@ -1237,9 +1010,9 @@ fn round_trip_set_dashpay_profile() {
     for info in [&mut info_a, &mut info_b] {
         info.identity_manager
             .add_identity(make_test_identity(1, 1), 0, ROUND_TRIP_WALLET_ID, &p)
-            .expect("add");
+            .unwrap();
     }
-    let id = Identifier::from([1u8; 32]);
+    let id = identifier(1u8);
 
     let profile = DashPayProfile {
         display_name: Some("alice".into()),
@@ -1253,15 +1026,11 @@ fn round_trip_set_dashpay_profile() {
         shielded_address: Some(vec![0x02; 43]),
     };
 
-    // Mutate A (persists internally via noop persister).
     info_a
-        .identity_manager
-        .managed_identity_mut(&id)
-        .expect("a managed")
+        .managed_mut(&id)
         .set_dashpay_profile(Some(profile.clone()), &p);
 
-    // Build the replay changeset from A's mutated state.
-    let managed = info_a.identity_manager.managed_identity(&id).expect("a");
+    let managed = info_a.managed(&id);
     let mut id_cs = IdentityChangeSet::default();
     id_cs
         .identities
@@ -1269,10 +1038,10 @@ fn round_trip_set_dashpay_profile() {
 
     info_b
         .apply_changeset(&mut wallet_b, wrap_id(id_cs))
-        .expect("apply");
+        .unwrap();
 
-    let a = info_a.identity_manager.managed_identity(&id).expect("a");
-    let b = info_b.identity_manager.managed_identity(&id).expect("b");
+    let a = info_a.managed(&id);
+    let b = info_b.managed(&id);
     assert_eq!(a.dashpay().profile, b.dashpay().profile);
     assert_eq!(b.dashpay().profile, Some(profile));
 }
@@ -1290,23 +1059,19 @@ fn round_trip_record_dashpay_payment() {
     for info in [&mut info_a, &mut info_b] {
         info.identity_manager
             .add_identity(make_test_identity(1, 1), 0, ROUND_TRIP_WALLET_ID, &p)
-            .expect("add");
+            .unwrap();
     }
-    let owner = Identifier::from([1u8; 32]);
-    let counterparty = Identifier::from([2u8; 32]);
+    let owner = identifier(1u8);
+    let counterparty = identifier(2u8);
 
-    // Record a sent payment on A (persists internally via noop persister).
     let tx_id = "a".repeat(64);
     let payment = PaymentEntry::new_sent(counterparty, 12_000, Some("lunch".into()));
     info_a
-        .identity_manager
-        .managed_identity_mut(&owner)
-        .expect("a managed")
+        .managed_mut(&owner)
         .record_dashpay_payment(tx_id.clone(), payment.clone(), &p)
-        .expect("record");
+        .unwrap();
 
-    // Build the replay changeset from A's mutated state.
-    let managed = info_a.identity_manager.managed_identity(&owner).expect("a");
+    let managed = info_a.managed(&owner);
     let mut id_cs = IdentityChangeSet::default();
     id_cs
         .identities
@@ -1314,13 +1079,9 @@ fn round_trip_record_dashpay_payment() {
 
     info_b
         .apply_changeset(&mut wallet_b, wrap_id(id_cs))
-        .expect("apply");
+        .unwrap();
 
-    // B now carries the same payment entry on the same owner.
-    let b_managed = info_b
-        .identity_manager
-        .managed_identity(&owner)
-        .expect("b managed");
+    let b_managed = info_b.managed(&owner);
     assert_eq!(b_managed.dashpay().payments.get(&tx_id), Some(&payment));
 }
 
@@ -1337,62 +1098,48 @@ fn round_trip_payment_status_update_overwrites() {
     for info in [&mut info_a, &mut info_b] {
         info.identity_manager
             .add_identity(make_test_identity(1, 1), 0, ROUND_TRIP_WALLET_ID, &p)
-            .expect("add");
+            .unwrap();
     }
-    let owner = Identifier::from([1u8; 32]);
-    let counterparty = Identifier::from([2u8; 32]);
+    let owner = identifier(1u8);
+    let counterparty = identifier(2u8);
     let tx_id = "b".repeat(64);
 
-    // Initial pending entry.
     let pending = PaymentEntry::new_sent(counterparty, 9_000, None);
     info_a
-        .identity_manager
-        .managed_identity_mut(&owner)
-        .expect("a managed")
+        .managed_mut(&owner)
         .record_dashpay_payment(tx_id.clone(), pending, &p)
-        .expect("record");
-    let managed = info_a.identity_manager.managed_identity(&owner).expect("a");
+        .unwrap();
+    let managed = info_a.managed(&owner);
     let mut id_cs = IdentityChangeSet::default();
     id_cs
         .identities
         .insert(owner, IdentityEntry::from_managed(managed));
     info_b
         .apply_changeset(&mut wallet_b, wrap_id(id_cs))
-        .expect("apply pending");
+        .unwrap();
 
-    // Overwrite with a confirmed entry under the same tx_id.
     let mut confirmed = PaymentEntry::new_sent(counterparty, 9_000, None);
     confirmed.status = PaymentStatus::Confirmed;
     info_a
-        .identity_manager
-        .managed_identity_mut(&owner)
-        .expect("a managed")
+        .managed_mut(&owner)
         .record_dashpay_payment(tx_id.clone(), confirmed.clone(), &p)
-        .expect("record");
-    let managed = info_a.identity_manager.managed_identity(&owner).expect("a");
+        .unwrap();
+    let managed = info_a.managed(&owner);
     let mut id_cs = IdentityChangeSet::default();
     id_cs
         .identities
         .insert(owner, IdentityEntry::from_managed(managed));
     info_b
         .apply_changeset(&mut wallet_b, wrap_id(id_cs))
-        .expect("apply confirmed");
+        .unwrap();
 
-    // B shows the confirmed status.
-    let b_managed = info_b
-        .identity_manager
-        .managed_identity(&owner)
-        .expect("b managed");
+    let b_managed = info_b.managed(&owner);
     assert_eq!(
         b_managed.dashpay().payments.get(&tx_id).map(|p| p.status),
         Some(PaymentStatus::Confirmed)
     );
 }
 
-/// A cached contact profile round-trips through the changeset
-/// (snapshot → apply), and a later update overwrites it (full-replace,
-/// last-write-wins per contact id) — so contact names/avatars survive
-/// relaunch instead of vanishing.
 #[test]
 fn round_trip_contact_profile_persists_and_overwrites() {
     use crate::wallet::identity::{ContactProfileEntry, DashPayProfile};
@@ -1406,16 +1153,13 @@ fn round_trip_contact_profile_persists_and_overwrites() {
     for info in [&mut info_a, &mut info_b] {
         info.identity_manager
             .add_identity(make_test_identity(1, 1), 0, ROUND_TRIP_WALLET_ID, &p)
-            .expect("add");
+            .unwrap();
     }
-    let owner = Identifier::from([1u8; 32]);
-    let contact = Identifier::from([2u8; 32]);
+    let owner = identifier(1u8);
+    let contact = identifier(2u8);
 
-    // Cache a contact profile on A, snapshot, apply to B.
     info_a
-        .identity_manager
-        .managed_identity_mut(&owner)
-        .expect("a managed")
+        .managed_mut(&owner)
         .dashpay_contact_profiles_mut()
         .insert(
             contact,
@@ -1428,16 +1172,16 @@ fn round_trip_contact_profile_persists_and_overwrites() {
                 checked_at_ms: 100,
             },
         );
-    let managed = info_a.identity_manager.managed_identity(&owner).expect("a");
+    let managed = info_a.managed(&owner);
     let mut id_cs = IdentityChangeSet::default();
     id_cs
         .identities
         .insert(owner, IdentityEntry::from_managed(managed));
     info_b
         .apply_changeset(&mut wallet_b, wrap_id(id_cs))
-        .expect("apply profile");
+        .unwrap();
 
-    let b_managed = info_b.identity_manager.managed_identity(&owner).expect("b");
+    let b_managed = info_b.managed(&owner);
     assert_eq!(
         b_managed
             .dashpay()
@@ -1445,15 +1189,11 @@ fn round_trip_contact_profile_persists_and_overwrites() {
             .get(&contact)
             .and_then(|e| e.profile.as_ref())
             .and_then(|pr| pr.display_name.as_deref()),
-        Some("Bob"),
-        "contact profile must survive the changeset round-trip"
+        Some("Bob")
     );
 
-    // Contact updated their profile (removed the avatar) → overwrite.
     info_a
-        .identity_manager
-        .managed_identity_mut(&owner)
-        .expect("a managed")
+        .managed_mut(&owner)
         .dashpay_contact_profiles_mut()
         .insert(
             contact,
@@ -1466,16 +1206,16 @@ fn round_trip_contact_profile_persists_and_overwrites() {
                 checked_at_ms: 200,
             },
         );
-    let managed = info_a.identity_manager.managed_identity(&owner).expect("a");
+    let managed = info_a.managed(&owner);
     let mut id_cs = IdentityChangeSet::default();
     id_cs
         .identities
         .insert(owner, IdentityEntry::from_managed(managed));
     info_b
         .apply_changeset(&mut wallet_b, wrap_id(id_cs))
-        .expect("apply updated profile");
+        .unwrap();
 
-    let b_managed = info_b.identity_manager.managed_identity(&owner).expect("b");
+    let b_managed = info_b.managed(&owner);
     assert_eq!(
         b_managed
             .dashpay()
@@ -1483,15 +1223,12 @@ fn round_trip_contact_profile_persists_and_overwrites() {
             .get(&contact)
             .and_then(|e| e.profile.as_ref())
             .and_then(|pr| pr.avatar_url.clone()),
-        None,
-        "a removed avatar must be cleared on the apply side (full-replace)"
+        None
     );
 }
 
 #[test]
 fn round_trip_clear_dashpay_profile() {
-    use crate::wallet::identity::DashPayProfile;
-
     let wallet_a = build_test_wallet();
     let mut info_a = empty_info(&wallet_a);
     let mut wallet_b = build_test_wallet();
@@ -1501,11 +1238,10 @@ fn round_trip_clear_dashpay_profile() {
     for info in [&mut info_a, &mut info_b] {
         info.identity_manager
             .add_identity(make_test_identity(1, 1), 0, ROUND_TRIP_WALLET_ID, &p)
-            .expect("add");
-        // Pre-seed with a profile so the clear has something to do.
+            .unwrap();
         info.identity_manager
-            .managed_identity_mut(&Identifier::from([1u8; 32]))
-            .expect("managed")
+            .managed_identity_mut(&identifier(1u8))
+            .unwrap()
             .set_dashpay_profile(
                 Some(DashPayProfile {
                     display_name: Some("seed".into()),
@@ -1514,17 +1250,11 @@ fn round_trip_clear_dashpay_profile() {
                 &p,
             );
     }
-    let id = Identifier::from([1u8; 32]);
+    let id = identifier(1u8);
 
-    // Clear on A (persists internally via noop persister).
-    info_a
-        .identity_manager
-        .managed_identity_mut(&id)
-        .expect("a managed")
-        .set_dashpay_profile(None, &p);
+    info_a.managed_mut(&id).set_dashpay_profile(None, &p);
 
-    // Build the replay changeset from A's mutated state.
-    let managed = info_a.identity_manager.managed_identity(&id).expect("a");
+    let managed = info_a.managed(&id);
     let mut id_cs = IdentityChangeSet::default();
     id_cs
         .identities
@@ -1532,27 +1262,10 @@ fn round_trip_clear_dashpay_profile() {
 
     info_b
         .apply_changeset(&mut wallet_b, wrap_id(id_cs))
-        .expect("apply");
+        .unwrap();
 
-    // Both wallets should have profile == None.
-    assert_eq!(
-        info_a
-            .identity_manager
-            .managed_identity(&id)
-            .expect("a")
-            .dashpay()
-            .profile,
-        None
-    );
-    assert_eq!(
-        info_b
-            .identity_manager
-            .managed_identity(&id)
-            .expect("b")
-            .dashpay()
-            .profile,
-        None
-    );
+    assert_eq!(info_a.managed(&id).dashpay().profile, None);
+    assert_eq!(info_b.managed(&id).dashpay().profile, None);
 }
 
 #[test]
@@ -1563,31 +1276,27 @@ fn round_trip_double_apply_is_idempotent() {
     let mut info_b = empty_info(&wallet_b);
     let p = noop_persister();
 
-    // Single mutation: add a wallet-owned identity at a specific
-    // index — covers the bucket-key denormalization on the value.
     info_a
         .identity_manager
         .add_identity(make_test_identity(1, 1), 0, ROUND_TRIP_WALLET_ID, &p)
-        .expect("add");
+        .unwrap();
 
-    // Build the changeset from A's final state.
-    let id = Identifier::from([1u8; 32]);
-    let managed = info_a.identity_manager.managed_identity(&id).expect("a");
+    let id = identifier(1u8);
+    let managed = info_a.managed(&id);
     let mut id_cs = IdentityChangeSet::default();
     id_cs
         .identities
         .insert(id, IdentityEntry::from_managed(managed));
 
-    // Apply the changeset twice on B and verify state matches A.
     info_b
         .apply_changeset(&mut wallet_b, wrap_id(id_cs.clone()))
-        .expect("first apply");
+        .unwrap();
     info_b
         .apply_changeset(&mut wallet_b, wrap_id(id_cs))
-        .expect("second apply (idempotent)");
+        .unwrap();
 
-    let a = info_a.identity_manager.managed_identity(&id).expect("a");
-    let b = info_b.identity_manager.managed_identity(&id).expect("b");
+    let a = info_a.managed(&id);
+    let b = info_b.managed(&id);
     assert_eq!(a.identity_index, b.identity_index);
     assert_eq!(a.wallet_id, b.wallet_id);
     assert_eq!(info_a.identity_manager.identity_count(), 1);
@@ -1598,13 +1307,10 @@ fn round_trip_double_apply_is_idempotent() {
 fn apply_double_apply_full_changeset_is_idempotent() {
     use key_wallet::bip32::{ChildNumber, DerivationPath};
     use key_wallet::managed_account::address_pool::{AddressPool, AddressPoolType};
-    use key_wallet::managed_account::managed_platform_account::ManagedPlatformAccount;
-    use key_wallet::PlatformP2PKHAddress;
 
     let mut wallet = build_test_wallet();
     let mut info = empty_info(&wallet);
 
-    // Set up a platform payment account.
     let base_path = DerivationPath::from(vec![
         ChildNumber::Hardened(ChildIndex::new_const(9)),
         ChildNumber::Hardened(ChildIndex::new_const(1)),
@@ -1624,7 +1330,7 @@ fn apply_double_apply_full_changeset_is_idempotent() {
         .accounts
         .insert_platform_account(platform_account);
 
-    let identity = Identifier::from([3u8; 32]);
+    let identity = identifier(3u8);
     let mut managed = ManagedIdentity::new(make_test_identity(3, 0), 0);
     managed.wallet_id = Some([4u8; 32]);
 
@@ -1652,7 +1358,7 @@ fn apply_double_apply_full_changeset_is_idempotent() {
     // owns the balance cache. Include one anyway to confirm the
     // double-apply still works while the field is simply dropped.
     let mut tok_cs = TokenBalanceChangeSet::default();
-    let token = Identifier::from([8u8; 32]);
+    let token = identifier(8u8);
     tok_cs.balances.insert((identity, token), 42);
 
     let cs = PlatformWalletChangeSet {
@@ -1662,9 +1368,8 @@ fn apply_double_apply_full_changeset_is_idempotent() {
         ..Default::default()
     };
 
-    info.apply_changeset(&mut wallet, cs.clone())
-        .expect("first apply");
-    info.apply_changeset(&mut wallet, cs).expect("second apply");
+    info.apply_changeset(&mut wallet, cs.clone()).unwrap();
+    info.apply_changeset(&mut wallet, cs).unwrap();
 
     assert_eq!(info.identity_manager.identity_count(), 1);
     let account = info

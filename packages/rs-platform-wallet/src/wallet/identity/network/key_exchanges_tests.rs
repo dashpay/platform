@@ -426,6 +426,9 @@ pub(crate) struct TestSource {
     /// Per bucket, how many of its entries the node serving pages holds: a node behind the one
     /// that counted serves the rest as empty pages.
     served_below: Mutex<BTreeMap<u8, usize>>,
+    /// A bucket and a position whose page, read once, never answers: a node that hangs, for a
+    /// sync to be dropped while it waits.
+    stall_page: Mutex<Option<(u8, u64)>>,
     /// Run once when the page of a bucket from a position is read, as another task's work
     /// would while the read is outstanding.
     pub(crate) on_page: Mutex<Option<OnPage>>,
@@ -451,6 +454,7 @@ impl TestSource {
             failing_page: Mutex::new(None),
             pages_read: Mutex::new(Vec::new()),
             served_below: Mutex::new(BTreeMap::new()),
+            stall_page: Mutex::new(None),
             on_page: Mutex::new(None),
         }
     }
@@ -520,6 +524,18 @@ impl KeyExchangeSource for TestSource {
         };
         if let Some(run) = on_page {
             run();
+        }
+        let stall = {
+            let mut stall = self.stall_page.lock().unwrap();
+            if *stall == Some((bucket, start_position)) {
+                *stall = None;
+                true
+            } else {
+                false
+            }
+        };
+        if stall {
+            std::future::pending::<()>().await;
         }
         let entries = self.buckets.get(&bucket).cloned().unwrap_or_default();
         let total_count = entries.len() as u64;
@@ -2323,4 +2339,68 @@ async fn should_answer_only_for_an_exchange_the_current_book_keeps() {
         .await
         .expect("kept again");
     assert_eq!(*secret, *sealed.shared_secret);
+}
+
+/// Key exchange syncs of one wallet run one at a time: a second waits while the first reads, a
+/// first dropped while it waits on a page lets the second run, and a sync that fails lets the
+/// next one run.
+#[tokio::test]
+async fn should_run_one_sync_at_a_time_and_let_the_next_run_after_a_failure_or_a_drop() {
+    use std::time::Duration;
+
+    let alice = Party::new(0xBF, &[(5, 0x45)]);
+    let (wallet, _persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice]);
+    let mut source = TestSource::new(&[&alice]);
+    let bucket = key_exchange_bucket(0, alice.column());
+    source.append_noise(bucket);
+    *source.stall_page.lock().unwrap() = Some((bucket, 0));
+    let identity = wallet.identity();
+
+    {
+        let mut first = Box::pin(identity.sync_key_exchanges_from(&source, &crypto));
+        let mut second = Box::pin(identity.sync_key_exchanges_from(&source, &crypto));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut first)
+                .await
+                .is_err(),
+            "the first waits on its page"
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut second)
+                .await
+                .is_err(),
+            "the second waits for the first"
+        );
+        assert_eq!(
+            source.pages_read(),
+            vec![(bucket, 0)],
+            "only the first read"
+        );
+
+        // Dropped while it waits: the second runs
+        drop(first);
+        let report = tokio::time::timeout(Duration::from_secs(5), &mut second)
+            .await
+            .expect("runs once the first is dropped")
+            .expect("synced");
+        assert_eq!(report.entries_read, 1);
+    }
+
+    // A sync that fails lets the next one run
+    source.append_noise(bucket);
+    *source.failing_page.lock().unwrap() = Some((bucket, 1));
+    assert!(identity
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .is_err());
+    *source.failing_page.lock().unwrap() = None;
+    let report = tokio::time::timeout(
+        Duration::from_secs(5),
+        identity.sync_key_exchanges_from(&source, &crypto),
+    )
+    .await
+    .expect("runs after the failure")
+    .expect("synced");
+    assert_eq!(report.entries_read, 1);
 }

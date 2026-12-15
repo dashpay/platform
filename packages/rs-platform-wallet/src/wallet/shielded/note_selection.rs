@@ -1,8 +1,4 @@
 //! Greedy note selection for shielded spending operations.
-//!
-//! Selects unspent notes to cover a target amount plus fee, using a largest-first
-//! strategy that minimizes the number of inputs (and thus the number of Orchard
-//! actions and the overall transaction fee).
 
 use super::store::ShieldedNote;
 use crate::error::{PlatformWalletError, ShieldedFreshSelection};
@@ -38,8 +34,6 @@ use dpp::ProtocolError;
 use grovedb_commitment_tree::Proof;
 use sha2::{Digest, Sha256};
 
-/// Orchard actions in a `TokenPurchaseFromShieldedPool`'s token bundle: its one output (the
-/// bought tokens' note) with spends disabled, which Orchard pads to its two-action minimum.
 const TOKEN_PURCHASE_TOKEN_BUNDLE_ACTIONS: usize = 2;
 
 /// The fee of a `TokenPurchaseFromShieldedPool` (type 28) whose credit pool fee bundle has
@@ -205,11 +199,6 @@ impl TokenPoolSpendKind {
         }
     }
 
-    /// The serialized size of this kind with `token_actions` and `fee_actions` actions at
-    /// `platform_version`, every variable field at its largest: the actions, the proofs at the
-    /// canonical length Orchard gives a proof over them ([`Proof::expected_proof_size`]) and the
-    /// amounts at `u64::MAX`. The sample is built by DPP's own constructor, which picks the wire
-    /// generation from `platform_version` as it does for the real transition.
     fn wire_size(
         self,
         token_actions: usize,
@@ -295,7 +284,6 @@ impl TokenPoolSpendKind {
     }
 }
 
-/// A serialized action with every field at its largest.
 pub(super) fn largest_action() -> SerializedAction {
     SerializedAction {
         nullifier: [0; 32],
@@ -307,7 +295,6 @@ pub(super) fn largest_action() -> SerializedAction {
     }
 }
 
-/// The most actions one shielded bundle may carry at `platform_version`.
 pub(super) fn max_bundle_actions(platform_version: &PlatformVersion) -> usize {
     usize::from(
         platform_version
@@ -325,14 +312,6 @@ pub(super) fn max_bundle_actions(platform_version: &PlatformVersion) -> usize {
 /// Core withdrawal-document storage cost). Note selection must reserve against the SAME formula the
 /// builder/consensus will charge, otherwise it under-funds the spend (the builder then rejects
 /// it, or — in debug — the `fee_used == exact_fee` assertion fails).
-///
-/// `IdentityCreate` is the odd one out: it uses the EXACT-EQUALITY model (like ShieldedTransfer's
-/// `value_balance`), where the whole `denomination` leaves the pool and the metered fee is taken
-/// FROM the denomination at execution — so its fee is *not* added on top of the amount during note
-/// selection. The variant still carries the fee formula so the offline `denomination >= fee` gate
-/// (the only way the new identity ends up with a non-negative balance) can be checked. Its fee
-/// additionally depends on the number of identity public keys, so the variant carries `num_keys`.
-/// Use [`select_notes_for_denomination`] (not [`select_notes_with_fee`]) for this kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShieldedFeeKind {
     /// `compute_minimum_shielded_fee` — ShieldedTransfer (the base).
@@ -341,9 +320,7 @@ pub enum ShieldedFeeKind {
     Unshield,
     /// `compute_shielded_withdrawal_fee` — ShieldedWithdrawal (adds the flat withdrawal-document cost).
     Withdrawal,
-    /// `compute_shielded_identity_create_fee` — IdentityCreateFromShieldedPool. Exact-equality
-    /// model: the fee is metered FROM the denomination, not added to the selection target. Carries
-    /// the identity's public-key count (the fee scales with it).
+    /// `compute_shielded_identity_create_fee` — IdentityCreateFromShieldedPool.
     IdentityCreate {
         /// Number of public keys in the new identity (the fee scales per key).
         num_keys: usize,
@@ -353,22 +330,19 @@ pub enum ShieldedFeeKind {
     IdentityTopUp,
     /// `compute_private_document_create_from_shielded_pool_fee`:
     /// PrivateDocumentCreateFromShieldedPool (base plus, per entry, its storage and the flat
-    /// processing fee). Nothing leaves the pool but the fee, so the amount selected for is 0.
+    /// processing fee).
     PrivateDocumentCreate {
         /// How many entries the transition appends.
         entry_count: usize,
         /// The bytes of each, the private type's `entrySize`.
         entry_size: u32,
     },
+    /// [`compute_token_purchase_from_pool_fee`]: TokenPurchaseFromShieldedPool.
+    ///
     /// [`compute_token_purchase_from_pool_fee`]: TokenPurchaseFromShieldedPool. The action count
-    /// is the credit pool fee bundle's, which spends the selected notes and always carries a
-    /// change output, so it is `max(selected, 2)` as for any spend with change. The price is the
-    /// amount selected for, the fee comes on top.
     TokenPurchase,
     /// A token pool spend paid from the credit pool (types 26 and 27,
-    /// [`TokenPoolSpendKind::fee`]). The action count is the credit pool fee bundle's,
-    /// `max(selected, 2)`; nothing but the fee leaves the credit pool, so the amount selected
-    /// for is 0.
+    /// [`TokenPoolSpendKind::fee`]).
     TokenPoolSpend {
         /// Which spend it is.
         kind: TokenPoolSpendKind,
@@ -378,11 +352,6 @@ pub enum ShieldedFeeKind {
 }
 
 impl ShieldedFeeKind {
-    /// Whether [`select_notes_with_fee`] refuses a selection over
-    /// [`max_shielded_actions_per_transition`] for this kind with
-    /// [`PlatformWalletError::ShieldedSpendTooManyNotes`]: the four credit spends a
-    /// [`ShieldedSpendPlan`] covers. Every other kind keeps its own cap (a token purchase's and a
-    /// token pool spend's `max_notes`, [`PlatformWalletError::ShieldedTooManyNotes`]).
     fn capped_per_transition(self) -> bool {
         matches!(
             self,
@@ -393,7 +362,6 @@ impl ShieldedFeeKind {
         )
     }
 
-    /// Compute the flat shielded fee for `num_actions` under this transition's formula.
     pub(super) fn compute(
         self,
         num_actions: usize,
@@ -448,8 +416,6 @@ pub fn select_notes(
     amount: u64,
     fee: u64,
 ) -> Result<Vec<&ShieldedNote>, PlatformWalletError> {
-    // Filter out any spent notes defensively (caller should pass unspent only,
-    // but this prevents double-spend if called with get_all_notes()).
     let unspent_only: Vec<&ShieldedNote> = unspent.iter().filter(|n| !n.is_spent).collect();
 
     if unspent_only.is_empty() {
@@ -460,8 +426,6 @@ pub fn select_notes(
         PlatformWalletError::ShieldedBuildError("amount + fee overflows u64".to_string())
     })?;
 
-    // Checked accumulation: a corrupt/crafted store could otherwise overflow u64 (legitimate note
-    // values sum to at most the bounded credit supply, but never trust the store blindly).
     let total_available = unspent_only
         .iter()
         .try_fold(0u64, |acc, n| acc.checked_add(n.value))
@@ -477,7 +441,6 @@ pub fn select_notes(
         });
     }
 
-    // Sort by value descending (largest first)
     let mut sorted = unspent_only;
     sorted.sort_by_key(|note| std::cmp::Reverse(note.value));
 
@@ -485,7 +448,6 @@ pub fn select_notes(
     let mut accumulated = 0u64;
 
     for note in sorted {
-        // Cannot overflow (the full-set sum above already succeeded), but stay checked for clarity.
         accumulated = accumulated.checked_add(note.value).ok_or_else(|| {
             PlatformWalletError::ShieldedBuildError(
                 "selected shielded note values sum overflows u64".to_string(),
@@ -502,23 +464,12 @@ pub fn select_notes(
 
 /// Select the fewest largest notes that cover `amount` plus their own fee.
 ///
-/// The fee depends on the number of actions, which depends on the number of selected notes, so
-/// the largest-first prefixes are tried in turn and the first whose sum covers `amount` plus the
-/// fee for its own action count (at least `min_actions`) is selected.
-///
-/// For the four credit spends a [`ShieldedSpendPlan`] covers, one transition spends at most
-/// [`max_shielded_actions_per_transition`] notes: an amount that only more notes than that would
-/// cover is refused with [`PlatformWalletError::ShieldedSpendTooManyNotes`]. Other kinds are
-/// capped by their callers.
-///
 /// `fee_kind` selects which consensus fee formula to reserve against: pass
 /// [`ShieldedFeeKind::Withdrawal`] for a ShieldedWithdrawal (so the flat Core
 /// withdrawal-document cost is reserved too), [`ShieldedFeeKind::Unshield`] for an Unshield (so the
 /// flat `AddBalanceToAddress` output-write cost is reserved too), and [`ShieldedFeeKind::Base`] for
 /// ShieldedTransfer. This MUST match the fee the builder/consensus will charge, otherwise the spend
 /// is under-funded.
-///
-/// Returns the selected notes, total input value, and the exact fee.
 pub fn select_notes_with_fee<'a>(
     unspent: &'a [ShieldedNote],
     amount: u64,
@@ -531,15 +482,12 @@ pub fn select_notes_with_fee<'a>(
     let mut total = 0u64;
     let mut required = amount;
     for (index, note) in sorted.iter().enumerate() {
-        // Checked: a corrupt/crafted store could otherwise overflow u64.
         total = total.checked_add(note.value).ok_or_else(|| {
             PlatformWalletError::ShieldedBuildError(
                 "shielded note values sum overflows u64".to_string(),
             )
         })?;
         let count = index + 1;
-        // The transition carries this many actions: the fee is priced at it and the size
-        // limit admits it, so a quote never prices actions that cannot fit.
         let actions = count.max(min_actions);
         let fee = fee_kind
             .compute(actions, platform_version)
@@ -570,26 +518,18 @@ pub fn select_notes_with_fee<'a>(
 fn spendable_largest_first(
     unspent: &[ShieldedNote],
 ) -> Result<Vec<&ShieldedNote>, PlatformWalletError> {
-    // Filter out any spent notes defensively (callers pass unspent notes only).
     let mut sorted: Vec<&ShieldedNote> = unspent.iter().filter(|n| !n.is_spent).collect();
     if sorted.is_empty() {
         return Err(PlatformWalletError::ShieldedNoUnspentNotes);
     }
-    // Equal values order by nullifier, so the selection does not depend on the store's order.
     sorted.sort_by(|a, b| b.value.cmp(&a.value).then(a.nullifier.cmp(&b.nullifier)));
     Ok(sorted)
 }
 
-/// How many notes one shielded transition spends at most: one action per note, as many as fit
-/// the transition size limit.
 fn max_notes_per_transition(platform_version: &PlatformVersion) -> usize {
     usize::from(max_shielded_actions_per_transition(platform_version))
 }
 
-/// The most a sweep of `unspent` can send: over the largest-first prefixes one transition can
-/// spend, the greatest sum minus the fee for that prefix. A note joins only when it adds more
-/// than the fee for its action, and the fewest notes win a tie, so [`select_notes_with_fee`]
-/// for the returned amount selects exactly that prefix.
 fn sweep_amount(
     unspent: &[ShieldedNote],
     fee_kind: ShieldedFeeKind,
@@ -637,9 +577,6 @@ fn sweep_amount(
 pub const SPEND_MIN_ACTIONS: usize = 2;
 
 /// An amount-based spend from the shielded pool, whose fee depends on the notes it selects.
-///
-/// `IdentityCreateFromShieldedPool` is not one: its whole denomination leaves the pool and the
-/// fee is metered from it at execution ([`select_notes_for_denomination`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShieldedSpendKind {
     /// ShieldedTransfer to an Orchard address.
@@ -667,8 +604,6 @@ impl ShieldedSpendKind {
         }
     }
 
-    /// The state transition the spend executes as. Its active protocol versions are DPP's
-    /// (`StateTransitionType::fixed_active_version_range`), the ones consensus applies.
     fn transition_type(self) -> StateTransitionType {
         match self {
             ShieldedSpendKind::Transfer => StateTransitionType::ShieldedTransfer,
@@ -699,22 +634,13 @@ pub enum ShieldedSpendAmount {
 }
 
 /// A spend's note selection made ahead of the spend, with the exact fee it pays.
-///
-/// Made by [`plan_spend`] from the same selection the spend runs; nothing is reserved. A spend
-/// given the plan's [`digest`](Self::digest) refuses with
-/// [`PlatformWalletError::ShieldedPlanChanged`] when its own selection differs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShieldedSpendPlan {
     pub kind: ShieldedSpendKind,
     /// What the spend reserves for the recipient: the amount sent, or for a withdrawal the
     /// reserve for Core, of which the Core fee is taken.
     pub amount: Credits,
-    /// What the recipient receives. The amount, except for a withdrawal: there it is a quote
-    /// at the plan's protocol version, in credits, of the output DPP pays for the reserve: the
-    /// reserve truncated to whole duffs, with no Core fee taken from it at protocol versions 12
-    /// and 13, and minus the Core fee at the kind's rate from 14. The spend checks `amount` and
-    /// `fee`, not this: Drive-ABCI pays a queued withdrawal at the version of the block that
-    /// pools it, so one pooled after an upgrade can pay a different output.
+    /// What the recipient receives.
     pub recipient_amount: Credits,
     /// The exact fee for the selected notes.
     pub fee: Credits,
@@ -752,11 +678,6 @@ fn spend_digest(
     hasher.finalize().into()
 }
 
-/// Refuse a withdrawal `amount` (the reserve for Core) that DPP's shared preflight refuses at
-/// `core_fee_per_byte` and `platform_version`: a rate that cannot execute, or a reserve outside
-/// the bounds ([`PlatformWalletError::ShieldedWithdrawalAmountOutOfRange`]). Returns what the
-/// recipient receives, the rounded output DPP pays; the reserve itself stays the gross debit.
-/// Store-free, so callers can run it before reserving any note.
 pub(crate) fn ensure_withdrawal_amount_in_range(
     amount: Credits,
     core_fee_per_byte: u32,
@@ -811,17 +732,12 @@ impl ShieldedSpendPlan {
 
     /// What leaves the pool: the amount plus the fee (any rest returns as change).
     pub fn total_debited(&self) -> Credits {
-        // Selection guarantees `amount + fee <= total_input`, so this cannot overflow.
         self.amount.saturating_add(self.fee)
     }
 }
 
 /// Plan a `kind` spend of `amount` from `unspent`: the notes the spend would select
 /// ([`select_notes_with_fee`] at [`SPEND_MIN_ACTIONS`]) and their exact fee.
-///
-/// A [`ShieldedSpendAmount::Sweep`] sends the most the notes one transition can spend send after
-/// their fee ([`sweep_amount`]); the plan selects exactly those notes. A withdrawal sweep is
-/// capped at the largest withdrawal the protocol accepts.
 ///
 /// The spend's transition must be active at `platform_version` ([`ensure_spend_kind_active`]).
 ///
@@ -832,12 +748,6 @@ impl ShieldedSpendPlan {
 /// output DPP pays at `platform_version`, not checked by the spend: protocol versions 12 and 13
 /// truncate the reserve to whole duffs and take no Core fee from it, 14 also takes the Core fee,
 /// and a withdrawal still queued when a later version pools it is paid at that version.
-///
-/// Errors are the bare diagnostics, so their [`payment_delivery`](PlatformWalletError::payment_delivery)
-/// is the variant's own class: a zero amount or a spend kind not active at `platform_version`
-/// reads `MaybeSent`, although planning sends nothing. A caller that needs the operation's
-/// delivery class calls [`PlatformWallet::shielded_plan_spend`](crate::PlatformWallet::shielded_plan_spend),
-/// which reports every planning failure as `NotSent`.
 pub fn plan_spend(
     unspent: &[ShieldedNote],
     kind: ShieldedSpendKind,
@@ -851,8 +761,6 @@ pub fn plan_spend(
         ShieldedSpendAmount::Sweep => {
             let sweep = sweep_amount(unspent, fee_kind, platform_version)?;
             match kind {
-                // Capped at the most a withdrawal may reserve at its rate, so the plan stays
-                // executable.
                 ShieldedSpendKind::Withdrawal { core_fee_per_byte } => sweep.min(
                     max_withdrawal_amount_with_core_fee(core_fee_per_byte, platform_version)
                         .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?,
@@ -890,9 +798,6 @@ pub fn plan_spend(
     ))
 }
 
-/// Refuse a spend whose fresh selection (`selected`, `fee` for `kind` and
-/// `amount`, priced at `platform_version`) does not match the plan whose digest is `expected`.
-/// Reads the borrowed selection only, so nothing is cloned for a selection it refuses.
 pub(crate) fn ensure_plan_holds(
     expected: &[u8; 32],
     kind: ShieldedSpendKind,
@@ -914,25 +819,18 @@ pub(crate) fn ensure_plan_holds(
     Ok(())
 }
 
-/// Refuse a `kind` spend whose transition is not active at `platform_version`: consensus rejects
-/// it there, so no plan or spend may be made for it. Store-free, so callers can run it before
-/// reserving any note.
 pub(crate) fn ensure_spend_kind_active(
     kind: ShieldedSpendKind,
     platform_version: &PlatformVersion,
 ) -> Result<(), PlatformWalletError> {
     let transition = kind.transition_type();
     let version = platform_version.protocol_version;
-    // Every spend kind executes as a transition whose range does not depend on its contents, so
-    // DPP answers before anything is built; an unanswered type is refused, never assumed active.
     let range = transition.fixed_active_version_range().ok_or_else(|| {
         PlatformWalletError::ShieldedBuildError(format!(
             "the active protocol versions of {transition} depend on its contents"
         ))
     })?;
     if !range.contains(&version) {
-        // Below the range, its start is the version to reach; above it, its end is the last
-        // version that accepts the transition, as Drive-ABCI reports it.
         let boundary = if version > *range.end() {
             *range.end()
         } else {
@@ -957,11 +855,6 @@ pub(crate) fn ensure_positive_amount(amount: u64) -> Result<(), PlatformWalletEr
     Ok(())
 }
 
-/// Reject a `denomination` outside the versioned `IdentityCreateFromShieldedPool` exit set.
-///
-/// Consensus only accepts members of that set, but rejects others at `validate_structure` — AFTER
-/// the (expensive) Orchard build/prove — so callers gate here first. Every member is positive, so
-/// this also rejects zero. Store-free, so callers can run it before taking the store lock.
 pub(crate) fn ensure_allowed_denomination(
     denomination: u64,
     platform_version: &PlatformVersion,
@@ -977,20 +870,6 @@ pub(crate) fn ensure_allowed_denomination(
 }
 
 /// Select notes for an `IdentityCreateFromShieldedPool` exit of exactly `denomination` credits.
-///
-/// Unlike [`select_notes_with_fee`], this uses the EXACT-EQUALITY model: the whole `denomination`
-/// leaves the pool as the bundle's `value_balance`, and the metered fee is taken FROM the
-/// denomination at execution (the new identity is created holding `denomination - fee`). So the
-/// selection target is `denomination` itself — the fee is NOT added on top.
-///
-/// The function still computes the predicted `compute_shielded_identity_create_fee` (using the
-/// resulting action count and `num_keys`) and rejects up-front if `denomination < predicted_fee`,
-/// since that would create an identity with a negative/zero balance (consensus rejects
-/// `total_fee >= denomination`). The predicted fee is informational — the authoritative fee is
-/// metered at consensus — so a small drift between the predictor and the metered amount does not
-/// affect selection (the full denomination is reserved regardless).
-///
-/// Returns the selected notes, total input value, and the predicted fee.
 pub fn select_notes_for_denomination<'a>(
     unspent: &'a [ShieldedNote],
     denomination: u64,
@@ -1000,7 +879,6 @@ pub fn select_notes_for_denomination<'a>(
 ) -> Result<(Vec<&'a ShieldedNote>, u64, u64), PlatformWalletError> {
     ensure_allowed_denomination(denomination, platform_version)?;
 
-    // Target the denomination exactly — no fee added on top (exact-equality model).
     let selected = select_notes(unspent, denomination, 0)?;
     let total: u64 = selected.iter().map(|n| n.value).sum();
     let num_actions = selected.len().max(min_actions);
@@ -1008,8 +886,6 @@ pub fn select_notes_for_denomination<'a>(
         .compute(num_actions, platform_version)
         .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
 
-    // The denomination must cover the metered fee, or the new identity would be created with a
-    // non-positive balance (consensus rejects `total_fee >= denomination`). Gate on the predictor.
     if denomination <= predicted_fee {
         return Err(PlatformWalletError::ShieldedBuildError(format!(
             "denomination {denomination} does not exceed the predicted identity-create fee \

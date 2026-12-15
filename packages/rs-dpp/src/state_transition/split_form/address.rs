@@ -1,7 +1,7 @@
 use super::wire::{byte, invalid, put_varint, take, varint};
 use crate::address_funds::{
-    scheme_sizes, AddressKeySet, AddressWitness, P2pqshKeyWitness, PlatformAddress,
-    MAX_P2SH_SIGNATURES, P2PQSH_HASH_SIZE,
+    encoded_length_size, scheme_sizes, AddressKeySet, AddressWitness, P2pqshKeyWitness,
+    PlatformAddress, MAX_P2SH_SIGNATURES, P2PQSH_HASH_SIZE,
 };
 use crate::identity::KeyType;
 use crate::state_transition::{StateTransition, StateTransitionWitnessSigned};
@@ -43,6 +43,10 @@ fn read_type(input: &mut &[u8]) -> Result<KeyType, ProtocolError> {
         KeyType::try_from(byte(input)?).map_err(|_| invalid("unknown address key type"))?;
     sizes(key_type)?;
     Ok(key_type)
+}
+
+fn field_len(size: usize) -> usize {
+    encoded_length_size(size) + size
 }
 
 fn put_bytes(out: &mut Vec<u8>, data: &BinaryData, size: usize) -> Result<(), ProtocolError> {
@@ -147,20 +151,21 @@ impl AddressSlot {
     }
 
     /// A signer supplies the witness form, script and signer choices before signing.
-    /// Only a complete pair needs the witness-only keys and signatures.
+    /// Return the exact entry length even when the witness-only keys and signatures
+    /// are absent. Script and key counts are bounded before computing their sizes.
     pub(super) fn split(
         address: &PlatformAddress,
         witness: &AddressWitness,
         entry: Option<&mut Vec<u8>>,
         platform_version: &PlatformVersion,
-    ) -> Result<Self, ProtocolError> {
+    ) -> Result<(Self, usize), ProtocolError> {
         let compact = SignatureScheme::Secp256k1.signature_len();
         match (address, witness) {
             (PlatformAddress::P2pkh(_), AddressWitness::P2pkh { signature }) => {
                 if let Some(out) = entry {
                     put_bytes(out, signature, compact)?;
                 }
-                Ok(Self::P2pkh)
+                Ok((Self::P2pkh, field_len(compact)))
             }
             (
                 PlatformAddress::P2sh(_),
@@ -182,7 +187,10 @@ impl AddressSlot {
                         put_bytes(out, signature, compact)?;
                     }
                 }
-                Ok(Self::P2sh { checks })
+                let len = field_len(redeem_script.len())
+                    + encoded_length_size(threshold)
+                    + threshold * field_len(compact);
+                Ok((Self::P2sh { checks }, len))
             }
             (
                 PlatformAddress::P2pqkh(_),
@@ -200,10 +208,14 @@ impl AddressSlot {
                     }
                     put_bytes(out, signature, sig)?;
                 }
-                Ok(Self::P2pqkh {
-                    key_type: *key_type,
-                    public_key_to_store: store_public_key.then(|| public_key.clone()),
-                })
+                let len = field_len(sig) + if *store_public_key { 0 } else { field_len(pk) };
+                Ok((
+                    Self::P2pqkh {
+                        key_type: *key_type,
+                        public_key_to_store: store_public_key.then(|| public_key.clone()),
+                    },
+                    len,
+                ))
             }
             (
                 PlatformAddress::P2pqkh(_),
@@ -216,9 +228,12 @@ impl AddressSlot {
                 if let Some(out) = entry {
                     put_bytes(out, signature, sig)?;
                 }
-                Ok(Self::P2pqkhStoredKey {
-                    key_type: *key_type,
-                })
+                Ok((
+                    Self::P2pqkhStoredKey {
+                        key_type: *key_type,
+                    },
+                    field_len(sig),
+                ))
             }
             (PlatformAddress::P2pqsh(_), AddressWitness::P2pqsh { threshold, keys }) => {
                 check_count(keys.len(), platform_version)?;
@@ -248,11 +263,21 @@ impl AddressSlot {
                         }
                     }
                 }
-                Ok(Self::P2pqsh {
-                    threshold: *threshold,
-                    key_types,
-                    signer_counts,
-                })
+                // One flag per key, then either a hash or the signer's two fields.
+                let mut len =
+                    keys.len() + (keys.len() - usize::from(*threshold)) * P2PQSH_HASH_SIZE;
+                for (&ty, &count) in &signer_counts {
+                    let (pk, sig) = sizes(ty)?;
+                    len += usize::from(count) * (field_len(pk) + field_len(sig));
+                }
+                Ok((
+                    Self::P2pqsh {
+                        threshold: *threshold,
+                        key_types,
+                        signer_counts,
+                    },
+                    len,
+                ))
             }
             _ => Err(invalid("address witness does not match input type")),
         }
@@ -441,6 +466,7 @@ pub(super) fn set_witnesses(
         StateTransition::IdentityCreateFromAddresses(st) => st.set_witnesses(witnesses),
         StateTransition::IdentityTopUpFromAddresses(st) => st.set_witnesses(witnesses),
         StateTransition::AddressFundingFromAssetLock(st) => st.set_witnesses(witnesses),
+        StateTransition::Shield(st) => st.set_witnesses(witnesses),
         _ => return Err(invalid("missing address witness fields")),
     }
     Ok(())

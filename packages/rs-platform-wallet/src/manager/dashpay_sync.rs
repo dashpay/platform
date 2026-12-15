@@ -1,48 +1,4 @@
 //! Periodic DashPay (contact-request + profile) sync coordinator.
-//!
-//! Folds the DashPay refresh into the recurring background loop, alongside
-//! the platform-address, identity-token, and shielded coordinators. Before
-//! this, contact requests and DashPay profiles only refreshed when the host
-//! explicitly called the FFI sync entry point; there was no background DashPay
-//! refresh at all.
-//!
-//! **Wallet-driven, not registry-driven — by design.** This coordinator is a
-//! sibling of [`PlatformAddressSyncManager`](super::platform_address_sync::PlatformAddressSyncManager):
-//! it holds the same `wallets` map, snapshots the wallet `Arc`s under a read
-//! guard each sweep, and refreshes **every** wallet. It deliberately does NOT
-//! extend [`IdentitySyncManager`](super::identity_sync::IdentitySyncManager):
-//! that one is token-registry-driven and skips identities with no watched
-//! tokens, so a DashPay-only identity would never sync under its gating.
-//!
-//! **The DashPay sync orchestration lives here**, in the coordinator
-//! ([`DashPaySyncManager::sync_wallet_dashpay`]): the per-wallet refresh
-//! sequences the six DashPay steps (contact requests → own profiles → contact
-//! profiles → contactInfo → incoming/sent payment reconciles). Each step is an
-//! `IdentityWallet` domain operation (which also has standalone on-demand FFI
-//! callers); the coordinator owns only the *sequencing* and the log-and-continue
-//! policy.
-//!
-//! Each pass:
-//! 1. Snapshots the wallet map (short read lock, no await while held).
-//! 2. Runs [`sync_wallet_dashpay`](DashPaySyncManager::sync_wallet_dashpay) per wallet.
-//! 3. Stores the pass timestamp.
-//!
-//! **Error semantics: log-and-continue per wallet.** A failing per-wallet
-//! refresh is logged and recorded in the pass summary; it never aborts the
-//! sweep across the other wallets. Within a wallet the six steps run
-//! independently — one step's failure doesn't skip the rest — and the
-//! per-*identity* continue (so one identity's fetch failure doesn't abort the
-//! others within a step) lives inside the steps themselves.
-//!
-//! `sync_now` is re-entrant-safe: if a pass is already running, calling
-//! `sync_now` again returns an empty summary immediately (the caller
-//! can check `is_syncing()` to distinguish). Shutdown drains an
-//! in-flight pass via [`quiesce`](DashPaySyncManager::quiesce), exactly
-//! like the address-sync coordinator.
-//!
-//! Not auto-started. Call [`DashPaySyncManager::start`] once the
-//! wallets are registered and the SDK is connected. The on-demand FFI
-//! entry points stay available for pull-to-refresh.
 
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
@@ -59,23 +15,8 @@ use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::PlatformWallet;
 
 /// Default cadence for the DashPay sync loop.
-///
-/// Matches Android's `PlatformSyncService` 15s ticker so new contact
-/// requests, profiles, and payments surface within ~15s. The fetch is
-/// incremental (high-water cursor + overlap) and profiles are throttled by
-/// their own refresh window, so the tighter cadence does not multiply DAPI
-/// traffic by 4. Tunable at runtime via [`DashPaySyncManager::set_interval`].
 pub const DEFAULT_SYNC_INTERVAL_SECS: u64 = 15;
 
-/// Stack size for the DashPay sync loop's OS thread.
-///
-/// DashPay sync verifies GroveDB *document-query* proofs (contactRequest /
-/// profile fetches), whose recursive `verify_layer_proof_v1` descent
-/// overflows the platform default thread stack (SIGBUS on the stack guard,
-/// observed on-device 2026-06-12). The sibling sync loops survive on the
-/// default only because their proofs are shallower. Matches the FFI worker
-/// convention (`runtime.rs` WORKER_STACK_BYTES) since `Handle::block_on`
-/// polls the future on the registry's worker thread.
 const DASHPAY_SYNC_STACK_BYTES: usize = 8 * 1024 * 1024;
 
 /// Outcome of syncing a single wallet's DashPay state in a pass.
@@ -121,22 +62,11 @@ impl DashPaySyncSummary {
 /// Periodic DashPay (contact-request + profile) sync coordinator.
 ///
 /// Holds a handle to the same `wallets` map owned by
-/// [`PlatformWalletManager`](super::PlatformWalletManager) (via `Arc`),
-/// so wallets added after `start` are picked up on the next tick
-/// without any re-registration — and crucially without consulting the
-/// token registry, so DashPay-only identities are never skipped.
+/// [`PlatformWalletManager`](super::PlatformWalletManager) (via `Arc`), so wallets added after
+/// `start` are picked up on the next tick without any re-registration — and crucially without
+/// consulting the token registry, so DashPay-only identities are never skipped.
 pub struct DashPaySyncManager {
     wallets: Arc<ArcSwap<BTreeMap<WalletId, Arc<PlatformWallet>>>>,
-    /// The lifecycle shared with the sibling coordinators: the
-    /// registry-owned loop thread (spawned with the deep-stack config
-    /// below), the `is_syncing` slot, the last-pass timestamp, and the
-    /// admission gate. `sync_now` bails (after taking the slot) when the
-    /// gate is closed — by a [`quiesce`](Self::quiesce) draining an
-    /// in-flight pass, by a [`QuiesceGuard`] holder mutating state, or
-    /// terminally once shutdown seals it — so once a drain observes
-    /// `is_syncing == false` no further pass can start, giving shutdown a
-    /// real "no more host-visible persister stores" barrier that
-    /// cancel-only [`stop`](Self::stop) does not provide.
     sync: SyncLoop,
 }
 
@@ -185,40 +115,11 @@ impl DashPaySyncManager {
 
     /// Start the background sync loop. Idempotent — calling while
     /// already running is a no-op.
-    ///
-    /// The loop runs on a dedicated OS thread, not on a tokio worker,
-    /// because the SDK futures driven by `dashpay_sync` are `!Send` (the
-    /// gRPC client state inside the SDK isn't `Send + Sync`), so they
-    /// can't ride on `tokio::spawn`, which demands `Future: Send +
-    /// 'static`. We use [`tokio::runtime::Handle::block_on`] so the
-    /// future still has access to the main runtime's reactor for network
-    /// I/O — only the polling thread is dedicated. Mirrors the address-
-    /// and identity-sync coordinators.
-    ///
-    /// The first pass runs immediately; subsequent passes fire every
-    /// [`interval`](Self::interval).
-    ///
-    /// **Blocks briefly on restart**: the shared registry synchronously
-    /// reaps a still-draining prior-generation thread, spinning up to the
-    /// registry reap backstop (default 1 s) before returning. Call it from
-    /// the FFI host thread, not an async task.
     pub fn start(self: Arc<Self>) {
-        // Deep stack for the GroveDB proof descent — see
-        // [`DASHPAY_SYNC_STACK_BYTES`]. The registry spawns the OS thread
-        // with this size and owns the whole lifecycle: teardown latch,
-        // cancellation token, thread spawn, and prior-generation reap under
-        // one slot lock.
         start_sync_loop(self, NonZeroUsize::new(DASHPAY_SYNC_STACK_BYTES), "dashpay");
     }
 
     /// Stop the background sync loop. No-op if not running.
-    ///
-    /// **Cancel-only**: requests cancellation and returns immediately. A
-    /// pass already inside `sync_now` keeps running to completion,
-    /// including its per-wallet persister fan-out. For a real "nothing
-    /// is running and nothing more will be persisted" barrier — required
-    /// by manager shutdown so the host can free the persister context —
-    /// use [`quiesce`](Self::quiesce).
     pub fn stop(&self) {
         self.sync.cancel_loop();
     }
@@ -269,12 +170,6 @@ impl DashPaySyncManager {
         self.quiesce_held_within(budget).await.is_some()
     }
 
-    /// [`quiesce_within`](Self::quiesce_within) that **keeps sync admission
-    /// shut** until the returned guard drops — the barrier a caller needs
-    /// when it mutates state a pass touches right after draining.
-    ///
-    /// `None` means the in-flight pass did not drain within `budget`; the
-    /// gate is left closed and the caller must fail closed.
     #[must_use = "None means the pass did NOT drain; the caller must fail closed"]
     pub(crate) async fn quiesce_held_within(&self, budget: Duration) -> Option<QuiesceGuard<'_>> {
         self.sync.drain(|| self.stop(), budget).await
@@ -282,15 +177,7 @@ impl DashPaySyncManager {
 
     /// [`quiesce_within`](Self::quiesce_within) that **seals** the gate:
     /// admission never reopens on this coordinator instance.
-    ///
-    /// Used by manager shutdown. Reopening there would let a direct
-    /// `sync_now` that was already dispatched on a host thread — the FFI
-    /// resolves the manager under a shared read guard, so it can be
-    /// mid-flight while `destroy` runs — start a fresh pass *after* the
-    /// drain concluded and fire persister / completion callbacks through
-    /// a context the host has since freed.
     pub(crate) async fn quiesce_sealed_within(&self, budget: Duration) -> bool {
-        // Seals before the drain's guard drops, so its Drop cannot reopen.
         self.sync.drain_sealed(|| self.stop(), budget).await
     }
 
@@ -319,19 +206,10 @@ impl DashPaySyncManager {
 
     /// Run one DashPay sync pass across every registered wallet.
     ///
-    /// If a pass is already in flight, returns an empty summary and
-    /// skips — the caller can inspect [`is_syncing`] to distinguish.
-    ///
     /// Iterates **every** wallet in the snapshot (token registry is not
     /// consulted), calling `dashpay_sync()` per wallet. Errors are
     /// logged and recorded in the summary but never abort the sweep.
     pub async fn sync_now(&self) -> DashPaySyncSummary {
-        // Bail without running a pass when another one holds the slot, or
-        // when a `quiesce()` has closed the gate — so the drain can complete
-        // and shutdown gets a true barrier (no further `persister.store(...)`
-        // after quiesce returns). The permit holds `is_syncing` until it
-        // drops at the end of this function, on panic unwind too, so a
-        // failed pass can never wedge `quiesce()`'s drain.
         let Admission::Admitted(_permit) = self.sync.admit_sweep() else {
             return DashPaySyncSummary::default();
         };
@@ -478,8 +356,6 @@ impl DashPaySyncManager {
             );
         }
 
-        // Surface the first error (if any); every step above has already run,
-        // so reporting one costs the others nothing.
         contact_result?;
         profile_result?;
         reconstruct_result?;
