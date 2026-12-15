@@ -1,0 +1,242 @@
+//! The execution query is fixed by the signed items and trusted contracts.
+//! Keep the singleton and merged paths on the same document and token builders.
+use crate::drive::Drive;
+use crate::error::drive::DriveError;
+use crate::error::proof::ProofError;
+use crate::error::Error;
+use crate::query::index_only_synthesis::index_only_transition_entry_path_query;
+use crate::query::{
+    ContractLookupFn, SingleDocumentDriveQuery, SingleDocumentDriveQueryContestedStatus,
+};
+use crate::verify::state_transition::state_transition_execution_path_queries::TryTransitionIntoPathQuery;
+use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
+use dpp::data_contract::document_type::DocumentTypeRef;
+use dpp::prelude::{DataContract, Identifier};
+use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
+use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
+use dpp::state_transition::batch_transition::batched_transition::{
+    BatchedTransition, BatchedTransitionRef, DocumentTransition, TokenTransition,
+};
+use dpp::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
+use dpp::state_transition::batch_transition::token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods;
+use dpp::state_transition::batch_transition::token_mint_transition::v0::v0_methods::TokenMintTransitionV0Methods;
+use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
+use dpp::version::PlatformVersion;
+use grovedb::PathQuery;
+use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+pub(crate) type Terminal = (Vec<Vec<u8>>, Vec<u8>);
+
+pub(crate) struct BatchQuery {
+    pub query: PathQuery,
+    pub keys: BTreeSet<Terminal>,
+    pub items: Vec<(Arc<DataContract>, Vec<Terminal>)>,
+}
+
+fn invalid(reason: &str) -> ProofError {
+    ProofError::InvalidTransition(reason.to_owned())
+}
+
+/// The producer selects the layout. No shipped table has this slot. An out-of-range
+/// count stays on the singleton path, which retains its version-specific refusal.
+pub(crate) fn merged_batch<'a>(
+    batch: &'a BatchTransition,
+    platform_version: &PlatformVersion,
+) -> Result<Option<&'a BatchTransitionV1>, Error> {
+    let BatchTransition::V1(batch) = batch else {
+        return Ok(None);
+    };
+    let cap = platform_version
+        .system_limits
+        .max_transitions_in_documents_batch;
+    if cap <= 1 || !(2..=usize::from(cap)).contains(&batch.transitions.len()) {
+        return Ok(None);
+    }
+    match platform_version
+        .drive
+        .methods
+        .prove
+        .prove_multi_item_batch_state_transition
+    {
+        None => Ok(None),
+        Some(0) => Ok(Some(batch)),
+        Some(received) => Err(Error::Drive(DriveError::UnknownVersionMismatch {
+            method: "prove_multi_item_batch_state_transition".into(),
+            known_versions: vec![0],
+            received,
+        })),
+    }
+}
+
+/// Raw proof requests need not have passed basic structure. Check every item before
+/// the first contract lookup or GroveDB call, including the preliminary root read.
+pub(crate) fn check_wire_bounds(
+    batch: &BatchTransitionV1,
+    proof_bytes: usize,
+    platform_version: &PlatformVersion,
+) -> Result<(), ProofError> {
+    if PlatformVersion::get_optional(platform_version.protocol_version).is_none() {
+        return Err(invalid("unknown batch proof producer version"));
+    }
+    let limits = &platform_version.system_limits;
+    if limits.max_batch_proof_bytes == 0 || proof_bytes > limits.max_batch_proof_bytes as usize {
+        return Err(invalid("merged batch proof exceeds the byte limit"));
+    }
+    // Bound work even before contracts are available. Every legal item has one
+    // terminal except transfers (at most two) and nullifier queries. A group
+    // adds both signer branches. The merged plan also checks the exact union.
+    let mut expansion = 1 + batch.transitions.len();
+    let mut has_bundle = false;
+    for item in &batch.transitions {
+        match item {
+            BatchedTransition::Document(DocumentTransition::Erase(_)) => {
+                return Err(invalid("history erase requires a single-item batch"))
+            }
+            BatchedTransition::Document(_) => {}
+            BatchedTransition::Token(token) => {
+                if token.base().using_group_info().is_some() {
+                    expansion += 2;
+                }
+                if matches!(token, TokenTransition::Transfer(_)) {
+                    expansion += 1;
+                }
+                if matches!(token, TokenTransition::Mint(mint) if mint.issued_to_identity_id().is_none())
+                {
+                    return Err(invalid("a multi-item mint must name its recipient"));
+                }
+                if let Some(actions) = token.shielded_pool_actions() {
+                    if has_bundle
+                        || actions.is_empty()
+                        || actions.len() > usize::from(limits.max_shielded_transition_actions)
+                    {
+                        return Err(invalid("a batch permits one bounded shielded bundle"));
+                    }
+                    if matches!(
+                        token,
+                        TokenTransition::ShieldedTransfer(_) | TokenTransition::BurnFromPool(_)
+                    ) {
+                        expansion += actions.len() - 1;
+                    }
+                    has_bundle = true;
+                }
+            }
+        }
+    }
+    if expansion > usize::from(limits.max_batch_proof_keys) {
+        return Err(invalid("batch proof exceeds the key expansion limit"));
+    }
+    Ok(())
+}
+
+pub(crate) fn document_query(
+    document: &DocumentTransition,
+    document_type: DocumentTypeRef,
+) -> SingleDocumentDriveQuery {
+    SingleDocumentDriveQuery {
+        contract_id: document.data_contract_id().into_buffer(),
+        document_type_name: document.document_type_name().clone(),
+        document_type_keeps_history: document_type.documents_keep_history(),
+        document_id: document.base().id().into_buffer(),
+        block_time_ms: None,
+        contested_status: SingleDocumentDriveQueryContestedStatus::of_document_transition(document),
+    }
+}
+
+pub(crate) fn batch_item_query(
+    item: BatchedTransitionRef,
+    contract: &DataContract,
+    owner: Identifier,
+    platform_version: &PlatformVersion,
+) -> Result<PathQuery, Error> {
+    match item {
+        BatchedTransitionRef::Token(token) => {
+            token.try_transition_into_path_query_with_contract(contract, owner, platform_version)
+        }
+        BatchedTransitionRef::Document(doc) => {
+            let ty = contract
+                .document_type_for_name(doc.document_type_name())
+                .map_err(|e| {
+                    Error::Proof(ProofError::UnknownContract(format!(
+                        "cannot fetch contract for document {} with id {}: {}",
+                        doc.document_type_name(),
+                        doc.data_contract_id(),
+                        e
+                    )))
+                })?;
+            if ty.index_only() {
+                let values = match doc {
+                    DocumentTransition::Create(_) | DocumentTransition::IndexOnlyDelete(_) => {
+                        doc.data()
+                    }
+                    _ => None,
+                }
+                .ok_or_else(|| {
+                    invalid("indexOnly documents only support create and indexOnlyDelete")
+                })?;
+                index_only_transition_entry_path_query(
+                    contract.id(),
+                    ty,
+                    values,
+                    owner,
+                    platform_version,
+                )
+            } else {
+                let mut query = document_query(doc, ty).construct_path_query(platform_version)?;
+                query.query.limit = None;
+                Ok(query)
+            }
+        }
+    }
+}
+
+/// Keep each item's own terminals for partitioning, independently of merge order.
+pub(crate) fn merged_query(
+    batch: &BatchTransitionV1,
+    lookup: &ContractLookupFn,
+    platform_version: &PlatformVersion,
+) -> Result<BatchQuery, Error> {
+    let grove = &platform_version.drive.grove_version;
+    let bound = usize::from(platform_version.system_limits.max_batch_proof_keys);
+    let mut queries = Vec::with_capacity(batch.transitions.len() + 1);
+    let mut items = Vec::with_capacity(batch.transitions.len());
+    let mut keys = BTreeSet::new();
+    let mut contracts = BTreeMap::<Identifier, Arc<DataContract>>::new();
+    for item in &batch.transitions {
+        let item = item.borrow_as_ref();
+        let id = item.data_contract_id();
+        let contract = match contracts.entry(id) {
+            Entry::Occupied(entry) => entry.get().clone(),
+            Entry::Vacant(entry) => entry
+                .insert(
+                    lookup(&id)?
+                        .filter(|c| c.id() == id)
+                        .ok_or_else(|| ProofError::UnknownContract(format!("{id}")))?,
+                )
+                .clone(),
+        };
+        let mut query = batch_item_query(item, &contract, batch.owner_id, platform_version)?;
+        query.query.limit = None;
+        let terminals = query.terminal_keys(bound + 1, grove)?;
+        keys.extend(terminals.iter().cloned());
+        if terminals.is_empty() || keys.len() >= bound {
+            return Err(invalid("invalid batch proof key count including signer balance").into());
+        }
+        items.push((contract, terminals));
+        queries.push(query);
+    }
+    let mut balance = Drive::identity_balance_query(&batch.owner_id.to_buffer());
+    balance.query.limit = None;
+    keys.extend(balance.terminal_keys(bound + 1, grove)?);
+    queries.push(balance);
+    let query = PathQuery::merge(queries.iter().collect(), grove)?;
+    let expanded = query.terminal_keys(bound + 1, grove)?;
+    if keys.len() > bound
+        || expanded.len() != keys.len()
+        || expanded.into_iter().collect::<BTreeSet<_>>() != keys
+    {
+        return Err(invalid("merged query must select exactly the batch's keys").into());
+    }
+    Ok(BatchQuery { query, keys, items })
+}

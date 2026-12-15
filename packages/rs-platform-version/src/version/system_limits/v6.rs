@@ -55,6 +55,11 @@ use crate::version::system_limits::SystemLimits;
 ///   contract declare a type of 256 buckets, so the size of a contract alone would let one
 ///   carry over 500,000 stores.
 pub const SYSTEM_LIMITS_V6: SystemLimits = SystemLimits {
+    // One bundle with 16 nullifiers and two signer branches, nine more grouped
+    // items of three keys each, and the owner's balance.
+    max_batch_proof_keys: 46,
+    // Reserve headroom for the wait envelope below the 32 MiB transport limit.
+    max_batch_proof_bytes: 16 * 1024 * 1024,
     max_state_transition_size: 65_535, // changed: the largest length a 16-bit number holds, where every earlier version takes 20,480
     max_witness_size: None,
     max_contract_state_transition_size: 112_000,

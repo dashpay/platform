@@ -12,7 +12,7 @@ use crate::version::drive_versions::drive_verify_method_versions::v5::DRIVE_VERI
 use crate::version::drive_versions::drive_vote_method_versions::v5::DRIVE_VOTE_METHOD_VERSIONS_V5;
 use crate::version::drive_versions::v10::DRIVE_VERSION_V10;
 use crate::version::drive_versions::{
-    DriveInitializationMethodVersions, DriveMethodVersions, DriveVersion,
+    DriveInitializationMethodVersions, DriveMethodVersions, DriveProveMethodVersions, DriveVersion,
 };
 
 /// Drive version 11, introduced in protocol v16:
@@ -69,10 +69,17 @@ use crate::version::drive_versions::{
 ///   by the owner is written as before. `estimated_contract_fetch_cost` `Some(0)` (`None` in
 ///   every earlier table) prices, without reading state, the fetch of a stored contract of the
 ///   most it can take, which check tx reserves for each other contract a permission role reads.
+/// * **Batch final state**: `prove_multi_item_batch_state_transition` is `Some(0)`.
+///   It and verifier generation 2 require a batch limit above one. The singleton
+///   layout still follows `prove_state_transition` 1.
 ///
 /// Everything else matches `DRIVE_VERSION_V10`.
 pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
     methods: DriveMethodVersions {
+        prove: DriveProveMethodVersions {
+            prove_multi_item_batch_state_transition: Some(0),
+            ..DRIVE_VERSION_V10.methods.prove
+        },
         initialization: DriveInitializationMethodVersions {
             create_initial_state_structure: 5, // changed in v11: the emergency switches branch and the tree of the stored address public keys
         },
