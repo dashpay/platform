@@ -1350,6 +1350,9 @@ async fn should_read_a_lost_copy_again_later_rather_than_fail_it() {
         "{later:?}"
     );
     assert!(later.is_retryable());
+    assert!(later
+        .to_string()
+        .contains("the node serving its entry is behind"));
 
     // The page served, but the identity proved only below the exchange's block
     source.served_below.lock().unwrap().clear();
@@ -1369,6 +1372,9 @@ async fn should_read_a_lost_copy_again_later_rather_than_fail_it() {
         ),
         "{later:?}"
     );
+    assert!(later
+        .to_string()
+        .contains(&format!("proved only at height {}", kept.block_height - 1)));
     *source.proved_at_height.lock().unwrap() = 1_000_000;
 
     source.served_below.lock().unwrap().clear();
@@ -1559,6 +1565,16 @@ async fn should_report_an_exchange_whose_entry_does_not_reopen_and_keep_it() {
         block_time_ms: APPENDED_AT,
         wrapped_secret: WrappedKeyExchangeSecret::from_bytes([0x5C; 61]),
     };
+    {
+        let identity = wallet.identity();
+        let mut wm = identity.wallet_manager.write().await;
+        let info = identity.current_wallet_info_mut(&mut wm).unwrap();
+        info.identity_manager
+            .wallet_identity_mut(&identity.wallet_id, &alice.id)
+            .expect("held")
+            .key_exchanges_mut()
+            .record(stored.clone());
+    }
     let refused = wallet
         .identity()
         .key_exchange_secret_from(&source, &alice.id, &stored, &crypto)
@@ -1702,15 +1718,18 @@ async fn should_leave_an_exchange_for_later_while_the_store_is_locked() {
         block_time_ms: APPENDED_AT,
         wrapped_secret: WrappedKeyExchangeSecret::from_bytes([0x5C; 61]),
     };
+    // An exchange the book did not keep is not answered for, before the store is asked
+    let reads = crypto.store().reads;
     let refused = wallet
         .identity()
         .key_exchange_secret_from(&source, &alice.id, &held, &crypto)
         .await
-        .expect_err("locked");
+        .expect_err("not kept");
     assert!(
-        matches!(refused, PlatformWalletError::WalletLocked),
+        matches!(refused, PlatformWalletError::KeyExchangeNotKept { owner_id, .. } if owner_id == alice.id),
         "{refused:?}"
     );
+    assert_eq!(crypto.store().reads, reads);
 
     crypto.store().locked = false;
     let report = wallet
@@ -1719,10 +1738,24 @@ async fn should_leave_an_exchange_for_later_while_the_store_is_locked() {
         .await
         .expect("synced unlocked");
     assert_eq!(report.exchanges_opened, 1);
-    assert!(book_of(&wallet, &alice.id)
+    let kept = book_of(&wallet, &alice.id)
         .await
         .exchange(&xavier.id, &sealed.exchange_id)
-        .is_some());
+        .cloned()
+        .expect("kept");
+
+    // A kept exchange's secret is refused as locked while the store is locked
+    wallet.identity().forget_key_exchange_wrapping_key();
+    crypto.store().locked = true;
+    let refused = wallet
+        .identity()
+        .key_exchange_secret_from(&source, &alice.id, &kept, &crypto)
+        .await
+        .expect_err("locked");
+    assert!(
+        matches!(refused, PlatformWalletError::WalletLocked),
+        "{refused:?}"
+    );
 }
 
 /// A new wrapping key the store did not keep wraps nothing: the sync leaves the exchange for
@@ -2095,6 +2128,11 @@ async fn should_keep_nothing_for_a_book_loaded_again_at_the_same_cursor() {
         .await
         .expect("synced");
     assert_eq!(report.exchanges_opened, 0);
+    assert_eq!(
+        report.identities_replaced,
+        vec![alice.id],
+        "the interruption is reported"
+    );
     let book = book_of(&wallet, &alice.id).await;
     assert_eq!(book.next_position(sealed.bucket), 0);
     assert!(book.exchanges().is_empty());
@@ -2105,6 +2143,10 @@ async fn should_keep_nothing_for_a_book_loaded_again_at_the_same_cursor() {
         .await
         .expect("synced");
     assert_eq!(report.exchanges_opened, 1);
+    assert!(
+        report.identities_replaced.is_empty(),
+        "the retry reads to the end"
+    );
     assert!(book_of(&wallet, &alice.id)
         .await
         .exchange(&xavier.id, &sealed.exchange_id)
@@ -2226,4 +2268,59 @@ async fn should_not_hand_out_a_secret_once_its_wallet_or_identity_is_removed() {
         "{:?}",
         refused.map(|_| ())
     );
+}
+
+/// An exchange handed out by `find_key_exchange` from a book replaced since, the identity
+/// removed and loaded again, is not answered for: its secret is refused as not kept, before the
+/// store or the network is asked. Once a sync has read the new book, it opens.
+#[tokio::test]
+async fn should_answer_only_for_an_exchange_the_current_book_keeps() {
+    let alice = Party::new(0xBE, &[(5, 0x45)]);
+    let xavier = Party::new(0xC4, &[(5, 0x48)]);
+    let (wallet, _persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice]);
+    let mut source = TestSource::new(&[&alice, &xavier]);
+    let sealed = xavier.write_to(&alice, 5, 29);
+    source.append_exchange(&sealed);
+    wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+    let found = wallet
+        .identity()
+        .find_key_exchange(&alice.id, &xavier.identity(), APPENDED_AT)
+        .await
+        .expect("read")
+        .expect("found");
+
+    reload_identity(&wallet, &alice)();
+    let pages = source.pages_read().len();
+    let refused = wallet
+        .identity()
+        .key_exchange_secret_from(&source, &alice.id, &found, &crypto)
+        .await
+        .expect_err("the new book does not keep it");
+    assert!(
+        matches!(
+            refused,
+            PlatformWalletError::KeyExchangeNotKept { owner_id, bucket, position }
+                if owner_id == alice.id && bucket == found.bucket && position == found.position
+        ),
+        "{refused:?}"
+    );
+    assert!(refused.is_retryable());
+    assert_eq!(source.pages_read().len(), pages, "nothing read for it");
+
+    wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+    let secret = wallet
+        .identity()
+        .key_exchange_secret_from(&source, &alice.id, &found, &crypto)
+        .await
+        .expect("kept again");
+    assert_eq!(*secret, *sealed.shared_secret);
 }

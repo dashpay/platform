@@ -1848,8 +1848,8 @@ pub enum PlatformWalletError {
     /// block.
     #[error(
         "The key exchange of identity {owner_id} at position {position} of bucket {bucket} cannot \
-         be read again yet: the node is behind its block {block_height}; nothing was signed or \
-         sent"
+         be read again yet: {}; nothing was signed or sent",
+        not_yet_reopened_reason(*.block_height, *.proved_at_height)
     )]
     KeyExchangeSecretNotYetReopened {
         owner_id: Identifier,
@@ -1858,6 +1858,34 @@ pub enum PlatformWalletError {
         block_height: u64,
         proved_at_height: Option<u64>,
     },
+
+    /// The secret of a key exchange `owner_id`'s book does not keep was asked for: the exchange
+    /// was handed out (by `IdentityWallet::find_key_exchange`, say) from a book the wallet has
+    /// replaced since, the identity removed and loaded again, or the book never kept it. It is
+    /// named by where its entry is, never by its id. Raised before the store or the network is
+    /// asked, and before anything is sealed, signed or sent. Retryable: once a key exchange
+    /// sync has read the new book, find the exchange again.
+    #[error(
+        "Identity {owner_id} does not keep the key exchange at position {position} of bucket \
+         {bucket}; nothing was signed or sent"
+    )]
+    KeyExchangeNotKept {
+        owner_id: Identifier,
+        bucket: u8,
+        position: u64,
+    },
+}
+
+/// Which read of a lost key exchange copy was behind its block: the owner's identity proof, at
+/// `proved_at_height`, or the page of its entry.
+fn not_yet_reopened_reason(block_height: u64, proved_at_height: Option<u64>) -> String {
+    match proved_at_height {
+        Some(height) => format!(
+            "the identity is proved only at height {height}, below the exchange's block \
+             {block_height}"
+        ),
+        None => format!("the node serving its entry is behind its block {block_height}"),
+    }
 }
 
 /// The SDK's invitation errors map onto the variants the wallet used before
@@ -2173,7 +2201,8 @@ impl PlatformWalletError {
             // A kept exchange's secret that did not open, or cannot be read again yet: nothing
             // was sealed or sent.
             Self::KeyExchangeSecretNotReopened { .. }
-            | Self::KeyExchangeSecretNotYetReopened { .. } => NotSent,
+            | Self::KeyExchangeSecretNotYetReopened { .. }
+            | Self::KeyExchangeNotKept { .. } => NotSent,
             // Reads that move no money: an object Platform does not have, a
             // balance history page proved below a height already read, a
             // shielded balance the wallet was too busy to read.
@@ -2462,7 +2491,9 @@ impl PlatformWalletError {
                 | Self::TokenConfigurationUnavailable { .. } => true,
                 // A kept exchange's entry the same call reads again once the node serving it has
                 // the exchange's block.
-                Self::KeyExchangeSecretNotYetReopened { .. } => true,
+                Self::KeyExchangeSecretNotYetReopened { .. } | Self::KeyExchangeNotKept { .. } => {
+                    true
+                }
                 // Proven never to execute, so a new attempt cannot pay twice;
                 // it selects other notes.
                 Self::ShieldedSpendNotExecuted { .. } => true,
