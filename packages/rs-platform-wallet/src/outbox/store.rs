@@ -64,10 +64,6 @@ pub(crate) enum OutboxStoreError {
     /// The backend failed.
     #[error("pending operation store: {0}")]
     Storage(String),
-    /// The store's file could not be opened when the manager was built, so
-    /// the manager keeps no pending operations until it is built again.
-    #[error("the pending operation store is unavailable: {0}")]
-    Unavailable(String),
 }
 
 impl OutboxStoreError {
@@ -369,105 +365,5 @@ impl OutboxStore for InMemoryOutboxStore {
         let before = operations.len();
         operations.retain(|_, operation| operation.wallet_id != wallet_id);
         Ok(before - operations.len())
-    }
-}
-
-/// The store of a manager whose file could not be opened: it holds nothing
-/// and refuses everything, so an operation that would be recorded is refused
-/// before it is signed, and nothing is kept in memory in the file's place.
-pub(crate) struct UnavailableOutboxStore {
-    reason: String,
-}
-
-impl UnavailableOutboxStore {
-    /// The store that refuses everything because of `reason`.
-    pub(crate) fn new(reason: String) -> Self {
-        Self { reason }
-    }
-
-    fn refuse<T>(&self) -> Result<T, OutboxStoreError> {
-        Err(OutboxStoreError::Unavailable(self.reason.clone()))
-    }
-}
-
-impl OutboxStore for UnavailableOutboxStore {
-    fn status(&self) -> PendingOperationStoreStatus {
-        PendingOperationStoreStatus::Unavailable(self.reason.clone())
-    }
-
-    fn insert(&self, _new: NewOperation) -> Result<InsertOutcome, OutboxStoreError> {
-        self.refuse()
-    }
-
-    fn record_attempt(&self, _id: OperationId, _attempt: Attempt) -> Result<(), OutboxStoreError> {
-        self.refuse()
-    }
-
-    fn claim_dispatch(&self, _id: OperationId, _at: u64) -> Result<(), OutboxStoreError> {
-        self.refuse()
-    }
-
-    fn note_delivery(
-        &self,
-        _id: OperationId,
-        _dispatch: DispatchState,
-    ) -> Result<(), OutboxStoreError> {
-        self.refuse()
-    }
-
-    fn withdraw(&self, _id: OperationId) -> Result<(), OutboxStoreError> {
-        self.refuse()
-    }
-
-    fn set_outcome(
-        &self,
-        _id: OperationId,
-        _outcome: OperationState,
-    ) -> Result<(), OutboxStoreError> {
-        self.refuse()
-    }
-
-    fn mark_applied(&self, _id: OperationId, _at: u64) -> Result<(), OutboxStoreError> {
-        self.refuse()
-    }
-
-    fn note_rebroadcast(&self, _id: OperationId, _at: u64) -> Result<(), OutboxStoreError> {
-        self.refuse()
-    }
-
-    fn abandon(
-        &self,
-        _wallet_id: WalletId,
-        _id: OperationId,
-        _at: u64,
-    ) -> Result<(), OutboxStoreError> {
-        self.refuse()
-    }
-
-    fn summaries(&self, _wallet_id: WalletId) -> Result<Vec<OperationSummary>, OutboxStoreError> {
-        self.refuse()
-    }
-
-    fn get(&self, _id: OperationId) -> Result<Option<PendingOperation>, OutboxStoreError> {
-        self.refuse()
-    }
-
-    fn open_operations(
-        &self,
-        _wallet_id: WalletId,
-    ) -> Result<Vec<PendingOperation>, OutboxStoreError> {
-        self.refuse()
-    }
-
-    fn gate_holder(
-        &self,
-        _wallet_id: WalletId,
-        _gates: &[Gate],
-    ) -> Result<Option<(Gate, OperationId)>, OutboxStoreError> {
-        self.refuse()
-    }
-
-    fn purge_wallet(&self, _wallet_id: WalletId) -> Result<usize, OutboxStoreError> {
-        self.refuse()
     }
 }

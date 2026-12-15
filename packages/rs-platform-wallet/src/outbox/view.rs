@@ -17,11 +17,9 @@ pub enum PendingOperationStoreStatus {
     InMemory,
     /// In the file the manager was built with.
     File,
-    /// Nowhere: the file the manager was built with could not be opened, for
-    /// this reason. Every operation that would be recorded, and every spend
-    /// from a resource a recorded operation could hold, is refused before it
-    /// is signed, until a manager is built that opens the file.
-    Unavailable(String),
+    /// In the storage of the host the manager was built with. A call the
+    /// host fails refuses what needed it, before anything is signed.
+    Host,
 }
 
 /// What kind of operation a pending operation is.

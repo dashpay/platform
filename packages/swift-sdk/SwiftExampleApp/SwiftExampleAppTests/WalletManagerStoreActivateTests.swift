@@ -14,11 +14,10 @@ import XCTest
 ///   schedules the teardown for whenever its last reference goes, so two
 ///   managers would run against the same wallets;
 /// - the replaced manager is shut down before its replacement is configured,
-///   because it holds the pending operations file. A replacement that then
+///   because both keep the network's pending operations in the same model
+///   container. A replacement that then
 ///   fails to configure is published in `activationFailures` and leaves no
 ///   cached manager, so the next activation builds one;
-/// - a manager whose pending operation store did not open is replaced on the
-///   next activation, which opens the file again;
 /// - an activation for a network whose previous activation is still waiting
 ///   for the replaced manager's shutdown is refused before it configures
 ///   anything. Both would otherwise replace the same cached manager, and the
@@ -100,8 +99,8 @@ final class WalletManagerStoreActivateTests: XCTestCase {
                 error.localizedDescription)
         }
 
-        // The replaced manager was shut down first, because it held the
-        // pending operations file. The failure is published, not silent,
+        // The replaced manager was shut down first, because it used this
+        // network's pending operations. The failure is published, not silent,
         // and the cache holds no manager a later activation would return.
         XCTAssertFalse(replaced.isConfigured)
         XCTAssertNil(store.manager(for: .regtest))
@@ -119,37 +118,18 @@ final class WalletManagerStoreActivateTests: XCTestCase {
         await store.activeManager.shutdown()
     }
 
-    /// The store passes Rust a file for pending operations, and a manager
-    /// whose file did not open is replaced on the next activation with the
-    /// same SDK, which opens the file again.
-    func testShouldReplaceAManagerWhosePendingOperationStoreDidNotOpen() async throws {
-        // Hold the network's file with a manager of another store.
-        let holderStore = WalletManagerStore(
-            modelContainer: try DashModelContainer.createInMemory(), makeSdk: strictSpvSdk)
-        try await holderStore.activate(
-            network: .regtest, sdk: try SDK(network: .regtest, contextProvider: .spv))
-        XCTAssertEqual(try holderStore.activeManager.pendingOperationStoreStatus(), .file)
-
+    /// The store has the manager keep pending operations in its model
+    /// container, where a restart finds them.
+    func testShouldKeepPendingOperationsInTheModelContainer() async throws {
         let store = WalletManagerStore(
             modelContainer: try DashModelContainer.createInMemory(), makeSdk: strictSpvSdk)
-        let sdk = try SDK(network: .regtest, contextProvider: .spv)
-        try await store.activate(network: .regtest, sdk: sdk)
-        let unavailable = store.activeManager
-        guard case .unavailable(let reason) = try unavailable.pendingOperationStoreStatus() else {
-            return XCTFail("a second manager on the same file must report an unavailable store")
-        }
-        XCTAssertFalse(reason.isEmpty)
-        XCTAssertThrowsError(try unavailable.pendingOperations(walletId: Data(repeating: 1, count: 32))) {
-            guard case PlatformWalletError.pendingOperationStore = $0 else {
-                return XCTFail("expected the typed store refusal, got \($0)")
-            }
-        }
+        try await store.activate(
+            network: .regtest, sdk: try SDK(network: .regtest, contextProvider: .spv))
 
-        // With the file free, activating again with the same SDK replaces it.
-        await holderStore.activeManager.shutdown()
-        try await store.activate(network: .regtest, sdk: sdk)
-        XCTAssertNotIdentical(store.activeManager, unavailable)
-        XCTAssertEqual(try store.activeManager.pendingOperationStoreStatus(), .file)
+        XCTAssertEqual(try store.activeManager.pendingOperationStoreStatus(), .modelContainer)
+        // Read through Rust from the container: a wallet with none has none.
+        XCTAssertEqual(
+            try store.activeManager.pendingOperations(walletId: Data(repeating: 1, count: 32)), [])
         await store.activeManager.shutdown()
     }
 

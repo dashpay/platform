@@ -24,7 +24,6 @@ use crate::outbox::record::{
 };
 use crate::outbox::resolve::{OutcomeSource, Resolution, ResolveError};
 use crate::outbox::store::OutboxStoreError;
-use crate::outbox::view::PendingOperationStoreStatus;
 
 /// Where settling a pending operation left it.
 enum Settled {
@@ -131,13 +130,6 @@ impl PlatformWallet {
         schedule: &ResumeSchedule,
         now: u64,
     ) -> Vec<OperationId> {
-        // Nothing is kept, so there is nothing to look for.
-        if matches!(
-            self.outbox().store_status(),
-            PendingOperationStoreStatus::Unavailable(_)
-        ) {
-            return Vec::new();
-        }
         let open = match self.outbox().open_operations(self.wallet_id()) {
             Ok(open) => open,
             Err(error) => {

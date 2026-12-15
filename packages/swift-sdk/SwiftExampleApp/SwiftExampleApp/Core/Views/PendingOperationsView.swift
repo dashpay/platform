@@ -1,3 +1,4 @@
+import SwiftData
 import SwiftUI
 import SwiftDashSDK
 
@@ -11,10 +12,12 @@ struct PendingOperationsRoute: Hashable {
 /// The operations of a wallet that were sent with an outcome the wallet did
 /// not see, and the ones it closed lately (PO-01).
 ///
-/// Every value comes from Rust (`walletManager.pendingOperations`): Rust
-/// keeps the records in its own file, not in SwiftData, resolves and
-/// re-sends them by itself, and decides what each row may do. The view only
-/// formats them. It reads again when Rust reports an operation closed
+/// Every value shown comes from Rust (`walletManager.pendingOperations`):
+/// Rust resolves and re-sends the operations by itself and decides what
+/// each row may do, and the view only formats them. The rows are kept in
+/// SwiftData (`PersistentPendingOperation`) in Rust's encoding, so the
+/// `@Query` here is read for one thing: that the rows changed. The view
+/// then asks Rust again. It also asks when Rust reports an operation closed
 /// (`lastResolvedPendingOperation`), on pull to refresh and after
 /// **Stop Retrying**.
 struct PendingOperationsView: View {
@@ -22,6 +25,9 @@ struct PendingOperationsView: View {
     @EnvironmentObject private var walletManager: PlatformWalletManager
     @EnvironmentObject private var walletManagerStore: WalletManagerStore
     @EnvironmentObject private var platformState: AppState
+    /// The wallet's stored rows, on every network: only their change is
+    /// used.
+    @Query private var storedRows: [PersistentPendingOperation]
 
     /// The rows Rust last returned, oldest first; `nil` before the first
     /// read finished.
@@ -31,6 +37,11 @@ struct PendingOperationsView: View {
     /// The row the user asked to stop retrying, awaiting confirmation.
     @State private var abandonTarget: PendingOperation?
     @State private var abandonError: String?
+
+    init(walletId: Data) {
+        self.walletId = walletId
+        _storedRows = Query(filter: #Predicate<PersistentPendingOperation> { $0.walletId == walletId })
+    }
 
     var body: some View {
         List {
@@ -64,6 +75,7 @@ struct PendingOperationsView: View {
         .refreshable { reload() }
         .onAppear { reload() }
         .onChange(of: walletManager.lastResolvedPendingOperation) { _, _ in reload() }
+        .onChange(of: storedRows.map(\.body)) { _, _ in reload() }
         .alert(
             "Stop retrying this operation?",
             isPresented: Binding(
@@ -111,31 +123,15 @@ struct PendingOperationsView: View {
                     .accessibilityIdentifier("pendingOperations.activationFailure")
             }
             switch storeStatus {
-            case .file:
-                Label("Kept in a file; a restart resumes them", systemImage: "internaldrive")
+            case .modelContainer, .file:
+                Label("Kept on this device; a restart resumes them", systemImage: "internaldrive")
                     .font(.footnote)
-                    .accessibilityIdentifier("pendingOperations.store.file")
+                    .accessibilityIdentifier("pendingOperations.store.kept")
             case .inMemory:
                 Label("Kept in memory; a restart forgets them", systemImage: "memorychip")
                     .font(.footnote)
                     .foregroundColor(.orange)
                     .accessibilityIdentifier("pendingOperations.store.inMemory")
-            case .unavailable(let reason):
-                VStack(alignment: .leading, spacing: 4) {
-                    Label("Store unavailable", systemImage: "exclamationmark.triangle")
-                        .foregroundColor(.red)
-                    Text(reason)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                    Text(
-                        "Top-ups from addresses and other spends from Platform addresses are "
-                            + "refused until the file opens. It is opened again the next time "
-                            + "this network is activated."
-                    )
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                }
-                .accessibilityIdentifier("pendingOperations.store.unavailable")
             case nil:
                 Text("Reading…")
                     .font(.footnote)
@@ -208,13 +204,6 @@ struct PendingOperationsView: View {
         } catch {
             storeStatus = nil
             loadError = error.localizedDescription
-            return
-        }
-        // The store section already shows why nothing can be listed; the
-        // list call would only fail with the same reason.
-        if case .unavailable = storeStatus {
-            operations = nil
-            loadError = nil
             return
         }
         do {

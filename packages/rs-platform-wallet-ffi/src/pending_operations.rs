@@ -7,8 +7,6 @@
 //! whether the wallet stopped sending it again, whether the user may give up
 //! on it.
 
-use std::ffi::CString;
-use std::os::raw::c_char;
 use std::ptr;
 
 use platform_wallet::{
@@ -160,17 +158,16 @@ impl From<&PendingOperationInfo> for PendingOperationFFI {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PendingOperationStoreStatusFFI {
-    /// In memory, because the manager was created without a path: a restart
-    /// forgets them.
+    /// In memory, because the manager was created without a store: a
+    /// restart forgets them.
     InMemory = 0,
-    /// In the file the manager was created with.
+    /// In a file Rust owns. No constructor of this library builds such a
+    /// manager.
     File = 1,
-    /// Nowhere: the file the manager was created with did not open. Every
-    /// operation that would be recorded, and every spend from a resource a
-    /// recorded operation could hold, is refused before it is signed with
-    /// `ErrorPendingOperationStore`, until a manager is created that opens
-    /// the file.
-    Unavailable = 2,
+    /// In the host's storage, through the callbacks the manager was created
+    /// with. A callback that fails refuses what needed it with
+    /// `ErrorPendingOperationStore`, before anything is signed.
+    Host = 2,
 }
 
 /// Every pending operation of the wallet the store holds, oldest first: the
@@ -180,8 +177,7 @@ pub enum PendingOperationStoreStatusFFI {
 /// there are none); release them with
 /// [`platform_wallet_pending_operations_free`]. Both slots are reset before
 /// anything is checked, so an error leaves nothing to free. Fails with
-/// `ErrorPendingOperationStore` when the store is unavailable or cannot be
-/// read.
+/// `ErrorPendingOperationStore` when the store cannot be read.
 ///
 /// # Safety
 /// - `wallet_id`, when not null, must point to 32 readable bytes.
@@ -291,71 +287,35 @@ pub unsafe extern "C" fn platform_wallet_manager_abandon_pending_operation(
 
 /// Where the manager keeps its pending operations.
 ///
-/// `*out_reason` is null unless the status is
-/// [`PendingOperationStoreStatusFFI::Unavailable`], when it is why the file
-/// did not open, as a NUL-terminated string to release with
-/// `platform_wallet_string_free`.
-///
 /// # Safety
-/// `out_status` and `out_reason`, when not null, must be valid and writable.
+/// `out_status` must be valid and writable.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_manager_pending_operation_store_status(
     manager_handle: Handle,
     out_status: *mut PendingOperationStoreStatusFFI,
-    out_reason: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    unsafe {
-        if !out_reason.is_null() {
-            *out_reason = ptr::null_mut();
-        }
-    }
     check_ptr!(out_status);
-    check_ptr!(out_reason);
     let status = unwrap_option_or_return!(PLATFORM_WALLET_MANAGER_STORAGE
         .with_item(manager_handle, |manager| manager
             .pending_operation_store_status()));
-    let (status, reason) = store_status(status);
     unsafe {
-        *out_status = status;
-        *out_reason = reason;
+        *out_status = store_status(status);
     }
     PlatformWalletFFIResult::ok()
 }
 
-/// The status and, for an unavailable store, its reason as an owned C
-/// string. Interior NULs are dropped from the reason so that it always
-/// crosses.
-fn store_status(
-    status: PendingOperationStoreStatus,
-) -> (PendingOperationStoreStatusFFI, *mut c_char) {
+fn store_status(status: PendingOperationStoreStatus) -> PendingOperationStoreStatusFFI {
     match status {
-        PendingOperationStoreStatus::InMemory => {
-            (PendingOperationStoreStatusFFI::InMemory, ptr::null_mut())
-        }
-        PendingOperationStoreStatus::File => {
-            (PendingOperationStoreStatusFFI::File, ptr::null_mut())
-        }
-        PendingOperationStoreStatus::Unavailable(reason) => {
-            let reason: Vec<u8> = reason
-                .into_bytes()
-                .into_iter()
-                .filter(|b| *b != 0)
-                .collect();
-            let reason = CString::new(reason).unwrap_or_default();
-            (
-                PendingOperationStoreStatusFFI::Unavailable,
-                reason.into_raw(),
-            )
-        }
+        PendingOperationStoreStatus::InMemory => PendingOperationStoreStatusFFI::InMemory,
+        PendingOperationStoreStatus::File => PendingOperationStoreStatusFFI::File,
+        PendingOperationStoreStatus::Host => PendingOperationStoreStatusFFI::Host,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::platform_wallet_string_free;
     use dpp::prelude::Identifier;
-    use std::ffi::CStr;
 
     fn info(kind: PendingOperationKind, status: PendingOperationStatus) -> PendingOperationInfo {
         PendingOperationInfo {
@@ -471,24 +431,19 @@ mod tests {
     }
 
     #[test]
-    fn should_give_a_reason_only_for_an_unavailable_store() {
+    fn should_report_each_place_a_store_keeps_its_records() {
         assert_eq!(
             store_status(PendingOperationStoreStatus::InMemory),
-            (PendingOperationStoreStatusFFI::InMemory, ptr::null_mut())
+            PendingOperationStoreStatusFFI::InMemory
         );
         assert_eq!(
             store_status(PendingOperationStoreStatus::File),
-            (PendingOperationStoreStatusFFI::File, ptr::null_mut())
+            PendingOperationStoreStatusFFI::File
         );
-
-        let (status, reason) = store_status(PendingOperationStoreStatus::Unavailable(
-            "held by\0 another manager".to_string(),
-        ));
-
-        assert_eq!(status, PendingOperationStoreStatusFFI::Unavailable);
-        let text = unsafe { CStr::from_ptr(reason) }.to_str().expect("utf-8");
-        assert_eq!(text, "held by another manager");
-        unsafe { platform_wallet_string_free(reason) };
+        assert_eq!(
+            store_status(PendingOperationStoreStatus::Host),
+            PendingOperationStoreStatusFFI::Host
+        );
     }
 
     #[test]

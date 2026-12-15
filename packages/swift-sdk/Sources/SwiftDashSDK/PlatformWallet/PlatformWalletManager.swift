@@ -1283,20 +1283,18 @@ public class PlatformWalletManager: ObservableObject {
     /// Spawns a background task that polls SPV sync progress every
     /// second and publishes it to [`spvProgress`].
     ///
-    /// `pendingOperationsFile` is where Rust keeps the operations it sent
-    /// with an unknown outcome, so that a restart still knows them; take it
-    /// from `preparePendingOperationsFile(network:)`. One file per network,
-    /// and one configured manager per file: shut the previous manager down
-    /// before configuring another on the same file. `nil` keeps them in
-    /// memory, which a restart forgets. A file that does not open does not
-    /// fail this call: the manager is configured,
-    /// `pendingOperationStoreStatus()` reports `.unavailable` with the
-    /// reason, and Rust refuses what needs the store before anything is
-    /// signed. Independent of `configureShielded`.
+    /// With a `modelContainer`, the operations Rust sent with an unknown
+    /// outcome are kept in it (`PersistentPendingOperation`, per network),
+    /// so that a restart still knows them; `PendingOperationRowStore` says
+    /// what a saved row survives. One configured manager per network uses
+    /// them at a time: shut the previous manager down before configuring
+    /// another on the same container and network. Without a container they
+    /// are kept in memory, which a restart forgets.
+    /// `pendingOperationStoreStatus()` reports which. Independent of
+    /// `configureShielded`.
     public func configure(
         sdk: SDK,
-        modelContainer: ModelContainer? = nil,
-        pendingOperationsFile: URL? = nil
+        modelContainer: ModelContainer? = nil
     ) throws {
         try ensureConfigurationAllowed()
         guard let sdkHandle = sdk.handle else {
@@ -1316,8 +1314,7 @@ public class PlatformWalletManager: ObservableObject {
             sdkPointer: UnsafeRawPointer(innerSdkPtr),
             sdkHandle: sdkHandle,
             modelContainer: modelContainer,
-            network: sdk.network,
-            pendingOperationsFile: pendingOperationsFile
+            network: sdk.network
         )
     }
 
@@ -1331,8 +1328,7 @@ public class PlatformWalletManager: ObservableObject {
             sdkPointer: sdkPointer,
             sdkHandle: nil,
             modelContainer: modelContainer,
-            network: network,
-            pendingOperationsFile: nil
+            network: network
         )
     }
 
@@ -1340,8 +1336,7 @@ public class PlatformWalletManager: ObservableObject {
         sdkPointer: UnsafeRawPointer,
         sdkHandle: OpaquePointer?,
         modelContainer: ModelContainer?,
-        network: Network?,
-        pendingOperationsFile: URL?
+        network: Network?
     ) throws {
         try ensureConfigurationAllowed()
         SDKLogger.event(
@@ -1391,10 +1386,8 @@ public class PlatformWalletManager: ObservableObject {
                 options.struct_size = UInt(MemoryLayout<PlatformWalletManagerOptionsFFI>.size)
                 options.version = UInt32(PLATFORM_WALLET_MANAGER_OPTIONS_VERSION)
                 options.reserved = 0
-                // Rust copies the path during the call; `withCString` keeps
-                // it alive exactly that long.
-                let create: (UnsafePointer<CChar>?) -> PlatformWalletFFIResult = { path in
-                    options.pending_operations_path = path
+                let create: (UnsafePointer<PendingOperationStoreCallbacksFFI>?) -> PlatformWalletFFIResult = { store in
+                    options.pending_operation_store = store
                     return platform_wallet_manager_create_with_sdk_and_options(
                         sdkHandle,
                         &persistence,
@@ -1406,8 +1399,14 @@ public class PlatformWalletManager: ObservableObject {
                         &handle
                     )
                 }
-                if let pendingOperationsFile {
-                    try pendingOperationsFile.path.withCString { create($0) }.check()
+                if let modelContainer, let network {
+                    // Rust copies the table during the call and owns the
+                    // store's reference from then on, whether or not the
+                    // manager is created (`release_fn`).
+                    var store = PendingOperationRowStore(
+                        modelContainer: modelContainer, network: network
+                    ).makeCallbacks()
+                    try create(&store).check()
                 } else {
                     try create(nil).check()
                 }

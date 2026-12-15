@@ -207,7 +207,8 @@
     "platform_wallet_manager_create_with_sdk_and_options": "packages/rs-platform-wallet-ffi/src/manager.rs",
     "platform_wallet_manager_pending_operations": "packages/rs-platform-wallet-ffi/src/pending_operations.rs",
     "platform_wallet_manager_abandon_pending_operation": "packages/rs-platform-wallet-ffi/src/pending_operations.rs",
-    "platform_wallet_manager_pending_operation_store_status": "packages/rs-platform-wallet-ffi/src/pending_operations.rs"
+    "platform_wallet_manager_pending_operation_store_status": "packages/rs-platform-wallet-ffi/src/pending_operations.rs",
+    "platform_wallet_pending_operation_store_check": "packages/rs-platform-wallet-ffi/src/pending_operation_store.rs"
   },
   "capabilities": [
     {
@@ -7828,13 +7829,14 @@
     },
     {
       "id": "wallet.pending_operations",
-      "title": "Operations sent with an unknown outcome are kept in a file, resumed after a restart, listed, and given up on only by the user",
+      "title": "Operations sent with an unknown outcome are kept in the host's storage, resumed after a restart, listed, and given up on only by the user",
       "area": "recovery",
       "shared_apis": [
         "platform_wallet_manager_create_with_sdk_and_options",
         "platform_wallet_manager_pending_operations",
         "platform_wallet_manager_abandon_pending_operation",
-        "platform_wallet_manager_pending_operation_store_status"
+        "platform_wallet_manager_pending_operation_store_status",
+        "platform_wallet_pending_operation_store_check"
       ],
       "required_persistence_capabilities": [],
       "hosts": {
@@ -7842,13 +7844,13 @@
           "sdk": "supported",
           "example_app": "partial",
           "restart": "required",
-          "reason": "PlatformWalletManager.configure(sdk:modelContainer:pendingOperationsFile:) passes the file (preparePendingOperationsFile(network:) makes its directory, protected until first unlock and excluded from backups); pendingOperations(walletId:), pendingOperationStoreStatus(), abandonPendingOperation and lastResolvedPendingOperation bridge the list, the store status, giving up and the resolved event, and codes 101 to 104 are typed in PlatformWalletError. SwiftExampleApp passes the file and shows PendingOperationsView from WalletDetailView (TEST_PLAN ID-21 to ID-24). The restart rows (ID-22, with the debug crash points) have not been run on a device yet; the resume itself is tested in Rust from the file."
+          "reason": "PlatformWalletManager.configure(sdk:modelContainer:) hands Rust a SwiftData row store (PendingOperationRowStore over PersistentPendingOperation, per network, through PendingOperationStoreCallbacksFFI); a saved row survives a killed process and an app crash, and is not guaranteed across power loss; pendingOperations(walletId:), pendingOperationStoreStatus(), abandonPendingOperation and lastResolvedPendingOperation bridge the list, the store status, giving up and the resolved event, and codes 101 to 104 are typed in PlatformWalletError. SwiftExampleApp configures with its model container and shows PendingOperationsView from WalletDetailView (TEST_PLAN ID-21 to ID-24). Those rows need a new device run since the records moved to SwiftData; the resume itself is tested in Rust from the rows, and the SwiftData store passes Rust's check of a host store (platform_wallet_pending_operation_store_check)."
         },
         "kotlin": {
           "sdk": "unsupported",
           "example_app": "unsupported",
           "restart": "required",
-          "reason": "The JNI bridge creates its manager without a pending operations file, so Rust keeps them in memory and a restart forgets them; there is no list, no resolved event, and codes 101 to 104 reach Kotlin untyped. Port platform_wallet_manager_create_with_sdk_and_options, the list, the store status, abandon and the on_pending_operation_resolved_fn slot through rs-unified-sdk-jni (step 3c of dashpay/platform#6308)."
+          "reason": "The JNI bridge creates its manager without a pending operation store, so Rust keeps them in memory and a restart forgets them; there is no list, no resolved event, and codes 101 to 104 reach Kotlin untyped. Port platform_wallet_manager_create_with_sdk_and_options, the list, the store status, abandon, the on_pending_operation_resolved_fn slot and a row store of the host's (platform_wallet::OperationRowStore) through rs-unified-sdk-jni (step 3c of dashpay/platform#6308)."
         }
       },
       "verification": [
@@ -7856,7 +7858,7 @@
           "host": "shared",
           "kind": "unit",
           "file": "packages/rs-platform-wallet/src/outbox/tests/resume.rs",
-          "id": "should_resume_from_the_file_what_a_kill_at_each_stage_leaves",
+          "id": "should_resume_from_the_rows_what_a_kill_at_each_stage_leaves",
           "command": "cargo test -p platform-wallet --features shielded --lib outbox::tests::resume",
           "covers_restart": true
         },
@@ -7879,10 +7881,10 @@
         {
           "host": "swift",
           "kind": "unit",
-          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/PendingOperationsTests.swift",
-          "id": "testShouldPrepareOneBackupExcludedDirectoryPerNetwork",
-          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftDashSDKTests/PendingOperationsTests",
-          "covers_restart": false
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/PendingOperationRowStoreTests.swift",
+          "id": "testShouldKeepRowsAcrossAReopenedContainer",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftDashSDKTests/PendingOperationRowStoreTests",
+          "covers_restart": true
         }
       ]
     }

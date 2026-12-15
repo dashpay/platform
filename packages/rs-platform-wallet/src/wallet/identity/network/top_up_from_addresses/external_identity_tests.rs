@@ -70,6 +70,7 @@ use crate::outbox::record::{
     CannotLandReason, Gate, LandedBy, OperationId, OperationState, PendingOperation,
 };
 use crate::outbox::resolve::OutcomeSource;
+use crate::outbox::row::{MemoryRows, OperationRowStore};
 use crate::wallet::identity::network::{top_up_intent_key, ConfirmedTopUp, TopUpScope};
 use crate::wallet::persister::NoPlatformPersistence;
 use crate::wallet::platform_addresses::InputSelection;
@@ -1903,15 +1904,17 @@ async fn should_send_a_pending_top_up_again_between_requests() {
     );
 }
 
-/// A manager whose pending operation store could not be opened refuses a
-/// top-up before the host is asked to sign, as not sent, and keeps nothing
-/// in memory in the store's place.
+/// A manager whose host fails to store a pending operation refuses a top-up
+/// before the host is asked to sign, as not sent, and keeps nothing in
+/// memory in the host's place.
 #[tokio::test(flavor = "multi_thread")]
-async fn should_refuse_a_top_up_before_asking_the_signer_when_the_store_is_unavailable() {
+async fn should_refuse_a_top_up_before_asking_the_signer_when_the_host_store_fails() {
+    let rows = Arc::new(MemoryRows::default());
+    rows.fail_with(Some("the host could not save"));
     let mut fixture = Fixture::build_over(
         Some(true),
         AMOUNT,
-        PendingOperationStore::unavailable("the file is held by another manager"),
+        PendingOperationStore::host(Arc::clone(&rows) as Arc<dyn OperationRowStore>),
     )
     .await;
 
@@ -1919,7 +1922,7 @@ async fn should_refuse_a_top_up_before_asking_the_signer_when_the_store_is_unava
         let refused = refused.expect_err(route);
         assert!(
             matches!(&refused, PlatformWalletError::PendingOperationStore(reason)
-                if reason.contains("the file is held by another manager")),
+                if reason.contains("the host could not save")),
             "{route}: {refused:?}"
         );
         assert_eq!(

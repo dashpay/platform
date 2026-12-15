@@ -1961,6 +1961,40 @@ struct LockedOutpointStorageListView: View {
     }
 }
 
+// MARK: - PersistentPendingOperation
+
+/// The rows Rust keeps of operations sent with an unknown outcome. Only the
+/// plain columns are shown: the body is Rust's encoding, and what an
+/// operation is and where it stands is on `PendingOperationsView`.
+struct PendingOperationStorageListView: View {
+    let network: Network
+    @Query(sort: [SortDescriptor(\PersistentPendingOperation.createdAt)])
+    private var records: [PersistentPendingOperation]
+
+    var body: some View {
+        let visible = records.filter { $0.networkRaw == network.rawValue }
+        List(visible) { record in
+            VStack(alignment: .leading, spacing: 4) {
+                Text(record.operationId.toHexString())
+                    .font(.system(.caption, design: .monospaced))
+                    .lineLimit(1).truncationMode(.middle)
+                Text("Wallet: \(record.walletId.toHexString())")
+                    .font(.caption).foregroundColor(.secondary)
+                    .lineLimit(1).truncationMode(.middle)
+                Text("\(record.isOpen ? "Open" : "Closed") · \(record.gates.count) held · \(record.body.count) B")
+                    .font(.caption2).foregroundColor(.secondary)
+            }
+            .accessibilityIdentifier("storage.pendingOperation.\(record.operationId.toHexString())")
+        }
+        .navigationTitle("Pending Operations (\(visible.count))")
+        .overlay {
+            if visible.isEmpty {
+                ContentUnavailableView("No Records", systemImage: "clock.arrow.circlepath")
+            }
+        }
+    }
+}
+
 // MARK: - PersistentAssetLock
 
 /// Storage explorer surface for tracked asset locks. SwiftData-backed

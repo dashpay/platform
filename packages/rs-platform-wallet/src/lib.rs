@@ -32,6 +32,8 @@ pub mod wallet;
 pub mod spv_context_provider;
 
 pub use manager::pending_operations::PendingOperationsManager;
+pub use outbox::conformance::check_operation_row_store;
+pub use outbox::row::{OperationRow, OperationRowStore, RowInsert};
 pub use outbox::view::{
     PendingOperationInfo, PendingOperationKind, PendingOperationStatus, PendingOperationStoreStatus,
 };

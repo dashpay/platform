@@ -12,6 +12,7 @@ use crate::outbox::kind::Attribution;
 use crate::outbox::record::{
     Attempt, DispatchState, LandedBy, NewOperation, OperationState, OperationSummary,
 };
+use crate::outbox::row::{HostOutboxStore, MemoryRows};
 use crate::outbox::sqlite_store::SqliteOutboxStore;
 use crate::outbox::store::{InMemoryOutboxStore, InsertOutcome, OutboxStore, OutboxStoreError};
 
@@ -353,6 +354,19 @@ macro_rules! for_every_store {
                 #[test]
                 fn $test() {
                     super::$test(Arc::new(InMemoryOutboxStore::new()));
+                }
+            )*
+        }
+
+        mod host_rows {
+            use super::*;
+
+            $(
+                #[test]
+                fn $test() {
+                    super::$test(Arc::new(HostOutboxStore::new(Arc::new(
+                        MemoryRows::default(),
+                    ))));
                 }
             )*
         }

@@ -252,8 +252,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 other @ (OutboxStoreError::AlreadyOpen { .. }
                 | OutboxStoreError::WrongNetwork { .. }
                 | OutboxStoreError::UnknownSchema(_)
-                | OutboxStoreError::Storage(_)
-                | OutboxStoreError::Unavailable(_)) => {
+                | OutboxStoreError::Storage(_)) => {
                     PlatformWalletError::PendingOperationStore(other.to_string())
                 }
             })

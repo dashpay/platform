@@ -1,10 +1,11 @@
 //! The resume loop, giving up on an operation, and what a restart finds of
 //! an operation that was killed at each of its stages.
 //!
-//! A kill is a copy of the store's file taken at the stage: what is on disk
-//! at that moment, with none of the clean-up a dropped future runs. The
-//! restart is a new manager over the copy.
+//! A kill is a copy of the host's rows taken at the stage: what the host
+//! holds at that moment, with none of the clean-up a dropped future runs.
+//! The restart is a new manager over the copy.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -29,6 +30,7 @@ use crate::outbox::kind::Attribution;
 use crate::outbox::policy::ResumePolicy;
 use crate::outbox::record::{IntentKey, LandedBy, OperationId, OperationState};
 use crate::outbox::resolve::{OutcomeSource, ResolveError};
+use crate::outbox::row::MemoryRows;
 use crate::outbox::sqlite_store::SqliteOutboxStore;
 use crate::outbox::store::{InMemoryOutboxStore, OutboxStore};
 use crate::outbox::Outbox;
@@ -36,8 +38,8 @@ use crate::test_support::persisters::RecordingPersister;
 use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::PlatformWallet;
 use crate::{
-    PendingOperationInfo, PendingOperationKind, PendingOperationStatus, PendingOperationStore,
-    PendingOperationStoreStatus, PlatformWalletManager,
+    OperationRowStore, PendingOperationInfo, PendingOperationKind, PendingOperationStatus,
+    PendingOperationStore, PendingOperationStoreStatus, PlatformWalletManager,
 };
 
 const POLICY: ResumePolicy = ResumePolicy::DEFAULT;
@@ -515,22 +517,24 @@ fn file() -> (TempDir, PathBuf) {
     (directory, path)
 }
 
-fn open(path: &Path) -> PendingOperationStore {
-    PendingOperationStore::open_path(path, Network::Testnet).expect("open")
+/// A manager over `rows`, as a host's storage.
+async fn over_rows(rows: &Arc<MemoryRows>) -> Fixture {
+    Fixture::over(PendingOperationStore::host(
+        Arc::clone(rows) as Arc<dyn OperationRowStore>
+    ))
+    .await
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn should_list_and_give_up_on_an_operation_this_build_cannot_read() {
-    let (_directory, path) = file();
-    let id = {
-        let store = SqliteOutboxStore::open_path(&path, Network::Testnet).expect("open");
-        // The wallet id every fixture derives from its seed.
-        let wallet_id = Fixture::in_memory().await.wallet_id;
-        let id = dispatched(&store, wallet_id, probe(Attribution::Unknown));
-        store.make_unreadable(id);
-        id
-    };
-    let fixture = Fixture::over(open(&path)).await;
+    let rows = Arc::new(MemoryRows::default());
+    let fixture = over_rows(&rows).await;
+    let id = dispatched(
+        fixture.store(),
+        fixture.wallet_id,
+        probe(Attribution::Unknown),
+    );
+    rows.make_unreadable(id.0);
 
     let listed = fixture.listed();
     assert_eq!(listed.len(), 1);
@@ -563,19 +567,18 @@ async fn should_list_and_give_up_on_an_operation_this_build_cannot_read() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn should_build_the_manager_and_keep_nothing_when_the_file_does_not_open() {
-    let (_directory, path) = file();
-    // Another manager holds the file.
-    let holder = open(&path);
+async fn should_refuse_what_needs_the_store_while_the_host_fails_and_work_again_after() {
+    let rows = Arc::new(MemoryRows::default());
+    let fixture = over_rows(&rows).await;
+    let kept = fixture.dispatched();
+    rows.fail_with(Some("the disk is full"));
 
-    let store = PendingOperationStore::open_path_or_unavailable(&path, Network::Testnet);
-    let fixture = Fixture::over(store).await;
-
-    // The wallet is there; what needs the store is refused, with its reason.
-    assert!(matches!(
+    // The wallet is there; what needs the store is refused, with the host's
+    // reason, and nothing is kept in memory in its place.
+    assert_eq!(
         fixture.manager.pending_operation_store_status(),
-        PendingOperationStoreStatus::Unavailable(reason) if reason.contains("already open")
-    ));
+        PendingOperationStoreStatus::Host
+    );
     assert!(fixture
         .manager
         .get_wallet(&fixture.wallet_id)
@@ -583,7 +586,7 @@ async fn should_build_the_manager_and_keep_nothing_when_the_file_does_not_open()
         .is_some());
     let refused = |error: PlatformWalletError| {
         matches!(&error, PlatformWalletError::PendingOperationStore(reason)
-            if reason.contains("unavailable"))
+            if reason.contains("the disk is full"))
     };
     assert!(refused(
         fixture
@@ -592,8 +595,8 @@ async fn should_build_the_manager_and_keep_nothing_when_the_file_does_not_open()
             .reserve(
                 fixture.wallet_id,
                 probe(Attribution::Unknown),
-                IntentKey::new("intent"),
-                vec![gate(1)],
+                IntentKey::new("another intent"),
+                vec![gate(2)],
             )
             .map(|_| ())
             .expect_err("nothing is recorded")
@@ -605,11 +608,11 @@ async fn should_build_the_manager_and_keep_nothing_when_the_file_does_not_open()
             .pending_operations(&fixture.wallet_id)
             .expect_err("nothing is listed")
     ));
-    // A pass has nothing to look for, and asks nothing.
+    // A pass cannot list what is open, and asks the network nothing.
     let reads = Reads::in_block(77, 0);
     fixture.pass(&reads, SENT_AT + 1_000_000).await;
     assert_eq!(reads.count(), 0);
-    // The records in the file cannot be purged, so the wallet stays.
+    // The rows cannot be purged, so the wallet stays.
     assert!(refused(
         fixture
             .manager
@@ -618,21 +621,15 @@ async fn should_build_the_manager_and_keep_nothing_when_the_file_does_not_open()
             .expect_err("the removal is refused")
     ));
 
-    // The next manager, built once the file is free, opens it.
-    drop(holder);
-    let store = PendingOperationStore::open_path_or_unavailable(&path, Network::Testnet);
-    let reopened = Fixture::over(store).await;
-    assert_eq!(
-        reopened.manager.pending_operation_store_status(),
-        PendingOperationStoreStatus::File
-    );
-    assert!(reopened.listed().is_empty());
+    // Once the host works again, so does the same manager.
+    rows.fail_with(None);
+    assert_eq!(fixture.listed().len(), 1);
+    fixture.pass(&reads, SENT_AT + 1_000_000).await;
+    assert_eq!(stored(fixture.store(), kept).state, LANDED);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn should_report_where_a_manager_keeps_its_pending_operations() {
-    let (_directory, path) = file();
-
     assert_eq!(
         Fixture::in_memory()
             .await
@@ -641,45 +638,58 @@ async fn should_report_where_a_manager_keeps_its_pending_operations() {
         PendingOperationStoreStatus::InMemory
     );
     assert_eq!(
-        Fixture::over(open(&path))
+        over_rows(&Arc::new(MemoryRows::default()))
             .await
             .manager
             .pending_operation_store_status(),
-        PendingOperationStoreStatus::File
+        PendingOperationStoreStatus::Host
     );
 }
 
-/// The store's file and its write-ahead log, copied into `into` as a kill
-/// at this moment would leave them.
-fn copy_as_killed(path: &Path, into: &Path) -> PathBuf {
-    std::fs::create_dir_all(into).expect("a directory");
-    let copy = into.join("pending.sqlite");
-    std::fs::copy(path, &copy).expect("copy the file");
-    let mut wal = path.as_os_str().to_owned();
-    wal.push("-wal");
-    let wal = PathBuf::from(wal);
-    if wal.exists() {
-        let mut copied = copy.as_os_str().to_owned();
-        copied.push("-wal");
-        std::fs::copy(&wal, PathBuf::from(copied)).expect("copy the log");
-    }
-    copy
+#[tokio::test(flavor = "multi_thread")]
+async fn should_drop_at_first_use_what_an_earlier_process_recorded_and_never_sent() {
+    let rows = Arc::new(MemoryRows::default());
+    let (recorded, sent) = {
+        let fixture = over_rows(&rows).await;
+        let recorded = super::inserted(
+            fixture.store(),
+            super::operation(fixture.wallet_id, "being signed", &[gate(2)]),
+        );
+        (recorded, fixture.dispatched())
+    };
+
+    let restarted = over_rows(&Arc::new(rows.snapshot())).await;
+
+    assert!(restarted.store().get(recorded).expect("read").is_none());
+    assert!(restarted
+        .store()
+        .gate_holder(restarted.wallet_id, &[gate(2)])
+        .expect("holder")
+        .is_none());
+    assert_eq!(
+        stored(restarted.store(), sent).state,
+        OperationState::Dispatched
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn should_resume_from_the_file_what_a_kill_at_each_stage_leaves() {
-    let (directory, path) = file();
-    let killed = directory.path().join("killed");
+async fn should_resume_from_the_rows_what_a_kill_at_each_stage_leaves() {
+    let rows = Arc::new(MemoryRows::default());
+    let killed: Arc<Mutex<BTreeMap<&'static str, MemoryRows>>> = Arc::default();
 
-    // One operation run to its end, with the file copied at every stage.
+    // One operation run to its end, with the rows copied at every stage.
     let id = {
-        let fixture = Fixture::over(open(&path)).await;
+        let fixture = over_rows(&rows).await;
         let outbox = Arc::clone(fixture.wallet.outbox());
         let reached: Arc<Mutex<Vec<Stage>>> = Arc::default();
         {
-            let (path, killed, reached) = (path.clone(), killed.clone(), Arc::clone(&reached));
+            let (rows, killed, reached) =
+                (Arc::clone(&rows), Arc::clone(&killed), Arc::clone(&reached));
             outbox.on_stage(move |stage| {
-                copy_as_killed(&path, &killed.join(stage.name()));
+                killed
+                    .lock()
+                    .expect("copies")
+                    .insert(stage.name(), rows.snapshot());
                 reached.lock().expect("stages").push(stage);
             });
         }
@@ -710,8 +720,18 @@ async fn should_resume_from_the_file_what_a_kill_at_each_stage_leaves() {
     };
 
     for stage in Stage::ALL {
-        let restarted =
-            Fixture::over(open(&killed.join(stage.name()).join("pending.sqlite"))).await;
+        let copy = killed
+            .lock()
+            .expect("copies")
+            .remove(stage.name())
+            .expect("a copy at every stage");
+        // The loop's own first pass runs while the fixture is built, and
+        // would apply a known outcome before the test looks: the rows fail
+        // until the loop is stopped, so that pass reads nothing.
+        let copy = Arc::new(copy);
+        copy.fail_with(Some("the manager is starting"));
+        let restarted = over_rows(&copy).await;
+        copy.fail_with(None);
         let stores = restarted.persister.stored().len();
         let reads = Reads::in_block(77, 0);
         let listed = restarted.listed();
@@ -734,7 +754,7 @@ async fn should_resume_from_the_file_what_a_kill_at_each_stage_leaves() {
                 assert!(!restarted.gate_is_free(), "{stage:?}");
                 assert_eq!(listed[0].status, PendingOperationStatus::Dispatched);
             }
-            // The outcome is on disk and is not in the wallet's state.
+            // The outcome is stored and is not in the wallet's state.
             Stage::OutcomeKnown | Stage::Applied => {
                 let record = stored(restarted.store(), id);
                 assert_eq!(record.state, LANDED, "{stage:?}");

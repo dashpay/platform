@@ -90,19 +90,14 @@ final class PendingOperationsTests: XCTestCase {
         XCTAssertNil(PendingOperation.decode(row(status: PendingOperationStatusFFI(rawValue: 99))))
     }
 
-    func testShouldCarryTheReasonOfAnUnavailableStore() {
+    func testShouldNameEachPlaceAStoreKeepsItsRecords() {
         XCTAssertEqual(
-            PendingOperationStoreStatus.decode(PENDING_OPERATION_STORE_STATUS_FFI_IN_MEMORY, reason: nil),
-            .inMemory)
+            PendingOperationStoreStatus.decode(PENDING_OPERATION_STORE_STATUS_FFI_IN_MEMORY), .inMemory)
         XCTAssertEqual(
-            PendingOperationStoreStatus.decode(PENDING_OPERATION_STORE_STATUS_FFI_FILE, reason: nil),
-            .file)
+            PendingOperationStoreStatus.decode(PENDING_OPERATION_STORE_STATUS_FFI_FILE), .file)
         XCTAssertEqual(
-            PendingOperationStoreStatus.decode(
-                PENDING_OPERATION_STORE_STATUS_FFI_UNAVAILABLE, reason: "held by another manager"),
-            .unavailable(reason: "held by another manager"))
-        XCTAssertNil(PendingOperationStoreStatus.decode(
-            PendingOperationStoreStatusFFI(rawValue: 99), reason: nil))
+            PendingOperationStoreStatus.decode(PENDING_OPERATION_STORE_STATUS_FFI_HOST), .modelContainer)
+        XCTAssertNil(PendingOperationStoreStatus.decode(PendingOperationStoreStatusFFI(rawValue: 99)))
     }
 
     /// Codes 101 and 102 keep the id of the earlier operation as bytes, with
@@ -152,32 +147,6 @@ final class PendingOperationsTests: XCTestCase {
         guard case .pendingOperationNotAbandoned = PlatformWalletError(
             code: notAbandoned, message: "not acknowledged")
         else { return XCTFail("lost the typed abandon refusal") }
-    }
-
-    /// The directory is made per network, excluded from backups, and the
-    /// file inside it is not created by Swift: Rust opens it.
-    func testShouldPrepareOneBackupExcludedDirectoryPerNetwork() throws {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-
-        let testnet = try PlatformWalletManager.preparePendingOperationsFile(in: root, network: .testnet)
-        let mainnet = try PlatformWalletManager.preparePendingOperationsFile(in: root, network: .mainnet)
-        // Asking again changes nothing.
-        XCTAssertEqual(
-            try PlatformWalletManager.preparePendingOperationsFile(in: root, network: .testnet),
-            testnet)
-
-        XCTAssertEqual(testnet.lastPathComponent, "outbox.sqlite")
-        XCTAssertNotEqual(testnet.deletingLastPathComponent(), mainnet.deletingLastPathComponent())
-        XCTAssertEqual(
-            testnet.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent,
-            "PendingOperations")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: testnet.path))
-        let values = try testnet.deletingLastPathComponent()
-            .resourceValues(forKeys: [.isExcludedFromBackupKey, .isDirectoryKey])
-        XCTAssertEqual(values.isDirectory, true)
-        XCTAssertEqual(values.isExcludedFromBackup, true)
     }
 
     /// Without a configured manager nothing is read from Rust.

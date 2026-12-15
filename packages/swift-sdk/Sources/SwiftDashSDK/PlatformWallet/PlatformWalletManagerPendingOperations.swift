@@ -92,16 +92,16 @@ public enum PendingOperationStatus: Sendable, Equatable {
 
 /// Where a manager keeps its pending operations.
 public enum PendingOperationStoreStatus: Sendable, Equatable {
-    /// In memory, because the manager was configured without a file: a
-    /// restart forgets them.
+    /// In memory, because the manager was configured without a model
+    /// container: a restart forgets them.
     case inMemory
-    /// In the file the manager was configured with.
+    /// In a file Rust owns. No Swift configuration asks for one.
     case file
-    /// Nowhere: the file did not open, for `reason`. What needs the store is
-    /// refused before anything is signed
-    /// (`PlatformWalletError.pendingOperationStore`) until a manager is
-    /// configured that opens the file.
-    case unavailable(reason: String)
+    /// In the model container the manager was configured with
+    /// (`PersistentPendingOperation`). While a save there fails, what needs
+    /// the store is refused before anything is signed
+    /// (`PlatformWalletError.pendingOperationStore`).
+    case modelContainer
 }
 
 extension PendingOperation {
@@ -152,16 +152,14 @@ extension PendingOperation {
 }
 
 extension PendingOperationStoreStatus {
-    /// The Swift value of a native status and its reason.
+    /// The Swift value of a native status.
     nonisolated static func decode(
-        _ status: PendingOperationStoreStatusFFI,
-        reason: String?
+        _ status: PendingOperationStoreStatusFFI
     ) -> PendingOperationStoreStatus? {
         switch status {
         case PENDING_OPERATION_STORE_STATUS_FFI_IN_MEMORY: return .inMemory
         case PENDING_OPERATION_STORE_STATUS_FFI_FILE: return .file
-        case PENDING_OPERATION_STORE_STATUS_FFI_UNAVAILABLE:
-            return .unavailable(reason: reason ?? "")
+        case PENDING_OPERATION_STORE_STATUS_FFI_HOST: return .modelContainer
         default: return nil
         }
     }
@@ -199,78 +197,14 @@ extension PlatformWalletManager {
         lastResolvedPendingOperation = operation
     }
 
-    /// The file a host passes to `configure(sdk:modelContainer:pendingOperationsFile:)`
-    /// for `network`: `Application Support/PendingOperations/<network>/outbox.sqlite`,
-    /// one file per network.
-    ///
-    /// Creates the directory and sets two attributes on it before any file
-    /// exists in it, so the store's database, its write-ahead log and its
-    /// lock file are all created with them:
-    ///
-    /// - Protection `completeUntilFirstUserAuthentication`. The file holds
-    ///   signed state transitions and the ids of the wallet and the identity
-    ///   they belong to, and no key. The wallet re-sends and resolves
-    ///   operations while the app runs in the background, where a file
-    ///   protected with `complete` cannot be opened once the device locks.
-    /// - Excluded from backups. A record describes an operation in flight on
-    ///   this device when the backup was taken. Restored later, or onto
-    ///   another device, it is stale: the wallet would send again bytes that
-    ///   settled long ago and hold their addresses until it had resolved
-    ///   them. Without the file the wallet's ordinary sync still shows what
-    ///   such an operation did.
-    public nonisolated static func preparePendingOperationsFile(
-        network: Network,
-        fileManager: FileManager = .default
-    ) throws -> URL {
-        let support = try fileManager.url(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: true
-        )
-        return try preparePendingOperationsFile(
-            in: support, network: network, fileManager: fileManager)
-    }
-
-    /// `preparePendingOperationsFile(network:fileManager:)` under `root`
-    /// instead of Application Support.
-    public nonisolated static func preparePendingOperationsFile(
-        in root: URL,
-        network: Network,
-        fileManager: FileManager = .default
-    ) throws -> URL {
-        var directory = root
-            .appendingPathComponent("PendingOperations", isDirectory: true)
-            .appendingPathComponent(network.networkName, isDirectory: true)
-        try fileManager.createDirectory(
-            at: directory,
-            withIntermediateDirectories: true,
-            attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
-        )
-        // The directory may predate this call with other attributes.
-        try fileManager.setAttributes(
-            [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
-            ofItemAtPath: directory.path
-        )
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try directory.setResourceValues(values)
-        return directory.appendingPathComponent("outbox.sqlite", isDirectory: false)
-    }
-
     /// Where this manager keeps its pending operations.
     public func pendingOperationStoreStatus() throws -> PendingOperationStoreStatus {
         guard isConfigured, handle != NULL_HANDLE else {
             throw PlatformWalletError.invalidHandle("PlatformWalletManager not configured")
         }
         var status = PENDING_OPERATION_STORE_STATUS_FFI_IN_MEMORY
-        var reasonPointer: UnsafeMutablePointer<CChar>?
-        try platform_wallet_manager_pending_operation_store_status(
-            handle, &status, &reasonPointer
-        ).check()
-        defer { platform_wallet_string_free(reasonPointer) }
-        let reason = reasonPointer.map { String(cString: $0) }
-        guard let decoded = PendingOperationStoreStatus.decode(status, reason: reason) else {
+        try platform_wallet_manager_pending_operation_store_status(handle, &status).check()
+        guard let decoded = PendingOperationStoreStatus.decode(status) else {
             throw PlatformWalletError.deserialization("Unknown pending operation store status")
         }
         return decoded

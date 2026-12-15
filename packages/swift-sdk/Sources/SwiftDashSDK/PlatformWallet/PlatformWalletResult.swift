@@ -476,8 +476,7 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// executed. Nothing new was signed or sent. The message is JSON
     /// (`operationId`); the typed case decodes it.
     case errorEarlierOperationExecuted = 102
-    /// The store of pending operations could not be used, or is unavailable
-    /// because its file did not open when the manager was configured.
+    /// The store of pending operations could not be read or written.
     /// Nothing was signed or sent.
     case errorPendingOperationStore = 103
     /// A pending operation was not given up on; nothing was changed.
@@ -1004,11 +1003,9 @@ public enum PlatformWalletError: LocalizedError {
     /// new was signed or sent, and the wallet's state now shows the earlier
     /// result. The same request made again is a new operation.
     case earlierOperationExecuted(operationId: Data, payment: PlatformPaymentClass? = nil)
-    /// The store of pending operations could not be read or written, or is
-    /// unavailable because its file did not open when the manager was
-    /// configured (code 103; `PlatformWalletManager.pendingOperationStoreStatus()`
-    /// says which). Nothing was signed or sent. A manager configured anew
-    /// opens the file again.
+    /// The store of pending operations could not be read or written (code
+    /// 103); the message carries the reason. Nothing was signed or sent. The
+    /// same request works again once the store does.
     case pendingOperationStore(String, payment: PlatformPaymentClass? = nil)
     /// A pending operation was not given up on (code 104): the wallet holds
     /// no such open operation, it is not one that can be given up on, or

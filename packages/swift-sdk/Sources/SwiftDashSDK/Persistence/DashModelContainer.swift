@@ -98,7 +98,9 @@ public enum DashModelContainer {
             PersistentPrivateContactRequestsPosition.self,
             PersistentPrivateShieldedAddress.self,
             PersistentLockedOutpoint.self,
-            PersistentDashpayPaymentAddresses.self
+            PersistentDashpayPaymentAddresses.self,
+            PersistentPendingOperation.self,
+            PersistentPendingOperationGate.self
         ]
     }
 
@@ -422,6 +424,9 @@ public enum DashSchemaV5: VersionedSchema {
 /// contact's outbound payment account was built from
 /// (`externalAccountReference`). Every one of these columns is optional, so
 /// a lightweight migration preserves every existing row.
+/// The wallet's pending operations are two entities of their own
+/// (`PersistentPendingOperation`, `PersistentPendingOperationGate`), added
+/// empty.
 public enum DashSchemaV6: VersionedSchema {
     public static var versionIdentifier: Schema.Version { Schema.Version(6, 0, 0) }
     public static var models: [any PersistentModel.Type] { DashModelContainer.modelTypes }

@@ -7457,6 +7457,21 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     backgroundContext.delete(row)
                 }
 
+                // Pending operations carry the same explicit network key.
+                // Rust removes them when it removes the wallet; this covers
+                // a wallet deleted while no manager has it loaded.
+                let pendingOperations: FetchDescriptor<PersistentPendingOperation>
+                if let raw = metadataNetwork?.rawValue {
+                    pendingOperations = FetchDescriptor(predicate: #Predicate {
+                        $0.walletId == walletId && $0.networkRaw == raw
+                    })
+                } else {
+                    pendingOperations = FetchDescriptor(predicate: #Predicate { $0.walletId == walletId })
+                }
+                for row in try backgroundContext.fetch(pendingOperations)
+                    where !claimedNetworks.contains(row.networkRaw) {
+                    backgroundContext.delete(row)
+                }
                 if let walletRow = walletRow {
                     // Wallet → identities is `.nullify`; this delete
                     // path cascades them explicitly.

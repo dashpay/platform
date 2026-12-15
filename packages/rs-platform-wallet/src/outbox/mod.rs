@@ -25,11 +25,13 @@
     )
 )]
 
+pub mod conformance;
 pub(crate) mod crash_point;
 pub(crate) mod kind;
 pub(crate) mod policy;
 pub(crate) mod record;
 pub(crate) mod resolve;
+pub mod row;
 pub(crate) mod sqlite_store;
 pub(crate) mod store;
 #[cfg(test)]
@@ -54,10 +56,9 @@ use self::record::{
     Attempt, DispatchState, Gate, IntentKey, NewOperation, OperationId, OperationState,
     OperationSummary, PendingOperation,
 };
+use self::row::{HostOutboxStore, OperationRowStore};
 use self::sqlite_store::SqliteOutboxStore;
-use self::store::{
-    InMemoryOutboxStore, InsertOutcome, OutboxStore, OutboxStoreError, UnavailableOutboxStore,
-};
+use self::store::{InMemoryOutboxStore, InsertOutcome, OutboxStore, OutboxStoreError};
 use self::view::{PendingOperationInfo, PendingOperationStoreStatus};
 use crate::broadcast_outcome::{
     broadcast_tracking_delivery_checked, BroadcastDelivery, DispatchStopped,
@@ -75,7 +76,8 @@ pub(crate) fn now() -> u64 {
 /// Where a wallet manager keeps the operations it sent and does not know the
 /// outcome of.
 ///
-/// [`Self::in_memory`] forgets them when the process ends.
+/// [`Self::in_memory`] forgets them when the process ends. [`Self::host`]
+/// keeps them in the host's own storage.
 /// [`Self::open_path`] keeps them in a file, so an operation interrupted by
 /// a restart is still known after it.
 pub struct PendingOperationStore(pub(crate) Arc<dyn OutboxStore>);
@@ -103,26 +105,14 @@ impl PendingOperationStore {
             .map_err(PendingOperationStoreError)
     }
 
-    /// [`Self::open_path`], or, when the file does not open, a store that is
-    /// unavailable for that reason ([`Self::unavailable`]).
+    /// A store that keeps its records as rows in a host's own storage.
     ///
-    /// For a host that must still build its manager when this side file is
-    /// damaged or held by another manager: the wallets load, sync and
-    /// receive, and what needs the store is refused until a manager is built
-    /// that opens the file. The manager reports which of the two it got
-    /// ([`PendingOperationStoreStatus`]).
-    pub fn open_path_or_unavailable(path: impl AsRef<Path>, network: Network) -> Self {
-        Self::open_path(path, network).unwrap_or_else(|error| {
-            tracing::error!(%error, "the pending operation store could not be opened");
-            Self::unavailable(error.to_string())
-        })
-    }
-
-    /// A store that keeps nothing and refuses everything, because of
-    /// `reason`. Never a store in memory under another name: an operation
-    /// that would be recorded is refused before it is signed.
-    pub fn unavailable(reason: impl Into<String>) -> Self {
-        Self(Arc::new(UnavailableOutboxStore::new(reason.into())))
+    /// The host stores and returns rows and decides nothing about them
+    /// ([`OperationRowStore`] states what it must guarantee). A call the
+    /// host fails refuses the operation that needed it, before anything is
+    /// signed; nothing is kept in memory in the host's place.
+    pub fn host(rows: Arc<dyn OperationRowStore>) -> Self {
+        Self(Arc::new(HostOutboxStore::new(rows)))
     }
 }
 
