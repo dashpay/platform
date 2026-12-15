@@ -1229,6 +1229,46 @@ async fn should_judge_an_exchange_written_to_the_writer_by_its_keys_as_read_now(
     assert_eq!(crypto.signatures(), 0);
 }
 
+/// The reader keeps an exchange only with its secret wrapped under a key the host's secure
+/// store holds. While that store is locked it leaves the exchange for later, and a send cannot
+/// know what the exchange is: refused as locked, which unlocking gets past and a retry does
+/// not. Unlocked, the exchange is kept and the send is refused for it.
+#[tokio::test]
+async fn should_not_send_while_an_exchange_cannot_be_kept_for_a_locked_store() {
+    let alice = Party::new(0xA0, &[(5, 0x45)]);
+    let carol = Party::new(0xC0, &[(5, 0x49)]);
+    let (wallet, _) = wallet_of(&[&alice]).await;
+    let crypto = WriterCrypto::of(&[&alice]);
+    let mut source = TestSource::new(&[&alice, &carol]);
+    source.append_exchange(&carol.write_to(&alice, 5, 1));
+    let now = APPENDED_AT + 1;
+
+    crypto.reader.store().locked = true;
+    let locked = may_write(&wallet, &source, &crypto, &alice, &carol, now)
+        .await
+        .expect_err("the exchange carol wrote cannot be kept");
+    assert!(
+        matches!(locked, PlatformWalletError::WalletLocked),
+        "{locked:?}"
+    );
+    assert_eq!(locked.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(!locked.is_retryable());
+    assert!(book_of(&wallet, &alice.id).await.exchanges().is_empty());
+
+    crypto.reader.store().locked = false;
+    let established = may_write(&wallet, &source, &crypto, &alice, &carol, now)
+        .await
+        .expect_err("carol's exchange is kept now");
+    assert!(
+        matches!(
+            established,
+            PlatformWalletError::KeyExchangeAlreadyEstablished { .. }
+        ),
+        "{established:?}"
+    );
+    assert_eq!(crypto.signatures(), 0);
+}
+
 /// A host spawns a send, so the futures of its steps must be `Send`: the encapsulation's
 /// randomness and the signer's answers are held across awaits.
 #[tokio::test]

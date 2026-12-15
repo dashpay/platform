@@ -462,7 +462,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// **The reading is trusted only when it is at its end**, else the send is refused
     /// ([`PlatformWalletError::KeyExchangeScanBehind`], retryable), never let through:
     ///
-    /// - The reader left no entry for a later sync.
+    /// - The reader left no entry for a later sync. One it left because the host's secure
+    ///   store did not give the key an exchange's secret is wrapped under refuses the send as
+    ///   [`PlatformWalletError::WalletLocked`] instead, which no retry gets past.
     /// - `identities` gives the count of every bucket, proved, and every one of the writer's
     ///   31 buckets is read up to its count. A page that came back short of a count, from a
     ///   node behind the one that counted, shows here.
@@ -508,6 +510,12 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .sync_key_exchanges_from(exchanges, crypto)
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
+        // An exchange the reader opened and could not keep, because the host's secure store
+        // did not give the key its secret is wrapped under: the device is locked. Trying
+        // again does not get past it, unlocking does
+        if report.wrapping_key_unavailable {
+            return Err(PlatformWalletError::WalletLocked);
+        }
         if report.deferred_entries > 0 {
             return Err(PlatformWalletError::KeyExchangeScanBehind {
                 entries_left: report.deferred_entries,
