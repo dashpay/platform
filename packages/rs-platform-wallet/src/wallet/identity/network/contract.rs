@@ -1336,48 +1336,6 @@ fn merge_map_section(
     Ok(())
 }
 
-/// Assemble the `config` block for a data-contract serialization-format
-/// payload, tagged with the protocol-required `$formatVersion`.
-///
-/// `DataContractConfig` is itself a `#[serde(tag = "$formatVersion")]`
-/// enum; the Swift form-builder shape sends a bare flags dict (e.g.
-/// `{"canBeDeleted": true}`) or omits config entirely. We tag the dict
-/// with a config version so the tagged-enum dispatch picks a variant the
-/// network will accept — since protocol v12 the network rejects a V0
-/// config, so the tag follows the running `PlatformVersion` (1 on v12)
-/// rather than a hardcoded "0". `DataContractConfigV1` is
-/// `#[serde(rename_all = "camelCase", default)]`, so a flags-only (or
-/// empty) dict deserializes into a valid V1 — every field, including
-/// `sized_integer_types: true`, has a serde default.
-///
-/// The `$formatVersion` insert is an **unconditional overwrite**: any
-/// caller-supplied wire-level `$formatVersion` inside `config_json` is
-/// replaced. This is deliberate — the helper's contract is to always
-/// emit a network-acceptable version tag, no caller in this codebase
-/// sets the wire-level tag (the whole point of the helper is to abstract
-/// it), and honoring a caller-supplied "0" on v12+ would only earn a
-/// network rejection.
-///
-/// The tag is the version dpp reads a config without a format version as
-/// at `platform_version` (`DataContractConfig::version_to_read`): the
-/// version's default, or the config version carrying shared roles for a
-/// config declaring `roles` where the version admits one. Where it does
-/// not, the config is refused here. The config itself is checked when the
-/// assembled contract format is parsed.
-///
-/// Inputs:
-///   - `None` / empty `config_json` -> empty map, then the version tag.
-///   - `Some(object)` -> that object's fields preserved, then the tag.
-///   - `Some(non-object)` (array / string / number) ->
-///     `PlatformWalletError::InvalidIdentityData`.
-#[cfg(test)]
-fn build_config_object(
-    config_json: Option<&str>,
-    platform_version: &PlatformVersion,
-) -> Result<serde_json::Map<String, serde_json::Value>, PlatformWalletError> {
-    tag_config_object(parse_config_object(config_json)?, platform_version)
-}
-
 /// The caller's `config_json` as a JSON object, its fields in the caller's order: the first
 /// half of the assembly `build_config_object` describes, which reads no protocol version.
 /// [`tag_config_object`] writes the `$formatVersion` over any the caller gave, in its place.
