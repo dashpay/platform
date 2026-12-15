@@ -4286,10 +4286,13 @@ impl PlatformWallet {
     /// In order, each step refusing before the next:
     ///
     /// 1. The wallet is the one this handle was taken for
-    ///    ([`PlatformWalletError::WalletRemovedBeforeSend`]), `account` has
-    ///    unspent notes ([`PlatformWalletError::KeyExchangeNoShieldedFunds`],
-    ///    before any key is read), and the wallet holds the writer with an
-    ///    identity index.
+    ///    ([`PlatformWalletError::WalletRemovedBeforeSend`]) and is bound to
+    ///    `coordinator` ([`PlatformWalletError::ShieldedNotBound`]); it has
+    ///    viewing keys for `account`
+    ///    ([`PlatformWalletError::AccountNotFound`]: a balance not known is
+    ///    never taken for zero) and the account has unspent notes
+    ///    ([`PlatformWalletError::KeyExchangeNoShieldedFunds`], before any key
+    ///    is read); and the wallet holds the writer with an identity index.
     /// 2. No exchange between the two is paid for and unconfirmed
     ///    ([`PlatformWalletError::KeyExchangePending`]), read from the
     ///    wallet's saved spends, whichever of the two wrote it. Saved spends
@@ -4455,12 +4458,17 @@ impl PlatformWallet {
                 self.wallet_id,
             )));
         }
+        self.ensure_shielded_bound_on(coordinator)?;
         let balance = self
             .shielded_balances(coordinator)
             .await?
             .get(&account)
             .copied()
-            .unwrap_or(0);
+            .ok_or_else(|| {
+                PlatformWalletError::AccountNotFound(format!(
+                    "shielded account {account} has no viewing keys in this wallet"
+                ))
+            })?;
         if balance == 0 {
             return Err(PlatformWalletError::KeyExchangeNoShieldedFunds { account });
         }

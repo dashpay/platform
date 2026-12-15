@@ -691,8 +691,16 @@ pub fn key_exchange_buckets_to_scan(
     recovery_secret: &[u8; 32],
     identity_id: &Identifier,
 ) -> Vec<u8> {
-    let row = platform_encryption::key_exchange_row(recovery_secret, identity_id.as_bytes());
-    let column = platform_encryption::key_exchange_column(identity_id.as_bytes());
+    key_exchange_buckets_of(
+        platform_encryption::key_exchange_row(recovery_secret, identity_id.as_bytes()),
+        platform_encryption::key_exchange_column(identity_id.as_bytes()),
+    )
+}
+
+/// [`key_exchange_buckets_to_scan`] of an identity whose private `row` and `column` are known:
+/// for a signer that computes the row from the recovery secret it keeps, and hands out only the
+/// row. The 31 buckets in ascending order.
+pub fn key_exchange_buckets_of(row: u8, column: u8) -> Vec<u8> {
     let mut buckets: Vec<u8> = (0..16u8)
         .map(|other_row| platform_encryption::key_exchange_bucket(other_row, column))
         .chain(

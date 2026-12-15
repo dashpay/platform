@@ -39,7 +39,7 @@ pub struct KeyExchangeRecord {
 
 /// A kept exchange's secret, wrapped again under the wallet's current wrapping key because the
 /// wrap kept no longer opened (the host's wrapping key was replaced).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct KeyExchangeRewrap {
     /// The wallet identity that keeps the exchange.
@@ -50,6 +50,16 @@ pub struct KeyExchangeRewrap {
     pub exchange_id: [u8; 32],
     /// The secret, wrapped under the current wrapping key.
     pub wrapped_secret: WrappedKeyExchangeSecret,
+}
+
+// The id links every use of the exchange, so it is not printed, nor the wrap bound to it
+impl std::fmt::Debug for KeyExchangeRewrap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KeyExchangeRewrap")
+            .field("owner_id", &self.owner_id)
+            .field("initiator_id", &self.initiator_id)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Key exchange deltas: cursors that moved, exchanges that were opened, and secrets wrapped

@@ -973,17 +973,18 @@ impl crate::KeyExchangeWriterCryptoProvider for UnreachableKeyExchangeCrypto {
     }
 }
 
-/// Write a key exchange from `wallet`'s account 0, from `initiator`.
-async fn send_key_exchange_from(
+/// Write a key exchange from `wallet`'s `account`, from `initiator`.
+async fn send_key_exchange_as(
     wallet: &PlatformWallet,
     coordinator: &Arc<NetworkShieldedCoordinator>,
+    account: u32,
     initiator: [u8; 32],
 ) -> Result<crate::KeyExchangeSendOutcome, PlatformWalletError> {
     wallet
         .send_key_exchange(
             coordinator,
             &SEED,
-            0,
+            account,
             &Identifier::from(initiator),
             &Identifier::from([0xB2; 32]),
             &UnreachableKeyExchangeCrypto,
@@ -992,13 +993,23 @@ async fn send_key_exchange_from(
         .await
 }
 
+/// Write a key exchange from `wallet`'s `account`, from an identity the
+/// wallet does not hold.
+async fn send_key_exchange_from(
+    wallet: &PlatformWallet,
+    coordinator: &Arc<NetworkShieldedCoordinator>,
+    account: u32,
+) -> Result<crate::KeyExchangeSendOutcome, PlatformWalletError> {
+    send_key_exchange_as(wallet, coordinator, account, [0xA2; 32]).await
+}
+
 /// Write a key exchange from `wallet`'s account 0, from an identity the
 /// wallet does not hold.
 async fn send_key_exchange(
     wallet: &PlatformWallet,
     coordinator: &Arc<NetworkShieldedCoordinator>,
 ) -> Result<crate::KeyExchangeSendOutcome, PlatformWalletError> {
-    send_key_exchange_from(wallet, coordinator, [0xA2; 32]).await
+    send_key_exchange_from(wallet, coordinator, 0).await
 }
 
 /// An account with no notes is refused with its own error, before
@@ -1061,7 +1072,7 @@ async fn should_refuse_a_funded_key_exchange_the_wallet_cannot_write_before_any_
     );
     assert_eq!(refused.payment_delivery(), crate::PaymentDelivery::NotSent);
 
-    let refused = send_key_exchange_from(&wallet, &coordinator, [0xB2; 32])
+    let refused = send_key_exchange_as(&wallet, &coordinator, 0, [0xB2; 32])
         .await
         .expect_err("an exchange is between two identities");
     assert!(
@@ -1071,6 +1082,34 @@ async fn should_refuse_a_funded_key_exchange_the_wallet_cannot_write_before_any_
     assert_eq!(refused.payment_delivery(), crate::PaymentDelivery::NotSent);
     assert!(!refused.is_retryable());
     assert!(!coordinator.has_admitted_operation());
+}
+
+/// A balance that is not known is never taken for zero: a wallet not bound to the coordinator
+/// is refused as not bound, and an account it has no viewing keys for as not found, neither as
+/// an account without funds.
+#[tokio::test]
+async fn should_not_take_an_unknown_balance_for_an_unfunded_account() {
+    let dir = tempfile::tempdir().expect("temporary shielded store");
+    let coordinator = coordinator_at(dir.path());
+    let (_manager, unbound) = manager_with_wallet().await;
+    let refused = send_key_exchange(&unbound, &coordinator)
+        .await
+        .expect_err("not bound");
+    assert!(
+        matches!(refused, PlatformWalletError::ShieldedNotBound),
+        "{refused:?}"
+    );
+
+    let other_dir = tempfile::tempdir().expect("temporary shielded store");
+    let (_manager, wallet, coordinator) = manager_with_bound_wallet(other_dir.path()).await;
+    let refused = send_key_exchange_from(&wallet, &coordinator, 7)
+        .await
+        .expect_err("no viewing keys for account 7");
+    assert!(
+        matches!(refused, PlatformWalletError::AccountNotFound(_)),
+        "{refused:?}"
+    );
+    assert_eq!(refused.payment_delivery(), crate::PaymentDelivery::NotSent);
 }
 
 /// A handle to a removed wallet writes no key exchange.

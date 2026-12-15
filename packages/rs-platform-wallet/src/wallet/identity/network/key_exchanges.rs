@@ -44,17 +44,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dash_sdk::platform::key_exchange::{
-    key_exchange_recipient_key, open_key_exchange_as_recipient_with, open_key_exchange_with_secret,
-    KeyExchangeCheck, KeyExchangeEntry, KeyExchangePage, ProvedKeys, RecipientDecapsulation,
-    RecipientOpening, UnverifiedKeyExchange,
+    key_exchange_buckets_of, key_exchange_recipient_key, open_key_exchange_as_recipient_with,
+    open_key_exchange_with_secret, KeyExchangeCheck, KeyExchangeEntry, KeyExchangePage, ProvedKeys,
+    RecipientDecapsulation, RecipientOpening, UnverifiedKeyExchange,
 };
 use dash_sdk::platform::proved_identity::ProvedIdentity;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::{Identity, IdentityPublicKey, KeyID};
 use dpp::prelude::{Identifier, TimestampMillis};
 use platform_encryption::{
-    key_exchange_bucket, key_exchange_column, key_exchange_entry_parts, key_exchange_id,
-    KEY_EXCHANGE_BUCKETS, KEY_EXCHANGE_KEM_CIPHERTEXT_LEN, KEY_EXCHANGE_SHARED_SECRET_LEN,
+    key_exchange_column, key_exchange_entry_parts, key_exchange_id, KEY_EXCHANGE_BUCKETS,
+    KEY_EXCHANGE_KEM_CIPHERTEXT_LEN, KEY_EXCHANGE_SHARED_SECRET_LEN,
 };
 use zeroize::Zeroizing;
 
@@ -151,14 +151,16 @@ pub trait KeyExchangeCryptoProvider {
     /// The wallet's key exchange wrapping key, from the host's secure store: the key,
     /// [`KeyExchangeWrappingKey::NotFound`] when the store holds none, or
     /// [`KeyExchangeWrappingKey::Locked`] when it cannot be read now. An error for any other
-    /// failure of the store.
+    /// failure of the store, which the sync and `key_exchange_secret` return as it is.
     async fn key_exchange_wrapping_key(
         &self,
     ) -> Result<KeyExchangeWrappingKey, PlatformWalletError>;
 
     /// Has the host's secure store keep `key` as the wallet's key exchange wrapping key, a new
     /// random key the wallet made because the store held none. An error when the store did not
-    /// keep it: then nothing is wrapped with it.
+    /// keep it, then nothing is wrapped with it: [`PlatformWalletError::WalletLocked`] when the
+    /// store is locked (the sync leaves the entry for later), any other its own failure (the
+    /// sync and `key_exchange_secret` return it).
     async fn store_key_exchange_wrapping_key(
         &self,
         key: &[u8; KEY_EXCHANGE_WRAPPING_KEY_LEN],
@@ -231,8 +233,11 @@ pub struct KeyExchangeSyncReport {
     /// could not be wrapped (see `wrapping_key_unavailable`). Their bucket's cursor stops at
     /// the first such entry, so the next sync reads it again.
     pub deferred_entries: u64,
-    /// Whether an exchange was left for later because the host's secure store could not give
-    /// the wrapping key (a locked device), or did not keep a new one.
+    /// Whether an exchange was left for later because the host's secure store was locked: it
+    /// answered locked to reading the wrapping key or to keeping a new one, or the host locked
+    /// the wallet while it answered. Any other failure of the store, a new key it failed to
+    /// keep among them, ends the sync with that error instead, and no cursor moves past the
+    /// entries it could not keep.
     pub wrapping_key_unavailable: bool,
     /// Per bucket, the entries this sync's proved count holds past where the bucket's cursor
     /// ended because a page came back empty below that count: a node behind the one that
@@ -343,14 +348,10 @@ impl Reader {
     }
 }
 
-/// The buckets an identity reads: its column (16 buckets) and its row (16), 31 in all, as
-/// `dash_sdk::platform::key_exchange::key_exchange_buckets_to_scan` gives them, from the row
-/// the signer computed.
+/// The buckets an identity reads: its column (16 buckets) and its row (16), 31 in all, the
+/// SDK's rule (`key_exchange_buckets_of`) for the row the signer computed.
 pub(crate) fn identity_buckets(row: u8, column: u8) -> BTreeSet<u8> {
-    (0..16u8)
-        .map(|other_row| key_exchange_bucket(other_row, column))
-        .chain((0..16u8).map(|other_column| key_exchange_bucket(row, other_column)))
-        .collect()
+    key_exchange_buckets_of(row, column).into_iter().collect()
 }
 
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
@@ -541,7 +542,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             let wm = self.wallet_manager.read().await;
             let info = self.current_wallet_info(&wm)?;
             info.identity_manager
-                .managed_identities()
+                .wallet_managed_identities(&self.wallet_id)
                 .filter_map(|managed| {
                     managed.identity_index.map(|index| {
                         (
@@ -715,7 +716,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         let info = self.current_wallet_info(&wm)?;
         let Some(book) = info
             .identity_manager
-            .managed_identity(owner_id)
+            .wallet_identity(&self.wallet_id, owner_id)
             .map(|managed| managed.key_exchanges())
         else {
             return Ok(false);
@@ -723,51 +724,75 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         Ok(book.exchange(initiator_id, exchange_id).is_some())
     }
 
-    /// Applies one processed page to the identities' books and persists it.
+    /// Persists one processed page, then applies it to the identities' books: what it holds of
+    /// identities this wallet still holds, under the manager's lock, so an identity removed while
+    /// the page was read takes nothing and its removal is ordered against the store. The page
+    /// is known to be on the host before any cursor moves, so a cursor never runs ahead of the
+    /// exchanges kept behind it, after a restart included. When it is not, the error is
+    /// returned and nothing moves: the next sync reads the page again.
     async fn keep_key_exchange_page(
         &self,
         changeset: KeyExchangeChangeSet,
     ) -> Result<(), PlatformWalletError> {
-        {
-            let mut wm = self.wallet_manager.write().await;
-            let info = self.current_wallet_info_mut(&mut wm)?;
-            for cursor in &changeset.cursors {
-                if let Some(managed) = info
-                    .identity_manager
-                    .managed_identity_mut(&cursor.identity_id)
-                {
-                    managed
-                        .key_exchanges_mut()
-                        .advance(cursor.bucket, cursor.next_position);
-                }
-            }
-            for record in &changeset.exchanges {
-                if let Some(managed) = info.identity_manager.managed_identity_mut(&record.owner_id)
-                {
-                    managed.key_exchanges_mut().record(record.exchange.clone());
-                }
-            }
-            for rewrap in &changeset.rewrapped {
-                if let Some(managed) = info.identity_manager.managed_identity_mut(&rewrap.owner_id)
-                {
-                    managed.key_exchanges_mut().rewrap(
-                        &rewrap.initiator_id,
-                        &rewrap.exchange_id,
-                        rewrap.wrapped_secret.clone(),
-                    );
-                }
-            }
-        }
+        let mut wm = self.wallet_manager.write().await;
+        let info = self.current_wallet_info_mut(&mut wm)?;
+        let identities = &info.identity_manager;
+        let held = |id: &Identifier| identities.wallet_identity(&self.wallet_id, id).is_some();
+        let changeset = KeyExchangeChangeSet {
+            cursors: changeset
+                .cursors
+                .into_iter()
+                .filter(|cursor| held(&cursor.identity_id))
+                .collect(),
+            exchanges: changeset
+                .exchanges
+                .into_iter()
+                .filter(|record| held(&record.owner_id))
+                .collect(),
+            rewrapped: changeset
+                .rewrapped
+                .into_iter()
+                .filter(|rewrap| held(&rewrap.owner_id))
+                .collect(),
+        };
         if changeset.is_empty() {
             return Ok(());
         }
-        if let Err(e) = self.persister.store(PlatformWalletChangeSet {
-            key_exchanges: Some(changeset),
-            ..Default::default()
-        }) {
-            // The book moved in memory; a restart reads these pages again and opens the same
-            // exchanges (and a rewrap not stored is made again), so nothing is lost.
-            tracing::warn!(error = %e, "failed to persist key exchanges; they are read again");
+        self.persister
+            .store_durably(PlatformWalletChangeSet {
+                key_exchanges: Some(changeset.clone()),
+                ..Default::default()
+            })
+            .map_err(|not_durable| self.persister.classify_not_durable(not_durable))?;
+        for cursor in &changeset.cursors {
+            if let Some(managed) = info
+                .identity_manager
+                .wallet_identity_mut(&self.wallet_id, &cursor.identity_id)
+            {
+                managed
+                    .key_exchanges_mut()
+                    .advance(cursor.bucket, cursor.next_position);
+            }
+        }
+        for record in &changeset.exchanges {
+            if let Some(managed) = info
+                .identity_manager
+                .wallet_identity_mut(&self.wallet_id, &record.owner_id)
+            {
+                managed.key_exchanges_mut().record(record.exchange.clone());
+            }
+        }
+        for rewrap in &changeset.rewrapped {
+            if let Some(managed) = info
+                .identity_manager
+                .wallet_identity_mut(&self.wallet_id, &rewrap.owner_id)
+            {
+                managed.key_exchanges_mut().rewrap(
+                    &rewrap.initiator_id,
+                    &rewrap.exchange_id,
+                    rewrap.wrapped_secret.clone(),
+                );
+            }
         }
         Ok(())
     }
@@ -791,7 +816,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         let info = self.current_wallet_info(&wm)?;
         let owner = info
             .identity_manager
-            .managed_identity(owner_id)
+            .wallet_identity(&self.wallet_id, owner_id)
             .ok_or(PlatformWalletError::IdentityNotFound(*owner_id))?;
         let counterparty_id = counterparty.id();
         let mut candidates: Vec<&StoredKeyExchange> = owner
@@ -861,7 +886,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             let info = self.current_wallet_info(&wm)?;
             let owner = info
                 .identity_manager
-                .managed_identity(owner_id)
+                .wallet_identity(&self.wallet_id, owner_id)
                 .ok_or(PlatformWalletError::IdentityNotFound(*owner_id))?;
             let identity_index = owner
                 .identity_index
@@ -897,19 +922,54 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             bucket: exchange.bucket,
             position: exchange.position,
         };
+        // Not knowing is never a failure to reopen: a node behind the exchange's block, or a key
+        // this wallet has not read yet, is read again later, as the sync reads it again
+        let read_later = |what: String| {
+            PlatformWalletError::Sdk(dash_sdk::Error::Generic(format!(
+                "the key exchange of identity {owner_id} at position {} of bucket {}: {what}; \
+                 read it again later",
+                exchange.position, exchange.bucket
+            )))
+        };
         self.verify_seed_binds(crypto).await?;
         let page = source.page(exchange.bucket, exchange.position).await?;
-        let entry = page
-            .entries
-            .first()
-            .filter(|entry| entry.position == exchange.position)
-            .ok_or_else(not_reopened)?;
+        let entry = match page.entries.first() {
+            Some(entry) if entry.position == exchange.position => entry,
+            Some(_) => return Err(not_reopened()),
+            None => {
+                return Err(read_later(
+                    "the node serving the page is behind its block".to_string(),
+                ))
+            }
+        };
         let secret = if exchange.is_initiated_by(owner_id) {
             crypto
                 .open_key_exchange_recovery(identity_index, &entry.data)
                 .await?
         } else {
-            let key = key.ok_or_else(not_reopened)?;
+            // A key registered from another device since the wallet last read the identity: the
+            // sync opened the exchange with the identity as proved, so it is read that way too
+            let key = match key {
+                Some(key) => key,
+                None => {
+                    let proved = source.identity(*owner_id).await?;
+                    if proved.proved_at_height < exchange.block_height {
+                        return Err(read_later(format!(
+                            "the identity is proved at height {}, before the exchange's block",
+                            proved.proved_at_height
+                        )));
+                    }
+                    proved
+                        .identity
+                        .and_then(|identity| {
+                            identity
+                                .public_keys()
+                                .get(&exchange.recipient_key_id)
+                                .cloned()
+                        })
+                        .ok_or_else(not_reopened)?
+                }
+            };
             let kem_ciphertext = *key_exchange_entry_parts(&entry.data)
                 .map_err(|_| not_reopened())?
                 .kem_ciphertext;
@@ -932,16 +992,21 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             &exchange.exchange_id,
             &secret,
         )?;
-        self.keep_key_exchange_page(KeyExchangeChangeSet {
-            rewrapped: vec![KeyExchangeRewrap {
-                owner_id: *owner_id,
-                initiator_id: exchange.initiator_id,
-                exchange_id: exchange.exchange_id,
-                wrapped_secret,
-            }],
-            ..Default::default()
-        })
-        .await?;
+        // The rewrap is a copy: one not stored is made again by the next use
+        if let Err(e) = self
+            .keep_key_exchange_page(KeyExchangeChangeSet {
+                rewrapped: vec![KeyExchangeRewrap {
+                    owner_id: *owner_id,
+                    initiator_id: exchange.initiator_id,
+                    exchange_id: exchange.exchange_id,
+                    wrapped_secret,
+                }],
+                ..Default::default()
+            })
+            .await
+        {
+            tracing::warn!(error = %e, "a key exchange secret wrapped again was not stored");
+        }
         Ok(secret)
     }
 
@@ -954,8 +1019,11 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
 
     /// The wrapping key for this session: the one held, or the one the host's secure store
     /// gives through `crypto`, or, when the store holds none, a new random one the store has
-    /// kept. `None` when the store is locked or did not keep the new key: then nothing is
-    /// wrapped or unwrapped. The caller has checked that `crypto` resolves this wallet's seed.
+    /// kept. `None` when the store is locked (it answers locked to the read or to keeping a new
+    /// key), or when the host locked the wallet while the store answered: then nothing is
+    /// wrapped or unwrapped. Any other failure of the store is its error. One caller asks the
+    /// store at a time, so two first uses never make two keys. The caller has checked that
+    /// `crypto` resolves this wallet's seed.
     async fn key_exchange_wrapping_key_from<C>(
         &self,
         crypto: &C,
@@ -966,23 +1034,29 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         if let Some(key) = self.generation.key_exchange_wrapping_key() {
             return Ok(Some(key));
         }
+        let _acquiring = self.generation.acquire_key_exchange_wrapping_key().await;
+        if let Some(key) = self.generation.key_exchange_wrapping_key() {
+            return Ok(Some(key));
+        }
+        let epoch = self.generation.key_exchange_wrapping_key_epoch();
         let key = match crypto.key_exchange_wrapping_key().await? {
             KeyExchangeWrappingKey::Key(key) => key,
             KeyExchangeWrappingKey::Locked => return Ok(None),
             KeyExchangeWrappingKey::NotFound => {
                 let key = new_key_exchange_wrapping_key()?;
-                if let Err(e) = crypto.store_key_exchange_wrapping_key(&key).await {
-                    tracing::warn!(
-                        error = %e,
-                        "the secure store did not keep a new key exchange wrapping key; \
-                         nothing is wrapped with it"
-                    );
-                    return Ok(None);
+                match crypto.store_key_exchange_wrapping_key(&key).await {
+                    Ok(()) => key,
+                    Err(PlatformWalletError::WalletLocked) => return Ok(None),
+                    Err(e) => return Err(e),
                 }
-                key
             }
         };
-        self.generation.keep_key_exchange_wrapping_key(key.clone());
+        if !self
+            .generation
+            .keep_key_exchange_wrapping_key(key.clone(), epoch)
+        {
+            return Ok(None);
+        }
         Ok(Some(key))
     }
 }

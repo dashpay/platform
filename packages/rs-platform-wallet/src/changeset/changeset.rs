@@ -2546,11 +2546,6 @@ pub struct PlatformWalletChangeSet {
     /// failed). Append-only delta; apply removes matching `(owner, contact,
     /// kind)` from the persisted queue.
     pub pending_contact_crypto_cleared: Vec<PendingContactCryptoKey>,
-    /// Private key exchange deltas: the identities' cursors over the key exchange buckets and
-    /// the exchanges they opened. Persistence-only on replay; see
-    /// [`KeyExchangeChangeSet`](crate::changeset::key_exchange::KeyExchangeChangeSet).
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub key_exchanges: Option<crate::changeset::key_exchange::KeyExchangeChangeSet>,
     /// Shielded sub-wallet deltas: per-subwallet decrypted notes,
     /// spent marks, sync watermarks, nullifier checkpoints. The
     /// commitment tree itself is **not** in here — it lives on
@@ -2563,6 +2558,15 @@ pub struct PlatformWalletChangeSet {
     /// it from serde preserves the feature-off wire shape.
     #[cfg_attr(all(feature = "serde", not(feature = "shielded")), serde(skip))]
     pub shielded: Option<crate::changeset::ShieldedChangeSet>,
+    /// Private key exchange deltas: the identities' cursors over the key exchange buckets, the
+    /// exchanges they opened and the secrets wrapped again. Persistence-only on replay; see
+    /// [`KeyExchangeChangeSet`](crate::changeset::key_exchange::KeyExchangeChangeSet).
+    ///
+    /// Last, after `shielded`, so that a changeset saved before it keeps every field's position
+    /// in a sequence encoding that admits missing trailing fields. A raw bincode payload still
+    /// needs a format version of its own, as the `CoreChangeSet` note says.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub key_exchanges: Option<crate::changeset::key_exchange::KeyExchangeChangeSet>,
 }
 
 impl From<PlatformAddressChangeSet> for PlatformWalletChangeSet {
