@@ -2229,6 +2229,7 @@ impl PlatformWalletFFIResult {
             | PlatformWalletError::KeyExchangeAlreadyEstablished { .. }
             | PlatformWalletError::KeyExchangeScanBehind { .. }
             | PlatformWalletError::KeyExchangeSigningKeyNotHeld { .. }
+            | PlatformWalletError::KeyExchangeShieldedBalanceNotKnown { .. }
             | PlatformWalletError::KeyExchangeNotSealed(..)
             | PlatformWalletError::KeyExchangeSecretNotReopened { .. } => {
                 PlatformWalletFFIResultCode::ErrorUnknown

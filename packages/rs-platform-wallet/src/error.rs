@@ -1990,6 +1990,20 @@ pub enum PlatformWalletError {
          not derive it; nothing was signed or sent"
     )]
     KeyExchangeSigningKeyNotHeld { identity: Identifier },
+
+    /// A key exchange was not written: the shielded account that would pay
+    /// for it (`account`) shows no spendable notes, and no shielded scan has
+    /// completed since this process started, so the wallet cannot say the
+    /// account is empty. Its notes may not be read yet (a wallet restored
+    /// from its seed), or may have arrived while the wallet was closed.
+    /// Raised before anything is sealed, signed or sent. Retryable: run the
+    /// shielded sync, then call again. Once a scan has completed the same
+    /// account gives [`Self::KeyExchangeNoShieldedFunds`] when it is empty.
+    #[error(
+        "Shielded account {account} shows no notes and has not been scanned since the wallet \
+         started; run the shielded sync and try again; nothing was signed or sent"
+    )]
+    KeyExchangeShieldedBalanceNotKnown { account: u32 },
 }
 
 /// The SDK's invitation errors map onto the variants the wallet used before
@@ -2314,7 +2328,8 @@ impl PlatformWalletError {
             | Self::KeyExchangeAlreadyEstablished { .. }
             | Self::KeyExchangeScanBehind { .. }
             | Self::KeyExchangeNotSealed(_)
-            | Self::KeyExchangeSigningKeyNotHeld { .. } => NotSent,
+            | Self::KeyExchangeSigningKeyNotHeld { .. }
+            | Self::KeyExchangeShieldedBalanceNotKnown { .. } => NotSent,
             // A kept exchange's secret that did not open: nothing was sealed or sent.
             Self::KeyExchangeSecretNotReopened { .. } => NotSent,
             // Reads that move no money: an object Platform does not have, a
@@ -2606,8 +2621,11 @@ impl PlatformWalletError {
                 // A key exchange's reads the same call gets past later: a
                 // node that was behind, buckets not read to their end, and
                 // pages of the recipient's keys that were of different blocks.
-                // Not a recipient with more keys than the wallet reads.
-                Self::KeyExchangeProofStale { .. } | Self::KeyExchangeScanBehind { .. } => true,
+                // Not a recipient with more keys than the wallet reads. And a
+                // paying account not scanned yet, which a shielded sync scans.
+                Self::KeyExchangeProofStale { .. }
+                | Self::KeyExchangeScanBehind { .. }
+                | Self::KeyExchangeShieldedBalanceNotKnown { .. } => true,
                 Self::KeyExchangeRecipientKeysUnsettled { more_keys, .. } => !more_keys,
                 // Proven never to execute, so a new attempt cannot pay twice;
                 // it selects other notes.

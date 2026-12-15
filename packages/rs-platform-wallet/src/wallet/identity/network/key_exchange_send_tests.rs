@@ -1481,12 +1481,22 @@ mod whole_send {
     use tokio::sync::Mutex as AsyncMutex;
 
     use super::*;
+    use crate::changeset::{ShieldedSubwalletStartState, ShieldedSyncStartState};
     use crate::events::{EventHandler, PlatformEventHandler};
+    use crate::wallet::shielded::store::PendingRedrive;
     use crate::wallet::shielded::viewing_key_bind_tests::CapturingPersistence;
     use crate::wallet::shielded::{
-        NetworkShieldedCoordinator, ShieldedNote, ShieldedStore, SubwalletId,
+        NetworkShieldedCoordinator, ShieldedBalanceSource, ShieldedLocalBalanceState, ShieldedNote,
+        ShieldedStore, SubwalletId,
     };
     use crate::PlatformWalletManager;
+    use dash_sdk::platform::key_exchange::KEY_EXCHANGE_DOCUMENT_TYPE_NAME;
+    use dpp::platform_value::BinaryData;
+    use dpp::serialization::PlatformSerializable;
+    use dpp::shielded::SerializedAction;
+    use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
+    use dpp::system_data_contracts::key_exchange_contract;
+    use dpp::version::PlatformVersion;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 
     /// The seed of the wallet these tests send from: the one the fixtures' crypto resolves, so
@@ -1582,7 +1592,7 @@ mod whole_send {
             let note = ShieldedNote {
                 position: 0,
                 cmx: [1; 32],
-                nullifier: [0x5F; 32],
+                nullifier: FUNDED_NULLIFIER,
                 block_height: 1,
                 is_spent: false,
                 value: 1_000_000_000,
@@ -1596,6 +1606,73 @@ mod whole_send {
                 .expect("a funded note");
         }
         (manager, wallet, coordinator)
+    }
+
+    /// The nullifier of the note a funded wallet's account 0 holds.
+    const FUNDED_NULLIFIER: [u8; 32] = [0x5F; 32];
+
+    /// Records that a note scan of this process read `wallet`'s account 0 to its end, as a
+    /// completed shielded sync does: what the account then shows is known.
+    async fn scanned_account_0(
+        wallet: &PlatformWallet,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+    ) {
+        coordinator
+            .store()
+            .write()
+            .await
+            .set_last_synced_note_index(SubwalletId::new(wallet.wallet_id(), 0), 0)
+            .expect("the scan is recorded");
+        assert_eq!(
+            account_0_source(wallet, coordinator).await,
+            Some(ShieldedBalanceSource::ScannedThisSession)
+        );
+    }
+
+    /// What the ledger of `wallet`'s account 0 rests on, when the coordinator has it ready.
+    async fn account_0_source(
+        wallet: &PlatformWallet,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+    ) -> Option<ShieldedBalanceSource> {
+        match coordinator
+            .local_balance_snapshot(wallet.wallet_id())
+            .await
+            .expect("the ledger reads")
+        {
+            ShieldedLocalBalanceState::Ready(snapshot) => {
+                snapshot.accounts.get(&0).map(|balance| balance.source)
+            }
+            _ => None,
+        }
+    }
+
+    /// The serialized type 29 transition that appends `entry` to `bucket` of the `keyExchange`
+    /// type, with placeholder actions: what a key exchange payment saves before it is
+    /// broadcast.
+    fn key_exchange_transition(bucket: u8, entry: Vec<u8>) -> Vec<u8> {
+        let action = SerializedAction {
+            nullifier: FUNDED_NULLIFIER,
+            rk: [2; 32],
+            cmx: [3; 32],
+            encrypted_note: vec![4; 216],
+            cv_net: [5; 32],
+            spend_auth_sig: [6; 64],
+        };
+        PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle_in_bucket(
+            key_exchange_contract::ID,
+            KEY_EXCHANGE_DOCUMENT_TYPE_NAME.to_string(),
+            u16::from(bucket),
+            vec![BinaryData::new(entry)],
+            vec![action.clone(), action],
+            0,
+            [7; 32],
+            vec![8; 64],
+            [9; 64],
+            PlatformVersion::latest(),
+        )
+        .expect("a version 1 type 29 transition")
+        .serialize_to_bytes()
+        .expect("the transition serializes")
     }
 
     /// The height of the block the canned counts are proved at.
@@ -1969,6 +2046,7 @@ mod whole_send {
 
         let dir = tempfile::tempdir().expect("temporary shielded store");
         let (_manager, unfunded, coordinator) = bound_wallet_of(dir.path(), &alice, false).await;
+        scanned_account_0(&unfunded, &coordinator).await;
         let crypto = WriterCrypto::of(&[&alice]);
         let refused = unfunded
             .send_key_exchange_through(
@@ -1993,5 +2071,182 @@ mod whole_send {
         assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
         assert_eq!(crypto.signatures(), 0);
         assert!(source.0.lock().await.pages_read().is_empty());
+    }
+
+    /// A balance that is not known is never taken for zero. An account that shows no notes is
+    /// told to shield funds only once a note scan completed in this process and found none.
+    /// Until then the send is refused as not known, retryably, before any key is read: a wallet
+    /// bound and never scanned may not have read its notes yet, and one whose ledger is
+    /// restored from an earlier session may have received notes while it was closed. An
+    /// account that shows notes goes ahead whatever its ledger rests on: every other send of
+    /// this module is from a funded account no scan has read.
+    #[tokio::test]
+    async fn should_tell_an_account_to_shield_funds_only_once_a_scan_found_no_notes() {
+        let alice = Party::new(0xA0, &[(5, 0x45)]);
+        let bob = Party::new(0xB0, &[(5, 0x47)]);
+        let crypto = WriterCrypto::of(&[&alice]);
+        let source = SharedSource(AsyncMutex::new(TestSource::new(&[&alice, &bob])));
+        let to_bob = LiveWrites::new(&alice, &bob, &source);
+        let dir = tempfile::tempdir().expect("temporary shielded store");
+        let (_manager, wallet, coordinator) = bound_wallet_of(dir.path(), &alice, false).await;
+        let refused = || async {
+            wallet
+                .send_key_exchange_through(
+                    &coordinator,
+                    0,
+                    &alice.id,
+                    &bob.id,
+                    &crypto,
+                    &source,
+                    &to_bob,
+                    |_, _| async { panic!("nothing is paid for") },
+                )
+                .await
+                .expect_err("no notes pay for it")
+        };
+        let assert_not_known = |refused: PlatformWalletError| {
+            assert!(
+                matches!(
+                    refused,
+                    PlatformWalletError::KeyExchangeShieldedBalanceNotKnown { account: 0 }
+                ),
+                "{refused:?}"
+            );
+            assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+            assert!(refused.is_retryable());
+        };
+
+        // Bound, and nothing has read the account
+        assert_not_known(refused().await);
+
+        // Its ledger is restored from an earlier session, whose scan found no notes: that
+        // scan is not this process's
+        let id = SubwalletId::new(wallet.wallet_id(), 0);
+        coordinator
+            .restore_for_wallet(
+                wallet.wallet_id(),
+                &ShieldedSyncStartState {
+                    per_subwallet: BTreeMap::from([(
+                        id,
+                        ShieldedSubwalletStartState {
+                            has_sync_state: true,
+                            ..Default::default()
+                        },
+                    )]),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("restored");
+        assert_eq!(
+            account_0_source(&wallet, &coordinator).await,
+            Some(ShieldedBalanceSource::Restored)
+        );
+        assert_not_known(refused().await);
+
+        // A scan of this process completed and found none: now the account is empty
+        scanned_account_0(&wallet, &coordinator).await;
+        let empty = refused().await;
+        assert!(
+            matches!(
+                empty,
+                PlatformWalletError::KeyExchangeNoShieldedFunds { account: 0 }
+            ),
+            "{empty:?}"
+        );
+        assert_eq!(empty.payment_delivery(), PaymentDelivery::NotSent);
+        assert!(!empty.is_retryable());
+        assert_eq!(crypto.signatures(), 0);
+        assert!(source.0.lock().await.pages_read().is_empty());
+    }
+
+    /// The balance leaves out the notes a pending spend reserved. A wallet whose only note
+    /// pays for its own unconfirmed exchange with the recipient shows none, and is told the
+    /// exchange is pending, not to fund the account: the pending check comes first. The
+    /// account was scanned in this process, so "no funds" is what the zero would otherwise
+    /// give.
+    #[tokio::test]
+    async fn should_answer_pending_not_unfunded_when_the_only_note_pays_for_the_exchange() {
+        let alice = Party::new(0xA0, &[(5, 0x45)]);
+        let bob = Party::new(0xB0, &[(5, 0x47)]);
+        let crypto = WriterCrypto::of(&[&alice]);
+        let source = SharedSource(AsyncMutex::new(TestSource::new(&[&alice, &bob])));
+        let to_bob = LiveWrites::new(&alice, &bob, &source);
+        let dir = tempfile::tempdir().expect("temporary shielded store");
+        let (_manager, wallet, coordinator) = bound_wallet_of(dir.path(), &alice, true).await;
+        scanned_account_0(&wallet, &coordinator).await;
+        let id = SubwalletId::new(wallet.wallet_id(), 0);
+
+        // The payment reserves the note and saves its transition, as a spend does before it
+        // is broadcast, and its result is not known
+        let unconfirmed = wallet
+            .send_key_exchange_through(
+                &coordinator,
+                0,
+                &alice.id,
+                &bob.id,
+                &crypto,
+                &source,
+                &to_bob,
+                |bucket, entry| {
+                    let coordinator = &coordinator;
+                    async move {
+                        let mut store = coordinator.store().write().await;
+                        assert!(store.mark_pending(id, &FUNDED_NULLIFIER).expect("reserved"));
+                        store
+                            .arm_redrive(
+                                id,
+                                PendingRedrive {
+                                    activity_id: [1; 32],
+                                    anchor: [7; 32],
+                                    nullifiers: vec![FUNDED_NULLIFIER],
+                                    st_bytes: key_exchange_transition(bucket, entry),
+                                    attempts: 0,
+                                    identity_nonce_finalized: false,
+                                    identity_user_abandoned: false,
+                                    spend_context: None,
+                                    anchor_height: None,
+                                },
+                            )
+                            .expect("saved");
+                        Err(PlatformWalletError::ShieldedSpendUnconfirmed {
+                            operation: "private document create from shielded pool",
+                            reason: "the node stopped answering".to_string(),
+                        })
+                    }
+                },
+            )
+            .await
+            .expect_err("the payment's result is unknown");
+        assert_eq!(unconfirmed.payment_delivery(), PaymentDelivery::MaybeSent);
+        assert_eq!(
+            wallet
+                .shielded_balances(&coordinator)
+                .await
+                .expect("the balance reads")
+                .get(&0),
+            Some(&0),
+            "the only note is reserved"
+        );
+
+        let again = wallet
+            .send_key_exchange_through(
+                &coordinator,
+                0,
+                &alice.id,
+                &bob.id,
+                &crypto,
+                &source,
+                &to_bob,
+                |_, _| async { panic!("nothing is paid for") },
+            )
+            .await
+            .expect_err("the first exchange is unconfirmed");
+        assert!(
+            matches!(again, PlatformWalletError::KeyExchangePending { recipient } if recipient == bob.id),
+            "{again:?}"
+        );
+        assert_eq!(again.payment_delivery(), PaymentDelivery::NotSent);
+        assert_eq!(crypto.signatures(), 1, "nothing more was signed");
     }
 }

@@ -88,7 +88,8 @@ use {
     },
     super::shielded::{
         is_shielded_identity_account, AccountViewingKeys, FileBackedShieldedStore,
-        NetworkShieldedCoordinator, OrchardKeySet, ShieldedStore,
+        NetworkShieldedCoordinator, OrchardKeySet, ShieldedBalanceSource,
+        ShieldedLocalBalanceState, ShieldedStore,
     },
     crate::util::now_ms,
     crate::{
@@ -4289,15 +4290,15 @@ impl PlatformWallet {
     ///    ([`PlatformWalletError::WalletRemovedBeforeSend`]) and is bound to
     ///    `coordinator` ([`PlatformWalletError::ShieldedNotBound`]); it has
     ///    viewing keys for `account`
-    ///    ([`PlatformWalletError::AccountNotFound`]: a balance not known is
-    ///    never taken for zero) and the account has unspent notes
-    ///    ([`PlatformWalletError::KeyExchangeNoShieldedFunds`], before any key
-    ///    is read); and the wallet holds the writer with an identity index.
+    ///    ([`PlatformWalletError::AccountNotFound`]); and the wallet holds the
+    ///    writer with an identity index.
     /// 2. No exchange between the two is paid for and unconfirmed
     ///    ([`PlatformWalletError::KeyExchangePending`]), read from the
     ///    wallet's saved spends, whichever of the two wrote it. Saved spends
     ///    the store cannot read refuse the send
-    ///    ([`PlatformWalletError::ShieldedRecoveryCorrupted`]).
+    ///    ([`PlatformWalletError::ShieldedRecoveryCorrupted`]). Then, before
+    ///    any key is read from the network, the account has spendable notes
+    ///    (see "An account that shows no notes" below).
     /// 3. The writer is read, proved, and folded into the wallet's copy of
     ///    it. The wallet then reads its key exchange buckets, holds that
     ///    reading to bucket counts it proves itself
@@ -4321,6 +4322,25 @@ impl PlatformWallet {
     /// wallet kept nothing of the exchange. One key exchange send runs at a
     /// time on a wallet, so two calls for one pair cannot both pass steps 2
     /// and 3.
+    ///
+    /// # An account that shows no notes
+    ///
+    /// A balance that is not known is never taken for zero. An account with
+    /// spendable notes goes ahead, whatever its ledger rests on. One that
+    /// shows none is told to shield funds
+    /// ([`PlatformWalletError::KeyExchangeNoShieldedFunds`]) only when a note
+    /// scan completed in this process and found none. Until then the send is
+    /// refused with the retryable
+    /// [`PlatformWalletError::KeyExchangeShieldedBalanceNotKnown`]: a wallet
+    /// restored from its seed has not read its notes yet, and a wallet opened
+    /// again may have received some while it was closed. Run the shielded
+    /// sync and call again. "Known" means as of the last completed scan, as
+    /// every shielded balance of the wallet is, not as of the chain's tip.
+    ///
+    /// The check comes after step 2's pending check because the balance
+    /// leaves out notes a pending spend reserved: a wallet whose only note
+    /// pays for its own unconfirmed exchange with the recipient is told the
+    /// exchange is pending, not to fund the account.
     ///
     /// # A second exchange, and when the outcome is unknown
     ///
@@ -4469,9 +4489,6 @@ impl PlatformWallet {
                     "shielded account {account} has no viewing keys in this wallet"
                 ))
             })?;
-        if balance == 0 {
-            return Err(PlatformWalletError::KeyExchangeNoShieldedFunds { account });
-        }
         // Held from the first check of the pair until the outcome is read: a
         // second send for the pair waits here, then meets the first's saved
         // spend or its exchange.
@@ -4484,6 +4501,13 @@ impl PlatformWallet {
         self.identity
             .refuse_pending_key_exchange(crypto, identity_index, initiator_id, recipient_id, &saved)
             .await?;
+        // After the pending check: the notes an unconfirmed exchange for the
+        // pair reserved are not in the balance, and that send is answered as
+        // pending, not as an account to fund.
+        if balance == 0 {
+            self.refuse_unfunded_key_exchange(coordinator, account)
+                .await?;
+        }
         // Read before the wallet looks for an exchange the two already have:
         // one written to the writer is judged by the writer's keys as held.
         let (writer, writer_proved_at) = self
@@ -4525,6 +4549,56 @@ impl PlatformWallet {
             .identity
             .key_exchange_send_outcome(exchanges, crypto, initiator_id, sent)
             .await)
+    }
+
+    /// Refuses a key exchange send whose paying `account` showed no
+    /// spendable notes, by what the wallet knows of that zero
+    /// (`NetworkShieldedCoordinator::local_balance_snapshot`, the amount
+    /// with the evidence behind it):
+    ///
+    /// - [`PlatformWalletError::KeyExchangeNoShieldedFunds`], "shield funds
+    ///   first", only when a note scan completed in this process
+    ///   (`ShieldedBalanceSource::ScannedThisSession`) and still shows none.
+    /// - [`PlatformWalletError::KeyExchangeShieldedBalanceNotKnown`],
+    ///   retryable, otherwise: a ledger with no history (a wallet restored
+    ///   from its seed whose notes are not read yet), one restored from an
+    ///   earlier session (notes may have arrived while the wallet was
+    ///   closed), a restore the coordinator has not completed, or an account
+    ///   it does not list. A shielded sync settles each.
+    /// - [`PlatformWalletError::ShieldedNotBound`] for a wallet the
+    ///   coordinator no longer has bound.
+    ///
+    /// Returns `Ok` when the snapshot shows spendable notes after all (a scan
+    /// that ended since the first read found them). "Known" means as of the
+    /// last completed scan, as every shielded balance of the wallet is, not
+    /// as of the chain's tip: notes of a later block are found by the next
+    /// scan. Reads local state only.
+    #[cfg(feature = "shielded")]
+    async fn refuse_unfunded_key_exchange(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        account: u32,
+    ) -> Result<(), PlatformWalletError> {
+        let snapshot = match coordinator
+            .local_balance_snapshot(self.wallet_id)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?
+        {
+            ShieldedLocalBalanceState::Unbound => {
+                return Err(PlatformWalletError::ShieldedNotBound)
+            }
+            ShieldedLocalBalanceState::RestoreIncomplete => {
+                return Err(PlatformWalletError::KeyExchangeShieldedBalanceNotKnown { account })
+            }
+            ShieldedLocalBalanceState::Ready(snapshot) => snapshot,
+        };
+        match snapshot.accounts.get(&account) {
+            Some(balance) if balance.spendable_credits > 0 => Ok(()),
+            Some(balance) if balance.source == ShieldedBalanceSource::ScannedThisSession => {
+                Err(PlatformWalletError::KeyExchangeNoShieldedFunds { account })
+            }
+            _ => Err(PlatformWalletError::KeyExchangeShieldedBalanceNotKnown { account }),
+        }
     }
 
     /// The block a send's reading of the key exchange buckets must have

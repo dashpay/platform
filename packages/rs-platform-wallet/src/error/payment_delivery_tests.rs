@@ -20,7 +20,7 @@ fn sdk_generic() -> dash_sdk::Error {
 }
 
 /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-const VARIANT_COUNT: usize = 157;
+const VARIANT_COUNT: usize = 158;
 
 /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
 /// not compile until it gets the next ordinal here (and
@@ -186,6 +186,7 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::KeyExchangeScanBehind { .. } => 154,
         E::KeyExchangeNotSealed(_) => 155,
         E::KeyExchangeSigningKeyNotHeld { .. } => 156,
+        E::KeyExchangeShieldedBalanceNotKnown { .. } => 157,
     }
 }
 
@@ -867,6 +868,10 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
         (E::KeyExchangeScanBehind { entries_left: 1 }, NotSent),
         (E::KeyExchangeNotSealed("no".into()), NotSent),
         (E::KeyExchangeSigningKeyNotHeld { identity: id() }, NotSent),
+        (
+            E::KeyExchangeShieldedBalanceNotKnown { account: 0 },
+            NotSent,
+        ),
         // A kept exchange's secret that did not open, before anything is sealed.
         (
             E::KeyExchangeSecretNotReopened {
@@ -937,6 +942,8 @@ fn retryable_when_not_sent(error: &PlatformWalletError) -> bool {
             // the wallet's bound, which reads the same again.
             | PlatformWalletError::KeyExchangeProofStale { .. }
             | PlatformWalletError::KeyExchangeScanBehind { .. }
+            // A paying account no scan of this process has read yet.
+            | PlatformWalletError::KeyExchangeShieldedBalanceNotKnown { .. }
             | PlatformWalletError::KeyExchangeRecipientKeysUnsettled {
                 more_keys: false,
                 ..
