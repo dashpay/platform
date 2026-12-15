@@ -150,6 +150,8 @@ mod tests {
         /// For each contract, the hash of the contract itself (key 0) and of its documents
         /// (key 1).
         contracts: BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, [u8; 32]>>,
+        /// DashPay's documents (its key 1), by the hash of each document type's tree.
+        dashpay_document_types: BTreeMap<Vec<u8>, [u8; 32]>,
     }
 
     fn state_by_hash(drive: &Drive, platform_version: &PlatformVersion) -> StateBefore {
@@ -168,6 +170,15 @@ mod tests {
                 (contract_id, parts)
             })
             .collect();
+        let dashpay_document_types = hashes_under(
+            drive,
+            vec![
+                vec![RootTree::DataContractDocuments as u8],
+                SystemDataContract::Dashpay.id().to_vec(),
+                vec![1],
+            ],
+            platform_version,
+        );
         StateBefore {
             root: hashes_under(drive, vec![], platform_version),
             tokens: under(RootTree::Tokens),
@@ -175,6 +186,7 @@ mod tests {
             votes: under(RootTree::Votes),
             address_balances: under(RootTree::AddressBalances),
             contracts,
+            dashpay_document_types,
         }
     }
 
@@ -970,6 +982,16 @@ mod tests {
                     .collect::<BTreeSet<_>>()
             );
             assert!(!after.contracts.contains_key(&token_market_id));
+            // DashPay's document types are as they were, and v4 adds one: the private
+            // `privateContactRequestV2`, its stores created empty
+            assert_eq!(
+                keys_added(
+                    "DashPay document types",
+                    &before.dashpay_document_types,
+                    &after.dashpay_document_types,
+                ),
+                BTreeSet::from([b"privateContactRequestV2".to_vec()])
+            );
             let key_exchange = drive
                 .fetch_contract(
                     SystemDataContract::KeyExchange.id().to_buffer(),
@@ -1000,7 +1022,8 @@ mod tests {
                     hex::encode(id)
                 );
                 // Everything else under the contract: its documents (key 1) and its version
-                // (key 2)
+                // (key 2). DashPay v4 adds the private `privateContactRequestV2` type, whose
+                // stores the upgrade creates, so DashPay's documents are compared by type below
                 let replaced = *id == dashpay_id;
                 for (key, hash) in parts_before {
                     if replaced && key.as_slice() == [2] {
@@ -1009,6 +1032,8 @@ mod tests {
                             Some(hash),
                             "the version DashPay is stored with must change"
                         );
+                    } else if replaced && key.as_slice() == [1] {
+                        continue;
                     } else if key.as_slice() != [0] {
                         assert_eq!(
                             parts_after.get(key),

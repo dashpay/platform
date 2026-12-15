@@ -55,6 +55,16 @@ public class KeyDerivation {
         }
     }
 
+    /// Runs `body` with `value` as a C string, or with a null pointer when
+    /// `value` is `nil`.
+    static func withOptionalCString<R>(
+        _ value: String?,
+        _ body: (UnsafePointer<CChar>?) throws -> R
+    ) rethrows -> R {
+        guard let value else { return try body(nil) }
+        return try value.withCString { try body($0) }
+    }
+
     /// Runs `call` and returns the string it wrote to its out pointer, freed
     /// with `free`.
     static func ownedString(

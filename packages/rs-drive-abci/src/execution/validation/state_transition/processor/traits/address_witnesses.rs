@@ -255,7 +255,9 @@ fn validate_address_witnesses_v2(
         execution_context,
         platform_version,
     )?;
-    let signable_bytes = state_transition.signable_bytes()?;
+    // The length of the signable bytes as they are signed: a shielded bundle keeps the shape
+    // of its witness in the execution input
+    let signable_bytes_len = state_transition.signable_bytes()?.len();
     if declarations.len() != inputs.len() {
         // The error the verification of the witnesses gives
         return Ok(SimpleConsensusValidationResult::new_with_error(
@@ -271,7 +273,7 @@ fn validate_address_witnesses_v2(
     let result = authorization.authorize_address_witnesses(
         state_transition,
         declarations,
-        &signable_bytes,
+        signable_bytes_len,
         &stored_public_keys,
         platform_version,
     )?;
@@ -279,7 +281,7 @@ fn validate_address_witnesses_v2(
         return Ok(result);
     }
 
-    let Some(operations) = declared_verification_operations(declarations, signable_bytes.len())
+    let Some(operations) = declared_verification_operations(declarations, signable_bytes_len)
     else {
         return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
             "an authorized address witness names a key type no witness of its form is verified with",
