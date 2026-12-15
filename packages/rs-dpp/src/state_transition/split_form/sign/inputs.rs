@@ -335,7 +335,7 @@ impl PreparedInputs {
             let mut original = Vec::new();
             let mut selected = Vec::new();
             for (address, template) in inputs.keys().zip(signing.transition.address_witnesses()) {
-                let slot = AddressSlot::split(address, template, None, platform_version)?;
+                let (slot, _) = AddressSlot::split(address, template, None, platform_version)?;
                 let mut declaration = SlotDeclaration::Address(slot);
                 declaration.encode(&mut original)?;
                 if let Some(script) = scripts.get(address) {

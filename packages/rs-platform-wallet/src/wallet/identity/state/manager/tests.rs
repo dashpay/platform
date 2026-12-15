@@ -1,8 +1,5 @@
 use super::*;
-use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
-use dpp::identity::accessors::IdentityGettersV0;
-use dpp::identity::Identity;
-use std::sync::Arc;
+use crate::{changeset::IdentityScanStateEntry, test_support::prelude::*};
 
 fn noop_persister() -> WalletPersister {
     WalletPersister::new([0u8; 32], Arc::new(NoPlatformPersistence))
@@ -26,7 +23,7 @@ fn create_test_identity(id: Identifier) -> Identity {
 fn test_add_identity_into_wallet_bucket() {
     let mut manager = IdentityManager::new();
     let wallet_id: WalletId = [9u8; 32];
-    let identity_id = Identifier::from([1u8; 32]);
+    let identity_id = identifier(1u8);
     let identity = create_test_identity(identity_id);
     let p = noop_persister();
 
@@ -39,7 +36,7 @@ fn test_add_identity_into_wallet_bucket() {
         Some(1)
     );
     assert!(manager.out_of_wallet_identities.is_empty());
-    let managed = manager.identity(&identity_id).expect("present");
+    let managed = manager.identity(&identity_id).unwrap();
     assert_eq!(managed.identity_index, Some(0));
     assert_eq!(managed.wallet_id, Some(wallet_id));
     assert_eq!(manager.identity_index(&identity_id), Some(0));
@@ -49,7 +46,7 @@ fn test_add_identity_into_wallet_bucket() {
 #[test]
 fn test_add_out_of_wallet_identity() {
     let mut manager = IdentityManager::new();
-    let identity_id = Identifier::from([2u8; 32]);
+    let identity_id = identifier(2u8);
     let identity = create_test_identity(identity_id);
     let p = noop_persister();
 
@@ -57,27 +54,21 @@ fn test_add_out_of_wallet_identity() {
 
     assert_eq!(manager.out_of_wallet_identities.len(), 1);
     assert!(manager.wallet_identities.is_empty());
-    let managed = manager.identity(&identity_id).expect("present");
+    let managed = manager.identity(&identity_id).unwrap();
     assert!(managed.wallet_id.is_none());
 }
 
 #[test]
 fn out_of_wallet_identity_has_no_identity_index() {
     let mut manager = IdentityManager::new();
-    let identity_id = Identifier::from([0xEFu8; 32]);
+    let identity_id = identifier(0xEFu8);
     let identity = create_test_identity(identity_id);
     let p = noop_persister();
 
-    manager
-        .add_out_of_wallet_identity(identity, &p)
-        .expect("add observed");
+    manager.add_out_of_wallet_identity(identity, &p).unwrap();
 
-    // The whole point of `Option<u32>` on `identity_index` — observed
-    // identities have no derivation context, and the type forces every
-    // signing/derivation path to handle that explicitly.
-    let managed = manager.identity(&identity_id).expect("present");
+    let managed = manager.identity(&identity_id).unwrap();
     assert!(managed.identity_index.is_none());
-    // The manager-level helper agrees.
     assert_eq!(manager.identity_index(&identity_id), None);
 }
 
@@ -85,7 +76,7 @@ fn out_of_wallet_identity_has_no_identity_index() {
 fn test_remove_identity_from_wallet_bucket() {
     let mut manager = IdentityManager::new();
     let wallet_id: WalletId = [9u8; 32];
-    let identity_id = Identifier::from([1u8; 32]);
+    let identity_id = identifier(1u8);
     let identity = create_test_identity(identity_id);
     let p = noop_persister();
 
@@ -100,7 +91,7 @@ fn test_remove_identity_from_wallet_bucket() {
 #[test]
 fn test_remove_identity_from_out_of_wallet_bucket() {
     let mut manager = IdentityManager::new();
-    let identity_id = Identifier::from([2u8; 32]);
+    let identity_id = identifier(2u8);
     let identity = create_test_identity(identity_id);
     let p = noop_persister();
 
@@ -115,17 +106,12 @@ fn test_remove_identity_from_out_of_wallet_bucket() {
 fn add_identity_updates_location_index() {
     let mut manager = IdentityManager::new();
     let wallet_id: WalletId = [9u8; 32];
-    let identity_id = Identifier::from([1u8; 32]);
+    let identity_id = identifier(1u8);
     let identity = create_test_identity(identity_id);
     let p = noop_persister();
 
-    manager
-        .add_identity(identity, 7, wallet_id, &p)
-        .expect("add ok");
+    manager.add_identity(identity, 7, wallet_id, &p).unwrap();
 
-    // The side-index records the bucket discriminant + inner key
-    // so the lookup can hop straight to the right slot in the
-    // wallet bucket.
     assert_eq!(
         manager.location_index().get(&identity_id).copied(),
         Some(IdentityLocation::InWallet {
@@ -133,8 +119,7 @@ fn add_identity_updates_location_index() {
             registration_index: 7,
         })
     );
-    // Cross-check the public lookup hits the same value.
-    let managed = manager.identity(&identity_id).expect("present");
+    let managed = manager.identity(&identity_id).unwrap();
     assert_eq!(managed.identity_index, Some(7));
     assert_eq!(managed.wallet_id, Some(wallet_id));
 }
@@ -142,17 +127,12 @@ fn add_identity_updates_location_index() {
 #[test]
 fn add_out_of_wallet_identity_updates_location_index() {
     let mut manager = IdentityManager::new();
-    let identity_id = Identifier::from([2u8; 32]);
+    let identity_id = identifier(2u8);
     let identity = create_test_identity(identity_id);
     let p = noop_persister();
 
-    manager
-        .add_out_of_wallet_identity(identity, &p)
-        .expect("add ok");
+    manager.add_out_of_wallet_identity(identity, &p).unwrap();
 
-    // Out-of-wallet entries record the `OutOfWallet` discriminant —
-    // no wallet, no derivation index. The enum makes the absence
-    // of those fields impossible to misread.
     assert_eq!(
         manager.location_index().get(&identity_id).copied(),
         Some(IdentityLocation::OutOfWallet)
@@ -165,41 +145,28 @@ fn remove_identity_drops_from_location_index() {
     let mut manager = IdentityManager::new();
     let wallet_id: WalletId = [9u8; 32];
 
-    // Seed one entry in each bucket so removing one doesn't empty
-    // the manager and we can be sure the surviving entry is left
-    // alone.
-    let wallet_owned_id = Identifier::from([1u8; 32]);
-    let observed_id = Identifier::from([2u8; 32]);
+    let wallet_owned_id = identifier(1u8);
+    let observed_id = identifier(2u8);
     let p = noop_persister();
     manager
         .add_identity(create_test_identity(wallet_owned_id), 0, wallet_id, &p)
-        .expect("add wallet-owned");
+        .unwrap();
     manager
         .add_out_of_wallet_identity(create_test_identity(observed_id), &p)
-        .expect("add observed");
+        .unwrap();
 
-    // Wallet-owned removal: index entry gone, lookup misses, the
-    // other identity still there.
-    manager
-        .remove_identity(&wallet_owned_id, &p)
-        .expect("remove wallet-owned");
+    manager.remove_identity(&wallet_owned_id, &p).unwrap();
     assert!(manager.location_index().get(&wallet_owned_id).is_none());
     assert!(manager.identity(&wallet_owned_id).is_none());
     assert!(manager.identity(&observed_id).is_some());
 
     // Out-of-wallet removal: same invariant on the other bucket.
-    manager
-        .remove_identity(&observed_id, &p)
-        .expect("remove observed");
+    manager.remove_identity(&observed_id, &p).unwrap();
     assert!(manager.location_index().get(&observed_id).is_none());
     assert!(manager.identity(&observed_id).is_none());
     assert!(manager.location_index().is_empty());
 }
 
-/// The cross-launch half of the missed-identity shape: an incomplete scan
-/// verdict restored from the start state must still say "incomplete", or
-/// the next launch takes the warm shortcut over an identity set that was
-/// never fully probed.
 #[test]
 fn an_incomplete_scan_verdict_survives_a_restore() {
     use crate::changeset::{IdentityManagerStartState, IdentityScanStateEntry};
@@ -212,22 +179,13 @@ fn an_incomplete_scan_verdict_survives_a_restore() {
 
     let manager = IdentityManager::from(state);
 
-    assert!(
-        manager.identity_scan_is_incomplete(&wallet),
-        "a restored partial scan must still force a rescan"
-    );
+    assert!(manager.identity_scan_is_incomplete(&wallet));
     assert_eq!(
-        manager
-            .identity_scan_state(&wallet)
-            .expect("verdict restored")
-            .failed_indices,
+        manager.identity_scan_state(&wallet).unwrap().failed_indices,
         vec![1]
     );
 }
 
-/// The other side of it: a scan that answered everything restores as
-/// complete, so the warm-launch shortcut keeps working and a healthy
-/// wallet pays for no probes.
 #[test]
 fn a_complete_scan_verdict_permits_the_warm_shortcut() {
     use crate::changeset::{IdentityManagerStartState, IdentityScanStateEntry};
@@ -243,11 +201,6 @@ fn a_complete_scan_verdict_permits_the_warm_shortcut() {
     assert!(!manager.identity_scan_is_incomplete(&wallet));
 }
 
-/// "No verdict" is not "incomplete". Every wallet that predates this
-/// bookkeeping, and every host that does not persist the verdict yet,
-/// lands here — and forcing them all to rescan on every launch would cost
-/// a full gap-limit scan plus a Keychain round trip before every Core SPV
-/// start, which is the cost the warm shortcut exists to avoid.
 #[test]
 fn an_unknown_scan_verdict_does_not_force_a_rescan() {
     let manager = IdentityManager::new();
@@ -256,64 +209,31 @@ fn an_unknown_scan_verdict_does_not_force_a_rescan() {
     assert!(manager.identity_scan_state(&[42u8; 32]).is_none());
 }
 
-/// A rescan that covers an earlier scan's unanswered indices clears
-/// them — that is what lets a clean rescan hand the shortcut back.
 #[test]
 fn a_clean_rescan_clears_an_earlier_partial_verdict() {
-    use crate::changeset::IdentityScanStateEntry;
-
     let wallet: WalletId = [10u8; 32];
     let mut manager = IdentityManager::new();
 
     manager.record_identity_scan(wallet, IdentityScanStateEntry::incomplete(0, 5, vec![1]));
     assert!(manager.identity_scan_is_incomplete(&wallet));
 
-    // Clearing takes coverage: this rescan walked index 1 and answered it.
     manager.record_identity_scan(wallet, IdentityScanStateEntry::completed(0, 6));
     assert!(!manager.identity_scan_is_incomplete(&wallet));
 }
 
-/// The same gap, erased from the other side: a later scan may not clear
-/// an index it never probed.
-///
-/// Discovery's default options resume one past the highest registered
-/// identity, so a wallet with identities at 0 and 2 and no answer at index
-/// 1 resumes at 3. Publishing that suffix scan's clean verdict over the
-/// recorded one dropped index 1, and the next launch took the warm
-/// shortcut and reported a settled identity set with the identity at 1 —
-/// and every contact it owns — still missing. That is the silent,
-/// permanent gap the verdict exists to record, reached through the
-/// bookkeeping meant to close it.
 #[test]
 fn a_clean_suffix_scan_cannot_erase_an_unresolved_index() {
-    use crate::changeset::IdentityScanStateEntry;
-
     let wallet: WalletId = [10u8; 32];
     let mut manager = IdentityManager::new();
 
-    // Identities at 0 and 2, index 1 never answered.
     manager.record_identity_scan(wallet, IdentityScanStateEntry::incomplete(0, 3, vec![1]));
     assert!(manager.identity_scan_is_incomplete(&wallet));
 
-    // A later default scan resumes at 3 and answers 3..9 cleanly.
     let recorded = manager.record_identity_scan(wallet, IdentityScanStateEntry::completed(3, 9));
 
-    assert!(
-        manager.identity_scan_is_incomplete(&wallet),
-        "a scan that never probed index 1 must not clear it"
-    );
-    assert_eq!(
-        recorded.failed_indices,
-        vec![1],
-        "the gap must survive by name, so a later scan knows what to cover"
-    );
-    assert_eq!(
-        manager
-            .identity_scan_state(&wallet)
-            .expect("verdict on record"),
-        &recorded,
-        "what is persisted is what is in memory"
-    );
+    assert!(manager.identity_scan_is_incomplete(&wallet));
+    assert_eq!(recorded.failed_indices, vec![1]);
+    assert_eq!(manager.identity_scan_state(&wallet).unwrap(), &recorded);
 
     // And a scan that DOES cover it hands the shortcut back — without
     // this the assertion above would pass against a verdict stuck on
@@ -322,69 +242,34 @@ fn a_clean_suffix_scan_cannot_erase_an_unresolved_index() {
     assert!(!manager.identity_scan_is_incomplete(&wallet));
 }
 
-/// A scan abandoned before it answered anything records no index, so
-/// nothing carries its gap by name. Only a scan that starts at the bottom
-/// of the index space can be said to have covered whatever it never
-/// reached; a suffix scan must not hand the shortcut back over it.
 #[test]
 fn an_abandoned_scan_is_not_cleared_by_a_suffix_scan() {
-    use crate::changeset::IdentityScanStateEntry;
-
     let wallet: WalletId = [10u8; 32];
     let mut manager = IdentityManager::new();
 
-    // What the startup budget records when discovery is dropped mid-await.
     manager.record_identity_scan(wallet, IdentityScanStateEntry::incomplete(0, 0, Vec::new()));
     assert!(manager.identity_scan_is_incomplete(&wallet));
 
     manager.record_identity_scan(wallet, IdentityScanStateEntry::completed(3, 9));
-    assert!(
-        manager.identity_scan_is_incomplete(&wallet),
-        "a scan that started at 3 says nothing about the indices below it"
-    );
+    assert!(manager.identity_scan_is_incomplete(&wallet));
 
     manager.record_identity_scan(wallet, IdentityScanStateEntry::completed(0, 9));
     assert!(!manager.identity_scan_is_incomplete(&wallet));
 }
 
-/// An unlocated gap has no name, so nothing in `failed_indices` can carry
-/// it — and a fold that reads the fact back off that list loses it the
-/// moment an intermediate scan puts a name in there.
-///
-/// The abandoned scan records no index at all. An incomplete suffix scan
-/// then folds in an unanswered index of its own, and what comes out is
-/// indistinguishable from an ordinary located gap: the next suffix scan
-/// covers that named index, finds a previous verdict whose failed list is
-/// non-empty, and hands the shortcut back — while no scan beginning at
-/// index 0 ever superseded the abandoned one. The launch after that skips
-/// discovery over an identity nobody has looked for, which is the gap the
-/// verdict exists to keep open.
 #[test]
 fn an_abandoned_gap_survives_an_incomplete_suffix_scan() {
-    use crate::changeset::IdentityScanStateEntry;
-
     let wallet: WalletId = [10u8; 32];
     let mut manager = IdentityManager::new();
 
-    // What the startup budget records when discovery is dropped
-    // mid-await: no coverage, no named index, the gap could be anywhere.
     manager.record_identity_scan(wallet, IdentityScanStateEntry::incomplete(0, 0, Vec::new()));
     assert!(manager.identity_scan_is_incomplete(&wallet));
 
-    // A suffix scan resumes at 3 and leaves index 4 unanswered. It says
-    // nothing about the indices below it, so the abandoned gap has to ride
-    // along — even though this fold now has a name of its own to carry.
     manager.record_identity_scan(wallet, IdentityScanStateEntry::incomplete(3, 5, vec![4]));
     assert!(manager.identity_scan_is_incomplete(&wallet));
 
-    // The next suffix scan covers index 4 and answers it. The named gap is
-    // legitimately gone; the unlocated one below index 3 is not.
     manager.record_identity_scan(wallet, IdentityScanStateEntry::completed(4, 6));
-    assert!(
-        manager.identity_scan_is_incomplete(&wallet),
-        "nothing has started at index 0 since the abandoned scan, so this hands \
-             the warm shortcut back over a region no scan ever covered"
-    );
+    assert!(manager.identity_scan_is_incomplete(&wallet));
 
     // And a scan that DOES start at the bottom hands the shortcut back —
     // without this the assertion above would pass against a verdict stuck
@@ -393,48 +278,24 @@ fn an_abandoned_gap_survives_an_incomplete_suffix_scan() {
     assert!(!manager.identity_scan_is_incomplete(&wallet));
 }
 
-/// Starting at index 0 is not the same as having covered the region an
-/// unlocated gap could be hiding in. A scan that begins at the bottom and
-/// is itself cut short walked only as far as it got, and everything above
-/// that is still the same unlooked-at space the abandoned scan left.
-///
-/// Only the scan's own window can be credited: an incomplete from-zero
-/// scan carries the gap on, and a later suffix scan that answers the names
-/// it did leave behind must not read the list going empty as the unknown
-/// region having been covered.
 #[test]
 fn an_abandoned_gap_survives_an_incomplete_scan_from_index_zero() {
-    use crate::changeset::IdentityScanStateEntry;
-
     let wallet: WalletId = [11u8; 32];
     let mut manager = IdentityManager::new();
 
-    // Discovery dropped mid-await: no coverage, no named index, the gap
-    // could be anywhere.
     manager.record_identity_scan(wallet, IdentityScanStateEntry::incomplete(0, 0, Vec::new()));
     assert!(manager.identity_scan_is_incomplete(&wallet));
 
-    // A rescan does start at the bottom, but is cut off at index 2 with
-    // index 1 unanswered. It covered 0..2 and nothing above, so the
-    // abandoned gap is exactly as unlocated as it was.
     let recorded =
         manager.record_identity_scan(wallet, IdentityScanStateEntry::incomplete(0, 2, vec![1]));
-    assert!(
-        recorded.unlocated_gap,
-        "a from-zero scan that never finished covered only the window it walked, \
-             so the region above it is still the one nobody can point at"
-    );
+    assert!(recorded.unlocated_gap);
     assert!(manager.identity_scan_is_incomplete(&wallet));
 
     // A suffix scan answers index 1. That named gap is legitimately gone —
     // the unlocated one is not, and the failed list going empty must not
     // be read as it having been covered.
     manager.record_identity_scan(wallet, IdentityScanStateEntry::completed(1, 3));
-    assert!(
-        manager.identity_scan_is_incomplete(&wallet),
-        "no scan has both started at index 0 and finished clean, so this hands \
-             the warm shortcut back over a region no scan ever covered"
-    );
+    assert!(manager.identity_scan_is_incomplete(&wallet));
 
     // A scan that starts at the bottom AND finishes clean does supersede
     // it — without this the assertion above would pass against a verdict
@@ -451,10 +312,10 @@ fn from_start_state_rebuilds_location_index() {
     let wallet_a: WalletId = [10u8; 32];
     let wallet_b: WalletId = [11u8; 32];
 
-    let owned_a0 = Identifier::from([0xA0u8; 32]);
-    let owned_a3 = Identifier::from([0xA3u8; 32]);
-    let owned_b1 = Identifier::from([0xB1u8; 32]);
-    let observed = Identifier::from([0xC0u8; 32]);
+    let owned_a0 = identifier(0xA0u8);
+    let owned_a3 = identifier(0xA3u8);
+    let owned_b1 = identifier(0xB1u8);
+    let observed = identifier(0xC0u8);
 
     let mk_owned = |id: Identifier, idx: u32, wid: WalletId| {
         let mut m = ManagedIdentity::new(create_test_identity(id), idx);
@@ -468,20 +329,19 @@ fn from_start_state_rebuilds_location_index() {
         .out_of_wallet_identities
         .insert(observed, mk_observed(observed));
     start.wallet_identities.insert(wallet_a, {
-        let mut inner = std::collections::BTreeMap::new();
+        let mut inner = BTreeMap::new();
         inner.insert(0u32, mk_owned(owned_a0, 0, wallet_a));
         inner.insert(3u32, mk_owned(owned_a3, 3, wallet_a));
         inner
     });
     start.wallet_identities.insert(wallet_b, {
-        let mut inner = std::collections::BTreeMap::new();
+        let mut inner = BTreeMap::new();
         inner.insert(1u32, mk_owned(owned_b1, 1, wallet_b));
         inner
     });
 
     let manager: IdentityManager = start.into();
 
-    // Each entry in the buckets has a matching side-index row…
     assert_eq!(
         manager.location_index().get(&owned_a0).copied(),
         Some(IdentityLocation::InWallet {
@@ -507,7 +367,6 @@ fn from_start_state_rebuilds_location_index() {
         manager.location_index().get(&observed).copied(),
         Some(IdentityLocation::OutOfWallet)
     );
-    // …and lookups round-trip through the index into the right bucket.
     assert!(manager.identity(&owned_a0).is_some());
     assert!(manager.identity(&owned_a3).is_some());
     assert!(manager.identity(&owned_b1).is_some());
@@ -519,40 +378,33 @@ fn from_start_state_rebuilds_location_index() {
 fn lookup_by_id_finds_in_either_bucket() {
     let mut manager = IdentityManager::new();
     let wallet_id: WalletId = [42u8; 32];
-    let owned = Identifier::from([1u8; 32]);
-    let observed = Identifier::from([2u8; 32]);
+    let owned = identifier(1u8);
+    let observed = identifier(2u8);
     let p = noop_persister();
 
     manager
         .add_identity(create_test_identity(owned), 5, wallet_id, &p)
-        .expect("add wallet-owned");
+        .unwrap();
     manager
         .add_out_of_wallet_identity(create_test_identity(observed), &p)
-        .expect("add observed");
+        .unwrap();
 
-    // Wallet-owned hits the wallet bucket and pulls back the right
-    // denormalized fields.
-    let owned_managed = manager.identity(&owned).expect("owned present");
+    let owned_managed = manager.identity(&owned).unwrap();
     assert_eq!(owned_managed.wallet_id, Some(wallet_id));
     assert_eq!(owned_managed.identity_index, Some(5));
     assert_eq!(owned_managed.identity.id(), owned);
 
-    // Out-of-wallet hits the other bucket — no wallet attached.
-    let observed_managed = manager.identity(&observed).expect("observed present");
+    let observed_managed = manager.identity(&observed).unwrap();
     assert!(observed_managed.wallet_id.is_none());
     assert_eq!(observed_managed.identity.id(), observed);
 
-    // Wallet-scoped accessors are the signing/ownership boundary: they
-    // include the owned identity and categorically exclude an observed
-    // contact or an identity queried under another wallet id.
     assert!(manager.wallet_identity(&wallet_id, &owned).is_some());
     assert!(manager.wallet_identity(&wallet_id, &observed).is_none());
     assert!(manager.wallet_identity(&[43u8; 32], &owned).is_none());
     assert_eq!(manager.wallet_identity_ids(&wallet_id), vec![owned]);
     assert!(manager.wallet_identity_mut(&wallet_id, &observed).is_none());
 
-    // Unknown ids miss cleanly.
-    let unknown = Identifier::from([0xFFu8; 32]);
+    let unknown = identifier(0xFFu8);
     assert!(manager.identity(&unknown).is_none());
 }
 
@@ -563,28 +415,13 @@ fn test_highest_registration_index_advances() {
     let p = noop_persister();
 
     manager
-        .add_identity(
-            create_test_identity(Identifier::from([1u8; 32])),
-            0,
-            wallet_id,
-            &p,
-        )
+        .add_identity(create_test_identity(identifier(1u8)), 0, wallet_id, &p)
         .unwrap();
     manager
-        .add_identity(
-            create_test_identity(Identifier::from([2u8; 32])),
-            5,
-            wallet_id,
-            &p,
-        )
+        .add_identity(create_test_identity(identifier(2u8)), 5, wallet_id, &p)
         .unwrap();
     manager
-        .add_identity(
-            create_test_identity(Identifier::from([3u8; 32])),
-            3,
-            wallet_id,
-            &p,
-        )
+        .add_identity(create_test_identity(identifier(3u8)), 3, wallet_id, &p)
         .unwrap();
 
     assert_eq!(manager.highest_registration_index(&wallet_id), Some(5));

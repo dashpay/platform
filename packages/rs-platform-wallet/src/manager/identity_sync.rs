@@ -1,54 +1,14 @@
-//! Periodic per-identity token state sync coordinator.
+//! Periodic per-identity token state sync. The state cache is the watch registry. Register
+//! identities and watch lists explicitly: Platform requires token IDs and has no query for all
+//! tokens an identity holds. Call [`IdentitySyncManager::start`] after registration and SDK
+//! connection.
 //!
-//! Self-contained — does not reach into [`PlatformWallet`] or
-//! [`WalletManager`]. The manager owns its own identity → token
-//! registry (the in-memory `state` cache *is* the registry; there is
-//! no second source of truth). Callers add and remove identities and
-//! the watched-token sets through the lifecycle API
-//! ([`register_identity`](Self::register_identity),
-//! [`unregister_identity`](Self::unregister_identity),
-//! [`update_watched_tokens`](Self::update_watched_tokens)).
-//!
-//! The watch list is required, not an optimization: Platform's token
-//! balance and info queries take explicit token ids
-//! (`GetIdentityTokenBalancesRequestV0.token_ids`), and no query lists the
-//! tokens an identity holds. The manager can only sync tokens a caller
-//! registered through `update_watched_tokens`.
-//!
-//! Each pass walks every registered identity, snapshots its watched
-//! token list, then sequentially:
-//!
-//! 1. Chunks the token list into batches of at most
-//!    [`MAX_TOKENS_PER_BALANCE_BATCH`] and queries Platform once per
-//!    batch via `IdentityTokenBalancesQuery` /
-//!    [`TokenAmount::fetch_many`]. Sequential (no parallelism across
-//!    batches or identities) — see crate-level note on SDK `!Send`
-//!    futures.
-//! 2. Builds a [`TokenBalanceChangeSet`] from the batch result and
-//!    forwards it to the persister.
-//! 3. Updates the manager's own per-identity cache row in lockstep,
-//!    so callers reading [`state_for_identity`](Self::state_for_identity)
-//!    after [`sync_now`](Self::sync_now) returns see fresh values.
-//! 4. Stamps `last_sync_unix` for the identity.
-//!
-//! Per-(identity, contract) nonce fetching: the registry is keyed by
-//! `(identity_id, token_id)` — it doesn't carry `contract_id` today,
-//! and Platform requires a separate per-token data-contract fetch to
-//! resolve it. Per the design brief, the cache field is plumbed
-//! through (`IdentityTokenSyncInfo::contract_id` /
-//! `identity_contract_nonce`) but the actual nonce fetch is a
-//! follow-up — see the TODO inside [`IdentitySyncManager::sync_now`]
-//! and the matching note on [`IdentityTokenSyncInfo::contract_id`].
-//!
-//! Persister wiring caveat: the manager is identity-scoped, but
-//! [`PlatformWalletPersistence::store`] takes a `WalletId`. The
-//! changesets written here use [`WalletId::default()`] (`[0u8; 32]`)
-//! as a sentinel — token-balance persistence on the FFI / SQLite side
-//! is keyed by `(identity_id, token_id)`. The sentinel names no wallet,
-//! so a host resolves nothing from the wallet id on that callback path.
-//!
-//! Not auto-started. Call [`IdentitySyncManager::start`] once
-//! identities are registered and the SDK is connected.
+//! Each pass fetches balances in sequential batches, persists changes and updates the cache and
+//! last-sync timestamps. No contract nonce is fetched: resolving each token's contract requires a
+//! separate lookup. Persistence uses the zero wallet ID because token balances are keyed by
+//! identity and token, not wallet. The zero ID names no wallet, so a host must not resolve anything
+//! from it on this changeset (the row's network, for one): it reads that from the identity or from
+//! its own configuration.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -72,62 +32,28 @@ use crate::wallet::identity::BlockTime;
 use crate::wallet::platform_wallet::WalletId;
 
 /// Default cadence for the identity-token sync loop.
-///
-/// Token state moves more slowly than UTXO balance — picking 60s here
-/// keeps the loop quiet on idle wallets while still catching transfers
-/// inside a minute. Tunable at runtime via
-/// [`IdentitySyncManager::set_interval`]; this value is just the
-/// startup default.
 pub const DEFAULT_SYNC_INTERVAL_SECS: u64 = 60;
 
 /// Maximum number of token ids fetched in a single
 /// `IdentityTokenBalancesQuery`.
-///
-/// Platform tolerates larger batches but DAPI rate-limits and proof
-/// sizes start to bite past ~100 entries. Keeping this conservative
-/// also keeps each round-trip's wall time bounded so the sequential
-/// pass doesn't stall behind one slow request.
 pub const MAX_TOKENS_PER_BALANCE_BATCH: usize = 100;
 
 /// One row of the per-identity token cache held by
 /// [`IdentitySyncManager`].
-///
-/// Carries the canonical balance for a `(identity_id, token_id)` pair
-/// plus the contract context needed to drive token state transitions
-/// originating from this identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IdentityTokenSyncInfo {
     /// The token id this row tracks.
     pub token_id: Identifier,
-    /// Data contract that owns this token. Multiple tokens issued
-    /// from the same data contract share a single per-identity nonce
-    /// — see [`Self::identity_contract_nonce`].
-    ///
-    /// Currently a placeholder (`Identifier::default()`) until token →
-    /// contract resolution lands. The watch registry is keyed by
-    /// token id only, and resolving the contract id requires a per-
-    /// token data-contract fetch — deferred until the registry
-    /// carries the field directly. The cache shape includes it now
-    /// so consumers don't have to re-plumb later.
+    /// Data contract that owns this token.
     pub contract_id: Identifier,
     /// Latest balance reported by Platform.
     pub balance: TokenAmount,
     /// `IdentityContractNonce` this identity would use for the next
-    /// state transition against `contract_id`. Same value across
-    /// every row in the cache that shares an `(identity_id,
-    /// contract_id)`. Replicated onto each token row so the FFI
-    /// mirror can stay a flat array.
-    ///
-    /// `0` means "not fetched yet" until contract id resolution is
-    /// wired up.
+    /// state transition against `contract_id`.
     pub identity_contract_nonce: u64,
 }
 
 /// Per-identity token sync state held by [`IdentitySyncManager`].
-///
-/// Identity-scoped, not wallet-scoped — the manager has no wallet
-/// linkage of its own; per-wallet aggregation, if needed, lives a
-/// layer above.
 #[derive(Debug, Clone)]
 pub struct IdentityTokenSyncState {
     /// The identity these token rows belong to.
@@ -222,52 +148,13 @@ impl IdentitySyncPassSummary {
 }
 
 /// Periodic per-identity token state sync coordinator.
-///
-/// Self-contained: drives only its own registry / cache and writes
-/// balance updates through an injected
-/// [`PlatformWalletPersistence`] handle. No coupling to
-/// [`PlatformWallet`](crate::wallet::PlatformWallet) or
-/// `WalletManager`.
-///
-/// `sync_now` is re-entrant-safe: if a pass is already running,
-/// calling `sync_now` again returns immediately without doing any
-/// work (the caller can check `is_syncing()` to distinguish).
 pub struct IdentitySyncManager<P>
 where
     P: PlatformWalletPersistence + 'static,
 {
-    /// SDK handle used to issue `IdentityTokenBalancesQuery` /
-    /// `TokenAmount::fetch_many` from the sync loop.
     sdk: Arc<dash_sdk::Sdk>,
-    /// Persister for [`TokenBalanceChangeSet`] writes. Identity-scoped
-    /// changesets travel under [`WalletId::default()`] since this
-    /// manager is not wallet-scoped — see crate-level docs. Generic
-    /// over `P` so every `persister.store(...)` call on the hot sync
-    /// loop dispatches statically.
     persister: Arc<P>,
-    /// The lifecycle shared with the sibling coordinators: the
-    /// registry-owned loop thread, the `is_syncing` slot, the admission
-    /// gate, and the timestamp of the last completed pass across all
-    /// identities (identity-level timestamps live on the per-identity
-    /// rows in [`IdentitySyncManager::state`]). `sync_now` bails (after
-    /// taking the slot) when the gate is closed — by a
-    /// [`quiesce`](Self::quiesce) draining an in-flight pass, by a
-    /// [`QuiesceGuard`] holder mutating state, or terminally once shutdown
-    /// seals it — so once a drain observes `is_syncing == false` no
-    /// further pass can start, giving shutdown a real "no more
-    /// host-visible persister stores" barrier that cancel-only
-    /// [`stop`](Self::stop) does not provide.
     sync: SyncLoop,
-    /// Per-identity registry / cache. Keyed by identity id; each row
-    /// carries the per-(identity, token) token rows plus the
-    /// per-identity last-sync timestamp.
-    ///
-    /// This is *the* registry — there is no separate "watched tokens"
-    /// store. Lifecycle methods
-    /// ([`register_identity`](Self::register_identity),
-    /// [`update_watched_tokens`](Self::update_watched_tokens),
-    /// [`unregister_identity`](Self::unregister_identity)) operate on
-    /// this map and the sync loop iterates it.
     state: RwLock<BTreeMap<Identifier, IdentityTokenSyncState>>,
 }
 
@@ -275,11 +162,9 @@ impl<P> IdentitySyncManager<P>
 where
     P: PlatformWalletPersistence + 'static,
 {
-    /// Construct a new manager. Pass an SDK handle (for token-balance
-    /// fetches) and a persister handle (for `TokenBalanceChangeSet`
-    /// writes). The registry starts empty — call
-    /// [`register_identity`](Self::register_identity) before
-    /// [`start`](Self::start).
+    /// Construct a new manager. Pass an SDK handle (for token-balance fetches) and a persister
+    /// handle (for `TokenBalanceChangeSet` writes). The registry starts empty — call
+    /// [`register_identity`](Self::register_identity) before [`start`](Self::start).
     pub fn new(
         sdk: Arc<dash_sdk::Sdk>,
         persister: Arc<P>,
@@ -298,14 +183,6 @@ where
     }
 
     /// Add or replace the registry row for `identity_id`.
-    ///
-    /// Idempotent — calling with the same identity overwrites the
-    /// existing row and resets `last_sync_unix` to `0`. Each distinct
-    /// token in `token_ids` (a repeated id is watched once) becomes a
-    /// watched row with `balance = 0`,
-    /// `contract_id = Identifier::default()`,
-    /// `identity_contract_nonce = 0`. The next sync pass populates
-    /// real values.
     pub async fn register_identity<I>(&self, identity_id: Identifier, token_ids: I)
     where
         I: IntoIterator<Item = Identifier>,
@@ -338,10 +215,6 @@ where
         state.remove(identity_id);
     }
 
-    /// Whether `identity_id` currently has a registry row. Test-only
-    /// observability for the teardown-ordering regression: a row a same-id
-    /// recreation registers mid-removal must survive the old generation's
-    /// id-keyed unregisters.
     #[cfg(test)]
     pub(crate) async fn is_identity_registered(&self, identity_id: &Identifier) -> bool {
         self.state.read().await.contains_key(identity_id)
@@ -350,20 +223,12 @@ where
     /// Replace the watched-token list for an already-registered
     /// identity.
     ///
-    /// Tokens that appear in both the old and new lists keep their
-    /// cached balance / contract / nonce. Tokens that drop out of the
-    /// new list are removed from the cache. Tokens new to the list
-    /// are inserted with `balance = 0` and zero placeholders, just
-    /// like [`register_identity`](Self::register_identity).
-    ///
-    /// If the identity isn't registered, this is a no-op — callers
-    /// must call [`register_identity`](Self::register_identity)
-    /// first. This is the conservative choice: silently promoting an
-    /// unknown identity to a registered one would mask programmer
-    /// errors at the caller (e.g. typoed identity ids that today
-    /// would surface as "balance never updates", with this method
-    /// promoting them they'd surface as "spurious DAPI traffic for an
-    /// identity I never meant to track").
+    /// If the identity isn't registered, this is a no-op — callers must call
+    /// [`register_identity`](Self::register_identity) first. This is the conservative choice:
+    /// silently promoting an unknown identity to a registered one would mask programmer errors at
+    /// the caller (e.g. typoed identity ids that today would surface as "balance never updates",
+    /// with this method promoting them they'd surface as "spurious DAPI traffic for an identity I
+    /// never meant to track").
     pub async fn update_watched_tokens<I>(&self, identity_id: Identifier, token_ids: I)
     where
         I: IntoIterator<Item = Identifier>,
@@ -373,8 +238,6 @@ where
         let Some(row) = state.get_mut(&identity_id) else {
             return;
         };
-        // Index existing rows by token id so we can preserve balances
-        // for tokens still in the new set.
         let existing: BTreeMap<Identifier, IdentityTokenSyncInfo> = row
             .tokens
             .iter()
@@ -449,60 +312,27 @@ where
         state.get(identity_id).cloned()
     }
 
-    /// Snapshot the entire per-identity cache. Cheap clone of a
-    /// `BTreeMap<Identifier, IdentityTokenSyncState>` — every value
-    /// itself owns a `Vec<IdentityTokenSyncInfo>`, so the clone is
-    /// O(total tokens). Used by the FFI snapshot path.
+    /// Snapshot the entire per-identity cache.
     pub async fn all_state(&self) -> BTreeMap<Identifier, IdentityTokenSyncState> {
         let state = self.state.read().await;
         state.clone()
     }
 
-    /// Best-effort registry depth for the diagnostic snapshot path.
-    /// Returns the number of identities currently registered, or
-    /// `None` if the registry can't be acquired without parking the
-    /// thread (i.e. another writer is in flight). The diagnostic
-    /// surface treats `None` as "0" so the caller never blocks.
+    /// Best-effort registry depth for the diagnostic snapshot path. Returns the number of
+    /// identities currently registered, or `None` if the registry can't be acquired without parking
+    /// the thread (i.e. another writer is in flight). The diagnostic surface treats `None` as "0"
+    /// so the caller never blocks.
     pub fn try_queue_depth(&self) -> Option<usize> {
         self.state.try_read().ok().map(|s| s.len())
     }
 
     /// Start the background sync loop. Idempotent — calling while
     /// already running is a no-op.
-    ///
-    /// The loop runs on a dedicated OS thread, not on a tokio worker.
-    /// This is forced on us by the fact that the SDK token-fetch
-    /// futures are `!Send` (the GRPC client state inside the SDK
-    /// isn't `Send + Sync`), so they can't ride on `tokio::spawn`,
-    /// which demands `Future: Send + 'static`. We use
-    /// [`tokio::runtime::Handle::block_on`] so the future still has
-    /// access to the main runtime's reactor for network I/O — only
-    /// the polling thread is dedicated.
-    ///
-    /// The first pass runs immediately; subsequent passes fire every
-    /// [`interval`](Self::interval).
-    ///
-    /// **Blocks briefly on restart**: the shared registry synchronously
-    /// reaps a still-draining prior-generation thread, spinning up to the
-    /// registry reap backstop (default 1 s) before returning. Call it from
-    /// the FFI host thread, not an async task.
     pub fn start(self: Arc<Self>) {
-        // The registry owns the whole lifecycle: it takes the `closing` /
-        // `clearing` latches, installs the cancellation token, spawns the
-        // thread, and parks any still-draining prior generation — all under
-        // one slot lock, so there is no check-then-spawn gap to race. A
-        // no-op if a worker is already live, or if teardown has begun.
         start_sync_loop(self, None, "identity");
     }
 
     /// Stop the background sync loop. No-op if not running.
-    ///
-    /// **Cancel-only**: requests cancellation and returns immediately. A
-    /// pass already inside `sync_now` keeps running to completion,
-    /// including its `persister.store(...)` fan-out. For a real "nothing
-    /// is running and nothing more will be persisted" barrier — required
-    /// by manager shutdown so the host can free the persister context —
-    /// use [`quiesce`](Self::quiesce).
     pub fn stop(&self) {
         self.sync.cancel_loop();
     }
@@ -550,12 +380,6 @@ where
         self.quiesce_held_within(budget).await.is_some()
     }
 
-    /// [`quiesce_within`](Self::quiesce_within) that **keeps sync admission
-    /// shut** until the returned guard drops — the barrier a caller needs
-    /// when it mutates state a pass touches right after draining.
-    ///
-    /// `None` means the in-flight pass did not drain within `budget`; the
-    /// gate is left closed and the caller must fail closed.
     #[must_use = "None means the pass did NOT drain; the caller must fail closed"]
     pub(crate) async fn quiesce_held_within(&self, budget: Duration) -> Option<QuiesceGuard<'_>> {
         // One deadline for both waits: a store stalled inside the persister
@@ -565,9 +389,6 @@ where
         let guard = self.sync.drain(|| self.stop(), budget).await;
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if !self.persistence_barrier(remaining).await {
-            // A store admitted before the gate closed is still running (a
-            // stalled persister): report the drain as incomplete and keep
-            // admission shut until that pass releases `is_syncing`.
             self.sync.latch_admission_closed();
             return None;
         }
@@ -576,40 +397,22 @@ where
 
     /// [`quiesce_within`](Self::quiesce_within) that **seals** the gate:
     /// admission never reopens on this coordinator instance.
-    ///
-    /// Used by manager shutdown. Reopening there would let a direct
-    /// `sync_now` that was already dispatched on a host thread — the FFI
-    /// resolves the manager under a shared read guard, so it can be
-    /// mid-flight while `destroy` runs — start a fresh pass *after* the
-    /// drain concluded and fire persister / completion callbacks through
-    /// a context the host has since freed.
     pub(crate) async fn quiesce_sealed_within(&self, budget: Duration) -> bool {
         // Through `quiesce_held_within`, so the sealed drain waits out the
         // persistence barrier too.
         let guard = self.quiesce_held_within(budget).await;
         let drained = guard.is_some();
-        // Seal before the guard drops so its Drop cannot reopen.
         self.sync.seal_admission();
         drop(guard);
         drained
     }
 
-    /// Wait, at most `budget` (the quiesce's remaining time), for a result application already past its
-    /// gate check. Results are applied under the `state` write lock after
-    /// checking the gate, so once the gate is closed and this lock has been
-    /// taken once, no pass (including one whose drain timed out) stores
-    /// anything more. `false` means a store admitted earlier is still running
-    /// at the deadline; the caller reports the quiesce as incomplete instead
-    /// of waiting on the persister without limit.
     async fn persistence_barrier(&self, budget: Duration) -> bool {
         tokio::time::timeout(budget, self.state.write())
             .await
             .is_ok()
     }
 
-    /// Test-only: claim the `is_syncing` slot and never release it,
-    /// standing in for a pass wedged in a network / persister await.
-    /// Returns `false` if the slot was already taken.
     #[cfg(test)]
     pub(crate) fn wedge_sync_slot_for_test(&self) -> bool {
         self.sync.wedge_slot_for_test()
@@ -638,16 +441,9 @@ where
 
     /// Run one sync pass across every registered identity.
     ///
-    /// If a pass is already in flight, or sync admission is closed,
-    /// returns an empty summary with `sync_unix_seconds == 0` without
-    /// doing any work (re-entrant safe). Per-batch read failures are
-    /// logged and recorded in the summary but never abort the sweep.
-    ///
-    /// Iteration order: identities in `Identifier` order, batches in
-    /// token-id order. Sequential — no parallelism across batches or
-    /// identities — both because the SDK token-fetch futures are
-    /// `!Send` (no `tokio::spawn`) and because the design brief
-    /// explicitly forbids it.
+    /// If a pass is already in flight, or sync admission is closed, returns an empty summary with
+    /// `sync_unix_seconds == 0` without doing any work (re-entrant safe). Per-batch read failures
+    /// are logged and recorded in the summary but never abort the sweep.
     pub async fn sync_now(&self) -> IdentitySyncPassSummary {
         match self.try_sync_pass().await {
             SyncAttempt::Ran(summary) => summary,
@@ -655,27 +451,13 @@ where
         }
     }
 
-    /// One attempt at a pass: [`SyncAttempt::Busy`] when another pass holds
-    /// the slot, [`SyncAttempt::Closed`] when the quiesce gate is shut,
-    /// [`SyncAttempt::Ran`], with the pass's summary, after this call ran the
-    /// pass itself.
     async fn try_sync_pass(&self) -> SyncAttempt {
-        // Bail without running a pass when another one holds the slot, or
-        // when a `quiesce()` has closed the gate — so the drain can complete
-        // and shutdown gets a true barrier (no further `persister.store(...)`
-        // after quiesce returns). The permit holds `is_syncing` until it
-        // drops at the end of this function, on panic unwind too, so a
-        // failed pass can never wedge `quiesce()`'s drain.
         let _permit = match self.sync.admit_sweep() {
             Admission::Admitted(permit) => permit,
             Admission::Busy => return SyncAttempt::Busy,
             Admission::Closed => return SyncAttempt::Closed,
         };
 
-        // Snapshot the per-identity watch list under a short read
-        // lock and release it before any network call. We keep
-        // `Vec<Identifier>` in token-id order so each batch chunk is
-        // deterministic.
         let per_identity: BTreeMap<Identifier, Vec<Identifier>> = {
             let state = self.state.read().await;
             state
@@ -697,17 +479,14 @@ where
         SyncAttempt::Ran(summary)
     }
 
-    /// [`sync_now`](Self::sync_now) for a manual caller that has just
-    /// registered identities or tokens and reads the stored balances once it
-    /// returns: it runs a pass of its own, waiting out any pass in flight
-    /// (which may have read the watch list before the registration, and
-    /// whose results may not be stored yet) and retrying when another caller
-    /// takes the slot first. Returns `true` once its own pass ran, and
-    /// `false` without a pass when the quiesce gate closes or when other
-    /// passes keep the slot past [`COORDINATOR_DRAIN_BUDGET`] (a wedged pass
-    /// must not hold the caller, and through the FFI the manager registry,
-    /// indefinitely); the caller then reports that no pass ran. Timer ticks
-    /// keep using `sync_now`, so they never wait.
+    /// [`sync_now`](Self::sync_now) for a manual caller that has just registered identities or
+    /// tokens and reads the stored balances once it returns: it runs a pass of its own, waiting out
+    /// any pass in flight (which may have read the watch list before the registration, and whose
+    /// results may not be stored yet) and retrying when another caller takes the slot first.
+    /// Returns `true` once its own pass ran, and `false` without a pass when the quiesce gate
+    /// closes or when other passes keep the slot past [`COORDINATOR_DRAIN_BUDGET`] (a wedged pass
+    /// must not hold the caller, and through the FFI the manager registry, indefinitely); the
+    /// caller then reports that no pass ran. Timer ticks keep using `sync_now`, so they never wait.
     pub async fn sync_now_after_in_flight(&self) -> bool {
         let deadline = tokio::time::Instant::now() + COORDINATOR_DRAIN_BUDGET;
         loop {
@@ -731,18 +510,6 @@ where
         }
     }
 
-    /// Sync a single identity's watched tokens against Platform.
-    ///
-    /// Splits `token_ids` into batches of at most
-    /// [`MAX_TOKENS_PER_BALANCE_BATCH`], issues one
-    /// `IdentityTokenBalancesQuery` per batch, builds a
-    /// [`TokenBalanceChangeSet`] for the persister, and rewrites this
-    /// manager's per-identity cache row.
-    ///
-    /// Errors are logged, reported per batch in the returned outcome, and
-    /// the per-identity row is left at its previous value rather than
-    /// being cleared — a transient DAPI error shouldn't drop the cached
-    /// balance from under the UI.
     async fn sync_identity(
         &self,
         identity_id: Identifier,
@@ -753,8 +520,6 @@ where
             return outcome;
         }
 
-        // Accumulate balances across batches before touching the
-        // cache or the persister — keep batch network calls unlocked.
         let mut fresh_balances: BTreeMap<Identifier, Option<TokenAmount>> = BTreeMap::new();
 
         for chunk in token_ids.chunks(MAX_TOKENS_PER_BALANCE_BATCH) {
@@ -763,10 +528,6 @@ where
                 token_ids: chunk.to_vec(),
             };
 
-            // Type-annotate the call site explicitly: `fetch_many_with_metadata`
-            // is generic over the response type, and the inference
-            // chain through `RetrievedObjects` doesn't pick a unique
-            // implementor without a hint.
             let fetched: Result<(IdentityTokenBalances, _), _> =
                 TokenAmount::fetch_many_with_metadata(self.sdk.as_ref(), query, None).await;
             match fetched {
@@ -814,11 +575,6 @@ where
             .unwrap_or(0);
 
         let mut state = self.state.write().await;
-        // A pass that outlived a quiesce (its drain timed out, or shutdown
-        // sealed the gate while it was reading) stores nothing: after
-        // `quiesce` returns no `persister.store(...)` may follow, or a
-        // retired manager could overwrite balances its replacement wrote.
-        // Checked under the write lock the quiesce barrier takes.
         if self.sync.admission_closed() {
             return;
         }
@@ -848,13 +604,6 @@ where
             return;
         }
 
-        // The persister API is wallet-scoped (`store(wallet_id, ..)`)
-        // but this manager is identity-scoped. Use the zero-byte
-        // sentinel — the FFI / SQLite token-balance write paths key
-        // their rows by `(identity_id, token_id)`. The sentinel names no
-        // wallet, so a host must not resolve anything from the wallet id
-        // on this changeset (the row's network, for one): it reads that
-        // from the identity or from its own configuration.
         let sentinel: WalletId = WalletId::default();
         if let Err(e) = self.persister.store(sentinel, cs.into()) {
             tracing::error!(
@@ -874,8 +623,6 @@ where
                         ..*prior
                     });
                 }
-                // Proved absent: the persisted row was removed above, but
-                // the token stays watched so a later pass sees it arrive.
                 Some(None) => {
                     new_tokens.push(IdentityTokenSyncInfo {
                         balance: 0,
@@ -923,9 +670,8 @@ enum SyncAttempt {
     Closed,
 }
 
-/// `token_ids` with repeats removed, in first-seen order. A balance batch
-/// with a repeated id fails proof verification as a whole, so the watch
-/// list never holds one.
+/// `token_ids` with repeats removed, in first-seen order. A balance batch with a repeated id fails
+/// proof verification as a whole, so the watch list never holds one.
 fn distinct_token_ids<I>(token_ids: I) -> Vec<Identifier>
 where
     I: IntoIterator<Item = Identifier>,
