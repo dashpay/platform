@@ -223,8 +223,21 @@ pub struct WalletGeneration {
 
 /// Holder for the session's key exchange wrapping key, a newtype so [`WalletGeneration`] keeps
 /// its derived [`Debug`] without printing the key.
+///
+/// The key is held with the session's epoch, which every forget advances: a key the host's store
+/// gave before a forget returned is not kept after it ([`WalletGeneration::keep_key_exchange_wrapping_key`]).
+/// `acquiring` lets one caller at a time ask the store, so two first uses never make two keys.
 #[derive(Default)]
-struct KeyExchangeWrappingKeySlot(Mutex<Option<Zeroizing<[u8; 32]>>>);
+struct KeyExchangeWrappingKeySlot {
+    held: Mutex<HeldWrappingKey>,
+    acquiring: tokio::sync::Mutex<()>,
+}
+
+#[derive(Default)]
+struct HeldWrappingKey {
+    key: Option<Zeroizing<[u8; 32]>>,
+    epoch: u64,
+}
 
 impl std::fmt::Debug for KeyExchangeWrappingKeySlot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -419,29 +432,62 @@ impl WalletGeneration {
     /// The key exchange wrapping key this session holds, if the host's secure store gave it.
     pub(crate) fn key_exchange_wrapping_key(&self) -> Option<Zeroizing<[u8; 32]>> {
         self.key_exchange_wrapping_key
-            .0
+            .held
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .key
             .clone()
     }
 
-    /// Holds `key` as this session's key exchange wrapping key.
-    pub(crate) fn keep_key_exchange_wrapping_key(&self, key: Zeroizing<[u8; 32]>) {
-        *self
-            .key_exchange_wrapping_key
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(key);
-    }
-
-    /// Drops this session's key exchange wrapping key (zeroized), so the next use asks the
-    /// host's secure store again.
-    pub(crate) fn forget_key_exchange_wrapping_key(&self) {
+    /// The session's epoch, which [`Self::forget_key_exchange_wrapping_key`] advances: read
+    /// before asking the host's store, and handed to [`Self::keep_key_exchange_wrapping_key`].
+    pub(crate) fn key_exchange_wrapping_key_epoch(&self) -> u64 {
         self.key_exchange_wrapping_key
-            .0
+            .held
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .take();
+            .epoch
+    }
+
+    /// Holds `key` as this session's key exchange wrapping key, if no forget has happened since
+    /// `epoch` was read; whether it holds it. A key the store gave while the host locked the
+    /// wallet is not kept, nor used.
+    pub(crate) fn keep_key_exchange_wrapping_key(
+        &self,
+        key: Zeroizing<[u8; 32]>,
+        epoch: u64,
+    ) -> bool {
+        let mut held = self
+            .key_exchange_wrapping_key
+            .held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if held.epoch != epoch {
+            return false;
+        }
+        held.key = Some(key);
+        true
+    }
+
+    /// Lets one caller at a time ask the host's store for the wrapping key: held across the ask,
+    /// so that a second first use finds the key the first one got rather than making another.
+    pub(crate) async fn acquire_key_exchange_wrapping_key(
+        &self,
+    ) -> tokio::sync::MutexGuard<'_, ()> {
+        self.key_exchange_wrapping_key.acquiring.lock().await
+    }
+
+    /// Drops this session's key exchange wrapping key (zeroized) and advances the epoch, so the
+    /// next use asks the host's secure store again and a key an ask still in flight gets is not
+    /// kept.
+    pub(crate) fn forget_key_exchange_wrapping_key(&self) {
+        let mut held = self
+            .key_exchange_wrapping_key
+            .held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        held.key = None;
+        held.epoch = held.epoch.wrapping_add(1);
     }
 
     /// This generation's lock-free balance.

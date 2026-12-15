@@ -43,18 +43,27 @@ pub type ReadWrappingKeyCallback =
 ///
 /// # Safety
 /// `wallet_id` and `key` point at 32 readable bytes for the duration of the
-/// call only; the key bytes are zeroized once it returns, so the host copies
-/// them into its store and keeps no pointer. The callback may run on any
-/// thread.
+/// call only: the host copies the key into its store and keeps no pointer.
+/// Rust keeps the wrapping key for the wallet's session and zeroizes its copies
+/// when it drops them. The callback may run on any thread.
 pub type WriteWrappingKeyCallback =
     unsafe extern "C" fn(context: *mut c_void, wallet_id: *const u8, key: *const u8) -> u8;
 
-/// The host's store, as callbacks over its `context`.
+/// The host's store, as callbacks over its `context`: `read_wrapping_key` as
+/// [`ReadWrappingKeyCallback`], `write_wrapping_key` as
+/// [`WriteWrappingKeyCallback`]. Their signatures are written out here rather
+/// than named: cbindgen makes a named callback type inside `Option` an
+/// incomplete struct, which the C header cannot hold by value
+/// (`persistence.rs` and `mnemonic_resolver.rs` do the same).
 #[repr(C)]
 pub struct KeyExchangeSecretStoreVTable {
     pub context: *mut c_void,
-    pub read_wrapping_key: Option<ReadWrappingKeyCallback>,
-    pub write_wrapping_key: Option<WriteWrappingKeyCallback>,
+    pub read_wrapping_key: Option<
+        unsafe extern "C" fn(context: *mut c_void, wallet_id: *const u8, out_key: *mut u8) -> u8,
+    >,
+    pub write_wrapping_key: Option<
+        unsafe extern "C" fn(context: *mut c_void, wallet_id: *const u8, key: *const u8) -> u8,
+    >,
     /// Releases `context` once the handle is destroyed. May be null.
     pub release: Option<unsafe extern "C" fn(context: *mut c_void)>,
 }
