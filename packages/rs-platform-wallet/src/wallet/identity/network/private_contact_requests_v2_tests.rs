@@ -559,3 +559,53 @@ async fn should_follow_a_channel_from_its_highest_counter_kept() {
         Some(past)
     );
 }
+
+/// An identity removed and loaded again while a key exchange sync ran is not marked as read to
+/// that sync's height: its new book has read none of its buckets, and its exchanges are not
+/// kept, so a request under them would be passed over as not its own.
+#[tokio::test]
+async fn should_not_mark_a_book_loaded_again_during_the_sync_as_read() {
+    let fixture = Fixture::new(COUNTS_PROVED_AT).await;
+    let alice = &fixture.alice;
+    let (mut source, crypto) = (
+        TestSource::new(&[alice, &fixture.xavier]),
+        TestCrypto::of(&[alice]),
+    );
+    *source.counts_proved_at.lock().unwrap() = COUNTS_PROVED_AT + 10;
+    source.append_exchange(&fixture.exchange);
+    // Another of Alice's buckets gains an entry, read from 0 by both books
+    let other = identity_buckets(alice.row(), alice.column())
+        .into_iter()
+        .find(|bucket| *bucket != fixture.exchange.bucket)
+        .unwrap();
+    source.append_noise(other);
+    let reload = {
+        let wallet = Arc::clone(&fixture.wallet);
+        let identity = alice.identity();
+        Box::new(move || {
+            let handle = wallet.identity();
+            let mut wm = handle
+                .wallet_manager
+                .try_write()
+                .expect("not held while a page is read");
+            let info = handle.current_wallet_info_mut(&mut wm).unwrap();
+            info.identity_manager
+                .remove_identity(&identity.id(), &handle.persister)
+                .expect("removed");
+            info.identity_manager
+                .add_identity(identity, 0, wallet.wallet_id(), &handle.persister)
+                .expect("loaded again");
+        }) as Box<dyn FnOnce() + Send>
+    };
+    *source.on_page.lock().unwrap() = Some(((other, 0), reload));
+    fixture
+        .wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+
+    let book = fixture.book().await;
+    assert_eq!(book.exchanges_read_to(), None);
+    assert!(book.exchanges().is_empty());
+}

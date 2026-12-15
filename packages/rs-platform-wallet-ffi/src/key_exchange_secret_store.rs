@@ -49,18 +49,37 @@ pub type ReadWrappingKeyCallback =
 pub type WriteWrappingKeyCallback =
     unsafe extern "C" fn(context: *mut c_void, wallet_id: *const u8, key: *const u8) -> u8;
 
-/// The host's store, as callbacks over its `context`: `read_wrapping_key` as
-/// [`ReadWrappingKeyCallback`], `write_wrapping_key` as
-/// [`WriteWrappingKeyCallback`]. Their signatures are written out here rather
-/// than named: cbindgen makes a named callback type inside `Option` an
-/// incomplete struct, which the C header cannot hold by value
-/// (`persistence.rs` and `mnemonic_resolver.rs` do the same).
+/// The host's secure store, as callbacks over its `context`. The callbacks are
+/// synchronous and may run on any thread; the host answers concurrent calls,
+/// for different wallets among them.
+///
+/// In each callback `wallet_id` points at the wallet's 32 readable bytes. The
+/// byte pointers are valid for the duration of the call only and must not be
+/// kept. Rust keeps the wrapping key for the wallet's session and zeroizes its
+/// copies when it drops them. The host keeps `context` valid until `release`.
+///
+/// The signatures are written out rather than named
+/// ([`ReadWrappingKeyCallback`], [`WriteWrappingKeyCallback`]): cbindgen makes
+/// a named callback type inside `Option` an incomplete struct, which the C
+/// header cannot hold by value (`persistence.rs` and `mnemonic_resolver.rs` do
+/// the same).
 #[repr(C)]
 pub struct KeyExchangeSecretStoreVTable {
+    /// The host's store, handed back to every callback.
     pub context: *mut c_void,
+    /// Reads the wallet's wrapping key into `out_key`, 32 writable bytes,
+    /// filling all 32 before it returns `KEY_EXCHANGE_SECRET_STORE_FOUND`.
+    /// Returns that, `KEY_EXCHANGE_SECRET_STORE_NOT_FOUND`,
+    /// `KEY_EXCHANGE_SECRET_STORE_LOCKED` or `KEY_EXCHANGE_SECRET_STORE_FAILED`.
     pub read_wrapping_key: Option<
         unsafe extern "C" fn(context: *mut c_void, wallet_id: *const u8, out_key: *mut u8) -> u8,
     >,
+    /// Has the store keep `key`, 32 readable bytes, as the wallet's wrapping
+    /// key, copying them into the store before it returns
+    /// `KEY_EXCHANGE_SECRET_STORE_STORED`. Returns that,
+    /// `KEY_EXCHANGE_SECRET_STORE_LOCKED` or `KEY_EXCHANGE_SECRET_STORE_FAILED`;
+    /// anything but stored means the key was not kept, and Rust wraps nothing
+    /// with it.
     pub write_wrapping_key: Option<
         unsafe extern "C" fn(context: *mut c_void, wallet_id: *const u8, key: *const u8) -> u8,
     >,
@@ -134,9 +153,10 @@ fn store_failed(operation: &str, code: u8) -> PlatformWalletError {
 /// calls `release` on it once.
 ///
 /// # Safety
-/// The callbacks must follow [`ReadWrappingKeyCallback`] and
-/// [`WriteWrappingKeyCallback`], and `context` must stay valid until
-/// `release`.
+/// The callbacks must keep the contracts [`KeyExchangeSecretStoreVTable`]'s
+/// fields state: `read_wrapping_key` fills 32 bytes, `write_wrapping_key`
+/// copies 32, neither keeps a pointer past its call, both may run on any
+/// thread. `context` must stay valid until `release`.
 #[no_mangle]
 pub unsafe extern "C" fn dash_sdk_key_exchange_secret_store_create(
     vtable: KeyExchangeSecretStoreVTable,
