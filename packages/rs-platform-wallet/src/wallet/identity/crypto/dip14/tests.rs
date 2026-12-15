@@ -1,11 +1,9 @@
 use super::*;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 
-/// Helper: create a deterministic wallet from a fixed seed.
 fn test_wallet(network: Network) -> Wallet {
     let seed = [0x42u8; 64];
-    Wallet::from_seed_bytes(seed, network, WalletAccountCreationOptions::None)
-        .expect("Failed to create test wallet")
+    Wallet::from_seed_bytes(seed, network, WalletAccountCreationOptions::None).unwrap()
 }
 
 fn test_identifiers() -> (Identifier, Identifier) {
@@ -30,16 +28,13 @@ fn test_derive_contact_xpub_basic() {
     let wallet = test_wallet(Network::Testnet);
     let (sender, recipient) = test_identifiers();
 
-    let data = derive_contact_xpub(&wallet, Network::Testnet, 0, &sender, &recipient)
-        .expect("Should derive contact xpub");
+    let data = derive_contact_xpub(&wallet, Network::Testnet, 0, &sender, &recipient).unwrap();
 
-    // Path: m/9'/1'/15'/0'/(sender)/(recipient) = depth 6
     assert_eq!(data.xpub.depth, 6);
     assert_eq!(data.xpub.network, Network::Testnet);
     assert_eq!(data.compact.parent_fingerprint.len(), 4);
     assert_eq!(data.compact.chain_code.len(), 32);
     assert_eq!(data.compact.public_key.len(), 33);
-    // Compressed public key prefix
     assert!(data.compact.public_key[0] == 0x02 || data.compact.public_key[0] == 0x03);
 }
 
@@ -48,12 +43,10 @@ fn test_derive_contact_xpub_deterministic() {
     let wallet = test_wallet(Network::Testnet);
     let (sender, recipient) = test_identifiers();
 
-    let data1 = derive_contact_xpub(&wallet, Network::Testnet, 0, &sender, &recipient)
-        .expect("first derivation");
-    let data2 = derive_contact_xpub(&wallet, Network::Testnet, 0, &sender, &recipient)
-        .expect("second derivation");
+    let data1 = derive_contact_xpub(&wallet, Network::Testnet, 0, &sender, &recipient).unwrap();
+    let data2 = derive_contact_xpub(&wallet, Network::Testnet, 0, &sender, &recipient).unwrap();
 
-    assert_eq!(data1, data2, "Same inputs should produce same xpub");
+    assert_eq!(data1, data2);
 }
 
 #[test]
@@ -61,17 +54,9 @@ fn test_derive_contact_xpub_different_accounts() {
     let wallet = test_wallet(Network::Testnet);
     let (sender, recipient) = test_identifiers();
 
-    // Both account indices should produce valid derivations.
-    // NOTE: AccountType::DashpayReceivingFunds uses the index for
-    // account collection management, not in the derivation path itself.
-    // The path is always m/9'/coin'/15'/0'/(sender_id)/(recipient_id).
-    let data0 =
-        derive_contact_xpub(&wallet, Network::Testnet, 0, &sender, &recipient).expect("account 0");
-    let data1 =
-        derive_contact_xpub(&wallet, Network::Testnet, 1, &sender, &recipient).expect("account 1");
+    let data0 = derive_contact_xpub(&wallet, Network::Testnet, 0, &sender, &recipient).unwrap();
+    let data1 = derive_contact_xpub(&wallet, Network::Testnet, 1, &sender, &recipient).unwrap();
 
-    // Both should be valid derivations (may produce same key if index
-    // is not part of derivation path).
     assert!(!data0.compact.public_key.is_empty());
     assert!(!data1.compact.public_key.is_empty());
 }
@@ -81,15 +66,10 @@ fn test_derive_contact_xpub_asymmetric() {
     let wallet = test_wallet(Network::Testnet);
     let (sender, recipient) = test_identifiers();
 
-    let forward = derive_contact_xpub(&wallet, Network::Testnet, 0, &sender, &recipient)
-        .expect("sender->recipient");
-    let reverse = derive_contact_xpub(&wallet, Network::Testnet, 0, &recipient, &sender)
-        .expect("recipient->sender");
+    let forward = derive_contact_xpub(&wallet, Network::Testnet, 0, &sender, &recipient).unwrap();
+    let reverse = derive_contact_xpub(&wallet, Network::Testnet, 0, &recipient, &sender).unwrap();
 
-    assert_ne!(
-        forward.compact.public_key, reverse.compact.public_key,
-        "Swapping sender/recipient should produce different keys"
-    );
+    assert_ne!(forward.compact.public_key, reverse.compact.public_key);
 }
 
 #[test]
@@ -97,13 +77,11 @@ fn test_contact_payment_address_derivation() {
     let wallet = test_wallet(Network::Testnet);
     let (sender, recipient) = test_identifiers();
 
-    let data = derive_contact_xpub(&wallet, Network::Testnet, 0, &sender, &recipient)
-        .expect("derive xpub");
+    let data = derive_contact_xpub(&wallet, Network::Testnet, 0, &sender, &recipient).unwrap();
 
-    let addr0 = derive_contact_payment_address(&data.xpub, 0, Network::Testnet).expect("address 0");
-    let addr1 = derive_contact_payment_address(&data.xpub, 1, Network::Testnet).expect("address 1");
+    let addr0 = derive_contact_payment_address(&data.xpub, 0, Network::Testnet).unwrap();
+    let addr1 = derive_contact_payment_address(&data.xpub, 1, Network::Testnet).unwrap();
 
-    // Different indices produce different addresses.
     assert_ne!(addr0, addr1);
 }
 
@@ -112,15 +90,12 @@ fn test_contact_payment_address_deterministic() {
     let wallet = test_wallet(Network::Testnet);
     let (sender, recipient) = test_identifiers();
 
-    let data = derive_contact_xpub(&wallet, Network::Testnet, 0, &sender, &recipient)
-        .expect("derive xpub");
+    let data = derive_contact_xpub(&wallet, Network::Testnet, 0, &sender, &recipient).unwrap();
 
-    let addr_a =
-        derive_contact_payment_address(&data.xpub, 5, Network::Testnet).expect("first call");
-    let addr_b =
-        derive_contact_payment_address(&data.xpub, 5, Network::Testnet).expect("second call");
+    let addr_a = derive_contact_payment_address(&data.xpub, 5, Network::Testnet).unwrap();
+    let addr_b = derive_contact_payment_address(&data.xpub, 5, Network::Testnet).unwrap();
 
-    assert_eq!(addr_a, addr_b, "Same index should yield same address");
+    assert_eq!(addr_a, addr_b);
 }
 
 #[test]
@@ -128,14 +103,11 @@ fn test_derive_contact_payment_addresses_batch() {
     let wallet = test_wallet(Network::Testnet);
     let (sender, recipient) = test_identifiers();
 
-    let data = derive_contact_xpub(&wallet, Network::Testnet, 0, &sender, &recipient)
-        .expect("derive xpub");
+    let data = derive_contact_xpub(&wallet, Network::Testnet, 0, &sender, &recipient).unwrap();
 
-    let addrs =
-        derive_contact_payment_addresses(&data.xpub, 0, 5, Network::Testnet).expect("batch derive");
+    let addrs = derive_contact_payment_addresses(&data.xpub, 0, 5, Network::Testnet).unwrap();
 
     assert_eq!(addrs.len(), 5);
-    // All addresses should be unique.
     for i in 0..addrs.len() {
         for j in (i + 1)..addrs.len() {
             assert_ne!(
@@ -146,10 +118,9 @@ fn test_derive_contact_payment_addresses_batch() {
         }
     }
 
-    // Individually derived addresses should match batch results.
     for (i, addr) in addrs.iter().enumerate() {
-        let single = derive_contact_payment_address(&data.xpub, i as u32, Network::Testnet)
-            .expect("single derive");
+        let single =
+            derive_contact_payment_address(&data.xpub, i as u32, Network::Testnet).unwrap();
         assert_eq!(
             addr, &single,
             "Batch and single derivation mismatch at index {}",
@@ -177,28 +148,21 @@ fn compact_xpub_is_69_byte_dip15_plaintext_not_107_byte_encode() {
     let wallet = test_wallet(Network::Testnet);
     let (sender, recipient) = test_identifiers();
 
-    let data = derive_contact_xpub(&wallet, Network::Testnet, 0, &sender, &recipient)
-        .expect("derive contact xpub");
+    let data = derive_contact_xpub(&wallet, Network::Testnet, 0, &sender, &recipient).unwrap();
 
     let compact = data.compact_xpub();
 
     // The DashPay receiving path ends in a Normal256 child, so encode() is
     // the 107-byte DIP-14 form. Prove the two are genuinely different.
     let encoded = data.xpub.encode();
-    assert_eq!(
-        encoded.len(),
-        107,
-        "DashPay account xpub encodes to 107 bytes"
-    );
-    assert_eq!(compact.len(), 69, "compact plaintext must be 69 bytes");
+    assert_eq!(encoded.len(), 107);
+    assert_eq!(compact.len(), 69);
 
-    // Byte-exact layout: fingerprint ‖ chaincode ‖ compressed pubkey.
     assert_eq!(&compact[0..4], &data.compact.parent_fingerprint);
     assert_eq!(&compact[4..36], &data.compact.chain_code);
     assert_eq!(&compact[36..69], &data.compact.public_key);
 
-    // And it round-trips through the codec.
-    let parsed = platform_encryption::parse_compact_xpub(&compact).expect("parse compact");
+    let parsed = platform_encryption::parse_compact_xpub(&compact).unwrap();
     assert_eq!(parsed.parent_fingerprint, data.compact.parent_fingerprint);
     assert_eq!(parsed.chain_code, data.compact.chain_code);
     assert_eq!(parsed.public_key, data.compact.public_key);
@@ -206,28 +170,20 @@ fn compact_xpub_is_69_byte_dip15_plaintext_not_107_byte_encode() {
 
 #[test]
 fn reconstructed_xpub_derives_identical_addresses() {
-    // Receive-side correctness. After compacting a contact xpub to 69
-    // bytes and reconstructing an ExtendedPubKey from
-    // (chain_code, public_key) with synthesized depth/child-number, address
-    // derivation MUST produce the same addresses as the original xpub —
-    // because non-hardened ckd_pub uses only chain_code + public_key.
     let wallet = test_wallet(Network::Testnet);
     let (sender, recipient) = test_identifiers();
 
-    let data = derive_contact_xpub(&wallet, Network::Testnet, 0, &sender, &recipient)
-        .expect("derive contact xpub");
+    let data = derive_contact_xpub(&wallet, Network::Testnet, 0, &sender, &recipient).unwrap();
 
     let compact = data.compact_xpub();
-    let parsed = platform_encryption::parse_compact_xpub(&compact).expect("parse compact");
-    let reconstructed =
-        reconstruct_contact_xpub(parsed, Network::Testnet).expect("reconstruct from compact");
+    let parsed = platform_encryption::parse_compact_xpub(&compact).unwrap();
+    let reconstructed = reconstruct_contact_xpub(parsed, Network::Testnet).unwrap();
 
     for i in 0..6u32 {
-        let from_original = derive_contact_payment_address(&data.xpub, i, Network::Testnet)
-            .expect("derive from original");
+        let from_original =
+            derive_contact_payment_address(&data.xpub, i, Network::Testnet).unwrap();
         let from_reconstructed =
-            derive_contact_payment_address(&reconstructed, i, Network::Testnet)
-                .expect("derive from reconstructed");
+            derive_contact_payment_address(&reconstructed, i, Network::Testnet).unwrap();
         assert_eq!(
             from_original, from_reconstructed,
             "address {} differs between original and reconstructed xpub",

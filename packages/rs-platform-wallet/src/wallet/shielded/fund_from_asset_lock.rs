@@ -1,40 +1,4 @@
 //! Orchestrated shielded funding from a Core asset lock.
-//!
-//! Mirrors `wallet/platform_addresses/fund_from_asset_lock.rs` but
-//! credits the *shielded* pool (Type 18 `ShieldFromAssetLock`) instead
-//! of platform addresses (Type 14 `AddressFundingFromAssetLock`).
-//!
-//! ## Pipeline
-//!
-//! 1. **Pre-flight** — exactly-one recipient today (the multi-shape
-//!    `Vec<(OrchardAddress, Credits)>` API is in place so the caller
-//!    signature doesn't change when DPP grows multi-output Orchard
-//!    bundles for Type 18; see [`validate_shielded_recipients`]).
-//! 2. **Resolve funding** — delegate to the shared
-//!    `AssetLockManager::resolve_funding_observing_out_point`.
-//!    The Orchard bundle commits to the locked outpoint, not to the lock
-//!    proof, so it is proved on the blocking pool as soon as the outpoint
-//!    is known (the lock is ready for dispatch, or a resumed lock passes
-//!    its checks), while network acceptance and the InstantSend lock are awaited.
-//! 3. **Submit** — wrap the build-and-broadcast in
-//!    `submit_with_cl_height_retry`; each attempt wraps the proved bundle
-//!    with [`ProvedShieldFromAssetLockBundle::build_transition_with_signer`]
-//!    so the asset-lock-proof signature is routed through the external
-//!    `key_wallet::signer::Signer` (the host never sees the raw key).
-//!    IS→CL fallback fires when `needs_chain_lock_proof` matches:
-//!    Platform rejected the IS signature, the InstantSend proof
-//!    made the transition too large (the SDK refuses that before
-//!    broadcast with a typed error), or its funding transaction has
-//!    more inputs than an InstantSend proof may carry. Every attempt re-signs
-//!    the one proved bundle rather than proving again.
-//! 4. **Finalize lock state** — a verified submit completes a wallet drain
-//!    (`DrainCompleted`) or consumes a generic lock. A resumed drain that
-//!    Platform rejects because its exact outpoint was already consumed is
-//!    completed too: only this wallet can spend the lock, so an earlier
-//!    attempt landed. For a generic lock an unauthenticated "already
-//!    consumed" rejection is recorded only as nonterminal
-//!    consumption-unknown state after Core ChainLock finality; it never
-//!    creates a terminal `Consumed` tombstone.
 
 use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 use dash_sdk::platform::transition::put_settings::PutSettings;
@@ -83,20 +47,6 @@ use crate::wallet::shielded::SubwalletId;
 use crate::wallet::PlatformWallet;
 use crate::PlatformWalletError;
 
-/// On-wire Orchard action count for a `ShieldFromAssetLock` bundle with
-/// `dummy_outputs` anonymity-set fillers appended after the single real
-/// output.
-///
-/// `build_output_only_bundle` configures Orchard's
-/// `BundleType::Transactional { flags: SPENDS_DISABLED, bundle_required: false }`.
-/// For `1 + dummy_outputs` outputs and zero spends, Orchard's `num_actions`
-/// is `max(1 + dummy_outputs, MIN_ACTIONS)` where `MIN_ACTIONS == 2`. Consensus
-/// prices the flat shielded fee from the on-wire `actions.len()`
-/// (`transform_into_action` Step 3b), so the wallet's fee reservation MUST be
-/// computed from this exact count or the transition is rejected — see the
-/// `validate_structure` / `transform_into_action` checks in rs-dpp / rs-drive-abci.
-///
-/// With `dummy_outputs == 0` this returns `2`, the historical single-output count.
 pub(crate) fn shield_from_asset_lock_num_actions(dummy_outputs: usize) -> usize {
     dummy_outputs.saturating_add(1).max(2)
 }
@@ -104,9 +54,8 @@ pub(crate) fn shield_from_asset_lock_num_actions(dummy_outputs: usize) -> usize 
 /// Refuse a `ShieldFromAssetLock` batch of `num_actions` that no proof can carry: above
 /// [`max_shielded_actions_per_transition`] even the ChainLock proof's transition exceeds
 /// `max_state_transition_size`, or, from protocol version 16, the bundle exceeds
-/// `max_shielded_transition_actions`. The batch is never shrunk to fit (that would change the
-/// fee and the payout); it is refused before any Core funds are committed or any proof is
-/// awaited.
+/// `max_shielded_transition_actions`. The batch is never shrunk to fit (that would change the fee
+/// and the payout); it is refused before any Core funds are committed or any proof is awaited.
 pub(crate) fn ensure_shield_batch_fits(
     num_actions: usize,
     platform_version: &dpp::version::PlatformVersion,
@@ -133,15 +82,6 @@ struct FundedShield<T> {
 }
 
 impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
-    /// Drain-aware form of [`Self::reconcile_asset_lock_submit_result`].
-    ///
-    /// A drain's lock is single-use and only this wallet holds its key, so
-    /// Platform's exact-outpoint "already consumed" verdict on an
-    /// operation-tagged lock means an earlier Type18 for the same lock landed:
-    /// the drain is completed and `Ok(None)` is returned (nothing landed in
-    /// THIS call, so the caller records no history; the scan surfaces the
-    /// note). Every other outcome, and every lock without an operation,
-    /// defers to the generic reconciliation unchanged.
     async fn settle_asset_lock_submit_result<T>(
         &self,
         result: Result<T, dash_sdk::Error>,
@@ -152,8 +92,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     ) -> Result<Option<T>, PlatformWalletError> {
         if let (Err(error), Some(operation_id)) = (&result, drain_operation_id) {
             if is_asset_lock_already_consumed(error, out_point) {
-                // Platform consumed the lock: whatever fails while recording
-                // that is never `NotSent`, and the lock is not the way on.
                 self.complete_wallet_drain(*out_point, operation_id)
                     .await
                     .map_err(|e| e.after_dispatch().without_held_lock())?;
@@ -172,98 +110,30 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 }
 
 impl PlatformWallet {
-    /// Fund the shielded pool from a Core L1 asset lock, with the
-    /// asset-lock proof signed by an external
-    /// `key_wallet::signer::Signer` (atomic derive + sign + zeroise
-    /// inside the signer's trust boundary).
+    /// Fund one Orchard recipient from a new or tracked Core asset lock. `asset_lock_signer` signs
+    /// without exporting the credit-output key and `prover` supplies the Orchard proof. For a new
+    /// lock, `on_asset_lock_built` receives its outpoint before persistence or broadcast; resume
+    /// does not call it.
     ///
-    /// # Arguments
+    /// Pass exactly one recipient with `None` credits. Its proof commits to the lock value less the
+    /// versioned pool fee, so `surplus_output` receives zero even on resume and can be `None`.
+    /// There is no separate address fee strategy. The ChainLock-height retry bumps
+    /// `settings.user_fee_increase` on consensus error 10506.
     ///
-    /// * `funding` — How to source the asset lock. `FromWalletBalance`
-    ///   builds a fresh asset lock from Core UTXOs; `FromExistingAssetLock`
-    ///   resumes from a tracked outpoint (after relaunch or a stuck
-    ///   broadcast).
-    /// * `recipients` — Recipient list, shape
-    ///   `Vec<(OrchardAddress, Option<Credits>)>` mirroring the
-    ///   platform-address Type 14 API. Today the pre-flight enforces
-    ///   exactly one recipient with `None` credits — that recipient
-    ///   receives the lock value minus the flat `pool_fee`
-    ///   (`compute_minimum_shielded_fee(2) + asset_lock_base_cost`).
+    /// `cl_wait = None` waits indefinitely for ChainLock fallback. A bounded wait can return
+    /// `FinalityTimeout`; the broadcast lock is pending, not a failed payment.
     ///
-    ///   When DPP grows multi-output Orchard bundles for Type 18,
-    ///   `Some(_)` values will be honored (explicit credit amounts
-    ///   pass through; the single `None` bucket — if any — receives
-    ///   the residual). Keeping the multi-shape signature now means
-    ///   no caller migration is needed at that point.
+    /// For any supplied surplus address the wallet checks address types at the SDK version. When a
+    /// new lock or a `Built` or `Broadcast` resume could send on Core, it also obtains a proved
+    /// network version for version-dependent addresses. From version 16, P2PKH and P2SH credits are
+    /// refused; post-quantum addresses require at least 16. An invalid type or failed version query
+    /// returns [`PlatformWalletError::Sdk`] before funding. A batch that cannot fit in the proof is
+    /// also refused before funding.
     ///
-    ///   Unlike Type 14, Type 18 has no protocol-side
-    ///   `AddressFundsFeeStrategy` — the Orchard `value_balance`
-    ///   (= recipient credits) is baked into the Halo 2 proof at
-    ///   build time. The wallet handles the math here so callers
-    ///   don't have to know about protocol-level fee constants.
-    /// * `asset_lock_signer` — External signer for the outer ECDSA
-    ///   signature on the state transition. The raw key never crosses
-    ///   the FFI boundary.
-    /// * `prover` — Orchard prover (holds the Halo 2 proving key).
-    ///   `Copy + 'static` because the proof runs on tokio's blocking pool
-    ///   while the InstantSend lock is awaited. Pass `&CachedOrchardProver`.
-    /// * `surplus_output` — Optional platform address that receives the
-    ///   asset-lock surplus (`lock_value − shield_amount − pool_fee`).
-    ///
-    ///   In this orchestrated single-recipient "remainder" flow the
-    ///   surplus is structurally **zero**: `shield_amount` is derived as
-    ///   `lock_value − pool_fee` (see Step 3), so the consensus surplus
-    ///   `lock_value − shield_amount − pool_fee == 0`. With a zero
-    ///   surplus, `None` is always consensus-valid (`0 ≤
-    ///   shielded_implicit_fee_cap`) and any `surplus_output` the caller
-    ///   supplies simply receives 0 credits.
-    ///
-    ///   It is threaded through to the DPP builder for API completeness
-    ///   and forward-compatibility (multi-output / explicit-amount
-    ///   bundles, where a real surplus can arise). Because `shield_amount`
-    ///   is re-derived deterministically from the on-chain lock value and
-    ///   the versioned fee constants, a fresh build and any subsequent
-    ///   resume commit to the same `shield_amount` (hence the same zero
-    ///   surplus) regardless of the resume call's `surplus_output` — so
-    ///   the surplus destination cannot desync the in-flight operation
-    ///   even though each attempt re-signs the bundle with fresh randomness.
-    ///
-    ///   It must be an address Platform may credit: of a type the network's
-    ///   protocol version has (a post-quantum one from 16), and accepted by
-    ///   dpp's `validate_credited_address_types` (from protocol version 16
-    ///   not a P2PKH or a P2SH address). Another is refused before any
-    ///   funding is resolved, with the consensus error Platform gives, as
-    ///   [`PlatformWalletError::Sdk`], classed as the batch refusal below
-    ///   is. The rule is asked at the SDK's version, and, when the call may
-    ///   put a Core lock on the network (a fresh lock, or a resume of one
-    ///   still `Built` or `Broadcast`) and the network's version can decide
-    ///   the answer (any address of a type this build has: a P2PKH or P2SH
-    ///   address is refused from 16, a post-quantum one exists only from
-    ///   16), both are asked at the version a verified answer obtained for
-    ///   this call shows the network runs, whatever the SDK's own version,
-    ///   at the cost of one proved query. When that query fails the request
-    ///   is refused as well, with the SDK's error as
-    ///   [`PlatformWalletError::Sdk`], classed the same way.
-    /// * `settings` — Optional `PutSettings`; `user_fee_increase` is
-    ///   bumped by the CL-height retry wrapper on consensus 10506.
-    /// * `cl_wait` — ChainLock-fallback wait policy (`Option<Duration>`).
-    ///   User-facing funding passes `None` to wait for the ChainLock
-    ///   **indefinitely** (a broadcast lock is pending, never failed). The
-    ///   shielded seed pool passes `Some(CL_FALLBACK_TIMEOUT)` so a
-    ///   `FinalityTimeout` surfaces as its unconfirmed-ancestor pacing
-    ///   signal (see `seed_pool.rs`).
-    /// * `on_asset_lock_built` — Receives the outpoint of a newly built
-    ///   asset lock before its row is persisted or it is broadcast; see
-    ///   [`AssetLockBuiltObserver`]. Not called on resume.
-    ///
-    /// A batch no proof can carry is refused before anything is funded. On a
-    /// fresh lock (wallet balance, account or wallet drain) that refusal is
-    /// `NotSent` and arrives wrapped in
-    /// [`PlatformWalletError::RefusedBeforeDispatch`]: match the diagnostic on
-    /// [`PlatformWalletError::dispatched_source`], and read delivery and retry
-    /// from the outer error. On a resumed lock it keeps its own class and is
-    /// never `NotSent`, since an earlier attempt may have sent or used the
-    /// lock.
+    /// For a fresh lock, a preflight refusal is `NotSent` via
+    /// [`PlatformWalletError::RefusedBeforeDispatch`]. A resume may already have sent the lock and
+    /// does not get that guarantee. Inspect [`PlatformWalletError::dispatched_source`] for
+    /// diagnostics, the outer error for delivery and retry.
     #[cfg(feature = "shielded")]
     #[allow(clippy::too_many_arguments)]
     pub async fn shielded_fund_from_asset_lock<AS, P>(
@@ -282,9 +152,6 @@ impl PlatformWallet {
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
         P: OrchardProver + Copy + Send + 'static,
     {
-        // The context is retained by the FFI caller across panic unwinding.
-        // Register under the same guard as every shield-class operation, so a
-        // reused UUID never races a fresh build or a generic resume.
         let operation = match &funding {
             AssetLockFunding::DrainWalletBalance { operation, .. } => Some(operation.clone()),
             _ => None,
@@ -331,16 +198,9 @@ impl PlatformWallet {
                     Ok(())
                 }
                 Err(error) if snapshot.out_point.is_none() => {
-                    // Every possibly durable or dispatched lock records its
-                    // outpoint first. A returned pre-build error proves no send,
-                    // so the error says `NotSent` too, as the operation does.
                     operation.set(AssetLockOperationState::NotSent, None);
                     Err(error.before_dispatch())
                 }
-                // The operation stays Pending on its lock, so its error is
-                // never `NotSent`: the lock is named as held only for a
-                // refusal that proves nothing reached Platform while it is
-                // resumable, `MaybeSent` otherwise.
                 Err(error) => Err(self
                     .asset_locks
                     .funded_lock_error(error, snapshot.out_point)
@@ -368,9 +228,6 @@ impl PlatformWallet {
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
         P: OrchardProver + Copy + Send + 'static,
     {
-        // On-wire Orchard action count = max(1 real + dummy_outputs, 2). Consensus
-        // prices the flat shielded fee from this count, so the wallet's fee
-        // reservation below is derived from the SAME value (any mismatch is rejected).
         let num_actions = shield_from_asset_lock_num_actions(dummy_outputs);
         // A batch no proof can carry is refused first: on every funding path (wallet balance,
         // account or wallet drain, resume) nothing is funded, reserved or awaited for it.
@@ -453,9 +310,6 @@ impl PlatformWallet {
         // the caller's, as before.
         let recipient = match &funding {
             AssetLockFunding::FromExistingAssetLock { out_point, .. } => {
-                // Status and recipient from one snapshot: a consumed row is
-                // refused as consumed, and a mismatch names the lock as held
-                // only while the status says a resume can take it on.
                 let status = self
                     .asset_locks
                     .tracked_resume_metadata(out_point)
@@ -501,16 +355,6 @@ impl PlatformWallet {
             }
         }
 
-        // Drain path: stamp the authoritative lock-value floor into the
-        // funding request. The drained value is only knowable from the BUILT
-        // payload (a pre-build balance estimate races concurrent
-        // reservations and the builder's own selection filters), so the
-        // asset-lock pipeline enforces this floor post-build / pre-broadcast
-        // and abandons an undersized build with an owner-guarded reservation
-        // release — a single-use L1 outpoint that could never clear the
-        // Type 18 pool fee is never created. The floor is the smallest
-        // whole-duff value STRICTLY above the pool fee, mirroring the
-        // `lock_value − pool_fee > 0` consumability requirement in Step 3.
         let funding = match funding {
             AssetLockFunding::DrainAccountBalance {
                 account,
@@ -527,7 +371,7 @@ impl PlatformWallet {
                 // Live history recording and the recoverable `sender_ovk`
                 // ciphertext need bound viewing keys, and Core funds must not
                 // be locked into a pool this wallet cannot see. Refuse before
-                // Core funding while shield_guard serializes this operation
+                // Core funding while the funding lock serializes this operation
                 // with key binding and removal.
                 if self
                     .shielded_keys
@@ -562,13 +406,6 @@ impl PlatformWallet {
             other => other,
         };
 
-        // Encrypt the output under this wallet's OVK so the shielded sync can
-        // recover the funding (recipient, value, memo) from chain data alone.
-        // Prefer the bound account whose IVK recognizes the recipient address
-        // (the sent-note row then lands under that account); fall back to the
-        // lowest bound account, or `None` (unrecoverable out_ciphertext) if
-        // the shielded sub-wallet isn't bound. Read before the funding
-        // resolves: the bundle may be proved before then.
         let sender_ovk = {
             let guard = self.shielded_keys.read().await;
             guard.as_ref().and_then(|keys| {
@@ -583,10 +420,6 @@ impl PlatformWallet {
             })
         };
 
-        // Proves the Orchard bundle on the blocking pool, so the seconds of
-        // Halo 2 work never occupy an async worker. Dropping the handle on
-        // any exit cancels a proof that is still queued; a running one can't
-        // be interrupted, and its result is dropped.
         #[cfg(test)]
         let fail_proof = Arc::clone(&self.fail_shield_from_asset_lock_proof);
         let spawn_proof = |out_point, shield_amount, platform_version: &'static PlatformVersion| {
@@ -644,9 +477,6 @@ impl PlatformWallet {
                 spawn_proof(out_point, shield_amount, platform_version),
             ))
         };
-        // Only a lock this call builds is known never to have been submitted
-        // to Platform; a resumed one (a drain retried under its operation id
-        // arrives here as a resume too) may have been by an earlier call.
         let fresh_lock = !matches!(funding, AssetLockFunding::FromExistingAssetLock { .. });
         let resolve = self.asset_locks.resolve_funding_observing_out_point(
             funding,
@@ -674,9 +504,6 @@ impl PlatformWallet {
                      (tx {}), falling back to ChainLock proof",
                     out_point.txid
                 );
-                // Persists the rebuilt proof before resuming, so a later
-                // resume of this lock does not fall back into the
-                // proof wait that just timed out.
                 let (chain_proof, path) = self
                     .asset_locks
                     .resolve_chain_proof_after_is_timeout(&out_point, cl_wait)
@@ -689,46 +516,9 @@ impl PlatformWallet {
             }
         };
 
-        // Steps 3–4 run with the Core lock in hand (broadcast by the
-        // resolution, or resumed), so every failure until Platform accepts
-        // goes through the funded-lock seam: never `NotSent`. That covers the
-        // sizing checks below too, which refuse after the lock exists; a lock
-        // too small for the fee is `MaybeSent` and names no lock, as a resume
-        // of the same outpoint would refuse again.
-        //
-        // Boxed: the proved bundle, its retry closure and the submit together
-        // make a future too large to keep on a caller's stack.
         let funded = self
             .asset_locks
             .with_funded_lock(tracked_out_point, Box::pin(async {
-                // Step 3: derive `shield_amount` from the asset-lock value.
-                //
-                // Unlike Type 14 (where Platform deducts the fee inside the
-                // transition via `AddressFundsFeeStrategy`), Type 18 bakes
-                // the Orchard `value_balance` into the Halo 2 proof at build
-                // time — someone *has* to know the precise number before
-                // signing. The wallet is the right place: it already has the
-                // lock value (from the IS proof's TxOut, or from the asset-
-                // lock manager's tracked row for CL-only paths) and the
-                // protocol min-fee constant (from `PlatformVersion`). Deriving
-                // `shield_amount = lock_value − pool_fee` reserves room for the
-                // fee and pins the consensus surplus to exactly zero.
-                //
-                // Single-recipient + `None` semantics today: the recipient
-                // receives `lock_value - pool_fee`. Future multi-recipient
-                // would honor `Some(_)` values explicitly and route the
-                // residual to the (sole) `None` bucket; the preflight will
-                // change in lockstep with the DPP-side multi-output bundle
-                // builder.
-                //
-                // The batch, and with it the fee and the recipient's payout, is the one the
-                // caller asked for, whichever proof carries it: a resume of this lock that
-                // starts from a saved ChainLock proof pays what an uninterrupted call pays. An
-                // InstantSend proof of a funding transaction with many inputs can leave no room
-                // for the batch; it then gives way to the lock's ChainLock proof before anything
-                // is built, through the same persisted upgrade the submit's IS→ChainLock fallback
-                // uses. The value is read from the proof the funding resolved with, before any
-                // upgrade.
                 let asset_lock_value_credits =
                     lookup_asset_lock_value_credits(self, &proof, tracked_out_point.as_ref()).await?;
 
@@ -787,34 +577,13 @@ impl PlatformWallet {
                     }
                 }
 
-                // Step 4: submit. Two Platform-side fallback layers — matching
-                // the address-funding sibling: CL-height-too-low retries bump
-                // `user_fee_increase` (bypasses Tenderdash's invalid-tx hash
-                // cache) and an unusable IS proof (rejected, or too large)
-                // triggers an IS→CL upgrade on the same outpoint.
-                //
-                // Every attempt — the first, each CL-height retry, the IS→CL
-                // fallback — re-signs the one proved bundle: none of them changes
-                // the outpoint or the amount the proof commits to.
-                //
-                // Subtle: `ShieldFromAssetLockTransition::set_user_fee_increase`
-                // is a no-op, so the wrapper's bump cannot diversify the ST hash
-                // here the way it does for address-funding. Retries still avoid
-                // Tenderdash's invalid-tx cache because every assembly re-signs the
-                // bundle with randomized RedPallas signatures. If that signing is
-                // ever made deterministic, retries need another diversifier.
                 let proof_out_point = out_point_from_proof(&proof);
                 let proving = match speculative {
-                    // Kept across a protocol-version change: only the fee (already in
-                    // `shield_amount`) and the binding (checked per attempt) depend on it.
                     Some((out_point, amount, proving))
                         if out_point == proof_out_point && amount == shield_amount =>
                     {
                         proving
                     }
-                    // Made for other inputs: dropping it cancels it if still queued.
-                    // `_` would leave it owned by `speculative` until the end of the
-                    // function, so move it out and drop it before the replacement.
                     stale => {
                         drop(stale);
                         spawn_proof(proof_out_point, shield_amount, platform_version)
@@ -835,11 +604,6 @@ impl PlatformWallet {
                 let num_actions_for_retry = num_actions;
                 let bundle_state_for_submit = Arc::clone(&bundle_state);
                 let path_for_retry = path.clone();
-                // Serialized actions of the bundle that actually landed — fed to
-                // the live activity recorder below. Each attempt re-signs the
-                // bundle, so only the landed attempt's actions (signatures
-                // included) are the ones on chain; `build_and_broadcast_shielded`
-                // returns them on success, with the proof's verdict on the lock.
                 let (submit_result, effective_proof) = self
                     .asset_locks
                     .submit_with_chain_lock_fallback(
@@ -906,8 +670,6 @@ impl PlatformWallet {
                                     .await;
                                     drop(state);
                                     match result {
-                                        // The SDK moved on while this attempt was being
-                                        // signed: refresh the bundle and try once more.
                                         Err(ShieldAttemptError::VersionMoved { .. }) if !version_retry => {
                                             version_retry = true;
                                         }
@@ -918,18 +680,9 @@ impl PlatformWallet {
                         },
                     )
                     .await?;
-                // An attempt re-prices the bundle when the fee schedule moved, so the
-                // fee the landed attempt paid can differ from Step 3's.
                 let submitted_pool_fee_credits = bundle_state.lock().await.pool_fee_credits;
-                // Release the proved bundle's signing secrets
-                // (`ProvedShieldFromAssetLockBundle`) before the reconciliation
-                // awaits below.
                 drop(bundle_state);
 
-                // Platform's verdict settles the lock. For a wallet drain, an
-                // exact-outpoint "already consumed" rejection means an earlier attempt
-                // for the same lock landed: the drain completes with no landed bundle
-                // to record (the scan surfaces the note).
                 let drain_operation_id = self
                     .asset_locks
                     .tracked_operation_id(&proof_out_point)
@@ -990,13 +743,6 @@ impl PlatformWallet {
             return Ok(());
         };
 
-        // Record a live `ShieldFromAssetLock` activity entry over the
-        // landed bundle. One entry per call (= one per seed-pool batch),
-        // `direction in`, amount = the real shielded note value (dummy
-        // fillers contribute no visible output cmx, so they're excluded
-        // by construction). Recorded Confirmed directly — `broadcast_and_
-        // _wait` already proved inclusion. Best-effort: a recording miss
-        // (no bound keyset, no recoverable output) just omits the row.
         self.record_shield_from_asset_lock_activity(
             &landed.actions,
             landed.shield_amount,
@@ -1004,13 +750,7 @@ impl PlatformWallet {
         )
         .await;
 
-        // Step 5: finalize the tracked asset lock. The shielded note itself
-        // arrives via the next sync — there's no immediate balance changeset
-        // to persist (unlike address-funding, which writes proof-attested
-        // balances back into `ManagedPlatformAccount`).
         match (drain_operation_id, tracked_out_point) {
-            // A drain writes its durable completion receipt. An error here
-            // keeps the operation Pending with its outpoint.
             (Some(operation_id), _) => {
                 self.asset_locks
                     .complete_wallet_drain(proof_out_point, operation_id)
@@ -1081,7 +821,6 @@ impl PlatformWallet {
         num_actions: usize,
         platform_version: &PlatformVersion,
     ) -> Result<Credits, PlatformWalletError> {
-        // No fee is quoted for a batch consensus would reject (the wallet-drain preview).
         ensure_shield_batch_fits(num_actions, platform_version)?;
         let albc_duffs = platform_version
             .dpp
@@ -1109,28 +848,6 @@ impl PlatformWallet {
         })
     }
 
-    /// Record a confirmed `ShieldFromAssetLock` (Type 18) activity entry
-    /// over the landed bundle's `actions`.
-    ///
-    /// Deliberately records ONLY the landed bundle (no Pending row before
-    /// broadcast, no Failed row after): the activity id is keyed to the
-    /// bundle's output cmxs, and a call that fails leaves its lock to a
-    /// resume that proves a fresh bundle with different cmxs. A
-    /// pre-broadcast Pending row would then orphan (unconfirmable
-    /// forever, its cmxs never on-chain). In-flight and failed Type 18s are
-    /// surfaced through the tracked asset-lock lifecycle instead
-    /// (Built/Broadcast/Locked/Consumed + the resumable-funding UI),
-    /// which tracks the L1 lock — the artifact that actually carries the
-    /// recoverable value on failure.
-    ///
-    /// Best-effort and non-fatal: the broadcast already succeeded, so a
-    /// recording miss (no bound shielded keyset, or no wallet-visible
-    /// output cmx in the bundle) must not turn the funding into a
-    /// failure — it just omits the activity row (a later scan still
-    /// surfaces the note via OVK recovery). Finds the keyset whose IVK
-    /// recognizes the funded note's recipient (the row then lands under
-    /// that account), falling back to the lowest bound account — mirrors
-    /// the `sender_ovk` selection above.
     ///
     /// `funding_epoch` is the Clear epoch the funding was admitted under
     /// before its broadcast. A Clear completing since then dropped the state
@@ -1147,14 +864,6 @@ impl PlatformWallet {
             let Some(keys_map) = guard.as_ref() else {
                 return;
             };
-            // Prefer the account whose keyset actually recognizes a visible
-            // output in the landed bundle (the funded note decrypts under its
-            // IVK / recovers under its OVK) — the row must land under THAT
-            // account or the recorder builds with the wrong keys, recovers no
-            // cmx, and silently drops the entry; it would also break the
-            // shared-id natural key against the eventual scan-derived row.
-            // Fall back to the lowest bound account only when nothing
-            // matches (a shield to a fully external recipient).
             let matched = keys_map
                 .iter()
                 .find(|(_, ks)| !visible_output_cmxs(actions, ks).is_empty());
@@ -1168,10 +877,6 @@ impl PlatformWallet {
                     kind: ShieldedActivityKind::ShieldFromAssetLock,
                     direction: ShieldedDirection::In,
                     amount: shield_amount,
-                    // The flat pool fee is charged on the L1 side (asset-lock
-                    // value − shield_amount); the note value is exactly
-                    // `shield_amount`, so no shielded-pool fee is derivable
-                    // from the bundle here.
                     fee: None,
                     counterparty: None,
                     memo: None,
@@ -1239,15 +944,6 @@ impl PlatformWallet {
     }
 }
 
-/// Look up the asset-lock value in credits.
-///
-/// Preference order:
-/// 1. If the proof is `Instant`, read directly from
-///    `InstantAssetLockProof::output().value` — no manager lookup
-///    needed.
-/// 2. Otherwise (the IS-timeout-fallback path produced a CL proof
-///    that doesn't carry the tx output), look up the tracked
-///    asset-lock row by outpoint.
 async fn lookup_asset_lock_value_credits(
     wallet: &PlatformWallet,
     proof: &AssetLockProof,
@@ -1278,7 +974,6 @@ async fn lookup_asset_lock_value_credits(
     })
 }
 
-/// The value, in duffs, of the tracked asset lock at `out_point`.
 async fn tracked_lock_value_duffs(
     wallet: &PlatformWallet,
     out_point: &dashcore::OutPoint,
@@ -1295,13 +990,6 @@ async fn tracked_lock_value_duffs(
         })
 }
 
-/// Runs `resolve` to completion while polling `speculate` alongside it, and
-/// returns the resolution with whatever speculation produced by then.
-///
-/// Both futures are owned here, so an unfinished `speculate` is dropped on
-/// return rather than kept alive for the rest of the caller. A speculation
-/// parked on a lock must not outlive resolution: a lock can hand it a permit
-/// it never polls to release, starving later writers.
 async fn resolve_while_speculating<R, S>(
     resolve: impl Future<Output = R>,
     speculate: impl Future<Output = Option<S>>,
@@ -1320,13 +1008,11 @@ async fn resolve_while_speculating<R, S>(
     }
 }
 
-/// Wait for a bundle proof started with `spawn_blocking`.
 async fn join_proof(
     proving: AbortOnDropHandle<Result<ProvedShieldFromAssetLockBundle, ProtocolError>>,
 ) -> Result<ProvedShieldFromAssetLockBundle, PlatformWalletError> {
     match proving.await {
         Ok(proved) => proved.map_err(|e| PlatformWalletError::Sdk(e.into())),
-        // Re-raise a proving panic exactly as if it had run inline.
         Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
         Err(_) => Err(PlatformWalletError::ShieldedBuildError(
             "Orchard proof generation was cancelled".to_string(),
@@ -1334,14 +1020,12 @@ async fn join_proof(
     }
 }
 
-/// Wait for the bundle proof that precedes this call's first submit.
-/// Proving is local and signs or sends nothing. For a lock this call built
-/// (`fresh_lock`), nothing has ever been submitted for it, so the failure is
-/// a refusal before dispatch: the funded-lock seam then names the lock as
-/// held while it is resumable. A resumed lock may already have been
-/// submitted by an earlier call whose outcome was never confirmed, so its
-/// failure keeps `MaybeSent`. A re-proof inside the submit closure never
-/// uses this, as an earlier attempt of this call may have been dispatched.
+/// Wait for the bundle proof that precedes this call's first submit. Proving is local and signs or
+/// sends nothing. For a lock this call built (`fresh_lock`), nothing has ever been submitted for
+/// it, so the failure is a refusal before dispatch: the funded-lock seam then names the lock as
+/// held while it is resumable. A resumed lock may already have been submitted by an earlier call
+/// whose outcome was never confirmed, so its failure keeps `MaybeSent`. A re-proof inside the
+/// submit closure never uses this, as an earlier attempt of this call may have been dispatched.
 async fn join_initial_proof(
     proving: AbortOnDropHandle<Result<ProvedShieldFromAssetLockBundle, ProtocolError>>,
     fresh_lock: bool,
@@ -1357,14 +1041,8 @@ async fn join_initial_proof(
 
 /// What a landed Type 18 submit returns to the orchestrator.
 struct LandedShield {
-    /// The **landed** bundle's serialized Orchard actions, so the
-    /// orchestrator can record a live `ShieldFromAssetLock` activity entry
-    /// over the exact bundle that committed.
     actions: Vec<dpp::shielded::SerializedAction>,
-    /// The fee-adjusted amount committed by the landed bundle.
     shield_amount: Credits,
-    /// Whether the verified proof result attests the asset lock was
-    /// consumed in full (see [`proof_attests_full_consumption`]).
     fully_consumed: bool,
 }
 
@@ -1410,14 +1088,6 @@ impl From<ShieldAttemptError> for dash_sdk::Error {
     }
 }
 
-/// Whether a landed Type 18's verified proof result attests that its asset
-/// lock was consumed **in full**.
-///
-/// Drive consumes a `ShieldFromAssetLock` lock in full, and the verifier
-/// returns the lock's stored state at the committed block, so a drain
-/// expects `FullyConsumed`. A `PartiallyConsumed` (or unexpected) result
-/// must not write a drain's terminal completion: the operation stays
-/// pending with its outpoint instead.
 fn proof_attests_full_consumption(result: &StateTransitionProofResult) -> bool {
     matches!(
         result,
@@ -1429,19 +1099,6 @@ fn proof_attests_full_consumption(result: &StateTransitionProofResult) -> bool {
     )
 }
 
-/// Build the Type 18 transition and broadcast-and-wait.
-///
-/// Extracted so `submit_with_cl_height_retry`'s closure stays compact
-/// and the IS→CL fallback path can re-call it with the upgraded proof.
-/// Each call re-signs the proved `bundle` around `proof`, and refuses to
-/// submit once the SDK has moved off the `platform_version` the bundle's
-/// amount was priced under: consensus would charge another fee, and a lower
-/// one would donate the difference to the pools. That refusal is
-/// [`ShieldAttemptError::VersionMoved`], so the caller can refresh the bundle
-/// and try again; the lock stays resumable either way.
-///
-/// On success returns the landed bundle's actions together with what the
-/// verified proof result attests about the asset lock's consumption.
 #[allow(clippy::too_many_arguments)]
 async fn build_and_broadcast_shielded<AS>(
     sdk: std::sync::Arc<dash_sdk::Sdk>,
@@ -1475,8 +1132,6 @@ where
         _ => Vec::new(),
     };
 
-    // Checked after signing, which an external signer can stretch out, and
-    // as close to the broadcast as the SDK allows.
     let current_version = sdk.version().protocol_version;
     if current_version != platform_version.protocol_version {
         return Err(ShieldAttemptError::VersionMoved {
@@ -1485,15 +1140,6 @@ where
         });
     }
 
-    // Wait for the verified result rather than relay-ACK. Single-use
-    // asset-lock proof: a false-positive on a transition Platform
-    // later rejects would strand the L1 outpoint with no in-app
-    // signal. A shield-from-asset-lock proof authenticates the consumed
-    // outpoint (and surplus-address state) at the committed block but
-    // cannot bind this exact Orchard request, so the outcome is an
-    // affected-state snapshot. Only this wallet can spend the lock, so a
-    // consumed outpoint means one of its own attempts landed; a
-    // consensus rejection still surfaces as an error on this wait.
     let result = st
         .broadcast_and_wait_for_affected_state::<StateTransitionProofResult>(&sdk, settings)
         .await?;
@@ -1519,18 +1165,11 @@ fn instant_proof_cannot_carry_batch(
             < shield_from_asset_lock_num_actions(dummy_outputs)
 }
 
-/// Returns the lock-value floor of a drain: the smallest whole-duff value above
-/// the pool fee, or the caller's minimum when that is higher. A caller passes
-/// the lock value it showed the user, so a drain that would deliver less is
-/// refused before broadcast.
 fn drain_lock_floor(caller_minimum: Option<u64>, pool_fee_credits: u64) -> u64 {
     let pool_floor = pool_fee_credits / CREDITS_PER_DUFF + 1;
     caller_minimum.map_or(pool_floor, |minimum| minimum.max(pool_floor))
 }
 
-/// `lock_value − pool_fee`, the amount a single-recipient
-/// `ShieldFromAssetLock` moves into the pool; errors when the lock cannot
-/// cover the fee with something left to shield.
 fn shield_amount_after_fee(
     asset_lock_value_credits: Credits,
     pool_fee_credits: Credits,
@@ -1552,29 +1191,6 @@ fn shield_amount_after_fee(
     Ok(shield_amount)
 }
 
-/// Pre-flight check for the recipient list.
-///
-/// Today: non-empty, exactly one recipient whose `Credits` value is
-/// `None` (= "remainder" semantics — receives `lock_value − min_fee`
-/// after Step 2 resolves the asset lock). The multi-shape
-/// `Vec<(OrchardAddress, Option<Credits>)>` API is exposed so the
-/// caller signature is future-compatible — when DPP grows
-/// multi-output Orchard bundles for Type 18, `Some(_)` values will
-/// be honored (explicit credit amounts pass through; the single
-/// `None` bucket receives the residual). Same shape as Type 14.
-///
-/// Generic over `T` so unit tests can pass `(u8, Option<Credits>)`
-/// instead of constructing a curve-valid `OrchardAddress` for what
-/// is really a length / cardinality check.
-/// The recipient a resumed shielded funding pays: the one its tracked lock
-/// recorded when it was built, or — for a row tracked before recipients were
-/// recorded — the one the resuming caller passes. A caller that names a
-/// different recipient than the recorded one is refused with
-/// [`PlatformWalletError::AssetLockRecipientMismatch`]; nothing is paid.
-///
-/// The row carries the recipient raw; the comparison is on bytes, so a
-/// corrupted recorded recipient matches nothing and the resume is refused
-/// rather than paid to an address nobody holds.
 pub(super) fn resume_recipient(
     out_point: OutPoint,
     status: &AssetLockStatus,
@@ -1582,8 +1198,6 @@ pub(super) fn resume_recipient(
     requested: OrchardAddress,
 ) -> Result<OrchardAddress, PlatformWalletError> {
     const _: () = assert!(SHIELDED_RECIPIENT_SIZE == ORCHARD_ADDRESS_SIZE);
-    // A consumed lock is not resumable whatever recipient it recorded: a
-    // mismatch would name it as the lock to resume (`LockHeld`).
     if status.is_consumed() {
         return Err(PlatformWalletError::AssetLockAlreadyConsumed(out_point));
     }
@@ -1596,8 +1210,6 @@ pub(super) fn resume_recipient(
             requested: requested.to_raw_bytes(),
         },
     };
-    // The mismatch names the lock as held only while a resume can take it on;
-    // a consumption-unknown row keeps the diagnostic and names none.
     Err(if status.is_resumable() {
         mismatch
     } else {

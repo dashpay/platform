@@ -1,40 +1,43 @@
 use super::*;
-use crate::test_support::{RecordingPersister, WipeCountingPersistence};
-use crate::wallet::persister::NoPlatformPersistence;
-use crate::wallet::shielded::keys::OrchardKeySet;
-use std::time::Duration;
+use crate::test_support::{prelude::*, RecordingPersister, WipeCountingPersistence};
 
-use crate::changeset::{ClientStartState, PersistenceError, PlatformWalletPersistence};
-use crate::wallet::shielded::activity::{
-    compute_activity_id, ShieldedActivityEntry, ShieldedActivityKind, ShieldedDirection,
+use crate::wallet::shielded::{
+    activity::{
+        compute_activity_id, ShieldedActivityEntry, ShieldedActivityKind, ShieldedDirection,
+    },
+    keys::OrchardKeySet,
+    note_selection::compute_token_purchase_from_pool_fee,
+    operations::{
+        record_pending_private_document_create, record_pending_token_purchase,
+        settle_affected_state_spend, shielded_actions, PrivateDocumentPurpose,
+    },
+    prover::CachedOrchardProver,
+    store::{InMemoryShieldedStore, PendingRedrive, PrivateContactPayment, ShieldedNote},
+    sync::{sync_notes_from_stream, ShieldedSyncSummary, SyncNotesResult},
 };
-use crate::wallet::shielded::note_selection::compute_token_purchase_from_pool_fee;
-use crate::wallet::shielded::operations::{
-    record_pending_private_document_create, record_pending_token_purchase,
-    settle_affected_state_spend, shielded_actions, PrivateDocumentPurpose,
+use dash_sdk::platform::shielded::{
+    notes_sync::types::{DecryptedNote, ShieldedChunkBatch},
+    try_decrypt_note,
 };
-use crate::wallet::shielded::prover::CachedOrchardProver;
-use crate::wallet::shielded::store::{
-    InMemoryShieldedStore, PendingRedrive, PrivateContactPayment, ShieldedNote,
+use dpp::{
+    address_funds::OrchardAddress,
+    platform_value::Identifier,
+    serialization::PlatformSerializable,
+    shielded::{
+        builder::{
+            build_private_document_create_from_shielded_pool_transition,
+            build_token_purchase_from_shielded_pool_transition, ShieldedFeePayer, SpendableNote,
+        },
+        compute_private_document_create_from_shielded_pool_fee, SerializedAction,
+    },
+    state_transition::{
+        shield_from_identity_transition::v0::ShieldFromIdentityTransitionV0,
+        shielded_transfer_transition::v0::ShieldedTransferTransitionV0,
+        token_purchase_from_shielded_pool_transition::accessors::TokenPurchaseFromShieldedPoolTransitionAccessorsV0,
+        StateTransition,
+    },
+    tokens::calculate_token_id,
 };
-use crate::wallet::shielded::sync::{sync_notes_from_stream, ShieldedSyncSummary, SyncNotesResult};
-use dash_sdk::platform::shielded::notes_sync::types::{DecryptedNote, ShieldedChunkBatch};
-use dash_sdk::platform::shielded::try_decrypt_note;
-use dpp::address_funds::OrchardAddress;
-use dpp::platform_value::BinaryData;
-use dpp::platform_value::Identifier;
-use dpp::serialization::PlatformSerializable;
-use dpp::shielded::builder::{
-    build_private_document_create_from_shielded_pool_transition,
-    build_token_purchase_from_shielded_pool_transition, ShieldedFeePayer, SpendableNote,
-};
-use dpp::shielded::{compute_private_document_create_from_shielded_pool_fee, SerializedAction};
-use dpp::state_transition::shield_from_identity_transition::v0::ShieldFromIdentityTransitionV0;
-use dpp::state_transition::shielded_transfer_transition::v0::ShieldedTransferTransitionV0;
-use dpp::state_transition::token_purchase_from_shielded_pool_transition::accessors::TokenPurchaseFromShieldedPoolTransitionAccessorsV0;
-use dpp::state_transition::StateTransition;
-use dpp::tokens::calculate_token_id;
-use dpp::version::PlatformVersion;
 use drive_proof_verifier::types::ShieldedEncryptedNote;
 use grovedb_commitment_tree::{
     DashMemo, Domain, ExtractedNoteCommitment, Note, NoteValue, Nullifier, OrchardDomain,
@@ -69,7 +72,7 @@ fn encrypted_identity_action(keys: &AccountViewingKeys) -> SerializedAction {
     let value = NoteValue::from_raw(value_credits);
     let note = Note::from_parts(recipient, value, rho, rseed)
         .into_option()
-        .expect("valid note parts");
+        .unwrap();
     let cmx = ExtractedNoteCommitment::from(note.commitment());
 
     let rcv = loop {
@@ -90,7 +93,7 @@ fn encrypted_identity_action(keys: &AccountViewingKeys) -> SerializedAction {
     encrypted_note.extend_from_slice(&epk.0);
     encrypted_note.extend_from_slice(enc.as_ref());
     encrypted_note.extend_from_slice(&out);
-    assert_eq!(encrypted_note.len(), 216, "wire note must be 216 bytes");
+    assert_eq!(encrypted_note.len(), 216);
 
     SerializedAction {
         cmx: cmx.to_bytes(),
@@ -103,8 +106,6 @@ fn encrypted_identity_action(keys: &AccountViewingKeys) -> SerializedAction {
 }
 
 fn identity_guard(keys: &AccountViewingKeys) -> (PendingRedrive, Vec<[u8; 32]>) {
-    // Real IVK/OVK encryption, without an expensive proof: this test exercises
-    // recovery of stored wire bytes, not consensus admission.
     let actions = vec![
         encrypted_identity_action(keys),
         encrypted_identity_action(keys),
@@ -125,15 +126,13 @@ fn identity_guard(keys: &AccountViewingKeys) -> (PendingRedrive, Vec<[u8; 32]>) 
     .into();
     (
         PendingRedrive {
-            activity_id: compute_activity_id(&cmxs),
-            anchor: [1; 32],
-            nullifiers: vec![],
-            st_bytes: transition.serialize_to_bytes().unwrap(),
-            attempts: 0,
             identity_nonce_finalized: true,
-            identity_user_abandoned: false,
-            spend_context: None,
-            anchor_height: None,
+            ..fixtures::redrive(
+                compute_activity_id(&cmxs),
+                [1; 32],
+                vec![],
+                transition.serialize_to_bytes().unwrap(),
+            )
         },
         cmxs,
     )
@@ -150,21 +149,15 @@ async fn should_require_scoped_acknowledgement_and_preserve_unknown_recovery_acr
     let (mut guard, cmxs) = identity_guard(&keys);
     guard.identity_nonce_finalized = false; // nonce can still execute
     let entry = ShieldedActivityEntry {
-        id: guard.activity_id,
-        kind: ShieldedActivityKind::ShieldFromIdentity {
-            identity_id: [0x42; 32],
-        },
         direction: ShieldedDirection::In,
-        amount: 2_000,
-        fee: None,
-        counterparty: None,
-        memo: None,
-        block_height: None,
-        status: ShieldedActivityStatus::Pending,
-        created_at_ms: 1,
-        min_note_position: None,
         note_cmxs: cmxs.clone(),
-        spent_nullifiers: vec![],
+        ..fixtures::outgoing(
+            guard.activity_id,
+            ShieldedActivityKind::ShieldFromIdentity {
+                identity_id: [0x42; 32],
+            },
+            2_000,
+        )
     };
     {
         let mut store = coordinator.store.write().await;
@@ -187,12 +180,12 @@ async fn should_require_scoped_acknowledgement_and_preserve_unknown_recovery_acr
         (id.wallet_id, 1, guard.activity_id, true),
         (id.wallet_id, 0, [0x99; 32], true),
     ] {
-        assert!(matches!(
+        assert_matches!(
             coordinator
                 .abandon_identity_debit(wallet, account, activity, ack)
                 .await,
             Err(PlatformWalletError::InvalidParameter(_))
-        ));
+        );
         assert_eq!(
             coordinator.store.read().await.pending_redrives(id).unwrap(),
             vec![guard.clone()]
@@ -225,7 +218,6 @@ async fn should_require_scoped_acknowledgement_and_preserve_unknown_recovery_acr
             .status,
         ShieldedActivityStatus::Unknown
     );
-    // A changed account set may now proceed, but cannot erase the audit record.
     coordinator
         .register_wallet(
             id.wallet_id,
@@ -241,10 +233,10 @@ async fn should_require_scoped_acknowledgement_and_preserve_unknown_recovery_acr
     let path = coordinator.db_path.clone();
     drop(coordinator);
     let restarted = NetworkShieldedCoordinator::new(
-        Arc::new(dash_sdk::Sdk::new_mock()),
-        dashcore::Network::Testnet,
+        fixtures::mock_sdk(),
+        Network::Testnet,
         path.clone(),
-        FileBackedShieldedStore::open_path(&path, 100).unwrap(),
+        fixtures::open_store(&path),
     );
     assert_eq!(
         restarted
@@ -285,10 +277,8 @@ async fn should_require_scoped_acknowledgement_and_preserve_unknown_recovery_acr
             .unwrap()
             .unwrap()
             .status,
-        ShieldedActivityStatus::Unknown,
-        "stale host Pending cannot undo durable recovery"
+        ShieldedActivityStatus::Unknown
     );
-    // The original later lands. Unknown must still become Confirmed.
     {
         let mut store = restarted.store.write().await;
         for (position, cmx) in cmxs.into_iter().enumerate() {
@@ -328,7 +318,6 @@ async fn should_reject_identity_debit_disguised_as_note_spend_by_damaged_metadat
     let id = SubwalletId::new([0x11; 32], 0);
     let keys = coordinator.accounts.read().await[&id].clone();
     let (mut guard, _) = identity_guard(&keys);
-    // Both flags are false on an ordinary, still-executable identity debit.
     guard.identity_nonce_finalized = false;
     coordinator
         .store
@@ -345,27 +334,21 @@ async fn should_reject_identity_debit_disguised_as_note_spend_by_damaged_metadat
     )
     .unwrap();
     let result = FileBackedShieldedStore::open_path(&path, 100);
-    assert!(
-        matches!(
-            result,
-            Err(
-                super::super::file_store::FileShieldedStoreError::RecoveryCorrupted {
-                    account_index: Some(0),
-                    ..
-                }
-            )
-        ),
-        "a valid-width nullifier must not turn an identity guard into purgeable note-spend state"
-    );
+    assert!(matches!(
+        result,
+        Err(
+            super::super::file_store::FileShieldedStoreError::RecoveryCorrupted {
+                account_index: Some(0),
+                ..
+            }
+        )
+    ));
     let persisted: Vec<u8> = conn
         .query_row("SELECT st_bytes FROM shielded_pending_spends", [], |row| {
             row.get(0)
         })
         .unwrap();
-    assert_eq!(
-        persisted, guard.st_bytes,
-        "retain the signed debit for backup recovery"
-    );
+    assert_eq!(persisted, guard.st_bytes);
     drop(conn);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -387,12 +370,12 @@ async fn should_surface_damaged_signed_recovery_and_allow_explicit_unknown_witho
     let path = coordinator.db_path.clone();
     drop(coordinator);
     let restarted = NetworkShieldedCoordinator::new(
-        Arc::new(dash_sdk::Sdk::new_mock()),
-        dashcore::Network::Testnet,
+        fixtures::mock_sdk(),
+        Network::Testnet,
         path.clone(),
-        FileBackedShieldedStore::open_path(&path, 100).unwrap(),
+        fixtures::open_store(&path),
     );
-    assert!(matches!(
+    assert_matches!(
         restarted
             .register_wallet(
                 id.wallet_id,
@@ -404,14 +387,13 @@ async fn should_surface_damaged_signed_recovery_and_allow_explicit_unknown_witho
             account_index: Some(0),
             ..
         })
-    ));
+    );
     let records = restarted
         .identity_debit_recovery_records(id.wallet_id)
         .await
         .unwrap();
     assert_eq!(records[0].identity_id, None);
     assert_eq!(records[0].activity_id, guard.activity_id);
-    // Inject failure into the authoritative store: no partial abandonment.
     let conn = rusqlite::Connection::open(&path).unwrap();
     conn.execute_batch("CREATE TRIGGER reject_recovery BEFORE INSERT ON shielded_pending_spends BEGIN SELECT RAISE(FAIL, 'injected failure'); END;").unwrap();
     assert!(restarted
@@ -437,7 +419,7 @@ async fn should_surface_damaged_signed_recovery_and_allow_explicit_unknown_witho
     );
     drop(conn);
     drop(restarted);
-    let reopened = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let reopened = fixtures::open_store(&path);
     let archived = reopened.pending_redrives(id).unwrap().remove(0);
     assert!(archived.identity_user_abandoned);
     assert_eq!(archived.st_bytes, guard.st_bytes);
@@ -460,18 +442,12 @@ async fn should_reject_unobservable_identity_debit_keys_after_restart() {
         .unwrap();
     let path = coordinator.db_path.clone();
     drop(coordinator);
-    let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
-    let restarted = NetworkShieldedCoordinator::new(
-        Arc::new(dash_sdk::Sdk::new_mock()),
-        dashcore::Network::Testnet,
-        path,
-        store,
-    );
+    let store = fixtures::open_store(&path);
+    let restarted =
+        NetworkShieldedCoordinator::new(fixtures::mock_sdk(), Network::Testnet, path, store);
     let persister = WalletPersister::new(id.wallet_id, Arc::new(NoPlatformPersistence));
-    let wrong_keys = OrchardKeySet::from_seed(&[0x99; 64], dashcore::Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys();
-    assert!(matches!(
+    let wrong_keys = fixtures::orchard_keys(&[0x99; 64], 0).viewing_keys();
+    assert_matches!(
         restarted
             .register_wallet(
                 id.wallet_id,
@@ -483,7 +459,7 @@ async fn should_reject_unobservable_identity_debit_keys_after_restart() {
             account_index: 0,
             ..
         })
-    ));
+    );
     assert!(restarted.registered_subwallets().await.is_empty());
     assert_eq!(
         restarted.store().read().await.pending_redrives(id).unwrap(),
@@ -495,7 +471,7 @@ async fn should_reject_unobservable_identity_debit_keys_after_restart() {
     restarted
         .register_wallet(id.wallet_id, BTreeMap::from([(0, keys)]), persister)
         .await
-        .expect("original keys must remain usable after restart");
+        .unwrap();
     assert_eq!(restarted.registered_subwallets().await, vec![id]);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -512,8 +488,6 @@ async fn should_reconcile_identity_debit_outputs_without_live_activity_in_merged
     {
         let mut store = coordinator.store().write().await;
         store.arm_redrive(id, guard.clone()).unwrap();
-        // The live row was lost. A batch includes an unrelated output and
-        // only part of the original payment, which cannot yet retire its guard.
         for (position, cmx) in [unrelated, cmxs[0]].into_iter().enumerate() {
             let mut note = test_note([position as u8; 32], position as u64, false);
             note.cmx = cmx;
@@ -530,15 +504,11 @@ async fn should_reconcile_identity_debit_outputs_without_live_activity_in_merged
         assert_eq!(store.pending_redrives(id).unwrap(), vec![guard.clone()]);
         let entries = store.get_activity(id, 0, usize::MAX).unwrap();
         assert_eq!(entries.len(), 1);
-        assert_ne!(
-            entries[0].id, guard.activity_id,
-            "scan batch has a different aggregate id"
-        );
+        assert_ne!(entries[0].id, guard.activity_id);
         let mut note = test_note([2; 32], 2, false);
         note.cmx = cmxs[1];
         store.save_note(id, &note).unwrap();
     }
-    // All outputs are now observed, despite the original row still being absent.
     for _ in 0..2 {
         coordinator
             .derive_activity_into_changeset(&subwallets, &mut changeset)
@@ -554,39 +524,28 @@ async fn should_reconcile_identity_debit_outputs_without_live_activity_in_merged
     }
     let path = coordinator.db_path.clone();
     drop(coordinator);
-    let reopened = FileBackedShieldedStore::open_path(&path, 100).unwrap();
-    assert!(
-        reopened.pending_redrives(id).unwrap().is_empty(),
-        "clear must survive restart"
-    );
+    let reopened = fixtures::open_store(&path);
+    assert!(reopened.pending_redrives(id).unwrap().is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A live token purchase row, pending, that spent the note with
-/// nullifier `spent` and expects its change note `change`.
 fn pending_purchase_row(spent: [u8; 32], change: [u8; 32]) -> ShieldedActivityEntry {
     ShieldedActivityEntry {
-        id: compute_activity_id(&[change]),
-        kind: ShieldedActivityKind::TokenPurchase,
-        direction: ShieldedDirection::Out,
-        amount: 1_000,
         fee: Some(100),
         counterparty: Some(vec![0x44; 32]),
-        memo: None,
-        block_height: None,
-        status: ShieldedActivityStatus::Pending,
-        created_at_ms: 1,
-        min_note_position: None,
         note_cmxs: vec![change],
         spent_nullifiers: vec![spent],
+        ..fixtures::outgoing(
+            compute_activity_id(&[change]),
+            ShieldedActivityKind::TokenPurchase,
+            1_000,
+        )
     }
 }
 
 const PURCHASE_INPUT_NF: [u8; 32] = [0xA1; 32];
 const PURCHASE_CHANGE_CMX: [u8; 32] = [0xC1; 32];
 
-/// A coordinator whose wallet holds the purchase's input note, unspent,
-/// and the pending purchase row; returns it with the subwallet and keys.
 async fn coordinator_with_pending_purchase(
     dir: &std::path::Path,
 ) -> (
@@ -620,12 +579,10 @@ async fn row_status(
         .await
         .get_activity_by_entry_id(id, entry_id)
         .unwrap()
-        .expect("the row")
+        .unwrap()
         .status
 }
 
-/// The purchase's own landing: the scan marks its input spent and finds
-/// its change, so the row is Confirmed.
 #[tokio::test]
 async fn should_confirm_a_pending_spend_whose_own_change_the_scan_found() {
     let dir = temp_dir("own_landing");
@@ -649,22 +606,14 @@ async fn should_confirm_a_pending_spend_whose_own_change_the_scan_found() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A landed spend whose change the scan reads a pass after the action
-/// that spends its input (the two sit in different actions of the bundle,
-/// and so can sit in separately proved ranges). The first pass marks the
-/// input spent by the saved transition's own action: the row is not
-/// failed, and stays pending. The second pass reads the change and the
-/// row is Confirmed.
 #[tokio::test]
 async fn should_keep_a_landed_spend_pending_until_a_later_pass_reads_its_change() {
     let dir = temp_dir("change_a_pass_later");
     let coordinator = coordinator_with_one_wallet(&dir).await;
     let id = SubwalletId::new([0x11; 32], 0);
     let views = coordinator.accounts.read().await[&id].clone();
-    let keys = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 0)
-        .expect("the coordinator wallet's keys");
+    let keys = fixtures::orchard_keys(&[0x42u8; 64], 0);
 
-    // The change note the spend pays back to the wallet.
     let mut rng = OsRng;
     let (rho, rseed) = loop {
         let mut b = [0u8; 32];
@@ -679,11 +628,9 @@ async fn should_keep_a_landed_spend_pending_until_a_later_pass_reads_its_change(
     };
     let change = Note::from_parts(keys.default_address, NoteValue::from_raw(400), rho, rseed)
         .into_option()
-        .expect("a note");
+        .unwrap();
     let change_cmx = ExtractedNoteCommitment::from(change.commitment()).to_bytes();
 
-    // The saved transition: one action spends the wallet's note and
-    // creates a note of the recipient's, the other holds the change.
     let mut recipient_cmx = [0u8; 32];
     recipient_cmx[0] = 7;
     let action = |nullifier: [u8; 32], cmx: [u8; 32]| SerializedAction {
@@ -721,15 +668,13 @@ async fn should_keep_a_landed_spend_pending_until_a_later_pass_reads_its_change(
             .arm_redrive(
                 id,
                 PendingRedrive {
-                    spend_context: None,
-                    activity_id: row.id,
-                    anchor: [0x52; 32],
-                    nullifiers: vec![PURCHASE_INPUT_NF],
-                    st_bytes: transition.serialize_to_bytes().unwrap(),
-                    attempts: 0,
-                    identity_nonce_finalized: false,
-                    identity_user_abandoned: false,
                     anchor_height: Some(5),
+                    ..fixtures::redrive(
+                        row.id,
+                        [0x52; 32],
+                        vec![PURCHASE_INPUT_NF],
+                        transition.serialize_to_bytes().unwrap(),
+                    )
                 },
             )
             .unwrap();
@@ -756,7 +701,6 @@ async fn should_keep_a_landed_spend_pending_until_a_later_pass_reads_its_change(
         )
     };
 
-    // Pass 1: a range proved before the change's action was appended.
     pass(ShieldedChunkBatch {
         start_index: 0,
         notes: vec![wire(PURCHASE_INPUT_NF, recipient_cmx)],
@@ -766,29 +710,24 @@ async fn should_keep_a_landed_spend_pending_until_a_later_pass_reads_its_change(
         total_count: 1,
     })
     .await
-    .expect("the first pass");
+    .unwrap();
     coordinator
         .derive_activity_into_changeset(&subwallets, &mut ShieldedChangeSet::default())
         .await
         .unwrap();
     assert_eq!(
         row_status(&coordinator, id, &row.id).await,
-        ShieldedActivityStatus::Pending,
-        "its own action spent the input: not failed, and not confirmed before its change"
+        ShieldedActivityStatus::Pending
     );
-    assert!(
-        coordinator
-            .store()
-            .read()
-            .await
-            .get_all_notes(id)
-            .unwrap()
-            .iter()
-            .any(|note| note.nullifier == PURCHASE_INPUT_NF && note.is_spent),
-        "the input is spent"
-    );
+    assert!(coordinator
+        .store()
+        .read()
+        .await
+        .get_all_notes(id)
+        .unwrap()
+        .iter()
+        .any(|note| note.nullifier == PURCHASE_INPUT_NF && note.is_spent));
 
-    // Pass 2: the range again, now with the change.
     pass(ShieldedChunkBatch {
         start_index: 0,
         notes: vec![
@@ -807,7 +746,7 @@ async fn should_keep_a_landed_spend_pending_until_a_later_pass_reads_its_change(
         total_count: 2,
     })
     .await
-    .expect("the second pass");
+    .unwrap();
     coordinator
         .derive_activity_into_changeset(&subwallets, &mut ShieldedChangeSet::default())
         .await
@@ -819,12 +758,6 @@ async fn should_keep_a_landed_spend_pending_until_a_later_pass_reads_its_change(
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Offline round trip of a token purchase built by the real builder from
-/// one note holding exactly price plus fee, so its change is zero-valued.
-/// Both bundles carry an output the wallet decrypts (the bought tokens and
-/// the credit change), and the row the live recorder writes is keyed by
-/// the credit change alone. Scanning only the fee bundle, as the wallet's
-/// credit pool scan does, confirms that same row.
 #[tokio::test]
 async fn should_confirm_a_built_token_purchase_from_its_fee_bundle_change() {
     let dir = temp_dir("built_purchase");
@@ -832,16 +765,12 @@ async fn should_confirm_a_built_token_purchase_from_its_fee_bundle_change() {
     let wallet_id: WalletId = [0x11; 32];
     let id = SubwalletId::new(wallet_id, 0);
     let views = coordinator.accounts.read().await[&id].clone();
-    let keys = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 0)
-        .expect("the coordinator wallet's keys");
-    let own = OrchardAddress::from_raw_bytes(&keys.default_address.to_raw_address_bytes())
-        .expect("the default address");
+    let keys = fixtures::orchard_keys(&[0x42u8; 64], 0);
+    let own = OrchardAddress::from_raw_bytes(&keys.default_address.to_raw_address_bytes()).unwrap();
     let platform_version = PlatformVersion::latest();
     let price = 1_000_000;
-    let fee = compute_token_purchase_from_pool_fee(2, platform_version).expect("the fee");
+    let fee = compute_token_purchase_from_pool_fee(2, platform_version).unwrap();
 
-    // The input: one note to the wallet holding exactly price plus fee,
-    // in the commitment tree the anchor comes from.
     let mut rng = OsRng;
     let (rho, rseed) = loop {
         let mut b = [0u8; 32];
@@ -861,17 +790,12 @@ async fn should_confirm_a_built_token_purchase_from_its_fee_bundle_change() {
         rseed,
     )
     .into_option()
-    .expect("a note");
+    .unwrap();
     let input_cmx = ExtractedNoteCommitment::from(input.commitment());
     let input_nf = input.nullifier(&keys.full_viewing_key).to_bytes();
     let input_row = ShieldedNote {
-        position: 0,
-        cmx: input_cmx.to_bytes(),
-        nullifier: input_nf,
         block_height: 100,
-        is_spent: false,
-        value: price + fee,
-        note_data: vec![0u8; 115],
+        ..fixtures::note(input_cmx.to_bytes(), input_nf, price + fee, vec![0u8; 115])
     };
     let merkle_path = {
         let mut store = coordinator.store().write().await;
@@ -880,11 +804,11 @@ async fn should_confirm_a_built_token_purchase_from_its_fee_bundle_change() {
             .unwrap();
         store.checkpoint_tree(1).unwrap();
         store.save_note(id, &input_row).unwrap();
-        store.witness(0).unwrap().expect("a witness")
+        store.witness(0).unwrap().unwrap()
     };
     let anchor = merkle_path.root(input_cmx);
 
-    let data_contract_id = Identifier::from([0x44; 32]);
+    let data_contract_id = identifier(0x44);
     let token_id = Identifier::from(calculate_token_id(&data_contract_id.to_buffer(), 0));
     let prover = CachedOrchardProver::new();
     let (transition, fee_used) = build_token_purchase_from_shielded_pool_transition(
@@ -909,7 +833,7 @@ async fn should_confirm_a_built_token_purchase_from_its_fee_bundle_change() {
         &&prover,
         platform_version,
     )
-    .expect("the purchase builds");
+    .unwrap();
     assert_eq!(fee_used, fee);
     let StateTransition::TokenPurchaseFromShieldedPool(purchase) = &transition else {
         panic!("a token purchase");
@@ -932,14 +856,10 @@ async fn should_confirm_a_built_token_purchase_from_its_fee_bundle_change() {
     };
     let token_outputs = decrypted(purchase.token_actions());
     let fee_outputs = decrypted(purchase.fee_actions());
-    assert_eq!(token_outputs.len(), 1, "the bought tokens' note");
+    assert_eq!(token_outputs.len(), 1);
     assert_eq!(token_outputs[0].1.value().inner(), 10);
-    assert_eq!(fee_outputs.len(), 1, "the credit change");
-    assert_eq!(
-        fee_outputs[0].1.value().inner(),
-        0,
-        "price plus fee leaves no change"
-    );
+    assert_eq!(fee_outputs.len(), 1);
+    assert_eq!(fee_outputs[0].1.value().inner(), 0);
     let change_cmx = fee_outputs[0].0.cmx;
     assert_ne!(token_outputs[0].0.cmx, change_cmx);
 
@@ -956,16 +876,10 @@ async fn should_confirm_a_built_token_purchase_from_its_fee_bundle_change() {
         std::slice::from_ref(&input_row),
     )
     .await
-    .expect("the live row");
-    assert_eq!(
-        row.note_cmxs,
-        vec![change_cmx],
-        "keyed by the credit change alone"
-    );
+    .unwrap();
+    assert_eq!(row.note_cmxs, vec![change_cmx]);
     assert_eq!(row.status, ShieldedActivityStatus::Pending);
 
-    // The credit pool scan: it saves the fee bundle's change it decrypts
-    // and marks the input spent from the nullifier its action reveals.
     {
         let mut store = coordinator.store().write().await;
         for (position, (action, note)) in (1u64..).zip(fee_outputs.iter()) {
@@ -987,14 +901,11 @@ async fn should_confirm_a_built_token_purchase_from_its_fee_bundle_change() {
         for action in purchase.fee_actions() {
             store.mark_spent(id, &action.nullifier).unwrap();
         }
-        assert!(
-            store
-                .get_all_notes(id)
-                .unwrap()
-                .iter()
-                .any(|note| note.nullifier == input_nf && note.is_spent),
-            "the scan marks the input spent"
-        );
+        assert!(store
+            .get_all_notes(id)
+            .unwrap()
+            .iter()
+            .any(|note| note.nullifier == input_nf && note.is_spent));
     }
     coordinator
         .derive_activity_into_changeset(&[(id, views)], &mut ShieldedChangeSet::default())
@@ -1007,16 +918,6 @@ async fn should_confirm_a_built_token_purchase_from_its_fee_bundle_change() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Unique temp directory for a test's SQLite tree (no `tempfile` dev-dep).
-/// Offline round trip of a private document create (type 29) built by the
-/// real builder. The row the live recorder writes names the operation
-/// instead of the residual `ShieldedSpend`: a private document entry with
-/// its data contract as the counterparty, or, when the entry is a DashPay
-/// private contact request, a private contact request with the recipient
-/// identity as the counterparty. Nothing but the fee leaves the pool, so
-/// the row's amount is the fee. The credit pool scan then confirms that
-/// same row from the spend's change and derives no second, reconstructed
-/// row for it.
 #[tokio::test]
 async fn should_record_a_private_document_create_under_its_own_kind_with_its_fee() {
     let dir = temp_dir("private_document_activity");
@@ -1024,10 +925,8 @@ async fn should_record_a_private_document_create_under_its_own_kind_with_its_fee
     let wallet_id: WalletId = [0x11; 32];
     let id = SubwalletId::new(wallet_id, 0);
     let views = coordinator.accounts.read().await[&id].clone();
-    let keys = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 0)
-        .expect("the coordinator wallet's keys");
-    let own = OrchardAddress::from_raw_bytes(&keys.default_address.to_raw_address_bytes())
-        .expect("the default address");
+    let keys = fixtures::orchard_keys(&[0x42u8; 64], 0);
+    let own = OrchardAddress::from_raw_bytes(&keys.default_address.to_raw_address_bytes()).unwrap();
     let platform_version = PlatformVersion::latest();
     let entry = BinaryData::new(vec![1; 589]);
     let fee = compute_private_document_create_from_shielded_pool_fee(
@@ -1036,11 +935,9 @@ async fn should_record_a_private_document_create_under_its_own_kind_with_its_fee
         entry.len() as u32,
         platform_version,
     )
-    .expect("the fee");
+    .unwrap();
     let change = 5_000;
 
-    // The input: one note to the wallet holding the fee and some change,
-    // in the commitment tree the anchor comes from.
     let mut rng = OsRng;
     let (rho, rseed) = loop {
         let mut b = [0u8; 32];
@@ -1060,17 +957,12 @@ async fn should_record_a_private_document_create_under_its_own_kind_with_its_fee
         rseed,
     )
     .into_option()
-    .expect("a note");
+    .unwrap();
     let input_cmx = ExtractedNoteCommitment::from(input.commitment());
     let input_nf = input.nullifier(&keys.full_viewing_key).to_bytes();
     let input_row = ShieldedNote {
-        position: 0,
-        cmx: input_cmx.to_bytes(),
-        nullifier: input_nf,
         block_height: 100,
-        is_spent: false,
-        value: fee + change,
-        note_data: vec![0u8; 115],
+        ..fixtures::note(input_cmx.to_bytes(), input_nf, fee + change, vec![0u8; 115])
     };
     let merkle_path = {
         let mut store = coordinator.store().write().await;
@@ -1079,11 +971,11 @@ async fn should_record_a_private_document_create_under_its_own_kind_with_its_fee
             .unwrap();
         store.checkpoint_tree(1).unwrap();
         store.save_note(id, &input_row).unwrap();
-        store.witness(0).unwrap().expect("a witness")
+        store.witness(0).unwrap().unwrap()
     };
     let anchor = merkle_path.root(input_cmx);
 
-    let data_contract_id = Identifier::from([0x44; 32]);
+    let data_contract_id = identifier(0x44);
     let prover = CachedOrchardProver::new();
     let (transition, fee_used) = build_private_document_create_from_shielded_pool_transition(
         vec![SpendableNote {
@@ -1100,7 +992,7 @@ async fn should_record_a_private_document_create_under_its_own_kind_with_its_fee
         &&prover,
         platform_version,
     )
-    .expect("the private document create builds");
+    .unwrap();
     assert_eq!(fee_used, fee);
 
     let wire = |action: &SerializedAction| ShieldedEncryptedNote {
@@ -1116,11 +1008,10 @@ async fn should_record_a_private_document_create_under_its_own_kind_with_its_fee
                 .map(|(note, _)| (action.clone(), note))
         })
         .collect();
-    assert_eq!(outputs.len(), 1, "the change is its only output");
+    assert_eq!(outputs.len(), 1);
     assert_eq!(outputs[0].1.value().inner(), change);
     let change_cmx = outputs[0].0.cmx;
 
-    // An entry of any private document type: named as one, to its contract.
     let document_row = record_pending_private_document_create(
         coordinator.store(),
         None,
@@ -1134,34 +1025,21 @@ async fn should_record_a_private_document_create_under_its_own_kind_with_its_fee
         std::slice::from_ref(&input_row),
     )
     .await
-    .expect("the live row");
+    .unwrap();
     assert_eq!(
         document_row.kind,
         ShieldedActivityKind::PrivateDocumentCreate
     );
     assert_eq!(document_row.direction, ShieldedDirection::Out);
-    assert_eq!(
-        document_row.amount, fee,
-        "the fee is all that left the pool"
-    );
+    assert_eq!(document_row.amount, fee);
     assert_eq!(document_row.fee, Some(fee));
-    assert_eq!(
-        document_row.counterparty,
-        Some(data_contract_id.to_vec()),
-        "its data contract"
-    );
+    assert_eq!(document_row.counterparty, Some(data_contract_id.to_vec()));
     assert_eq!(document_row.memo, None);
     assert_eq!(document_row.status, ShieldedActivityStatus::Pending);
-    assert_eq!(
-        document_row.note_cmxs,
-        vec![change_cmx],
-        "keyed by its change"
-    );
+    assert_eq!(document_row.note_cmxs, vec![change_cmx]);
     assert_eq!(document_row.spent_nullifiers, vec![input_nf]);
 
-    // The same spend as a DashPay private contact request: named as one,
-    // to its recipient, under the same id (the row is replaced).
-    let recipient = Identifier::from([0x77; 32]);
+    let recipient = identifier(0x77);
     let row = record_pending_private_document_create(
         coordinator.store(),
         None,
@@ -1170,7 +1048,7 @@ async fn should_record_a_private_document_create_under_its_own_kind_with_its_fee
         &views,
         data_contract_id,
         PrivateDocumentPurpose::ContactRequest {
-            sender: Identifier::from([0x66; 32]),
+            sender: identifier(0x66),
             recipient,
             account_reference: Some(3),
         },
@@ -1179,16 +1057,14 @@ async fn should_record_a_private_document_create_under_its_own_kind_with_its_fee
         std::slice::from_ref(&input_row),
     )
     .await
-    .expect("the live row");
+    .unwrap();
     assert_eq!(row.kind, ShieldedActivityKind::PrivateContactRequest);
     assert_eq!(row.direction, ShieldedDirection::Out);
     assert_eq!(row.amount, fee);
     assert_eq!(row.fee, Some(fee));
-    assert_eq!(row.counterparty, Some(recipient.to_vec()), "its recipient");
+    assert_eq!(row.counterparty, Some(recipient.to_vec()));
     assert_eq!(row.id, document_row.id);
 
-    // The credit pool scan: it saves the change it decrypts and marks the
-    // input spent from the nullifier its action reveals.
     {
         let mut store = coordinator.store().write().await;
         for (position, (action, note)) in (1u64..).zip(outputs.iter()) {
@@ -1219,8 +1095,6 @@ async fn should_record_a_private_document_create_under_its_own_kind_with_its_fee
         .await
         .get_activity(id, 0, usize::MAX)
         .unwrap();
-    // The input note's own receipt is a row of its own; the spend has one
-    // row, the live one, and nothing reconstructed beside it.
     assert!(
         rows.iter()
             .all(|row| row.kind != ShieldedActivityKind::ShieldedSpend),
@@ -1251,8 +1125,6 @@ fn temp_dir(tag: &str) -> PathBuf {
     std::env::temp_dir().join(format!("shielded_coordinator_test_{tag}_{nanos}"))
 }
 
-/// Build a coordinator backed by a fresh file store under `dir`, with one
-/// wallet registered so `accounts` / `persisters` are both non-empty.
 async fn coordinator_with_one_wallet(dir: &std::path::Path) -> NetworkShieldedCoordinator {
     coordinator_with_one_wallet_persisting_to(dir, Arc::new(NoPlatformPersistence)).await
 }
@@ -1266,7 +1138,6 @@ async fn coordinator_with_one_wallet_persisting_to(
     coordinator_with_one_wallet_built(dir, dash_sdk::Sdk::new_mock(), persistence).await
 }
 
-/// [`coordinator_with_one_wallet`] scanning through `sdk`.
 async fn coordinator_with_one_wallet_on(
     dir: &std::path::Path,
     sdk: dash_sdk::Sdk,
@@ -1280,32 +1151,24 @@ async fn coordinator_with_one_wallet_built(
     sdk: dash_sdk::Sdk,
     persistence: Arc<dyn PlatformWalletPersistence>,
 ) -> NetworkShieldedCoordinator {
-    std::fs::create_dir_all(dir).expect("create temp dir");
+    std::fs::create_dir_all(dir).unwrap();
     let db_path = dir.join("tree.sqlite");
-    let store = FileBackedShieldedStore::open_path(&db_path, 100).expect("open file store");
+    let store = fixtures::open_store(&db_path);
     let coordinator =
-        NetworkShieldedCoordinator::new(Arc::new(sdk), dashcore::Network::Testnet, db_path, store);
+        NetworkShieldedCoordinator::new(Arc::new(sdk), Network::Testnet, db_path, store);
 
     let wallet_id: WalletId = [0x11; 32];
-    let views = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 0)
-        .expect("derive viewing keys")
-        .viewing_keys();
+    let views = fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys();
     let mut account_views = BTreeMap::new();
     account_views.insert(0u32, views);
     let persister = WalletPersister::new(wallet_id, persistence);
     coordinator
         .register_wallet(wallet_id, account_views, persister)
         .await
-        .expect("register wallet");
+        .unwrap();
     coordinator
 }
 
-/// A token pool spend (a shielded token transfer or a token unshield)
-/// whose saved record is gone is settled from
-/// how it was signed, how its record went, whether the token scan saw a
-/// note it holds spent, and the token pool's own scan version, whatever
-/// version the SDK has seen. A row is shown failed only where nothing can
-/// have delivered it, and its notes stay held while it can still land.
 #[tokio::test]
 async fn should_settle_a_token_pool_spend_from_how_it_was_signed_and_its_record_went() {
     use super::super::store::PendingRedrive;
@@ -1324,23 +1187,17 @@ async fn should_settle_a_token_pool_spend_from_how_it_was_signed_and_its_record_
             identity_id: Some([0x5E; 32]),
         },
     ];
-    // (signed bound, how the record went, how many of its two held token
-    // notes are spent, pool scan version, row after, notes still held)
     for ((signed_bound, record, token_spent, network, settled, held), kind) in [
         (false, Record::NeverSaved, 0, 14, Failed, false),
         (false, Record::NeverSaved, 0, 15, Failed, false),
-        // Signed at 14: its token bundle can land with another fee bundle.
         (false, Record::FeeAnchorPruned, 0, 14, Pending, true),
         (false, Record::FeeAnchorPruned, 0, 15, Failed, false),
         (false, Record::FeeAnchorPruned, 2, 15, Pending, false),
         (false, Record::FeeNoteSpent, 2, 14, Pending, false),
         (false, Record::FeeNoteSpent, 0, 14, Pending, true),
         (false, Record::FeeNoteSpent, 0, 15, Failed, false),
-        // One of its notes spent by another spend: its bundle spends both
-        // at once, so it never landed and can no longer, at any version.
         (false, Record::FeeAnchorPruned, 1, 14, Failed, false),
         (false, Record::FeeNoteSpent, 1, 15, Failed, false),
-        // Signed at 15: it cannot land without its own fee bundle.
         (true, Record::FeeAnchorPruned, 0, 15, Failed, false),
         (true, Record::FeeAnchorPruned, 2, 15, Failed, false),
         (true, Record::FeeNoteSpent, 2, 15, Pending, false),
@@ -1352,7 +1209,7 @@ async fn should_settle_a_token_pool_spend_from_how_it_was_signed_and_its_record_
     {
         let case = format!(
             "kind {}, signed bound {signed_bound}, {record:?}, token notes spent \
-                 {token_spent}, scan at {network}",
+             {token_spent}, scan at {network}",
             kind.tag()
         );
         let dir = temp_dir(&format!(
@@ -1360,7 +1217,7 @@ async fn should_settle_a_token_pool_spend_from_how_it_was_signed_and_its_record_
             kind.tag()
         ));
         let sdk = dash_sdk::Sdk::new_mock();
-        sdk.mock_verified_protocol_version(15).expect("a mock SDK");
+        sdk.mock_verified_protocol_version(15).unwrap();
         let coordinator = coordinator_with_one_wallet_on(&dir, sdk).await;
         let id = SubwalletId::new([0x11; 32], 0);
         let subwallets: Vec<(SubwalletId, AccountViewingKeys)> = coordinator
@@ -1371,8 +1228,8 @@ async fn should_settle_a_token_pool_spend_from_how_it_was_signed_and_its_record_
             .map(|(id, views)| (*id, views.clone()))
             .collect();
         let token = ShieldedTokenPoolWatch {
-            token_id: Identifier::from([0x77; 32]),
-            data_contract_id: Identifier::from([0x66; 32]),
+            token_id: identifier(0x77),
+            data_contract_id: identifier(0x66),
             token_contract_position: 0,
         };
         let fee_nf = [0xF1u8; 32];
@@ -1390,11 +1247,11 @@ async fn should_settle_a_token_pool_spend_from_how_it_was_signed_and_its_record_
                     insert_watch(conn, id.wallet_id, &token)?;
                     conn.execute(
                         "INSERT INTO shielded_token_pool_scans \
-                             (token_id, pool_note_count, scanned_height, \
-                              scanned_protocol_version) VALUES (?1, 1, 10, ?2)",
+                         (token_id, pool_note_count, scanned_height, \
+                          scanned_protocol_version) VALUES (?1, 1, 10, ?2)",
                         rusqlite::params![token.token_id.as_slice(), network],
                     )
-                    .expect("scan row");
+                    .unwrap();
                     for position in 0..2u8 {
                         insert_note_for_test(
                             conn,
@@ -1412,18 +1269,15 @@ async fn should_settle_a_token_pool_spend_from_how_it_was_signed_and_its_record_
                             },
                         )?;
                     }
-                    // As the re-key to the record sets it.
                     conn.execute(
                         "UPDATE shielded_token_pool_notes SET signed_bound = ?1",
                         rusqlite::params![signed_bound],
                     )
-                    .expect("signing era");
+                    .unwrap();
                     Ok(())
                 })
                 .unwrap();
             if record != Record::NeverSaved {
-                // Saved as the spend saves it: the hold is marked saved in
-                // the same transaction.
                 store.mark_pending(id, &fee_nf).unwrap();
                 store
                     .set_pending_spend(id, &fee_nf, pruned_anchor, row.id, Some(10))
@@ -1432,15 +1286,8 @@ async fn should_settle_a_token_pool_spend_from_how_it_was_signed_and_its_record_
                     .arm_redrive(
                         id,
                         PendingRedrive {
-                            spend_context: None,
-                            activity_id: row.id,
-                            anchor: pruned_anchor,
-                            nullifiers: vec![fee_nf],
-                            st_bytes: vec![0],
-                            attempts: 0,
-                            identity_nonce_finalized: false,
-                            identity_user_abandoned: false,
                             anchor_height: Some(10),
+                            ..fixtures::redrive(row.id, pruned_anchor, vec![fee_nf], vec![0])
                         },
                     )
                     .unwrap();
@@ -1499,11 +1346,11 @@ async fn should_settle_a_token_pool_spend_from_how_it_was_signed_and_its_record_
                 Ok(conn
                     .query_row(
                         "SELECT COUNT(*) FROM shielded_token_pool_notes \
-                             WHERE reserved_by IS NOT NULL",
+                         WHERE reserved_by IS NOT NULL",
                         [],
                         |row| row.get(0),
                     )
-                    .expect("count holds"))
+                    .unwrap())
             })
             .unwrap();
         assert_eq!(holds > 0, held, "{case}");
@@ -1511,10 +1358,6 @@ async fn should_settle_a_token_pool_spend_from_how_it_was_signed_and_its_record_
     }
 }
 
-/// The height a credit scan marked a fee note spent at is kept before the
-/// mark drops the spend's saved record, and survives a reopen: a later
-/// pass whose scans are answered one block below cannot settle the
-/// spend from token evidence that does not reach that height.
 #[tokio::test]
 async fn should_keep_the_height_a_fee_note_was_seen_spent_at_before_dropping_its_record() {
     use super::super::store::PendingRedrive;
@@ -1524,7 +1367,7 @@ async fn should_keep_the_height_a_fee_note_was_seen_spent_at_before_dropping_its
 
     let dir = temp_dir("token_spend_floor_before_record_drop");
     let sdk = dash_sdk::Sdk::new_mock();
-    sdk.mock_verified_protocol_version(15).expect("a mock SDK");
+    sdk.mock_verified_protocol_version(15).unwrap();
     let coordinator = coordinator_with_one_wallet_on(&dir, sdk).await;
     let id = SubwalletId::new([0x11; 32], 0);
     let subwallets: Vec<(SubwalletId, AccountViewingKeys)> = coordinator
@@ -1535,8 +1378,8 @@ async fn should_keep_the_height_a_fee_note_was_seen_spent_at_before_dropping_its
         .map(|(id, views)| (*id, views.clone()))
         .collect();
     let token = ShieldedTokenPoolWatch {
-        token_id: Identifier::from([0x77; 32]),
-        data_contract_id: Identifier::from([0x66; 32]),
+        token_id: identifier(0x77),
+        data_contract_id: identifier(0x66),
         token_contract_position: 0,
     };
     let fee_nf = [0xF1u8; 32];
@@ -1548,17 +1391,17 @@ async fn should_keep_the_height_a_fee_note_was_seen_spent_at_before_dropping_its
         move |conn: &mut rusqlite::Connection| {
             conn.execute(
                 "INSERT INTO shielded_token_pool_scans \
-                     (token_id, pool_note_count, scanned_height, scanned_protocol_version) \
-                     VALUES (?1, 1, ?2, 15) ON CONFLICT(token_id) DO UPDATE SET \
-                     scanned_height = excluded.scanned_height",
+                 (token_id, pool_note_count, scanned_height, scanned_protocol_version) \
+                 VALUES (?1, 1, ?2, 15) ON CONFLICT(token_id) DO UPDATE SET \
+                 scanned_height = excluded.scanned_height",
                 rusqlite::params![token.token_id.as_slice(), height],
             )
-            .expect("scan row");
+            .unwrap();
             conn.execute(
                 "UPDATE shielded_token_pool_notes SET spent = ?1",
                 rusqlite::params![spent],
             )
-            .expect("spent");
+            .unwrap();
             Ok(())
         }
     };
@@ -1585,7 +1428,7 @@ async fn should_keep_the_height_a_fee_note_was_seen_spent_at_before_dropping_its
                     },
                 )?;
                 conn.execute("UPDATE shielded_token_pool_notes SET signed_bound = 1", [])
-                    .expect("signing era");
+                    .unwrap();
                 scan_token_pool(10, false)(conn)
             })
             .unwrap();
@@ -1594,20 +1437,11 @@ async fn should_keep_the_height_a_fee_note_was_seen_spent_at_before_dropping_its
             .arm_redrive(
                 id,
                 PendingRedrive {
-                    spend_context: None,
-                    activity_id: row.id,
-                    anchor: [0xF2; 32],
-                    nullifiers: vec![fee_nf],
-                    st_bytes: vec![0],
-                    attempts: 0,
-                    identity_nonce_finalized: false,
-                    identity_user_abandoned: false,
                     anchor_height: Some(10),
+                    ..fixtures::redrive(row.id, [0xF2; 32], vec![fee_nf], vec![0])
                 },
             )
             .unwrap();
-        // The credit scan at 11 sees the transfer's fee note spent: the
-        // height is kept first, then the mark drops the record.
         store.note_spend_scan_height(11).unwrap();
         store.mark_spent(id, &fee_nf).unwrap();
         assert!(store.pending_redrives(id).unwrap().is_empty());
@@ -1621,17 +1455,15 @@ async fn should_keep_the_height_a_fee_note_was_seen_spent_at_before_dropping_its
                 Ok(conn
                     .query_row(
                         "SELECT COUNT(*) FROM shielded_token_pool_notes \
-                             WHERE reserved_by IS NOT NULL",
+                         WHERE reserved_by IS NOT NULL",
                         [],
                         |row| row.get::<_, i64>(0),
                     )
-                    .expect("count holds"))
+                    .unwrap())
             })
             .unwrap()
     };
 
-    // A pass answered one block below: the token scan has not reached the
-    // height the fee note was seen spent at, so nothing is concluded.
     coordinator
         .release_orphaned_token_reservations(
             &subwallets,
@@ -1645,9 +1477,7 @@ async fn should_keep_the_height_a_fee_note_was_seen_spent_at_before_dropping_its
     );
     assert_eq!(holds().await, 1);
 
-    // The kept height is on disk: a store reopened on the same file reads it.
-    let reopened =
-        FileBackedShieldedStore::open_file_view(dir.join("tree.sqlite"), 100).expect("reopen");
+    let reopened = FileBackedShieldedStore::open_file_view(dir.join("tree.sqlite"), 100).unwrap();
     assert_eq!(
         reopened
             .with_token_pool_conn(|conn| raise_sweep_height(conn, 0))
@@ -1656,8 +1486,6 @@ async fn should_keep_the_height_a_fee_note_was_seen_spent_at_before_dropping_its
     );
     drop(reopened);
 
-    // The token scan catches up and sees the transfer's note spent: it
-    // landed, so its hold goes and its row waits for its confirmation.
     coordinator
         .store()
         .read()
@@ -1679,10 +1507,6 @@ async fn should_keep_the_height_a_fee_note_was_seen_spent_at_before_dropping_its
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A transfer signed at a binding version whose held token note another
-/// spend used keeps the pool watched while its record lives, and once its
-/// fee anchor is pruned the sweep settles it failed and releases the
-/// hold, after which the pool can be unwatched.
 #[tokio::test]
 async fn should_settle_a_transfer_whose_token_note_another_spend_used() {
     use super::super::store::PendingRedrive;
@@ -1690,7 +1514,7 @@ async fn should_settle_a_transfer_whose_token_note_another_spend_used() {
 
     let dir = temp_dir("token_transfer_competing_spend");
     let sdk = dash_sdk::Sdk::new_mock();
-    sdk.mock_verified_protocol_version(15).expect("a mock SDK");
+    sdk.mock_verified_protocol_version(15).unwrap();
     let coordinator = coordinator_with_one_wallet_on(&dir, sdk).await;
     let id = SubwalletId::new([0x11; 32], 0);
     let subwallets: Vec<(SubwalletId, AccountViewingKeys)> = coordinator
@@ -1701,8 +1525,8 @@ async fn should_settle_a_transfer_whose_token_note_another_spend_used() {
         .map(|(id, views)| (*id, views.clone()))
         .collect();
     let token = ShieldedTokenPoolWatch {
-        token_id: Identifier::from([0x77; 32]),
-        data_contract_id: Identifier::from([0x66; 32]),
+        token_id: identifier(0x77),
+        data_contract_id: identifier(0x66),
         token_contract_position: 0,
     };
     let fee_nf = [0xF1u8; 32];
@@ -1720,12 +1544,11 @@ async fn should_settle_a_transfer_whose_token_note_another_spend_used() {
                 insert_watch(conn, id.wallet_id, &token)?;
                 conn.execute(
                     "INSERT INTO shielded_token_pool_scans \
-                         (token_id, pool_note_count, scanned_height, scanned_protocol_version) \
-                         VALUES (?1, 1, 10, 15)",
+                     (token_id, pool_note_count, scanned_height, scanned_protocol_version) \
+                     VALUES (?1, 1, 10, 15)",
                     rusqlite::params![token.token_id.as_slice()],
                 )
-                .expect("scan row");
-                // Held by this transfer, and seen spent by another.
+                .unwrap();
                 insert_note_for_test(
                     conn,
                     &TokenPoolNote {
@@ -1741,9 +1564,8 @@ async fn should_settle_a_transfer_whose_token_note_another_spend_used() {
                         reserved_by: Some(row.id),
                     },
                 )?;
-                // Signed at 15: it cannot land without its own fee bundle.
                 conn.execute("UPDATE shielded_token_pool_notes SET signed_bound = 1", [])
-                    .expect("signing era");
+                    .unwrap();
                 Ok(())
             })
             .unwrap();
@@ -1755,29 +1577,18 @@ async fn should_settle_a_transfer_whose_token_note_another_spend_used() {
             .arm_redrive(
                 id,
                 PendingRedrive {
-                    spend_context: None,
-                    activity_id: row.id,
-                    anchor: pruned_anchor,
-                    nullifiers: vec![fee_nf],
-                    st_bytes: vec![0],
-                    attempts: 0,
-                    identity_nonce_finalized: false,
-                    identity_user_abandoned: false,
                     anchor_height: Some(10),
+                    ..fixtures::redrive(row.id, pruned_anchor, vec![fee_nf], vec![0])
                 },
             )
             .unwrap();
     }
     let unwatch = || coordinator.unwatch_token_pool(id.wallet_id, token.token_id);
-    assert!(
-        matches!(
-            unwatch().await,
-            Err(PlatformWalletError::TokenShieldedPoolSpendPending { .. })
-        ),
-        "a hold on a spent note still keeps the pool watched"
+    assert_matches!(
+        unwatch().await,
+        Err(PlatformWalletError::TokenShieldedPoolSpendPending { .. })
     );
 
-    // While its record lives, the sweep leaves it alone.
     coordinator
         .release_orphaned_token_reservations(
             &subwallets,
@@ -1812,13 +1623,10 @@ async fn should_settle_a_transfer_whose_token_note_another_spend_used() {
         row_status(&coordinator, id, &row.id).await,
         ShieldedActivityStatus::Failed
     );
-    unwatch().await.expect("nothing is held any more");
+    unwatch().await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A credit scan's height is kept even from a pass in which no token
-/// pool completed: a later pass answered from below cannot lower the
-/// height a token pool's scan must reach before its holds are judged.
 #[tokio::test]
 async fn should_keep_the_credit_height_from_a_pass_with_no_token_pool_scanned() {
     use super::super::token_pool::{insert_note_for_test, insert_watch, TokenPoolNote};
@@ -1834,20 +1642,20 @@ async fn should_keep_the_credit_height_from_a_pass_with_no_token_pool_scanned() 
         .map(|(id, views)| (*id, views.clone()))
         .collect();
     let token = ShieldedTokenPoolWatch {
-        token_id: Identifier::from([0x77; 32]),
-        data_contract_id: Identifier::from([0x66; 32]),
+        token_id: identifier(0x77),
+        data_contract_id: identifier(0x66),
         token_contract_position: 0,
     };
     let record_scan = |height: i64| {
         move |conn: &mut rusqlite::Connection| {
             conn.execute(
                 "INSERT INTO shielded_token_pool_scans \
-                     (token_id, pool_note_count, scanned_height, scanned_protocol_version) \
-                     VALUES (?1, 1, ?2, 15) ON CONFLICT(token_id) DO UPDATE SET \
-                     scanned_height = excluded.scanned_height",
+                 (token_id, pool_note_count, scanned_height, scanned_protocol_version) \
+                 VALUES (?1, 1, ?2, 15) ON CONFLICT(token_id) DO UPDATE SET \
+                 scanned_height = excluded.scanned_height",
                 rusqlite::params![token.token_id.as_slice(), height],
             )
-            .expect("scan row");
+            .unwrap();
             Ok(())
         }
     };
@@ -1876,11 +1684,7 @@ async fn should_keep_the_credit_height_from_a_pass_with_no_token_pool_scanned() 
         })
         .unwrap();
     let reserved = || async {
-        coordinator
-            .token_pool_balances(id.wallet_id)
-            .await
-            .expect("balances")[0]
-            .reserved_balance
+        coordinator.token_pool_balances(id.wallet_id).await.unwrap()[0].reserved_balance
     };
 
     coordinator
@@ -1893,7 +1697,7 @@ async fn should_keep_the_credit_height_from_a_pass_with_no_token_pool_scanned() 
             Some(100),
         )
         .await;
-    assert_eq!(reserved().await, 5, "the token scan has not reached 101");
+    assert_eq!(reserved().await, 5);
 
     coordinator
         .store()
@@ -2008,9 +1812,6 @@ async fn should_keep_a_reservation_a_failed_wallet_purge_left_guarded() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The network-checked watch refuses a token whose verified configuration
-/// has no shielded pool, and one whose contract does not fetch, and
-/// records nothing for either.
 #[tokio::test]
 async fn should_refuse_to_watch_a_token_without_a_readable_shielded_pool() {
     use dpp::data_contract::associated_token::token_configuration::v0::TokenConfigurationV0;
@@ -2019,15 +1820,14 @@ async fn should_refuse_to_watch_a_token_without_a_readable_shielded_pool() {
     use dpp::data_contract::v1::DataContractV1;
     use dpp::data_contract::{DataContract, TokenConfiguration};
 
-    let contract_id = Identifier::from([0x66; 32]);
+    let contract_id = identifier(0x66);
     let platform_version = PlatformVersion::latest();
     let without_pool = DataContract::V1(DataContractV1 {
         id: contract_id,
         version: 1,
-        owner_id: Identifier::from([0x67; 32]),
+        owner_id: identifier(0x67),
         document_types: BTreeMap::new(),
-        config: DataContractConfig::default_for_version(platform_version)
-            .expect("a contract config"),
+        config: DataContractConfig::default_for_version(platform_version).unwrap(),
         schema_defs: None,
         created_at: None,
         updated_at: None,
@@ -2047,24 +1847,22 @@ async fn should_refuse_to_watch_a_token_without_a_readable_shielded_pool() {
         description: None,
     });
     let dir = temp_dir("token_pool_watch_refusals");
-    std::fs::create_dir_all(&dir).expect("create temp dir");
+    std::fs::create_dir_all(&dir).unwrap();
     let db_path = dir.join("tree.sqlite");
-    let store = FileBackedShieldedStore::open_path(&db_path, 100).expect("open file store");
+    let store = fixtures::open_store(&db_path);
     let mut sdk = dash_sdk::Sdk::new_mock();
     sdk.mock()
         .expect_fetch(contract_id, Some(without_pool))
         .await
-        .expect("contract expectation");
+        .unwrap();
     sdk.mock()
-        .expect_fetch(Identifier::from([0x68; 32]), None::<DataContract>)
+        .expect_fetch(identifier(0x68), None::<DataContract>)
         .await
-        .expect("missing contract expectation");
+        .unwrap();
     let coordinator =
-        NetworkShieldedCoordinator::new(Arc::new(sdk), dashcore::Network::Testnet, db_path, store);
+        NetworkShieldedCoordinator::new(Arc::new(sdk), Network::Testnet, db_path, store);
     let wallet_id: WalletId = [0x11; 32];
-    let views = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 0)
-        .expect("derive viewing keys")
-        .viewing_keys();
+    let views = fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys();
     coordinator
         .register_wallet(
             wallet_id,
@@ -2072,37 +1870,29 @@ async fn should_refuse_to_watch_a_token_without_a_readable_shielded_pool() {
             WalletPersister::new(wallet_id, Arc::new(NoPlatformPersistence)),
         )
         .await
-        .expect("register wallet");
+        .unwrap();
 
     let err = coordinator
         .watch_token_pool(wallet_id, contract_id, 0)
         .await
-        .expect_err("no shielded pool");
-    assert!(
-        matches!(err, PlatformWalletError::TokenShieldedPoolDisabled { .. }),
-        "got {err:?}"
-    );
+        .unwrap_err();
+    assert_matches!(err, PlatformWalletError::TokenShieldedPoolDisabled { .. });
     let err = coordinator
-        .watch_token_pool(wallet_id, Identifier::from([0x68; 32]), 0)
+        .watch_token_pool(wallet_id, identifier(0x68), 0)
         .await
-        .expect_err("the contract is not on Platform");
-    assert!(
-        matches!(
-            err,
-            PlatformWalletError::TokenConfigurationUnavailable { .. }
-        ),
-        "got {err:?}"
+        .unwrap_err();
+    assert_matches!(
+        err,
+        PlatformWalletError::TokenConfigurationUnavailable { .. }
     );
     assert!(coordinator
         .token_pool_balances(wallet_id)
         .await
-        .expect("balances")
+        .unwrap()
         .is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A watch needs a bound wallet; a bound wallet's watched pool lists one
-/// row per account, unscanned; removing the wallet and Clear drop it.
 #[tokio::test]
 async fn should_list_a_watched_token_pool_until_the_wallet_goes() {
     let dir = temp_dir("token_pool_watch");
@@ -2110,22 +1900,19 @@ async fn should_list_a_watched_token_pool_until_the_wallet_goes() {
     let wallet_id: WalletId = [0x11; 32];
     let watch = ShieldedTokenPoolWatch {
         token_id: Identifier::from(calculate_token_id(&[0x66; 32], 1)),
-        data_contract_id: Identifier::from([0x66; 32]),
+        data_contract_id: identifier(0x66),
         token_contract_position: 1,
     };
 
-    assert!(matches!(
+    assert_matches!(
         coordinator.record_token_pool_watch([0x99; 32], watch).await,
         Err(PlatformWalletError::ShieldedNotBound)
-    ));
+    );
     coordinator
         .record_token_pool_watch(wallet_id, watch)
         .await
-        .expect("watch");
-    let rows = coordinator
-        .token_pool_balances(wallet_id)
-        .await
-        .expect("balances");
+        .unwrap();
+    let rows = coordinator.token_pool_balances(wallet_id).await.unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(
         (rows[0].watch, rows[0].account_index, rows[0].balance),
@@ -2136,37 +1923,34 @@ async fn should_list_a_watched_token_pool_until_the_wallet_goes() {
     coordinator
         .unwatch_token_pool(wallet_id, watch.token_id)
         .await
-        .expect("unwatch");
+        .unwrap();
     assert!(coordinator
         .token_pool_balances(wallet_id)
         .await
-        .expect("balances")
+        .unwrap()
         .is_empty());
 
     coordinator
         .record_token_pool_watch(wallet_id, watch)
         .await
-        .expect("watch again");
+        .unwrap();
     coordinator.unregister_wallet(wallet_id).await;
     let left = coordinator
         .store()
         .read()
         .await
         .with_token_pool_conn(|conn| super::super::token_pool::watches(conn))
-        .expect("watches");
-    assert!(left.is_empty(), "a removed wallet watches nothing");
+        .unwrap();
+    assert!(left.is_empty());
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Success path: a healthy `clear()` empties the shared commitment tree
-/// AND drops the in-memory account / persister registries, returning `Ok`.
 #[tokio::test]
 async fn clear_success_empties_tree_and_registries() {
     let dir = temp_dir("clear_ok");
     let coordinator = coordinator_with_one_wallet(&dir).await;
 
-    // Put a leaf in the tree so the reset is observable.
     {
         let mut store = coordinator.store().write().await;
         store.append_commitment(&[7u8; 32], true).unwrap();
@@ -2176,29 +1960,20 @@ async fn clear_success_empties_tree_and_registries() {
     assert!(!coordinator.persisters.read().await.is_empty());
 
     let host = WipeCountingPersistence::default();
-    coordinator
-        .clear(&host)
-        .await
-        .expect("clear should succeed");
+    coordinator.clear(&host).await.unwrap();
 
     assert_eq!(
         host.wipe_count(),
         1,
         "a successful clear wipes the host once"
     );
-    assert_eq!(
-        coordinator.store().read().await.tree_size().unwrap(),
-        0,
-        "tree must be empty after a successful clear"
-    );
+    assert_eq!(coordinator.store().read().await.tree_size().unwrap(), 0);
     assert!(coordinator.accounts.read().await.is_empty());
     assert!(coordinator.persisters.read().await.is_empty());
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A Clear requested while a shielded operation is admitted does not
-/// wait for it. It is refused at once and changes nothing: the tree, the
 /// notes, the registrations and the Clear epoch stay as they were, and
 /// the host is not asked to wipe. Once the operation has returned, the
 /// same Clear goes through.
@@ -2218,41 +1993,24 @@ async fn should_refuse_a_clear_at_once_and_change_nothing_while_an_operation_is_
     let epoch = coordinator.clear_epoch().await;
 
     let operation = coordinator.admit_operation().await.expect("admitted");
-    // Polled once with the operation still admitted: a refusal is
-    // decided without waiting, so a Clear that parks here has gone back
-    // to waiting for the operation.
     let refused = futures::poll!(std::pin::pin!(coordinator.clear(&host)));
-    assert!(
-        matches!(
-            refused,
-            std::task::Poll::Ready(Err(PlatformWalletError::ShieldedOperationInProgress))
-        ),
-        "{refused:?}"
+    assert_matches!(
+        refused,
+        std::task::Poll::Ready(Err(PlatformWalletError::ShieldedOperationInProgress))
     );
     assert_eq!(host.wipe_count(), 0, "the host is not asked to wipe");
     {
         let store = coordinator.store().read().await;
-        assert_eq!(store.tree_size().unwrap(), 1, "the tree is not reset");
-        assert_eq!(
-            store.get_all_notes(id).unwrap().len(),
-            1,
-            "the notes are not purged"
-        );
+        assert_eq!(store.tree_size().unwrap(), 1);
+        assert_eq!(store.get_all_notes(id).unwrap().len(), 1);
         assert!(!store.host_wipe_pending(), "no host wipe is left pending");
     }
     assert_eq!(coordinator.registered_subwallets().await, vec![id]);
     assert!(!coordinator.persisters.read().await.is_empty());
     drop(operation);
-    assert_eq!(
-        coordinator.clear_epoch().await,
-        epoch,
-        "a refused Clear is no Clear to an operation admitted before it"
-    );
+    assert_eq!(coordinator.clear_epoch().await, epoch);
 
-    coordinator
-        .clear(&host)
-        .await
-        .expect("clear succeeds once the operation has returned");
+    coordinator.clear(&host).await.unwrap();
     assert_eq!(host.wipe_count(), 1);
     assert_eq!(coordinator.store().read().await.tree_size().unwrap(), 0);
     assert!(coordinator.registered_subwallets().await.is_empty());
@@ -2260,75 +2018,46 @@ async fn should_refuse_a_clear_at_once_and_change_nothing_while_an_operation_is_
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The other direction is unchanged: an operation that arrives while a
-/// Clear is admitted waits for it, and a second Clear requested
-/// meanwhile is refused like any Clear behind an admitted operation.
 #[tokio::test]
 async fn should_make_an_operation_wait_for_an_admitted_clear() {
     let dir = temp_dir("operation_behind_clear");
     let coordinator = coordinator_with_one_wallet(&dir).await;
 
-    let admission = coordinator
-        .try_admit_clear()
-        .expect("no operation admitted");
+    let admission = coordinator.try_admit_clear().unwrap();
     let mut operation = std::pin::pin!(coordinator.admit_operation());
-    assert!(
-        futures::poll!(operation.as_mut()).is_pending(),
-        "an operation waits for the Clear that was admitted first"
-    );
-    assert!(
-        matches!(
-            coordinator.try_admit_clear(),
-            Err(PlatformWalletError::ShieldedOperationInProgress)
-        ),
-        "a second Clear is refused while the first is admitted"
-    );
+    assert!(futures::poll!(operation.as_mut()).is_pending());
+    assert!(matches!(
+        coordinator.try_admit_clear(),
+        Err(PlatformWalletError::ShieldedOperationInProgress)
+    ));
 
     admission
         .clear(&WipeCountingPersistence::default())
         .await
-        .expect("clear succeeds");
-    operation.await.expect("admitted once the Clear returned");
+        .unwrap();
+    operation.await.unwrap();
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// What a Clear waits out is not refused: a sync pass, a balance read or
-/// a restoration holds the admission without being an operation, so a
-/// Clear requested meanwhile is admitted and waits for it.
 #[tokio::test]
 async fn should_admit_a_clear_while_only_a_plain_admission_is_held() {
     let dir = temp_dir("clear_behind_plain_admission");
     let coordinator = coordinator_with_one_wallet(&dir).await;
     let host = WipeCountingPersistence::default();
 
-    let pass = coordinator.admit().await.expect("admitted");
+    let pass = coordinator.admit().await.unwrap();
     let mut clear = std::pin::pin!(coordinator.clear(&host));
-    assert!(
-        futures::poll!(clear.as_mut()).is_pending(),
-        "the Clear is admitted and waits for the admission"
-    );
+    assert!(futures::poll!(clear.as_mut()).is_pending());
     assert_eq!(host.wipe_count(), 0);
 
     drop(pass);
-    clear.await.expect("clear runs once the admission is free");
+    clear.await.unwrap();
     assert_eq!(host.wipe_count(), 1);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// ON-DISK durability of `clear()` — the regression guard for the
-/// "Clear resets the in-memory tree but not the persisted SQLite" bug.
-///
-/// The prior test asserts `tree_size() == 0` on the SAME store handle,
-/// which passes even if `clear()` only reset an in-memory shardtree /
-/// frontier and left the on-disk `commitment_tree_*` rows intact. This
-/// test instead reopens the persisted file through a COMPLETELY FRESH
-/// `FileBackedShieldedStore` (independent connection, cold frontier) after
-/// `clear()` and asserts both the tree AND the per-subwallet watermark
-/// read back empty — proving the reset reached disk. Without the on-disk
-/// reset + WAL checkpoint, this fresh handle would reload the full tree
-/// (the on-device "tap Clear, relaunch, still 867/867" symptom).
 #[tokio::test]
 async fn clear_resets_the_persisted_on_disk_store_not_just_memory() {
     let dir = temp_dir("clear_ondisk");
@@ -2337,8 +2066,6 @@ async fn clear_resets_the_persisted_on_disk_store_not_just_memory() {
     let wallet_id: WalletId = [0x11; 32];
     let id = SubwalletId::new(wallet_id, 0);
 
-    // Build a non-trivial tree AND advance the watermark, then checkpoint
-    // — the exact durable state a real sync leaves behind.
     {
         let mut store = coordinator.store().write().await;
         for i in 0..8u8 {
@@ -2353,97 +2080,41 @@ async fn clear_resets_the_persisted_on_disk_store_not_just_memory() {
     coordinator
         .clear(&WipeCountingPersistence::default())
         .await
-        .expect("clear should succeed");
+        .unwrap();
 
-    // Reopen the persisted file with a FRESH handle: this reads the
-    // on-disk tables cold (no shared in-memory frontier), so a non-zero
-    // size here would mean clear() never wrote the disk.
-    let reopened = FileBackedShieldedStore::open_file_view(&db_path, 100)
-        .expect("reopen persisted store after clear");
-    assert_eq!(
-        reopened.tree_size().unwrap(),
-        0,
-        "on-disk commitment tree must read 0 through a fresh handle after clear — \
-             a non-zero size means clear() only reset the in-memory tree"
-    );
-    // The watermark is in-memory per store handle (rebuilt from the host's
-    // Room/SwiftData on bind, which Clear has the host wipe), so a fresh
-    // handle starts it at 0 by construction; assert it to pin the contract
-    // that a cold reopen is caught up to nothing.
-    assert_eq!(
-        reopened.last_synced_note_index(id).unwrap(),
-        0,
-        "a freshly reopened store must have no per-subwallet watermark"
-    );
+    let reopened = FileBackedShieldedStore::open_file_view(&db_path, 100).unwrap();
+    assert_eq!(reopened.tree_size().unwrap(), 0);
+    assert_eq!(reopened.last_synced_note_index(id).unwrap(), 0);
     drop(reopened);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Failure path — regression guard for the partial-clear bug: when the
-/// store reset fails, `clear()` must return `Err` and leave the account /
-/// persister registries populated, so the coordinator does not silently
-/// forget every bound wallet (turning future syncs into no-ops) while the
-/// host is told to keep its own persisted state.
-///
-/// Unix-only: the failure injection relies on POSIX unlink-while-open
-/// semantics — removing the directory orphans the inode the store's open
-/// SQLite handle keeps using, but a fresh `Connection::open` at the now
-/// missing path fails, which is what drives `reset_commitment_tree` to
-/// error. Windows refuses to remove a directory with open files, so the
-/// injection wouldn't model a reset failure there.
 #[cfg(unix)]
 #[tokio::test]
 async fn clear_failure_preserves_registries() {
     let dir = temp_dir("clear_err");
     let coordinator = coordinator_with_one_wallet(&dir).await;
     let guard_id = SubwalletId::new([0x11; 32], 0);
-    let identity_guard = super::super::store::PendingRedrive {
-        activity_id: [0x31; 32],
-        anchor: [0x32; 32],
-        nullifiers: vec![],
-        st_bytes: vec![0x33; 64],
-        attempts: 0,
-        identity_nonce_finalized: false,
-        identity_user_abandoned: false,
-        spend_context: None,
-        anchor_height: None,
-    };
+    let identity_guard = fixtures::redrive([0x31; 32], [0x32; 32], vec![], vec![0x33; 64]);
     coordinator
         .store()
         .write()
         .await
         .arm_redrive(guard_id, identity_guard.clone())
-        .expect("arm identity guard");
+        .unwrap();
     assert!(!coordinator.accounts.read().await.is_empty());
     assert!(!coordinator.persisters.read().await.is_empty());
     assert!(coordinator.is_wallet_registered(guard_id.wallet_id).await);
 
-    // Force `reset_commitment_tree` to fail: remove the directory holding
-    // the SQLite file so the reset's `Connection::open(path)` can't reopen
-    // it. The store's already-open handle keeps working on the unlinked
-    // inode, but a fresh open at the now-missing path errors.
-    std::fs::remove_dir_all(&dir).expect("remove temp dir to break reopen");
+    std::fs::remove_dir_all(&dir).unwrap();
 
     let host = WipeCountingPersistence::default();
     let result = coordinator.clear(&host).await;
-    assert!(
-        result.is_err(),
-        "clear must surface the store-reset failure rather than swallow it"
-    );
-    assert_eq!(
-        host.wipe_count(),
-        0,
-        "the host keeps its rows when the native reset failed"
-    );
-    assert!(
-        !coordinator.accounts.read().await.is_empty(),
-        "accounts must survive a failed clear so sync does not become a no-op"
-    );
-    assert!(
-        !coordinator.persisters.read().await.is_empty(),
-        "persisters must survive a failed clear"
-    );
+    assert!(result.is_err());
+    assert_eq!(host.wipe_count(), 0);
+    assert!(!coordinator.accounts.read().await.is_empty());
+    assert!(!coordinator.persisters.read().await.is_empty());
     assert!(
         !coordinator.is_wallet_registered(guard_id.wallet_id).await,
         "the wallet is scanned on, and pays again only once it is bound again"
@@ -2455,19 +2126,10 @@ async fn clear_failure_preserves_registries() {
             .await
             .pending_redrives(guard_id)
             .expect("identity guard after failed clear"),
-        vec![identity_guard],
-        "a failed Clear must not reopen the wallet to a second identity debit"
+        vec![identity_guard]
     );
 }
 
-/// Even a failed tree reset may have changed persistent tree state before
-/// reporting the error. Hydration and snapshots must therefore be
-/// invalidated so the next bind cannot trust a pre-Clear view. Subwallet
-/// state is purged only after a verified tree reset, which also preserves
-/// unresolved identity-debit guards on this failure path.
-///
-/// Unix-only for the same reason as `clear_failure_preserves_registries`:
-/// the failure injection relies on POSIX unlink-while-open.
 #[cfg(unix)]
 #[tokio::test]
 async fn clear_failure_still_invalidates_hydration_and_snapshots() {
@@ -2476,8 +2138,6 @@ async fn clear_failure_still_invalidates_hydration_and_snapshots() {
     let wallet_id: WalletId = [0x11; 32];
 
     coordinator.mark_hydrated(wallet_id, true).await;
-    // A scan completed in this session, so the account's ledger would
-    // stand without hydration.
     coordinator
         .store()
         .write()
@@ -2488,33 +2148,18 @@ async fn clear_failure_still_invalidates_hydration_and_snapshots() {
 
     // Break the tree reset's reopen. The subwallet purge must not run
     // after this failure.
-    std::fs::remove_dir_all(&dir).expect("remove temp dir to break reopen");
+    std::fs::remove_dir_all(&dir).unwrap();
 
     let result = coordinator.clear(&WipeCountingPersistence::default()).await;
-    assert!(result.is_err(), "the store-reset failure must surface");
+    assert!(result.is_err());
     assert_eq!(
         coordinator.local_balance_snapshot(wallet_id).await.unwrap(),
-        ShieldedLocalBalanceState::RestoreIncomplete,
-        "a reset that failed may have changed the tree, so evidence of a scan of the \
-             tree as it was must not keep the balance reported as known"
+        ShieldedLocalBalanceState::RestoreIncomplete
     );
-    assert!(
-        !coordinator.is_hydrated(wallet_id).await,
-        "a failed clear still purged the subwallet state, so hydration must not survive — \
-             the next re-bind would otherwise fast-path over an emptied store"
-    );
-    assert_ne!(
-        coordinator.clear_epoch().await,
-        epoch_before,
-        "admissions taken before a partial clear must see a new epoch"
-    );
+    assert!(!coordinator.is_hydrated(wallet_id).await);
+    assert_ne!(coordinator.clear_epoch().await, epoch_before);
 }
 
-/// Common case: with no anchored reservation in the store, the pre-scan
-/// prefetch short-circuits before any network round-trip — it never
-/// touches the mock SDK (which has no anchor-query expectation), so this
-/// both pins the fast-path skip and proves the pass is wired without
-/// panic (sync() skips the release entirely on `None`).
 #[tokio::test]
 async fn release_stranded_spends_no_op_without_anchored_reservation() {
     let dir = temp_dir("release_noop");
@@ -2522,24 +2167,15 @@ async fn release_stranded_spends_no_op_without_anchored_reservation() {
 
     let subwallets = vec![(
         SubwalletId::new([0x11; 32], 0),
-        OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 0)
-            .expect("derive viewing keys")
-            .viewing_keys(),
+        fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys(),
     )];
 
-    // No reservation was armed, so `stale_pending_spends` is empty and
-    // the prefetch returns None before fetching the recorded anchor set.
     let prefetched = coordinator.prefetch_stranded_release(&subwallets).await;
-    assert!(
-        prefetched.is_none(),
-        "nothing armed ⇒ no anchor fetch, no release pass"
-    );
+    assert!(prefetched.is_none());
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Build a minimal unspent [`super::super::store::ShieldedNote`]
-/// carrying `nullifier` at `position`.
 fn test_note(
     nullifier: [u8; 32],
     position: u64,
@@ -2784,18 +2420,6 @@ fn should_report_a_wallet_whose_scan_results_were_discarded_as_skipped() {
     assert!(summary.wallet_results[&kept].is_ok());
 }
 
-/// Regression guard for the mid-session re-bind stomp: a
-/// `restore_for_wallet` call whose snapshot predates a completed
-/// sync pass (the exact state a re-bind that loaded its snapshot
-/// while the pass was in flight applies) must not rewind the watermark and
-/// must not overwrite notes the store already tracks.
-///
-/// Observed on iOS (rc.2, testnet): pass discovers a note and
-/// advances the watermark 0 → 2248; a second launch-time bind then
-/// applies its pre-pass snapshot, wiping the note from selection
-/// ("No unspent shielded notes available" until app restart) and
-/// rewinding the watermark so every subsequent pass rescanned the
-/// full tree.
 #[tokio::test]
 async fn restore_with_stale_snapshot_does_not_rewind_watermark_or_clobber_notes() {
     use crate::changeset::{ShieldedSubwalletStartState, ShieldedSyncStartState};
@@ -2805,8 +2429,6 @@ async fn restore_with_stale_snapshot_does_not_rewind_watermark_or_clobber_notes(
     let wallet_id: WalletId = [0x11; 32];
     let id = SubwalletId::new(wallet_id, 0);
 
-    // State a completed sync pass left behind: one fresh unspent
-    // note, watermark advanced to 2248.
     let fresh_nf = [0xF1; 32];
     {
         let mut store = coordinator.store().write().await;
@@ -2816,8 +2438,6 @@ async fn restore_with_stale_snapshot_does_not_rewind_watermark_or_clobber_notes(
         store.set_last_synced_note_index(id, 2248).unwrap();
     }
 
-    // A stale snapshot loaded BEFORE that pass: no notes yet,
-    // watermark still at the pre-pass value.
     let mut snapshot = ShieldedSyncStartState::default();
     snapshot.per_subwallet.insert(
         id,
@@ -2830,26 +2450,17 @@ async fn restore_with_stale_snapshot_does_not_rewind_watermark_or_clobber_notes(
     coordinator
         .restore_for_wallet(wallet_id, &snapshot)
         .await
-        .expect("restore should succeed");
+        .unwrap();
 
     let store = coordinator.store().read().await;
-    assert_eq!(
-        store.last_synced_note_index(id).unwrap(),
-        2248,
-        "a stale snapshot must not rewind the watermark below a completed pass"
-    );
+    assert_eq!(store.last_synced_note_index(id).unwrap(), 2248);
     let unspent = store.get_unspent_notes(id).unwrap();
-    assert_eq!(unspent.len(), 1, "the pass's note must survive the restore");
+    assert_eq!(unspent.len(), 1);
     assert_eq!(unspent[0].nullifier, fresh_nf);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A snapshot may never resurrect a note the store already marked
-/// spent: `save_note` is overwrite-by-nullifier, so an
-/// unconditional restore of a stale `is_spent = false` row would
-/// re-offer a spent note to selection (a double-spend attempt at
-/// broadcast). Restore must be additive-only over nullifiers.
 #[tokio::test]
 async fn restore_does_not_resurrect_a_spent_note() {
     use crate::changeset::{ShieldedSubwalletStartState, ShieldedSyncStartState};
@@ -2866,8 +2477,6 @@ async fn restore_does_not_resurrect_a_spent_note() {
         assert!(store.mark_spent(id, &nf).unwrap());
     }
 
-    // Stale snapshot still carries the note as unspent, plus one
-    // genuinely new note the store has never seen.
     let new_nf = [0xD1; 32];
     let mut snapshot = ShieldedSyncStartState::default();
     snapshot.per_subwallet.insert(
@@ -2881,26 +2490,17 @@ async fn restore_does_not_resurrect_a_spent_note() {
     coordinator
         .restore_for_wallet(wallet_id, &snapshot)
         .await
-        .expect("restore should succeed");
+        .unwrap();
 
     let store = coordinator.store().read().await;
     let unspent = store.get_unspent_notes(id).unwrap();
-    assert_eq!(
-        unspent.len(),
-        1,
-        "only the genuinely new note is restored; the spent one stays spent"
-    );
+    assert_eq!(unspent.len(), 1);
     assert_eq!(unspent[0].nullifier, new_nf);
     assert_eq!(store.get_all_notes(id).unwrap().len(), 2);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Every lifecycle mutation that would conflict with an in-flight sync
-/// pass's commit invalidates that pass's snapshot (so it is superseded
-/// and retried rather than writing over the change). Store-free
-/// operations — above all the idempotent re-bind fast path — and changes
-/// scoped to a wallet the pass isn't scanning leave it alone.
 #[tokio::test]
 async fn should_invalidate_in_flight_sync_snapshots_on_conflicting_lifecycle_changes() {
     use crate::changeset::{ShieldedSubwalletStartState, ShieldedSyncStartState};
@@ -2909,11 +2509,7 @@ async fn should_invalidate_in_flight_sync_snapshots_on_conflicting_lifecycle_cha
     let coordinator = coordinator_with_one_wallet(&dir).await;
     let wallet_id: WalletId = [0x11; 32];
     let other_wallet: WalletId = [0x22; 32];
-    let views = |account| {
-        OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, account)
-            .expect("derive viewing keys")
-            .viewing_keys()
-    };
+    let views = |account| fixtures::orchard_keys(&[0x42u8; 64], account).viewing_keys();
     let coordinator = &coordinator;
     let register = |wallet: WalletId, accounts: &[u32]| {
         let account_views: BTreeMap<u32, AccountViewingKeys> =
@@ -2938,42 +2534,26 @@ async fn should_invalidate_in_flight_sync_snapshots_on_conflicting_lifecycle_cha
         };
         coordinator.restore_for_wallet(wallet, &snapshot).await
     };
-    // What an in-flight pass over `wallet_id`'s account 0 depends on.
     let pass = vec![(SubwalletId::new(wallet_id, 0), views(0))];
 
     let watch = coordinator.store_epoch.watch();
     register(wallet_id, &[0]).await.unwrap();
-    assert!(
-        watch.still_current(&pass),
-        "identical re-bind stays store-free"
-    );
+    assert!(watch.still_current(&pass));
     register(wallet_id, &[0, 1]).await.unwrap();
-    assert!(
-        watch.still_current(&pass),
-        "adding an account purges nothing"
-    );
+    assert!(watch.still_current(&pass));
     restore(wallet_id, 7).await.unwrap();
-    assert!(
-        watch.still_current(&pass),
-        "a restore that writes nothing (unregistered account) changes nothing"
-    );
+    assert!(watch.still_current(&pass));
     register(other_wallet, &[0]).await.unwrap();
     restore(other_wallet, 0).await.unwrap();
     coordinator.unregister_wallet(other_wallet).await;
-    assert!(
-        watch.still_current(&pass),
-        "another wallet's restore / removal doesn't touch this pass's state"
-    );
+    assert!(watch.still_current(&pass));
 
     register(wallet_id, &[0]).await.unwrap();
-    assert!(
-        !watch.still_current(&pass),
-        "dropping an account purges its state"
-    );
+    assert!(!watch.still_current(&pass));
 
     let watch = coordinator.store_epoch.watch();
     restore(wallet_id, 0).await.unwrap();
-    assert!(!watch.still_current(&pass), "a restore writes watermarks");
+    assert!(!watch.still_current(&pass));
 
     let watch = coordinator.store_epoch.watch();
     coordinator.unregister_wallet(wallet_id).await;
@@ -2984,10 +2564,7 @@ async fn should_invalidate_in_flight_sync_snapshots_on_conflicting_lifecycle_cha
         .clear(&WipeCountingPersistence::default())
         .await
         .unwrap();
-    assert!(
-        !watch.still_current(&[]),
-        "Clear resets the shared tree under every pass"
-    );
+    assert!(!watch.still_current(&[]));
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -3025,11 +2602,6 @@ impl PlatformWalletPersistence for RoundRecordingPersistence {
     }
 }
 
-/// A pass's changeset reaches the host only for subwallets whose store
-/// state no lifecycle change purged after the pass committed it: a re-bind
-/// dropping an account, an unregister (even one followed by a same-key
-/// re-bind) or a Clear must not see that state come back through a
-/// replacement persister. A restore purges nothing, so it keeps the slice.
 #[tokio::test]
 async fn should_not_queue_a_completed_pass_to_state_purged_after_its_commit() {
     use crate::changeset::{ShieldedSubwalletStartState, ShieldedSyncStartState};
@@ -3037,11 +2609,7 @@ async fn should_not_queue_a_completed_pass_to_state_purged_after_its_commit() {
     let dir = temp_dir("fan_out_after_lifecycle");
     let coordinator = coordinator_with_one_wallet(&dir).await;
     let wallet_id: WalletId = [0x11; 32];
-    let views = |account| {
-        OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, account)
-            .expect("derive viewing keys")
-            .viewing_keys()
-    };
+    let views = |account| fixtures::orchard_keys(&[0x42u8; 64], account).viewing_keys();
     let account = |index| SubwalletId::new(wallet_id, index);
     let rebind = |accounts: &'static [u32]| {
         let coordinator = &coordinator;
@@ -3060,7 +2628,6 @@ async fn should_not_queue_a_completed_pass_to_state_purged_after_its_commit() {
             recorder
         }
     };
-    // A pass's changeset covers the accounts it scanned.
     let queue_pass = |epoch, scanned: &'static [u32]| {
         let coordinator = &coordinator;
         async move {
@@ -3083,8 +2650,7 @@ async fn should_not_queue_a_completed_pass_to_state_purged_after_its_commit() {
     assert!(delivered(&old).is_empty());
     assert_eq!(
         delivered(&replacement),
-        vec![BTreeMap::from([(account(0), 4096)])],
-        "the dropped account's watermark must not reach the replacement persister"
+        vec![BTreeMap::from([(account(0), 4096)])]
     );
 
     let epoch = coordinator.store_epoch.watch();
@@ -3106,18 +2672,14 @@ async fn should_not_queue_a_completed_pass_to_state_purged_after_its_commit() {
     queue_pass(epoch, &[0]).await;
     assert_eq!(
         delivered(&replacement).last(),
-        Some(&BTreeMap::from([(account(0), 4096)])),
-        "a restore keeps the pass's results, so the host still needs them"
+        Some(&BTreeMap::from([(account(0), 4096)]))
     );
 
     let epoch = coordinator.store_epoch.watch();
     coordinator.unregister_wallet(wallet_id).await;
     let same_keys = rebind(&[0]).await;
     queue_pass(epoch, &[0]).await;
-    assert!(
-        delivered(&same_keys).is_empty(),
-        "an unregister purged the state even though the same keys came back"
-    );
+    assert!(delivered(&same_keys).is_empty());
 
     let epoch = coordinator.store_epoch.watch();
     coordinator
@@ -3126,21 +2688,11 @@ async fn should_not_queue_a_completed_pass_to_state_purged_after_its_commit() {
         .unwrap();
     let after_clear = rebind(&[0]).await;
     queue_pass(epoch, &[0]).await;
-    assert!(
-        delivered(&after_clear).is_empty(),
-        "nothing from before a Clear reaches the re-bound wallet"
-    );
+    assert!(delivered(&after_clear).is_empty());
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A re-bind that drops an account keeps the account's store state when
-/// a spend saved its record from it after the bind's check (the
-/// `holds_a_spend` branch), so it does not mark that state purged: a pass that
-/// committed a receipt for the account before the re-bind and fans out
-/// after it still hands the host the note and its watermark. Otherwise
-/// the store's watermark would move past a note the host never got, and
-/// a later re-bind restoring from the host's rows would never find it.
 #[tokio::test]
 async fn should_queue_a_pass_to_a_dropped_account_kept_for_its_spend() {
     use crate::wallet::shielded::store::PendingRedrive;
@@ -3148,11 +2700,7 @@ async fn should_queue_a_pass_to_a_dropped_account_kept_for_its_spend() {
     let dir = temp_dir("fan_out_after_kept_drop");
     let coordinator = coordinator_with_one_wallet(&dir).await;
     let wallet_id: WalletId = [0x11; 32];
-    let views = |account| {
-        OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, account)
-            .expect("derive viewing keys")
-            .viewing_keys()
-    };
+    let views = |account| fixtures::orchard_keys(&[0x42u8; 64], account).viewing_keys();
     let account = |index| SubwalletId::new(wallet_id, index);
     let register = |accounts: &'static [u32], recorder: Arc<RoundRecordingPersistence>| {
         let account_views: BTreeMap<u32, AccountViewingKeys> =
@@ -3167,8 +2715,6 @@ async fn should_queue_a_pass_to_a_dropped_account_kept_for_its_spend() {
         .await
         .unwrap();
 
-    // A pass over both accounts commits a receipt and the watermarks,
-    // and has not fanned out yet.
     let epoch = coordinator.store_epoch.watch();
     let received = test_note([0xB1; 32], 3, false);
     let mut pass = ShieldedChangeSet::default();
@@ -3184,17 +2730,11 @@ async fn should_queue_a_pass_to_a_dropped_account_kept_for_its_spend() {
         pass.record_note(account(1), received.clone());
     }
 
-    // The re-bind dropping account 1 passes its check for unresolved
-    // spends, then waits for the fan-out lock. A spend from account 1
-    // saves its record meanwhile.
     let fan_out = coordinator.fan_out.lock().await;
     let replacement = Arc::new(RoundRecordingPersistence::default());
     let rebind = register(&[0], replacement.clone());
     futures::pin_mut!(rebind);
-    assert!(
-        futures::poll!(rebind.as_mut()).is_pending(),
-        "the re-bind passed its check and waits for the fan-out lock"
-    );
+    assert!(futures::poll!(rebind.as_mut()).is_pending());
     coordinator
         .store()
         .try_write()
@@ -3202,17 +2742,8 @@ async fn should_queue_a_pass_to_a_dropped_account_kept_for_its_spend() {
         .arm_redrive(
             account(1),
             PendingRedrive {
-                activity_id: [0xA1; 32],
-                anchor: [0xA2; 32],
-                nullifiers: vec![[0xC1; 32]],
-                st_bytes: vec![0],
-                attempts: 0,
-                identity_nonce_finalized: false,
-                identity_user_abandoned: false,
                 anchor_height: Some(1),
-                // An unresolved spend keeps the dropped account; no
-                // fee-bound recovery attempt is needed for that.
-                spend_context: None,
+                ..fixtures::redrive([0xA1; 32], [0xA2; 32], vec![[0xC1; 32]], vec![0])
             },
         )
         .unwrap();
@@ -3225,8 +2756,7 @@ async fn should_queue_a_pass_to_a_dropped_account_kept_for_its_spend() {
             .await
             .last_synced_note_index(account(1))
             .unwrap(),
-        4096,
-        "the dropped account holding a spend keeps its store state"
+        4096
     );
     coordinator.queue_pass_changeset(&epoch, pass).await;
 
@@ -3250,20 +2780,12 @@ async fn should_queue_a_pass_to_a_dropped_account_kept_for_its_spend() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A re-bind whose purge of a dropped account fails leaves that account's
-/// store state in place, so it must not mark it purged: a pass that
-/// committed a receipt for the account before the re-bind still hands the
-/// host the note together with the watermark the store kept.
 #[tokio::test]
 async fn should_queue_a_pass_to_a_dropped_account_whose_purge_failed() {
     let dir = temp_dir("fan_out_after_failed_purge");
     let coordinator = coordinator_with_one_wallet(&dir).await;
     let wallet_id: WalletId = [0x11; 32];
-    let views = |account| {
-        OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, account)
-            .expect("derive viewing keys")
-            .viewing_keys()
-    };
+    let views = |account| fixtures::orchard_keys(&[0x42u8; 64], account).viewing_keys();
     let account = |index| SubwalletId::new(wallet_id, index);
     let register = |accounts: &'static [u32], recorder: Arc<RoundRecordingPersistence>| {
         let account_views: BTreeMap<u32, AccountViewingKeys> =
@@ -3293,13 +2815,13 @@ async fn should_queue_a_pass_to_a_dropped_account_whose_purge_failed() {
         pass.record_note(account(1), received.clone());
     }
 
-    let conn = rusqlite::Connection::open(dir.join("tree.sqlite")).expect("open db");
+    let conn = rusqlite::Connection::open(dir.join("tree.sqlite")).unwrap();
     conn.execute_batch("ALTER TABLE shielded_pending_spends RENAME TO unavailable_pending_spends;")
-        .expect("break schema");
+        .unwrap();
     let replacement = Arc::new(RoundRecordingPersistence::default());
     let rebound = register(&[0], replacement.clone()).await;
     conn.execute_batch("ALTER TABLE unavailable_pending_spends RENAME TO shielded_pending_spends;")
-        .expect("restore schema");
+        .unwrap();
     rebound.unwrap();
     assert_eq!(
         coordinator
@@ -3308,8 +2830,7 @@ async fn should_queue_a_pass_to_a_dropped_account_whose_purge_failed() {
             .await
             .last_synced_note_index(account(1))
             .unwrap(),
-        4096,
-        "the failed purge left the dropped account's store state"
+        4096
     );
     coordinator.queue_pass_changeset(&epoch, pass).await;
 
@@ -3333,19 +2854,12 @@ async fn should_queue_a_pass_to_a_dropped_account_whose_purge_failed() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A re-bind that replaces an account's viewing key marks the old key's
-/// state purged even when the purge fails, so a pass that committed under
-/// the old key never hands its receipts to the replacement persister.
 #[tokio::test]
 async fn should_not_queue_old_key_state_to_a_rekeyed_account_whose_purge_failed() {
     let dir = temp_dir("fan_out_after_failed_rekey_purge");
     let coordinator = coordinator_with_one_wallet(&dir).await;
     let wallet_id: WalletId = [0x11; 32];
-    let views = |seed: u8, account| {
-        OrchardKeySet::from_seed(&[seed; 64], dashcore::Network::Testnet, account)
-            .expect("derive viewing keys")
-            .viewing_keys()
-    };
+    let views = |seed: u8, account| fixtures::orchard_keys(&[seed; 64], account).viewing_keys();
     let account = |index| SubwalletId::new(wallet_id, index);
     let register = |seed_of_account_1: u8, recorder: Arc<RoundRecordingPersistence>| {
         let account_views: BTreeMap<u32, AccountViewingKeys> =
@@ -3373,13 +2887,13 @@ async fn should_not_queue_old_key_state_to_a_rekeyed_account_whose_purge_failed(
         pass.record_note(account(1), received.clone());
     }
 
-    let conn = rusqlite::Connection::open(dir.join("tree.sqlite")).expect("open db");
+    let conn = rusqlite::Connection::open(dir.join("tree.sqlite")).unwrap();
     conn.execute_batch("ALTER TABLE shielded_pending_spends RENAME TO unavailable_pending_spends;")
-        .expect("break schema");
+        .unwrap();
     let replacement = Arc::new(RoundRecordingPersistence::default());
     let rebound = register(0x43, replacement.clone()).await;
     conn.execute_batch("ALTER TABLE unavailable_pending_spends RENAME TO shielded_pending_spends;")
-        .expect("restore schema");
+        .unwrap();
     rebound.unwrap();
     assert_eq!(
         coordinator
@@ -3388,8 +2902,7 @@ async fn should_not_queue_old_key_state_to_a_rekeyed_account_whose_purge_failed(
             .await
             .last_synced_note_index(account(1))
             .unwrap(),
-        4096,
-        "the injected purge failure must leave the old watermark in the store"
+        4096
     );
     coordinator.queue_pass_changeset(&epoch, pass).await;
 
@@ -3406,9 +2919,6 @@ async fn should_not_queue_old_key_state_to_a_rekeyed_account_whose_purge_failed(
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A send that spends one of a pass's notes after the pass's commit must
-/// not have that spend reverted on the host by the pass's stale unspent
-/// copy, whether it finalizes before the fan-out or during the host write.
 #[tokio::test]
 async fn should_not_let_a_pass_revert_a_spend_finalized_after_its_commit() {
     let dir = temp_dir("fan_out_after_spend");
@@ -3416,9 +2926,7 @@ async fn should_not_let_a_pass_revert_a_spend_finalized_after_its_commit() {
     let wallet_id: WalletId = [0x11; 32];
     let id = SubwalletId::new(wallet_id, 0);
     let recorder = Arc::new(RoundRecordingPersistence::default());
-    let views = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 0)
-        .expect("derive viewing keys")
-        .viewing_keys();
+    let views = fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys();
     coordinator
         .register_wallet(
             wallet_id,
@@ -3427,7 +2935,6 @@ async fn should_not_let_a_pass_revert_a_spend_finalized_after_its_commit() {
         )
         .await
         .unwrap();
-    // The pass commits both notes unspent.
     let (before, during) = (
         test_note([0xA1; 32], 7, false),
         test_note([0xA2; 32], 8, false),
@@ -3444,8 +2951,6 @@ async fn should_not_let_a_pass_revert_a_spend_finalized_after_its_commit() {
         pass.record_note(id, note.clone());
     }
 
-    // One send finalizes before the fan-out, the other during its host
-    // write (the store is free then: no guard spans host I/O).
     coordinator
         .store()
         .write()
@@ -3477,26 +2982,13 @@ async fn should_not_let_a_pass_revert_a_spend_finalized_after_its_commit() {
                     })
             })
         };
-    assert_eq!(
-        spent(&before.nullifier),
-        Some(true),
-        "spent before the fan-out"
-    );
-    assert_eq!(
-        spent(&during.nullifier),
-        Some(true),
-        "spent during the host write: a correction round must follow"
-    );
+    assert_eq!(spent(&before.nullifier), Some(true));
+    assert_eq!(spent(&during.nullifier), Some(true));
     drop(rounds);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A send can confirm a note a pass found before the pass's receipt
-/// round reaches the host, which then has no row for `nullifiers_spent`
-/// to flip. The spend's round carries the note itself, so a host that
-/// keeps a spent flag ([`ShieldedChangeSet::notes_saved`]) ends with it
-/// spent even when the pass's correction round never lands.
 #[tokio::test]
 async fn should_keep_a_note_spent_when_its_spend_reaches_the_host_before_its_receipt() {
     let dir = temp_dir("spend_before_receipt");
@@ -3504,9 +2996,7 @@ async fn should_keep_a_note_spent_when_its_spend_reaches_the_host_before_its_rec
     let wallet_id: WalletId = [0x11; 32];
     let id = SubwalletId::new(wallet_id, 0);
     let recorder = Arc::new(RoundRecordingPersistence::default());
-    let views = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 0)
-        .expect("derive viewing keys")
-        .viewing_keys();
+    let views = fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys();
     coordinator
         .register_wallet(
             wallet_id,
@@ -3516,7 +3006,6 @@ async fn should_keep_a_note_spent_when_its_spend_reaches_the_host_before_its_rec
         .await
         .unwrap();
 
-    // The pass commits a new note; its receipt round is still pending.
     let note = test_note([0xA3; 32], 9, false);
     let epoch = coordinator.store_epoch.watch();
     coordinator
@@ -3528,7 +3017,6 @@ async fn should_keep_a_note_spent_when_its_spend_reaches_the_host_before_its_rec
     let mut pass = ShieldedChangeSet::default();
     pass.record_note(id, note.clone());
 
-    // A send confirms it first, then the pass delivers its receipt.
     super::super::operations::mark_notes_spent(
         coordinator.store(),
         Some(&WalletPersister::new(wallet_id, recorder.clone())),
@@ -3540,10 +3028,8 @@ async fn should_keep_a_note_spent_when_its_spend_reaches_the_host_before_its_rec
     .unwrap();
     coordinator.queue_pass_changeset(&epoch, pass).await;
 
-    // Replay the spend and receipt rounds onto a host that keeps spent
-    // flags, dropping the correction round as if it had failed.
     let rounds = recorder.0.lock().unwrap();
-    assert!(rounds.len() >= 2, "a spend round, then the receipt round");
+    assert!(rounds.len() >= 2);
     let mut host: BTreeMap<[u8; 32], bool> = BTreeMap::new();
     for round in &rounds[..2] {
         for saved in round.notes_saved.get(&id).into_iter().flatten() {
@@ -3555,19 +3041,12 @@ async fn should_keep_a_note_spent_when_its_spend_reaches_the_host_before_its_rec
             }
         }
     }
-    assert_eq!(
-        host.get(&note.nullifier),
-        Some(&true),
-        "the receipt landing after the spend must not leave the note selectable"
-    );
+    assert_eq!(host.get(&note.nullifier), Some(&true));
     drop(rounds);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A spend's round saves the store's copy of the note, not the one taken
-/// when it was selected: a sync pass that re-saved the note with newer
-/// metadata in between must not have it rolled back on the host.
 #[tokio::test]
 async fn should_save_the_current_note_not_the_selection_copy_when_a_spend_confirms() {
     let dir = temp_dir("spend_saves_current_note");
@@ -3584,7 +3063,6 @@ async fn should_save_the_current_note_not_the_selection_copy_when_a_spend_confir
     {
         let mut store = coordinator.store().write().await;
         store.save_note(id, &selected).unwrap();
-        // A sync pass re-saves it between selection and confirmation.
         store.save_note(id, &rescanned).unwrap();
     }
     super::super::operations::mark_notes_spent(
@@ -3598,25 +3076,15 @@ async fn should_save_the_current_note_not_the_selection_copy_when_a_spend_confir
     .unwrap();
 
     let rounds = recorder.0.lock().unwrap();
-    let saved = rounds[0]
-        .notes_saved
-        .get(&id)
-        .expect("the spend saves the note");
+    let saved = rounds[0].notes_saved.get(&id).unwrap();
     assert_eq!(saved.len(), 1);
     assert!(saved[0].is_spent);
-    assert_eq!(
-        saved[0].block_height, rescanned.block_height,
-        "the spend must not roll back the re-saved metadata"
-    );
+    assert_eq!(saved[0].block_height, rescanned.block_height);
     drop(rounds);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A spend's round reaches the host before any sync pass can commit a
-/// newer copy of the note, so a pass's later round can't overtake it with
-/// metadata the spend then rolls back. The guard it holds over the round
-/// is a read guard, so balance reads still go ahead.
 #[tokio::test]
 async fn should_keep_writers_but_not_readers_out_during_a_spend_round() {
     let dir = temp_dir("spend_round_under_read_guard");
@@ -3651,15 +3119,9 @@ async fn should_keep_writers_but_not_readers_out_during_a_spend_round() {
     .await
     .unwrap();
 
-    let (writer_got_in, reader_got_in) = during_round
-        .lock()
-        .unwrap()
-        .expect("the spend queues a round");
-    assert!(
-        !writer_got_in,
-        "no pass may commit while the spend's round is being delivered"
-    );
-    assert!(reader_got_in, "reads must not wait out the spend's round");
+    let (writer_got_in, reader_got_in) = during_round.lock().unwrap().unwrap();
+    assert!(!writer_got_in);
+    assert!(reader_got_in);
     assert_eq!(recorder.0.lock().unwrap().len(), 1);
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -3695,7 +3157,6 @@ async fn should_not_let_a_delayed_spend_round_recreate_a_note_after_clear() {
             let _ = release.recv();
         }
     }));
-    // The host round blocks its thread, so the send runs on its own.
     let spend = {
         let store = Arc::clone(coordinator.store());
         let persister = WalletPersister::new(wallet_id, recorder.clone());
@@ -3703,7 +3164,7 @@ async fn should_not_let_a_delayed_spend_round_recreate_a_note_after_clear() {
         std::thread::spawn(move || {
             tokio::runtime::Builder::new_current_thread()
                 .build()
-                .expect("spend runtime")
+                .unwrap()
                 .block_on(super::super::operations::mark_notes_spent(
                     &store,
                     Some(&persister),
@@ -3716,7 +3177,7 @@ async fn should_not_let_a_delayed_spend_round_recreate_a_note_after_clear() {
     tokio::time::timeout(Duration::from_secs(5), parked_rx)
         .await
         .expect("timed out waiting for the spend's host round")
-        .expect("the spend's round reaches the host");
+        .unwrap();
 
     // Clear wipes the host's rows before it returns; the host notes how
     // many rounds had landed when its wipe ran.
@@ -3753,24 +3214,18 @@ async fn should_not_let_a_delayed_spend_round_recreate_a_note_after_clear() {
     }
     assert_eq!(host.wipe_count(), 1);
     let wiped_at = landed_at_wipe.lock().unwrap()[0];
-    spend.join().expect("spend thread").unwrap();
+    spend.join().unwrap().unwrap();
 
     {
         let rounds = recorder.0.lock().unwrap();
-        assert_eq!(rounds.len(), 1, "the spend's round");
-        assert!(
-            rounds[0].notes_saved.contains_key(&id),
-            "the spend's round saves the note"
-        );
+        assert_eq!(rounds.len(), 1);
+        assert!(rounds[0].notes_saved.contains_key(&id));
         let recreated: Vec<_> = rounds[wiped_at..]
             .iter()
             .filter_map(|round| round.notes_saved.get(&id))
             .flatten()
             .collect();
-        assert!(
-            recreated.is_empty(),
-            "a spend round landing after the host's wipe recreates the deleted note"
-        );
+        assert!(recreated.is_empty());
     }
     assert!(coordinator
         .store()
@@ -3783,13 +3238,6 @@ async fn should_not_let_a_delayed_spend_round_recreate_a_note_after_clear() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A changed-set re-register purges ONLY the dropped subwallet's
-/// store state: accounts that remain bound with the same viewing
-/// key keep their in-memory notes and watermark across the
-/// re-bind, and the persister handle survives throughout. This is
-/// the account-set-change analog of the identical-re-bind fast
-/// path — a registration replacement racing an in-flight sync
-/// pass can no longer wipe results for accounts the caller kept.
 #[tokio::test]
 async fn changed_set_reregister_keeps_retained_account_state_and_purges_dropped() {
     let dir = temp_dir("reg_partial_purge");
@@ -3798,13 +3246,8 @@ async fn changed_set_reregister_keeps_retained_account_state_and_purges_dropped(
     let keep = SubwalletId::new(wallet_id, 0);
     let drop_id = SubwalletId::new(wallet_id, 1);
 
-    // Register accounts {0, 1} and give both live store state.
-    let views0 = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 0)
-        .expect("derive viewing keys")
-        .viewing_keys();
-    let views1 = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 1)
-        .expect("derive viewing keys")
-        .viewing_keys();
+    let views0 = fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys();
+    let views1 = fixtures::orchard_keys(&[0x42u8; 64], 1).viewing_keys();
     let persister = WalletPersister::new(wallet_id, Arc::new(NoPlatformPersistence));
     let mut both = BTreeMap::new();
     both.insert(0u32, views0.clone());
@@ -3812,7 +3255,7 @@ async fn changed_set_reregister_keeps_retained_account_state_and_purges_dropped(
     coordinator
         .register_wallet(wallet_id, both, persister.clone())
         .await
-        .expect("register wallet");
+        .unwrap();
     {
         let mut store = coordinator.store().write().await;
         store
@@ -3825,47 +3268,24 @@ async fn changed_set_reregister_keeps_retained_account_state_and_purges_dropped(
         store.set_last_synced_note_index(drop_id, 500).unwrap();
     }
 
-    // Re-register with only account 0.
     let mut only0 = BTreeMap::new();
     only0.insert(0u32, views0);
     coordinator
         .register_wallet(wallet_id, only0, persister)
         .await
-        .expect("register wallet");
+        .unwrap();
 
     let store = coordinator.store().read().await;
-    assert_eq!(
-        store.get_unspent_notes(keep).unwrap().len(),
-        1,
-        "retained account keeps its notes across a changed-set re-bind"
-    );
-    assert_eq!(
-        store.last_synced_note_index(keep).unwrap(),
-        500,
-        "retained account keeps its watermark across a changed-set re-bind"
-    );
-    assert!(
-        store.get_all_notes(drop_id).unwrap().is_empty(),
-        "dropped account's notes are purged"
-    );
-    assert_eq!(
-        store.last_synced_note_index(drop_id).unwrap(),
-        0,
-        "dropped account's watermark is purged"
-    );
+    assert_eq!(store.get_unspent_notes(keep).unwrap().len(), 1);
+    assert_eq!(store.last_synced_note_index(keep).unwrap(), 500);
+    assert!(store.get_all_notes(drop_id).unwrap().is_empty());
+    assert_eq!(store.last_synced_note_index(drop_id).unwrap(), 0);
     drop(store);
-    assert!(
-        coordinator.persisters.read().await.contains_key(&wallet_id),
-        "the persister handle survives the whole re-bind"
-    );
+    assert!(coordinator.persisters.read().await.contains_key(&wallet_id));
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Re-registering the same account index under a DIFFERENT viewing
-/// key purges its store state: the stored notes were decrypted
-/// under — and belong to — the old key, and must not survive into
-/// the new registration.
 #[tokio::test]
 async fn rekeyed_account_state_is_purged_on_reregister() {
     let dir = temp_dir("reg_rekey_purge");
@@ -3881,23 +3301,17 @@ async fn rekeyed_account_state_is_purged_on_reregister() {
         store.set_last_synced_note_index(id, 42).unwrap();
     }
 
-    // Same account index, different seed ⇒ different FVK.
-    let rekeyed = OrchardKeySet::from_seed(&[0x99u8; 64], dashcore::Network::Testnet, 0)
-        .expect("derive viewing keys")
-        .viewing_keys();
+    let rekeyed = fixtures::orchard_keys(&[0x99u8; 64], 0).viewing_keys();
     let mut views = BTreeMap::new();
     views.insert(0u32, rekeyed);
     let persister = WalletPersister::new(wallet_id, Arc::new(NoPlatformPersistence));
     coordinator
         .register_wallet(wallet_id, views, persister)
         .await
-        .expect("register wallet");
+        .unwrap();
 
     let store = coordinator.store().read().await;
-    assert!(
-        store.get_all_notes(id).unwrap().is_empty(),
-        "a re-keyed account's old-key notes must not survive"
-    );
+    assert!(store.get_all_notes(id).unwrap().is_empty());
     assert_eq!(store.last_synced_note_index(id).unwrap(), 0);
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -3909,34 +3323,16 @@ async fn should_reject_rekey_without_replacing_keys_or_purging_guarded_notes() {
     let coordinator = coordinator_with_one_wallet(&dir).await;
     let wallet_id: WalletId = [0x11; 32];
     let id = SubwalletId::new(wallet_id, 0);
-    let old_views = coordinator
-        .accounts
-        .read()
-        .await
-        .get(&id)
-        .expect("old account")
-        .clone();
-    let identity_guard = super::super::store::PendingRedrive {
-        activity_id: [0x71; 32],
-        anchor: [0x72; 32],
-        nullifiers: vec![],
-        st_bytes: vec![0x73; 64],
-        attempts: 0,
-        identity_nonce_finalized: false,
-        identity_user_abandoned: false,
-        spend_context: None,
-        anchor_height: None,
-    };
+    let old_views = coordinator.accounts.read().await.get(&id).unwrap().clone();
+    let identity_guard = fixtures::redrive([0x71; 32], [0x72; 32], vec![], vec![0x73; 64]);
     coordinator
         .store()
         .write()
         .await
         .arm_redrive(id, identity_guard.clone())
-        .expect("arm identity guard");
+        .unwrap();
 
-    let rekeyed = OrchardKeySet::from_seed(&[0x99u8; 64], dashcore::Network::Testnet, 0)
-        .expect("derive viewing keys")
-        .viewing_keys();
+    let rekeyed = fixtures::orchard_keys(&[0x99u8; 64], 0).viewing_keys();
     let mut views = BTreeMap::new();
     views.insert(0u32, rekeyed.clone());
     {
@@ -3950,7 +3346,7 @@ async fn should_reject_rekey_without_replacing_keys_or_purging_guarded_notes() {
     coordinator
         .register_wallet(wallet_id, views, persister)
         .await
-        .expect_err("guarded rekey must fail");
+        .unwrap_err();
 
     assert_eq!(
         coordinator
@@ -3958,10 +3354,9 @@ async fn should_reject_rekey_without_replacing_keys_or_purging_guarded_notes() {
             .read()
             .await
             .get(&id)
-            .expect("guarded account")
+            .unwrap()
             .to_fvk_bytes(),
-        old_views.to_fvk_bytes(),
-        "a rejected registration must retain the original key"
+        old_views.to_fvk_bytes()
     );
     assert_eq!(
         coordinator
@@ -3969,7 +3364,7 @@ async fn should_reject_rekey_without_replacing_keys_or_purging_guarded_notes() {
             .read()
             .await
             .pending_redrives(id)
-            .expect("identity guard"),
+            .unwrap(),
         vec![identity_guard.clone()]
     );
 
@@ -3980,8 +3375,7 @@ async fn should_reject_rekey_without_replacing_keys_or_purging_guarded_notes() {
             .await
             .last_synced_note_index(id)
             .unwrap(),
-        77,
-        "a rejected registration must not purge the original notes or watermark"
+        77
     );
     coordinator
         .store()
@@ -4032,21 +3426,12 @@ async fn should_reject_omitting_guarded_account_including_after_restart() {
         .arm_redrive(
             id,
             super::super::store::PendingRedrive {
-                activity_id: [0x71; 32],
-                anchor: [0x72; 32],
-                nullifiers: vec![],
-                st_bytes: vec![0x73; 64],
-                attempts: 0,
                 identity_nonce_finalized: true,
-                identity_user_abandoned: false,
-                spend_context: None,
-                anchor_height: None,
+                ..fixtures::redrive([0x71; 32], [0x72; 32], vec![], vec![0x73; 64])
             },
         )
         .unwrap();
-    let views = OrchardKeySet::from_seed(&[0x42; 64], dashcore::Network::Testnet, 1)
-        .unwrap()
-        .viewing_keys();
+    let views = fixtures::orchard_keys(&[0x42; 64], 1).viewing_keys();
     let registration = BTreeMap::from([(1, views)]);
     let persister = WalletPersister::new(wallet_id, Arc::new(NoPlatformPersistence));
     assert!(coordinator
@@ -4054,74 +3439,48 @@ async fn should_reject_omitting_guarded_account_including_after_restart() {
         .await
         .is_err());
     assert_eq!(coordinator.registered_subwallets().await, vec![id]);
-    // Reopen the durable store with no in-memory accounts, as at startup.
     let path = coordinator.db_path.clone();
     drop(coordinator);
-    let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
-    let restarted = NetworkShieldedCoordinator::new(
-        Arc::new(dash_sdk::Sdk::new_mock()),
-        dashcore::Network::Testnet,
-        path,
-        store,
-    );
-    assert!(
-        restarted
-            .register_wallet(wallet_id, registration, persister)
-            .await
-            .is_err(),
-        "durable guard must prevent omission even before its owner is registered"
-    );
+    let store = fixtures::open_store(&path);
+    let restarted =
+        NetworkShieldedCoordinator::new(fixtures::mock_sdk(), Network::Testnet, path, store);
+    assert!(restarted
+        .register_wallet(wallet_id, registration, persister)
+        .await
+        .is_err());
     assert!(restarted.registered_subwallets().await.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Hydration-flag mechanics: unset by default, set/cleared via
-/// `mark_hydrated`, cleared by a changed-set re-register (the new
-/// shape hasn't been hydrated) but preserved by an identical
-/// re-register (the fast path's precondition), and cleared by
-/// unregister.
 #[tokio::test]
 async fn hydration_flag_follows_registration_lifecycle() {
     let dir = temp_dir("hydration_flag");
     let coordinator = coordinator_with_one_wallet(&dir).await;
     let wallet_id: WalletId = [0x11; 32];
 
-    assert!(!coordinator.is_hydrated(wallet_id).await, "unset initially");
+    assert!(!coordinator.is_hydrated(wallet_id).await);
     coordinator.mark_hydrated(wallet_id, true).await;
     assert!(coordinator.is_hydrated(wallet_id).await);
 
-    // Identical re-register preserves the flag.
-    let views0 = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 0)
-        .expect("derive viewing keys")
-        .viewing_keys();
+    let views0 = fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys();
     let persister = WalletPersister::new(wallet_id, Arc::new(NoPlatformPersistence));
     let mut same = BTreeMap::new();
     same.insert(0u32, views0.clone());
     coordinator
         .register_wallet(wallet_id, same.clone(), persister.clone())
         .await
-        .expect("register wallet");
-    assert!(
-        coordinator.is_hydrated(wallet_id).await,
-        "identical re-register must not clear hydration"
-    );
+        .unwrap();
+    assert!(coordinator.is_hydrated(wallet_id).await);
 
-    // Changed-set re-register clears it.
-    let views1 = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 1)
-        .expect("derive viewing keys")
-        .viewing_keys();
+    let views1 = fixtures::orchard_keys(&[0x42u8; 64], 1).viewing_keys();
     let mut expanded = same.clone();
     expanded.insert(1u32, views1);
     coordinator
         .register_wallet(wallet_id, expanded, persister.clone())
         .await
-        .expect("register wallet");
-    assert!(
-        !coordinator.is_hydrated(wallet_id).await,
-        "a changed account set invalidates prior hydration"
-    );
+        .unwrap();
+    assert!(!coordinator.is_hydrated(wallet_id).await);
 
-    // And unregister clears it too.
     coordinator.mark_hydrated(wallet_id, true).await;
     coordinator.unregister_wallet(wallet_id).await;
     assert!(!coordinator.is_hydrated(wallet_id).await);
@@ -4129,15 +3488,6 @@ async fn hydration_flag_follows_registration_lifecycle() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A snapshot produced under a viewing key the account no longer
-/// holds must not be restored: its notes are unspendable under the
-/// registered key and its watermark would hide that key's own
-/// history from the scan. Durable rows are keyed by
-/// `(wallet_id, account_index)` only, so the snapshot's own viewing
-/// key is the only thing that distinguishes them.
-///
-/// The second half pins that the filter is key-based, not a blanket
-/// skip: the same snapshot restores once its key matches.
 #[tokio::test]
 async fn restore_skips_a_snapshot_produced_under_a_different_viewing_key() {
     use crate::changeset::{ShieldedSubwalletStartState, ShieldedSyncStartState};
@@ -4147,11 +3497,7 @@ async fn restore_skips_a_snapshot_produced_under_a_different_viewing_key() {
     let wallet_id: WalletId = [0x11; 32];
     let id = SubwalletId::new(wallet_id, 0);
 
-    // `coordinator_with_one_wallet` registers account 0 under the
-    // 0x42 seed's key; stage a snapshot from a different one.
-    let old_key = OrchardKeySet::from_seed(&[0x99u8; 64], dashcore::Network::Testnet, 0)
-        .expect("derive viewing keys")
-        .viewing_keys();
+    let old_key = fixtures::orchard_keys(&[0x99u8; 64], 0).viewing_keys();
     let mut snapshot = ShieldedSyncStartState::default();
     snapshot.per_subwallet.insert(
         id,
@@ -4168,55 +3514,31 @@ async fn restore_skips_a_snapshot_produced_under_a_different_viewing_key() {
     coordinator
         .restore_for_wallet(wallet_id, &snapshot)
         .await
-        .expect("restore reports success, having skipped the stale subwallet");
+        .unwrap();
 
     {
         let store = coordinator.store().read().await;
-        assert!(
-            store.get_all_notes(id).unwrap().is_empty(),
-            "notes decrypted under a replaced viewing key must not be restored"
-        );
-        assert_eq!(
-            store.last_synced_note_index(id).unwrap(),
-            0,
-            "the replaced key's watermark must not carry over — it would make the \
-                 scan skip the range holding the registered key's own notes"
-        );
+        assert!(store.get_all_notes(id).unwrap().is_empty());
+        assert_eq!(store.last_synced_note_index(id).unwrap(), 0);
     }
 
-    // Same snapshot, now carrying the registered key: restored.
-    let current_key = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 0)
-        .expect("derive viewing keys")
-        .viewing_keys();
+    let current_key = fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys();
     snapshot
         .viewing_keys
         .insert(id, current_key.to_fvk_bytes().to_vec());
     coordinator
         .restore_for_wallet(wallet_id, &snapshot)
         .await
-        .expect("restore");
+        .unwrap();
 
     let store = coordinator.store().read().await;
-    assert_eq!(
-        store.get_all_notes(id).unwrap().len(),
-        1,
-        "a snapshot matching the registered key restores as before"
-    );
+    assert_eq!(store.get_all_notes(id).unwrap().len(), 1);
     assert_eq!(store.last_synced_note_index(id).unwrap(), 5_000);
     drop(store);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// An install transaction excludes wallet removal for its whole
-/// scope. Without that, an `unregister_wallet` could purge between a
-/// bind's registration check and its restore, and the restore would
-/// repopulate the state the removal just dropped — then mark the
-/// removed wallet hydrated.
-///
-/// Paused clock: `sleep` fires only once nothing is runnable, so the
-/// assertion means "the runtime had no work left and the unregister
-/// still had not landed" rather than "200 ms passed".
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn install_transaction_blocks_unregister_until_it_commits() {
     let dir = temp_dir("install_excludes_unregister");
@@ -4230,20 +3552,12 @@ async fn install_transaction_blocks_unregister_until_it_commits() {
         tokio::spawn(async move { coordinator.unregister_wallet(wallet_id).await })
     };
 
-    // Long enough that an unserialized unregister (a couple of
-    // in-memory map writes) would certainly have landed.
     tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(
-        !coordinator.registered_subwallets().await.is_empty(),
-        "unregister must wait for the in-flight install transaction to commit"
-    );
+    assert!(!coordinator.registered_subwallets().await.is_empty());
 
     drop(install);
-    remover.await.expect("unregister task");
-    assert!(
-        coordinator.registered_subwallets().await.is_empty(),
-        "the queued unregister runs as soon as the transaction commits"
-    );
+    remover.await.unwrap();
+    assert!(coordinator.registered_subwallets().await.is_empty());
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -4348,12 +3662,6 @@ async fn should_leave_a_wallet_unbound_when_its_registration_is_dropped_midway()
 
 /// Clear must wait for an in-flight install transaction, purge and
 /// host wipe included. The admission is taken before the store reset so
-/// the purge cannot land between a bind's registration and its
-/// restore — the bind would then put its snapshot back into the
-/// store Clear had just emptied, which the host reads as "Clear did
-/// nothing".
-///
-/// Paused clock, same reasoning as the unregister test above.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn clear_waits_for_an_in_flight_install_transaction() {
     let dir = temp_dir("clear_vs_install");
@@ -4377,10 +3685,7 @@ async fn clear_waits_for_an_in_flight_install_transaction() {
     };
 
     tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(
-        !coordinator.registered_subwallets().await.is_empty(),
-        "clear must wait for the in-flight install transaction"
-    );
+    assert!(!coordinator.registered_subwallets().await.is_empty());
     assert_eq!(
         coordinator
             .store()
@@ -4389,9 +3694,7 @@ async fn clear_waits_for_an_in_flight_install_transaction() {
             .get_all_notes(id)
             .unwrap()
             .len(),
-        1,
-        "the store purge must be inside the mutex too — a purge landing mid-install \
-             is what lets the bind restore its snapshot back over a completed Clear"
+        1
     );
 
     assert_eq!(
@@ -4402,32 +3705,20 @@ async fn clear_waits_for_an_in_flight_install_transaction() {
 
     drop(install);
     drop(admission);
-    clearer.await.expect("clear task").expect("clear succeeds");
+    clearer.await.unwrap().unwrap();
     assert_eq!(host.wipe_count(), 1);
-    assert!(
-        coordinator.registered_subwallets().await.is_empty(),
-        "the queued clear runs as soon as the transaction commits"
-    );
-    assert!(
-        coordinator
-            .store()
-            .read()
-            .await
-            .get_all_notes(id)
-            .unwrap()
-            .is_empty(),
-        "and it purges the store once it does"
-    );
+    assert!(coordinator.registered_subwallets().await.is_empty());
+    assert!(coordinator
+        .store()
+        .read()
+        .await
+        .get_all_notes(id)
+        .unwrap()
+        .is_empty());
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Clear waits out an in-flight sync pass, and no pass starts while it
-/// runs: one starting between Clear's store reset and its registry clear
-/// would snapshot the still-bound accounts and write into the emptied
-/// store, where Clear's later epoch bump can no longer undo it.
-///
-/// Paused clock, same reasoning as the unregister test above.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn should_wait_for_an_in_flight_sync_pass_on_clear() {
     let dir = temp_dir("clear_vs_sync");
@@ -4440,20 +3731,15 @@ async fn should_wait_for_an_in_flight_sync_pass_on_clear() {
     };
 
     tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(
-        !coordinator.registered_subwallets().await.is_empty(),
-        "clear must wait for the in-flight sync pass"
-    );
+    assert!(!coordinator.registered_subwallets().await.is_empty());
 
     drop(pass);
-    clearer.await.expect("clear task").expect("clear succeeds");
+    clearer.await.unwrap().unwrap();
     assert!(coordinator.registered_subwallets().await.is_empty());
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A non-forced pass that waited behind another honors the cooldown
-/// that pass just started instead of rescanning.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn should_recheck_the_cooldown_after_waiting_for_the_pass_in_flight() {
     let dir = temp_dir("cooldown_after_pass");
@@ -4465,11 +3751,10 @@ async fn should_recheck_the_cooldown_after_waiting_for_the_pass_in_flight() {
         tokio::spawn(async move { coordinator.sync(false, &CancellationToken::new()).await })
     };
     tokio::time::sleep(Duration::from_millis(200)).await;
-    // The pass in flight caught up.
     *coordinator.last_caught_up_at.lock().unwrap() = Some(Instant::now());
     drop(pass);
 
-    let summary = waiter.await.expect("sync task");
+    let summary = waiter.await.unwrap();
     assert!(summary.wallet_results.values().all(|outcome| matches!(
         outcome,
         WalletShieldedOutcome::Ok(s) if s.is_cooldown_skip
@@ -4479,65 +3764,47 @@ async fn should_recheck_the_cooldown_after_waiting_for_the_pass_in_flight() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// `wallet_registration_matches` — the idempotent-re-bind gate:
-/// true only for the exact same wallet + account → FVK map; false
-/// for an unknown wallet, a different account set, or a different
-/// key on the same account index.
 #[tokio::test]
 async fn wallet_registration_matches_detects_identical_rebind() {
     let dir = temp_dir("reg_match");
     let coordinator = coordinator_with_one_wallet(&dir).await;
     let wallet_id: WalletId = [0x11; 32];
 
-    let same_views = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 0)
-        .expect("derive viewing keys")
-        .viewing_keys();
+    let same_views = fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys();
     let mut same = BTreeMap::new();
     same.insert(0u32, same_views.clone());
     assert!(
         coordinator
             .wallet_registration_matches(wallet_id, &same)
-            .await,
-        "identical wallet + account + FVK must match"
+            .await
     );
 
-    // Unknown wallet id.
     assert!(
         !coordinator
             .wallet_registration_matches([0x99; 32], &same)
             .await
     );
 
-    // Extra account on the request side.
-    let extra_views = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 1)
-        .expect("derive viewing keys")
-        .viewing_keys();
+    let extra_views = fixtures::orchard_keys(&[0x42u8; 64], 1).viewing_keys();
     let mut extra = same.clone();
     extra.insert(1u32, extra_views.clone());
     assert!(
         !coordinator
             .wallet_registration_matches(wallet_id, &extra)
-            .await,
-        "a changed account set must not match"
+            .await
     );
 
-    // Same account index, different key material.
     let mut different_key = BTreeMap::new();
     different_key.insert(0u32, extra_views);
     assert!(
         !coordinator
             .wallet_registration_matches(wallet_id, &different_key)
-            .await,
-        "a different FVK on the same account must not match"
+            .await
     );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Full release-path coverage through `release_stranded_spends` itself
-/// (not just the store predicate): of two armed reservations, the one
-/// whose anchor is absent from the recorded set is released while the
-/// one whose anchor is still recorded survives untouched.
 #[tokio::test]
 async fn release_stranded_spends_releases_pruned_and_retains_recorded() {
     let dir = temp_dir("release_paths");
@@ -4552,18 +3819,16 @@ async fn release_stranded_spends_releases_pruned_and_retains_recorded() {
     let live_act = [0xBCu8; 32];
     {
         let mut store = coordinator.store.write().await;
-        store.mark_pending(id, &pruned_nf).expect("mark pruned");
+        store.mark_pending(id, &pruned_nf).unwrap();
         store
             .set_pending_spend(id, &pruned_nf, pruned_anchor, pruned_act, Some(10))
-            .expect("arm pruned");
-        store.mark_pending(id, &live_nf).expect("mark live");
+            .unwrap();
+        store.mark_pending(id, &live_nf).unwrap();
         store
             .set_pending_spend(id, &live_nf, live_anchor, live_act, Some(10))
-            .expect("arm live");
+            .unwrap();
     }
 
-    // Snapshot as the pre-scan prefetch would have produced it; the
-    // recorded set holds only the live anchor (the other was "pruned").
     let snapshot = vec![
         (id, (pruned_nf, pruned_anchor, Some(pruned_act), Some(10))),
         (id, (live_nf, live_anchor, Some(live_act), Some(10))),
@@ -4587,24 +3852,13 @@ async fn release_stranded_spends_releases_pruned_and_retains_recorded() {
         .read()
         .await
         .stale_pending_spends(id)
-        .expect("stale_pending_spends");
-    assert_eq!(
-        remaining.len(),
-        1,
-        "pruned-anchor reservation released; recorded-anchor one retained"
-    );
-    assert_eq!(
-        remaining[0].0, live_nf,
-        "the still-recorded reservation must survive"
-    );
+        .unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].0, live_nf);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A pass whose scan stops at a gap between two fetched ranges
-/// (dashpay/platform#6109) reports no completion, as a cut-short pass
-/// does, and clears the caught-up stamp: the pool holds notes it did not
-/// read, so the next pass must not be skipped as caught up.
 #[tokio::test]
 async fn should_report_no_completion_and_clear_the_cooldown_when_the_scan_stops_at_a_gap() {
     use drive_proof_verifier::types::{ShieldedEncryptedNotes, ShieldedEncryptedNotesQuery};
@@ -4628,8 +3882,6 @@ async fn should_report_no_completion_and_clear_the_cooldown_when_the_scan_stops_
             encrypted_note: vec![],
         }
     };
-    // The first range comes back short of the second one's start, and
-    // the second holds a note: the positions between them are in neither.
     for chunk in 0..16u64 {
         let notes = match chunk {
             0 => vec![opaque(1), opaque(2)],
@@ -4648,12 +3900,11 @@ async fn should_report_no_completion_and_clear_the_cooldown_when_the_scan_stops_
                 }),
             )
             .await
-            .expect("a pool range");
+            .unwrap();
     }
     let dir = temp_dir("gap_pass");
     let coordinator = coordinator_with_one_wallet_on(&dir, sdk).await;
     let id = SubwalletId::new([0x11; 32], 0);
-    // A stamp an earlier pass that found nothing new left.
     *coordinator.last_caught_up_at.lock().unwrap() = Some(Instant::now());
 
     let summary = coordinator.sync(true, &CancellationToken::new()).await;
@@ -4662,28 +3913,15 @@ async fn should_report_no_completion_and_clear_the_cooldown_when_the_scan_stops_
         summary.wallet_results.is_empty(),
         "a pass that stopped at a gap reports no completion: {summary:?}"
     );
-    assert!(
-        coordinator.last_caught_up_at.lock().unwrap().is_none(),
-        "the next pass is not skipped as caught up"
-    );
+    assert!(coordinator.last_caught_up_at.lock().unwrap().is_none());
     let store = coordinator.store.read().await;
-    assert_eq!(
-        store.tree_size().expect("tree"),
-        2,
-        "the commitments read before the gap stay appended"
-    );
-    assert_eq!(store.last_synced_note_index(id).expect("watermark"), 0);
+    assert_eq!(store.tree_size().unwrap(), 2);
+    assert_eq!(store.last_synced_note_index(id).unwrap(), 0);
     drop(store);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// An expired spend's row is failed under the store guard that releases
-/// its reservation (dashpay/platform#6160). A top-up whose anchor is
-/// proven pruned is released while its result, a snapshot showing its
-/// nullifiers spent, waits for the store right behind the release: the
-/// settlement must find the row already failed, report the top-up as not
-/// executed, and leave the row failed.
 #[tokio::test]
 async fn should_fail_an_expired_spend_s_row_before_a_waiting_result_can_confirm_it() {
     let dir = temp_dir("expiry_handoff");
@@ -4692,21 +3930,16 @@ async fn should_fail_an_expired_spend_s_row_before_a_waiting_result_can_confirm_
     let id = SubwalletId::new(wallet_id, 0);
     let anchor = [0xABu8; 32];
     let row = ShieldedActivityEntry {
-        id: [0xAC; 32],
-        kind: ShieldedActivityKind::IdentityTopUp {
-            identity_id: [0x33; 32],
-        },
-        direction: ShieldedDirection::Out,
-        amount: 1_500,
         fee: Some(10),
-        counterparty: None,
-        memo: None,
-        block_height: None,
-        status: ShieldedActivityStatus::Pending,
-        created_at_ms: 1,
-        min_note_position: None,
         note_cmxs: vec![[0x7C; 32]],
         spent_nullifiers: vec![[0xA1; 32], [0xA2; 32]],
+        ..fixtures::outgoing(
+            [0xAC; 32],
+            ShieldedActivityKind::IdentityTopUp {
+                identity_id: [0x33; 32],
+            },
+            1_500,
+        )
     };
     let notes: Vec<ShieldedNote> = (100u64..)
         .zip(&row.spent_nullifiers)
@@ -4722,27 +3955,22 @@ async fn should_fail_an_expired_spend_s_row_before_a_waiting_result_can_confirm_
         .collect();
     {
         let mut store = coordinator.store.write().await;
-        store.save_activity(id, &row).expect("save the row");
+        store.save_activity(id, &row).unwrap();
         for note in &notes {
-            store.save_note(id, note).expect("save the note");
-            store
-                .mark_pending(id, &note.nullifier)
-                .expect("reserve the note");
+            store.save_note(id, note).unwrap();
+            store.mark_pending(id, &note.nullifier).unwrap();
             store
                 .set_pending_spend(id, &note.nullifier, anchor, row.id, Some(10))
-                .expect("arm the reservation");
+                .unwrap();
         }
     }
     let snapshot = notes
         .iter()
         .map(|note| (id, (note.nullifier, anchor, Some(row.id), Some(10))))
         .collect();
-    // The set proved at height 20 lacks the anchor, and the scan covers it.
     let recorded: HashSet<[u8; 32]> = HashSet::new();
     let entry = Some(row.clone());
 
-    // Both wait for the store in turn: the release, then the settlement
-    // of the top-up's result.
     let held = coordinator.store.read().await;
     let mut release = Box::pin(coordinator.release_stranded_spends(
         snapshot,
@@ -4767,23 +3995,20 @@ async fn should_fail_an_expired_spend_s_row_before_a_waiting_result_can_confirm_
     drop(held);
     let ((), settled) = futures::join!(release, settlement);
 
-    assert!(
-        matches!(
-            settled,
-            Err(PlatformWalletError::ShieldedSpendNotExecuted { .. })
-        ),
-        "{settled:?}"
+    assert_matches!(
+        settled,
+        Err(PlatformWalletError::ShieldedSpendNotExecuted { .. })
     );
     let store = coordinator.store.read().await;
     assert_eq!(
         store
             .get_activity_by_entry_id(id, &row.id)
-            .expect("read the row")
-            .expect("the row")
+            .unwrap()
+            .unwrap()
             .status,
         ShieldedActivityStatus::Failed
     );
-    let stored_notes = store.get_all_notes(id).expect("notes");
+    let stored_notes = store.get_all_notes(id).unwrap();
     for selected in &notes {
         assert!(
             stored_notes
@@ -4798,16 +4023,9 @@ async fn should_fail_an_expired_spend_s_row_before_a_waiting_result_can_confirm_
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The whole sync pass, its note scan proved a block below the anchor set
-/// (within the SDK's one-block tolerance): a spend built on an anchor the
-/// set lacks may have executed in that block, which the scan has not
-/// shown, so its note stays reserved, its saved record stays and its
-/// activity stays Pending. Once the scan covers the set's height, the
-/// pass releases it. An anchor read above the set's height, absent from
-/// it, may be newer than the set and is never released by it.
 #[tokio::test]
 async fn should_release_a_stranded_spend_only_once_the_scan_covers_the_anchor_set() {
-    use super::super::activity::{ShieldedActivityEntry, ShieldedActivityKind, ShieldedDirection};
+    use super::super::activity::{ShieldedActivityEntry, ShieldedActivityKind};
     use crate::wallet::shielded::ShieldedNote;
     use drive_proof_verifier::types::{
         NoParamQuery, ShieldedAnchors, ShieldedEncryptedNotes, ShieldedEncryptedNotesQuery,
@@ -4823,7 +4041,6 @@ async fn should_release_a_stranded_spend_only_once_the_scan_covers_the_anchor_se
                 .shielded_queries
                 .max_query_chunks,
         );
-    // The scan's window of 16 chunk fetches, all of an empty pool.
     for chunk in 0..16 {
         sdk.mock()
             .expect_fetch(
@@ -4837,29 +4054,27 @@ async fn should_release_a_stranded_spend_only_once_the_scan_covers_the_anchor_se
                 }),
             )
             .await
-            .expect("an empty chunk");
+            .unwrap();
     }
     sdk.mock()
         .expect_fetch(NoParamQuery {}, Some(ShieldedAnchors(vec![[0xEE; 32]])))
         .await
-        .expect("the anchor set");
+        .unwrap();
     sdk.mock()
         .set_response_height_of::<ShieldedAnchors>(SET_HEIGHT)
         .set_response_height_of::<ShieldedEncryptedNotes>(SET_HEIGHT - 1);
 
     let dir = temp_dir("release_scan_below_set");
-    std::fs::create_dir_all(&dir).expect("create temp dir");
+    std::fs::create_dir_all(&dir).unwrap();
     let db_path = dir.join("tree.sqlite");
     let coordinator = NetworkShieldedCoordinator::new(
         Arc::new(sdk.clone()),
-        dashcore::Network::Testnet,
+        Network::Testnet,
         db_path.clone(),
-        FileBackedShieldedStore::open_path(&db_path, 100).expect("open file store"),
+        fixtures::open_store(&db_path),
     );
     let wallet_id: WalletId = [0x11; 32];
-    let views = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 0)
-        .expect("derive viewing keys")
-        .viewing_keys();
+    let views = fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys();
     coordinator
         .register_wallet(
             wallet_id,
@@ -4867,10 +4082,8 @@ async fn should_release_a_stranded_spend_only_once_the_scan_covers_the_anchor_se
             WalletPersister::new(wallet_id, Arc::new(NoPlatformPersistence)),
         )
         .await
-        .expect("register wallet");
+        .unwrap();
     let id = SubwalletId::new(wallet_id, 0);
-    // Two broadcast spends whose anchors the set lacks: one read below
-    // the set's height, one above it.
     let spends = [
         ([0x21; 32], [0x22; 32], [0x23; 32], SET_HEIGHT - 5),
         ([0x31; 32], [0x32; 32], [0x33; 32], SET_HEIGHT + 1),
@@ -4880,70 +4093,47 @@ async fn should_release_a_stranded_spend_only_once_the_scan_covers_the_anchor_se
         for (index, (nullifier, anchor, activity, anchor_height)) in spends.iter().enumerate() {
             let note = ShieldedNote {
                 position: index as u64,
-                cmx: [0x40 + index as u8; 32],
-                nullifier: *nullifier,
-                block_height: 1,
-                is_spent: false,
-                value: 1_000,
-                note_data: vec![0u8; 115],
+                ..fixtures::note([0x40 + index as u8; 32], *nullifier, 1_000, vec![0u8; 115])
             };
-            store.save_note(id, &note).expect("note");
-            store.mark_pending(id, nullifier).expect("reserved");
+            store.save_note(id, &note).unwrap();
+            store.mark_pending(id, nullifier).unwrap();
             store
                 .set_pending_spend(id, nullifier, *anchor, *activity, Some(*anchor_height))
-                .expect("anchored");
+                .unwrap();
             store
                 .arm_redrive(
                     id,
                     PendingRedrive {
-                        activity_id: *activity,
-                        anchor: *anchor,
-                        nullifiers: vec![*nullifier],
-                        st_bytes: vec![0xDE, 0xAD],
-                        attempts: 0,
-                        identity_nonce_finalized: false,
-                        identity_user_abandoned: false,
-                        spend_context: None,
                         anchor_height: Some(*anchor_height),
+                        ..fixtures::redrive(*activity, *anchor, vec![*nullifier], vec![0xDE, 0xAD])
                     },
                 )
-                .expect("record");
+                .unwrap();
             store
                 .save_activity(
                     id,
                     &ShieldedActivityEntry {
-                        id: *activity,
-                        kind: ShieldedActivityKind::Unshield,
-                        direction: ShieldedDirection::Out,
-                        amount: 900,
-                        fee: None,
-                        counterparty: None,
-                        memo: None,
-                        block_height: None,
-                        status: ShieldedActivityStatus::Pending,
-                        created_at_ms: 1,
-                        min_note_position: None,
-                        note_cmxs: vec![],
                         spent_nullifiers: vec![*nullifier],
+                        ..fixtures::outgoing(*activity, ShieldedActivityKind::Unshield, 900)
                     },
                 )
-                .expect("activity");
+                .unwrap();
         }
     }
     let state = |store: &FileBackedShieldedStore, nullifier: [u8; 32], activity: [u8; 32]| {
         let reserved = !store
             .get_unspent_notes(id)
-            .expect("notes")
+            .unwrap()
             .iter()
             .any(|note| note.nullifier == nullifier);
         let saved = store
             .pending_redrives(id)
-            .expect("records")
+            .unwrap()
             .iter()
             .any(|record| record.activity_id == activity);
         let status = store
             .get_activity_by_entry_id(id, &activity)
-            .expect("activity")
+            .unwrap()
             .map(|entry| entry.status);
         (reserved, saved, status)
     };
@@ -4953,11 +4143,7 @@ async fn should_release_a_stranded_spend_only_once_the_scan_covers_the_anchor_se
     {
         let store = coordinator.store().read().await;
         for (nullifier, _, activity, _) in &spends {
-            assert_eq!(
-                state(&store, *nullifier, *activity),
-                held,
-                "a scan a block below the set releases nothing"
-            );
+            assert_eq!(state(&store, *nullifier, *activity), held);
         }
     }
 
@@ -4967,23 +4153,13 @@ async fn should_release_a_stranded_spend_only_once_the_scan_covers_the_anchor_se
     let store = coordinator.store().read().await;
     assert_eq!(
         state(&store, spends[0].0, spends[0].2),
-        (false, false, Some(ShieldedActivityStatus::Failed)),
-        "proven pruned once the scan covers the set"
+        (false, false, Some(ShieldedActivityStatus::Failed))
     );
-    assert_eq!(
-        state(&store, spends[1].0, spends[1].2),
-        held,
-        "an anchor read above the set may be newer than it"
-    );
+    assert_eq!(state(&store, spends[1].0, spends[1].2), held);
     drop(store);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A reservation restored from a record saved before anchor heights were
-/// kept has no known height: its anchor absent from a set may be newer
-/// than it, so it is not released. A set holding the anchor gives it that
-/// set's height, durably, and a later set lacking it, with the scan
-/// covering that set, releases it.
 #[tokio::test]
 async fn should_release_a_heightless_reservation_only_after_a_set_held_its_anchor() {
     let dir = temp_dir("release_heightless");
@@ -4994,30 +4170,20 @@ async fn should_release_a_heightless_reservation_only_after_a_set_held_its_ancho
     let activity = [0x53; 32];
     {
         let mut store = coordinator.store.write().await;
-        store.mark_pending(id, &nullifier).expect("reserved");
+        store.mark_pending(id, &nullifier).unwrap();
         store
             .set_pending_spend(id, &nullifier, anchor, activity, None)
-            .expect("anchored, no height");
+            .unwrap();
         store
             .arm_redrive(
                 id,
-                PendingRedrive {
-                    activity_id: activity,
-                    anchor,
-                    nullifiers: vec![nullifier],
-                    st_bytes: vec![0xDE, 0xAD],
-                    attempts: 0,
-                    identity_nonce_finalized: false,
-                    identity_user_abandoned: false,
-                    spend_context: None,
-                    anchor_height: None,
-                },
+                fixtures::redrive(activity, anchor, vec![nullifier], vec![0xDE, 0xAD]),
             )
-            .expect("record");
+            .unwrap();
     }
     let stale = |coordinator: &NetworkShieldedCoordinator| {
         let store = coordinator.store.clone();
-        async move { store.read().await.stale_pending_spends(id).expect("stale") }
+        async move { store.read().await.stale_pending_spends(id).unwrap() }
     };
     let release = |recorded: HashSet<[u8; 32]>, height: u64| {
         let snapshot_store = coordinator.store.clone();
@@ -5027,7 +4193,7 @@ async fn should_release_a_heightless_reservation_only_after_a_set_held_its_ancho
                 .read()
                 .await
                 .stale_pending_spends(id)
-                .expect("stale")
+                .unwrap()
                 .into_iter()
                 .map(|entry| (id, entry))
                 .collect();
@@ -5045,80 +4211,56 @@ async fn should_release_a_heightless_reservation_only_after_a_set_held_its_ancho
         }
     };
 
-    // Absent from the first set seen: perhaps newer than it.
     release(HashSet::new(), 10).await;
     assert_eq!(
         stale(&coordinator).await,
-        vec![(nullifier, anchor, Some(activity), None)],
-        "not proven pruned"
+        vec![(nullifier, anchor, Some(activity), None)]
     );
-    // A set holding it gives it the set's height.
     release(HashSet::from([anchor]), 20).await;
     assert_eq!(
         stale(&coordinator).await,
         vec![(nullifier, anchor, Some(activity), Some(20))],
     );
-    let reopened =
-        FileBackedShieldedStore::open_file_view(dir.join("tree.sqlite"), 100).expect("reopened");
+    let reopened = FileBackedShieldedStore::open_file_view(dir.join("tree.sqlite"), 100).unwrap();
     assert_eq!(
-        reopened.pending_redrives(id).expect("records")[0].anchor_height,
-        Some(20),
-        "kept durably"
+        reopened.pending_redrives(id).unwrap()[0].anchor_height,
+        Some(20)
     );
     drop(reopened);
-    // A later set lacking it releases it.
     release(HashSet::new(), 30).await;
-    assert!(stale(&coordinator).await.is_empty(), "proven pruned");
+    assert!(stale(&coordinator).await.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A note spend an earlier process saved before anchor heights were kept,
-/// from a tree of `TREE` leaves. Reopened, its height stays unknown, and a
-/// set lacking its anchor shows it pruned only with the pool proved, at or
-/// below the set's height, to hold `TREE` leaves or more, and the scan
-/// covering the set. Evidence a block behind the anchor, with every proof
-/// at H - 1 and the pool short of its tree, releases nothing: the anchor
-/// may postdate that set.
 #[tokio::test]
 async fn should_release_a_reopened_heightless_reservation_only_once_the_pool_reached_its_tree() {
     const TREE: u64 = 4;
     const H: u64 = 10;
     let dir = temp_dir("release_reopened_heightless");
-    std::fs::create_dir_all(&dir).expect("create temp dir");
+    std::fs::create_dir_all(&dir).unwrap();
     let db_path = dir.join("tree.sqlite");
     let id = SubwalletId::new([0x11; 32], 0);
     let (nullifier, anchor, activity) = ([0x61; 32], [0x62; 32], [0x63; 32]);
     {
-        // An earlier process, before heights were kept.
-        let mut store = FileBackedShieldedStore::open_path(&db_path, 100).expect("open");
+        let mut store = fixtures::open_store(&db_path);
         for leaf in 0..TREE {
             store
                 .append_commitment(&[leaf as u8 + 1; 32], true)
-                .expect("appended");
+                .unwrap();
         }
-        store.mark_pending(id, &nullifier).expect("reserved");
+        store.mark_pending(id, &nullifier).unwrap();
         store
             .arm_redrive(
                 id,
-                PendingRedrive {
-                    activity_id: activity,
-                    anchor,
-                    nullifiers: vec![nullifier],
-                    st_bytes: vec![0xDE, 0xAD],
-                    attempts: 0,
-                    identity_nonce_finalized: false,
-                    identity_user_abandoned: false,
-                    spend_context: None,
-                    anchor_height: None,
-                },
+                fixtures::redrive(activity, anchor, vec![nullifier], vec![0xDE, 0xAD]),
             )
-            .expect("record");
+            .unwrap();
     }
     let coordinator = NetworkShieldedCoordinator::new(
-        Arc::new(dash_sdk::Sdk::new_mock()),
-        dashcore::Network::Testnet,
+        fixtures::mock_sdk(),
+        Network::Testnet,
         db_path.clone(),
-        FileBackedShieldedStore::open_path(&db_path, 100).expect("reopened"),
+        fixtures::open_store(&db_path),
     );
     let stale = || async {
         coordinator
@@ -5126,15 +4268,13 @@ async fn should_release_a_reopened_heightless_reservation_only_once_the_pool_rea
             .read()
             .await
             .stale_pending_spends(id)
-            .expect("stale")
+            .unwrap()
     };
     assert_eq!(
         stale().await,
-        vec![(nullifier, anchor, Some(activity), None)],
-        "its height stays unknown"
+        vec![(nullifier, anchor, Some(activity), None)]
     );
     let recorded = HashSet::new();
-    // (set height, scan coverage, pool leaves and their height, released)
     let cases = [
         (
             H - 1,
@@ -5167,8 +4307,8 @@ async fn should_release_a_reopened_heightless_reservation_only_once_the_pool_rea
         let heightless = {
             let store = coordinator.store.read().await;
             let (tree_bound, anchor_floors) =
-                heightless_tree_bounds(&*store, &snapshot, &[]).expect("bounded");
-            assert_eq!(tree_bound, TREE, "the tree the earlier process held");
+                heightless_tree_bounds(&*store, &snapshot, &[]).unwrap();
+            assert_eq!(tree_bound, TREE);
             pool.map(|(pool_leaves, pool_height)| HeightlessAnchorEvidence {
                 tree_bound,
                 pool_leaves,
@@ -5192,11 +4332,6 @@ async fn should_release_a_reopened_heightless_reservation_only_once_the_pool_rea
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The floor of an anchor named without its height is one past the
-/// highest position of the notes spent on it that the store holds, over
-/// every reservation and journal record naming it, and a pool count
-/// shows the anchor recorded only once it reaches both that floor and the
-/// tree bound. A note the store does not hold raises no floor.
 #[test]
 fn should_bound_a_heightless_anchor_s_tree_by_the_notes_spent_on_it() {
     let (anchor, other, dated) = ([0x51; 32], [0x52; 32], [0x53; 32]);
@@ -5204,23 +4339,15 @@ fn should_bound_a_heightless_anchor_s_tree_by_the_notes_spent_on_it() {
     let id = SubwalletId::new(wallet_id, 0);
     let note = |position: u64, nullifier: u8| ShieldedNote {
         position,
-        cmx: [nullifier; 32],
-        nullifier: [nullifier; 32],
-        block_height: 1,
-        is_spent: false,
-        value: 1,
-        note_data: vec![],
+        ..fixtures::note([nullifier; 32], [nullifier; 32], 1, vec![])
     };
     let mut store = InMemoryShieldedStore::new();
     for (position, nullifier) in [(3, 0x61), (8, 0x62), (20, 0x63)] {
-        store
-            .save_note(id, &note(position, nullifier))
-            .expect("saved");
+        store.save_note(id, &note(position, nullifier)).unwrap();
     }
     let stale = vec![
         (id, ([0x61; 32], anchor, None, None)),
         (id, ([0x64; 32], other, None, None)),
-        // A dated reservation raises no floor.
         (id, ([0x63; 32], dated, None, Some(5))),
     ];
     let journal = vec![(
@@ -5249,16 +4376,13 @@ fn should_bound_a_heightless_anchor_s_tree_by_the_notes_spent_on_it() {
         pool_height: 10,
         anchor_floors: floors.clone(),
     };
-    assert!(!evidence(8).recorded_by(&anchor, 10), "below its floor");
-    assert!(evidence(9).recorded_by(&anchor, 10), "at its floor");
-    assert!(!evidence(5).recorded_by(&other, 10), "below the bound");
-    assert!(evidence(6).recorded_by(&other, 10), "at the bound");
-    assert!(!evidence(9).recorded_by(&anchor, 9), "proved above the set");
+    assert!(!evidence(8).recorded_by(&anchor, 10));
+    assert!(evidence(9).recorded_by(&anchor, 10));
+    assert!(!evidence(5).recorded_by(&other, 10));
+    assert!(evidence(6).recorded_by(&other, 10));
+    assert!(!evidence(9).recorded_by(&anchor, 9));
 }
 
-/// A token cancelled before the pass starts: no network call (the
-/// mock SDK would otherwise fail every wallet), no store change and
-/// no caught-up cooldown stamp (dashpay/platform#5200).
 #[tokio::test]
 async fn should_skip_network_and_cooldown_when_cancelled_before_scan() {
     let dir = temp_dir("cancel_before_scan");
@@ -5268,20 +4392,13 @@ async fn should_skip_network_and_cooldown_when_cancelled_before_scan() {
 
     let summary = coordinator.sync(true, &cancel).await;
 
-    assert!(
-        summary.is_empty(),
-        "a pass cancelled before it started reports nothing"
-    );
-    assert!(
-        coordinator.last_caught_up_at.lock().unwrap().is_none(),
-        "a cancelled pass must not stamp the cooldown"
-    );
+    assert!(summary.is_empty());
+    assert!(coordinator.last_caught_up_at.lock().unwrap().is_none());
     assert_eq!(coordinator.store().read().await.tree_size().unwrap(), 0);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A mock SDK that answers the recorded-anchor query with `anchors`.
 async fn sdk_with_recorded_anchors(anchors: &[[u8; 32]]) -> dash_sdk::Sdk {
     let mut sdk = dash_sdk::Sdk::new_mock();
     sdk.mock()
@@ -5290,14 +4407,10 @@ async fn sdk_with_recorded_anchors(anchors: &[[u8; 32]]) -> dash_sdk::Sdk {
             Some(dash_sdk::query_types::ShieldedAnchors(anchors.to_vec())),
         )
         .await
-        .expect("set recorded-anchor expectation");
+        .unwrap();
     sdk
 }
 
-/// Cancelled while inside the caught-up cooldown: the cooldown's
-/// skip summary would report one caught-up wallet, which the
-/// manager would stamp and announce as a completed pass. The
-/// cancellation check runs first, so the pass reports nothing.
 #[tokio::test]
 async fn should_report_nothing_when_cancelled_inside_cooldown() {
     let dir = temp_dir("cancel_inside_cooldown");
@@ -5308,19 +4421,11 @@ async fn should_report_nothing_when_cancelled_inside_cooldown() {
 
     let summary = coordinator.sync(false, &cancel).await;
 
-    assert!(
-        summary.is_empty(),
-        "a cancelled pass must not borrow the cooldown's caught-up summary"
-    );
+    assert!(summary.is_empty());
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The stranded-reservation release pass already fetches the recorded
-/// set; that fetch also warms the spend path's cache. The release itself
-/// must judge against the set it just fetched, never a cached one: a
-/// fresh cached set that still lists the reservation's (since pruned)
-/// anchor must not keep it alive.
 #[tokio::test]
 async fn should_populate_the_spend_cache_from_the_stranded_release_fetch() {
     let dir = temp_dir("release_populates_cache");
@@ -5330,20 +4435,13 @@ async fn should_populate_the_spend_cache_from_the_stranded_release_fetch() {
     let id = SubwalletId::new([0x11; 32], 0);
     {
         let mut store = coordinator.store.write().await;
-        store.mark_pending(id, &[0xAA; 32]).expect("mark");
+        store.mark_pending(id, &[0xAA; 32]).unwrap();
         store
             .set_pending_spend(id, &[0xAA; 32], [0xAB; 32], [0xAC; 32], Some(0))
-            .expect("arm");
+            .unwrap();
     }
     let tree_size = coordinator.store.read().await.tree_size().unwrap();
-    let subwallets = vec![(
-        id,
-        OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 0)
-            .expect("derive viewing keys")
-            .viewing_keys(),
-    )];
-    // A fresh cached set from an earlier send still lists the
-    // reservation's anchor; Platform's current set (the mock) does not.
+    let subwallets = vec![(id, fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys())];
     coordinator.anchor_cache().insert(
         Arc::new([[0xAB; 32]].into_iter().collect()),
         coordinator.anchor_cache().stamp(),
@@ -5354,23 +4452,14 @@ async fn should_populate_the_spend_cache_from_the_stranded_release_fetch() {
     let evidence = coordinator
         .prefetch_stranded_release(&subwallets)
         .await
-        .expect("an armed reservation triggers the anchor fetch");
+        .unwrap();
 
     let recorded = &evidence.recorded;
     assert_eq!(evidence.stale.len(), 1);
     assert!(recorded.contains(&anchor));
-    assert!(
-        !recorded.contains(&[0xAB; 32]),
-        "the release judges against the fresh fetch, not the cache"
-    );
-    let cached = coordinator
-        .anchor_cache()
-        .get(tree_size)
-        .expect("release-pass fetch populated the spend cache");
-    assert!(
-        *cached.0 == *recorded && cached.1 == evidence.recorded_height,
-        "the fresh fetch replaced the cached set"
-    );
+    assert!(!recorded.contains(&[0xAB; 32]));
+    let cached = coordinator.anchor_cache().get(tree_size).unwrap();
+    assert!(*cached.0 == *recorded && cached.1 == evidence.recorded_height);
 
     coordinator
         .release_stranded_spends(
@@ -5383,21 +4472,17 @@ async fn should_populate_the_spend_cache_from_the_stranded_release_fetch() {
             },
         )
         .await;
-    assert!(
-        coordinator
-            .store
-            .read()
-            .await
-            .stale_pending_spends(id)
-            .unwrap()
-            .is_empty(),
-        "the pruned-anchor reservation is released"
-    );
+    assert!(coordinator
+        .store
+        .read()
+        .await
+        .stale_pending_spends(id)
+        .unwrap()
+        .is_empty());
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Clear drops the cached set along with the tree it was pinned to.
 #[tokio::test]
 async fn should_invalidate_the_recorded_anchor_cache_on_clear() {
     let dir = temp_dir("clear_anchor_cache");
@@ -5412,7 +4497,7 @@ async fn should_invalidate_the_recorded_anchor_cache_on_clear() {
     coordinator
         .clear(&WipeCountingPersistence::default())
         .await
-        .expect("clear");
+        .unwrap();
 
     assert!(coordinator.anchor_cache().get(0).is_none());
     let _ = std::fs::remove_dir_all(&dir);

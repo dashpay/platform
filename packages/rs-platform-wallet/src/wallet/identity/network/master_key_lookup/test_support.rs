@@ -17,9 +17,6 @@ use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::Network;
 use std::sync::Arc;
 
-/// Has the mock `sdk` answer the lookups of `identity_index` of the wallet whose seed is
-/// `seed`: the lookup by the MASTER key of a type listed in `registered` with its
-/// identity, every other one with no identity.
 pub(crate) async fn expect_index_lookups(
     sdk: &mut Sdk,
     seed: &[u8; 64],
@@ -39,8 +36,6 @@ pub(crate) async fn expect_index_lookups(
     }
 }
 
-/// Has the mock `sdk` answer one lookup of `identity_index`, the one by the MASTER key of
-/// `key_type`, and leaves the others without an answer, which fails them.
 pub(crate) async fn expect_one_index_lookup(
     sdk: &mut Sdk,
     seed: &[u8; 64],
@@ -60,8 +55,6 @@ pub(crate) async fn expect_one_index_lookup(
         .expect("expect the lookup");
 }
 
-/// The identity a wallet registers at `identity_index` from protocol version 16: the
-/// four ML_DSA_65 keys the SDK derives for a new identity.
 pub(crate) fn post_quantum_identity(
     seed: &[u8; 64],
     network: Network,
@@ -111,8 +104,6 @@ pub(crate) fn bip32_identity(
     })
 }
 
-/// A wallet restored from `seed` that holds no identity yet, over `sdk`, with the store
-/// its changesets go to (emptied of the wallet's creation).
 pub(crate) async fn restored_wallet(
     sdk: Sdk,
     seed: &[u8; 64],
