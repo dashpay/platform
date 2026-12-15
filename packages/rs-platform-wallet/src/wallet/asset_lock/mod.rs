@@ -173,7 +173,7 @@ mod tests {
     }
 
     #[test]
-    fn identity_top_up_drain_floor_delegates_to_dpp_min_required_fee() {
+    fn should_delegate_identity_top_up_drain_floor_to_dpp_min_required_fee() {
         let version = PlatformVersion::latest();
         let top_up = IdentityTopUpTransition::V0(IdentityTopUpTransitionV0::default());
         let expected_top_up = top_up

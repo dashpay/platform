@@ -738,11 +738,13 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// [`PlatformWalletError::InvalidParameter`] for
     /// [`AssetLockFundingType::IdentityRegistration`] and
     /// [`AssetLockFundingType::IdentityInvitation`] because their required
-    /// balance depends on the registration's key count. For shielded,
-    /// Platform-address, and identity top-up drains, the pre-broadcast floor
-    /// is raised to at least the versioned DPP minimum needed to redeem that
-    /// transition so small drains cannot burn Core coins into an unredeemable
-    /// lock.
+    /// balance depends on the registration's key count. For single-recipient
+    /// shielded (two-action bundle), single-output Platform-address, and
+    /// identity top-up drains, the pre-broadcast floor is raised to at least
+    /// the versioned DPP minimum needed to redeem that transition so small
+    /// drains cannot burn Core coins into an unredeemable lock. Callers
+    /// planning a larger redemption (more Platform-address outputs or shielded
+    /// actions) must pass a `minimum_lock_duffs` that covers it.
     pub async fn create_funded_asset_lock_proof_with_funding<S: ExtendedPubKeySigner>(
         &self,
         amount: AssetLockBuildAmount,
@@ -781,11 +783,13 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     ///   [`PlatformWalletError::InvalidParameter`] for
     ///   [`AssetLockFundingType::IdentityRegistration`] and
     ///   [`AssetLockFundingType::IdentityInvitation`] because their required
-    ///   balance depends on the registration's key count. For shielded,
-    ///   Platform-address, and identity top-up drains, the pre-broadcast floor
-    ///   is raised to at least the versioned DPP minimum needed to redeem that
-    ///   transition so small drains cannot burn Core coins into an
-    ///   unredeemable lock.
+    ///   balance depends on the registration's key count. For single-recipient
+    ///   shielded (two-action bundle), single-output Platform-address, and
+    ///   identity top-up drains, the pre-broadcast floor is raised to at least
+    ///   the versioned DPP minimum needed to redeem that transition so small
+    ///   drains cannot burn Core coins into an unredeemable lock. Callers
+    ///   planning a larger redemption (more Platform-address outputs or
+    ///   shielded actions) must pass a `minimum_lock_duffs` that covers it.
     /// * An empty `funding_sources` slice does **not** select zero sources:
     ///   key-wallet substitutes [`AccountTypePreference::DEFAULT`] (BIP44 and
     ///   BIP32 at `source_index`, without DashPay or CoinJoin), so `DrainAll`
