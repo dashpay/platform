@@ -230,7 +230,9 @@ impl KeyExchangeSource for dash_sdk::Sdk {
 pub struct KeyExchangeSyncReport {
     /// The buckets whose pages were read: those with entries past a cursor.
     pub buckets_read: Vec<u8>,
-    /// Entries read, over all pages.
+    /// Entries processed, over all pages. A page with an entry left for later is processed up
+    /// to and including that entry (also counted in `deferred_entries`); the entries after it
+    /// are not counted here, and the next sync reads them again.
     pub entries_read: u64,
     /// Exchanges this sync added to a book, one per identity that is a party to one: an exchange
     /// a book already kept, or one kept for an identity removed meanwhile, is not counted.
@@ -498,6 +500,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         let mut identities = ReadIdentities::default();
 
         for bucket in buckets {
+            // A reader whose identity was removed, or loaded again, while an earlier bucket was
+            // read (an empty page included, which no keep step follows) reads no further bucket
+            self.drop_readers_of_replaced_books(&mut readers, &mut report)
+                .await?;
             if !readers.iter().any(|reader| reader.reads(bucket)) {
                 continue;
             }
@@ -629,14 +635,20 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                     );
                     report.identities_replaced.extend(replaced.iter().copied());
                     readers.retain(|reader| !replaced.contains(&reader.id));
-                    if !readers.iter().any(|reader| reader.reads(bucket)) {
-                        break;
-                    }
                 }
                 if deferred {
                     break;
                 }
-                position = next;
+                // From the readers left: one dropped above may have been the furthest behind
+                match readers
+                    .iter()
+                    .filter(|reader| reader.reads(bucket))
+                    .map(|reader| reader.next_position(bucket))
+                    .min()
+                {
+                    Some(start) => position = start,
+                    None => break,
+                }
             }
         }
         // An identity whose cursor reached its count in every bucket it reads has read every
@@ -660,15 +672,46 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .iter()
             .map(|reader| (reader.id, reader.book.clone()))
             .collect();
-        self.keep_key_exchange_page(
-            KeyExchangeChangeSet {
-                exchanges_read_to,
-                ..Default::default()
-            },
-            &read_by,
-        )
-        .await?;
+        let kept = self
+            .keep_key_exchange_page(
+                KeyExchangeChangeSet {
+                    exchanges_read_to,
+                    ..Default::default()
+                },
+                &read_by,
+            )
+            .await?;
+        report.identities_replaced.extend(kept.replaced);
         Ok(report)
+    }
+
+    /// Drops from `readers` each one whose identity the wallet no longer holds with the book the
+    /// reader started from (removed, or removed and loaded again), naming it in `report`.
+    async fn drop_readers_of_replaced_books(
+        &self,
+        readers: &mut Vec<Reader>,
+        report: &mut KeyExchangeSyncReport,
+    ) -> Result<(), PlatformWalletError> {
+        let replaced: BTreeSet<Identifier> = {
+            let wm = self.wallet_manager.read().await;
+            let identities = &self.current_wallet_info(&wm)?.identity_manager;
+            readers
+                .iter()
+                .filter(|reader| {
+                    identities
+                        .wallet_identity(&self.wallet_id, &reader.id)
+                        .is_none_or(|managed| {
+                            !managed.key_exchanges().incarnation().is(&reader.book)
+                        })
+                })
+                .map(|reader| reader.id)
+                .collect()
+        };
+        if !replaced.is_empty() {
+            report.identities_replaced.extend(replaced.iter().copied());
+            readers.retain(|reader| !replaced.contains(&reader.id));
+        }
+        Ok(())
     }
 
     /// The wallet's identities that read key exchange buckets: those with an identity index,

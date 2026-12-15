@@ -2161,6 +2161,105 @@ async fn should_read_no_further_for_an_identity_removed_while_it_was_read() {
     assert_eq!(book_of(&wallet, &bob.id).await.next_position(bob_only), 1);
 }
 
+/// An identity removed while a page of its came back empty (a node behind the one that
+/// counted) is named and read no further: no keep step follows an empty page, so the sync
+/// checks before its next bucket. A later bucket only that identity reads, which would fail,
+/// is not asked for, and the identity the wallet keeps is read.
+#[tokio::test]
+async fn should_read_no_further_for_an_identity_removed_during_an_empty_page() {
+    let alice = Party::new(0xC1, &[(5, 0x45)]);
+    let bob = Party::new(0xC2, &[(5, 0x47)]);
+    let (wallet, _persister) = wallet_of(&[&alice, &bob]).await;
+    let crypto = TestCrypto::of(&[&alice, &bob]);
+    let mut source = TestSource::new(&[&alice, &bob]);
+    let alice_buckets = identity_buckets(alice.row(), alice.column());
+    let bob_buckets = identity_buckets(bob.row(), bob.column());
+    let mut alice_only = alice_buckets.difference(&bob_buckets).copied();
+    let empty = alice_only.next().expect("a bucket only Alice reads");
+    let later = alice_only.next().expect("a later bucket only Alice reads");
+    // After Alice's later bucket, so no keep step of Bob's falls between her two buckets
+    let bob_only = bob_buckets
+        .difference(&alice_buckets)
+        .copied()
+        .max()
+        .expect("a bucket only Bob reads");
+    assert!(
+        later < bob_only,
+        "Bob's bucket comes after Alice's later one"
+    );
+    for bucket in [empty, later, bob_only] {
+        source.append_noise(bucket);
+    }
+    source.served_below.lock().unwrap().insert(empty, 0);
+    // Asked for only if Alice is still read after her removal
+    *source.failing_page.lock().unwrap() = Some((later, 0));
+    *source.on_page.lock().unwrap() = Some(((empty, 0), remove_identity_hook(&wallet, &alice)));
+
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced: Alice's later bucket is not asked for");
+    assert_eq!(report.identities_replaced, vec![alice.id]);
+    assert_eq!(report.entries_not_served.get(&empty), Some(&1));
+    assert_eq!(book_of(&wallet, &bob.id).await.next_position(bob_only), 1);
+}
+
+/// After a reader is dropped, a shared bucket's next page starts from the readers left: Bob,
+/// already past the rest of the bucket, asks for nothing more, so the page only Alice, who was
+/// removed, still needed is not asked for.
+#[tokio::test]
+async fn should_start_a_bucket_from_the_readers_left_after_one_is_dropped() {
+    let alice = Party::new(0xC3, &[(5, 0x45)]);
+    let bob = Party::new(0xC4, &[(5, 0x47)]);
+    let (wallet, _persister) = wallet_of(&[&alice, &bob]).await;
+    let crypto = TestCrypto::of(&[&alice, &bob]);
+    let mut source = TestSource::new(&[&alice, &bob]);
+    let shared = *identity_buckets(alice.row(), alice.column())
+        .intersection(&identity_buckets(bob.row(), bob.column()))
+        .next()
+        .expect("a bucket both read");
+    for _ in 0..3 {
+        source.append_noise(shared);
+    }
+    wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+
+    // Alice's book anew, from 0; Bob stays at 3
+    reload_identity(&wallet, &alice)();
+    source.page_size = 2;
+    // Asked for only if the next page starts from Alice's old cursor
+    *source.failing_page.lock().unwrap() = Some((shared, 2));
+    *source.on_page.lock().unwrap() = Some(((shared, 0), remove_identity_hook(&wallet, &alice)));
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced: Bob is past the rest of the bucket");
+    assert_eq!(report.identities_replaced, vec![alice.id]);
+    assert_eq!(book_of(&wallet, &bob.id).await.next_position(shared), 3);
+}
+
+/// Removes `party` from `wallet`: a hook for a read that is outstanding.
+fn remove_identity_hook(wallet: &Arc<PlatformWallet>, party: &Party) -> Box<dyn FnOnce() + Send> {
+    let wallet = Arc::clone(wallet);
+    let id = party.id;
+    Box::new(move || {
+        let handle = wallet.identity();
+        let mut wm = handle
+            .wallet_manager
+            .try_write()
+            .expect("not held while a page is read");
+        let info = handle.current_wallet_info_mut(&mut wm).unwrap();
+        info.identity_manager
+            .remove_identity(&id, &handle.persister)
+            .expect("removed");
+    })
+}
+
 /// Removes `party` from `wallet` and loads it again, as a host's rediscovery would: a hook for
 /// a read that is outstanding.
 pub(crate) fn reload_identity(
