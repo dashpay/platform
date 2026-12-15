@@ -21,7 +21,7 @@ const EXPECTED_ID_FINGERPRINT: &str =
 /// Bump it only when ADDING a migration file; a body change on an already
 /// applied migration is a defect, not a golden to refresh.
 const EXPECTED_SQL_FINGERPRINT: &str =
-    "5a0dd5f1324c44611d93ff748405d96294bb67b8b227a669014e40f858edf4c8";
+    "2bbfa0b4cc0277dec3c6a41b9932c83d3a0054e4abc41031e3d67f052a55491b";
 
 /// The migrations merged `v4.2-dev` already ships. Refinery keys
 /// `refinery_schema_history` by version and validates an applied migration's

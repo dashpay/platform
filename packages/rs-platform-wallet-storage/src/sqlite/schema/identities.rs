@@ -491,9 +491,9 @@ pub fn load_prekeyed(
         .chain(state.out_of_wallet_identities.values_mut())
     {
         if let Some(book) = books.remove(&managed.identity.id()) {
-            managed
-                .key_exchanges_mut()
-                .restore(book.cursors, book.exchanges);
+            let restored = managed.key_exchanges_mut();
+            restored.restore(book.cursors, book.exchanges);
+            restored.restore_exchange_documents(book.documents);
         }
     }
     Ok(state)

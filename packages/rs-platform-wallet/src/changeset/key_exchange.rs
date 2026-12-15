@@ -1,7 +1,9 @@
 //! Persisted deltas of the private key exchanges a wallet's identities are part of
 //! ([`KeyExchangeBook`](crate::wallet::identity::KeyExchangeBook)): where each identity's
 //! reading of each bucket has got to, the exchanges it opened, and the secrets wrapped again
-//! under a new wrapping key.
+//! under a new wrapping key; and of what it reads under them: the height its exchanges are
+//! read to, each writer's tag key and highest counter opened, a cursor per bucket of each
+//! private type read, and the DashPay contact requests opened.
 //!
 //! Persistence-only on replay: the sync mutates each identity's book directly as it reads, and
 //! a load restores the book from what was persisted (the SQLite store's `key_exchange_cursors`
@@ -13,7 +15,9 @@
 use dpp::prelude::Identifier;
 
 use crate::changeset::Merge;
-use crate::wallet::identity::{StoredKeyExchange, WrappedKeyExchangeSecret};
+use crate::wallet::identity::{
+    ExchangeWriter, StoredKeyExchange, StoredPrivateContactRequestV2, WrappedKeyExchangeSecret,
+};
 
 /// One identity's cursor over one bucket: the position of the next entry to read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,10 +66,83 @@ impl std::fmt::Debug for KeyExchangeRewrap {
     }
 }
 
-/// Key exchange deltas: cursors that moved, exchanges that were opened, and secrets wrapped
-/// again. The first two are append-only; the store keeps the furthest cursor per identity and
-/// bucket, and the first exchange per owner, initiator and exchange id. A rewrap replaces the
-/// kept exchange's wrapped secret, the last one per exchange winning.
+/// The height an identity's exchanges are read to
+/// ([`KeyExchangeBook::exchanges_read_to`](crate::wallet::identity::KeyExchangeBook::exchanges_read_to)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct KeyExchangeReadToEntry {
+    /// The identity.
+    pub identity_id: Identifier,
+    /// The height.
+    pub height: u64,
+}
+
+/// The tag key of one writer of one use of an exchange an identity keeps.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct KeyExchangeTagKeyEntry {
+    /// The wallet identity that keeps the exchange.
+    pub owner_id: Identifier,
+    /// The writer, of which use of which exchange.
+    pub writer: ExchangeWriter,
+    /// The tag key: recognises the writer's entries, opens none.
+    pub tag_key: [u8; 32],
+}
+
+// The tag key links the writer's entries, so it is not printed
+impl std::fmt::Debug for KeyExchangeTagKeyEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KeyExchangeTagKeyEntry")
+            .field("owner_id", &self.owner_id)
+            .field("writer", &self.writer)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The highest counter of one writer an identity opened in one bucket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct KeyExchangeChannelCounterEntry {
+    /// The wallet identity that keeps the exchange.
+    pub owner_id: Identifier,
+    /// The writer, of which use of which exchange.
+    pub writer: ExchangeWriter,
+    /// The bucket.
+    pub bucket: u8,
+    /// The highest counter opened there.
+    pub highest_opened: u64,
+}
+
+/// One identity's cursor over one bucket of a private type it reads under its exchanges.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ExchangeDocumentCursorEntry {
+    /// The identity reading.
+    pub owner_id: Identifier,
+    /// The contract declaring the private type.
+    pub contract_id: Identifier,
+    /// The private type.
+    pub document_type_name: String,
+    /// The bucket of the type's store.
+    pub bucket: u16,
+    /// The position of the next entry to read: every entry before it was processed.
+    pub next_position: u64,
+}
+
+/// A DashPay contact request through a key exchange an identity opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct PrivateContactRequestV2Record {
+    /// The wallet identity that opened it.
+    pub owner_id: Identifier,
+    /// The request as kept.
+    pub request: StoredPrivateContactRequestV2,
+}
+
+/// Key exchange deltas: cursors that moved, exchanges that were opened, secrets wrapped again,
+/// and what was read under the exchanges. Cursors, the read-to height and counters keep their
+/// furthest value per key; exchanges, tag keys and requests the first per key; a rewrap
+/// replaces the kept exchange's wrapped secret, the last one per exchange winning.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct KeyExchangeChangeSet {
@@ -76,6 +153,21 @@ pub struct KeyExchangeChangeSet {
     /// Secrets of kept exchanges wrapped again.
     #[cfg_attr(feature = "serde", serde(default))]
     pub rewrapped: Vec<KeyExchangeRewrap>,
+    /// Heights the identities' exchanges are read to, moved forward.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub exchanges_read_to: Vec<KeyExchangeReadToEntry>,
+    /// Tag keys of the writers of the exchanges opened.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub tag_keys: Vec<KeyExchangeTagKeyEntry>,
+    /// Highest counters opened that moved.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub channel_counters: Vec<KeyExchangeChannelCounterEntry>,
+    /// Cursors over the private types read under exchanges that moved.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub document_cursors: Vec<ExchangeDocumentCursorEntry>,
+    /// DashPay contact requests through a key exchange opened.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub private_contact_requests_v2: Vec<PrivateContactRequestV2Record>,
 }
 
 impl Merge for KeyExchangeChangeSet {
@@ -108,10 +200,81 @@ impl Merge for KeyExchangeChangeSet {
                 None => self.rewrapped.push(incoming),
             }
         }
+        for incoming in other.exchanges_read_to {
+            match self
+                .exchanges_read_to
+                .iter_mut()
+                .find(|kept| kept.identity_id == incoming.identity_id)
+            {
+                Some(kept) => kept.height = kept.height.max(incoming.height),
+                None => self.exchanges_read_to.push(incoming),
+            }
+        }
+        for incoming in other.tag_keys {
+            let kept = self
+                .tag_keys
+                .iter()
+                .any(|kept| kept.owner_id == incoming.owner_id && kept.writer == incoming.writer);
+            if !kept {
+                self.tag_keys.push(incoming);
+            }
+        }
+        for incoming in other.channel_counters {
+            match self.channel_counters.iter_mut().find(|kept| {
+                kept.owner_id == incoming.owner_id
+                    && kept.writer == incoming.writer
+                    && kept.bucket == incoming.bucket
+            }) {
+                Some(kept) => {
+                    kept.highest_opened = kept.highest_opened.max(incoming.highest_opened)
+                }
+                None => self.channel_counters.push(incoming),
+            }
+        }
+        for incoming in other.document_cursors {
+            match self.document_cursors.iter_mut().find(|kept| {
+                kept.owner_id == incoming.owner_id
+                    && kept.contract_id == incoming.contract_id
+                    && kept.document_type_name == incoming.document_type_name
+                    && kept.bucket == incoming.bucket
+            }) {
+                Some(kept) => kept.next_position = kept.next_position.max(incoming.next_position),
+                None => self.document_cursors.push(incoming),
+            }
+        }
+        for incoming in other.private_contact_requests_v2 {
+            let kept = self.private_contact_requests_v2.iter().any(|kept| {
+                kept.owner_id == incoming.owner_id
+                    && ((kept.request.bucket == incoming.request.bucket
+                        && kept.request.position == incoming.request.position)
+                        || kept.request.entry_hash == incoming.request.entry_hash)
+            });
+            if !kept {
+                self.private_contact_requests_v2.push(incoming);
+            }
+        }
     }
 
     fn is_empty(&self) -> bool {
-        self.cursors.is_empty() && self.exchanges.is_empty() && self.rewrapped.is_empty()
+        // Named so a field added here is a compile error rather than one `is_empty` ignores
+        let Self {
+            cursors,
+            exchanges,
+            rewrapped,
+            exchanges_read_to,
+            tag_keys,
+            channel_counters,
+            document_cursors,
+            private_contact_requests_v2,
+        } = self;
+        cursors.is_empty()
+            && exchanges.is_empty()
+            && rewrapped.is_empty()
+            && exchanges_read_to.is_empty()
+            && tag_keys.is_empty()
+            && channel_counters.is_empty()
+            && document_cursors.is_empty()
+            && private_contact_requests_v2.is_empty()
     }
 }
 
@@ -161,11 +324,13 @@ mod tests {
             cursors: vec![cursor(1, 5), cursor(2, 3)],
             exchanges: vec![record(exchange(1, 0))],
             rewrapped: vec![rewrap(1, 0xA)],
+            ..Default::default()
         };
         merged.merge(KeyExchangeChangeSet {
             cursors: vec![cursor(1, 4), cursor(2, 8), cursor(3, 1)],
             exchanges: vec![record(exchange(1, 6)), record(exchange(2, 7))],
             rewrapped: vec![rewrap(1, 0xB), rewrap(2, 0xC)],
+            ..Default::default()
         });
 
         assert_eq!(
@@ -184,5 +349,76 @@ mod tests {
         }
         .is_empty());
         assert!(KeyExchangeChangeSet::default().is_empty());
+    }
+
+    /// A merge keeps the furthest read height, counter and cursor per key, and the first tag
+    /// key and request per key.
+    #[test]
+    fn should_keep_the_furthest_read_progress_and_the_first_tag_key_and_request() {
+        use crate::wallet::identity::PrivateContactRequestV2Contents;
+
+        let owner_id = Identifier::new([7; 32]);
+        let writer = ExchangeWriter {
+            initiator_id: Identifier::new([1; 32]),
+            exchange_id: [9; 32],
+            contract_id: Identifier::new([3; 32]),
+            document_type_name: "privateContactRequestV2".to_string(),
+            writer_id: Identifier::new([1; 32]),
+        };
+        let read =
+            |height, tag_byte, highest_opened, next_position, reason: &str| KeyExchangeChangeSet {
+                exchanges_read_to: vec![KeyExchangeReadToEntry {
+                    identity_id: owner_id,
+                    height,
+                }],
+                tag_keys: vec![KeyExchangeTagKeyEntry {
+                    owner_id,
+                    writer: writer.clone(),
+                    tag_key: [tag_byte; 32],
+                }],
+                channel_counters: vec![KeyExchangeChannelCounterEntry {
+                    owner_id,
+                    writer: writer.clone(),
+                    bucket: 4,
+                    highest_opened,
+                }],
+                document_cursors: vec![ExchangeDocumentCursorEntry {
+                    owner_id,
+                    contract_id: writer.contract_id,
+                    document_type_name: writer.document_type_name.clone(),
+                    bucket: 4,
+                    next_position,
+                }],
+                private_contact_requests_v2: vec![PrivateContactRequestV2Record {
+                    owner_id,
+                    request: StoredPrivateContactRequestV2 {
+                        bucket: 4,
+                        position: 0,
+                        initiator_id: writer.initiator_id,
+                        exchange_id: writer.exchange_id,
+                        writer_id: writer.writer_id,
+                        counter: 0,
+                        block_height: 10,
+                        block_time_ms: 11,
+                        contents: PrivateContactRequestV2Contents::Rejected(reason.to_string()),
+                        entry_hash: [0xE0; 32],
+                    },
+                }],
+                ..Default::default()
+            };
+        let mut merged = read(70, 0xA, 3, 9, "first");
+        merged.merge(read(50, 0xB, 5, 4, "second"));
+
+        assert_eq!(merged.exchanges_read_to[0].height, 70);
+        assert_eq!(merged.tag_keys.len(), 1);
+        assert_eq!(merged.tag_keys[0].tag_key, [0xA; 32]);
+        assert_eq!(merged.channel_counters[0].highest_opened, 5);
+        assert_eq!(merged.document_cursors[0].next_position, 9);
+        assert_eq!(merged.private_contact_requests_v2.len(), 1);
+        assert_eq!(
+            merged.private_contact_requests_v2[0].request.contents,
+            PrivateContactRequestV2Contents::Rejected("first".to_string())
+        );
+        assert!(!merged.is_empty());
     }
 }

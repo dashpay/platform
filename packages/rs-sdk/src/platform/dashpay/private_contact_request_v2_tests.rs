@@ -308,3 +308,32 @@ fn should_not_print_the_payment_destinations() {
     assert!(!printed.contains("51, 51"), "{printed}");
     assert!(printed.contains("shielded_address: true"), "{printed}");
 }
+
+/// Below protocol version 16 the type does not exist: an SDK pinned there refuses a page with
+/// the structured activation error before any store is read, which the mock, expecting
+/// nothing, would fail otherwise.
+#[cfg(feature = "mocks")]
+#[tokio::test]
+async fn should_refuse_a_page_below_protocol_version_16() {
+    let sdk: Sdk = crate::SdkBuilder::new_mock()
+        .with_version(PlatformVersion::get(15).expect("protocol version 15"))
+        .build()
+        .expect("a mock sdk");
+    for bucket in [0, 108] {
+        let refused = sdk
+            .fetch_private_contact_request_v2_page(dashpay().id(), bucket, 0)
+            .await
+            .map(|_| ());
+        assert!(
+            matches!(
+                refused,
+                Err(Error::ProtocolVersionNotActive {
+                    required: 16,
+                    pinned: true,
+                    ..
+                })
+            ),
+            "{refused:?}"
+        );
+    }
+}
