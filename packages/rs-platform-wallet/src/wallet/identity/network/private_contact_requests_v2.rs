@@ -408,8 +408,13 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                                 report.entries_not_yet += 1;
                                 continue;
                             }
-                            // Removed while it was read: nothing more is read for it
-                            Err(PlatformWalletError::IdentityNotFound(id)) if id == owner_id => {
+                            // Removed, or removed and loaded again, while it was read: its
+                            // book is not the one this reader started from, and nothing more is
+                            // read for it
+                            Err(
+                                PlatformWalletError::IdentityNotFound(id)
+                                | PlatformWalletError::KeyExchangeNotKept { owner_id: id, .. },
+                            ) if id == owner_id => {
                                 readers[index].replaced = true;
                                 stopped.insert(index, entry.position);
                                 continue;
