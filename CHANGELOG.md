@@ -2,6 +2,10 @@
 
 ### Changed
 
+- **dpp (Rust API)** Exhaustive matches on `StateTransitionProofResult` must
+  handle the new `VerifiedBatchFinalState` variant. It carries the `AffectedState`
+  guarantee for a batch's final values and absences. The production batch limit
+  remains one item, including at protocol version 16.
 - **dpp (protocol version 16):** a document's properties are checked against
   their document type's schema as the platform values they are, where they
   were converted to JSON first. No verdict and no error changes: every

@@ -395,7 +395,7 @@ final class ErrorHandlingTests: XCTestCase {
         // Swift mapping: one that starts folding into `errorUnknown` fails.
         // Built in separate statements: one chained `+` expression is too
         // slow for the type checker on CI.
-        var known: Set<Int> = [29, 31, 91, 92, 94, 98, 99, 100, 105, 106]
+        var known: Set<Int> = [29, 31, 91, 92, 94, 98, 99, 100, 105, 106, 107]
         known.formUnion(1...27)
         known.formUnion(34...42)
         known.formUnion(46...61)
@@ -1129,6 +1129,25 @@ final class ErrorHandlingTests: XCTestCase {
         guard case .unknown = PlatformWalletError(code: code, message: "not json") else {
             return XCTFail("a malformed detail must degrade to unknown")
         }
+    }
+
+    /// Code 107: the manager does not store post-quantum Platform addresses.
+    /// It reads as its own case, with Rust's class and message.
+    func testShouldReportMissingP2pqkhAddressStorageByItsOwnCase() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_P2PQKH_ADDRESS_STORAGE_UNSUPPORTED
+        )
+        XCTAssertEqual(code, .errorP2pqkhAddressStorageUnsupported)
+        XCTAssertEqual(code.rawValue, 107)
+        let notSent = PlatformPaymentClass(delivery: .notSent, isRetryable: false)
+        let error = PlatformWalletError(code: code, message: "not stored", payment: notSent)
+        guard case .p2pqkhAddressStorageUnsupported(let detail, _) = error else {
+            return XCTFail("lost typed missing-storage error, got \(error)")
+        }
+        XCTAssertEqual(detail, "not stored")
+        XCTAssertEqual(error.errorDescription, "not stored")
+        XCTAssertEqual(error.payment, notSent)
+        XCTAssertFalse(error.isRetryable)
     }
 
     /// An asset-lock identity registration below its keys' minimum keeps its

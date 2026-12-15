@@ -481,6 +481,11 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// was sent, and it is not retryable as it is. The message is JSON
     /// (`identityId`, `keyIds`); the typed case decodes it.
     case errorIdentityUpdateKeysAlreadyHeld = 106
+    /// The wallet's own post-quantum (P2PQKH) Platform addresses were asked
+    /// for on a manager that does not store them. Refused before the mnemonic
+    /// was read: nothing was derived or sent. Not retryable: only a manager
+    /// configured to store them lifts it.
+    case errorP2pqkhAddressStorageUnsupported = 107
 
     init(ffi: PlatformWalletFFIResultCode) {
         switch ffi {
@@ -658,6 +663,8 @@ public enum PlatformWalletResultCode: Int32, Sendable {
             self = .errorNewIdentityClassicalDashPayKeys
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_IDENTITY_UPDATE_KEYS_ALREADY_HELD:
             self = .errorIdentityUpdateKeysAlreadyHeld
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_P2PQKH_ADDRESS_STORAGE_UNSUPPORTED:
+            self = .errorP2pqkhAddressStorageUnsupported
         default:
             self = .errorUnknown
         }
@@ -1009,6 +1016,12 @@ public enum PlatformWalletError: LocalizedError {
     /// exchange keys, `ManagedPlatformWallet.prePersistKeyExchangeKeys(identityId:keychain:storage:)`
     /// again).
     case identityUpdateKeysAlreadyHeld(identityId: String, keyIds: [UInt32], payment: PlatformPaymentClass? = nil)
+    /// The wallet's own post-quantum (P2PQKH) Platform addresses were asked
+    /// for on a manager that does not store them, so the wallet holds none.
+    /// Refused before the mnemonic was read from the keychain: nothing was
+    /// derived or sent. A manager configured with
+    /// `configure(sdk:modelContainer:storesP2pqkhAddresses:)` stores them.
+    case p2pqkhAddressStorageUnsupported(String, payment: PlatformPaymentClass? = nil)
     /// A shielded fund-from-asset-lock resume (generic outpoint resume or a
     /// repeated-UUID wallet drain) named a different Orchard recipient than
     /// the one the tracked lock recorded when it was built. Nothing was
@@ -1506,6 +1519,7 @@ public enum PlatformWalletError: LocalizedError {
              .identityFundingBelowMinimum(_, _, let payment),
              .newIdentityClassicalDashPayKeys(_, _, let payment),
              .identityUpdateKeysAlreadyHeld(_, _, let payment),
+             .p2pqkhAddressStorageUnsupported(_, let payment),
              .assetLockRecipientMismatch(_, let payment),
              .assetLockNotChainLocked(_, let payment),
              .invitationKeysAlreadyRegistered(_, _, let payment),
@@ -1602,6 +1616,7 @@ public enum PlatformWalletError: LocalizedError {
              .assetLockNotTracked(let m, _), .assetLockAlreadyConsumed(let m, _),
              .assetLockFundingMismatch(let m, _), .assetLockInsufficientFunds(let m, _),
              .assetLockTooManyInputs(let m, _), .assetLockRecipientMismatch(let m, _),
+             .p2pqkhAddressStorageUnsupported(let m, _),
              .assetLockNotChainLocked(let m, _), .invitationNotReady(let m, _),
              .privateContactRequestNeedsPrivateReply(let m, _),
              .shieldedBuildRequired(let m, _), .protocolVersionNotActive(let m, _),
@@ -1813,6 +1828,8 @@ public enum PlatformWalletError: LocalizedError {
             } else {
                 self = .unknown(detail, payment: payment)
             }
+        case .errorP2pqkhAddressStorageUnsupported:
+            self = .p2pqkhAddressStorageUnsupported(detail, payment: payment)
         case .errorAssetLockRecipientMismatch:
             self = .assetLockRecipientMismatch(detail, payment: payment)
         case .errorAssetLockNotChainLocked:
