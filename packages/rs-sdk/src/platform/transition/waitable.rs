@@ -108,34 +108,42 @@ pub(crate) async fn wait_for_document_and_owner_balance_with_metadata(
     let (outcome, metadata) = state_transition
         .wait_for_outcome_with_metadata(sdk, settings)
         .await?;
-    document_and_owner_balance(outcome, doc_id, false)
+    document_and_owner_balance(outcome, doc_id, DocumentProofRequirement::AsVerified)
         .map(|(document, owner_balance)| (document, owner_balance, metadata))
 }
 
+/// What a document wait requires of the verified proof.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DocumentProofRequirement {
+    /// The proof must show that this write executed (`ExecutionProved`), as
+    /// [`Waitable::wait_for_response`] requires for a document; an affected-state
+    /// outcome is [`Error::ExecutionNotProved`].
+    Execution,
+    /// The outcome is taken with the guarantee the verifier
+    /// (`Drive::verify_state_transition_was_executed_with_proof`) tags it with,
+    /// `ExecutionProved` or `AffectedState`, by Drive's classification of this
+    /// transition: the one rule that decides what a document proof can bind. The
+    /// proof of a write to an indexOnly type, of a write whose token cost is paid
+    /// from a shielded pool, and, on a document type with permissions, of any write
+    /// but a create shows the state the write leaves, not that this write executed:
+    /// no stronger proof exists for it. Every other document write is proved
+    /// executed. The typed document waits (`PutDocument`, `TransferDocument`,
+    /// `PurchaseDocument`, `UpdatePriceOfDocument` and the document builders) wait
+    /// this way, so they never refuse a write that landed for want of a proof Drive
+    /// does not make.
+    AsVerified,
+}
+
 impl TransitionSubmission<'_> {
-    /// The document this submission's verified proof holds. With
-    /// `execution_proof_required` the proof must show that this write executed
-    /// (strict, as [`Waitable::wait_for_response`] is for a document).
-    ///
-    /// Without it, the outcome is taken with the guarantee the proof gives: the
-    /// verifier (`Drive::verify_state_transition_was_executed_with_proof`)
-    /// tags it `ExecutionProved` or `AffectedState` by Drive's classification of
-    /// this transition, the one rule that decides what a document proof can
-    /// bind. The proof of a write to an indexOnly type, of a write whose token
-    /// cost is paid from a shielded pool, and, on a document type with
-    /// permissions, of any write but a create shows the state the write leaves,
-    /// not that this write executed: no stronger proof exists for it. Every other
-    /// document write is proved executed. The typed document waits
-    /// (`PutDocument`, `TransferDocument`, `PurchaseDocument`,
-    /// `UpdatePriceOfDocument` and the document builders) wait this way, so they
-    /// never refuse a write that landed for want of a proof Drive does not make.
+    /// The document this submission's verified proof holds, the proof held to
+    /// `requirement`.
     pub(crate) async fn wait_for_document(
         &self,
         sdk: &Sdk,
         settings: Option<PutSettings>,
-        execution_proof_required: bool,
+        requirement: DocumentProofRequirement,
     ) -> Result<Document, Error> {
-        self.wait_for_document_with_metadata(sdk, settings, execution_proof_required)
+        self.wait_for_document_with_metadata(sdk, settings, requirement)
             .await
             .map(|(document, _, _)| document)
     }
@@ -144,11 +152,11 @@ impl TransitionSubmission<'_> {
         &self,
         sdk: &Sdk,
         settings: Option<PutSettings>,
-        execution_proof_required: bool,
+        requirement: DocumentProofRequirement,
     ) -> Result<(Document, Option<Credits>, ResponseMetadata), Error> {
         let doc_id = single_document_id(self.transition)?;
         let (outcome, metadata) = self.wait_for_outcome(sdk, settings).await?;
-        document_and_owner_balance(outcome, doc_id, execution_proof_required)
+        document_and_owner_balance(outcome, doc_id, requirement)
             .map(|(document, owner_balance)| (document, owner_balance, metadata))
     }
 }
@@ -159,13 +167,12 @@ impl TransitionSubmission<'_> {
 fn document_and_owner_balance(
     outcome: StateTransitionProofOutcome,
     doc_id: Identifier,
-    execution_proof_required: bool,
+    requirement: DocumentProofRequirement,
 ) -> Result<(Document, Option<Credits>), Error> {
     let owner_balance = outcome.owner_balance();
-    let result = if execution_proof_required {
-        require_execution_proved(outcome)?
-    } else {
-        outcome.into_result()
+    let result = match requirement {
+        DocumentProofRequirement::Execution => require_execution_proved(outcome)?,
+        DocumentProofRequirement::AsVerified => outcome.into_result(),
     };
     let mut documents: BTreeMap<Identifier, Option<Document>> = convert_proof_result(result)?;
     take_document(&mut documents, doc_id).map(|document| (document, owner_balance))
@@ -300,8 +307,9 @@ mod tests {
             StateTransitionProofOutcome::execution_proved(proved_document(Some(document())))
                 .with_owner_balance(Some(OWNER_BALANCE));
 
-        let (proved, owner_balance) = document_and_owner_balance(outcome, document_id(), true)
-            .expect("an execution proof of the sent document must be accepted");
+        let (proved, owner_balance) =
+            document_and_owner_balance(outcome, document_id(), DocumentProofRequirement::Execution)
+                .expect("an execution proof of the sent document must be accepted");
 
         assert_eq!(proved, document());
         assert_eq!(owner_balance, Some(OWNER_BALANCE));
@@ -312,8 +320,9 @@ mod tests {
         let outcome =
             StateTransitionProofOutcome::execution_proved(proved_document(Some(document())));
 
-        let (proved, owner_balance) = document_and_owner_balance(outcome, document_id(), true)
-            .expect("a document-only proof must still give the document");
+        let (proved, owner_balance) =
+            document_and_owner_balance(outcome, document_id(), DocumentProofRequirement::Execution)
+                .expect("a document-only proof must still give the document");
 
         assert_eq!(proved, document());
         assert_eq!(owner_balance, None);
@@ -325,8 +334,9 @@ mod tests {
             StateTransitionProofOutcome::affected_state(proved_document(Some(document())))
                 .with_owner_balance(Some(OWNER_BALANCE));
 
-        let error = document_and_owner_balance(outcome, document_id(), true)
-            .expect_err("a snapshot must not pass as execution evidence");
+        let error =
+            document_and_owner_balance(outcome, document_id(), DocumentProofRequirement::Execution)
+                .expect_err("a snapshot must not pass as execution evidence");
 
         assert!(matches!(error, Error::ExecutionNotProved(_)));
     }
@@ -337,8 +347,12 @@ mod tests {
             StateTransitionProofOutcome::affected_state(proved_document(Some(document())))
                 .with_owner_balance(Some(OWNER_BALANCE));
 
-        let (proved, owner_balance) = document_and_owner_balance(outcome, document_id(), false)
-            .expect("an indexOnly document's snapshot must be accepted");
+        let (proved, owner_balance) = document_and_owner_balance(
+            outcome,
+            document_id(),
+            DocumentProofRequirement::AsVerified,
+        )
+        .expect("an indexOnly document's snapshot must be accepted");
 
         assert_eq!(proved, document());
         assert_eq!(owner_balance, Some(OWNER_BALANCE));
@@ -353,8 +367,12 @@ mod tests {
             let outcome = StateTransitionProofOutcome::execution_proved(result)
                 .with_owner_balance(Some(OWNER_BALANCE));
 
-            let error = document_and_owner_balance(outcome, document_id(), true)
-                .expect_err("an outcome without the sent document must be rejected");
+            let error = document_and_owner_balance(
+                outcome,
+                document_id(),
+                DocumentProofRequirement::Execution,
+            )
+            .expect_err("an outcome without the sent document must be rejected");
 
             assert!(matches!(error, Error::InvalidProvedResponse(_)));
         }
@@ -366,8 +384,9 @@ mod tests {
             StateTransitionProofResult::VerifiedTokenBalanceAbsence(document_id()),
         );
 
-        let error = document_and_owner_balance(outcome, document_id(), true)
-            .expect_err("a non-document result must be rejected");
+        let error =
+            document_and_owner_balance(outcome, document_id(), DocumentProofRequirement::Execution)
+                .expect_err("a non-document result must be rejected");
 
         assert!(matches!(error, Error::InvalidProvedResponse(_)));
     }

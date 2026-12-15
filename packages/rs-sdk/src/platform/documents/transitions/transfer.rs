@@ -280,7 +280,9 @@ impl DocumentTransferTransitionBuilder {
 /// Result types returned from document transfer operations.
 #[derive(Debug)]
 pub enum DocumentTransferResult {
-    /// Document transferred successfully, containing the document with new owner.
+    /// The document as the proof shows it, owned by the recipient. Where the proof shows only
+    /// the state the transfer leaves (see [`Sdk::document_transfer`]), this is ownership at
+    /// the proof's block, not a receipt that this transfer executed.
     Document(Document),
 }
 
@@ -289,6 +291,13 @@ impl Sdk {
     ///
     /// This method broadcasts a document transfer transition to change the ownership
     /// of an existing document to a new identity. The result contains the transferred document.
+    ///
+    /// The proof is taken with the guarantee it gives this write. On a document type with
+    /// permissions, or when the token cost is paid from a shielded pool, it shows the
+    /// recipient owning the document at the proof's block, not that this transfer executed:
+    /// no stronger proof exists for such a write. A caller that needs one waits strictly
+    /// (`BroadcastStateTransition::broadcast_and_wait`), which refuses such a proof with
+    /// `Error::ExecutionNotProved`.
     ///
     /// # Arguments
     ///

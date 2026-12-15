@@ -3,7 +3,7 @@ use super::broadcast_request::TransitionSubmission;
 use super::validation::ensure_valid_state_transition_structure;
 use super::waitable::{
     wait_for_document_and_owner_balance, wait_for_document_and_owner_balance_with_metadata,
-    Waitable,
+    DocumentProofRequirement, Waitable,
 };
 use crate::platform::documents::contest_fund::with_contest_fund_to_join;
 use crate::platform::transition::put_settings::PutSettings;
@@ -193,7 +193,7 @@ impl<S: Signer<IdentityPublicKey>> PutDocument<S> for Document {
             TransitionSubmission::submit(&state_transition, sdk, settings).await?;
         wait_after_broadcast(
             broadcast,
-            submission.wait_for_document(sdk, settings, false),
+            submission.wait_for_document(sdk, settings, DocumentProofRequirement::AsVerified),
         )
         .await
     }
@@ -224,7 +224,11 @@ impl<S: Signer<IdentityPublicKey>> PutDocument<S> for Document {
             TransitionSubmission::submit(&state_transition, sdk, settings).await?;
         wait_after_broadcast(
             broadcast,
-            submission.wait_for_document_with_metadata(sdk, settings, false),
+            submission.wait_for_document_with_metadata(
+                sdk,
+                settings,
+                DocumentProofRequirement::AsVerified,
+            ),
         )
         .await
         .map(|(document, owner_balance, _)| (document, owner_balance))
@@ -256,7 +260,11 @@ impl<S: Signer<IdentityPublicKey>> PutDocument<S> for Document {
             TransitionSubmission::submit(&state_transition, sdk, settings).await?;
         wait_after_broadcast(
             broadcast,
-            submission.wait_for_document_with_metadata(sdk, settings, false),
+            submission.wait_for_document_with_metadata(
+                sdk,
+                settings,
+                DocumentProofRequirement::AsVerified,
+            ),
         )
         .await
     }
