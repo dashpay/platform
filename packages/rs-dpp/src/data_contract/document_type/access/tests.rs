@@ -432,6 +432,29 @@ fn should_leave_a_creator_membership_checked_on_every_replace_without_rules() {
     assert!(access.rules.contains_key("anyoneCreates"));
 }
 
+/// On a type whose documents are never replaced the same creator reference is judged on the
+/// create alone, so its role is the create rule's.
+#[test]
+fn should_map_a_creator_membership_on_a_type_never_replaced_to_the_create_rule() {
+    let contract = contract(json!({
+        "member": member(json!({})),
+        "note": note_finding_member(
+            "creatorRefersTo",
+            json!({ "where": { "identityId": "$ownerId" } }),
+            json!({ "documentsMutable": false })
+        ),
+    }));
+    let access = access(&contract, "note");
+
+    assert!(access.without_rule_equivalent.is_empty());
+    assert_eq!(subjects(&access, "membersCreate"), ["@creatorRefersTo"]);
+    assert!(access
+        .rules
+        .values()
+        .all(|rule| !rule.rule.grants(DocumentAction::Replace)));
+    assert!(access.roles.contains_key("creatorRefersTo"));
+}
+
 /// A role stops holding at a membership's expiry, a reference finds it until the cleanup.
 #[test]
 fn should_leave_an_expiring_membership_without_rules() {

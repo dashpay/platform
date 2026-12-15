@@ -188,7 +188,9 @@ pub(super) fn equivalent_rules(
                  memberships alone, and a commitment stays beside the rules whole",
             ),
             WriterReferenceForm::Membership => {
-                let rechecked_on_replace = rechecked_on_every_replace(target);
+                // A type whose documents are never replaced has no replace to check it on
+                let rechecked_on_replace =
+                    document_type.documents_mutable() && rechecked_on_every_replace(target);
                 if keyword == WriterReferenceKeyword::CreatorRefersTo && rechecked_on_replace {
                     equivalent.without(
                         keyword,
@@ -386,7 +388,15 @@ fn rechecked_on_every_replace(target: &DocumentPropertyReferenceTarget) -> bool 
         DocumentPropertyReferenceTarget::PermanentDocument { .. }
         | DocumentPropertyReferenceTarget::ModeratedDocument { .. }
         | DocumentPropertyReferenceTarget::ListElement(_) => where_rechecked(),
-        _ => false,
+        // Checked again only when a property they read changed, which the role's frozen reads
+        // never do; an identity holds of every writer, and a contract's owner requirement is
+        // checked again only on a type whose documents change hands, which a writer
+        // reference's never do. Every kind is named, so a new one must be decided here
+        DocumentPropertyReferenceTarget::IdentityPublicKey { .. }
+        | DocumentPropertyReferenceTarget::DynamicDocument(_)
+        | DocumentPropertyReferenceTarget::Contract { .. }
+        | DocumentPropertyReferenceTarget::Identity
+        | DocumentPropertyReferenceTarget::Token => false,
     }
 }
 

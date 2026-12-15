@@ -197,9 +197,18 @@ describe('DataContract: documentTypeAccess()', () => {
     expect(access.withoutRuleEquivalent[0].reason).to.match(/protocol version 15/);
   });
 
-  it('should throw for an unknown document type', () => {
+  it('should throw the protocol error for an unknown document type', () => {
     const contract = buildContract();
 
-    expect(() => contract.documentTypeAccess('doesNotExist')).to.throw(/not found/);
+    try {
+      contract.documentTypeAccess('doesNotExist');
+      expect.fail('expected to throw');
+    } catch (e) {
+      expect(e).to.be.instanceOf(wasm.WasmDppError);
+      expect(e.message).to.match(/document type not found/);
+      expect(e.name).to.equal('Protocol');
+      // DocumentTypeNotFound, as dpp reports it
+      expect(e.code).to.equal(10232);
+    }
   });
 });
