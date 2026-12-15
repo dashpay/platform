@@ -53,6 +53,10 @@ impl IdentityUpdateStateTransitionIdentityAndSignaturesValidationV2 for Identity
         let revision_matches = revision.checked_add(1) == Some(self.revision());
         if form == TransitionForm::Split || revision_matches {
             for key in self.public_keys_to_add() {
+                // Split fees follow declared proof slots. Legacy charges every added key.
+                if form == TransitionForm::Split && !key.key_type().is_unique_key_type() {
+                    continue;
+                }
                 execution_context.add_operation(ValidationOperation::SignatureVerification(
                     SignatureVerificationOperation::for_proof_of_possession(key.key_type()),
                 ));

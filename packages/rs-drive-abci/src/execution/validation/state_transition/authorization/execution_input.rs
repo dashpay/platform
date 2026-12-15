@@ -232,8 +232,7 @@ impl ExecutionInput {
             state_transition,
             address_input_declarations: Vec::new(),
             signable_bytes_hash,
-            // The transaction inserts the witness hash between the envelope and the body.
-            split_transaction_len: split.signed_part.len() + size_of::<[u8; 32]>(),
+            split_transaction_len: split.transaction_len(),
             group_actions_digests: BTreeMap::new(),
         })
     }

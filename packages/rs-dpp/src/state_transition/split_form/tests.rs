@@ -161,6 +161,7 @@ fn should_join_every_eligible_kind_and_generation_with_or_without_its_sidecar() 
         assert_eq!(raw.form(), StateTransitionForm::Split);
         let full = decoded(&raw);
         assert!(full.witness_present);
+        assert_eq!(full.transaction_len(), raw.transaction.len());
         assert_eq!(full.transition, st, "{label}");
         let signed = split_signed_part(&st, &TEST_PLATFORM_V8).unwrap();
         assert_eq!(
@@ -182,6 +183,7 @@ fn should_join_every_eligible_kind_and_generation_with_or_without_its_sidecar() 
         let pruned = decoded(&raw);
         assert_eq!(raw.id(), id);
         assert!(!pruned.witness_present);
+        assert_eq!(pruned.transaction_len(), raw.transaction.len());
         assert_eq!(pruned.slots, full.slots);
         assert_eq!(pruned.signed_part, signed);
         assert_eq!(
@@ -331,6 +333,13 @@ fn should_refuse_reserved_slot_kinds_and_noncanonical_declarations_without_a_wit
     ] {
         assert_refused(&st, declarations, None);
     }
+}
+
+#[test]
+fn should_distinguish_an_empty_key_list_from_a_missing_key_field() {
+    let update = StateTransition::IdentityUpdate(IdentityUpdateTransition::V0(Default::default()));
+    assert!(matches!(update.public_keys_in_creation_field(), Some([])));
+    assert_eq!(transfer().public_keys_in_creation_field(), None);
 }
 
 #[test]

@@ -8,7 +8,8 @@ use super::{
 };
 use crate::error::{execution::ExecutionError, Error};
 use crate::execution::types::execution_operation::{
-    signature_verification_operation::SignatureVerificationOperation, OperationLike,
+    sha256_block_count, signature_verification_operation::SignatureVerificationOperation,
+    OperationLike,
 };
 use crate::execution::validation::state_transition::processor::v1::{
     address_witness_and_proof_tests::{
@@ -73,8 +74,8 @@ use dpp::state_transition::public_key_in_creation::accessors::{
 };
 use dpp::state_transition::shield_from_asset_lock_transition::ShieldFromAssetLockTransition;
 use dpp::state_transition::split_form::{
-    split_signed_part, DecodedStateTransition, RawStateTransition, SplitStateTransition,
-    SplitStateTransitionV0,
+    split_signed_part, DecodedStateTransition, RawStateTransition, SlotDeclaration,
+    SplitStateTransition, SplitStateTransitionV0,
 };
 use dpp::state_transition::StateTransition;
 use dpp::util::{ecdsa_p384, hash::hash_double, ml_dsa_65_ecdsa_p384};
@@ -209,16 +210,34 @@ fn apply(
 
 fn commit_both(platforms: &[Platform; 2], st: &StateTransition) {
     let (complete, pruned) = pair(st);
+    commit_pair(platforms, &complete, &pruned, true, VERSION);
+}
+
+fn commit_pair(
+    platforms: &[Platform; 2],
+    complete: &SplitStateTransitionV0,
+    pruned: &SplitStateTransitionV0,
+    expect_success: bool,
+    version: &PlatformVersion,
+) -> FeeResult {
     let full = apply(
         &platforms[0],
-        &complete,
-        &SplitStateTransitionAuthorization(&complete),
-        true,
-        VERSION,
+        complete,
+        &SplitStateTransitionAuthorization(complete),
+        expect_success,
+        version,
     )
     .unwrap();
-    let replay = apply(&platforms[1], &pruned, &WitnessOmitted, true, VERSION).unwrap();
+    let replay = apply(
+        &platforms[1],
+        pruned,
+        &WitnessOmitted,
+        expect_success,
+        version,
+    )
+    .unwrap();
     assert_eq!(full, replay);
+    full.1
 }
 
 fn assert_unpaid(platform: &Platform, split: &SplitStateTransitionV0) -> ConsensusError {
@@ -498,16 +517,7 @@ async fn should_commit_contracts_and_an_unshielded_document_batch() {
 // the added keys. The signing key and the asset lock use different fee entries.
 fn paid_refusal(platforms: &[Platform; 2], control: &Platform, st: &StateTransition) -> FeeResult {
     let (complete, pruned) = pair(st);
-    let full = apply(
-        &platforms[0],
-        &complete,
-        &SplitStateTransitionAuthorization(&complete),
-        false,
-        VERSION,
-    )
-    .unwrap();
-    let replay = apply(&platforms[1], &pruned, &WitnessOmitted, false, VERSION).unwrap();
-    assert_eq!(full, replay);
+    let charged = commit_pair(platforms, &complete, &pruned, false, VERSION);
     let mut free = VERSION.clone();
     let keys = match st {
         StateTransition::IdentityCreate(create) => {
@@ -520,8 +530,13 @@ fn paid_refusal(platforms: &[Platform; 2], control: &Platform, st: &StateTransit
         }
         _ => unreachable!(),
     };
-    let cost: u64 = keys
+    let cost: u64 = complete
+        .slots
         .iter()
+        .filter_map(|slot| match slot {
+            SlotDeclaration::ProofOfPossession { key_index } => Some(&keys[*key_index]),
+            _ => None,
+        })
         .map(|key| {
             SignatureVerificationOperation::for_proof_of_possession(key.key_type())
                 .processing_cost(VERSION)
@@ -530,8 +545,8 @@ fn paid_refusal(platforms: &[Platform; 2], control: &Platform, st: &StateTransit
         .sum();
     assert!(cost > 0);
     let (_, baseline, _) = apply(control, &pruned, &WitnessOmitted, false, &free).unwrap();
-    assert_eq!(full.1.processing_fee, baseline.processing_fee + cost);
-    full.1
+    assert_eq!(charged.processing_fee, baseline.processing_fee + cost);
+    charged
 }
 
 #[tokio::test]
@@ -740,6 +755,96 @@ async fn should_store_the_signed_part_tag_on_a_paid_identity_create_and_refuse_i
             assert_unpaid(p, &complete),
             ConsensusError::BasicError(BasicError::IdentityAssetLockStateTransitionReplayError(_))
         );
+    }
+}
+
+#[tokio::test]
+async fn should_not_charge_a_hash_key_proof_on_a_paid_identity_create() {
+    let platforms = [platform(), platform()];
+    let seed = 906;
+    let mut st = identity_create_with_keys(seed, KeyType::ECDSA_HASH160).await;
+    let StateTransition::IdentityCreate(create) = &mut st else {
+        unreachable!()
+    };
+    create.public_keys_mut().truncate(1);
+    let st = sign_lock(st, seed);
+    let (complete, pruned) = pair(&st);
+    assert_eq!(complete.slots, [SlotDeclaration::AssetLockKey]);
+    let charged = commit_pair(&platforms, &complete, &pruned, false, VERSION);
+
+    // The only signature is the asset lock signature. The two hashes cover
+    // the transaction and the outpoint used to derive the identity ID.
+    let tx_len = RawStateTransition::split(&st, None, VERSION)
+        .unwrap()
+        .transaction
+        .len();
+    let blocks = u64::from(sha256_block_count(tx_len, VERSION).unwrap()) + 1;
+    let rates = &VERSION.fee_version;
+    let expected = VERSION
+        .drive_abci
+        .validation_and_processing
+        .penalties
+        .validation_of_added_keys_structure_failure
+        + rates.signature.verify_signature_ecdsa_hash160
+        + 2 * rates.hashing.single_sha256_base
+        + blocks * rates.hashing.sha256_per_block;
+    let outpoint = Bytes36::new(asset_lock(seed).0.out_point().unwrap().into());
+    for p in &platforms {
+        let StoredAssetLockInfo::PartiallyConsumed(value) = p
+            .drive
+            .fetch_asset_lock_outpoint_info(&outpoint, None, &VERSION.drive)
+            .unwrap()
+        else {
+            panic!("expected a partially used lock")
+        };
+        assert_eq!(
+            value.initial_credit_value() - value.remaining_credit_value(),
+            expected
+        );
+    }
+    assert_eq!(charged.processing_fee, expected);
+}
+
+#[tokio::test]
+async fn should_not_charge_a_hash_key_proof_on_a_wrong_identity_update_revision() {
+    let mut platforms = [platform(), platform()];
+    let [owner, _] = platforms
+        .each_mut()
+        .map(|p| sender(p, 800, dash_to_credits!(5.0)));
+    let master = owner.identity.get_public_key_by_id(0).unwrap();
+    assert_ne!(master.key_type(), KeyType::ECDSA_HASH160);
+    let st = update_adding(&owner, KeyType::ECDSA_HASH160, 2, 1, 865).await;
+    let st = sign(st, &owner.signer, master).await;
+    let (complete, pruned) = pair(&st);
+    assert_eq!(
+        complete.slots,
+        [SlotDeclaration::IdentityKey {
+            signing_key_id: master.id()
+        }]
+    );
+    // V8 rejects this key in basic structure, before the revision check.
+    assert_matches!(
+        assert_unpaid(&platforms[0], &complete),
+        ConsensusError::BasicError(BasicError::ClassicalIdentityPublicKeyNotAllowedError(_))
+    );
+    // Allow the key only in this fixture to exercise the split fee path.
+    let mut version = VERSION.clone();
+    version
+        .dpp
+        .state_transition_method_versions
+        .public_key_in_creation_methods
+        .validate_identity_public_keys_structure = 1;
+    let charged = commit_pair(&platforms, &complete, &pruned, false, &version);
+
+    // Without a hash-key slot its verification rate must have no effect on settlement.
+    let mut control = platform();
+    sender(&mut control, 800, dash_to_credits!(5.0));
+    let mut free = version;
+    free.fee_version.signature.verify_signature_ecdsa_hash160 = 0;
+    let (_, baseline, _) = apply(&control, &pruned, &WitnessOmitted, false, &free).unwrap();
+    assert_eq!(charged.processing_fee, baseline.processing_fee);
+    for p in &platforms {
+        assert_eq!(nonce(p, owner.identity.id()), 1);
     }
 }
 

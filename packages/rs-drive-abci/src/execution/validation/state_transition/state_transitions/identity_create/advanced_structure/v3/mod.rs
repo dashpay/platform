@@ -58,6 +58,10 @@ impl IdentityCreateStateTransitionAdvancedStructureValidationV3 for IdentityCrea
 
         if form == TransitionForm::Split || validation_result.is_valid() {
             for key in self.public_keys() {
+                // Split fees follow declared proof slots. Legacy charges every added key.
+                if form == TransitionForm::Split && !key.key_type().is_unique_key_type() {
+                    continue;
+                }
                 execution_context.add_operation(ValidationOperation::SignatureVerification(
                     SignatureVerificationOperation::for_proof_of_possession(key.key_type()),
                 ));

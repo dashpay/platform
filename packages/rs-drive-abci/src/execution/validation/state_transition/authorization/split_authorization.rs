@@ -14,9 +14,6 @@ use dpp::consensus::signature::{
 };
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::{IdentityPublicKey, KeyType};
-use dpp::state_transition::identity_create_from_shielded_pool_transition::IdentityCreateFromShieldedPoolTransition;
-use dpp::state_transition::identity_create_transition::accessors::IdentityCreateTransitionAccessorsV0;
-use dpp::state_transition::identity_update_transition::accessors::IdentityUpdateTransitionAccessorsV0;
 use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Getters;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::state_transition::split_form::{
@@ -49,55 +46,22 @@ impl SplitStateTransitionAuthorization<'_> {
 
     pub(super) fn invalid_possession(&self) -> Option<&IdentityPublicKeyInCreation> {
         let split = self.0;
-        keys_in_creation(&split.transition)?.iter().find(|key| {
-            if !key.key_type().is_unique_key_type() {
-                return !key.signature().is_empty();
-            }
-            verify_proof_of_possession_entry(
-                &split.signed_part,
-                key.key_type(),
-                key.data().as_slice(),
-                key.signature().as_slice(),
-            )
-            .is_err()
-        })
-    }
-}
-
-fn keys_in_creation(transition: &StateTransition) -> Option<&[IdentityPublicKeyInCreation]> {
-    match transition {
-        StateTransition::IdentityCreate(create) => Some(create.public_keys()),
-        StateTransition::IdentityUpdate(update) => Some(update.public_keys_to_add()),
-        StateTransition::IdentityCreateFromShieldedPool(
-            IdentityCreateFromShieldedPoolTransition::V0(create),
-        ) => Some(&create.public_keys),
-        StateTransition::DataContractCreate(_)
-        | StateTransition::DataContractUpdate(_)
-        | StateTransition::Batch(_)
-        | StateTransition::IdentityTopUp(_)
-        | StateTransition::IdentityCreditWithdrawal(_)
-        | StateTransition::IdentityCreditTransfer(_)
-        | StateTransition::MasternodeVote(_)
-        | StateTransition::IdentityCreditTransferToAddresses(_)
-        | StateTransition::IdentityKeyLimitsUpdate(_)
-        | StateTransition::ContractUserModeration(_)
-        | StateTransition::ContractFeeClaim(_)
-        | StateTransition::IdentityCreateFromAddresses(_)
-        | StateTransition::IdentityTopUpFromAddresses(_)
-        | StateTransition::AddressFundsTransfer(_)
-        | StateTransition::AddressFundingFromAssetLock(_)
-        | StateTransition::AddressCreditWithdrawal(_)
-        | StateTransition::Shield(_)
-        | StateTransition::ShieldFromAssetLock(_)
-        | StateTransition::ShieldFromIdentity(_)
-        | StateTransition::ShieldedTransfer(_)
-        | StateTransition::Unshield(_)
-        | StateTransition::ShieldedWithdrawal(_)
-        | StateTransition::IdentityTopUpFromShieldedPool(_)
-        | StateTransition::PrivateDocumentCreateFromShieldedPool(_)
-        | StateTransition::TokenShieldedTransferWithShieldedFee(_)
-        | StateTransition::TokenUnshieldWithShieldedFee(_)
-        | StateTransition::TokenPurchaseFromShieldedPool(_) => None,
+        split
+            .transition
+            .public_keys_in_creation()
+            .iter()
+            .find(|key| {
+                if !key.key_type().is_unique_key_type() {
+                    return !key.signature().is_empty();
+                }
+                verify_proof_of_possession_entry(
+                    &split.signed_part,
+                    key.key_type(),
+                    key.data().as_slice(),
+                    key.signature().as_slice(),
+                )
+                .is_err()
+            })
     }
 }
 
@@ -214,18 +178,21 @@ impl ProofOfPossessionAuthorization for SplitStateTransitionAuthorization<'_> {
     ) -> Result<SimpleConsensusValidationResult, Error> {
         // A key without a slot carrying a signature also prevents the signed part
         // from being encoded. Preserve its specific refusal before rebuilding it.
-        if let Some(key) = keys_in_creation(&self.0.transition).and_then(|keys| {
-            keys.iter()
-                .find(|key| !key.key_type().is_unique_key_type() && !key.signature().is_empty())
-        }) {
+        if let Some(key) = self
+            .0
+            .transition
+            .public_keys_in_creation()
+            .iter()
+            .find(|key| !key.key_type().is_unique_key_type() && !key.signature().is_empty())
+        {
             return Ok(SimpleConsensusValidationResult::new_with_error(
                 possession_error(key).into(),
             ));
         }
         if signable_bytes != self.0.signed_part
-            || !self
-                .bound_input(platform_version)
-                .is_some_and(|input| keys_in_creation(input.state_transition()) == Some(added_keys))
+            || !self.bound_input(platform_version).is_some_and(|input| {
+                input.state_transition().public_keys_in_creation_field() == Some(added_keys)
+            })
         {
             return Ok(invalid_signature());
         }
