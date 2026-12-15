@@ -262,6 +262,14 @@ private func mnemonicResolverDestroyTrampoline(_: UnsafeMutableRawPointer?) {}
 /// the prior shape, where Swift hardcoded `keyId 0 -> MASTER,
 /// else HIGH` plus the DPP discriminant bytes.
 ///
+/// The item's owner is the identity the keys are for, when there is one: a
+/// persister made with an `identityId` (the key exchange keys of an existing
+/// identity) names it, Base58, so removing that identity from the device
+/// removes the keys even if the update adding them never landed. Without
+/// one (a new identity, whose id is not known yet) the owner is `pending`,
+/// and the key is linked to its identity by its public key once Platform
+/// accepted it.
+///
 /// For `platform_wallet_derive_and_persist_new_identity_keys` the callback
 /// runs while Rust holds the wallet's lifecycle gate, which a wallet removal
 /// (`PlatformWalletManager.deleteWallet`) waits for. So it writes the
@@ -311,10 +319,19 @@ public final class IdentityKeyPersister: @unchecked Sendable {
     private var _persistedKeys: [PersistedKeyMetadata] = []
 
     private let keychain: KeychainManager
+    /// The owner written into each item's metadata: the Base58 id of the
+    /// identity the keys are for, or `pending` when it is not known yet.
+    private let owner: String
     private var handlePtr: UnsafeMutablePointer<IdentityKeyPersisterHandle>?
 
-    public init(keychain: KeychainManager = .shared) {
+    /// - Parameters:
+    ///   - keychain: Where the private keys are stored.
+    ///   - identityId: The identity the keys are for, when it exists (the
+    ///     key exchange keys of an existing identity); each item names it as
+    ///     its owner. `nil` for a new identity, whose items are `pending`.
+    public init(keychain: KeychainManager = .shared, identityId: Identifier? = nil) {
         self.keychain = keychain
+        self.owner = identityId?.toBase58String() ?? "pending"
 
         let ctx = Unmanaged.passUnretained(self).toOpaque()
         self.handlePtr = dash_sdk_identity_key_persister_create(
@@ -383,12 +400,12 @@ public final class IdentityKeyPersister: @unchecked Sendable {
         var privateKeyData = Data(bytes: privKeyPtr, count: Int(a.private_key_len))
         defer { privateKeyData.resetBytes(in: 0..<privateKeyData.count) }
 
-        // Identity-id is unknown pre-registration — Rust will
-        // recompute it from the input addresses at submit time.
-        // Use the marker `pending` so the keychain explorer makes
-        // it obvious which rows are pre-registered slots.
+        // A new identity's id is unknown pre-registration (Rust
+        // recomputes it from the input addresses at submit time), so its
+        // keys carry the marker `pending`, which the keychain explorer shows
+        // as pre-registered slots. An existing identity's keys name it.
         let metadata = KeychainManager.IdentityPrivateKeyMetadata(
-            identityId: "pending",
+            identityId: owner,
             keyId: a.key_id,
             walletId: walletIdHex,
             identityIndex: a.identity_index,

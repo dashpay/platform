@@ -2510,14 +2510,19 @@ extension ManagedPlatformWallet {
     /// The call blocks on the network, so it runs on a detached task, off the
     /// caller's actor.
     ///
-    /// - Throws: `PlatformWalletError`, nothing sent: `.nullPointer` (3),
-    ///   `.notFound` for a wallet handle Rust does not know (98),
-    ///   `.identityNotFound` for an identity this wallet does not hold, on
-    ///   every network (7), `.walletOperation` when called inside the Rust
-    ///   runtime (6), and `.unknown` for a wallet removed or re-created during
-    ///   the call, for an identity without an identity index where a key is
-    ///   needed, or when the network's version could not be proved (99).
+    /// - Throws: `PlatformWalletError`, nothing sent: `.invalidParameter` for
+    ///   an `identityId` that is not 32 bytes, before Rust is called;
+    ///   `.nullPointer` (3), `.notFound` for a wallet handle Rust does not
+    ///   know (98), `.identityNotFound` for an identity this wallet does not
+    ///   hold, on every network (7), `.walletOperation` when called inside the
+    ///   Rust runtime (6), and `.unknown` for a wallet removed or re-created
+    ///   during the call, for an identity without an identity index where a
+    ///   key is needed, or when the network's version could not be proved
+    ///   (99).
     public func identityNeedsKeyExchangeKeys(identityId: Identifier) async throws -> Bool {
+        guard identityId.count == 32 else {
+            throw PlatformWalletError.invalidParameter("identityId must be 32 bytes")
+        }
         let handle = self.handle
         let idBytes: [UInt8] = identityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
@@ -2550,7 +2555,8 @@ extension ManagedPlatformWallet {
     /// DECRYPTION key of MEDIUM level) and the key that signs the exchanges
     /// it writes (an `ML_DSA_65_ECDSA_P384` AUTHENTICATION key of HIGH level),
     /// whichever it lacks. Where none is needed this returns `[]`, and neither
-    /// the resolver nor the persister is called.
+    /// the resolver nor the persister is called: `[]` means no update is
+    /// needed, so do not call `updateIdentity` with no keys.
     /// ``identityNeedsKeyExchangeKeys(identityId:)`` asks the same without
     /// reading the seed.
     ///
@@ -2562,16 +2568,21 @@ extension ManagedPlatformWallet {
     /// Each private key is in the Keychain before this returns, stored through
     /// the [`IdentityKeyPersister`] callback, so the update's `KeychainSigner`
     /// makes the signing key's proof of possession with it, and later signs
-    /// the exchanges the identity writes with it. The mnemonic is read through
-    /// the [`MnemonicResolver`] callback, keyed by this wallet's id, checked to
-    /// be the wallet's own and wiped once the keys are derived. As for a new
+    /// the exchanges the identity writes with it. Each item names
+    /// `identityId` as its owner from the moment it is stored, so removing the
+    /// identity from the device removes the keys even if the update adding
+    /// them never landed. The mnemonic is read through the
+    /// [`MnemonicResolver`] callback, keyed by this wallet's id, checked to be
+    /// the wallet's own and wiped once the keys are derived. As for a new
     /// identity's keys, the persister writes the Keychain and nothing else: it
     /// runs while Rust holds the wallet's lifecycle gate.
     ///
-    /// Two devices planning at the same moment can pick the same key ids.
-    /// Rust refuses the second update before signing anything
+    /// Two devices can plan the same key ids. If Rust's refresh before the
+    /// update sees those keys already held, it refuses before signing
     /// (`PlatformWalletError.identityUpdateKeysAlreadyHeld`, code 106, not
-    /// sent); plan again by calling this again.
+    /// sent): plan again by calling this again. Concurrent updates can still
+    /// race after the refresh; handle the update's outcome by its payment
+    /// class.
     ///
     /// The call blocks on the network, so it runs on a detached task, off the
     /// caller's actor.
@@ -2584,6 +2595,8 @@ extension ManagedPlatformWallet {
     ///     fresh `WalletStorage()`.
     /// - Returns: One [`IdentityPubkey`] per key, in key id order, or `[]`.
     /// - Throws: `PlatformWalletError`. Nothing is sent by this call.
+    ///   `.invalidParameter` for an `identityId` that is not 32 bytes, before
+    ///   the resolver or the persister is made or Rust is called.
     ///   `.identityNotFound` for an identity this wallet does not hold (7).
     ///   With the wallet's `.notSent` class: `.sdkPinnedBelowProtocolVersion`
     ///   for an SDK pinned below the version that brought a key type (75),
@@ -2601,12 +2614,16 @@ extension ManagedPlatformWallet {
         keychain: KeychainManager = .shared,
         storage: WalletStorage = WalletStorage()
     ) async throws -> [IdentityPubkey] {
+        guard identityId.count == 32 else {
+            throw PlatformWalletError.invalidParameter("identityId must be 32 bytes")
+        }
         let handle = self.handle
         let idBytes: [UInt8] = identityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         let resolver = MnemonicResolver(storage: storage)
-        let persister = IdentityKeyPersister(keychain: keychain)
+        // The keys are owned by the identity from the moment they are stored.
+        let persister = IdentityKeyPersister(keychain: keychain, identityId: identityId)
         return try await Task.detached(priority: .userInitiated) { [self] () -> [IdentityPubkey] in
             // Pins the wallet (its handle), the resolver and the persister
             // for the synchronous call: Rust calls back into both through

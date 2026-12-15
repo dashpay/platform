@@ -489,6 +489,42 @@ final class NewIdentityKeysTests: XCTestCase {
         XCTAssertTrue(keychain.allIdentityPrivateKeyMetadata().isEmpty, "the persister is not called")
     }
 
+    /// An identity id that is not 32 bytes is refused as `.invalidParameter`
+    /// by both key exchange calls before anything else: no trap, Rust is not
+    /// called, no mnemonic is read and nothing is stored.
+    func testAnIdentityIdOfTheWrongLengthIsRefusedBeforeAnyKeyExchangeCall() async {
+        let wallet = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: walletId)
+        for length in [31, 33] {
+            let badId = Data(repeating: 0x6F, count: length)
+            do {
+                _ = try await wallet.identityNeedsKeyExchangeKeys(identityId: badId)
+                XCTFail("a \(length)-byte identity id has no answer")
+            } catch PlatformWalletError.invalidParameter {
+            } catch {
+                XCTFail("\(length) bytes: expected invalidParameter, got \(error)")
+            }
+
+            let keychain = KeychainManager(serviceName: "org.dashfoundation.tests.\(UUID().uuidString)")
+            let requests = MnemonicRequests()
+            do {
+                _ = try await wallet.prePersistKeyExchangeKeys(
+                    identityId: badId,
+                    keychain: keychain,
+                    storage: RecordingWalletStorage(requests: requests)
+                )
+                XCTFail("a \(length)-byte identity id derives no keys")
+            } catch PlatformWalletError.invalidParameter {
+            } catch {
+                XCTFail("\(length) bytes: expected invalidParameter, got \(error)")
+            }
+            XCTAssertFalse(requests.wereMade, "\(length) bytes: the resolver is not called")
+            XCTAssertTrue(
+                keychain.allIdentityPrivateKeyMetadata().isEmpty,
+                "\(length) bytes: the persister is not called"
+            )
+        }
+    }
+
     /// No rows from `platform_wallet_key_exchange_keys` mean the identity
     /// needs no key for key exchanges: no keys, not a broken contract.
     func testNoKeyExchangeRowsAreNoKeys() throws {
@@ -541,10 +577,11 @@ final class NewIdentityKeysTests: XCTestCase {
     }
 
     /// What Rust hands the persister for key `keyId` of a new identity at
-    /// identity index 0: an AUTHENTICATION MASTER key of `keyType` at `path`,
-    /// whose private key is `privateKey`, `privateKeyLength` bytes of it
-    /// (all of it unless given). Calls the persister's own callback through
-    /// its handle, as Rust does, and returns what the callback returned.
+    /// identity index 0: a key of `keyType` at `path` (AUTHENTICATION MASTER
+    /// unless given another role), whose private key is `privateKey`,
+    /// `privateKeyLength` bytes of it (all of it unless given). Calls the
+    /// persister's own callback through its handle, as Rust does, and returns
+    /// what the callback returned.
     private func persistKey(
         _ persister: IdentityKeyPersister,
         keyId: UInt32,
@@ -552,6 +589,8 @@ final class NewIdentityKeysTests: XCTestCase {
         privateKey: Data,
         publicKey: Data,
         path: String,
+        purpose: KeyPurpose = .authentication,
+        securityLevel: SecurityLevel = .master,
         privateKeyLength: UInt? = nil
     ) throws -> UInt8 {
         let handle = try XCTUnwrap(persister.handle)
@@ -574,8 +613,8 @@ final class NewIdentityKeysTests: XCTestCase {
                                 public_key_hash_bytes: hashBytes.baseAddress,
                                 private_key_bytes: secret.bindMemory(to: UInt8.self).baseAddress,
                                 key_type: keyType.rawValue,
-                                purpose: KeyPurpose.authentication.rawValue,
-                                security_level: SecurityLevel.master.rawValue,
+                                purpose: purpose.rawValue,
+                                security_level: securityLevel.rawValue,
                                 private_key_len: privateKeyLength ?? UInt(privateKey.count)
                             )
                             return callback(context, &args)
@@ -697,21 +736,29 @@ final class NewIdentityKeysTests: XCTestCase {
 
     /// The persister reads `private_key_len` bytes of private key, the size
     /// Rust gives for the key's type: the 80-byte ML-DSA-65 seed and P-384
-    /// scalar of an ML-DSA-65 ECDSA P-384 key, and the 32-byte seed of an
-    /// ML-DSA-65 key. Each is stored whole under its key's type, and the
-    /// signer signs the ML-DSA-65 ECDSA P-384 key with its stored private key
-    /// during registration (no SwiftData row yet): a 3,405-byte signature.
+    /// scalar of an ML-DSA-65 ECDSA P-384 key, the 32-byte seed of an
+    /// ML-DSA-65 key, and the 112-byte ML-KEM seed and P-384 scalar of the
+    /// ML-KEM-768 ECDH P-384 key a new identity holds for key exchanges. Each
+    /// is stored whole under its key's type, and the signer signs the
+    /// ML-DSA-65 ECDSA P-384 key with its stored private key during
+    /// registration (no SwiftData row yet): a 3,405-byte signature. The
+    /// ML-KEM-768 ECDH P-384 key signs nothing, so it is only stored.
     func testThePersisterStoresEachPrivateKeyWholeAtTheLengthRustGives() throws {
         let compositePrivateKey = Data([UInt8](repeating: 0x5E, count: 32) + [UInt8](repeating: 0x5F, count: 48))
         let compositePublicKey = try identityKeyData(privateKey: compositePrivateKey, keyType: .mlDsa65EcdsaP384)
         XCTAssertEqual(compositePublicKey.count, 2001)
         let seed = Data(repeating: 0x5D, count: 32)
         let mlDsa65PublicKey = try identityKeyData(privateKey: seed, keyType: .mlDsa65)
+        // The 64-byte ML-KEM seed, then the 48-byte P-384 scalar.
+        let kemCompositePrivateKey = Data([UInt8](repeating: 0x61, count: 64) + [UInt8](repeating: 0x62, count: 48))
+        let kemCompositePublicKey = try identityKeyData(privateKey: kemCompositePrivateKey, keyType: .mlKem768EcdhP384)
+        XCTAssertEqual(kemCompositePublicKey.count, 1233)
         let keychain = KeychainManager(serviceName: "org.dashfoundation.tests.\(UUID().uuidString)")
         let persister = IdentityKeyPersister(keychain: keychain)
         let compositePath = "m/9'/1'/5'/0'/11'/0'/0'"
         let mlDsa65Path = "m/9'/1'/5'/0'/5'/0'/2'"
-        let accounts = [compositePath, mlDsa65Path].map { identityKeyAccount($0) }
+        let kemCompositePath = "m/9'/1'/5'/0'/13'/0'/4'"
+        let accounts = [compositePath, mlDsa65Path, kemCompositePath].map { identityKeyAccount($0) }
         addTeardownBlock { accounts.forEach { keychain.deleteKeyData(identifier: $0) } }
 
         XCTAssertEqual(
@@ -728,13 +775,28 @@ final class NewIdentityKeysTests: XCTestCase {
             ),
             UInt8(PERSIST_KEY_SUCCESS)
         )
+        XCTAssertEqual(
+            try persistKey(
+                persister, keyId: 4, keyType: .mlKem768EcdhP384, privateKey: kemCompositePrivateKey,
+                publicKey: kemCompositePublicKey, path: kemCompositePath,
+                purpose: .decryption, securityLevel: .medium
+            ),
+            UInt8(PERSIST_KEY_SUCCESS)
+        )
 
         XCTAssertEqual(
             persister.persistedKeys.map(\.keyType),
-            [KeyType.mlDsa65EcdsaP384.rawValue, KeyType.mlDsa65.rawValue]
+            [KeyType.mlDsa65EcdsaP384.rawValue, KeyType.mlDsa65.rawValue, KeyType.mlKem768EcdhP384.rawValue]
         )
         let stored = keychain.allIdentityPrivateKeyMetadata()
-        XCTAssertEqual(stored.count, 2)
+        XCTAssertEqual(stored.count, 3)
+        let storedKemMetadata = stored.first { $0.derivationPath == kemCompositePath }
+        XCTAssertEqual(storedKemMetadata?.keyType, KeyType.mlKem768EcdhP384.rawValue)
+        XCTAssertEqual(storedKemMetadata?.purpose, KeyPurpose.decryption.rawValue)
+        XCTAssertEqual(storedKemMetadata?.securityLevel, SecurityLevel.medium.rawValue)
+        let storedKemComposite = keychain.retrieveIdentityPrivateKey(publicKeyHex: kemCompositePublicKey.toHexString())
+        XCTAssertEqual(storedKemComposite?.count, 112)
+        XCTAssertEqual(storedKemComposite, kemCompositePrivateKey)
         XCTAssertEqual(
             stored.first { $0.derivationPath == compositePath }?.keyType,
             KeyType.mlDsa65EcdsaP384.rawValue
@@ -778,5 +840,52 @@ final class NewIdentityKeysTests: XCTestCase {
         )
         XCTAssertTrue(persister.persistedKeys.isEmpty)
         XCTAssertTrue(keychain.allIdentityPrivateKeyMetadata().isEmpty)
+    }
+
+    /// A persister made for an existing identity (the key exchange keys)
+    /// names it, Base58, as the owner of each item it stores, so removing the
+    /// identity from the device removes the item even when no public key of
+    /// it was recorded, as for an update that never landed. The default
+    /// persister, for a new identity, still writes `pending`, and that item
+    /// is left to be linked by its public key.
+    func testAPersisterForAnExistingIdentityStoresKeysTheIdentitysRemovalDeletes() throws {
+        let keychain = KeychainManager(serviceName: "org.dashfoundation.tests.\(UUID().uuidString)")
+        let ownedSeed = Data(repeating: 0x71, count: 32)
+        let ownedPublicKey = try identityKeyData(privateKey: ownedSeed, keyType: .mlDsa65)
+        let pendingSeed = Data(repeating: 0x72, count: 32)
+        let pendingPublicKey = try identityKeyData(privateKey: pendingSeed, keyType: .mlDsa65)
+        let ownedPath = "m/9'/1'/5'/0'/5'/0'/7'"
+        let pendingPath = "m/9'/1'/5'/0'/5'/1'/0'"
+        let accounts = [ownedPath, pendingPath].map { identityKeyAccount($0) }
+        addTeardownBlock { accounts.forEach { keychain.deleteKeyData(identifier: $0) } }
+
+        let ownedPersister = IdentityKeyPersister(keychain: keychain, identityId: identityId)
+        let pendingPersister = IdentityKeyPersister(keychain: keychain)
+        XCTAssertEqual(
+            try persistKey(
+                ownedPersister,
+                keyId: 7, keyType: .mlDsa65, privateKey: ownedSeed, publicKey: ownedPublicKey, path: ownedPath
+            ),
+            UInt8(PERSIST_KEY_SUCCESS)
+        )
+        XCTAssertEqual(
+            try persistKey(
+                pendingPersister,
+                keyId: 0, keyType: .mlDsa65, privateKey: pendingSeed, publicKey: pendingPublicKey, path: pendingPath
+            ),
+            UInt8(PERSIST_KEY_SUCCESS)
+        )
+        XCTAssertEqual(ownedPersister.persistedKeys.map(\.keyId), [7])
+        XCTAssertEqual(pendingPersister.persistedKeys.map(\.keyId), [0])
+        let stored = keychain.allIdentityPrivateKeyMetadata()
+        XCTAssertEqual(stored.first { $0.derivationPath == ownedPath }?.identityId, identityId.toBase58String())
+        XCTAssertEqual(stored.first { $0.derivationPath == pendingPath }?.identityId, "pending")
+
+        try keychain.deleteAllPrivateKeys(ofIdentityId: identityId, publicKeys: [])
+
+        let remaining = keychain.allIdentityPrivateKeyMetadata()
+        XCTAssertNil(remaining.first { $0.derivationPath == ownedPath }, "the identity's own item is removed")
+        XCTAssertNil(keychain.retrieveIdentityPrivateKey(publicKeyHex: ownedPublicKey.toHexString()))
+        XCTAssertEqual(remaining.map(\.identityId), ["pending"], "an unattributed item is not matched by owner")
     }
 }
