@@ -459,8 +459,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     }
 
     /// [`Self::sync_key_exchanges`] over `source`, holding the wallet's key exchange reads for
-    /// its whole run, so no other sync, nor a read of the documents written under exchanges,
-    /// interleaves with it. A failed or dropped sync releases them.
+    /// its whole run, so no other key exchange sync, nor a read of the private contact requests
+    /// written under exchanges, interleaves with it. A failed or dropped sync releases them.
     pub(crate) async fn sync_key_exchanges_from<C>(
         &self,
         source: &dyn KeyExchangeSource,

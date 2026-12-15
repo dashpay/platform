@@ -42,9 +42,9 @@ pub struct WalletGeneration {
     /// This session's key exchange wrapping key: per generation, so a wallet re-created under
     /// the same id asks the host's secure store again.
     key_exchange_wrapping_key: KeyExchangeWrappingKeySlot,
-    /// Held for a whole key exchange sync, and for a whole read of the documents written under
-    /// exchanges: two never interleave on one wallet. Nothing a host calls on its UI path takes
-    /// it (a secret's use, a find, an identity's removal or load).
+    /// Held for a whole key exchange sync, and for a whole read of the private contact requests
+    /// written under exchanges: no two interleave on one wallet. Nothing a host calls on its UI
+    /// path takes it (a secret's use, a find, an identity's removal or load).
     key_exchange_reads: tokio::sync::Mutex<()>,
     #[cfg(test)]
     settle_boundary_hook: SettleBoundaryHook,

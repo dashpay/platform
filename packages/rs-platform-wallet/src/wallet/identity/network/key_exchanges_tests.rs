@@ -2,6 +2,7 @@
 //! (`prepare_key_exchange`), opened through a seed-free crypto provider that holds the test's
 //! private keys and recovery secrets, and checked against the canned identities.
 
+use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -429,6 +430,8 @@ pub(crate) struct TestSource {
     /// A bucket and a position whose page, read once, never answers: a node that hangs, for a
     /// sync to be dropped while it waits.
     pub(crate) stall_page: Mutex<Option<(u8, u64)>>,
+    /// Notified when a read reaches [`Self::stall_page`].
+    pub(crate) stall_entered: tokio::sync::Notify,
     /// Run once when the page of a bucket from a position is read, as another task's work
     /// would while the read is outstanding.
     pub(crate) on_page: Mutex<Option<OnPage>>,
@@ -455,6 +458,7 @@ impl TestSource {
             pages_read: Mutex::new(Vec::new()),
             served_below: Mutex::new(BTreeMap::new()),
             stall_page: Mutex::new(None),
+            stall_entered: tokio::sync::Notify::new(),
             on_page: Mutex::new(None),
         }
     }
@@ -535,6 +539,7 @@ impl KeyExchangeSource for TestSource {
             }
         };
         if stall {
+            self.stall_entered.notify_one();
             std::future::pending::<()>().await;
         }
         let entries = self.buckets.get(&bucket).cloned().unwrap_or_default();
@@ -2341,6 +2346,32 @@ async fn should_answer_only_for_an_exchange_the_current_book_keeps() {
     assert_eq!(*secret, *sealed.shared_secret);
 }
 
+/// Runs `future` until it reaches the page its source stalls on (`stall_entered`). Fails when it
+/// finishes first; the bound only keeps a broken run from hanging.
+pub(crate) async fn run_into_stall<F: Future + Unpin>(
+    future: &mut F,
+    stall_entered: &tokio::sync::Notify,
+) {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        tokio::select! {
+            _ = future => panic!("finished before the page it stalls on"),
+            _ = stall_entered.notified() => {}
+        }
+    })
+    .await
+    .expect("reaches the page it stalls on");
+}
+
+/// Polls `future` again and again, yielding between polls, and checks it still waits: nothing
+/// the tests' sources do takes time, so a future that could run would have. No clock is read,
+/// so a slow runner changes nothing.
+pub(crate) async fn assert_waits<F: Future + Unpin>(future: &mut F, what: &str) {
+    for _ in 0..64 {
+        assert!(futures::poll!(&mut *future).is_pending(), "{what}");
+        tokio::task::yield_now().await;
+    }
+}
+
 /// Key exchange syncs of one wallet run one at a time: a second waits while the first reads, a
 /// first dropped while it waits on a page lets the second run, and a sync that fails lets the
 /// next one run.
@@ -2360,18 +2391,8 @@ async fn should_run_one_sync_at_a_time_and_let_the_next_run_after_a_failure_or_a
     {
         let mut first = Box::pin(identity.sync_key_exchanges_from(&source, &crypto));
         let mut second = Box::pin(identity.sync_key_exchanges_from(&source, &crypto));
-        assert!(
-            tokio::time::timeout(Duration::from_millis(50), &mut first)
-                .await
-                .is_err(),
-            "the first waits on its page"
-        );
-        assert!(
-            tokio::time::timeout(Duration::from_millis(50), &mut second)
-                .await
-                .is_err(),
-            "the second waits for the first"
-        );
+        run_into_stall(&mut first, &source.stall_entered).await;
+        assert_waits(&mut second, "the second waits for the first").await;
         assert_eq!(
             source.pages_read(),
             vec![(bucket, 0)],

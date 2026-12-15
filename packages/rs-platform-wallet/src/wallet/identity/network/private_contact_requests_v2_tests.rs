@@ -18,8 +18,8 @@ use super::*;
 use crate::changeset::PersistenceErrorKind;
 use crate::test_support::RecordingPersister;
 use crate::wallet::identity::network::key_exchanges::tests::{
-    book_of, reload_identity, wallet_of, Party, TestCrypto, TestSource, APPENDED_AT,
-    COUNTS_PROVED_AT,
+    assert_waits, book_of, reload_identity, run_into_stall, wallet_of, Party, TestCrypto,
+    TestSource, APPENDED_AT, COUNTS_PROVED_AT,
 };
 use crate::wallet::identity::network::KeyExchangeSyncReport;
 use crate::wallet::identity::KeyExchangeBook;
@@ -38,6 +38,8 @@ struct TestRequestSource {
     /// A bucket and a position whose page, read once, never answers: a node that hangs, for a
     /// read to be dropped while it waits.
     stall_page: Mutex<Option<(u16, u64)>>,
+    /// Notified when a read reaches `stall_page`.
+    stall_entered: tokio::sync::Notify,
     /// A bucket and a position whose page, read once, fails.
     failing_page: Mutex<Option<(u16, u64)>>,
 }
@@ -54,6 +56,7 @@ impl TestRequestSource {
             behind_after_first: Mutex::new(BTreeMap::new()),
             on_page: Mutex::new(None),
             stall_page: Mutex::new(None),
+            stall_entered: tokio::sync::Notify::new(),
             failing_page: Mutex::new(None),
         }
     }
@@ -102,6 +105,7 @@ impl PrivateContactRequestV2Source for TestRequestSource {
         let at = (bucket, start_position);
         let stall = self.stall_page.lock().unwrap().take_if(|page| *page == at);
         if stall.is_some() {
+            self.stall_entered.notify_one();
             std::future::pending::<()>().await;
         }
         let failing = self
@@ -953,7 +957,6 @@ async fn should_run_one_read_at_a_time_with_the_key_exchange_sync() {
     use std::time::Duration;
     use tokio::time::timeout;
 
-    let waiting = Duration::from_millis(50);
     let to_finish = Duration::from_secs(5);
     let mut fixture = Fixture::new(COUNTS_PROVED_AT).await;
     let contract = dashpay_contract().unwrap();
@@ -974,18 +977,9 @@ async fn should_run_one_read_at_a_time_with_the_key_exchange_sync() {
         let mut exchanges =
             Box::pin(identity.sync_key_exchanges_from(&fixture.source, &fixture.crypto));
         let mut second = Box::pin(fixture.read(&requests));
-        assert!(
-            timeout(waiting, &mut stalled).await.is_err(),
-            "the read waits on its page"
-        );
-        assert!(
-            timeout(waiting, &mut exchanges).await.is_err(),
-            "the key exchange sync waits for it"
-        );
-        assert!(
-            timeout(waiting, &mut second).await.is_err(),
-            "so does a second read"
-        );
+        run_into_stall(&mut stalled, &requests.stall_entered).await;
+        assert_waits(&mut exchanges, "the key exchange sync waits for it").await;
+        assert_waits(&mut second, "so does a second read").await;
         assert_eq!(
             requests.pages_read(),
             vec![(first, 0)],
@@ -1013,15 +1007,9 @@ async fn should_run_one_read_at_a_time_with_the_key_exchange_sync() {
         let mut exchanges =
             Box::pin(identity.sync_key_exchanges_from(&fixture.source, &fixture.crypto));
         let mut read = Box::pin(fixture.read(&requests));
-        assert!(
-            timeout(waiting, &mut exchanges).await.is_err(),
-            "the key exchange sync waits on its page"
-        );
+        run_into_stall(&mut exchanges, &fixture.source.stall_entered).await;
         let pages = requests.pages_read().len();
-        assert!(
-            timeout(waiting, &mut read).await.is_err(),
-            "a read waits for it"
-        );
+        assert_waits(&mut read, "a read waits for it").await;
         assert_eq!(
             requests.pages_read().len(),
             pages,
