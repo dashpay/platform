@@ -389,6 +389,20 @@ pub struct KeyExchangePage {
     pub entries: Vec<KeyExchangeEntry>,
 }
 
+/// The number of entries in every bucket of the `keyExchange` type, proved
+/// ([`Sdk::fetch_key_exchange_counts`]), with the height they were proved at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyExchangeCounts {
+    /// The number of entries in each bucket, by bucket.
+    pub counts: [u64; KEY_EXCHANGE_BUCKETS],
+    /// The lowest height the reads of the counts were proved at: every entry appended at or
+    /// below it is counted. A reader whose cursor reached a bucket's count has read every
+    /// exchange appended to that bucket up to this height, the height a reader of documents
+    /// keyed by exchanges is set to
+    /// (`private_document_exchange::ExchangeDocumentReader::set_exchanges_read_to`).
+    pub proved_at_height: u64,
+}
+
 impl KeyExchangePage {
     /// `page`, a page proved for bucket `bucket`, each of its entries carrying that bucket.
     pub fn new(bucket: u8, page: PrivateDocumentEntries) -> Self {
@@ -1465,20 +1479,23 @@ impl Sdk {
     /// The number of entries in every bucket of the `keyExchange` type, proved: four reads of
     /// 64 bucket counts each, so the node is asked for every bucket and learns none a wallet
     /// reads. A wallet then reads pages only of the buckets whose count passed its cursor
-    /// ([`KeyExchangeCursors::buckets_to_read`]).
+    /// ([`KeyExchangeCursors::buckets_to_read`]). The counts carry the lowest height the four
+    /// reads were proved at ([`KeyExchangeCounts::proved_at_height`]).
     ///
     /// Below protocol version 16, where the contract and its stores do not exist yet, the call
     /// is refused with [`Error::ProtocolVersionNotActive`] before any store is read: the SDK
     /// may first ask the network which version it runs.
-    pub async fn fetch_key_exchange_counts(&self) -> Result<[u64; KEY_EXCHANGE_BUCKETS], Error> {
+    pub async fn fetch_key_exchange_counts(&self) -> Result<KeyExchangeCounts, Error> {
         self.establish_protocol_requirement(
             key_exchange_requirement(GET_PATH_ELEMENTS_METHOD),
             None,
         )
         .await?;
         let mut counts = [0u64; KEY_EXCHANGE_BUCKETS];
+        let mut proved_at_height = u64::MAX;
         for query in key_exchange_count_queries()? {
-            let elements = Element::fetch_many(self, query).await?;
+            let (elements, metadata) = Element::fetch_many_with_metadata(self, query, None).await?;
+            proved_at_height = proved_at_height.min(metadata.height);
             for (key, element) in elements {
                 let [bucket] = key.as_slice() else {
                     return Err(Error::Generic(format!(
@@ -1504,7 +1521,10 @@ impl Sdk {
                 }
             }
         }
-        Ok(counts)
+        Ok(KeyExchangeCounts {
+            counts,
+            proved_at_height,
+        })
     }
 
     /// The identities `needed` lists, each with only the keys it names of it, proved at or

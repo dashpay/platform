@@ -42,13 +42,19 @@ use dpp::platform_value::{BinaryData, Identifier, Value};
 use dpp::version::PlatformVersion;
 use platform_encryption::PRIVATE_DOCUMENT_EXCHANGE_SALT_LEN;
 
+use dpp::version::feature_initial_protocol_versions::KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION;
+
 use super::private_contact_request::PRIVATE_CONTACT_REQUEST_SHIELDED_ADDRESS_LEN;
+use crate::platform::private_document_entries::{
+    PrivateDocumentEntries, PrivateDocumentEntriesQuery,
+};
 use crate::platform::private_document_exchange::{
     seal_private_document_with_exchange, ExchangeChannelId, ExchangeDocumentReader,
     ExchangeDocumentRequest, ExchangeDocumentSealError, ExchangeSecret, ExchangeTagKey,
 };
 use crate::platform::private_document_scan::read_private_document_payload;
-use crate::Error;
+use crate::platform::{Fetch, ProtocolRequirement};
+use crate::{Error, Sdk};
 
 /// The DashPay document type of private contact requests through a key exchange.
 pub const PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME: &str = "privateContactRequestV2";
@@ -395,6 +401,62 @@ pub fn private_contact_request_v2_root_to_pay<R: RngCore + CryptoRng>(
     paid.iter()
         .position(|paid| !paid)
         .unwrap_or_else(|| rng.next_u32() as usize % PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS)
+}
+
+/// The gRPC method a page of the store is read with.
+const GET_PRIVATE_DOCUMENT_ENTRIES_METHOD: &str = "get_private_document_entries";
+
+impl Sdk {
+    /// A proved page of bucket `bucket` of the `privateContactRequestV2` store of the DashPay
+    /// contract `contract_id`, from `start_position`: its entries in append order, each with
+    /// the height and time of the block that appended it, and the bucket's count as of the
+    /// page's proof (`total_count`). A reader reads on from the position after the page's last
+    /// entry until it reaches that count.
+    ///
+    /// The page is verified against the contract the context provider holds; a provider that
+    /// holds none with the type is given it first ([`Sdk::fetch_private_document_contract`]).
+    /// Below protocol version 16, where the type does not exist yet, the call is refused with
+    /// [`Error::ProtocolVersionNotActive`] before any store is read: the SDK may first ask the
+    /// network which version it runs.
+    ///
+    /// The request names the bucket, so the node that serves it learns which buckets a reader
+    /// reads: read the buckets [`private_contact_request_v2_buckets_to_read`] gives, which are
+    /// the ones the reader's exchange reads already name.
+    pub async fn fetch_private_contact_request_v2_page(
+        &self,
+        contract_id: Identifier,
+        bucket: u16,
+        start_position: u64,
+    ) -> Result<PrivateDocumentEntries, Error> {
+        self.establish_protocol_requirement(
+            ProtocolRequirement {
+                protocol_version: KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION,
+                method: GET_PRIVATE_DOCUMENT_ENTRIES_METHOD,
+                feature: Some("private contact requests through a key exchange"),
+            },
+            None,
+        )
+        .await?;
+        self.fetch_private_document_contract(
+            contract_id,
+            PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME,
+        )
+        .await?;
+        let query = PrivateDocumentEntriesQuery::new(
+            contract_id,
+            PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME,
+            start_position,
+        )
+        .in_bucket(bucket);
+        PrivateDocumentEntries::fetch(self, query)
+            .await?
+            .ok_or_else(|| {
+                Error::Generic(format!(
+                    "no page of bucket {bucket} of the private contact requests through a key \
+                     exchange from position {start_position}"
+                ))
+            })
+    }
 }
 
 #[cfg(all(test, feature = "dashpay-contract"))]
