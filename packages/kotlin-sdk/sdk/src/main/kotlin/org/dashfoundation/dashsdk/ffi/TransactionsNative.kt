@@ -190,7 +190,7 @@ internal object TransactionsNative {
      * `ManagedPlatformWallet.deleteDocument(...propertiesJSON:signer:)`). [documentId] is the
      * document's `$id` as a search returns it; Platform identifies an index-only document's
      * entries by their values and does not match it. Returns [documentId] as passed in, once
-     * Platform has accepted the delete: an echo, not a confirmation of a stored row.
+     * Platform's proof shows the entry absent; that proof would also hold had it never existed.
      */
     external fun documentDeleteByValues(
         walletHandle: Long,

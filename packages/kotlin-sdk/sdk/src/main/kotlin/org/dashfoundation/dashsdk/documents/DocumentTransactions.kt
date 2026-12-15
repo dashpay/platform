@@ -240,11 +240,13 @@ class DocumentTransactions internal constructor(
      * may have reached Platform, and should read the document's state before trying again
      * (dashpay/platform#6977).
      *
-     * A delete Platform has confirmed is returned even when the caller is cancelled while the
+     * A delete whose proof came back is returned even when the caller is cancelled while the
      * native call finishes, so a caller never mistakes a completed delete for a cancelled one.
      *
-     * @return the 32-byte [documentId] that was passed in, once Platform has accepted the
-     * delete. It echoes the input: the delete returning is the confirmation, not this id.
+     * @return the 32-byte [documentId] that was passed in, once Platform returns a proof that
+     * the entry is absent at the proof's block. An index-only document keeps no row, so that
+     * proof would hold even had the entry never existed: a return does not prove that this call
+     * removed it (`Sdk::document_delete` in rs-sdk documents the same limit).
      */
     suspend fun deleteByValues(
         walletHandle: Long,

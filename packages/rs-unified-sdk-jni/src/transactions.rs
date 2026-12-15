@@ -741,9 +741,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
 /// `documentId` is the document's `$id` as a search returns it; an index-only
 /// document's entries are identified by their values, not matched against it.
 ///
-/// Returns `documentId` as passed in, as a `byte[]`, once Platform has
-/// accepted the delete: an echo of the input, not a confirmation of a stored
-/// row. Null after throwing on error.
+/// Returns `documentId` as passed in, as a `byte[]`, once Platform's proof
+/// shows the entry absent at the proof's block; that proof would also hold
+/// had the entry never existed. Null after throwing on error.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_documentDeleteByValues(
