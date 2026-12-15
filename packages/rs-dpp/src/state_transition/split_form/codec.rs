@@ -1,3 +1,4 @@
+use super::address::{set_witnesses, AddressSlot};
 use super::bundle::bundles_mut;
 use super::slots::{declarations, split_version, SlotDeclaration};
 use super::types::{
@@ -8,6 +9,7 @@ use super::wire::{
     byte, invalid, invalid_write, put_varint, take, varint, write_error, ENVELOPE_LEN,
     ENVELOPE_MARKER, ENVELOPE_VERSION,
 };
+use crate::consensus::ConsensusError;
 use crate::identifier::Identifier;
 use crate::identity::KeyType;
 use crate::state_transition::identity_create_from_shielded_pool_transition::{
@@ -44,13 +46,9 @@ fn check_sizes(
         total as u64,
         state_transition_size_limit(content, platform_version),
     )
-    .map_err(|e| ProtocolError::PlatformDeserializationError(e.to_string()))?;
-    if platform_version
-        .system_limits
-        .max_witness_size
-        .is_some_and(|limit| witness_len as u64 > limit)
-    {
-        return Err(invalid("witness exceeds max_witness_size"));
+    .map_err(ConsensusError::from)?;
+    if let Some(limit) = platform_version.system_limits.max_witness_size {
+        check_size(witness_len as u64, limit).map_err(ConsensusError::from)?;
     }
     Ok(())
 }
@@ -101,9 +99,30 @@ fn encode_parts(
             slot.write_signature(transition, signing_key_type, &mut witness)?;
         }
     }
+    let witnesses = transition.address_witnesses();
+    if slots.addresses.len() != witnesses.len() {
+        return Err(invalid_write("address witness count differs from inputs"));
+    }
+    let mut pending_address_bytes = 0usize;
+    for (address, input) in slots.addresses.into_iter().zip(witnesses) {
+        let entry = matches!(mode, EncodeMode::Complete { .. }).then_some(&mut witness);
+        let (slot, entry_len) =
+            AddressSlot::split(address, input, entry, platform_version).map_err(write_error)?;
+        if matches!(mode, EncodeMode::Signing) {
+            pending_address_bytes = pending_address_bytes
+                .checked_add(entry_len)
+                .ok_or_else(|| invalid_write("witness size overflow"))?;
+        }
+        SlotDeclaration::Address(slot)
+            .encode(&mut body)
+            .map_err(write_error)?;
+    }
     // Budget every bundle before copying or hashing proofs. Even before
     // signing, the action counts determine the size of these witness entries.
-    let mut witness_len = witness.len();
+    let mut witness_len = witness
+        .len()
+        .checked_add(pending_address_bytes)
+        .ok_or_else(|| invalid_write("witness size overflow"))?;
     for bundle in &slots.bundles {
         witness_len = witness_len
             .checked_add(bundle.entry_len()?)
@@ -151,7 +170,9 @@ pub(crate) fn require_split_form(platform_version: &PlatformVersion) -> Result<(
 
 /// Bytes to sign, also available before signatures have been produced. An identity signer
 /// must set the signing key ID first. A shielded transition must already carry its
-/// proofs, since their hashes are part of the declarations.
+/// proofs, since their hashes are part of the declarations. Address inputs require
+/// their witness variants, multisig script, public keys to store and P2PQSH signer
+/// choices. The writer declares the script's full key count as the P2SH check bound.
 pub fn split_signed_part(
     transition: &StateTransition,
     platform_version: &PlatformVersion,
@@ -186,6 +207,10 @@ impl RawStateTransition {
     /// With `signing_key_type: None`, an identity witness entry may have any supported
     /// identity entry length. Pass the resolved key type to check its exact length before
     /// treating the pair as complete. Signature verification is a separate step.
+    ///
+    /// A known split version outside the active range (including a disabled split form)
+    /// returns the consensus `BasicError::UnsupportedFeatureError`. Drive ABCI must
+    /// treat it as a fee-less not-active refusal, never as `FailedToDecode`.
     pub fn decode(
         &self,
         signing_key_type: Option<KeyType>,
@@ -194,7 +219,7 @@ impl RawStateTransition {
         let witness = self.witness.as_deref();
         if self.form() == StateTransitionForm::Legacy {
             validate_state_transition_bytes_size(&self.transaction, platform_version)
-                .map_err(|e| ProtocolError::PlatformDeserializationError(e.to_string()))?;
+                .map_err(ConsensusError::from)?;
             if witness.is_some_and(|bytes| !bytes.is_empty()) {
                 return Err(invalid("legacy transaction has a witness"));
             }
@@ -245,14 +270,24 @@ impl RawStateTransition {
         }
         let mut slots = required.ordinary;
         let ordinary_count = slots.len();
-        slots.extend((0..required.bundles.len()).map(|bundle_index| {
-            SlotDeclaration::ShieldedBundle {
-                bundle_index,
-                proof_hash: [0; 32],
-            }
-        }));
         for slot in &mut slots {
             slot.read(&mut input)?;
+        }
+        let address_count = required.addresses.len();
+        for address in required.addresses {
+            slots.push(SlotDeclaration::Address(AddressSlot::read(
+                address,
+                &mut input,
+                platform_version,
+            )?));
+        }
+        for bundle_index in 0..required.bundles.len() {
+            let mut slot = SlotDeclaration::ShieldedBundle {
+                bundle_index,
+                proof_hash: [0; 32],
+            };
+            slot.read(&mut input)?;
+            slots.push(slot);
         }
         if !input.is_empty() {
             return Err(invalid("trailing declaration bytes"));
@@ -270,11 +305,24 @@ impl RawStateTransition {
             create.identity_id = derive_identity_id_from_actions(&create.actions);
         }
         let mut entries = witness;
-        let (ordinary, shielded) = slots
+        let (ordinary, rest) = slots
             .split_at_checked(ordinary_count)
             .ok_or_else(|| invalid("missing signature slots"))?;
         for slot in ordinary {
             slot.join_signature(&mut transition, signing_key_type, entries.as_mut())?;
+        }
+        let (addresses, shielded) = rest
+            .split_at_checked(address_count)
+            .ok_or_else(|| invalid("missing address slots"))?;
+        if !addresses.is_empty() {
+            let mut witnesses = Vec::with_capacity(address_count);
+            for slot in addresses {
+                let SlotDeclaration::Address(address) = slot else {
+                    return Err(invalid("expected an address slot"));
+                };
+                witnesses.push(address.join(entries.as_mut())?);
+            }
+            set_witnesses(&mut transition, witnesses)?;
         }
         // Walk a mixed batch once, regardless of how many bundles it contains.
         if let Some(reader) = entries.as_mut().filter(|_| !shielded.is_empty()) {

@@ -532,7 +532,9 @@ mod replacement_tests {
             // From protocol version 16 the profile holds the post-quantum Platform address
             // of DashPay v4, 33 bytes where v3's address is 21, after the presence byte of
             // the 21-byte property it leaves out: 13 bytes more to write (+5_980).
-            1507700,
+            // DashPay v4's privateContactRequestV2 type, in the contract this path reads,
+            // makes its billed reads larger (+2_360).
+            1510060,
         )
         .await;
     }

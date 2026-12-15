@@ -2,7 +2,8 @@ use crate::version::system_data_contract_versions::v4::SYSTEM_DATA_CONTRACT_VERS
 use crate::version::system_data_contract_versions::SystemDataContractVersions;
 
 // PROTOCOL_VERSION_16: the DashPay contract v4, whose `profile` publishes a post-quantum
-// Platform address. From this protocol version no state transition credits a `P2pkh` or a
+// Platform address and which adds the private `privateContactRequestV2` type: 784-byte entries
+// in 256 buckets, keyed by a key exchange between the two identities. From this protocol version no state transition credits a `P2pkh` or a
 // `P2sh` Platform address, the two types the `platformPaymentAddress` of DashPay v3 holds.
 // v4 adds `postQuantumPlatformPaymentAddress`, 33 bytes, a `P2pqkh` or a `P2pqsh` address in
 // storage form, and lets a profile keep or drop the `platformPaymentAddress` it already

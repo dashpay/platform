@@ -42,26 +42,26 @@ use sha2::{Digest, Sha256};
 use std::sync::OnceLock;
 
 /// Orchard flags of a bundle whose spends are real.
-const SPENDS_AND_OUTPUTS: u8 = 0x03;
+pub(super) const SPENDS_AND_OUTPUTS: u8 = 0x03;
 /// Orchard flags of a bundle that only adds notes.
-const OUTPUTS_ONLY: u8 = 0x02;
+pub(super) const OUTPUTS_ONLY: u8 = 0x02;
 
-fn platform_version() -> &'static PlatformVersion {
+pub(super) fn platform_version() -> &'static PlatformVersion {
     &TEST_PLATFORM_V8
 }
 
-fn verifying_key() -> &'static VerifyingKey {
+pub(super) fn verifying_key() -> &'static VerifyingKey {
     static KEY: OnceLock<VerifyingKey> = OnceLock::new();
     KEY.get_or_init(VerifyingKey::build)
 }
 
-fn keys() -> (FullViewingKey, SpendAuthorizingKey) {
+pub(super) fn keys() -> (FullViewingKey, SpendAuthorizingKey) {
     let sk = SpendingKey::from_bytes([42u8; 32]).expect("valid spending key bytes");
     (FullViewingKey::from(&sk), SpendAuthorizingKey::from(&sk))
 }
 
 /// A funded note and the anchor its Merkle path proves it under.
-fn spend(value: u64) -> (SpendableNote, Anchor) {
+pub(super) fn spend(value: u64) -> (SpendableNote, Anchor) {
     let spend = test_spendable_note(value);
     let anchor = spend
         .merkle_path
@@ -75,13 +75,13 @@ const CONTRACT_ID: [u8; 32] = [0x72; 32];
 /// One shielded bundle of a decoded transition, with the flags and the value balance the
 /// verifier derives from the kind and the slot.
 #[derive(Clone)]
-struct BundleFields {
-    actions: Vec<SerializedAction>,
-    flags: u8,
-    value_balance: i64,
-    anchor: [u8; 32],
-    proof: Vec<u8>,
-    binding_signature: [u8; 64],
+pub(super) struct BundleFields {
+    pub(super) actions: Vec<SerializedAction>,
+    pub(super) flags: u8,
+    pub(super) value_balance: i64,
+    pub(super) anchor: [u8; 32],
+    pub(super) proof: Vec<u8>,
+    pub(super) binding_signature: [u8; 64],
 }
 
 fn bundle_fields(transition: &StateTransition) -> Vec<BundleFields> {
@@ -191,7 +191,7 @@ fn bundle_fields(transition: &StateTransition) -> Vec<BundleFields> {
 }
 
 /// The Orchard bundle of decoded fields, rebuilt as a node rebuilds it.
-fn reconstruct(fields: &BundleFields) -> Bundle<Authorized, i64, DashMemo> {
+pub(super) fn reconstruct(fields: &BundleFields) -> Bundle<Authorized, i64, DashMemo> {
     let actions = fields
         .actions
         .iter()
@@ -228,10 +228,10 @@ fn reconstruct(fields: &BundleFields) -> Bundle<Authorized, i64, DashMemo> {
 
 /// Which parts of a bundle verify over `sighash`: each spend authorization signature, the
 /// binding signature, and the batch check a node runs (proof and every signature together).
-struct Verdict {
-    spend_signatures: Vec<bool>,
-    binding_signature: bool,
-    batch: bool,
+pub(super) struct Verdict {
+    pub(super) spend_signatures: Vec<bool>,
+    pub(super) binding_signature: bool,
+    pub(super) batch: bool,
 }
 
 impl Verdict {
@@ -240,7 +240,10 @@ impl Verdict {
     }
 }
 
-fn signatures_over(bundle: &Bundle<Authorized, i64, DashMemo>, sighash: &[u8; 32]) -> Verdict {
+pub(super) fn signatures_over(
+    bundle: &Bundle<Authorized, i64, DashMemo>,
+    sighash: &[u8; 32],
+) -> Verdict {
     let spend_signatures = bundle
         .actions()
         .iter()
@@ -259,7 +262,11 @@ fn signatures_over(bundle: &Bundle<Authorized, i64, DashMemo>, sighash: &[u8; 32
     }
 }
 
-fn assert_verifies(bundle: &Bundle<Authorized, i64, DashMemo>, sighash: &[u8; 32], label: &str) {
+pub(super) fn assert_verifies(
+    bundle: &Bundle<Authorized, i64, DashMemo>,
+    sighash: &[u8; 32],
+    label: &str,
+) {
     bundle
         .verify_proof(verifying_key())
         .unwrap_or_else(|e| panic!("{label}: Halo 2 proof: {e:?}"));
@@ -273,7 +280,7 @@ fn assert_verifies(bundle: &Bundle<Authorized, i64, DashMemo>, sighash: &[u8; 32
     assert!(verdict.batch, "{label}: batch validation");
 }
 
-fn assert_signatures_fail(
+pub(super) fn assert_signatures_fail(
     bundle: &Bundle<Authorized, i64, DashMemo>,
     sighash: &[u8; 32],
     label: &str,
@@ -288,7 +295,7 @@ fn assert_signatures_fail(
     );
 }
 
-fn decode(raw: &RawStateTransition) -> SplitStateTransitionV0 {
+pub(super) fn decode(raw: &RawStateTransition) -> SplitStateTransitionV0 {
     match raw
         .decode(None, platform_version())
         .expect("the pair decodes")
@@ -714,7 +721,7 @@ fn should_refuse_a_swapped_bundle_index() {
 /// Positions of the signed part whose change is checked against every signature: the envelope
 /// and version bytes, the first and last content bytes, a sample of the content in between, and
 /// every byte of every proof hash declaration.
-fn checked_positions(signed_part: &[u8], declarations: usize) -> Vec<usize> {
+pub(super) fn checked_positions(signed_part: &[u8], declarations: usize) -> Vec<usize> {
     let declarations_start = signed_part.len() - declarations * 33;
     let mut positions: Vec<usize> = vec![0, 1, 2, 3, declarations_start - 1];
     positions.extend((4..declarations_start - 1).step_by(61));
@@ -1003,7 +1010,7 @@ fn should_refuse_to_build_the_split_form_where_the_protocol_has_none() {
     )
     .expect_err("no split form at the latest network version");
     assert!(
-        error.to_string().contains("split form is unavailable"),
+        matches!(error, ProtocolError::UnsupportedVersionMismatch { .. }),
         "{error}"
     );
 }

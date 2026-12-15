@@ -1,29 +1,32 @@
-use std::collections::BTreeMap;
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use crate::test_support::prelude::*;
+use dashcore::sml::quorum_validation_error::QuorumValidationError;
+use std::{
+    net::{Ipv4Addr, SocketAddr, SocketAddrV4},
+    sync::Mutex,
+};
 
 use dash_spv::error::{NetworkError, SpvError};
-use dashcore::bls_sig_utils::BLSPublicKey;
-use dashcore::sml::masternode_list::MasternodeList;
-use dashcore::sml::masternode_list_entry::{
-    EntryMasternodeType, MasternodeListEntry, MasternodeNetInfo,
+use dashcore::{
+    bls_sig_utils::BLSPublicKey,
+    sml::{
+        masternode_list::MasternodeList,
+        masternode_list_entry::{EntryMasternodeType, MasternodeListEntry, MasternodeNetInfo},
+    },
+    BlockHash, ProTxHash, PubkeyHash,
 };
-use dashcore::{BlockHash, Network, ProTxHash, PubkeyHash};
-use key_wallet_manager::WalletManager;
 use tokio::sync::RwLock;
 
 use super::{
     classify_spv_send_error, is_synced_to_tip, quorum_lookup_key, SpvRuntime,
     MASTERNODE_LIST_TIP_LAG,
 };
-use crate::broadcaster::BroadcastError;
-use crate::error::PlatformWalletError;
-use crate::events::{EventHandler, PlatformEventHandler, PlatformEventManager};
-use crate::masternode::live_provider_key_candidates_blocking;
-use crate::test_support::{sync_test_platform_wallet, test_platform_wallet_manager};
-use crate::wallet::platform_wallet::PlatformWalletInfo;
-use crate::wallet::provider_key_at_index::ProviderKeyKind;
+use crate::{
+    broadcaster::BroadcastError,
+    events::{EventHandler, PlatformEventManager},
+    masternode::live_provider_key_candidates_blocking,
+    test_support::{sync_test_platform_wallet, test_platform_wallet_manager},
+    wallet::provider_key_at_index::ProviderKeyKind,
+};
 use dash_spv::{BlockHeadersProgress, ClientConfig, MasternodesProgress, SyncProgress, SyncState};
 
 fn unstarted_runtime() -> SpvRuntime {
@@ -33,7 +36,6 @@ fn unstarted_runtime() -> SpvRuntime {
     SpvRuntime::new(wallet_manager, Arc::new(PlatformEventManager::new(vec![])))
 }
 
-/// Poll until `ready` holds, failing the test instead of hanging it.
 async fn wait_until(what: &str, ready: impl Fn() -> bool) {
     tokio::time::timeout(Duration::from_secs(5), async {
         while !ready() {
@@ -44,7 +46,6 @@ async fn wait_until(what: &str, ready: impl Fn() -> bool) {
     .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
 }
 
-/// An outstanding startup must remain owned until stop joins it.
 #[tokio::test]
 async fn should_refuse_a_start_while_a_parked_run_loop_is_live() {
     let runtime = unstarted_runtime();
@@ -52,7 +53,7 @@ async fn should_refuse_a_start_while_a_parked_run_loop_is_live() {
     let parked = tokio::spawn(async move {
         let _ = release_rx.await;
     });
-    *runtime.task.lock().expect("spv task mutex poisoned") = Some(parked);
+    *runtime.task.lock().unwrap() = Some(parked);
 
     let result = runtime.start(ClientConfig::testnet()).await;
 
@@ -60,19 +61,11 @@ async fn should_refuse_a_start_while_a_parked_run_loop_is_live() {
         is_retryable(&result),
         "a start over a live parked run loop must ask for a stop, got {result:?}"
     );
-    assert!(!runtime.is_started(), "no client may be started");
-    assert!(
-        runtime
-            .task
-            .lock()
-            .expect("spv task mutex poisoned")
-            .is_some(),
-        "the live run loop must stay parked for a later stop to join"
-    );
+    assert!(!runtime.is_started());
+    assert!(runtime.task.lock().unwrap().is_some());
     let _ = release_tx.send(());
 }
 
-/// Startup remains owned by teardown while its original slot is empty.
 #[tokio::test]
 async fn should_refuse_a_start_while_a_stop_is_joining_the_run_loop() {
     let runtime = Arc::new(unstarted_runtime());
@@ -80,49 +73,32 @@ async fn should_refuse_a_start_while_a_stop_is_joining_the_run_loop() {
     let run_loop = tokio::spawn(async move {
         let _ = release_rx.await;
     });
-    *runtime.task.lock().expect("spv task mutex poisoned") = Some(run_loop);
+    *runtime.task.lock().unwrap() = Some(run_loop);
 
     let stopping = {
         let runtime = Arc::clone(&runtime);
         tokio::spawn(async move { runtime.stop().await })
     };
-    // The stop takes the handle out of `task` before it joins it.
     tokio::time::timeout(Duration::from_secs(5), async {
-        while runtime
-            .task
-            .lock()
-            .expect("spv task mutex poisoned")
-            .is_some()
-        {
+        while runtime.task.lock().unwrap().is_some() {
             tokio::task::yield_now().await;
         }
     })
     .await
-    .expect("the stop should take the run-loop handle promptly");
+    .unwrap();
 
     let result = runtime.start(ClientConfig::testnet()).await;
 
-    assert!(
-        matches!(result, Err(PlatformWalletError::SpvError(_))),
-        "a start during a stop must fail, got {result:?}"
-    );
-    assert!(!runtime.is_started(), "no client may be started");
+    assert_matches!(result, Err(PlatformWalletError::SpvError(_)));
+    assert!(!runtime.is_started());
 
     release_tx
         .send(())
         .expect("the run loop is still waiting to be released");
-    stopping
-        .await
-        .expect("the stop task completes")
-        .expect("the released run loop exits cleanly");
-    assert!(
-        runtime.ensure_no_live_run_loop().is_ok(),
-        "a finished stop must not block the next start"
-    );
+    stopping.await.unwrap().unwrap();
+    assert!(runtime.ensure_no_live_run_loop().is_ok());
 }
 
-/// A second stop issued while the first is still joining the run loop
-/// must not report success before that loop has exited.
 #[tokio::test]
 async fn should_not_finish_a_second_stop_while_the_first_is_joining() {
     let runtime = Arc::new(unstarted_runtime());
@@ -130,24 +106,19 @@ async fn should_not_finish_a_second_stop_while_the_first_is_joining() {
     let run_loop = tokio::spawn(async move {
         let _ = release_rx.await;
     });
-    *runtime.task.lock().expect("spv task mutex poisoned") = Some(run_loop);
+    *runtime.task.lock().unwrap() = Some(run_loop);
 
     let first = {
         let runtime = Arc::clone(&runtime);
         tokio::spawn(async move { runtime.stop().await })
     };
     tokio::time::timeout(Duration::from_secs(5), async {
-        while runtime
-            .task
-            .lock()
-            .expect("spv task mutex poisoned")
-            .is_some()
-        {
+        while runtime.task.lock().unwrap().is_some() {
             tokio::task::yield_now().await;
         }
     })
     .await
-    .expect("the first stop should take the run-loop handle promptly");
+    .unwrap();
 
     let second = {
         let runtime = Arc::clone(&runtime);
@@ -156,25 +127,15 @@ async fn should_not_finish_a_second_stop_while_the_first_is_joining() {
     for _ in 0..50 {
         tokio::task::yield_now().await;
     }
-    assert!(
-        !second.is_finished(),
-        "a second stop must wait while the first is still joining the run loop"
-    );
+    assert!(!second.is_finished());
 
     release_tx
         .send(())
         .expect("the run loop is still waiting to be released");
-    first
-        .await
-        .expect("the first stop task completes")
-        .expect("the released run loop exits cleanly");
-    second
-        .await
-        .expect("the second stop task completes")
-        .expect("the second stop finds nothing left to stop");
+    first.await.unwrap().unwrap();
+    second.await.unwrap().unwrap();
 }
 
-/// Completion alone cannot prove success: stop must check the join result.
 #[tokio::test]
 async fn should_join_a_completed_startup_before_allowing_restart() {
     let runtime = unstarted_runtime();
@@ -185,20 +146,13 @@ async fn should_join_a_completed_startup_before_allowing_restart() {
         }
     })
     .await
-    .expect("an empty task should finish promptly");
-    *runtime.task.lock().expect("spv task mutex poisoned") = Some(exited);
+    .unwrap();
+    *runtime.task.lock().unwrap() = Some(exited);
 
     assert!(runtime.ensure_no_live_run_loop().is_err());
     runtime.stop().await.unwrap();
     assert!(runtime.ensure_no_live_run_loop().is_ok());
-    assert!(
-        runtime
-            .task
-            .lock()
-            .expect("spv task mutex poisoned")
-            .is_none(),
-        "an exited run loop must be dropped"
-    );
+    assert!(runtime.task.lock().unwrap().is_none());
 }
 
 #[tokio::test]
@@ -206,28 +160,19 @@ async fn should_retain_client_after_successful_startup() {
     let (runtime, _storage) = offline_runtime().await;
     runtime.finish_startup(Ok(())).await.unwrap();
     *runtime.task.lock().unwrap() = Some(tokio::spawn(async {}));
-    assert!(matches!(
+    assert_matches!(
         runtime.start(ClientConfig::testnet()).await,
         Err(PlatformWalletError::SpvAlreadyRunning)
-    ));
+    );
     let retained = runtime.is_started();
     let progress = runtime.sync_progress().await;
     let broadcast = runtime
         .broadcast_transaction_and_wait(&dummy_tx(), None)
         .await;
-    assert!(
-        matches!(broadcast, Err(BroadcastError::Rejected { reason }) if reason.contains("no connected peers")),
-        "broadcast must reach the retained client"
-    );
+    assert_matches!(broadcast, Err(BroadcastError::Rejected { reason }) if reason.contains("no connected peers"));
     runtime.stop().await.unwrap();
-    assert!(
-        retained,
-        "successful startup must retain access to the background client"
-    );
-    assert!(
-        progress.is_some(),
-        "queries must remain available after startup"
-    );
+    assert!(retained);
+    assert!(progress.is_some());
 }
 
 #[tokio::test]
@@ -251,23 +196,15 @@ async fn should_track_shutdown_after_stop_caller_is_cancelled() {
     let retry = tokio::time::timeout(Duration::from_millis(10), runtime.stop()).await;
     let _ = release.send(());
     runtime.stop().await.unwrap();
-    assert!(
-        blocked,
-        "cancelling stop must not permit a restart over live work"
-    );
-    assert!(
-        retry.is_err(),
-        "retry must wait for the original work to finish"
-    );
+    assert!(blocked);
+    assert!(retry.is_err());
 }
 
-/// Teardown is still tracked: the host should stop again.
-fn is_retryable(result: &Result<(), PlatformWalletError>) -> bool {
+fn is_retryable(result: &WalletResult<()>) -> bool {
     matches!(result, Err(PlatformWalletError::ShutdownIncomplete(_)))
 }
 
-/// Startup or teardown panicked: only a process restart recovers.
-fn needs_restart(result: &Result<(), PlatformWalletError>) -> bool {
+fn needs_restart(result: &WalletResult<()>) -> bool {
     matches!(
         result,
         Err(PlatformWalletError::SpvProcessRestartRequired(_))
@@ -288,21 +225,12 @@ async fn offline_runtime() -> (Arc<SpvRuntime>, tempfile::TempDir) {
     (runtime, storage)
 }
 
-/// Wait out two periods of upstream's five-second storage writer and
-/// check that nothing re-created the removed directory.
 async fn assert_no_storage_writer_survives(storage: &tempfile::TempDir) {
     std::fs::remove_dir_all(storage.path()).unwrap();
     tokio::time::sleep(Duration::from_secs(11)).await;
-    assert!(
-        !storage.path().exists(),
-        "a storage writer outlived its client"
-    );
+    assert!(!storage.path().exists());
 }
 
-/// A storage writer that outlives its client keeps writing into a
-/// directory that was cleared or handed to the next client. Neither a
-/// client that never ran nor the client that clears the storage may leave
-/// one behind.
 #[tokio::test(start_paused = true)]
 async fn should_leave_no_storage_writer_after_clearing_a_client_that_never_ran() {
     let (runtime, storage) = offline_runtime().await;
@@ -310,28 +238,20 @@ async fn should_leave_no_storage_writer_after_clearing_a_client_that_never_ran()
     assert_no_storage_writer_survives(&storage).await;
 }
 
-/// The hash Platform names the [`hold_quorum`] quorum by: dash-spv's
-/// quorum hash in the reverse byte order.
 const QUORUM_FIXTURE_PLATFORM_HASH: [u8; 32] = [
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31,
 ];
 
-/// Height of the masternode list holding the fixture quorum.
 const QUORUM_FIXTURE_HEIGHT: u32 = 1_000;
 
-/// Make the offline runtime's engine hold, at [`QUORUM_FIXTURE_HEIGHT`], one
-/// LLMQ type 6 quorum with key `[9; 48]` and the given dash-spv status.
 async fn hold_quorum(
     runtime: &SpvRuntime,
     status: dashcore::sml::llmq_entry_verification::LLMQEntryVerificationStatus,
 ) {
-    use std::collections::BTreeMap;
-
     use dashcore::bls_sig_utils::{BLSPublicKey, BLSSignature};
     use dashcore::hash_types::QuorumVVecHash;
     use dashcore::sml::llmq_type::LLMQType;
-    use dashcore::sml::masternode_list::MasternodeList;
     use dashcore::sml::quorum_entry::qualified_quorum_entry::QualifiedQuorumEntry;
     use dashcore::transaction::special_transaction::quorum_commitment::QuorumEntry;
     use dashcore::{BlockHash, QuorumHash};
@@ -375,15 +295,11 @@ async fn hold_quorum(
         .insert(QUORUM_FIXTURE_HEIGHT, list);
 }
 
-/// The status-carrying lookup returns the key with dash-spv's status for
-/// the quorum, whatever the status. It does not return a quorum dash-spv
-/// found `Invalid`.
 #[tokio::test]
 async fn should_return_the_quorum_status_with_its_key() {
     use dashcore::sml::llmq_entry_verification::{
         LLMQEntryVerificationSkipStatus, LLMQEntryVerificationStatus,
     };
-    use dashcore::sml::quorum_validation_error::QuorumValidationError;
 
     let (runtime, _storage) = offline_runtime().await;
     for status in [
@@ -418,17 +334,11 @@ async fn should_return_the_quorum_status_with_its_key() {
         .is_err());
 }
 
-/// The key-only lookup feeds Platform proof verification, so it returns
-/// only a key dash-spv verified. A quorum dash-spv holds unverified fails
-/// with `QuorumNotVerified` naming the quorum and its status, which a
-/// caller tells apart from a quorum dash-spv does not hold or found
-/// `Invalid`.
 #[tokio::test]
 async fn should_reject_an_unverified_quorum_key_for_proof_verification() {
     use dashcore::sml::llmq_entry_verification::{
         LLMQEntryVerificationSkipStatus, LLMQEntryVerificationStatus,
     };
-    use dashcore::sml::quorum_validation_error::QuorumValidationError;
 
     let (runtime, _storage) = offline_runtime().await;
     for status in [
@@ -469,10 +379,7 @@ async fn should_reject_an_unverified_quorum_key_for_proof_verification() {
     let missing = runtime
         .get_quorum_public_key(6, unknown_hash, QUORUM_FIXTURE_HEIGHT)
         .await;
-    assert!(
-        matches!(missing, Err(PlatformWalletError::SpvError(_))),
-        "a quorum dash-spv does not hold is not found, got {missing:?}"
-    );
+    assert_matches!(missing, Err(PlatformWalletError::SpvError(_)));
 
     hold_quorum(
         &runtime,
@@ -482,16 +389,9 @@ async fn should_reject_an_unverified_quorum_key_for_proof_verification() {
     let invalid = runtime
         .get_quorum_public_key(6, QUORUM_FIXTURE_PLATFORM_HASH, QUORUM_FIXTURE_HEIGHT)
         .await;
-    assert!(
-        matches!(invalid, Err(PlatformWalletError::SpvError(_))),
-        "an Invalid quorum is not found, got {invalid:?}"
-    );
+    assert_matches!(invalid, Err(PlatformWalletError::SpvError(_)));
 }
 
-/// A caller-supplied type that names no LLMQ type must fail instead of
-/// aliasing another quorum family: 262 would otherwise wrap onto the held
-/// type 6 quorum and hand back its key, and 7 or 255 would search the
-/// quorums dash-spv files under an unknown type.
 #[tokio::test]
 async fn should_reject_a_quorum_type_above_one_byte() {
     use dashcore::sml::llmq_entry_verification::LLMQEntryVerificationStatus;
@@ -507,8 +407,9 @@ async fn should_reject_a_quorum_type_above_one_byte() {
                 QUORUM_FIXTURE_HEIGHT,
             )
             .await;
-        assert!(
-            matches!(with_status, Err(PlatformWalletError::InvalidParameter(_))),
+        assert_matches!(
+            with_status,
+            Err(PlatformWalletError::InvalidParameter(_)),
             "quorum type {quorum_type} must be rejected, got {with_status:?}"
         );
 
@@ -519,15 +420,14 @@ async fn should_reject_a_quorum_type_above_one_byte() {
                 QUORUM_FIXTURE_HEIGHT,
             )
             .await;
-        assert!(
-            matches!(verified, Err(PlatformWalletError::InvalidParameter(_))),
+        assert_matches!(
+            verified,
+            Err(PlatformWalletError::InvalidParameter(_)),
             "quorum type {quorum_type} must be rejected, got {verified:?}"
         );
     }
 }
 
-/// Progress with headers and masternode lists both `Synced`, the headers
-/// at `tip` and the newest masternode list at `list_height`.
 fn synced_progress(tip: u32, list_height: u32) -> SyncProgress {
     let mut headers = BlockHeadersProgress::default();
     headers.set_state(SyncState::Synced);
@@ -542,28 +442,21 @@ fn synced_progress(tip: u32, list_height: u32) -> SyncProgress {
     progress
 }
 
-/// dash-spv keeps masternode sync `Synced` when later list updates fail,
-/// for example a restored list whose every QRInfo attempt timed out. Such
-/// a list misses every quorum mined since, and a miss on a ready source
-/// is blamed on the node, so a list that stopped following the header tip
-/// must not count as ready: lookups then fail as unavailable instead of
-/// banning honest nodes.
 #[test]
 fn should_not_be_ready_while_the_masternode_list_trails_the_header_tip() {
     let tip = 1_100_000;
     assert!(is_synced_to_tip(&synced_progress(tip, tip)));
-    assert!(
-        is_synced_to_tip(&synced_progress(tip, tip - MASTERNODE_LIST_TIP_LAG)),
-        "a tip diff in flight must not drop readiness"
-    );
-    assert!(
-        !is_synced_to_tip(&synced_progress(tip, tip - MASTERNODE_LIST_TIP_LAG - 1)),
-        "a list behind the header tip must not be ready"
-    );
+    assert!(is_synced_to_tip(&synced_progress(
+        tip,
+        tip - MASTERNODE_LIST_TIP_LAG
+    )));
+    assert!(!is_synced_to_tip(&synced_progress(
+        tip,
+        tip - MASTERNODE_LIST_TIP_LAG - 1
+    )));
     assert!(!is_synced_to_tip(&synced_progress(tip, 0)));
 }
 
-/// Drive the production startup path and wait for upstream `run` to return.
 async fn run_offline(runtime: &Arc<SpvRuntime>) {
     runtime.spawn_run_loop();
     wait_until("the startup task to finish", || {
@@ -583,22 +476,9 @@ fn offline_config(storage: &tempfile::TempDir) -> ClientConfig {
         .with_restrict_to_configured_peers(true)
 }
 
-/// `start_and_spawn` keeps construction and run-loop publication under
-/// the shutdown lock: a stop issued between them waits for the published
-/// run loop, tears it down with the client, and leaves nothing unjoined
-/// for the next start — the failure mode this guards against is that
-/// next start reporting `ShutdownIncomplete` for a run loop the stop
-/// never saw.
-///
-/// The racing stop is established, not timed: `publish` polls the stop
-/// future once while it holds the lock and asserts it is pending there
-/// (the stop's first poll is its `shutdown` acquisition), then the same
-/// future is driven to completion after publication.
 #[tokio::test]
 async fn should_publish_the_run_loop_before_a_concurrent_stop_can_run() {
-    type StopFuture = std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<(), PlatformWalletError>> + Send>,
-    >;
+    type StopFuture = std::pin::Pin<Box<dyn std::future::Future<Output = WalletResult<()>> + Send>>;
 
     let storage = tempfile::tempdir().unwrap();
     let runtime = Arc::new(unstarted_runtime());
@@ -607,38 +487,24 @@ async fn should_publish_the_run_loop_before_a_concurrent_stop_can_run() {
 
     let published = runtime
         .start_and_spawn(offline_config(&storage), move || {
-            // The racing stop: the client exists, the run loop does not yet.
             let mut racing: StopFuture = Box::pin(async move { stopper.stop().await });
             let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-            assert!(
-                racing.as_mut().poll(&mut cx).is_pending(),
-                "the stop must wait for the shutdown lock the start holds"
-            );
-            stop_tx.send(racing).expect("test receives the stop");
+            assert!(racing.as_mut().poll(&mut cx).is_pending());
+            stop_tx.send(racing).unwrap();
             true
         })
         .await
-        .expect("start");
-    assert!(published, "the owner was still there");
+        .unwrap();
+    assert!(published);
 
-    let racing = stop_rx.try_recv().expect("the publish callback ran");
-    racing
-        .await
-        .expect("the racing stop completes once the published run loop is torn down");
+    let racing = stop_rx.try_recv().unwrap();
+    racing.await.unwrap();
     assert!(!runtime.is_started());
 
-    runtime
-        .start(offline_config(&storage))
-        .await
-        .expect("the stop joined the published run loop, so nothing is left unjoined");
+    runtime.start(offline_config(&storage)).await.unwrap();
     runtime.stop().await.unwrap();
 }
 
-/// The manager publishes its SPV quorum source for its SDK's network,
-/// and that source reads this runtime's client. A client started for
-/// another network would sync that chain, and its Platform quorums would
-/// vouch for the SDK's proofs. Both starts refuse such a config before
-/// they open the store or build a client.
 #[tokio::test]
 async fn should_refuse_to_start_a_client_for_another_network_than_its_wallets() {
     let storage = tempfile::tempdir().unwrap();
@@ -648,31 +514,18 @@ async fn should_refuse_to_start_a_client_for_another_network_than_its_wallets() 
         .with_restrict_to_configured_peers(true);
 
     let refused = runtime.start(mainnet.clone()).await;
-    assert!(
-        matches!(refused, Err(PlatformWalletError::InvalidParameter(_))),
-        "{refused:?}"
-    );
+    assert_matches!(refused, Err(PlatformWalletError::InvalidParameter(_)));
     let refused = runtime
         .start_and_spawn(mainnet, || {
             panic!("publish must not run for a client that was never built")
         })
         .await;
-    assert!(
-        matches!(refused, Err(PlatformWalletError::InvalidParameter(_))),
-        "{refused:?}"
-    );
+    assert_matches!(refused, Err(PlatformWalletError::InvalidParameter(_)));
 
     assert!(!runtime.is_started());
-    assert_eq!(
-        std::fs::read_dir(storage.path()).unwrap().count(),
-        0,
-        "the store must not be opened for another network's client"
-    );
+    assert_eq!(std::fs::read_dir(storage.path()).unwrap().count(), 0);
 }
 
-/// A client limited to configured peers that all have port 0 could never
-/// find a peer. Both starts refuse it before they open the store. A list
-/// with one peer that can be dialed is not refused on those grounds.
 #[tokio::test]
 async fn should_refuse_a_restricted_start_whose_peers_all_have_port_zero() {
     let storage = tempfile::tempdir().unwrap();
@@ -686,34 +539,23 @@ async fn should_refuse_a_restricted_start_whose_peers_all_have_port_zero() {
     ];
 
     let refused = runtime.start(config.clone()).await;
-    assert!(
-        matches!(&refused, Err(PlatformWalletError::InvalidParameter(m)) if m.contains("port 0")),
-        "{refused:?}"
-    );
+    assert_matches!(&refused, Err(PlatformWalletError::InvalidParameter(m)) if m.contains("port 0"));
     let refused = runtime
         .start_and_spawn(config.clone(), || {
             panic!("publish must not run for a client that was never built")
         })
         .await;
-    assert!(
-        matches!(&refused, Err(PlatformWalletError::InvalidParameter(m)) if m.contains("port 0")),
-        "{refused:?}"
-    );
+    assert_matches!(&refused, Err(PlatformWalletError::InvalidParameter(m)) if m.contains("port 0"));
     assert!(!runtime.is_started());
     assert_eq!(std::fs::read_dir(storage.path()).unwrap().count(), 0);
 
-    // Not restricted, the same list is the client's to deal with.
     config.restrict_to_configured_peers = false;
     assert!(runtime.ensure_startable(&config).await.is_ok());
-    // Restricted with one peer that can be dialed is fine too.
     config.restrict_to_configured_peers = true;
     config.peers.push("192.0.2.2:19999".parse().unwrap());
     assert!(runtime.ensure_startable(&config).await.is_ok());
 }
 
-/// The network check comes after the running-client check: a start on a
-/// running client is refused as already running without waiting for the
-/// wallet manager, which that client's sync may be writing to.
 #[tokio::test]
 async fn should_refuse_a_start_on_a_running_client_before_reading_the_wallet_manager() {
     let (runtime, _storage) = offline_runtime().await;
@@ -725,16 +567,10 @@ async fn should_refuse_a_start_on_a_running_client_before_reading_the_wallet_man
     )
     .await;
     drop(held);
-    assert!(
-        matches!(refused, Ok(Err(PlatformWalletError::SpvAlreadyRunning))),
-        "{refused:?}"
-    );
-    runtime.stop().await.expect("stop the offline client");
+    assert_matches!(refused, Ok(Err(PlatformWalletError::SpvAlreadyRunning)));
+    runtime.stop().await.unwrap();
 }
 
-/// `start_and_spawn` whose owner is already gone when it takes the lock
-/// (its teardown's stop ran ahead of the start) opens no store at all:
-/// nothing is created in the data directory, `publish` never runs.
 #[tokio::test]
 async fn should_not_open_the_store_when_its_owner_is_gone_before_the_lock() {
     let storage = tempfile::tempdir().unwrap();
@@ -746,19 +582,13 @@ async fn should_not_open_the_store_when_its_owner_is_gone_before_the_lock() {
             panic!("publish must not run for a start that never built a client")
         })
         .await
-        .expect("bailing out is not an error");
+        .unwrap();
 
     assert!(!published);
     assert!(!runtime.is_started());
-    assert_eq!(
-        std::fs::read_dir(storage.path()).unwrap().count(),
-        0,
-        "the store must not be opened for an owner that is gone"
-    );
+    assert_eq!(std::fs::read_dir(storage.path()).unwrap().count(), 0);
 }
 
-/// `start_and_spawn` with an owner that went away during the start stops
-/// the client it just built instead of publishing it.
 #[tokio::test]
 async fn should_stop_the_built_client_when_its_owner_is_gone_at_publication() {
     let storage = tempfile::tempdir().unwrap();
@@ -768,54 +598,35 @@ async fn should_stop_the_built_client_when_its_owner_is_gone_at_publication() {
     let owner = Arc::clone(&runtime);
     let published = runtime
         .start_and_spawn(offline_config(&storage), move || {
-            // The owner's teardown beginning while the start held the lock.
             owner.release_owner();
             !owner.owner_released()
         })
         .await
-        .expect("the start itself succeeds");
+        .unwrap();
 
     assert!(!published);
-    assert!(!runtime.is_started(), "the unowned client must be stopped");
-    runtime
-        .start(offline_config(&storage))
-        .await
-        .expect("the orphan stop left nothing unjoined");
+    assert!(!runtime.is_started());
+    runtime.start(offline_config(&storage)).await.unwrap();
     runtime.stop().await.unwrap();
 }
 
-/// The production startup path: `spawn_run_loop` drives upstream `run`,
-/// the client stays available for queries, and stop tears down a client
-/// whose sync loop is live.
 #[tokio::test]
 async fn should_run_the_real_startup_and_stop_a_running_client() {
     let (runtime, storage) = offline_runtime().await;
-    assert!(
-        !runtime.is_running(),
-        "a client that never ran is not running"
-    );
+    assert!(!runtime.is_running());
 
     run_offline(&runtime).await;
-    assert!(runtime.is_started(), "startup must retain the client");
+    assert!(runtime.is_started());
     assert!(runtime.is_running());
-    assert!(
-        runtime.sync_progress().await.is_some(),
-        "queries must reach the retained client"
-    );
+    assert!(runtime.sync_progress().await.is_some());
 
     runtime.stop().await.unwrap();
     assert!(!runtime.is_started());
     assert!(!runtime.is_running());
-    runtime
-        .start(offline_config(&storage))
-        .await
-        .expect("restart after stopping a running client");
+    runtime.start(offline_config(&storage)).await.unwrap();
     runtime.stop().await.unwrap();
 }
 
-/// Upstream stops itself when its sync loop fails and reports that only
-/// through `on_error`, so the retained client must stop counting as
-/// running.
 #[tokio::test]
 async fn should_not_report_running_after_upstream_background_sync_fails() {
     /// Reports the error and what a host callback sees when it queries
@@ -845,38 +656,26 @@ async fn should_not_report_running_after_upstream_background_sync_fails() {
     run_offline(&runtime).await;
     assert!(runtime.is_running());
 
-    // Dropping the empty fixture's wallet closes its event channel. The
-    // real upstream monitor reports the failure and stops the sync loop.
     *runtime.wallet_manager.write().await = WalletManager::new(Network::Testnet);
     let (error, running_in_callback) = tokio::time::timeout(Duration::from_secs(5), error)
         .await
-        .expect("upstream must report the background failure")
-        .expect("the error observer must remain registered");
-    assert!(
-        !running_in_callback,
-        "a callback querying the running state must get the stopped answer"
-    );
+        .unwrap()
+        .unwrap();
+    assert!(!running_in_callback);
     assert!(
         error.contains("WalletEvent monitor channel closed unexpectedly"),
         "expected a wallet event monitor failure, got {error}"
     );
 
-    assert!(runtime.is_started(), "the client stays owned until stop");
-    // Upstream cleans up after the failure in a task of its own.
+    assert!(runtime.is_started());
     for _ in 0..1000 {
-        assert!(
-            !runtime.is_running(),
-            "a failed sync must not report running while upstream cleans up"
-        );
+        assert!(!runtime.is_running());
         tokio::task::yield_now().await;
     }
     runtime.stop().await.unwrap();
     assert!(!runtime.is_started());
     assert!(!runtime.is_running());
-    runtime
-        .start(offline_config(&storage))
-        .await
-        .expect("restart after releasing the stopped client");
+    runtime.start(offline_config(&storage)).await.unwrap();
     run_offline(&runtime).await;
     assert!(runtime.is_running());
     runtime.stop().await.unwrap();
@@ -900,14 +699,8 @@ async fn should_keep_timed_out_upstream_stop_alive_until_retry_joins_it() {
         "an incomplete upstream stop must time out as retryable, got {result:?}"
     );
     assert!(is_retryable(&runtime.start(ClientConfig::testnet()).await));
-    assert!(
-        is_retryable(&runtime.clear_storage().await),
-        "storage must not be cleared under a pending upstream stop"
-    );
-    assert!(
-        is_retryable(&runtime.stop().await),
-        "retry must not report clean while upstream stop is pending"
-    );
+    assert!(is_retryable(&runtime.clear_storage().await));
+    assert!(is_retryable(&runtime.stop().await));
     release
         .send(())
         .expect("timed out stop must still own its future");
@@ -920,7 +713,7 @@ async fn should_keep_timed_out_upstream_stop_alive_until_retry_joins_it() {
                 .with_restrict_to_configured_peers(true),
         )
         .await
-        .expect("restart after confirmed teardown");
+        .unwrap();
     runtime.stop().await.unwrap();
     runtime.stop().await.unwrap();
 }
@@ -951,14 +744,10 @@ async fn should_keep_upstream_stop_alive_when_its_caller_is_cancelled() {
             .await
             .is_err()
     );
-    release
-        .send(())
-        .expect("cancelled caller must leave upstream stop owned");
+    release.send(()).unwrap();
     runtime.stop().await.unwrap();
 }
 
-/// Clearing stops the client, so the runtime must not keep reporting it
-/// as started or holding its startup task.
 #[tokio::test]
 async fn should_leave_spv_stopped_and_restartable_after_clearing_a_running_client() {
     let (runtime, storage) = offline_runtime().await;
@@ -967,10 +756,7 @@ async fn should_leave_spv_stopped_and_restartable_after_clearing_a_running_clien
 
     runtime.clear_storage().await.unwrap();
 
-    assert!(
-        !runtime.is_started(),
-        "a cleared client is stopped and must not be reported as started"
-    );
+    assert!(!runtime.is_started());
     runtime
         .start(
             ClientConfig::testnet()
@@ -978,14 +764,10 @@ async fn should_leave_spv_stopped_and_restartable_after_clearing_a_running_clien
                 .with_restrict_to_configured_peers(true),
         )
         .await
-        .expect("restart after clearing a running client");
+        .unwrap();
     runtime.stop().await.unwrap();
 }
 
-/// Clearing a running client must drop the chain it persisted. A client
-/// finding stored headers resumes from their tip, so only a cleared
-/// storage lets the restart below anchor at genesis instead of at the
-/// checkpoint the first run stored.
 #[tokio::test]
 async fn should_drop_the_persisted_chain_when_clearing_a_running_client() {
     use crate::wallet::asset_lock::sync::locate::HeaderLookup;
@@ -1006,19 +788,11 @@ async fn should_drop_the_persisted_chain_when_clearing_a_running_client() {
         checkpoint_time.is_some_and(|time| time > genesis.time),
         "the first run must anchor at a checkpoint, got tip time {checkpoint_time:?}"
     );
-    assert_eq!(
-        runtime.header_hash_at(0).await,
-        HeaderLookup::Absent,
-        "a chain anchored at a checkpoint holds nothing below it"
-    );
+    assert_eq!(runtime.header_hash_at(0).await, HeaderLookup::Absent);
     runtime.stop().await.unwrap();
 
     runtime.start(starting_at(0)).await.unwrap();
-    assert_eq!(
-        runtime.tip_block_time().await,
-        checkpoint_time,
-        "a restart must resume from the persisted checkpoint"
-    );
+    assert_eq!(runtime.tip_block_time().await, checkpoint_time);
     run_offline(&runtime).await;
     assert!(runtime.is_running());
     runtime.clear_storage().await.unwrap();
@@ -1026,11 +800,7 @@ async fn should_drop_the_persisted_chain_when_clearing_a_running_client() {
     assert!(!runtime.is_running());
 
     runtime.start(starting_at(0)).await.unwrap();
-    assert_eq!(
-        runtime.tip_block_time().await,
-        Some(genesis.time),
-        "after clearing, a restart must anchor at genesis"
-    );
+    assert_eq!(runtime.tip_block_time().await, Some(genesis.time));
     assert_eq!(
         runtime.header_hash_at(0).await,
         HeaderLookup::Found(genesis.block_hash())
@@ -1063,12 +833,9 @@ async fn should_keep_teardown_tracked_when_a_clear_storage_caller_is_cancelled()
     assert!(
         tokio::time::timeout(Duration::from_millis(10), runtime.clear_storage())
             .await
-            .is_err(),
-        "a retried clear must wait for the teardown it left running"
+            .is_err()
     );
-    release
-        .send(())
-        .expect("cancelled caller must leave upstream stop owned");
+    release.send(()).unwrap();
     runtime.clear_storage().await.unwrap();
     runtime
         .start(
@@ -1077,7 +844,7 @@ async fn should_keep_teardown_tracked_when_a_clear_storage_caller_is_cancelled()
                 .with_restrict_to_configured_peers(true),
         )
         .await
-        .expect("restart after the retried clear joins teardown");
+        .unwrap();
     runtime.stop().await.unwrap();
 }
 
@@ -1091,10 +858,7 @@ async fn should_wait_for_startup_before_stopping_its_client() {
         let _ = pending.await;
         completed.store(true, std::sync::atomic::Ordering::SeqCst);
     }));
-    assert!(
-        runtime.is_running(),
-        "a client whose startup is in progress counts as running"
-    );
+    assert!(runtime.is_running());
     let stopping = {
         let runtime = Arc::clone(&runtime);
         tokio::spawn(async move {
@@ -1112,16 +876,11 @@ async fn should_wait_for_startup_before_stopping_its_client() {
     .await;
     assert!(!stopping.is_finished());
     runtime.spawn_run_loop();
-    assert!(
-        runtime.task.lock().unwrap().is_none(),
-        "cannot spawn during teardown"
-    );
+    assert!(runtime.task.lock().unwrap().is_none());
     release.send(()).unwrap();
     stopping.await.unwrap().unwrap();
 }
 
-/// Failed-startup cleanup runs inside the startup task, whose finished
-/// handle stays owned until stop joins it.
 #[tokio::test]
 async fn should_clean_up_failed_startup_and_allow_restart_after_stop() {
     let (runtime, storage) = offline_runtime().await;
@@ -1148,16 +907,10 @@ async fn should_clean_up_failed_startup_and_allow_restart_after_stop() {
     })
     .await;
 
-    assert!(!runtime.is_started(), "failed startup must drop its client");
-    assert!(
-        is_retryable(&runtime.start(config()).await),
-        "an unjoined startup must block restart until a stop joins it"
-    );
+    assert!(!runtime.is_started());
+    assert!(is_retryable(&runtime.start(config()).await));
     runtime.stop().await.unwrap();
-    runtime
-        .start(config())
-        .await
-        .expect("restart after stop joins the failed startup");
+    runtime.start(config()).await.unwrap();
     runtime.stop().await.unwrap();
 }
 
@@ -1166,17 +919,11 @@ async fn should_never_report_clean_after_a_startup_task_panics() {
     let runtime = Arc::new(unstarted_runtime());
     *runtime.task.lock().unwrap() = Some(tokio::spawn(async { panic!("mock startup panic") }));
     assert!(needs_restart(&runtime.stop().await));
-    assert!(
-        needs_restart(&runtime.stop().await),
-        "a join failure cannot be forgotten by a retry"
-    );
+    assert!(needs_restart(&runtime.stop().await));
     assert!(needs_restart(&runtime.start(ClientConfig::testnet()).await));
     assert!(needs_restart(&runtime.clear_storage().await));
     runtime.spawn_run_loop();
-    assert!(
-        runtime.task.lock().unwrap().is_none(),
-        "no run loop may be spawned over a panicked startup"
-    );
+    assert!(runtime.task.lock().unwrap().is_none());
 }
 
 #[tokio::test]
@@ -1187,17 +934,13 @@ async fn should_preserve_ownership_when_cancelled_while_waiting_for_client_acces
         let runtime = Arc::clone(&runtime);
         tokio::spawn(async move { runtime.stop().await })
     };
-    // Stop takes `shutdown` and then parks on the client write lock.
     wait_until("stop to take the shutdown lock", || {
         runtime.shutdown.try_lock().is_err()
     })
     .await;
     stopping.abort();
     let _ = stopping.await;
-    assert!(
-        guard.is_some(),
-        "a cancelled lock wait must not take the client"
-    );
+    assert!(guard.is_some());
     drop(guard);
     runtime.stop().await.unwrap();
     assert!(!runtime.is_started());
@@ -1215,8 +958,6 @@ async fn should_keep_teardown_panics_non_clean_on_every_retry() {
     assert!(needs_restart(&runtime.clear_storage().await));
 }
 
-/// A panic under the `task` mutex must not make every later lifecycle
-/// call panic too: teardown has to stay reachable.
 #[tokio::test]
 async fn should_keep_lifecycle_usable_after_the_task_mutex_is_poisoned() {
     let runtime = Arc::new(unstarted_runtime());
@@ -1233,22 +974,10 @@ async fn should_keep_lifecycle_usable_after_the_task_mutex_is_poisoned() {
     assert!(runtime.ensure_no_live_run_loop().is_ok());
 }
 
-/// A minimal valid transaction — the unstarted-client arm never
-/// inspects it.
 fn dummy_tx() -> dashcore::Transaction {
-    dashcore::Transaction {
-        version: 2,
-        lock_time: 0,
-        input: vec![],
-        output: vec![],
-        special_transaction_payload: None,
-    }
+    fixtures::transaction(2, vec![], vec![])
 }
 
-/// An unstarted client fails the acceptance-check path before any bytes
-/// leave the process, so it must classify `Rejected` ("never sent") per
-/// the `SpvChannel` error contract — this is what lets a
-/// DAPI-unreachable + SPV-down send release its UTXO reservation.
 #[tokio::test]
 async fn broadcast_and_wait_on_unstarted_client_is_never_sent() {
     let wallet_manager = Arc::new(RwLock::new(WalletManager::<PlatformWalletInfo>::new(
@@ -1259,15 +988,9 @@ async fn broadcast_and_wait_on_unstarted_client_is_never_sent() {
     let result = runtime
         .broadcast_transaction_and_wait(&dummy_tx(), None)
         .await;
-    assert!(
-        matches!(result, Err(BroadcastError::Rejected { .. })),
-        "unstarted client must classify never-sent on the acceptance path, got {result:?}"
-    );
+    assert_matches!(result, Err(BroadcastError::Rejected { .. }));
 }
 
-/// A runtime that does not follow the chain hands out nothing through
-/// the gated read, whatever the read itself would return. An unstarted
-/// client is the simplest such runtime.
 #[tokio::test]
 async fn should_drop_a_gated_read_while_the_runtime_does_not_follow_the_chain() {
     let wallet_manager = Arc::new(RwLock::new(WalletManager::<PlatformWalletInfo>::new(
@@ -1283,32 +1006,20 @@ async fn should_drop_a_gated_read_while_the_runtime_does_not_follow_the_chain() 
     assert_eq!(runtime.current_masternode_list_summaries().await, None);
 }
 
-/// The public list read is gated like the crate-private ones: a runtime
-/// that does not follow the chain has no current list to hand out.
 #[tokio::test]
 async fn should_have_no_current_masternode_list_while_not_following_the_chain() {
     let read = unstarted_runtime().current_masternode_list().await;
 
-    assert!(
-        matches!(read, Err(PlatformWalletError::MasternodeListUnavailable)),
-        "expected MasternodeListUnavailable, got {read:?}"
-    );
+    assert_matches!(read, Err(PlatformWalletError::MasternodeListUnavailable));
 }
 
-/// The blocking twin is gated like the async read it drives.
 #[test]
 fn should_have_no_current_masternode_list_through_the_blocking_read_while_not_running() {
     let read = unstarted_runtime().current_masternode_list_summaries_blocking();
 
-    assert!(
-        matches!(read, Err(PlatformWalletError::MasternodeListUnavailable)),
-        "expected MasternodeListUnavailable, got {read:?}"
-    );
+    assert_matches!(read, Err(PlatformWalletError::MasternodeListUnavailable));
 }
 
-/// Make the offline runtime's engine hold a one-masternode list, as a
-/// client that restored its list from disk does before sync catches up.
-/// Returns that masternode's proTxHash as the summaries carry it.
 async fn hold_restored_list(runtime: &SpvRuntime) -> [u8; 32] {
     const RESTORED_HEIGHT: u32 = 1_000;
 
@@ -1344,7 +1055,7 @@ async fn hold_restored_list(runtime: &SpvRuntime) -> [u8; 32] {
         .insert(RESTORED_HEIGHT, list);
 
     let summaries = runtime.masternode_list_summaries().await.unwrap();
-    assert_eq!(summaries.len(), 1, "the plain read sees the restored list");
+    assert_eq!(summaries.len(), 1);
     summaries[0].pro_tx_hash
 }
 
@@ -1355,10 +1066,6 @@ fn blocking_test_runtime() -> tokio::runtime::Runtime {
         .unwrap()
 }
 
-/// A list the engine already holds (as one restored from disk) while
-/// sync catches up is refused by the gated blocking read and by the
-/// provider key candidates, although the plain reads hand it out:
-/// otherwise a key a node still uses comes back as unused.
 #[test]
 fn should_refuse_a_list_restored_from_disk_while_sync_catches_up() {
     let wallet = sync_test_platform_wallet();
@@ -1371,22 +1078,16 @@ fn should_refuse_a_list_restored_from_disk_while_sync_catches_up() {
         runtime
             .masternode_list_summaries_blocking()
             .map(|summaries| summaries.len()),
-        Some(1),
-        "the plain blocking read sees the restored list"
+        Some(1)
     );
 
     let read = runtime.current_masternode_list_summaries_blocking();
-    assert!(
-        matches!(read, Err(PlatformWalletError::MasternodeListUnavailable)),
-        "expected MasternodeListUnavailable, got {read:?}"
-    );
+    assert_matches!(read, Err(PlatformWalletError::MasternodeListUnavailable));
     for kind in [ProviderKeyKind::Operator, ProviderKeyKind::Voting] {
         let candidates = live_provider_key_candidates_blocking(&wallet, &runtime, kind, 3);
-        assert!(
-            matches!(
-                candidates,
-                Err(PlatformWalletError::MasternodeListUnavailable)
-            ),
+        assert_matches!(
+            candidates,
+            Err(PlatformWalletError::MasternodeListUnavailable),
             "{kind:?}: expected MasternodeListUnavailable, got {candidates:?}"
         );
     }
@@ -1394,10 +1095,6 @@ fn should_refuse_a_list_restored_from_disk_while_sync_catches_up() {
     rt.block_on(runtime.stop()).unwrap();
 }
 
-/// Key verification must not take a node's keys from a list restored
-/// from disk while sync catches up: the node may have replaced them
-/// since. A node only that list knows is reported as "list unavailable",
-/// not as absent, so the host retries.
 #[test]
 fn should_not_take_key_references_from_a_list_restored_from_disk() {
     let rt = blocking_test_runtime();
@@ -1409,33 +1106,20 @@ fn should_not_take_key_references_from_a_list_restored_from_disk() {
     rt.block_on(run_offline(&runtime));
     let listed = rt.block_on(hold_restored_list(&runtime));
 
-    assert!(matches!(
+    assert_matches!(
         manager.masternode_key_reference_blocking(&listed),
         Err(PlatformWalletError::MasternodeListUnavailable)
-    ));
+    );
 
     rt.block_on(runtime.stop()).unwrap();
 }
 
-/// dash-spv raises `NotConnected` from its zero-peer check before the
-/// transaction enters the send pipeline, so it is the one error the
-/// acceptance path may classify as never-sent. If dash-spv ever starts
-/// raising `NotConnected` after a partial send, this pin must be
-/// revisited — releasing on a post-send failure reopens the
-/// double-spend-on-retry window.
 #[test]
 fn not_connected_classifies_never_sent_on_acceptance_path() {
     let result = classify_spv_send_error(SpvError::Network(NetworkError::NotConnected));
-    assert!(
-        matches!(result, BroadcastError::Rejected { .. }),
-        "NotConnected must classify never-sent on the acceptance path, got {result:?}"
-    );
+    assert_matches!(result, BroadcastError::Rejected { .. });
 }
 
-/// The readiness predicate must fail closed on an unstarted client:
-/// the acceptance path rejects that state before any send, so reporting
-/// it ready hands the caller straight back into the never-sent verdict
-/// the gate exists to avoid.
 #[tokio::test(start_paused = true)]
 async fn readiness_is_not_reached_while_the_client_is_unstarted() {
     let wallet_manager = Arc::new(RwLock::new(WalletManager::<PlatformWalletInfo>::new(
@@ -1443,18 +1127,9 @@ async fn readiness_is_not_reached_while_the_client_is_unstarted() {
     )));
     let runtime = SpvRuntime::new(wallet_manager, Arc::new(PlatformEventManager::new(vec![])));
 
-    assert!(
-        !runtime.wait_until_ready(Duration::from_secs(30)).await,
-        "an unstarted client must never report broadcast-ready"
-    );
+    assert!(!runtime.wait_until_ready(Duration::from_secs(30)).await);
 }
 
-/// An `extern "C"` caller supplies the readiness budget as an
-/// unrestricted `u64` of seconds. Building the deadline with
-/// `Instant::now() + timeout` panics once that instant is not
-/// representable, and a panic inside an FFI frame aborts the host
-/// process instead of returning a result code — so the wait has to
-/// survive an extreme budget rather than take the host down with it.
 #[tokio::test(start_paused = true)]
 async fn an_extreme_readiness_budget_does_not_panic() {
     let wallet_manager = Arc::new(RwLock::new(WalletManager::<PlatformWalletInfo>::new(
@@ -1462,45 +1137,26 @@ async fn an_extreme_readiness_budget_does_not_panic() {
     )));
     let runtime = SpvRuntime::new(wallet_manager, Arc::new(PlatformEventManager::new(vec![])));
 
-    // Never resolves (the client is unstarted), so cut it short: the
-    // assertion here is that constructing the wait survives, not that
-    // it finishes.
     let outcome = tokio::time::timeout(
         Duration::from_secs(1),
         runtime.wait_until_ready(Duration::MAX),
     )
     .await;
 
-    assert!(outcome.is_err(), "an extreme budget must park, not resolve");
+    assert!(outcome.is_err());
 }
 
-/// A started client with no peers is the OTHER pre-send rejection, and
-/// readiness has to observe both halves and then actually resolve.
-///
-/// The launch race this gate exists for ends the moment dash-spv reports
-/// its first connection, so the predicate must go from false to true on
-/// that event alone — with no restart, and without the caller polling
-/// anything itself. A predicate that only ever reported false would keep
-/// every recovery test green (they all assert around an expired wait)
-/// while turning the gate into a fixed 15s delay before the same
-/// never-sent broadcast, which is strictly worse than not waiting.
-///
-/// This starts a real client — offline, restricted to a configured peer
-/// list that is empty, so it opens its storage and connects to nothing —
-/// because "started" is exactly the half a double cannot stand in for.
 #[tokio::test(start_paused = true)]
 async fn readiness_arrives_when_a_started_client_reports_its_first_peer() {
     use dash_spv::network::NetworkEvent;
     use dash_spv::{ClientConfig, EventHandler};
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
-    // dash-spv locks the storage directory it opens, so the client gets
-    // one of its own and the stop below releases it.
     let storage = std::env::temp_dir().join(format!(
         "platform-wallet-spv-readiness-{}",
         std::process::id()
     ));
-    std::fs::create_dir_all(&storage).expect("private storage dir");
+    std::fs::create_dir_all(&storage).unwrap();
     let wallet_manager = Arc::new(RwLock::new(WalletManager::<PlatformWalletInfo>::new(
         Network::Testnet,
     )));
@@ -1512,17 +1168,11 @@ async fn readiness_arrives_when_a_started_client_reports_its_first_peer() {
                 .with_restrict_to_configured_peers(true),
         )
         .await
-        .expect("an offline client with no configured peers still starts");
-    assert!(runtime.is_started(), "the client must be started");
+        .unwrap();
+    assert!(runtime.is_started());
 
-    assert!(
-        !runtime.wait_until_ready(Duration::from_secs(30)).await,
-        "a started client with no connected peers must not report ready — \
-             dash-spv's zero-peer check rejects the send before it dispatches, \
-             exactly like an unstarted client"
-    );
+    assert!(!runtime.wait_until_ready(Duration::from_secs(30)).await);
 
-    // The event dash-spv pushes to its handlers on the first connection.
     runtime
         .peer_tracker
         .on_network_event(&NetworkEvent::PeersUpdated {
@@ -1533,20 +1183,12 @@ async fn readiness_arrives_when_a_started_client_reports_its_first_peer() {
             best_height: 1_100_000,
         });
 
-    assert!(
-        runtime.wait_until_ready(Duration::from_secs(30)).await,
-        "a started client that has just reported its first peer must \
-             report ready — this transition is the whole point of the wait"
-    );
+    assert!(runtime.wait_until_ready(Duration::from_secs(30)).await);
 
-    runtime
-        .stop()
-        .await
-        .expect("clean stop releases the data dir");
+    runtime.stop().await.unwrap();
     let _ = std::fs::remove_dir_all(&storage);
 }
 
-/// The `PeersUpdated` event dash-spv pushes after a connection change.
 fn one_peer_connected() -> dash_spv::network::NetworkEvent {
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
@@ -1559,8 +1201,6 @@ fn one_peer_connected() -> dash_spv::network::NetworkEvent {
     }
 }
 
-/// Spawn a readiness wait and prove it parked: it is still pending
-/// after the runtime has had every chance to run it.
 async fn parked_readiness_wait(runtime: &Arc<SpvRuntime>) -> tokio::task::JoinHandle<bool> {
     let waiter = {
         let runtime = Arc::clone(runtime);
@@ -1569,13 +1209,10 @@ async fn parked_readiness_wait(runtime: &Arc<SpvRuntime>) -> tokio::task::JoinHa
     for _ in 0..16 {
         tokio::task::yield_now().await;
     }
-    assert!(!waiter.is_finished(), "the wait must park while not ready");
+    assert!(!waiter.is_finished());
     waiter
 }
 
-/// Readiness is pushed, not polled: the first `PeersUpdated` of a
-/// started client resolves a parked wait without any virtual time
-/// passing. A sleep-poll would only notice on its next tick.
 #[tokio::test(start_paused = true)]
 async fn should_resolve_a_parked_wait_on_the_first_peers_updated_event() {
     use dash_spv::EventHandler;
@@ -1586,21 +1223,11 @@ async fn should_resolve_a_parked_wait_on_the_first_peers_updated_event() {
 
     runtime.peer_tracker.on_network_event(&one_peer_connected());
 
-    assert!(
-        waiter.await.unwrap(),
-        "the first peer makes the client ready"
-    );
-    assert_eq!(
-        parked_at.elapsed(),
-        Duration::ZERO,
-        "the event itself must wake the wait, not a later poll tick"
-    );
+    assert!(waiter.await.unwrap());
+    assert_eq!(parked_at.elapsed(), Duration::ZERO);
     runtime.stop().await.unwrap();
 }
 
-/// The client-start transition is the other half of readiness, so it
-/// must wake a parked wait on its own too — here with the peer snapshot
-/// already populated, so `start` is the transition that completes it.
 #[tokio::test(start_paused = true)]
 async fn should_resolve_a_parked_wait_when_the_client_starts() {
     use dash_spv::EventHandler;
@@ -1620,22 +1247,11 @@ async fn should_resolve_a_parked_wait_when_the_client_starts() {
         .await
         .unwrap();
 
-    assert!(
-        waiter.await.unwrap(),
-        "a started client with a peer is ready"
-    );
-    assert_eq!(
-        parked_at.elapsed(),
-        Duration::ZERO,
-        "the start itself must wake the wait, not a later poll tick"
-    );
+    assert!(waiter.await.unwrap());
+    assert_eq!(parked_at.elapsed(), Duration::ZERO);
     runtime.stop().await.unwrap();
 }
 
-/// `stop` takes the client before it clears the peer snapshot, so
-/// "peers but no client" is a real, possibly long-lived state while
-/// teardown runs. A wait in it must sleep until something changes —
-/// not re-check on a timer for its whole budget.
 #[tokio::test(start_paused = true)]
 async fn should_not_recheck_readiness_while_nothing_changes() {
     use dash_spv::EventHandler;
@@ -1653,18 +1269,14 @@ async fn should_not_recheck_readiness_while_nothing_changes() {
     })
     .await;
 
-    assert!(!ready, "peers without a client are not ready");
+    assert!(!ready);
     let polls = polls.into_inner();
-    // One poll to park, one when the budget expires. A 250 ms poll
-    // would take 120 over the 30 s budget.
     assert!(
         polls <= 2,
         "the wait re-checked {polls} times with no change"
     );
 }
 
-/// Every other error on the acceptance path may follow a partial send
-/// and must stay `MaybeSent`.
 #[test]
 fn other_acceptance_path_errors_classify_maybe_sent() {
     for error in [
@@ -1673,37 +1285,15 @@ fn other_acceptance_path_errors_classify_maybe_sent() {
         SpvError::Config("bad config".to_string()),
     ] {
         let result = classify_spv_send_error(error);
-        assert!(
-            matches!(result, BroadcastError::MaybeSent { .. }),
-            "non-NotConnected errors must stay MaybeSent, got {result:?}"
-        );
+        assert_matches!(result, BroadcastError::MaybeSent { .. });
     }
 }
 
-/// Regression guard for the quorum-hash byte order used by
-/// [`SpvRuntime::get_quorum_public_key_with_status`].
-///
-/// This exercises the production transform directly — [`quorum_lookup_key`]
-/// is the exact function the lookup calls to build its engine key — so
-/// dropping (or re-introducing a spurious) reversal there fails this test,
-/// rather than the test asserting standalone `BTreeMap` semantics that
-/// can't detect a change in the real code.
-///
-/// The masternode engine keys its quorum map — `quorum_entry_of_type_for_quorum_hash`,
-/// a `BTreeMap<QuorumHash, _>::get` — in internal byte order, but the SDK
-/// proof verifier supplies the hash in display (reversed) order. Verified
-/// end-to-end against a synced testnet node: the engine stores the reversed
-/// form of each requested hash (requested `0000…`, stored `…0000`), so a
-/// non-reversed lookup misses every real quorum and falls through to
-/// fail-closed rejection.
 #[test]
 fn quorum_hash_reversed_to_internal_order_before_lookup() {
     use dashcore::QuorumHash;
-    use std::collections::BTreeMap;
 
-    // The hash as the proof verifier supplies it (display order).
     let display_bytes: [u8; 32] = std::array::from_fn(|i| (i as u8) + 1);
-    // The engine keys the quorum under the internal (reversed) order.
     let mut internal_bytes = display_bytes;
     internal_bytes.reverse();
 
@@ -1711,19 +1301,13 @@ fn quorum_hash_reversed_to_internal_order_before_lookup() {
     let mut quorums: BTreeMap<QuorumHash, [u8; 48]> = BTreeMap::new();
     quorums.insert(QuorumHash::from_byte_array(internal_bytes), pubkey);
 
-    // The production key builder must land on the internally-keyed quorum.
     assert_eq!(
         quorums.get(&quorum_lookup_key(display_bytes)),
-        Some(&pubkey),
-        "quorum_lookup_key must reverse display order to the engine's internal key"
+        Some(&pubkey)
     );
 
-    // Sanity: the un-reversed display-order key is absent — this is exactly
-    // the miss that `quorum_lookup_key`'s reversal exists to prevent, so if
-    // the reversal is removed the assertion above fails.
     assert_eq!(
         quorums.get(&QuorumHash::from_byte_array(display_bytes)),
-        None,
-        "using the hash without reversal must miss — this was the regression"
+        None
     );
 }

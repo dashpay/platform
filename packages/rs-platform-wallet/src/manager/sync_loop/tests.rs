@@ -12,7 +12,7 @@ fn should_admit_a_pass_and_release_the_slot_when_the_permit_drops() {
 
     let admission = sync.admit();
     assert!(matches!(admission, Admission::Admitted(_)));
-    assert!(sync.is_syncing(), "the permit holds the slot");
+    assert!(sync.is_syncing());
 
     drop(admission);
     assert!(!sync.is_syncing());
@@ -24,10 +24,7 @@ fn should_report_busy_and_leave_the_slot_with_its_owner() {
     let first = sync.admit();
 
     assert!(matches!(sync.admit(), Admission::Busy));
-    assert!(
-        sync.is_syncing(),
-        "the losing call must not release the in-flight pass's slot"
-    );
+    assert!(sync.is_syncing());
 
     drop(first);
     assert!(matches!(sync.admit(), Admission::Admitted(_)));
@@ -36,13 +33,10 @@ fn should_report_busy_and_leave_the_slot_with_its_owner() {
 #[tokio::test]
 async fn should_report_closed_and_release_the_slot_while_the_gate_is_held() {
     let sync = make_loop();
-    let guard = sync
-        .drain(|| {}, Duration::from_secs(1))
-        .await
-        .expect("an idle loop drains immediately");
+    let guard = sync.drain(|| {}, Duration::from_secs(1)).await.unwrap();
 
     assert!(matches!(sync.admit(), Admission::Closed));
-    assert!(!sync.is_syncing(), "the slot must be released on the bail");
+    assert!(!sync.is_syncing());
 
     drop(guard);
     assert!(matches!(sync.admit(), Admission::Admitted(_)));
@@ -58,10 +52,7 @@ async fn should_release_the_slot_when_a_pass_panics() {
     }));
 
     assert!(result.is_err());
-    assert!(
-        !sync.is_syncing(),
-        "the permit clears the slot during unwind"
-    );
+    assert!(!sync.is_syncing());
 }
 
 #[tokio::test]
@@ -79,15 +70,13 @@ async fn should_call_stop_once_and_latch_the_gate_when_the_drain_times_out() {
         )
         .await;
 
-    assert!(guard.is_none(), "a wedged pass must time the drain out");
+    assert!(guard.is_none());
     assert_eq!(stops.load(Ordering::SeqCst), 1);
-    assert!(sync.admission_closed(), "timed-out drain latches the gate");
+    assert!(sync.admission_closed());
 
-    // Still wedged: admission loses the slot and keeps the latch.
     assert!(matches!(sync.admit(), Admission::Busy));
     assert!(sync.admission_closed());
 
-    // Drained: the next admission clears the latch itself.
     sync.release_slot_for_test();
     assert!(matches!(sync.admit(), Admission::Admitted(_)));
     assert!(!sync.admission_closed());
@@ -101,7 +90,7 @@ async fn should_seal_admission_for_good() {
 
     assert!(matches!(sync.admit(), Admission::Closed));
     let later = sync.drain(|| {}, Duration::from_secs(1)).await;
-    assert!(later.is_some(), "an idle sealed loop still drains");
+    assert!(later.is_some());
     drop(later);
     assert!(matches!(sync.admit(), Admission::Closed));
 }
@@ -135,9 +124,6 @@ impl SyncCoordinator for CountingCoordinator {
     }
 }
 
-/// Behind a latched gate the loop polls at `LATCHED_RETRY_INTERVAL`
-/// instead of its interval, so passes resume about a second after the
-/// wedged pass drains even with a long interval configured.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_poll_briskly_behind_a_latched_gate_and_resume_when_it_drains() {
     let coordinator = Arc::new(CountingCoordinator {
@@ -158,10 +144,7 @@ async fn should_poll_briskly_behind_a_latched_gate_and_resume_when_it_drains() {
     sync.release_slot_for_test();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while coordinator.passes.load(Ordering::SeqCst) == 0 {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the loop slept its full interval behind the latch"
-        );
+        assert!(tokio::time::Instant::now() < deadline);
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(!sync.admission_closed());
@@ -173,7 +156,6 @@ async fn should_poll_briskly_behind_a_latched_gate_and_resume_when_it_drains() {
     assert!(!sync.is_running());
 }
 
-/// Wait until `coordinator` has run `passes` passes, failing after a few seconds.
 async fn wait_for_passes(coordinator: &CountingCoordinator, passes: usize, why: &str) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while coordinator.passes.load(Ordering::SeqCst) < passes {
@@ -182,8 +164,6 @@ async fn wait_for_passes(coordinator: &CountingCoordinator, passes: usize, why: 
     }
 }
 
-/// A stream's wake runs a pass at once, though the loop would sleep an hour, and a wake
-/// that comes while a pass runs is kept for the sleep after it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_run_a_pass_when_woken_before_the_interval() {
     let coordinator = Arc::new(CountingCoordinator {
@@ -204,8 +184,6 @@ async fn should_run_a_pass_when_woken_before_the_interval() {
         .is_some());
 }
 
-/// A streamed loop whose interval is 1 s, so the follow-up waits 1 s while the backstop
-/// waits two minutes.
 fn streamed_counting_coordinator() -> Arc<CountingCoordinator> {
     let coordinator = Arc::new(CountingCoordinator {
         sync: make_loop(),
@@ -216,8 +194,6 @@ fn streamed_counting_coordinator() -> Arc<CountingCoordinator> {
     coordinator
 }
 
-/// A wake asks for a pass at once and a second one shortly after, for a node that served
-/// the first from before the matched block; then the loop is back on the backstop.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_run_a_second_pass_shortly_after_a_wake() {
     let coordinator = streamed_counting_coordinator();
@@ -228,11 +204,7 @@ async fn should_run_a_second_pass_shortly_after_a_wake() {
     sync.trigger().wake();
     wait_for_passes(&coordinator, 3, "the wake's two passes ran").await;
     tokio::time::sleep(Duration::from_millis(1500)).await;
-    assert_eq!(
-        coordinator.passes.load(Ordering::SeqCst),
-        3,
-        "back on the backstop"
-    );
+    assert_eq!(coordinator.passes.load(Ordering::SeqCst), 3);
 
     assert!(sync
         .drain(|| sync.cancel_loop(), Duration::from_secs(2))
@@ -240,8 +212,6 @@ async fn should_run_a_second_pass_shortly_after_a_wake() {
         .is_some());
 }
 
-/// A woken pass that finds the slot held by another pass, a manual sync, stays owed and
-/// runs once the slot is free, not at the backstop.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_retry_a_woken_pass_another_pass_held_off() {
     let coordinator = streamed_counting_coordinator();
@@ -252,7 +222,7 @@ async fn should_retry_a_woken_pass_another_pass_held_off() {
     assert!(sync.wedge_slot_for_test());
     sync.trigger().wake();
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(coordinator.passes.load(Ordering::SeqCst), 1, "held off");
+    assert_eq!(coordinator.passes.load(Ordering::SeqCst), 1);
     sync.release_slot_for_test();
     wait_for_passes(&coordinator, 2, "the owed pass ran once the slot was free").await;
 
@@ -262,8 +232,6 @@ async fn should_retry_a_woken_pass_another_pass_held_off() {
         .is_some());
 }
 
-/// Only a sweep pays what a stream wake owes: a one-wallet pass admitted meanwhile does not
-/// count.
 #[test]
 fn should_count_sweeps_but_not_one_wallet_passes() {
     let sync = make_loop();
@@ -273,16 +241,10 @@ fn should_count_sweeps_but_not_one_wallet_passes() {
     assert_eq!(sync.sweeps.load(Ordering::Acquire), 1);
     let held = sync.admit();
     assert!(matches!(sync.admit_sweep(), Admission::Busy));
-    assert_eq!(
-        sync.sweeps.load(Ordering::Acquire),
-        1,
-        "a refused sweep is not one"
-    );
+    assert_eq!(sync.sweeps.load(Ordering::Acquire), 1);
     drop(held);
 }
 
-/// A loop a working stream covers sleeps the backstop interval at least, and its own
-/// interval when that is longer.
 #[test]
 fn should_slow_a_streamed_loop_to_the_backstop() {
     let sync = make_loop();
@@ -299,7 +261,6 @@ fn should_slow_a_streamed_loop_to_the_backstop() {
     assert_eq!(sync.pace(), Duration::from_secs(15));
 }
 
-/// The start hook runs once the loop is registered, so what it starts sees the loop run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_call_the_start_hook_once_the_loop_runs() {
     let coordinator = Arc::new(CountingCoordinator {
