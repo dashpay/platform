@@ -638,3 +638,60 @@ async fn should_apply_twice_without_harm_after_a_stop_between_the_store_and_the_
     assert_eq!(fixture.stores(), stores + 2);
     assert_eq!(source.status_reads(), 1);
 }
+
+#[tokio::test]
+async fn should_resolve_an_operation_one_resolver_at_a_time() {
+    let fixture = Fixture::new().await;
+    let id = fixture.dispatched(storing_probe(Attribution::Unknown));
+    let source = ScriptedSource::answering(|| Ok(in_block(77, 0)), unreachable_read);
+    let landed = OperationState::Landed {
+        height: 77,
+        by: LandedBy::Hash,
+    };
+    let stores = fixture.stores();
+    // Another resolver of the operation is at work.
+    let lock = fixture.outbox.resolving_lock(id);
+    let other = lock.lock().await;
+
+    {
+        let resolve = fixture.resolve(&source, id);
+        tokio::pin!(resolve);
+        assert!(futures::poll!(resolve.as_mut()).is_pending());
+        // It read and wrote nothing while it waited.
+        assert_eq!(source.status_reads(), 0);
+        assert_eq!(fixture.stores(), stores);
+
+        drop(other);
+        let resolution = resolve.await.expect("resolved");
+        assert!(matches!(resolution, Resolution::Closed(outcome) if outcome == landed));
+    }
+    assert_eq!(fixture.stores(), stores + 1);
+
+    // What the next resolver finds is the closed record: nothing to apply.
+    let resolution = fixture.resolve(&source, id).await.expect("resolved");
+    assert!(matches!(resolution, Resolution::Closed(outcome) if outcome == landed));
+    assert_eq!(fixture.stores(), stores + 1);
+}
+
+#[tokio::test]
+async fn should_not_rebroadcast_for_a_wallet_that_was_removed() {
+    let fixture = Fixture::new().await;
+    let id = fixture.dispatched(probe(Attribution::Unknown));
+    fixture
+        .manager
+        .remove_wallet(&fixture.wallet_id)
+        .await
+        .expect("remove");
+    let (sdk, _port) = sdk_refusing_connections();
+
+    let delivery = fixture
+        .outbox
+        .rebroadcast_once(&sdk, &fixture.wallet, id)
+        .await;
+
+    assert!(
+        matches!(delivery, Err(ResolveError::WalletRemoved(removed)) if removed == id),
+        "{delivery:?}"
+    );
+    assert!(!fixture.store.calls().contains(&"note_rebroadcast"));
+}

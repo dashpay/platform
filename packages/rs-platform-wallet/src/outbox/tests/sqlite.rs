@@ -3,15 +3,17 @@
 //! file opened again.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use dashcore::Network;
 use tempfile::TempDir;
 
 use super::{attempt, dispatched, gate, inserted, operation, probe, stored, CREATED_AT, WALLET};
 use crate::outbox::kind::Attribution;
-use crate::outbox::record::{LandedBy, OperationState};
+use crate::outbox::record::{IntentKey, LandedBy, OperationState};
 use crate::outbox::sqlite_store::SqliteOutboxStore;
 use crate::outbox::store::{InsertOutcome, OutboxStore, OutboxStoreError, CLOSED_RETENTION};
+use crate::outbox::Outbox;
 use crate::PendingOperationStore;
 
 fn file() -> (TempDir, PathBuf) {
@@ -184,4 +186,46 @@ fn should_keep_an_unreadable_rows_intent_key_and_gates_held() {
     // Removing the wallet removes it.
     assert_eq!(store.purge_wallet(WALLET).expect("purge"), 1);
     assert_eq!(store.gate_holder(WALLET, &[gate(1)]).expect("holder"), None);
+}
+
+#[test]
+fn should_take_a_gate_named_twice_once() {
+    let (_directory, path) = file();
+    let store = Arc::new(open(&path));
+    let outbox = Outbox::new(store.clone());
+
+    let reservation = outbox
+        .reserve(
+            WALLET,
+            probe(Attribution::Unknown),
+            IntentKey::new("intent"),
+            vec![gate(2), gate(1), gate(2)],
+        )
+        .expect("reserve");
+
+    assert_eq!(
+        stored(&*store, reservation.id()).gates,
+        vec![gate(1), gate(2)]
+    );
+}
+
+#[test]
+fn should_not_read_an_attempt_whose_bytes_are_not_the_ones_its_hash_names() {
+    let (_directory, path) = file();
+    let store = open(&path);
+    let id = dispatched(&store, WALLET, probe(Attribution::Unknown));
+    let mut altered = attempt().bytes;
+    *altered.last_mut().expect("bytes") ^= 1;
+    store.replace_attempt_bytes(id, &altered);
+
+    // Not an operation to resolve from other bytes, and still in the way.
+    assert!(matches!(
+        store.get(id),
+        Err(OutboxStoreError::Unreadable(unreadable)) if unreadable == id
+    ));
+    assert!(store.open_operations(WALLET).expect("open").is_empty());
+    assert_eq!(
+        store.gate_holder(WALLET, &[gate(1)]).expect("holder"),
+        Some((gate(1), id))
+    );
 }

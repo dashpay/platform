@@ -10,6 +10,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use dashcore::Network;
+use dpp::util::hash::hash_single;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 use super::kind::OperationKind;
@@ -348,9 +349,15 @@ impl SqliteOutboxStore {
                 let (bytes, hash, protocol_version, dispatch) =
                     attempt.map_err(storage("read attempts"))?;
                 let read = (|| {
+                    let hash = <[u8; 32]>::try_from(hash.as_slice()).ok()?;
+                    // Bytes that are not the ones the hash names are not the
+                    // transition that was sent.
+                    if hash_single(&bytes) != hash {
+                        return None;
+                    }
                     Some(Attempt {
                         bytes,
-                        hash: <[u8; 32]>::try_from(hash.as_slice()).ok()?,
+                        hash,
                         protocol_version: u32::try_from(protocol_version).ok()?,
                         dispatch: DispatchState::from_tag(u8::try_from(dispatch).ok()?)?,
                     })
@@ -512,6 +519,18 @@ impl SqliteOutboxStore {
                 params![id.0.as_slice()],
             )
             .expect("update kind");
+    }
+
+    /// Replace the stored bytes of the operation's attempts, leaving the
+    /// hash they were stored under.
+    #[cfg(test)]
+    pub(crate) fn replace_attempt_bytes(&self, id: OperationId, bytes: &[u8]) {
+        self.conn()
+            .execute(
+                "UPDATE outbox_attempts SET bytes = ?2 WHERE op_id = ?1",
+                params![id.0.as_slice(), bytes],
+            )
+            .expect("update bytes");
     }
 
     /// The value of a pragma on the store's connection.

@@ -206,6 +206,10 @@ impl OperationKind {
         match *self {
             #[cfg(test)]
             OperationKind::Probe(probe) => {
+                assert_eq!(
+                    &_record.state, _outcome,
+                    "the record a handler applies shows the outcome"
+                );
                 if probe.stores {
                     DurablyApplied::from_store(
                         _context.wallet.persister(),

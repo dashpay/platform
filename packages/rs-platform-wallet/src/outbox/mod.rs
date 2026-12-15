@@ -48,8 +48,9 @@ pub(crate) mod store;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dash_sdk::platform::transition::broadcast_request::checked_broadcast_request;
@@ -58,6 +59,7 @@ use dashcore::Network;
 use dpp::serialization::{PlatformDeserializableTrusted, PlatformSerializable};
 use dpp::state_transition::StateTransition;
 use dpp::util::hash::hash_single;
+use tokio::sync::{Mutex as AsyncMutex, RwLockReadGuard};
 
 use self::kind::OperationKind;
 use self::record::{
@@ -236,12 +238,30 @@ pub(crate) enum SendError {
 /// The engine: one per wallet manager, over the manager's store.
 pub(crate) struct Outbox {
     store: Arc<dyn OutboxStore>,
+    /// One lock per operation being resolved: an outcome is applied by one
+    /// resolver at a time.
+    resolving: Mutex<HashMap<OperationId, Arc<AsyncMutex<()>>>>,
 }
 
 impl Outbox {
     /// The engine over `store`.
     pub(crate) fn new(store: Arc<dyn OutboxStore>) -> Self {
-        Self { store }
+        Self {
+            store,
+            resolving: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// The lock a resolver of the operation `id` holds from before it reads
+    /// the record until it is done with it.
+    pub(super) fn resolving_lock(&self, id: OperationId) -> Arc<AsyncMutex<()>> {
+        let mut resolving = self
+            .resolving
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        // Locks no resolver holds or waits for.
+        resolving.retain(|_, lock| Arc::strong_count(lock) > 1);
+        Arc::clone(resolving.entry(id).or_default())
     }
 
     /// The store the engine keeps its records in.
@@ -256,8 +276,11 @@ impl Outbox {
         wallet_id: WalletId,
         kind: OperationKind,
         intent_key: IntentKey,
-        gates: Vec<Gate>,
+        mut gates: Vec<Gate>,
     ) -> Result<Reservation, ReserveError> {
+        // Once each and in one order, whatever the store.
+        gates.sort_unstable();
+        gates.dedup();
         let outcome = self
             .store
             .insert(NewOperation {
@@ -314,9 +337,14 @@ impl Outbox {
     /// Its exact bytes are stored before anything is dispatched, and the
     /// record is marked dispatched, durably, before the first dispatch. A
     /// store that cannot write either stops the send with nothing sent.
+    ///
+    /// `_generation` is the payment guard of the wallet's generation, which
+    /// the caller holds: the wallet's removal, which purges its records,
+    /// waits until the send is over.
     pub(crate) async fn send_recorded(
         &self,
         sdk: &dash_sdk::Sdk,
+        _generation: &RwLockReadGuard<'_, ()>,
         mut reservation: Reservation,
         state_transition: &StateTransition,
         settings: Option<PutSettings>,
@@ -345,19 +373,21 @@ impl Outbox {
             )
             .map_err(stored)?;
 
-        let mut claimed = false;
+        // From the claim on the bytes may be on the network, and the record
+        // is no longer the reservation's to withdraw. The reservation learns
+        // it inside the check, so a send cancelled while a dispatch is in
+        // flight leaves the record dispatched.
+        let unclaimed = &mut reservation.withdraw_on_drop;
         let delivery = broadcast_tracking_delivery_checked(sdk, state_transition, settings, || {
-            if claimed {
+            if !*unclaimed {
                 return Ok(());
             }
             self.store.claim_dispatch(id, now())?;
-            claimed = true;
+            *unclaimed = false;
             Ok::<(), OutboxStoreError>(())
         })
         .await;
-        // From the claim on the bytes may be on the network, and the record
-        // is no longer the reservation's to withdraw.
-        reservation.withdraw_on_drop = !claimed;
+        let claimed = !reservation.withdraw_on_drop;
 
         match delivery {
             Ok(BroadcastDelivery::Admitted) => {
