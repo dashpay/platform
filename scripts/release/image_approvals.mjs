@@ -1,12 +1,17 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { verify } from 'node:crypto';
+import {
+  createPrivateKey, createPublicKey, sign, verify,
+} from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { firstParty, loadImageLock } from '../../packages/dashmate/src/update/images/lock.js';
 import { registryClient } from '../../packages/dashmate/src/update/images/registry.js';
-import { SCOPED_REPOSITORIES } from '../../packages/dashmate/src/update/images/scopes.js';
-import { decodeSignature, hasImageConflict, verifyImage } from '../../packages/dashmate/src/update/images/verify.js';
+import { imageKeyFingerprint, SCOPED_REPOSITORIES } from '../../packages/dashmate/src/update/images/scopes.js';
+import {
+  decodeSignature, hasImageConflict, IMAGE_SIGNATURE_DIGEST, verifyImage,
+} from '../../packages/dashmate/src/update/images/verify.js';
 import { payloadFor } from './image_lock.mjs';
 
 const run = (command, args) => execFileSync(command, args, { stdio: ['inherit', 'inherit', 'inherit'] });
@@ -14,9 +19,88 @@ const script = (name) => fileURLToPath(new URL(name, import.meta.url));
 
 export function checkApproval(repository, signer, payload, signature, scopes = SCOPED_REPOSITORIES) {
   const der = decodeSignature(signature);
-  const enrolled = scopes.get(repository).trusted.find(({ id, key }) => id === signer && verify('sha256', payload, key, der));
+  const enrolled = scopes.get(repository).trusted.find(({ id, key }) => id === signer
+    && verify(IMAGE_SIGNATURE_DIGEST, payload, key, der));
   if (!enrolled) { throw new Error(`Invalid image approval by ${signer} for ${repository}`); }
   return enrolled.key;
+}
+
+export const cosignVerifyArgs = (pub, version, image) => ['verify', '--key', pub,
+  '--signature-digest-algorithm', IMAGE_SIGNATURE_DIGEST, '--insecure-ignore-tlog=true', '-a', `version=${version}`, image];
+
+// The enrolled image keys of one signer across the repositories of the pending pairs.
+function enrolledKeys(signer, pending, scopes) {
+  const keys = new Map();
+  for (const { repository } of pending) {
+    for (const { id, key, fingerprint } of scopes.get(repository).trusted) {
+      if (id === signer) { keys.set(fingerprint ?? imageKeyFingerprint(key), key); }
+    }
+  }
+  return keys;
+}
+
+// Each signature goes to a file that must not exist yet, as base64 DER without a
+// newline, only after the code nodes run accepts it.
+function writeApproval({ repository, payload, sig }, signer, signature, scopes) {
+  checkApproval(repository, signer, payload, signature, scopes);
+  fs.writeFileSync(sig, signature, { flag: 'wx', mode: 0o600 });
+}
+
+/**
+ * Sign the pending image payloads with an encrypted PKCS#8 P-384 key on disk.
+ *
+ * The passphrase buffer is zeroed once the key is decrypted, or refused.
+ *
+ * @param {string} pem
+ * @param {Buffer} passphrase
+ * @param {string} signer
+ * @param {{repository: string, payload: Buffer, sig: string}[]} pending
+ * @param {Map} [scopes]
+ */
+export function signWithDiskKey(pem, passphrase, signer, pending, scopes = SCOPED_REPOSITORIES) {
+  let key;
+  try {
+    if (!pem.startsWith('-----BEGIN ENCRYPTED PRIVATE KEY-----')) { throw new Error('Expected an encrypted PKCS#8 PEM image key'); }
+    key = createPrivateKey({ key: pem, passphrase });
+  } finally {
+    passphrase.fill(0);
+  }
+  const fingerprint = imageKeyFingerprint(createPublicKey(key));
+  if (!enrolledKeys(signer, pending, scopes).has(fingerprint)) { throw new Error(`Unenrolled image key for ${signer}`); }
+  for (const pair of pending) {
+    writeApproval(pair, signer, sign(IMAGE_SIGNATURE_DIGEST, pair.payload, key).toString('base64'), scopes);
+  }
+}
+
+/**
+ * Sign the pending image payloads on the signer's YubiKey: one run of
+ * piv_sign.py, so one PIN entry and a touch per payload. It gets the signer's
+ * enrolled keys to select the token by, and writes each signature itself.
+ *
+ * @param {string} signer
+ * @param {{repository: string, file: string, payload: Buffer, sig: string}[]} pending
+ * @param {Map} [scopes]
+ * @param {string} [python] - the Python of the signer's yubikey-manager
+ */
+export function signWithPiv(signer, pending, scopes = SCOPED_REPOSITORIES, python = process.env.DASHMATE_PIV_PYTHON) {
+  if (!python) { throw new Error('DASHMATE_PIV_PYTHON is not set'); }
+  const keys = [...enrolledKeys(signer, pending, scopes).values()];
+  if (!keys.length) { throw new Error(`No enrolled image key for ${signer}`); }
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dashmate-image-keys-'));
+  try {
+    const files = keys.map((key, i) => {
+      const file = path.join(tmp, `${signer}-${i}.pem`);
+      fs.writeFileSync(file, key.export({ type: 'spki', format: 'pem' }), { flag: 'wx', mode: 0o600 });
+      return file;
+    });
+    run(python, ['-I', script('piv_sign.py'), ...files.flatMap((file) => ['--key', file]),
+      ...pending.flatMap(({ file, sig }) => [file, sig])]);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+  for (const pair of pending) {
+    checkApproval(pair.repository, signer, pair.payload, fs.readFileSync(pair.sig, 'utf8'), scopes);
+  }
 }
 
 export async function reconcile(repository, digest, version, approvals, {
@@ -42,10 +126,13 @@ export async function reconcile(repository, digest, version, approvals, {
   for (const approval of approved) { await verifyCosign(approval); }
 }
 
-export async function images(dir, version, action, ids, selected, expected) {
+export async function images(dir, version, action, ids, selected, expected, {
+  registry: openRegistry = registryClient, scopes = SCOPED_REPOSITORIES, signMissing,
+} = {}) {
   const lock = JSON.parse(fs.readFileSync(path.join(dir, 'image-lock.json')));
   if (lock.flavor !== 'deb') { throw new Error('Expected Debian release lock'); }
-  const matrix = [];
+  const entries = [];
+  const pending = [];
   for (const [service, repo] of Object.entries(firstParty)) {
     const { digest, ref } = lock.images[service];
     const name = repo.split('/')[1];
@@ -56,29 +143,51 @@ export async function images(dir, version, action, ids, selected, expected) {
     }
     if (selected && selected !== repo) { continue; }
     if (expected && expected !== digest) { throw new Error('Finalizer matrix digest differs from lock'); }
-    const registry = await registryClient(repo);
+    const registry = await openRegistry(repo);
     const checkTag = async () => {
       if ((await registry.manifest(version)).digest !== digest) { throw new Error(`Release tag changed for ${repo}`); }
     };
     await checkTag();
-    const image = `docker.io/${repo}@${digest}`;
-    const approvals = [];
     for (const signer of ids) {
       if (!/^[a-z0-9-]+$/.test(signer)) { throw new Error('Invalid signer id'); }
       const sig = path.join(dir, `image-${name}.${signer}.cosig`);
-      if (action === 'sign' && !fs.existsSync(sig)) {
-        run(process.env.COSIGN, ['sign', '--sk', '--slot', 'signature', '--upload=false', '--tlog-upload=true',
-          '--payload', file, '--output-signature', sig, image]);
+      // An approval already on the release is reused, and checked before any key is used.
+      if (fs.existsSync(sig)) {
+        checkApproval(repo, signer, payload, fs.readFileSync(sig, 'utf8').replace(/\n$/, ''), scopes);
+      } else if (action === 'sign') {
+        pending.push({
+          repository: repo, digest, file, payload, sig, signer,
+        });
       }
-      const signature = fs.readFileSync(sig, 'utf8').replace(/\n$/, '');
-      checkApproval(repo, signer, payload, signature);
-      approvals.push({ signer, payload, signature, sig });
     }
-    if (action !== 'sign' && !verifyImage(repo, digest, [approvals]).candidates.some((c) => c.version === version)) {
+    entries.push({
+      repo, digest, name, file, payload, registry, checkTag,
+    });
+  }
+  if (pending.length) {
+    if (!signMissing) { throw new Error('Image approvals are missing and no image signing key was given'); }
+    await signMissing(pending);
+  }
+  const matrix = [];
+  for (const {
+    repo, digest, name, file, payload, registry, checkTag,
+  } of entries) {
+    const image = `docker.io/${repo}@${digest}`;
+    const approvals = [];
+    for (const signer of ids) {
+      const sig = path.join(dir, `image-${name}.${signer}.cosig`);
+      const signature = fs.readFileSync(sig, 'utf8').replace(/\n$/, '');
+      checkApproval(repo, signer, payload, signature, scopes);
+      approvals.push({
+        signer, payload, signature, sig,
+      });
+    }
+    if (action !== 'sign' && !verifyImage(repo, digest, [approvals], scopes).candidates.some((c) => c.version === version)) {
       throw new Error('Insufficient distinct image approvals');
     }
     if (['attach', 'readback'].includes(action)) {
       await reconcile(repo, digest, version, approvals, {
+        scopes,
         write: action === 'attach',
         readPairs: async () => {
           try { return await registry.signatures(digest); } catch (error) {
@@ -89,7 +198,7 @@ export async function images(dir, version, action, ids, selected, expected) {
         verifyCosign: ({ signer, key }) => {
           const pub = path.join(dir, `image-${name}.${signer}.pub`);
           fs.writeFileSync(pub, key.export({ type: 'spki', format: 'pem' }));
-          run(process.env.COSIGN, ['verify', '--key', pub, '-a', `version=${version}`, image]);
+          run(process.env.COSIGN, cosignVerifyArgs(pub, version, image));
         },
       });
       await checkTag();
@@ -125,9 +234,29 @@ function checkPackages(dir) {
 }
 
 if (import.meta.main) {
-  const [action, dir, version, signerIds, repo, digest] = process.argv.slice(2);
+  const [action, dir, version, signerIds, ...rest] = process.argv.slice(2);
   if (!['sign', 'plan', 'attach', 'readback'].includes(action)) { throw new Error('Invalid image approval mode'); }
-  if (action === 'sign') { checkPackages(dir); }
-  const matrix = await images(dir, version, action, JSON.parse(signerIds), repo, digest);
+  let options = {};
+  let [repo, digest] = rest;
+  if (action === 'sign') {
+    [repo, digest] = [];
+    const [mode, extra] = rest;
+    const ids = JSON.parse(signerIds);
+    if (extra !== undefined || (mode !== undefined && ids.length !== 1)) { throw new Error('Invalid image signing arguments'); }
+    if (mode?.startsWith('--image-key=')) {
+      // The passphrase is all of stdin, read before any check runs a child process.
+      const pem = fs.readFileSync(mode.slice('--image-key='.length), 'utf8');
+      const passphrase = fs.readFileSync(0);
+      // Zeroed by the signer, or here when nothing turned out to need signing.
+      process.on('exit', () => passphrase.fill(0));
+      options = { signMissing: async (pending) => signWithDiskKey(pem, passphrase, ids[0], pending) };
+    } else if (mode === '--image-piv') {
+      options = { signMissing: async (pending) => signWithPiv(ids[0], pending) };
+    } else if (mode !== undefined) {
+      throw new Error('Invalid image signing mode');
+    }
+    checkPackages(dir);
+  }
+  const matrix = await images(dir, version, action, JSON.parse(signerIds), repo, digest, options);
   if (action === 'plan') { process.stdout.write(JSON.stringify({ include: matrix })); }
 }

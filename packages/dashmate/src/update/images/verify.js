@@ -1,6 +1,9 @@
 import { verify } from 'node:crypto';
 import { SCOPED_REPOSITORIES } from './scopes.js';
 
+// The one digest image signatures are made and checked with. Nothing in a payload,
+// a signature or a source selects another.
+export const IMAGE_SIGNATURE_DIGEST = 'sha384';
 export const DIGEST = /^sha256:[0-9a-f]{64}$/;
 export const VERSION = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})(-(rc|beta|alpha|dev)\.(0|[1-9]\d{0,8}))?$/;
 export const MAX_PAIRS = 32;
@@ -71,7 +74,7 @@ export function verifyImage(repository, digest, sources, scopes = SCOPED_REPOSIT
     const proofs = new Set();
     for (const signature of signatures) {
       for (const { id, key } of scope.trusted) {
-        if (!ids.has(id) && verify('sha256', payload, key, decodeSignature(signature))) {
+        if (!ids.has(id) && verify(IMAGE_SIGNATURE_DIGEST, payload, key, decodeSignature(signature))) {
           ids.add(id);
           proofs.add(signature);
         }

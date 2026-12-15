@@ -1,5 +1,32 @@
 import { createPublicKey } from 'node:crypto';
 
+// The DER SubjectPublicKeyInfo of every image key starts with these bytes: an EC key
+// on secp384r1 with its point uncompressed. Node also reads compressed, hybrid and
+// explicit-parameter encodings of one point as secp384r1 and exports each
+// differently, so only this one encoding is accepted, and the SPKI then
+// identifies one key.
+const P384_SPKI_PREFIX = Buffer.from('3076301006072a8648ce3d020106052b8104002203620004', 'hex');
+const P384_SPKI_LENGTH = 120;
+
+/**
+ * The fingerprint of an image key: its SPKI as hex. Throws unless it is an
+ * uncompressed ECDSA P-384 public key, since crypto.verify would otherwise
+ * verify with an RSA or a P-256 key just the same.
+ *
+ * @param {KeyObject} key
+ * @return {string}
+ */
+export function imageKeyFingerprint(key) {
+  const spki = key.type === 'public' && key.asymmetricKeyType === 'ec'
+    && key.asymmetricKeyDetails.namedCurve === 'secp384r1'
+    ? key.export({ format: 'der', type: 'spki' })
+    : null;
+  if (spki?.length !== P384_SPKI_LENGTH || !spki.subarray(0, P384_SPKI_PREFIX.length).equals(P384_SPKI_PREFIX)) {
+    throw new Error('Expected an uncompressed ECDSA P-384 public key');
+  }
+  return spki.toString('hex');
+}
+
 export const PLATFORM_COSIGN_SIGNERS = Object.freeze([]);
 export const CORE_COSIGN_SIGNERS = Object.freeze([{
   id: 'pasta',
@@ -7,8 +34,9 @@ export const CORE_COSIGN_SIGNERS = Object.freeze([{
     file: 'dashd.pub',
     primary: '29590362EC878A81FD3C202B52527BEDABE87984',
     pem: `-----BEGIN PUBLIC KEY-----
-MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE+qodyhPDFLYpj78mNYH0kNcUsS4k
-9X0XX1N1dNMl3ByozB10F17bZBG+MiUgONooUy4kEJG2/KqkfiwxbDPFWw==
+MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEcI5Fd9vw8blZC2u9SAz9n464WrzEn32d
+YZQ1pz2Mhd2w2jUeI2TKoGRq1fJd873vNR09S/f7McAy58S3fah4JehFVzTUmCF0
+Dg1E5AJtjhrwzTnxQ3bxC+l8cyF4Xc85
 -----END PUBLIC KEY-----
 `,
   }],
@@ -44,10 +72,7 @@ export function compileScopes(scopes, allowUnpopulated = false) {
       ids.add(id);
       for (const { pem } of keys) {
         const key = createPublicKey(pem);
-        if (key.asymmetricKeyType !== 'ec' || key.asymmetricKeyDetails.namedCurve !== 'prime256v1') {
-          throw new Error('Expected an ECDSA P-256 public key');
-        }
-        const fingerprint = key.export({ format: 'der', type: 'spki' }).toString('hex');
+        const fingerprint = imageKeyFingerprint(key);
         if (keysSeen.has(fingerprint)) { throw new Error('Duplicate image key'); }
         keysSeen.add(fingerprint);
         trusted.push({ id, key, fingerprint });

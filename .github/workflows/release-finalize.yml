@@ -76,7 +76,7 @@ jobs:
           IMAGE_REPO: ${{ matrix.repository }}
           IMAGE_DIGEST: ${{ matrix.digest }}
         run: |
-          export COSIGN="$(python3 scripts/release/cosign_binary.py "$RUNNER_TEMP" verify)"
+          export COSIGN="$(python3 scripts/release/cosign_binary.py "$RUNNER_TEMP")"
           python3 scripts/release/finalize_dashmate.py
 
   finalize:
@@ -96,5 +96,5 @@ jobs:
           node-version: '24.14.1'
       - name: Recheck registry evidence and publish the compatibility signature
         run: |
-          export COSIGN="$(python3 scripts/release/cosign_binary.py "$RUNNER_TEMP" verify)"
+          export COSIGN="$(python3 scripts/release/cosign_binary.py "$RUNNER_TEMP")"
           python3 scripts/release/finalize_dashmate.py

@@ -2,14 +2,16 @@
 
 set -euo pipefail
 
-cmd_usage="Usage: scripts/release/sign_dashmate_checksums.sh --tag=<tag> --key=<fingerprint> --commit=<sha> --slh-key=<encrypted-pem> [--upload]
+cmd_usage="Usage: scripts/release/sign_dashmate_checksums.sh --tag=<tag> --key=<fingerprint> --commit=<sha> --slh-key=<encrypted-pem> (--image-key=<encrypted-pem> | --image-piv) [--upload]
 
 Signs the SHA256SUMS of a published release with a maintainer's OpenPGP and SLH-DSA keys. It first checks
 that the release workflow made the file from the given commit, that the dashmate jobs of its runs
 are done (the SDK builds may still run), and that the file is exactly the list of the dashmate
 packages the release serves, downloaded into a new empty directory.
 
-The Linux signing host needs the signer's enrolled PIV token in its signature slot. Image signatures are recorded in Rekor.
+Each first-party image is signed with the signer's enrolled ECDSA P-384 image key, either an encrypted
+PKCS#8 key on disk (--image-key) or a YubiKey holding it in PIV slot 9C (--image-piv, which needs
+yubikey-manager on the signing host). Image signatures have no Rekor entry.
 Without --upload the signatures are made and verified, then discarded. With --upload every check runs again, the release is checked once
 more right before the upload, and the per-signer assets are attached and read back before finalization.
 
@@ -20,6 +22,9 @@ more right before the upload, and the per-signer assets are attached and read ba
   --commit=SHA               - full sha of the release PR's merge commit; the tag and the newest
                                release.yml run of the tag must both name it
   --slh-key=FILE             - encrypted SLH-DSA PKCS#8 private key
+  --image-key=FILE           - encrypted P-384 PKCS#8 image key; its passphrase is asked for
+                               only when an image approval is missing
+  --image-piv                - sign images with the YubiKey holding the image key in PIV slot 9C
   --upload                   - attach both approvals and dispatch finalization
   --repo=OWNER/NAME          - repository, default dashpay/platform
   -h          --help         - show help
@@ -40,6 +45,8 @@ usage_error() {
 TAG=""
 KEY=""
 SLH_KEY=""
+IMAGE_KEY=""
+IMAGE_PIV=false
 COMMIT=""
 UPLOAD=false
 REPO="dashpay/platform"
@@ -62,6 +69,12 @@ do
       ;;
     --commit=*)
       COMMIT="${i#*=}"
+      ;;
+    --image-key=*)
+      IMAGE_KEY="${i#*=}"
+      ;;
+    --image-piv)
+      IMAGE_PIV=true
       ;;
     --upload)
       UPLOAD=true
@@ -98,6 +111,16 @@ for tool in gh gpg gpgv node; do
   command -v "${tool}" > /dev/null || fail "${tool} is not installed"
 done
 [ -f "${SLH_KEY}" ] || usage_error "Pass the encrypted SLH-DSA key with --slh-key"
+if [ -n "${IMAGE_KEY}" ] && [ "${IMAGE_PIV}" = true ]; then
+  usage_error "Pass either --image-key or --image-piv, not both"
+elif [ "${IMAGE_PIV}" = true ]; then
+  IMAGE_MODE=--image-piv
+elif [ -n "${IMAGE_KEY}" ]; then
+  [ -f "${IMAGE_KEY}" ] || usage_error "--image-key must name the encrypted image key file, got '${IMAGE_KEY}'"
+  IMAGE_MODE="--image-key=${IMAGE_KEY}"
+else
+  usage_error "Pass the image key with --image-key, or sign images on a YubiKey with --image-piv"
+fi
 node --input-type=module -e 'const [major, minor] = process.versions.node.split(".").map(Number); if (major < 24 || (major === 24 && minor < 8)) throw Error("Signing requires Node >=24.8.0")'
 SIGNER="$(node "${SCRIPT_DIR}/verify_dashmate_assets.mjs" signer "${KEY}")"
 GPGV="$(command -v gpgv)"
@@ -366,7 +389,7 @@ verify_remote() {
 }
 SIGNED="${WORK_DIR}/signed"
 verify_remote "${SIGNED}"
-bash "${SCRIPT_DIR}/sign_image_assets.sh" sign "${DIR}" "${TAG}" "${REPO}" "${SIGNER}"
+bash "${SCRIPT_DIR}/sign_image_assets.sh" sign "${DIR}" "${TAG}" "${REPO}" "${SIGNER}" "${IMAGE_MODE}"
 stem="SHA256SUMS.${SIGNER}"
 if [ ! -e "${SIGNED}/${stem}.asc" ]; then
   gpg --armor --detach-sign --digest-algo SHA512 --local-user "${KEY}" --output "${SIGNED}/${stem}.asc" "${SIGNED}/SHA256SUMS"

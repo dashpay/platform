@@ -403,8 +403,9 @@ class ReleaseFixture(unittest.TestCase):
         shutil.copytree(ROOT / 'packages/dashmate/src/update/images', package / 'src/update/images')
         shutil.copytree(ROOT / 'packages/dashmate/image-keys', package / 'image-keys')
         shutil.copy(ROOT / 'packages/dashmate/package.json', package)
-        # This suite exercises the package signing transaction independently from the PIV and registry.
-        (project / 'scripts/release/sign_image_assets.sh').write_text('exit 0\n')
+        # This suite exercises the package signing transaction independently from the image key and
+        # registry; the stub only records how it was called.
+        (project / 'scripts/release/sign_image_assets.sh').write_text('printf "sign_image_assets %s\\n" "$*" >> "$CALLS"\n')
         rings = package / 'release-keys'
         rings.mkdir()
         cls.script = project / 'scripts/release/sign_dashmate_checksums.sh'
@@ -440,7 +441,7 @@ class ReleaseFixture(unittest.TestCase):
             primary = signer['openpgp'][0]
             keyfile = package / 'image-keys' / (signer['id'] + '.pub')
             pem = subprocess.check_output(['node', '-e', 'process.stdout.write(require("node:crypto").generateKeyPairSync("ec",'
-                '{namedCurve:"prime256v1"}).publicKey.export({format:"pem", type:"spki"}))'], text=True)
+                '{namedCurve:"secp384r1"}).publicKey.export({format:"pem", type:"spki"}))'], text=True)
             keyfile.write_text(pem)
             subprocess.run(['gpg', '--batch', '--homedir', str(cls.keys), '--local-user', primary, '--armor',
                             '--detach-sign', '--', keyfile], check=True, capture_output=True)
@@ -527,7 +528,7 @@ class ReleaseFixture(unittest.TestCase):
                     state['logs'][str(CHECKSUMS_JOB)] = checksums_log((asset['id'], fields['digest'][7:]))
         (self.tmp / 'state.json').write_text(json.dumps(state))
 
-    def sign(self, *options, **env):
+    def sign(self, *options, image_mode=('--image-piv',), **env):
         # /bin/bash: maintainers on macOS may run it under Apple's bash 3.2.
         # A locale whose collation differs from C's, where the system has it.
         env = dict(os.environ, PATH=f"{self.tmp / 'bin'}{os.pathsep}{os.environ['PATH']}", LC_ALL='en_US.UTF-8',
@@ -538,7 +539,8 @@ class ReleaseFixture(unittest.TestCase):
         env['GNUPGHOME'] = str(self.keys)
         fingerprint = next((v[6:].replace(' ', '').upper() for v in options if v.startswith('--key=')), KEY)
         private = self.keys / (fingerprint + '.pem')
-        return subprocess.run(['/bin/bash', str(self.script), *options, '--slh-key=' + str(private if private.exists() else self.keys / (KEY + '.pem'))],
+        return subprocess.run(['/bin/bash', str(self.script), *options, *image_mode,
+                               '--slh-key=' + str(private if private.exists() else self.keys / (KEY + '.pem'))],
                               input='fixture\n', capture_output=True, text=True, env=env)
 
     def calls(self, tool=None):
@@ -662,6 +664,35 @@ class SignDashmateChecksumsTests(ReleaseFixture):
                 self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
                 self.assertIn('Error: ', result.stderr)
                 self.assertEqual(self.calls(), [])
+
+    def test_should_require_exactly_one_way_to_sign_images(self):
+        image_key = self.tmp / 'image.pem'
+        image_key.write_text('stands in for an encrypted image key\n')
+        cases = {
+            'neither an image key nor a token': ((), 'Pass the image key with --image-key'),
+            'both an image key and a token': ((f'--image-key={image_key}', '--image-piv'), 'not both'),
+            'an image key file that does not exist': ((f'--image-key={self.tmp / "missing.pem"}',),
+                                                      '--image-key must name the encrypted image key file'),
+        }
+        for case, (image_mode, message) in cases.items():
+            with self.subTest(case):
+                result = self.sign(f'--tag={TAG}', f'--key={KEY}', COMMIT, image_mode=image_mode)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn(message, result.stderr)
+                self.assertEqual(self.calls(), [])
+
+    def test_should_pass_the_chosen_image_signing_mode_to_the_image_signer(self):
+        image_key = self.tmp / 'image.pem'
+        image_key.write_text('stands in for an encrypted image key\n')
+        for image_mode in [(f'--image-key={image_key}',), ('--image-piv',)]:
+            with self.subTest(image_mode[0]):
+                (self.tmp / 'calls').unlink(missing_ok=True)
+                result = self.sign(f'--tag={TAG}', f'--key={KEY}', COMMIT, image_mode=image_mode)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                calls = self.calls('sign_image_assets')
+                self.assertEqual(len(calls), 1)
+                self.assertTrue(calls[0].startswith('sign_image_assets sign '))
+                self.assertTrue(calls[0].endswith(' ' + image_mode[0]), calls[0])
 
     def test_should_refuse_a_sha256sums_the_release_workflow_did_not_attach(self):
         cases = {

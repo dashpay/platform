@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict';
-import { generateKeyPairSync, sign } from 'node:crypto';
+import { createPublicKey, generateKeyPairSync, sign } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { firstParty, loadImageLock } from '../../../src/update/images/lock.js';
 import { compileScopes, IMAGE_SCOPES } from '../../../src/update/images/scopes.js';
-import { verifyImage } from '../../../src/update/images/verify.js';
+import { IMAGE_SIGNATURE_DIGEST, verifyImage } from '../../../src/update/images/verify.js';
 import { registryClient, sha256 } from '../../../src/update/images/registry.js';
 
 const repository = 'dashpay/drive';
 const digest = `sha256:${'1'.repeat(64)}`;
-const keys = [1, 2, 3].map(() => generateKeyPairSync('ec', { namedCurve: 'prime256v1' }));
+const keys = [1, 2, 3].map(() => generateKeyPairSync('ec', { namedCurve: 'secp384r1' }));
 const scope = {
   ...IMAGE_SCOPES[0],
   signers: keys.map(({ publicKey }, i) => ({
@@ -25,11 +29,30 @@ function statement(ref = repository, hash = digest, optional = { version: '1.2.3
     optional,
   });
 }
-function pair(raw, index) {
+function pair(raw, index, options = {}) {
   const payload = Buffer.from(raw);
-  return { payload, signature: sign('sha256', payload, keys[index].privateKey).toString('base64') };
+  const { digest: algorithm = 'sha384', dsaEncoding = 'der', mangle = (der) => der } = options;
+  const der = sign(algorithm, payload, { key: keys[index].privateKey, dsaEncoding });
+  return { payload, signature: mangle(der).toString('base64') };
 }
 const check = (pairs) => verifyImage(repository, digest, [pairs], scopes);
+const scopeWith = (publicKey) => ({
+  ...scope,
+  threshold: 1,
+  signers: [{ id: 'other', keys: [{ pem: publicKey.export({ type: 'spki', format: 'pem' }) }] }],
+});
+
+/**
+ * The SubjectPublicKeyInfo of a P-384 key with its point in compressed form: Node
+ * reads it as secp384r1 too, so only the encoding tells it from the canonical one.
+ */
+function compressedP384(publicKey) {
+  const spki = publicKey.export({ format: 'der', type: 'spki' });
+  const point = spki.subarray(spki.length - 97);
+  const compressed = Buffer.concat([Buffer.from([2 + (point[96] % 2)]), point.subarray(1, 49)]);
+  const der = Buffer.concat([Buffer.from('3046301006072a8648ce3d020106052b81040022033200', 'hex'), compressed]);
+  return createPublicKey({ key: der, format: 'der', type: 'spki' });
+}
 
 describe('image signatures', () => {
   for (const [name, raw] of [
@@ -76,24 +99,76 @@ describe('image signatures', () => {
     assert.equal(verifyImage('dashpay/dashd', digest, [[pair(statement('dashpay/dashd'), 0)]], scopes).candidates.length, 0);
     assert.throws(() => compileScopes([scope, { ...IMAGE_SCOPES[1], signers: scope.signers }]), /Duplicate image key/);
   });
-  it('should reject an RSA key at load', () => {
-    const { publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
-    assert.throws(() => compileScopes([{ ...scope,
-threshold: 1,
-signers: [{
-      id: 'rsa', keys: [{ pem: publicKey.export({ type: 'spki', format: 'pem' }) }],
-    }] }]), /P-256/);
+  // The same crypto.verify call would verify with any of these keys, so each is
+  // refused when the scopes load rather than when a signature arrives.
+  for (const [name, publicKey] of [
+    ['an RSA key', generateKeyPairSync('rsa', { modulusLength: 2048 }).publicKey],
+    ['a P-256 key', generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).publicKey],
+    ['a P-384 key in compressed form', compressedP384(keys[0].publicKey)],
+  ]) {
+    it(`should reject ${name} at load`, () => {
+      assert.throws(() => compileScopes([scopeWith(publicKey)]), /Expected an uncompressed ECDSA P-384 public key/);
+    });
+  }
+  it('should accept the canonical form of a key whose compressed form it refuses', () => {
+    assert.equal(compileScopes([scopeWith(keys[0].publicKey)]).get(repository).trusted.length, 1);
   });
+  it('should sign and verify image payloads with SHA-384', () => {
+    assert.equal(IMAGE_SIGNATURE_DIGEST, 'sha384');
+  });
+  // Each refused encoding is OpenSSL's verdict inside crypto.verify, so a Node or
+  // OpenSSL that loosens it breaks this test, not the threshold.
+  for (const [name, options] of [
+    ['a signature made over SHA-256', { digest: 'sha256' }],
+    ['a DER signature with a long-form length', {
+      mangle: (der) => Buffer.concat([Buffer.from([0x30, 0x81, der[1]]), der.subarray(2)]),
+    }],
+    ['a DER signature with a trailing byte', { mangle: (der) => Buffer.concat([der, Buffer.from([0])]) }],
+    ['a raw r||s signature', { dsaEncoding: 'ieee-p1363' }],
+  ]) {
+    it(`should count no signer for ${name}`, () => {
+      assert.deepEqual(check([pair(statement(), 0), pair(statement(), 1, options)]), { candidates: [], errors: [] });
+    });
+  }
+  // Core signed these in 2024 and 2025 with a P-256 key that is no longer pinned.
   const directory = new URL('../../fixtures/images/', import.meta.url);
   for (const file of fs.readdirSync(directory)) {
-    it(`should authenticate historical Core signature ${file.slice(0, 8)} and reject its absent version`, () => {
+    it(`should not authenticate retired P-256 Core signature ${file.slice(0, 8)}`, () => {
       const hash = `sha256:${file.slice(0, 64)}`;
       const payload = Buffer.from(statement('index.docker.io/dashpay/dashd', hash, null));
       const signature = fs.readFileSync(new URL(file, directory), 'utf8').trimEnd();
       const result = verifyImage('dashpay/dashd', hash, [[{ payload, signature }]]);
-      assert.deepEqual(result, { candidates: [], errors: ['Invalid signed image version'] });
+      assert.deepEqual(result, { candidates: [], errors: [] });
     });
   }
+  const live = new URL('../../fixtures/image-seed/', import.meta.url);
+  const liveDigest = 'sha256:89d7f16dc4f8b17ddf6b25b695d28adc15d51a8c95f30c670f1e0ffefd412e65';
+  it('should authenticate the live Core 24.0.6 signature under the pinned key', () => {
+    const payload = fs.readFileSync(new URL(`${liveDigest.slice(7)}.payload`, live));
+    const signature = fs.readFileSync(new URL(`${liveDigest.slice(7)}.cosig`, live), 'utf8');
+    const { candidates, errors } = verifyImage('dashpay/dashd', liveDigest, [[{ payload, signature }]]);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(candidates.map(({ version, signers }) => ({ version, signers })), [
+      { version: '24.0.6', signers: ['pasta'] },
+    ]);
+  });
+  it('should load the live Core 24.0.6 signature as the seed of a Debian package', () => {
+    const packageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dashmate-seed-'));
+    try {
+      const images = { core: { minimum: '24.0.6' } };
+      for (const [name, repo] of Object.entries(firstParty)) { images[name] = { ref: `${repo}:5.2.0`, digest }; }
+      fs.writeFileSync(path.join(packageDir, 'image-lock.json'), JSON.stringify({ version: 1, flavor: 'deb', images }));
+      const folder = path.join(packageDir, 'image-signatures/dashpay/dashd');
+      fs.mkdirSync(folder, { recursive: true });
+      for (const ext of ['payload', 'cosig']) {
+        fs.copyFileSync(new URL(`${liveDigest.slice(7)}.${ext}`, live), path.join(folder, `${liveDigest.slice(7)}.${ext}`));
+      }
+      const { seed } = loadImageLock(pathToFileURL(`${packageDir}/`));
+      assert.deepEqual([seed.digest, seed.version, seed.signers], [liveDigest, '24.0.6', ['pasta']]);
+    } finally {
+      fs.rmSync(packageDir, { recursive: true, force: true });
+    }
+  });
   const signed = pair(statement(), 0);
   const layer = {
     digest: sha256(signed.payload),

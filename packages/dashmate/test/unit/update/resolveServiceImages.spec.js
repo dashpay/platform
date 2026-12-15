@@ -13,7 +13,7 @@ import { verifyImage } from '../../../src/update/images/verify.js';
 
 const repository = 'dashpay/dashd';
 const hash = (n) => `sha256:${String(n).repeat(64)}`;
-const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'secp384r1' });
 const scope = {
   publisher: 'dashpay/dash',
   repositories: [repository],
@@ -30,7 +30,7 @@ function signed(version, digest) {
     },
     optional: { version },
   }));
-  const signature = sign('sha256', payload, privateKey).toString('base64');
+  const signature = sign('sha384', payload, privateKey).toString('base64');
   return verifyImage(repository, digest, [[{ payload, signature }]], scopes).candidates[0];
 }
 
@@ -182,7 +182,7 @@ imagePackage: loadImageLock(),
   });
   it('should discover the exact installed Platform release on a cold npm start and reuse it offline', async () => {
     const repo = 'dashpay/drive';
-    const second = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+    const second = generateKeyPairSync('ec', { namedCurve: 'secp384r1' });
     const trusted = compileScopes([{
       repositories: [repo],
       threshold: 2,
@@ -196,7 +196,7 @@ identity: { 'docker-reference': repo },
       },
       optional: { version: DASHMATE_VERSION },
     }));
-    const pairs = [privateKey, second.privateKey].map((key) => ({ payload, signature: sign('sha256', payload, key).toString('base64') }));
+    const pairs = [privateKey, second.privateKey].map((key) => ({ payload, signature: sign('sha384', payload, key).toString('base64') }));
     const { candidates } = verifyImage(repo, hash(4), [pairs], trusted);
     const options = { platform: { drive: { abci: { docker: { image: null } } } } };
     const config = { get: () => 'mainnet', getOptions: () => options, getStoredOptions: () => options };

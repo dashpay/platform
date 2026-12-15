@@ -180,8 +180,10 @@ Two distinct enrolled signers each approve the same manifest with their OpenPGP 
 Check that the tag still points to the merge commit from step 2. Wait for the `Release Dashmate checksums` job and native KAT records for both Debian architectures. Keep the release assets and their build run fixed while signing. Each maintainer runs the following command on the machine holding their own keys. The script checks the build receipt, the published package hashes and any existing approvals before signing.
 
 ```sh
-scripts/release/sign_dashmate_checksums.sh --tag=v<version> --key=<primary-fingerprint> --slh-key=<encrypted-pkcs8-file> --commit=<merge-commit>
+scripts/release/sign_dashmate_checksums.sh --tag=v<version> --key=<primary-fingerprint> --slh-key=<encrypted-pkcs8-file> --image-key=<encrypted-p384-pkcs8-file> --commit=<merge-commit>
 ```
+
+The same run signs the three first-party image payloads with the signer's enrolled ECDSA P-384 image key over SHA-384, with no Rekor entry: an encrypted key on disk with `--image-key`, or a YubiKey holding it in PIV slot 9C with `--image-piv` instead (needs `yubikey-manager`).
 
 With the user's approval, each signer repeats the command with `--upload`. It attaches `SHA256SUMS.<signer>.asc` and `SHA256SUMS.<signer>.slhdsa`, verifies the uploaded bytes and dispatches `release-finalize.yml`. Check the finalizer run after the second signer uploads. It verifies both hybrid approvals against the bound release and attaches the accepted publisher's existing signature as `SHA256SUMS.asc`. If a conflicting asset is reported, inspect the named asset and build before proceeding.
 

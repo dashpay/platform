@@ -3,18 +3,21 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { generateKeyPairSync, sign } from 'node:crypto';
+import { generateKeyPairSync, sign, verify } from 'node:crypto';
 import { compareVersion, checkEntries, payloadFor, predecessor, resolveReleaseSeed, seedTrack, selectSeed, verifyPredecessorSeed } from '../../../scripts/release/image_lock.mjs';
-import { images, reconcile } from '../../../scripts/release/image_approvals.mjs';
+import {
+  checkApproval, cosignVerifyArgs, images, reconcile, signWithDiskKey, signWithPiv,
+} from '../../../scripts/release/image_approvals.mjs';
+import { firstParty } from '../../../packages/dashmate/src/update/images/lock.js';
 
 const repository = 'dashpay/drive';
 const digest = `sha256:${'1'.repeat(64)}`;
 const version = '5.2.5';
 const payload = payloadFor(repository, digest, version);
-const pairs = ['first', 'second'].map((id) => ({ id, ...generateKeyPairSync('ec', { namedCurve: 'prime256v1' }) }));
+const pairs = ['first', 'second'].map((id) => ({ id, ...generateKeyPairSync('ec', { namedCurve: 'secp384r1' }) }));
 const scopes = new Map([[repository, { threshold: 2, trusted: pairs.map(({ id, publicKey: key }) => ({ id, key })) }]]);
 const approvals = pairs.map(({ id: signer, privateKey }) => ({
-  signer, payload, signature: sign('sha256', payload, privateKey).toString('base64'),
+  signer, payload, signature: sign('sha384', payload, privateKey).toString('base64'),
 }));
 
 test('patch and backport select the predecessor Core minor while a new minor follows the default', () => {
@@ -73,9 +76,9 @@ test('two finalizer runs in the workflow concurrency group retain each approved 
   const workflow = fs.readFileSync(new URL('../../workflows/release-finalize.yml', import.meta.url), 'utf8');
   const attachJob = workflow.split('\n  attach:\n')[1].split('\n  finalize:\n')[0];
   assert.match(attachJob, /concurrency:\n +group: dashmate-cosign-\$\{\{ matrix\.repository \}\}-\$\{\{ matrix\.digest \}\}\n +cancel-in-progress: false/);
-  const third = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const third = generateKeyPairSync('ec', { namedCurve: 'secp384r1' });
   const trusted = [...scopes.get(repository).trusted, { id: 'third', key: third.publicKey }];
-  const approval = { signer: 'third', payload, signature: sign('sha256', payload, third.privateKey).toString('base64') };
+  const approval = { signer: 'third', payload, signature: sign('sha384', payload, third.privateKey).toString('base64') };
   let stored = [];
   const fixture = {
     scopes: new Map([[repository, { threshold: 2, trusted }]]),
@@ -104,7 +107,7 @@ test('a removed Core key still identifies the predecessor track but cannot appro
     critical: { type: 'cosign container image signature', identity: { 'docker-reference': core }, image: { 'docker-manifest-digest': digest } },
     optional: { version: '24.0.6' },
   }));
-  const pair = { payload: raw, signature: sign('sha256', raw, pairs[0].privateKey).toString('base64') };
+  const pair = { payload: raw, signature: sign('sha384', raw, pairs[0].privateKey).toString('base64') };
   const current = new Map([[core, { threshold: 1, trusted: [{ id: 'core', key: pairs[1].publicKey }] }]]);
   const prior = verifyPredecessorSeed(digest, pair, current, () => pairs[0].publicKey.export({ type: 'spki', format: 'pem' }));
   assert.equal(prior.version, '24.0.6');
@@ -133,4 +136,186 @@ test('interrupted attachment resumes by exact pair and repeated attachment prese
   assert.equal(stored.length, 2);
   await assert.rejects(reconcile(repository, digest, version, approvals.slice(0, 1), services), /Insufficient/);
   await assert.rejects(reconcile(repository, digest, '5.2.6', approvals, services), /Insufficient/);
+});
+
+// Every first-party repository in one scope with the two fixture signers, as the
+// release scopes will hold them once Platform signers are enrolled.
+const releaseScopes = new Map(Object.values(firstParty).map((repo) => [repo, scopes.get(repository)]));
+const passphrase = () => Buffer.from('fixture passphrase');
+const encrypted = (privateKey, secret = 'fixture passphrase') => privateKey.export({
+  type: 'pkcs8', format: 'pem', cipher: 'aes-256-cbc', passphrase: secret,
+});
+
+/**
+ * A release directory as the signing script downloads it: a Debian lock naming
+ * the three first-party images and the payload of each.
+ */
+function releaseDirectory() {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dashmate-image-sign-'));
+  const entries = {};
+  const missing = [];
+  for (const [service, repo] of Object.entries(firstParty)) {
+    const name = repo.split('/')[1];
+    const imageDigest = `sha256:${String(missing.length + 3).repeat(64)}`;
+    entries[service] = { ref: `${repo}:${version}`, digest: imageDigest };
+    const file = path.join(directory, `image-${name}.payload`);
+    fs.writeFileSync(file, payloadFor(repo, imageDigest, version));
+    missing.push({
+      repository: repo, digest: imageDigest, file, payload: fs.readFileSync(file), sig: path.join(directory, `image-${name}.first.cosig`),
+    });
+  }
+  fs.writeFileSync(path.join(directory, 'image-lock.json'), JSON.stringify({ flavor: 'deb', images: entries }));
+  const registry = async (repo) => ({
+    manifest: async (tag) => {
+      assert.equal(tag, version);
+      return { digest: entries[Object.keys(firstParty).find((service) => firstParty[service] === repo)].digest };
+    },
+  });
+  return { directory, missing, registry };
+}
+
+test('a disk key signs every missing image payload with ECDSA P-384 over SHA-384', () => {
+  const { directory, missing } = releaseDirectory();
+  try {
+    const secret = passphrase();
+    signWithDiskKey(encrypted(pairs[0].privateKey), secret, 'first', missing, releaseScopes);
+    assert.ok(secret.every((byte) => byte === 0), 'the passphrase buffer is zeroed');
+    for (const { repository: repo, payload: bytes, sig } of missing) {
+      const signature = fs.readFileSync(sig, 'utf8');
+      assert.doesNotMatch(signature, /\n/);
+      assert.equal(fs.statSync(sig).mode & 0o777, 0o600);
+      assert.ok(verify('sha384', bytes, pairs[0].publicKey, Buffer.from(signature, 'base64')));
+      assert.ok(checkApproval(repo, 'first', bytes, signature, releaseScopes));
+    }
+  } finally {
+    fs.rmSync(directory, { recursive: true });
+  }
+});
+
+test('a disk key is refused unless it is an encrypted, enrolled P-384 key of the signer', () => {
+  const p256 = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const stranger = generateKeyPairSync('ec', { namedCurve: 'secp384r1' });
+  for (const [name, pem, signer, error] of [
+    ['an unencrypted key', pairs[0].privateKey.export({ type: 'pkcs8', format: 'pem' }), 'first', /encrypted PKCS#8/],
+    ['a P-256 key', encrypted(p256.privateKey), 'first', /P-384/],
+    ['an unenrolled key', encrypted(stranger.privateKey), 'first', /Unenrolled image key/],
+    ["another signer's key", encrypted(pairs[1].privateKey), 'first', /Unenrolled image key/],
+  ]) {
+    const { directory, missing } = releaseDirectory();
+    try {
+      const secret = passphrase();
+      assert.throws(() => signWithDiskKey(pem, secret, signer, missing, releaseScopes), error, name);
+      assert.ok(secret.every((byte) => byte === 0), `${name}: the passphrase buffer is zeroed`);
+      assert.deepEqual(missing.filter(({ sig }) => fs.existsSync(sig)), [], `${name}: nothing is written`);
+    } finally {
+      fs.rmSync(directory, { recursive: true });
+    }
+  }
+});
+
+test('a disk key with the wrong passphrase signs nothing', () => {
+  const { directory, missing } = releaseDirectory();
+  try {
+    assert.throws(() => signWithDiskKey(encrypted(pairs[0].privateKey, 'other'), passphrase(), 'first', missing, releaseScopes));
+    assert.deepEqual(missing.filter(({ sig }) => fs.existsSync(sig)), []);
+  } finally {
+    fs.rmSync(directory, { recursive: true });
+  }
+});
+
+test('signing reuses an approval already on the release and signs only the missing ones', async () => {
+  const { directory, missing, registry } = releaseDirectory();
+  try {
+    const existing = sign('sha384', missing[0].payload, pairs[0].privateKey).toString('base64');
+    fs.writeFileSync(missing[0].sig, existing);
+    let asked;
+    const signMissing = async (pending) => {
+      asked = pending.map(({ repository: repo, sig }) => ({ repo, sig }));
+      signWithDiskKey(encrypted(pairs[0].privateKey), passphrase(), 'first', pending, releaseScopes);
+    };
+    await images(directory, version, 'sign', ['first'], undefined, undefined, { registry, scopes: releaseScopes, signMissing });
+    assert.deepEqual(asked, missing.slice(1).map(({ repository: repo, sig }) => ({ repo, sig })));
+    assert.equal(fs.readFileSync(missing[0].sig, 'utf8'), existing);
+    let called = false;
+    await images(directory, version, 'sign', ['first'], undefined, undefined, {
+      registry, scopes: releaseScopes, signMissing: async () => { called = true; },
+    });
+    assert.equal(called, false, 'a complete set of approvals is not signed again');
+  } finally {
+    fs.rmSync(directory, { recursive: true });
+  }
+});
+
+test('signing refuses an approval on the release that does not verify', async () => {
+  const { directory, missing, registry } = releaseDirectory();
+  try {
+    fs.writeFileSync(missing[0].sig, sign('sha256', missing[0].payload, pairs[0].privateKey).toString('base64'));
+    await assert.rejects(images(directory, version, 'sign', ['first'], undefined, undefined, {
+      registry, scopes: releaseScopes, signMissing: async (pending) => signWithDiskKey(encrypted(pairs[0].privateKey), passphrase(), 'first', pending, releaseScopes),
+    }), /Invalid image approval/);
+  } finally {
+    fs.rmSync(directory, { recursive: true });
+  }
+});
+
+/**
+ * A stand-in for the Python of yubikey-manager running piv_sign.py: it records
+ * its arguments and the key files, which are removed once it returns, and signs
+ * each payload as the token would, with SHA-384, or with the digest given.
+ */
+function fakePivPython(bin, privateKey, algorithm = 'sha384') {
+  const python = path.join(bin, 'python');
+  fs.writeFileSync(python, `#!${process.execPath}
+const fs = require('node:fs');
+const crypto = require('node:crypto');
+const args = process.argv.slice(2);
+const keys = args.flatMap((arg, i) => (args[i - 1] === '--key' ? [fs.readFileSync(arg, 'utf8')] : []));
+fs.writeFileSync(${JSON.stringify(path.join(bin, 'calls.json'))}, JSON.stringify({ args, keys }));
+const pairs = args.slice(2 + 2 * keys.length);
+for (let i = 0; i < pairs.length; i += 2) {
+  const signature = crypto.sign(${JSON.stringify(algorithm)}, fs.readFileSync(pairs[i]), ${JSON.stringify(privateKey.export({ type: 'pkcs8', format: 'pem' }))});
+  fs.writeFileSync(pairs[i + 1], signature.toString('base64'), { flag: 'wx' });
+}
+`, { mode: 0o700 });
+  return python;
+}
+
+test('a token signer gets the enrolled keys of the signer and every missing pair in one call', () => {
+  const { directory, missing } = releaseDirectory();
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'dashmate-piv-'));
+  try {
+    signWithPiv('first', missing, releaseScopes, fakePivPython(bin, pairs[0].privateKey));
+    const { args, keys } = JSON.parse(fs.readFileSync(path.join(bin, 'calls.json'), 'utf8'));
+    assert.equal(args[0], '-I');
+    assert.match(args[1], /piv_sign\.py$/);
+    assert.equal(args[2], '--key');
+    assert.deepEqual(keys, [pairs[0].publicKey.export({ type: 'spki', format: 'pem' })]);
+    assert.deepEqual(args.slice(4), missing.flatMap(({ file, sig }) => [file, sig]));
+    assert.equal(fs.existsSync(args[3]), false, 'the key files are removed');
+    for (const { repository: repo, payload: bytes, sig } of missing) {
+      assert.ok(checkApproval(repo, 'first', bytes, fs.readFileSync(sig, 'utf8'), releaseScopes));
+    }
+  } finally {
+    fs.rmSync(directory, { recursive: true });
+    fs.rmSync(bin, { recursive: true });
+  }
+});
+
+test('a token signature that nodes would not accept is refused', () => {
+  const { directory, missing } = releaseDirectory();
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'dashmate-piv-'));
+  try {
+    assert.throws(() => signWithPiv('first', missing, releaseScopes, fakePivPython(bin, pairs[0].privateKey, 'sha256')),
+      /Invalid image approval/);
+  } finally {
+    fs.rmSync(directory, { recursive: true });
+    fs.rmSync(bin, { recursive: true });
+  }
+});
+
+test('the finalizer verifies with Cosign by SHA-384 and without a transparency log', () => {
+  assert.deepEqual(cosignVerifyArgs('key.pub', version, 'docker.io/dashpay/drive@sha256:1'), [
+    'verify', '--key', 'key.pub', '--signature-digest-algorithm', 'sha384', '--insecure-ignore-tlog=true',
+    '-a', `version=${version}`, 'docker.io/dashpay/drive@sha256:1',
+  ]);
 });
