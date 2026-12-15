@@ -1214,16 +1214,8 @@ impl platform_wallet::KeyExchangeWriterCryptoProvider for ResolverContactCryptoP
         key: &dpp::identity::IdentityPublicKey,
         message: &[u8; 32],
     ) -> Result<platform_wallet::KeyExchangeSignature, platform_wallet::PlatformWalletError> {
-        use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
         use platform_wallet::KeyExchangeSignature;
-        // The wallet's identity keys are derived at their key id in the
-        // hardened tree.
-        match self.signer.sign_key_exchange(
-            identity_index,
-            key.id(),
-            key.data().as_slice(),
-            message,
-        ) {
+        match self.signer.sign_key_exchange(identity_index, key, message) {
             Ok(signature) => Ok(KeyExchangeSignature::Signature(signature)),
             Err(MnemonicResolverSignerError::KeyNotHeld(_)) => Ok(KeyExchangeSignature::KeyNotHeld),
             Err(error) => Err(private_document_signer_error(error)),

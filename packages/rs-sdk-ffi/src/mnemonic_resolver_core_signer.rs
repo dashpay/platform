@@ -58,8 +58,9 @@
 
 use async_trait::async_trait;
 use dash_sdk::dpp::data_contract::DataContract;
+use dash_sdk::dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dash_sdk::dpp::identity::identity_public_key::hardened_derivation::derive_seed_tree_identity_private_key;
-use dash_sdk::dpp::identity::{Identity, KeyID, KeyType};
+use dash_sdk::dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType};
 use dash_sdk::dpp::platform_value::BinaryData;
 use dash_sdk::dpp::prelude::Identifier;
 use dash_sdk::dpp::util::ml_kem_768_ecdh_p384;
@@ -67,7 +68,7 @@ use dash_sdk::dpp::version::PlatformVersion;
 use dash_sdk::platform::dashpay::{
     seal_private_contact_request, PrivateContactRequest, PrivateContactRequestSender,
 };
-use dash_sdk::platform::identity_keys::sender_recovery_path;
+use dash_sdk::platform::identity_keys::{sender_recovery_path, sign_with_seed_identity_key};
 use dash_sdk::platform::private_document_entries::PrivateDocumentEntries;
 use dash_sdk::platform::private_document_scan::{PrivateDocumentScan, PrivateDocumentScanKeys};
 use dash_sdk::platform::private_document_seal::{
@@ -698,59 +699,32 @@ impl MnemonicResolverCoreSigner {
 
     /// `message`, the 32 bytes a key exchange's initiator signs
     /// (`platform_encryption::key_exchange_signing_message`), signed in-process with the
-    /// private key of the identity's `ML_DSA_65_ECDSA_P384` key at `identity_index`,
-    /// `key_index`: the 80 bytes the seed derives in the hardened tree, signed as dpp signs
-    /// data with a key of the type (`KeyType::sign_with_private_key`, both halves, 3,405
-    /// bytes). The private key is wiped before this returns; only the signature crosses the
-    /// boundary.
+    /// private key of `key`, a key of the identity at `identity_index`. Whether the seed
+    /// holds the key, and the signature, are the SDK's
+    /// (`dash_sdk::platform::identity_keys::sign_with_seed_identity_key`): this resolves the
+    /// seed and translates the answer, and decides nothing itself. The private key is wiped
+    /// before this returns; only the signature crosses the boundary.
     ///
-    /// `expected_public_key` is the data of the key the identity registered under
-    /// `key_index`. The derived private key must be that key's, as dpp's ownership check
-    /// decides (`KeyType::private_key_matches_public_key_data`), before anything is signed. A
-    /// key the seed does not derive there is [`MnemonicResolverSignerError::KeyNotHeld`], as
-    /// for [`Self::key_exchange_shared_secret`].
+    /// A key the SDK says the seed does not hold is
+    /// [`MnemonicResolverSignerError::KeyNotHeld`], as for
+    /// [`Self::key_exchange_shared_secret`]; any failure of the SDK's is
+    /// [`MnemonicResolverSignerError::KeyExchangeSignature`].
     pub fn sign_key_exchange(
         &self,
         identity_index: u32,
-        key_index: u32,
-        expected_public_key: &[u8],
+        key: &IdentityPublicKey,
         message: &[u8; 32],
     ) -> Result<Vec<u8>, MnemonicResolverSignerError> {
-        const KEY_TYPE: KeyType = KeyType::ML_DSA_65_ECDSA_P384;
-        // A key id the hardened tree has no child for is a key no seed derives: not held, as
-        // any other key registered from another source, so a caller tries its next key.
-        if ChildIndex::new(key_index).is_err() {
-            return Err(MnemonicResolverSignerError::KeyNotHeld(format!(
-                "no seed derives an identity key at key id {key_index}: a hardened index is \
-                 below 2^31"
-            )));
-        }
         self.resolve_seed(|seed| {
-            let private_key = derive_seed_tree_identity_private_key(
-                seed,
-                self.network,
-                KEY_TYPE,
-                identity_index,
-                key_index,
-            )
-            .map_err(|e| MnemonicResolverSignerError::DerivationFailed(e.to_string()))?;
-            if !KEY_TYPE
-                .private_key_matches_public_key_data(
-                    expected_public_key,
-                    private_key.as_slice(),
-                    self.network,
-                )
-                .unwrap_or(false)
-            {
-                return Err(MnemonicResolverSignerError::KeyNotHeld(format!(
-                    "the seed derives another ML_DSA_65_ECDSA_P384 key at identity \
-                     {identity_index} key {key_index} than the one the identity registered \
-                     there"
-                )));
-            }
-            KEY_TYPE
-                .sign_with_private_key(private_key.as_slice(), message)
-                .map_err(|e| MnemonicResolverSignerError::KeyExchangeSignature(e.to_string()))
+            sign_with_seed_identity_key(seed, self.network, identity_index, key, message)
+                .map_err(|e| MnemonicResolverSignerError::KeyExchangeSignature(e.to_string()))?
+                .ok_or_else(|| {
+                    MnemonicResolverSignerError::KeyNotHeld(format!(
+                        "the seed does not hold key {} of the identity at index \
+                         {identity_index}",
+                        key.id()
+                    ))
+                })
         })
     }
 
@@ -1099,6 +1073,8 @@ mod tests {
         dash_sdk_mnemonic_resolver_create, dash_sdk_mnemonic_resolver_create_with_passphrase,
         dash_sdk_mnemonic_resolver_destroy, mnemonic_resolver_result,
     };
+    use dash_sdk::dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+    use dash_sdk::dpp::identity::{Purpose, SecurityLevel};
     use dash_sdk::dpp::util::ml_dsa_65_ecdsa_p384;
     use std::ffi::c_void;
     use std::os::raw::c_char;
@@ -1522,10 +1498,23 @@ mod tests {
                 .public_key_data_from_private_key_slice(&private_key, Network::Testnet)
                 .expect("its public key")
         };
+        // The key as an identity registers it for its key exchanges, at key id `key_id`
+        let registered_at = |key_id: KeyID, data: &[u8]| {
+            IdentityPublicKey::V0(IdentityPublicKeyV0 {
+                id: key_id,
+                purpose: Purpose::AUTHENTICATION,
+                security_level: SecurityLevel::HIGH,
+                contract_bounds: None,
+                key_type: KeyType::ML_DSA_65_ECDSA_P384,
+                read_only: false,
+                data: BinaryData::new(data.to_vec()),
+                disabled_at: None,
+            })
+        };
         let registered = public_key(2, 5);
         let message = [0x4D; 32];
         let signature = signer
-            .sign_key_exchange(2, 5, &registered, &message)
+            .sign_key_exchange(2, &registered_at(5, &registered), &message)
             .expect("the signer signs");
         assert_eq!(
             signature.len(),
@@ -1568,16 +1557,32 @@ mod tests {
             .is_none());
 
         // Another key of the identity, the same key of another identity, and a key id the
-        // hardened tree has no child for: not signed, and not held, so a caller tries its next
+        // hardened tree has no child for: the SDK says the seed does not hold them, so nothing
+        // is signed and a caller tries its next key
         for (identity_index, key_index) in [(2, 6), (3, 5), (2, 1 << 31)] {
             let refusal = signer
-                .sign_key_exchange(identity_index, key_index, &registered, &message)
+                .sign_key_exchange(
+                    identity_index,
+                    &registered_at(key_index, &registered),
+                    &message,
+                )
                 .expect_err("another slot's key is not the registered one");
             assert!(
                 matches!(refusal, MnemonicResolverSignerError::KeyNotHeld(_)),
                 "{refusal}"
             );
         }
+        // An identity index no seed derives at is a failure, not a key to pass over
+        let failure = signer
+            .sign_key_exchange(1 << 31, &registered_at(5, &registered), &message)
+            .expect_err("no identity at such an index");
+        assert!(
+            matches!(
+                failure,
+                MnemonicResolverSignerError::KeyExchangeSignature(_)
+            ),
+            "{failure}"
+        );
 
         unsafe { dash_sdk_mnemonic_resolver_destroy(resolver) };
     }

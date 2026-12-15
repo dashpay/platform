@@ -1901,10 +1901,11 @@ pub enum PlatformWalletError {
     /// keeps with that identity, whose keys it was read to judge. A key
     /// changed since would make an exchange its readers refuse, or hide one
     /// the pair already has. The node is behind, or the device clock is wrong.
-    /// Raised before anything is sealed or sent. Retryable.
+    /// Raised before anything is paid or sent, possibly once the entry is
+    /// signed and sealed: the proofs are checked again then. Retryable.
     #[error(
-        "Identity {identity} was proved at height {proved_at_height}: too old to write a key \
-         exchange from; nothing was signed or sent"
+        "Identity {identity} was proved at height {proved_at_height}: proof not fresh enough to \
+         write a key exchange from; nothing was sent"
     )]
     KeyExchangeProofStale {
         identity: Identifier,
