@@ -860,7 +860,9 @@ final class NewIdentityKeysTests: XCTestCase {
         addTeardownBlock { accounts.forEach { keychain.deleteKeyData(identifier: $0) } }
 
         let ownedPersister = IdentityKeyPersister(keychain: keychain, identityId: identityId)
-        let pendingPersister = IdentityKeyPersister(keychain: keychain)
+        // Bound as a function value, so the compiler pins the new identity's initializer.
+        let makePersister: (KeychainManager) -> IdentityKeyPersister = IdentityKeyPersister.init(keychain:)
+        let pendingPersister = makePersister(keychain)
         XCTAssertEqual(
             try persistKey(
                 ownedPersister,

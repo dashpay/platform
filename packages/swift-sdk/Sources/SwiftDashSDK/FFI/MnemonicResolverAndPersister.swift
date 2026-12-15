@@ -324,12 +324,24 @@ public final class IdentityKeyPersister: @unchecked Sendable {
     private let owner: String
     private var handlePtr: UnsafeMutablePointer<IdentityKeyPersisterHandle>?
 
+    /// A persister for a new identity's keys, whose identity id is not known
+    /// yet: each item's owner is `pending`, and the key is linked to its
+    /// identity by its public key once Platform accepted it.
+    ///
+    /// - Parameter keychain: Where the private keys are stored.
+    public convenience init(keychain: KeychainManager = .shared) {
+        self.init(keychain: keychain, identityId: nil)
+    }
+
+    /// A persister for the keys of an existing identity (its key exchange
+    /// keys): each item names `identityId`, Base58, as its owner, so removing
+    /// the identity from the device removes the keys.
+    ///
     /// - Parameters:
     ///   - keychain: Where the private keys are stored.
-    ///   - identityId: The identity the keys are for, when it exists (the
-    ///     key exchange keys of an existing identity); each item names it as
-    ///     its owner. `nil` for a new identity, whose items are `pending`.
-    public init(keychain: KeychainManager = .shared, identityId: Identifier? = nil) {
+    ///   - identityId: The identity the keys are for. `nil` is the same as
+    ///     ``init(keychain:)``: items owned by `pending`.
+    public init(keychain: KeychainManager = .shared, identityId: Identifier?) {
         self.keychain = keychain
         self.owner = identityId?.toBase58String() ?? "pending"
 
