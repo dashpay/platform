@@ -17329,7 +17329,10 @@ GPB_FINAL @interface SubscribeToStateTransitionsRequest_IdentityFilter : GPBMess
  * and that did not sign it. That is the recipient of an identity credit
  * transfer, and the identity of a top-up from an asset lock, from
  * addresses or from the shielded pool. Credits a transition does not name
- * an identity for, such as a document's sale proceeds, are not matched.
+ * the identity for are not matched: a document's or token's sale proceeds,
+ * and moderators-pot payouts (a claim of the moderators pot, and the
+ * settle a moderator's addition or removal triggers), whose recipients
+ * come from state. Neither is the initial balance of a created identity.
  **/
 @property(nonatomic, readwrite) SubscribeToStateTransitionsRequest_Role role;
 

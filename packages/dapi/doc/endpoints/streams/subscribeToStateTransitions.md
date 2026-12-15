@@ -99,8 +99,10 @@ Filters are evaluated against what a transition itself names, so:
   matching documents and subscribe to them by `$id`;
 - shielded senders and recipients are not public;
 - an identity filter sees only credits a transition names an identity for: the proceeds of a
-  document or token sale credit a seller the transition does not name, and a creation credits
-  an identity that did not exist before. Only a credit transfer says exactly what it credits:
+  document or token sale credit a seller the transition does not name, moderators-pot payouts
+  (a claim of the moderators pot, and the settle a moderator's addition or removal triggers)
+  credit a team that comes from state, and a creation credits an identity that did not exist
+  before. Only a credit transfer says exactly what it credits:
   a top-up does not carry its fee, nor, from an asset lock, what is left of the lock;
 - a transition that failed is never delivered, even one that was charged for. Such a transition
   can still change the balance of an address it names: the fee taken from an address input, or

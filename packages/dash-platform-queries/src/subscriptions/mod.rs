@@ -229,7 +229,10 @@ pub enum StateTransitionFilter {
     /// Transitions that credit one of these identities: an existing identity the transition
     /// credits and that did not sign it. That is the recipient of an identity credit transfer,
     /// and the identity of a top-up from an asset lock, from addresses or from the shielded
-    /// pool.
+    /// pool. Credits the transition does not name the identity for are not matched: a
+    /// document's or token's sale proceeds, and moderators-pot payouts (a claim of the
+    /// moderators pot, and the settle a moderator's addition or removal triggers), whose
+    /// recipients come from state. Neither is the initial balance of a created identity.
     IdentityRecipients(Vec<Identifier>),
 }
 

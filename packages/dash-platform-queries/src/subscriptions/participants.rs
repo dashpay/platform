@@ -102,13 +102,16 @@ pub(super) fn credited_identity(state_transition: &StateTransition) -> Option<Id
         StateTransition::IdentityCreate(_)
         | StateTransition::IdentityCreateFromAddresses(_)
         | StateTransition::IdentityCreateFromShieldedPool(_)
-        // Credits the claimant, which signs it.
+        // An owner-pot claim credits the claimant, which signs it. A moderators-pot claim
+        // also credits the other team members, which the transition does not name: they
+        // come from state.
         | StateTransition::ContractFeeClaim(_)
         // Debit the identity they name, or credit addresses or the shielded pool.
         | StateTransition::IdentityCreditWithdrawal(_)
         | StateTransition::IdentityCreditTransferToAddresses(_)
         | StateTransition::ShieldFromIdentity(_)
-        // A purchase credits the seller, which the batch does not name.
+        // A purchase credits the seller, and a moderator's addition or removal settles the
+        // moderators pot to the team; the batch names neither: they come from state.
         | StateTransition::Batch(_)
         | StateTransition::DataContractCreate(_)
         | StateTransition::DataContractUpdate(_)
@@ -125,6 +128,7 @@ pub(super) fn credited_identity(state_transition: &StateTransition) -> Option<Id
         | StateTransition::ShieldedTransfer(_)
         | StateTransition::ShieldedWithdrawal(_)
         | StateTransition::TokenShieldedTransferWithShieldedFee(_)
+        // A token purchase credits the seller, which the transition does not name.
         | StateTransition::TokenPurchaseFromShieldedPool(_)
         | StateTransition::TokenUnshieldWithShieldedFee(_)
         | StateTransition::PrivateDocumentCreateFromShieldedPool(_) => None,

@@ -9,6 +9,7 @@ use dapi_grpc::platform::v0::subscribe_to_state_transitions_request::{
     StateTransitionFilter as ProtoStateTransitionFilter, Version,
 };
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::document_type::action_fees::ContractFeePot;
 use dpp::data_contract::{DataContract, DataContractFactory};
 use dpp::platform_value::platform_value;
 use dpp::platform_value::string_encoding::Encoding;
@@ -47,6 +48,7 @@ use dpp::state_transition::identity_credit_transfer_to_addresses_transition::v0:
 use dpp::state_transition::identity_credit_transfer_to_addresses_transition::IdentityCreditTransferToAddressesTransition;
 use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
 use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
+use dpp::state_transition::identity_credit_withdrawal_transition::v0::IdentityCreditWithdrawalTransitionV0;
 use dpp::state_transition::identity_credit_withdrawal_transition::v1::IdentityCreditWithdrawalTransitionV1;
 use dpp::state_transition::identity_credit_withdrawal_transition::IdentityCreditWithdrawalTransition;
 use dpp::state_transition::identity_top_up_from_shielded_pool_transition::v0::IdentityTopUpFromShieldedPoolTransitionV0;
@@ -55,6 +57,8 @@ use dpp::state_transition::identity_topup_from_addresses_transition::v0::Identit
 use dpp::state_transition::identity_topup_from_addresses_transition::IdentityTopUpFromAddressesTransition;
 use dpp::state_transition::identity_topup_transition::v0::IdentityTopUpTransitionV0;
 use dpp::state_transition::identity_topup_transition::IdentityTopUpTransition;
+use dpp::state_transition::masternode_vote_transition::v0::MasternodeVoteTransitionV0;
+use dpp::state_transition::masternode_vote_transition::MasternodeVoteTransition;
 use dpp::state_transition::shield_from_asset_lock_transition::v0::ShieldFromAssetLockTransitionV0;
 use dpp::state_transition::shield_from_asset_lock_transition::v1::ShieldFromAssetLockTransitionV1;
 use dpp::state_transition::shield_from_asset_lock_transition::ShieldFromAssetLockTransition;
@@ -62,6 +66,8 @@ use dpp::state_transition::shield_from_identity_transition::v0::ShieldFromIdenti
 use dpp::state_transition::shield_from_identity_transition::ShieldFromIdentityTransition;
 use dpp::state_transition::shield_transition::v0::ShieldTransitionV0;
 use dpp::state_transition::shield_transition::ShieldTransition;
+use dpp::state_transition::token_purchase_from_shielded_pool_transition::v0::TokenPurchaseFromShieldedPoolTransitionV0;
+use dpp::state_transition::token_purchase_from_shielded_pool_transition::TokenPurchaseFromShieldedPoolTransition;
 use dpp::state_transition::unshield_transition::v0::UnshieldTransitionV0;
 use dpp::state_transition::unshield_transition::UnshieldTransition;
 use dpp::state_transition::StateTransition;
@@ -1231,8 +1237,9 @@ fn should_not_match_the_sender_of_a_credit_transfer_as_recipient() {
 }
 
 /// Variants that name an identity without crediting it as a recipient: a creation credits an
-/// identity that did not exist before, a fee claim credits the claimant that signs it, and the
-/// others debit the identity.
+/// identity that did not exist before, an owner-pot claim credits the claimant that signs it,
+/// and the others debit the identity or credit someone the transition does not name (a
+/// moderators-pot claim's team, a seller), so no identity they name is matched.
 #[test]
 fn should_not_match_identities_a_transition_does_not_credit_as_recipient() {
     let contract = contract();
@@ -1266,16 +1273,80 @@ fn should_not_match_identities_a_transition_does_not_credit_as_recipient() {
             ),
         ),
         (
-            "contract fee claim",
+            "identity create from addresses",
+            StateTransition::IdentityCreateFromAddresses(
+                IdentityCreateFromAddressesTransition::V0(
+                    IdentityCreateFromAddressesTransitionV0 {
+                        inputs: funded_by(&[address(1)]),
+                        ..Default::default()
+                    },
+                ),
+            ),
+        ),
+        (
+            "owner pot claim",
             StateTransition::ContractFeeClaim(ContractFeeClaimTransition::V0(
                 ContractFeeClaimTransitionV0 {
                     owner_id: identity,
+                    pot: ContractFeePot::Owner,
                     ..Default::default()
                 },
             )),
         ),
         (
-            "identity credit withdrawal",
+            "moderators pot claim",
+            StateTransition::ContractFeeClaim(ContractFeeClaimTransition::V0(
+                ContractFeeClaimTransitionV0 {
+                    owner_id: identity,
+                    pot: ContractFeePot::Moderators,
+                    ..Default::default()
+                },
+            )),
+        ),
+        (
+            "masternode vote",
+            StateTransition::MasternodeVote(MasternodeVoteTransition::V0(
+                MasternodeVoteTransitionV0 {
+                    pro_tx_hash: identity,
+                    voter_identity_id: identity,
+                    ..Default::default()
+                },
+            )),
+        ),
+        (
+            "identity credit withdrawal v0",
+            StateTransition::IdentityCreditWithdrawal(IdentityCreditWithdrawalTransition::V0(
+                IdentityCreditWithdrawalTransitionV0 {
+                    identity_id: identity,
+                    ..Default::default()
+                },
+            )),
+        ),
+        (
+            "token purchase from shielded pool",
+            StateTransition::TokenPurchaseFromShieldedPool(
+                TokenPurchaseFromShieldedPoolTransition::V0(
+                    TokenPurchaseFromShieldedPoolTransitionV0 {
+                        data_contract_id: identity,
+                        token_contract_position: 0,
+                        token_id: identity,
+                        token_count: 1,
+                        total_agreed_price: 1000,
+                        token_actions: vec![],
+                        token_anchor: [0; 32],
+                        token_proof: vec![],
+                        token_binding_signature: [0; 64],
+                        fee_actions: vec![],
+                        fee_anchor: [0; 32],
+                        fee_proof: vec![],
+                        fee_binding_signature: [0; 64],
+                        credit_amount: 1000,
+                    },
+                ),
+            ),
+        ),
+        (
+            "identity credit withdrawal v1",
             StateTransition::IdentityCreditWithdrawal(IdentityCreditWithdrawalTransition::V1(
                 IdentityCreditWithdrawalTransitionV1 {
                     identity_id: identity,
@@ -1311,6 +1382,10 @@ fn should_not_match_identities_a_transition_does_not_credit_as_recipient() {
                     signature: Default::default(),
                 },
             )),
+        ),
+        (
+            "document purchase by the identity",
+            batch(identity, vec![purchase_document(&contract, 1)]),
         ),
         (
             "document transfer to the identity",
@@ -1389,6 +1464,15 @@ fn should_reject_malformed_wire_identity_filters() {
         StateTransitionFilter::from_proto(0, wire(valid.clone(), ProtoRole::Recipient as i32))
             .is_ok()
     );
+    for (role, named) in [
+        (ProtoRole::Any, "got ANY (the default"),
+        (ProtoRole::Sender, "got SENDER"),
+    ] {
+        let error = StateTransitionFilter::from_proto(0, wire(valid.clone(), role as i32))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(named), "{error}");
+    }
     for role in [ProtoRole::Any as i32, ProtoRole::Sender as i32, 7] {
         assert!(
             matches!(

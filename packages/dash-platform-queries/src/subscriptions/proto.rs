@@ -268,10 +268,15 @@ fn identity_recipients_from_proto(
 ) -> Result<StateTransitionFilter, String> {
     match role_from_proto(filter.role)? {
         Role::Recipient => {}
-        role @ (Role::Any | Role::Sender) => {
-            return Err(format!(
-                "an identity filter takes the role RECIPIENT only, got {role:?}"
-            ))
+        Role::Any => {
+            return Err(
+                "an identity filter takes the role RECIPIENT only, got ANY (the default when \
+                 the role is left unset)"
+                    .to_string(),
+            )
+        }
+        Role::Sender => {
+            return Err("an identity filter takes the role RECIPIENT only, got SENDER".to_string())
         }
     }
     Ok(StateTransitionFilter::IdentityRecipients(
