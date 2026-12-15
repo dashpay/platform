@@ -2164,7 +2164,8 @@ impl PlatformWalletFFIResult {
             // (`NotSent`) and the message carry the refusal.
             | PlatformWalletError::KeyExchangeNoShieldedFunds { .. }
             | PlatformWalletError::KeyExchangeSendUnsupported
-            | PlatformWalletError::KeyExchangeSecretNotReopened { .. } => {
+            | PlatformWalletError::KeyExchangeSecretNotReopened { .. }
+            | PlatformWalletError::KeyExchangeSecretNotYetReopened { .. } => {
                 PlatformWalletFFIResultCode::ErrorUnknown
             }
             // Never reach this match: the two payment-class wrappers are

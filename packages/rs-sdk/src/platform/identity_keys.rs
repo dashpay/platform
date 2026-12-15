@@ -178,11 +178,8 @@ mod derivation {
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use dpp::identity::{Identity, IdentityPublicKey, KeyType};
     use dpp::key_wallet::bip32::{
-        ChildIndex, ChildNumber, DerivationPath, Error as Bip32Error, ExtendedPrivKey,
-        ExtendedPubKey, KeyDerivationType,
-    };
-    use dpp::key_wallet::dip9::{
-        DASH_COIN_TYPE, DASH_TESTNET_COIN_TYPE, FEATURE_PURPOSE, FEATURE_PURPOSE_IDENTITIES,
+        ChildIndex, DerivationPath, Error as Bip32Error, ExtendedPrivKey, ExtendedPubKey,
+        KeyDerivationType,
     };
     use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
     use dpp::util::ml_kem_768_ecdh_p384;
@@ -197,57 +194,32 @@ mod derivation {
     use crate::platform::Fetch;
     use crate::{Error, Sdk};
 
-    /// The identities feature's sub-feature 8 (`m/9'/coin_type'/5'/8'`), which a wallet's sender
-    /// recovery secrets for key exchanges are derived under, one per identity index
-    /// ([`sender_recovery_path`]): the next free one after the 0 to 7 DIP-9 and key-wallet give
-    /// the identities feature.
-    ///
-    /// It is a sub-feature of its own, so that the secret is no identity key and no child of
-    /// one. An identity key is derived at
-    /// `m/9'/coin_type'/5'/0'/key_type'/identity_index'/key_id'`, and a wallet exports the
-    /// private key of any slot there it is asked for; a secret derived in that subtree, or under
-    /// a key of it, would be handed out by such an export.
-    ///
-    /// The number is an ordinary one: sub-feature numbers as high as DIP-15's 65536 and 65537
-    /// belong to one dapp (DashPay), while the key exchange is a Platform system every dapp's
-    /// private documents go through. Named as key-wallet names its identities sub-features, so
-    /// that it can move there unchanged.
-    pub const FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_KEY_EXCHANGE_SENDER_RECOVERY: u32 = 8;
-
     /// The path of the sender recovery secret of the identity at `identity_index` on `network`:
     /// `m/9'/coin_type'/5'/8'/identity_index'`, every level hardened, the coin type 5 on
     /// mainnet and 1 on every other network, as DIP-9 gives it. The secret is the 32-byte
     /// private key at that path. It opens every key exchange the identity wrote, so it is as
     /// sensitive as the seed, and no public key of the path is published.
     ///
-    /// The one definition of the path: the wallet derives the secret here, and a signer that
-    /// holds the mnemonic answers for this path and no other.
+    /// key-wallet defines the path (`DerivationPath::key_exchange_sender_recovery_path`, under
+    /// the identities feature's sub-feature
+    /// `dip9::FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_KEY_EXCHANGE_SENDER_RECOVERY`, 8): a
+    /// sub-feature of its own, so the secret is no identity key and no child of one, which a
+    /// wallet's export of an identity key slot would hand out. The wallet derives the secret
+    /// here, and a signer that holds the mnemonic answers for this path and no other.
     /// [`Error::InvalidRequest`] for an identity index a hardened level cannot hold (2^31 or
     /// more).
     pub fn sender_recovery_path(
         network: Network,
         identity_index: u32,
     ) -> Result<DerivationPath, Error> {
-        let coin_type = match network {
-            Network::Mainnet => DASH_COIN_TYPE,
-            _ => DASH_TESTNET_COIN_TYPE,
-        };
-        [
-            FEATURE_PURPOSE,
-            coin_type,
-            FEATURE_PURPOSE_IDENTITIES,
-            FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_KEY_EXCHANGE_SENDER_RECOVERY,
-            identity_index,
-        ]
-        .into_iter()
-        .map(|index| ChildIndex::new(index).map(ChildNumber::Hardened))
-        .collect::<Result<Vec<ChildNumber>, Bip32Error>>()
-        .map(DerivationPath::from)
-        .map_err(|e| {
+        let index = ChildIndex::new(identity_index).map_err(|e| {
             Error::InvalidRequest(format!(
                 "identity index {identity_index} has no sender recovery path: {e}"
             ))
-        })
+        })?;
+        Ok(DerivationPath::key_exchange_sender_recovery_path(
+            network, index,
+        ))
     }
 
     /// A private key derived from a wallet's seed and the data an identity holds for its key.
@@ -1203,6 +1175,7 @@ mod tests {
                 FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_APPLICATION_SESSION_AUTHENTICATION,
                 FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_AUTHENTICATION,
                 FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_INVITATIONS,
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_KEY_EXCHANGE_SENDER_RECOVERY,
                 FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_REGISTRATION,
                 FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_TOPUP,
             };

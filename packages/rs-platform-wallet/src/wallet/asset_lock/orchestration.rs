@@ -895,7 +895,8 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::MasternodeVotingKeyNotInWallet { .. }
         | E::KeyExchangeNoShieldedFunds { .. }
         | E::KeyExchangeSendUnsupported
-        | E::KeyExchangeSecretNotReopened { .. } => false,
+        | E::KeyExchangeSecretNotReopened { .. }
+        | E::KeyExchangeSecretNotYetReopened { .. } => false,
     }
 }
 

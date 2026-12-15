@@ -1837,6 +1837,27 @@ pub enum PlatformWalletError {
         bucket: u8,
         position: u64,
     },
+
+    /// The secret the wallet keeps for a key exchange did not open under its wrapping key, and
+    /// its entry cannot be read again yet: the node serving the page at `bucket` and `position`
+    /// is behind `block_height`, the block that appended it (`proved_at_height` is `None`), or
+    /// the owner's identity, read for the key the exchange was written to, is proved only at
+    /// `proved_at_height`, below that block. Nothing is judged: the exchange is kept as it is
+    /// and named by where its entry is, never by its id. Raised before anything is sealed,
+    /// signed or sent. Retryable: the same call opens it once the node serving it has the
+    /// block.
+    #[error(
+        "The key exchange of identity {owner_id} at position {position} of bucket {bucket} cannot \
+         be read again yet: the node is behind its block {block_height}; nothing was signed or \
+         sent"
+    )]
+    KeyExchangeSecretNotYetReopened {
+        owner_id: Identifier,
+        bucket: u8,
+        position: u64,
+        block_height: u64,
+        proved_at_height: Option<u64>,
+    },
 }
 
 /// The SDK's invitation errors map onto the variants the wallet used before
@@ -2149,8 +2170,10 @@ impl PlatformWalletError {
             // The key exchange send refuses before anything is sealed, signed
             // or paid.
             Self::KeyExchangeNoShieldedFunds { .. } | Self::KeyExchangeSendUnsupported => NotSent,
-            // A kept exchange's secret that did not open: nothing was sealed or sent.
-            Self::KeyExchangeSecretNotReopened { .. } => NotSent,
+            // A kept exchange's secret that did not open, or cannot be read again yet: nothing
+            // was sealed or sent.
+            Self::KeyExchangeSecretNotReopened { .. }
+            | Self::KeyExchangeSecretNotYetReopened { .. } => NotSent,
             // Reads that move no money: an object Platform does not have, a
             // balance history page proved below a height already read, a
             // shielded balance the wallet was too busy to read.
@@ -2437,6 +2460,9 @@ impl PlatformWalletError {
                 | Self::PlatformAddressStateBusy
                 | Self::ShieldedOperationInProgress
                 | Self::TokenConfigurationUnavailable { .. } => true,
+                // A kept exchange's entry the same call reads again once the node serving it has
+                // the exchange's block.
+                Self::KeyExchangeSecretNotYetReopened { .. } => true,
                 // Proven never to execute, so a new attempt cannot pay twice;
                 // it selects other notes.
                 Self::ShieldedSpendNotExecuted { .. } => true,

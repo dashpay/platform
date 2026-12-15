@@ -217,7 +217,8 @@ impl AssetLockCatchUpReport {
             | PlatformWalletError::MasternodeVotingKeyNotInWallet { .. }
             | PlatformWalletError::KeyExchangeNoShieldedFunds { .. }
             | PlatformWalletError::KeyExchangeSendUnsupported
-            | PlatformWalletError::KeyExchangeSecretNotReopened { .. } => Self::NotReported,
+            | PlatformWalletError::KeyExchangeSecretNotReopened { .. }
+            | PlatformWalletError::KeyExchangeSecretNotYetReopened { .. } => Self::NotReported,
         }
     }
 }
