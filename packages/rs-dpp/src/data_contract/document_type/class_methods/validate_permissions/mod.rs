@@ -7,6 +7,7 @@ mod facts;
 mod role_leaves;
 mod v0;
 
+pub(in crate::data_contract) use facts::{changes_hands, writer_reference_leaf_membership};
 pub use role_leaves::{
     role_source_error, role_where_referenced_side_error, where_referenced_side_unread_error,
     RoleWhereEntry, RoleWhereRefusal,

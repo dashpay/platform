@@ -1,5 +1,6 @@
 pub mod contract_bounds;
 pub mod document;
+pub mod document_type_access;
 pub mod document_type_distinct_from;
 pub mod document_type_encryption;
 pub mod document_type_immutability;
@@ -12,6 +13,7 @@ pub mod transitions;
 
 pub use contract_bounds::ContractBoundsWasm;
 pub use document::DocumentWasm;
+pub use document_type_access::DocumentTypeAccessJs;
 pub use document_type_distinct_from::{
     DocumentPropertyDistinctFromArrayJs, DocumentPropertyDistinctFromMapJs,
 };
