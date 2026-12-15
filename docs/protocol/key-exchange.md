@@ -347,7 +347,14 @@ since SHA-256 is one-way. So a wallet keeps each channel's tag key with its
 ordinary data, builds the expected tags from it, and takes the exchange's
 secret out of its secure store only for an entry whose tag matches.
 
-A reader recognises an entry by its tag, with no trial decryption. For each
+A reader recognises an entry by its tag, with no trial decryption. It takes a
+bucket's entries in append order and opens each match before matching the
+entries after it, since only an opened entry moves the counters it expects;
+a reader that matches ahead matches those entries again once the pending
+matches are opened. A match is judged as the reader stands when it is opened:
+one whose counter has left the range by then is passed over, as a fresh match
+of it would be. A match whose exchange's secret is out of reach (a locked
+device) holds the bucket's cursor at it. For each
 writer it follows under each exchange in each bucket it reads (a channel), it
 keeps the tags of the counters it expects:
 

@@ -609,6 +609,13 @@ impl ExchangeDocumentReader {
 
     /// Matches `entry`, read from the type's store at `bucket` (0 for a type without buckets)
     /// and appended in the block at `block_height`, by its tag, with no secret.
+    ///
+    /// Take a bucket's entries in append order, and open each match
+    /// ([`Self::open_matched`]) before matching the entries after it: only an opened entry
+    /// moves its channel's expected counters, so an entry matched ahead of an unopened match
+    /// may be `NotMine` only because the range has not moved yet. A caller that matches ahead
+    /// matches those entries again once the pending matches are opened. A match that cannot be
+    /// opened yet (its exchange's secret is out of reach) holds the bucket's cursor at it.
     pub fn match_entry(&self, bucket: u16, block_height: u64, entry: &[u8]) -> ExchangeEntryMatch {
         if block_height > self.exchanges_read_to {
             return ExchangeEntryMatch::NotYet;
@@ -650,6 +657,10 @@ impl ExchangeDocumentReader {
     /// Opens `entry`, which [`Self::match_entry`] matched as `matched`, with the exchange of its
     /// channel. The counter moves only when the entry opens. Refused, with nothing changed, for
     /// a match of another reader or an exchange that is not the channel's.
+    ///
+    /// A match is judged as the reader stands when it is opened: one whose counter the channel
+    /// no longer expects, because entries opened since moved the range past it, is
+    /// [`ExchangeEntryOutcome::NotMine`], as a fresh match of the entry would be.
     pub fn open_matched(
         &mut self,
         matched: MatchedExchangeEntry,
@@ -670,6 +681,10 @@ impl ExchangeDocumentReader {
         );
         if ExchangeTagKey::of_use_key(&use_key) != channel.tag_key {
             return Err(ExchangeChannelError::WrongExchange);
+        }
+        // Past the range, the record of what was opened at the counter is gone too
+        if !channel.expected().contains(&matched.counter) {
+            return Ok(ExchangeEntryOutcome::NotMine);
         }
         let digest = sha256::Hash::hash(entry).to_byte_array();
         if channel
@@ -1317,6 +1332,60 @@ mod tests {
             Ok(ExchangeEntryOutcome::NotMine)
         ));
         assert_eq!(reader.next_counter(alice), Ok(1));
+    }
+
+    /// A match is judged when it is opened. Two matches of one entry: the first opens; once
+    /// entries opened since have moved the range past its counter, the second is `NotMine`, as
+    /// a fresh match is, never a second `Opened`. Two entries under one counter matched before
+    /// either is opened both open while the counter is in range.
+    #[test]
+    fn should_judge_a_match_as_the_reader_stands_when_it_is_opened() {
+        let contract = contract();
+        let (mut reader, alice) = bobs_reader(&contract, "note", 0);
+        let first = seal(&contract, "note", 0, ALICE, 0, 1, "first");
+        let matched = |reader: &ExchangeDocumentReader, entry: &[u8]| {
+            let ExchangeEntryMatch::Matched(matched) = reader.match_entry(0, AT, entry) else {
+                panic!("matched");
+            };
+            matched
+        };
+        let early = matched(&reader, &first);
+        let late = matched(&reader, &first);
+        assert!(matches!(
+            reader.open_matched(early, ExchangeSecret::new(&SECRET), &first),
+            Ok(ExchangeEntryOutcome::Opened { counter: 0, .. })
+        ));
+        for counter in 1..=PRIVATE_DOCUMENT_EXCHANGE_TRAILING {
+            let entry = seal(&contract, "note", 0, ALICE, counter, 1, "next");
+            assert!(matches!(
+                read(&mut reader, 0, AT, &entry),
+                Read::Opened { .. }
+            ));
+        }
+        assert!(matches!(
+            reader.match_entry(0, AT, &first),
+            ExchangeEntryMatch::NotMine
+        ));
+        assert!(matches!(
+            reader.open_matched(late, ExchangeSecret::new(&SECRET), &first),
+            Ok(ExchangeEntryOutcome::NotMine)
+        ));
+        assert_eq!(
+            reader.highest_opened(alice),
+            Ok(Some(PRIVATE_DOCUMENT_EXCHANGE_TRAILING))
+        );
+
+        // Two devices' entries under one counter, matched before either is opened
+        let (mut reader, _) = bobs_reader(&contract, "note", 0);
+        let one = seal(&contract, "note", 0, ALICE, 4, 1, "one");
+        let two = seal(&contract, "note", 0, ALICE, 4, 2, "two");
+        let (one_match, two_match) = (matched(&reader, &one), matched(&reader, &two));
+        for (matched, entry) in [(one_match, &one), (two_match, &two)] {
+            assert!(matches!(
+                reader.open_matched(matched, ExchangeSecret::new(&SECRET), entry),
+                Ok(ExchangeEntryOutcome::Opened { counter: 4, .. })
+            ));
+        }
     }
 
     /// A reader restored with a channel's highest counter expects from there on, and gives the
