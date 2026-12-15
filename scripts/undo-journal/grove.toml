@@ -1,0 +1,10 @@
+[patch."https://github.com/dashpay/grovedb"]
+grovedb = { git = "@GROVE_URL@", rev = "@GROVE_REV@" }
+grovedb-costs = { git = "@GROVE_URL@", rev = "@GROVE_REV@" }
+grovedb-merk = { git = "@GROVE_URL@", rev = "@GROVE_REV@" }
+grovedb-path = { git = "@GROVE_URL@", rev = "@GROVE_REV@" }
+grovedb-query = { git = "@GROVE_URL@", rev = "@GROVE_REV@" }
+grovedb-storage = { git = "@GROVE_URL@", rev = "@GROVE_REV@" }
+grovedb-version = { git = "@GROVE_URL@", rev = "@GROVE_REV@" }
+grovedb-epoch-based-storage-flags = { git = "@GROVE_URL@", rev = "@GROVE_REV@" }
+grovedb-commitment-tree = { git = "@GROVE_URL@", rev = "@GROVE_REV@" }
