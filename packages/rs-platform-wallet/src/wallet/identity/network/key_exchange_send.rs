@@ -185,6 +185,12 @@ pub enum KeyExchangeSendOutcome {
     /// and do not send it again. A later [`IdentityWallet::sync_key_exchanges`] reads it, and
     /// [`IdentityWallet::find_key_exchange`] then gives it.
     ///
+    /// Also when the host's secure store was locked: the wallet keeps an exchange only with
+    /// its secret wrapped under a key that store holds, so the entry was read and left for
+    /// later. A send does not ask the store before it pays (a signer that needs the device
+    /// unlocked fails first, and nothing is lost): the exchange is kept by the next sync with
+    /// the store unlocked.
+    ///
     /// It stays this way for good only when the readers refuse the entry: a key it names was
     /// disabled or expired before the block that appended it. A send to the same identity is
     /// then no longer refused, and writes a new exchange to the keys in force.
