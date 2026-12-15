@@ -435,9 +435,12 @@ exchange form one channel in one bucket, and a reader expects their tags in
 that bucket alone. For a type of 256 buckets, a reader finds the entries
 written to it and by it in the 31 buckets it already reads for exchanges
 (its column and its row), and the serving node learns nothing new from those
-reads. For 16 buckets or fewer, the bucket depends on the recipient's column
-alone and a reader reads every bucket of the type. The entries of a pair sit
-in the bucket of their exchange, which the timing of the two already shows.
+reads. For another count, a reader reads its 31 buckets reduced the same way;
+for 16 buckets or fewer that is every bucket of the type. The bucket depends
+on the recipient's column alone only when `B` divides 16 (1, 2, 4, 8 or 16):
+with 10 buckets, row 1 and column 2 (exchange bucket 18) give bucket 8, not
+2, so always compute it with the formula. The entries of a pair sit in the bucket of their
+exchange, which the timing of the two already shows.
 
 ### What an exchange does not protect
 
