@@ -1,6 +1,8 @@
 mod address_slots;
 mod batch_shielded;
 mod shielded;
+#[cfg(feature = "state-transition-signing")]
+mod sign;
 
 use super::*;
 use crate::consensus::basic::BasicError;
