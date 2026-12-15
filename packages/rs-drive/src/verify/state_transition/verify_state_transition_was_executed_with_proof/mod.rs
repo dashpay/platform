@@ -126,7 +126,8 @@ impl Drive {
             // with the layout that version's verifier generation named. A producer that
             // writes in the document owner's name (protocol version 16) is read by the rules
             // of generation 2 below, so a caller's older generation cannot claim more of its
-            // proof than that producer's own generation does.
+            // proof than that producer's own generation does. Both compare a create's or a
+            // replace's document with the proved one by value, as they shipped.
             0 | 1 => Drive::verify_state_transition_was_executed_with_proof_v0(
                 state_transition,
                 block_info,
@@ -136,6 +137,7 @@ impl Drive {
                 Self::proof_document_history_layout(query_platform_version)?,
                 Self::producer_registers_contracts_from_definitions(query_platform_version)?,
                 Self::producer_writes_in_the_owners_name(query_platform_version)?,
+                false,
                 platform_version,
             ),
             // The checks of generation 1, but on a document type with permissions, whose
@@ -144,7 +146,10 @@ impl Drive {
             // taken from the proof, a document older than the revision a transfer, a price update
             // or a purchase gave it is refused, the document each write leaves at its revision,
             // its `$editorId` included, is checked, and every write but a create is proved as the
-            // affected state only
+            // affected state only. On every document type, the document a create or a replace
+            // describes is compared with the proved one as the type stores each property, so an
+            // integer a `number` property stores as the same float matches it and a negative
+            // zero does not match zero
             2 => Drive::verify_state_transition_was_executed_with_proof_v0(
                 state_transition,
                 block_info,
@@ -156,6 +161,7 @@ impl Drive {
                 // Every generation knows how the producer writes a replace, though this one
                 // reads every proof by the rules of a producer writing in the owner's name
                 Self::producer_writes_in_the_owners_name(query_platform_version).map(|_| true)?,
+                true,
                 platform_version,
             ),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {

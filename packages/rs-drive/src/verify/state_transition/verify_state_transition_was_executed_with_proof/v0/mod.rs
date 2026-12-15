@@ -215,7 +215,9 @@ impl Drive {
     /// credit balance: a document batch's proof is verified strictly as one merged
     /// query, an identity update's through the identity keys verifier's own
     /// composition, and the others as subsets of the merged proof; the outcome
-    /// carries the balance.
+    /// carries the balance. With `compares_as_stored` (generation 2) the document a
+    /// create or a replace describes is compared with the proved one as the document
+    /// type stores each property; generations 0 and 1 compare them by value.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn verify_state_transition_was_executed_with_proof_v0(
         state_transition: &StateTransition,
@@ -226,6 +228,7 @@ impl Drive {
         proof_document_history_layout: u16,
         producer_registers_contracts_from_definitions: bool,
         writes_in_the_owners_name: bool,
+        compares_as_stored: bool,
         platform_version: &PlatformVersion,
     ) -> Result<(RootHash, StateTransitionProofOutcome), Error> {
         // The balance a document batch's proof carried, set by its arm.
@@ -625,15 +628,11 @@ impl Drive {
                                     document.properties(),
                                 );
 
-                                let transient_fields = document_type
-                                    .transient_fields()
-                                    .iter()
-                                    .map(|a| a.as_str())
-                                    .collect();
-
-                                if !document.is_equal_ignoring_time_based_fields(
+                                if !is_the_document_written(
+                                    &document,
                                     &expected_document,
-                                    Some(transient_fields),
+                                    document_type,
+                                    compares_as_stored,
                                     platform_version,
                                 )? {
                                     return Err(Error::Proof(ProofError::IncorrectProof(format!("proof of state transition execution did not contain expected document (time fields were not checked) after create, got: [{}] vs expected: [{}], state transition is [{}]", document, expected_document, create_transition))));
@@ -697,15 +696,11 @@ impl Drive {
                                     return Err(Error::Proof(ProofError::IncorrectProof(format!("proof of state transition execution did not name the expected editor after replace, got: [{}], state transition is [{}]", document, replace_transition))));
                                 }
 
-                                let transient_fields = document_type
-                                    .transient_fields()
-                                    .iter()
-                                    .map(|a| a.as_str())
-                                    .collect();
-
-                                if !document.is_equal_ignoring_time_based_fields(
+                                if !is_the_document_written(
+                                    &document,
                                     &expected_document,
-                                    Some(transient_fields),
+                                    document_type,
+                                    compares_as_stored,
                                     platform_version,
                                 )? {
                                     return Err(Error::Proof(ProofError::IncorrectProof(format!("proof of state transition execution did not contain expected document (time fields were not checked) after replace, got: [{}] vs expected: [{}], state transition is [{}]", document, expected_document, replace_transition))));
@@ -3970,6 +3965,40 @@ fn verify_contract_document_change_execution(
     }
 }
 
+/// Whether `proved` is the document `expected`, rebuilt from a create or a replace, describes,
+/// time-based fields and the type's transient properties left out: the same id, owner and
+/// revision, and the same properties. With `compares_as_stored` (verifier generation 2) each
+/// property is compared as `document_type` stores it
+/// ([`DocumentTypeBasicMethods::stores_the_same_properties`]): an integer a `number` property
+/// stores as the same float is the value written, and a negative zero is not zero. Generations
+/// 0 and 1 compare them by value (`is_equal_ignoring_time_based_fields`), as they shipped: the
+/// refactor into this function leaves their outcome unchanged.
+fn is_the_document_written(
+    proved: &Document,
+    expected: &Document,
+    document_type: DocumentTypeRef,
+    compares_as_stored: bool,
+    platform_version: &PlatformVersion,
+) -> Result<bool, Error> {
+    if compares_as_stored {
+        return Ok(proved.id() == expected.id()
+            && proved.owner_id() == expected.owner_id()
+            && proved.revision() == expected.revision()
+            && document_type
+                .stores_the_same_properties(proved.properties(), expected.properties()));
+    }
+    let transient_fields = document_type
+        .transient_fields()
+        .iter()
+        .map(|a| a.as_str())
+        .collect();
+    Ok(proved.is_equal_ignoring_time_based_fields(
+        expected,
+        Some(transient_fields),
+        platform_version,
+    )?)
+}
+
 /// Whether `document`, proved after a `write` to `revision`, is the document that write left
 /// (`true`) or a later write's (`false`). A document with no revision, or an older one, is not
 /// what the write left.
@@ -4002,6 +4031,9 @@ mod carried_contract_format_tests;
 
 #[cfg(test)]
 mod permission_tests;
+
+#[cfg(test)]
+mod stored_encoding_tests;
 
 #[cfg(test)]
 mod tests {

@@ -1,0 +1,325 @@
+//! A create or a replace is verified by comparing the document it describes with the proved
+//! one. Generation 2 (protocol version 16) compares each declared property as the document
+//! type stores it, so a value the transition carries in another form of the same stored bytes
+//! (an integer for a `number` property) matches, and two values the document stores apart (a
+//! negative and a positive zero) do not. Generations 0 and 1 compare by value, as they shipped.
+
+use super::*;
+use crate::util::object_size_info::DocumentInfo::DocumentRefInfo;
+use crate::util::object_size_info::{DocumentAndContractInfo, OwnedDocumentInfo};
+use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
+use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
+use dpp::document::DocumentV0;
+use dpp::identity::Identity;
+use dpp::platform_value;
+use dpp::platform_value::string_encoding::Encoding;
+use dpp::state_transition::batch_transition::document_base_transition::v0::DocumentBaseTransitionV0;
+use dpp::state_transition::batch_transition::document_base_transition::DocumentBaseTransition;
+use dpp::state_transition::batch_transition::document_create_transition::{
+    DocumentCreateTransition, DocumentCreateTransitionV0,
+};
+use dpp::state_transition::batch_transition::document_replace_transition::{
+    DocumentReplaceTransition, DocumentReplaceTransitionV0,
+};
+use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV0};
+use serde_json::json;
+use std::sync::Arc;
+
+const DOCUMENT: [u8; 32] = [0x71; 32];
+
+/// A drive holding a contract with a `reading` type whose `value` is a `number`, and the
+/// identity that owns the readings.
+struct Fixture {
+    drive: Drive,
+    contract: DataContract,
+    owner: Identity,
+}
+
+fn fixture() -> Fixture {
+    let platform_version = PlatformVersion::latest();
+    let drive = setup_drive_with_initial_state_structure(None);
+    let contract = json!({
+        "$formatVersion": "1",
+        "id": Identifier::from([0x72; 32]).to_string(Encoding::Base58),
+        "ownerId": Identifier::from([0x73; 32]).to_string(Encoding::Base58),
+        "version": 1,
+        "config": { "$formatVersion": "1" },
+        "documentSchemas": {
+            "reading": {
+                "type": "object",
+                "documentsMutable": true,
+                "properties": { "value": { "type": "number", "position": 0 } },
+                "required": ["value"],
+                "additionalProperties": false
+            }
+        }
+    });
+    let contract = DataContract::from_value(
+        platform_value::to_value(contract).expect("the contract converts"),
+        true,
+        platform_version,
+    )
+    .expect("the contract registers");
+    drive
+        .insert_contract(
+            &contract,
+            BlockInfo::default(),
+            true,
+            None,
+            platform_version,
+        )
+        .expect("expected to insert the contract");
+    let owner =
+        Identity::random_identity(2, Some(81), platform_version).expect("a random identity");
+    drive
+        .add_new_identity(
+            owner.clone(),
+            false,
+            &BlockInfo::default(),
+            true,
+            None,
+            platform_version,
+        )
+        .expect("expected to add the identity");
+    Fixture {
+        drive,
+        contract,
+        owner,
+    }
+}
+
+impl Fixture {
+    fn base(&self) -> DocumentBaseTransition {
+        DocumentBaseTransition::V0(DocumentBaseTransitionV0 {
+            id: Identifier::from(DOCUMENT),
+            identity_contract_nonce: 1,
+            document_type_name: "reading".to_string(),
+            data_contract_id: self.contract.id(),
+        })
+    }
+
+    fn batch(&self, transition: DocumentTransition) -> StateTransition {
+        StateTransition::Batch(BatchTransition::V0(BatchTransitionV0 {
+            owner_id: self.owner.id(),
+            transitions: vec![transition],
+            ..Default::default()
+        }))
+    }
+
+    /// A create of the reading carrying `value`.
+    fn create(&self, value: Value) -> (StateTransition, DocumentCreateTransition) {
+        let create = DocumentCreateTransition::V0(DocumentCreateTransitionV0 {
+            base: self.base(),
+            entropy: [0x74; 32],
+            data: BTreeMap::from([("value".to_string(), value)]),
+            prefunded_voting_balance: None,
+        });
+        (
+            self.batch(DocumentTransition::Create(create.clone())),
+            create,
+        )
+    }
+
+    /// A replace of the reading, to revision 2, carrying `value`.
+    fn replace(&self, value: Value) -> StateTransition {
+        self.batch(DocumentTransition::Replace(DocumentReplaceTransition::V0(
+            DocumentReplaceTransitionV0 {
+                base: self.base(),
+                revision: 2,
+                data: BTreeMap::from([("value".to_string(), value)]),
+            },
+        )))
+    }
+
+    /// Stores `document` as Drive writes it: serialized by its type, so `value` is written as
+    /// the float the type stores.
+    fn store(&self, document: &Document) {
+        let platform_version = PlatformVersion::latest();
+        self.drive
+            .add_document_for_contract(
+                DocumentAndContractInfo {
+                    owned_document_info: OwnedDocumentInfo {
+                        document_info: DocumentRefInfo((document, None)),
+                        owner_id: None,
+                    },
+                    contract: &self.contract,
+                    document_type: self
+                        .contract
+                        .document_type_for_name("reading")
+                        .expect("the reading type"),
+                },
+                false,
+                BlockInfo::default(),
+                true,
+                None,
+                platform_version,
+            )
+            .expect("expected to insert the reading");
+    }
+
+    /// Stores the document `create` writes.
+    fn store_created(&self, create: &DocumentCreateTransition) {
+        let platform_version = PlatformVersion::latest();
+        let document = Document::try_from_create_transition(
+            create,
+            self.owner.id(),
+            &BlockInfo::default(),
+            &self.contract,
+            &self
+                .contract
+                .document_type_for_name("reading")
+                .expect("the reading type"),
+            platform_version,
+        )
+        .expect("the create builds its document");
+        self.store(&document);
+    }
+
+    /// Stores the reading at revision 2 holding `value`, as a replace to that revision writes it.
+    fn store_replaced(&self, value: Value) {
+        self.store(&Document::V0(DocumentV0 {
+            id: Identifier::from(DOCUMENT),
+            owner_id: self.owner.id(),
+            properties: BTreeMap::from([("value".to_string(), value)]),
+            revision: Some(2),
+            ..Default::default()
+        }));
+    }
+
+    /// The prover's proof of `transition`, made at the latest version and verified by
+    /// `caller`.
+    fn verify(
+        &self,
+        transition: &StateTransition,
+        caller: &PlatformVersion,
+    ) -> Result<(RootHash, StateTransitionProofOutcome), Error> {
+        let proof = self
+            .drive
+            .prove_state_transition(transition, None, PlatformVersion::latest())
+            .expect("expected to prove the transition")
+            .into_data()
+            .expect("expected proof bytes");
+        let contract = Arc::new(self.contract.clone());
+        let known_contracts: &ContractLookupFn = &|_| Ok(Some(contract.clone()));
+        Drive::verify_state_transition_was_executed_with_proof_for_query_version(
+            transition,
+            &BlockInfo::default(),
+            &proof,
+            known_contracts,
+            PlatformVersion::latest(),
+            caller,
+        )
+    }
+}
+
+/// The value the proved reading holds.
+fn proved_value(outcome: StateTransitionProofOutcome) -> Value {
+    match outcome.into_result() {
+        VerifiedDocuments(documents) => documents[&Identifier::from(DOCUMENT)]
+            .as_ref()
+            .expect("the reading is proved")
+            .properties()
+            .get("value")
+            .cloned()
+            .expect("the reading holds its value"),
+        other => panic!("expected the documents, got {other:?}"),
+    }
+}
+
+/// A `number` property a create carries as an integer is stored, and proved, as the float it
+/// equals: the proof is of the create that wrote it.
+#[test]
+fn should_verify_a_create_carrying_an_integer_for_a_number() {
+    let fixture = fixture();
+    let (create, create_transition) = fixture.create(Value::U64(5));
+    fixture.store_created(&create_transition);
+
+    let (_, outcome) = fixture
+        .verify(&create, PlatformVersion::latest())
+        .expect("the create's proof verifies");
+    assert!(outcome.is_execution_proved(), "{outcome:?}");
+    assert_eq!(proved_value(outcome), Value::Float(5.0));
+}
+
+/// The same for a replace.
+#[test]
+fn should_verify_a_replace_carrying_an_integer_for_a_number() {
+    let fixture = fixture();
+    fixture.store_replaced(Value::I64(-7));
+
+    let (_, outcome) = fixture
+        .verify(&fixture.replace(Value::I64(-7)), PlatformVersion::latest())
+        .expect("the replace's proof verifies");
+    assert!(outcome.is_execution_proved(), "{outcome:?}");
+    assert_eq!(proved_value(outcome), Value::Float(-7.0));
+}
+
+/// A negative zero is stored apart from a positive one, so a proved document holding one is
+/// not what a create or a replace carrying the other wrote, either way round.
+#[test]
+fn should_refuse_a_document_holding_the_zero_of_the_other_sign() {
+    for (stored, carried) in [(0.0, -0.0), (-0.0, 0.0)] {
+        let fixture = fixture();
+        let (_, stored_create) = fixture.create(Value::Float(stored));
+        fixture.store_created(&stored_create);
+        let (create, _) = fixture.create(Value::Float(carried));
+        assert!(
+            matches!(
+                fixture.verify(&create, PlatformVersion::latest()),
+                Err(Error::Proof(ProofError::IncorrectProof(_)))
+            ),
+            "a create of {carried:?} over a stored {stored:?}"
+        );
+
+        let fixture = self::fixture();
+        fixture.store_replaced(Value::Float(stored));
+        assert!(
+            matches!(
+                fixture.verify(
+                    &fixture.replace(Value::Float(carried)),
+                    PlatformVersion::latest()
+                ),
+                Err(Error::Proof(ProofError::IncorrectProof(_)))
+            ),
+            "a replace of {carried:?} over a stored {stored:?}"
+        );
+
+        // The zero of the stored sign verifies
+        let (_, outcome) = fixture
+            .verify(
+                &fixture.replace(Value::Float(stored)),
+                PlatformVersion::latest(),
+            )
+            .expect("the replace of the stored zero verifies");
+        assert!(outcome.is_execution_proved());
+    }
+}
+
+/// Generation 1, which protocol versions 14 and 15 select, compares by value as it shipped
+/// (generation 0, before it, shares its body and its comparison): an integer is not the float
+/// it is stored as, and the two zeros are equal.
+#[test]
+fn should_compare_by_value_in_the_generations_released_versions_select() {
+    for caller_version in [14, 15] {
+        let caller = PlatformVersion::get(caller_version).expect("a released version");
+
+        let fixture = fixture();
+        fixture.store_replaced(Value::U64(5));
+        assert!(
+            matches!(
+                fixture.verify(&fixture.replace(Value::U64(5)), caller),
+                Err(Error::Proof(ProofError::IncorrectProof(_)))
+            ),
+            "protocol version {caller_version}"
+        );
+
+        let fixture = self::fixture();
+        fixture.store_replaced(Value::Float(0.0));
+        let (_, outcome) = fixture
+            .verify(&fixture.replace(Value::Float(-0.0)), caller)
+            .unwrap_or_else(|error| {
+                panic!("protocol version {caller_version} compares by value: {error:?}")
+            });
+        assert!(outcome.is_execution_proved());
+    }
+}

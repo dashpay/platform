@@ -261,6 +261,23 @@ impl DocumentProperty {
     pub fn always_required(&self) -> bool {
         self.required && self.required_since.is_none()
     }
+
+    /// Whether a document stores `a` and `b` the same in this property: their encodings as
+    /// the document serializer writes them are equal. An integer a `number` property stores
+    /// as the same float, or a byte array in either of its forms, stores the same, nested
+    /// members included, while a negative zero is stored apart from zero. When either value
+    /// does not encode as this property, they are compared by value
+    /// ([`Value::equal_underlying_data`]).
+    pub fn stores_the_same(&self, a: &Value, b: &Value) -> bool {
+        let encoded = |value: &Value| {
+            self.property_type
+                .encode_value_ref_with_size(value, self.required)
+        };
+        match (encoded(a), encoded(b)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => a.equal_underlying_data(b),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

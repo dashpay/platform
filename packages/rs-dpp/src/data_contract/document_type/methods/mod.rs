@@ -453,6 +453,39 @@ pub trait DocumentTypeBasicMethods: DocumentTypeV0Getters {
         }
     }
 
+    /// Whether two documents of this type holding the properties `a` and `b` store the same
+    /// ones, the type's transient properties left out: each holds every property the other
+    /// does, and each declared property is stored the same
+    /// ([`DocumentProperty::stores_the_same`](crate::data_contract::document_type::DocumentProperty::stores_the_same)),
+    /// so an integer a `number` property stores as the same float matches it and a negative
+    /// zero does not match zero. A property the type does not declare, a `$` key such as
+    /// `$price` included, is compared by value. A proof verifier rebuilds the document a create
+    /// or a replace wrote and compares it with the proved one this way, as the document stores
+    /// it.
+    fn stores_the_same_properties(
+        &self,
+        a: &BTreeMap<String, Value>,
+        b: &BTreeMap<String, Value>,
+    ) -> bool {
+        let transient = self.transient_fields();
+        let kept = |properties: &'_ BTreeMap<String, Value>| {
+            properties
+                .iter()
+                .filter(|(field, _)| !transient.contains(*field))
+                .count()
+        };
+        kept(a) == kept(b)
+            && a.iter()
+                .filter(|(field, _)| !transient.contains(*field))
+                .all(|(field, value)| {
+                    b.get(field)
+                        .is_some_and(|other| match self.properties().get(field) {
+                            Some(property) => property.stores_the_same(value, other),
+                            None => value.equal_underlying_data(other),
+                        })
+                })
+    }
+
     /// `fill_generated_properties` (`replace_present` false) and
     /// `regenerate_generated_properties` (`replace_present` true).
     fn generate_properties(
@@ -1578,6 +1611,96 @@ mod tests {
             platform_version,
         )
         .expect("should build doc type")
+    }
+
+    // --------------------------------------------------------------
+    // DocumentTypeBasicMethods::stores_the_same_properties
+    // --------------------------------------------------------------
+
+    /// Properties are compared as their type stores them: an integer for a `number`, a byte
+    /// array in either form and a nested `number` sent as an integer store the same, a
+    /// negative zero does not store as zero, transient properties are left out, and a property
+    /// the type does not declare is compared by value.
+    #[test]
+    fn should_compare_properties_by_what_their_type_stores() {
+        let reading = build_doc_type(
+            "reading",
+            platform_value!({
+                "type": "object",
+                "properties": {
+                    "amount": {"type": "number", "position": 0},
+                    "digest": {"type": "array", "byteArray": true, "maxItems": 32, "position": 1},
+                    "meta": {
+                        "type": "object",
+                        "position": 2,
+                        "properties": {"level": {"type": "number", "position": 0}},
+                        "required": ["level"],
+                        "additionalProperties": false,
+                    },
+                    "draft": {"type": "string", "maxLength": 20, "position": 3},
+                },
+                "transient": ["draft"],
+                "additionalProperties": false,
+            }),
+        );
+        let level = |value: Value| Value::Map(vec![(Value::Text("level".to_string()), value)]);
+        let properties = |entries: Vec<(&str, Value)>| -> BTreeMap<String, Value> {
+            entries
+                .into_iter()
+                .map(|(field, value)| (field.to_string(), value))
+                .collect()
+        };
+        let stored = properties(vec![
+            ("amount", Value::Float(5.0)),
+            ("digest", Value::Bytes(vec![1, 2, 3])),
+            ("meta", level(Value::Float(2.0))),
+            ("$price", Value::U64(10)),
+        ]);
+        let written = properties(vec![
+            ("amount", Value::U64(5)),
+            (
+                "digest",
+                Value::Array(vec![Value::U8(1), Value::U8(2), Value::U8(3)]),
+            ),
+            ("meta", level(Value::U64(2))),
+            ("$price", Value::U32(10)),
+            ("draft", Value::Text("never stored".to_string())),
+        ]);
+        assert!(reading.stores_the_same_properties(&stored, &written));
+        assert!(reading.stores_the_same_properties(&written, &stored));
+
+        let zero = |amount: f64| {
+            let mut zero = stored.clone();
+            zero.insert("amount".to_string(), Value::Float(amount));
+            zero
+        };
+        assert!(reading.stores_the_same_properties(&zero(-0.0), &zero(-0.0)));
+        assert!(
+            !reading.stores_the_same_properties(&zero(0.0), &zero(-0.0)),
+            "a negative zero is stored apart from zero"
+        );
+
+        for (field, value) in [
+            ("amount", Some(Value::U64(6))),
+            ("digest", None),
+            ("meta", Some(level(Value::Float(2.5)))),
+            ("$price", Some(Value::U64(11))),
+            ("note", Some(Value::Text("undeclared".to_string()))),
+        ] {
+            let mut changed = written.clone();
+            match value {
+                Some(value) => changed.insert(field.to_string(), value),
+                None => changed.remove(field),
+            };
+            assert!(
+                !reading.stores_the_same_properties(&stored, &changed),
+                "{field} changed"
+            );
+            assert!(
+                !reading.stores_the_same_properties(&changed, &stored),
+                "{field} changed, the other way round"
+            );
+        }
     }
 
     // --------------------------------------------------------------
