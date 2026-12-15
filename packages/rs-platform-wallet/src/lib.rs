@@ -116,6 +116,10 @@ pub use wallet::identity::network::{
 pub use wallet::identity::network::{
     KeyExchangeCryptoProvider, KeyExchangeDecapsulation, KeyExchangeSent, KeyExchangeSyncReport,
 };
+pub use wallet::identity::network::{
+    KeyExchangeSendOutcome, KeyExchangeSignature, KeyExchangeWriterCryptoProvider,
+    KEY_EXCHANGE_SEND_MAX_PROOF_AGE_MS,
+};
 #[allow(deprecated)]
 pub use wallet::identity::pubkey_binds_expected_key_data;
 pub use wallet::identity::types::dashpay::profile::{

@@ -218,6 +218,11 @@ pub enum MnemonicResolverSignerError {
     /// this wallet does not hold ([`Self::KeyNotHeld`]) or a resolver it could not reach.
     #[error("key exchange ciphertext does not decapsulate: {0}")]
     InvalidKeyExchangeCiphertext(String),
+
+    /// The key derived for a key exchange's signature did not sign: dpp refused the private
+    /// key or the scheme failed. Nothing was signed.
+    #[error("key exchange signature: {0}")]
+    KeyExchangeSignature(String),
 }
 
 /// `key_wallet::signer::Signer` implementation that derives ECDSA
@@ -671,6 +676,76 @@ impl MnemonicResolverCoreSigner {
         }
     }
 
+    /// The recovery block of a key exchange the identity at `identity_index` is writing: the
+    /// exchange's `shared_secret` sealed under the identity's sender recovery secret and bound
+    /// to `kem_ciphertext` (`platform_encryption::key_exchange_recovery`), the 48 bytes
+    /// [`Self::open_key_exchange_recovery`] opens again. The sender recovery secret never
+    /// leaves the signer; the block, which every entry carries in clear, does.
+    pub fn seal_key_exchange_recovery(
+        &self,
+        identity_index: u32,
+        kem_ciphertext: &[u8; platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN],
+        shared_secret: &[u8; platform_encryption::KEY_EXCHANGE_SHARED_SECRET_LEN],
+    ) -> Result<[u8; platform_encryption::KEY_EXCHANGE_RECOVERY_LEN], MnemonicResolverSignerError>
+    {
+        let secret = self.sender_recovery_secret(identity_index)?;
+        Ok(platform_encryption::key_exchange_recovery(
+            &secret,
+            kem_ciphertext,
+            shared_secret,
+        ))
+    }
+
+    /// `message`, the 32 bytes a key exchange's initiator signs
+    /// (`platform_encryption::key_exchange_signing_message`), signed in-process with the
+    /// private key of the identity's `ML_DSA_65_ECDSA_P384` key at `identity_index`,
+    /// `key_index`: the 80 bytes the seed derives in the hardened tree, signed as dpp signs
+    /// data with a key of the type (`KeyType::sign_with_private_key`, both halves, 3,405
+    /// bytes). The private key is wiped before this returns; only the signature crosses the
+    /// boundary.
+    ///
+    /// `expected_public_key` is the data of the key the identity registered under
+    /// `key_index`. The derived private key must be that key's, as dpp's ownership check
+    /// decides (`KeyType::private_key_matches_public_key_data`), before anything is signed. A
+    /// key the seed does not derive there is [`MnemonicResolverSignerError::KeyNotHeld`], as
+    /// for [`Self::key_exchange_shared_secret`].
+    pub fn sign_key_exchange(
+        &self,
+        identity_index: u32,
+        key_index: u32,
+        expected_public_key: &[u8],
+        message: &[u8; 32],
+    ) -> Result<Vec<u8>, MnemonicResolverSignerError> {
+        const KEY_TYPE: KeyType = KeyType::ML_DSA_65_ECDSA_P384;
+        self.resolve_seed(|seed| {
+            let private_key = derive_seed_tree_identity_private_key(
+                seed,
+                self.network,
+                KEY_TYPE,
+                identity_index,
+                key_index,
+            )
+            .map_err(|e| MnemonicResolverSignerError::DerivationFailed(e.to_string()))?;
+            if !KEY_TYPE
+                .private_key_matches_public_key_data(
+                    expected_public_key,
+                    private_key.as_slice(),
+                    self.network,
+                )
+                .unwrap_or(false)
+            {
+                return Err(MnemonicResolverSignerError::KeyNotHeld(format!(
+                    "the seed derives another ML_DSA_65_ECDSA_P384 key at identity \
+                     {identity_index} key {key_index} than the one the identity registered \
+                     there"
+                )));
+            }
+            KEY_TYPE
+                .sign_with_private_key(private_key.as_slice(), message)
+                .map_err(|e| MnemonicResolverSignerError::KeyExchangeSignature(e.to_string()))
+        })
+    }
+
     /// Derive the 32-byte AES key for one DIP-15 contactInfo feature
     /// (`encToUserId` = 65536, `privateData` = 65537) at
     /// `root_path / feature' / derivation_index'`. The intermediate
@@ -1016,6 +1091,7 @@ mod tests {
         dash_sdk_mnemonic_resolver_create, dash_sdk_mnemonic_resolver_create_with_passphrase,
         dash_sdk_mnemonic_resolver_destroy, mnemonic_resolver_result,
     };
+    use dash_sdk::dpp::util::ml_dsa_65_ecdsa_p384;
     use std::ffi::c_void;
     use std::os::raw::c_char;
     use std::str::FromStr;
@@ -1390,6 +1466,109 @@ mod tests {
             signer.open_key_exchange_recovery(2, &entry[..100]),
             Err(MnemonicResolverSignerError::InvalidKeyExchangeCiphertext(_))
         ));
+
+        unsafe { dash_sdk_mnemonic_resolver_destroy(resolver) };
+    }
+
+    /// What the signer does for a key exchange its identity writes. The recovery block it
+    /// seals is `platform_encryption::key_exchange_recovery` under the secret at the sender
+    /// recovery path, so the signer opens it again from an entry that carries it, and no other
+    /// identity's secret does. Its signature is the `ML_DSA_65_ECDSA_P384` key's the seed
+    /// derives at the key id, both halves, which dpp verifies against that key's data; for a
+    /// key the seed does not derive there, nothing is signed.
+    #[test]
+    fn should_seal_the_recovery_block_and_sign_a_key_exchange_with_the_composite_key() {
+        let resolver = make_resolver(english_resolve);
+        let signer =
+            unsafe { MnemonicResolverCoreSigner::new(resolver, [0u8; 32], Network::Testnet) };
+        let seed = parse_mnemonic_any_language(ENGLISH_PHRASE)
+            .expect("the test mnemonic")
+            .to_seed("");
+
+        let kem_ciphertext = [0x5A; platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN];
+        let shared_secret = [0x6B; platform_encryption::KEY_EXCHANGE_SHARED_SECRET_LEN];
+        let secret = signer
+            .derive_priv(&sender_recovery_path(Network::Testnet, 2).expect("a path"))
+            .expect("the secret");
+        let recovery = signer
+            .seal_key_exchange_recovery(2, &kem_ciphertext, &shared_secret)
+            .expect("a recovery block");
+        assert_eq!(
+            recovery,
+            platform_encryption::key_exchange_recovery(&secret, &kem_ciphertext, &shared_secret)
+        );
+        assert!(signer
+            .seal_key_exchange_recovery(1 << 31, &kem_ciphertext, &shared_secret)
+            .is_err());
+
+        let public_key = |identity_index: u32, key_index: u32| {
+            let private_key = derive_seed_tree_identity_private_key(
+                &seed,
+                Network::Testnet,
+                KeyType::ML_DSA_65_ECDSA_P384,
+                identity_index,
+                key_index,
+            )
+            .expect("the composite key derives");
+            KeyType::ML_DSA_65_ECDSA_P384
+                .public_key_data_from_private_key_slice(&private_key, Network::Testnet)
+                .expect("its public key")
+        };
+        let registered = public_key(2, 5);
+        let message = [0x4D; 32];
+        let signature = signer
+            .sign_key_exchange(2, 5, &registered, &message)
+            .expect("the signer signs");
+        assert_eq!(
+            signature.len(),
+            platform_encryption::KEY_EXCHANGE_SIGNATURE_LEN
+        );
+        ml_dsa_65_ecdsa_p384::verify_data_signature(&message, &signature, &registered)
+            .expect("both halves verify against the registered key");
+        assert!(
+            ml_dsa_65_ecdsa_p384::verify_data_signature(&[0x4E; 32], &signature, &registered)
+                .is_err()
+        );
+
+        // An entry carrying the block and the signature opens again with the signer alone
+        let header = platform_encryption::KeyExchangeHeader {
+            initiator_id: [0xAA; 32],
+            recipient_id: [0xBB; 32],
+            initiator_key_id: 5,
+            recipient_key_id: 4,
+            bucket: 0x6C,
+        };
+        let signature: &[u8; platform_encryption::KEY_EXCHANGE_SIGNATURE_LEN] =
+            signature.as_slice().try_into().expect("3,405 bytes");
+        let entry = platform_encryption::seal_key_exchange_entry(
+            &header,
+            &kem_ciphertext,
+            &recovery,
+            &shared_secret,
+            signature,
+        );
+        assert_eq!(
+            signer
+                .open_key_exchange_recovery(2, &entry)
+                .expect("an answer")
+                .as_deref(),
+            Some(&shared_secret)
+        );
+        assert!(signer
+            .open_key_exchange_recovery(3, &entry)
+            .expect("an answer")
+            .is_none());
+
+        // Another key of the identity, and the same key of another identity: not signed
+        for (identity_index, key_index) in [(2, 6), (3, 5)] {
+            let refusal = signer
+                .sign_key_exchange(identity_index, key_index, &registered, &message)
+                .expect_err("another slot's key is not the registered one");
+            assert!(
+                matches!(refusal, MnemonicResolverSignerError::KeyNotHeld(_)),
+                "{refusal}"
+            );
+        }
 
         unsafe { dash_sdk_mnemonic_resolver_destroy(resolver) };
     }

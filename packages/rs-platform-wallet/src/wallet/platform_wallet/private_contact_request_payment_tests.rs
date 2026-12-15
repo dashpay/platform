@@ -870,28 +870,53 @@ impl crate::KeyExchangeCryptoProvider for UnreachableKeyExchangeCrypto {
     }
 }
 
-/// Write a key exchange from `wallet`'s account 0.
-async fn send_key_exchange(
+#[async_trait::async_trait]
+impl crate::KeyExchangeWriterCryptoProvider for UnreachableKeyExchangeCrypto {
+    async fn seal_key_exchange_recovery(
+        &self,
+        _identity_index: u32,
+        _kem_ciphertext: &[u8; platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN],
+        _shared_secret: &[u8; platform_encryption::KEY_EXCHANGE_SHARED_SECRET_LEN],
+    ) -> Result<[u8; platform_encryption::KEY_EXCHANGE_RECOVERY_LEN], PlatformWalletError> {
+        panic!("nothing is sealed")
+    }
+
+    async fn sign_key_exchange(
+        &self,
+        _identity_index: u32,
+        _key: &IdentityPublicKey,
+        _message: &[u8; 32],
+    ) -> Result<crate::KeyExchangeSignature, PlatformWalletError> {
+        panic!("nothing is signed")
+    }
+}
+
+/// Write a key exchange from `wallet`'s account 0, from `initiator`.
+async fn send_key_exchange_from(
     wallet: &PlatformWallet,
     coordinator: &Arc<NetworkShieldedCoordinator>,
-) -> Result<crate::KeyExchangeSent, PlatformWalletError> {
-    let recipient = Identity::V0(dpp::identity::v0::IdentityV0 {
-        id: Identifier::from([0xB2; 32]),
-        public_keys: Default::default(),
-        balance: 0,
-        revision: 0,
-    });
+    initiator: [u8; 32],
+) -> Result<crate::KeyExchangeSendOutcome, PlatformWalletError> {
     wallet
         .send_key_exchange(
             coordinator,
             &SEED,
             0,
-            &Identifier::from([0xA2; 32]),
-            &recipient,
+            &Identifier::from(initiator),
+            &Identifier::from([0xB2; 32]),
             &UnreachableKeyExchangeCrypto,
             UnreachableProver,
         )
         .await
+}
+
+/// Write a key exchange from `wallet`'s account 0, from an identity the
+/// wallet does not hold.
+async fn send_key_exchange(
+    wallet: &PlatformWallet,
+    coordinator: &Arc<NetworkShieldedCoordinator>,
+) -> Result<crate::KeyExchangeSendOutcome, PlatformWalletError> {
+    send_key_exchange_from(wallet, coordinator, [0xA2; 32]).await
 }
 
 /// An account with no notes is refused with its own error, before
@@ -916,12 +941,8 @@ async fn should_refuse_a_key_exchange_from_an_account_without_notes_before_signi
     assert!(!coordinator.has_admitted_operation());
 }
 
-/// With notes to pay, the send is still refused: the wallet does not sign
-/// with an `ML_DSA_65_ECDSA_P384` key yet. Nothing was sent.
-#[tokio::test]
-async fn should_refuse_a_funded_key_exchange_until_the_wallet_signs_with_a_composite_key() {
-    let dir = tempfile::tempdir().expect("temporary shielded store");
-    let (_manager, wallet, coordinator) = manager_with_bound_wallet(dir.path()).await;
+/// A funded note in account 0 of `wallet`.
+async fn fund_account_0(wallet: &PlatformWallet, coordinator: &Arc<NetworkShieldedCoordinator>) {
     let note = ShieldedNote {
         position: 0,
         cmx: [1; 32],
@@ -937,16 +958,36 @@ async fn should_refuse_a_funded_key_exchange_until_the_wallet_signs_with_a_compo
         .await
         .save_note(SubwalletId::new(wallet.wallet_id(), 0), &note)
         .expect("a funded note");
+}
+
+/// With notes to pay, a send from an identity the wallet does not hold, or
+/// from an identity to itself, is refused before the signer is asked for
+/// anything (it panics if it is) and before anything is read from the network.
+/// Nothing was sent.
+#[tokio::test]
+async fn should_refuse_a_funded_key_exchange_the_wallet_cannot_write_before_any_key_is_read() {
+    let dir = tempfile::tempdir().expect("temporary shielded store");
+    let (_manager, wallet, coordinator) = manager_with_bound_wallet(dir.path()).await;
+    fund_account_0(&wallet, &coordinator).await;
 
     let refused = send_key_exchange(&wallet, &coordinator)
         .await
-        .expect_err("the wallet cannot sign it yet");
+        .expect_err("the wallet does not hold the writer");
     assert!(
-        matches!(refused, PlatformWalletError::KeyExchangeSendUnsupported),
+        matches!(refused, PlatformWalletError::IdentityNotFound(id) if id == Identifier::from([0xA2; 32])),
         "{refused:?}"
     );
-    assert!(refused.to_string().contains("ML_DSA_65_ECDSA_P384"));
     assert_eq!(refused.payment_delivery(), crate::PaymentDelivery::NotSent);
+
+    let refused = send_key_exchange_from(&wallet, &coordinator, [0xB2; 32])
+        .await
+        .expect_err("an exchange is between two identities");
+    assert!(
+        matches!(refused, PlatformWalletError::KeyExchangeSameIdentity),
+        "{refused:?}"
+    );
+    assert_eq!(refused.payment_delivery(), crate::PaymentDelivery::NotSent);
+    assert!(!refused.is_retryable());
     assert!(!coordinator.has_admitted_operation());
 }
 

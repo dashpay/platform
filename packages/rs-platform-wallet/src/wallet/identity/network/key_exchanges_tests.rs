@@ -31,6 +31,11 @@ use crate::wallet::platform_wallet::PlatformWallet;
 type KemPrivateKey = [u8; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE];
 type SigningPrivateKey = [u8; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE];
 
+// The write side's tests (`key_exchange_send`), which use the parties, the crypto and the
+// canned source below.
+#[path = "key_exchange_send_tests.rs"]
+mod send;
+
 const APPENDED_AT: TimestampMillis = 1_800_000_000_000;
 
 /// One party of the tests: its id, its recovery secret, its signing key (id 1) and its

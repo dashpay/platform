@@ -24,9 +24,10 @@
 //!   a verified page has been processed, and a bucket without one starts at 0: nothing proves
 //!   yet where an identity's history begins, so none of it is skipped.
 //!
-//! Writing an exchange is not done here yet: an initiator signs with an `ML_DSA_65_ECDSA_P384`
-//! key, which the wallet does not sign with, and pays from shielded notes
-//! (`PlatformWallet::send_key_exchange`, which refuses with a typed error until then).
+//! Writing an exchange is the sibling module's (`key_exchange_send`): the initiator signs with
+//! an `ML_DSA_65_ECDSA_P384` key and pays from shielded notes
+//! (`PlatformWallet::send_key_exchange`). A written exchange enters the book here, read back
+//! from its bucket like any other.
 //!
 //! DashPay's private hybrid contact requests are not wired to exchanges here: where they live
 //! (a new private DashPay document type, or `privateContactRequest` extended) is an open
@@ -186,8 +187,9 @@ enum OpenedEntry {
     NotYetProvable,
 }
 
-/// A key exchange one of the wallet's identities wrote, as
-/// `PlatformWallet::send_key_exchange` will return it once it writes them.
+/// A key exchange one of the wallet's identities wrote and paid for, as
+/// `PlatformWallet::send_key_exchange` returns it, proved appended or not yet
+/// (`KeyExchangeSendOutcome`).
 #[derive(Clone, PartialEq, Eq)]
 pub struct KeyExchangeSent {
     /// The exchange's id, derived from its secret (`platform_encryption::key_exchange_id`).

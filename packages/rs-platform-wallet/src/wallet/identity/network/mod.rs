@@ -122,6 +122,14 @@ mod key_exchanges;
 pub use key_exchanges::{
     KeyExchangeCryptoProvider, KeyExchangeDecapsulation, KeyExchangeSent, KeyExchangeSyncReport,
 };
+// Writing one: everything up to the sealed entry, which `PlatformWallet` pays for.
+mod key_exchange_send;
+#[cfg(feature = "shielded")]
+pub(crate) use key_exchange_send::KeyExchangeToSend;
+pub use key_exchange_send::{
+    KeyExchangeSendOutcome, KeyExchangeSignature, KeyExchangeWriterCryptoProvider,
+    KEY_EXCHANGE_SEND_MAX_PROOF_AGE_MS,
+};
 mod payment_handler;
 pub(crate) use payment_handler::DashPayPaymentHandler;
 // Re-exported for the payments unit tests, which drive the hooks

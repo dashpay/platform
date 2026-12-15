@@ -22,6 +22,9 @@
 //! - [`key_exchange_bucket`] and [`key_exchange_buckets_to_scan`]: where an exchange is
 //!   written, and the 31 buckets an identity reads.
 //! - [`prepare_key_exchange`], then [`PreparedKeyExchange::sign_and_seal`]: write one.
+//! - [`Sdk::fetch_key_exchange_recipient_key`], then [`prepare_key_exchange_in_row_with`] and
+//!   [`PreparedKeyExchange::seal`]: write one from a wallet whose sender recovery secret and
+//!   signing key stay in a signer, to a recipient whose key is read with a bound.
 //! - [`open_key_exchange_as_initiator`], [`open_key_exchange_as_recipient`] and
 //!   [`open_key_exchange_with_secret`], then [`Sdk::fetch_key_exchange_keys`] and
 //!   [`UnverifiedKeyExchange::verify`]: read one entry of a proved page ([`KeyExchangeEntry`]),
@@ -76,7 +79,7 @@ use crate::platform::private_document_entries::{
 use crate::platform::proved_identity::{
     fetch_proved_each, fetch_proved_identity, ProvedAtHeight, ProvedIdentity,
 };
-use crate::platform::types::identity_with_keys::IdentityWithKeysQuery;
+use crate::platform::types::identity_with_keys::{IdentityKeysPageQuery, IdentityWithKeysQuery};
 use crate::platform::{Fetch, FetchMany, Identifier, ProtocolRequirement};
 use crate::{Error, Sdk};
 use dpp::dashcore::key::rand::CryptoRng;
@@ -98,7 +101,8 @@ use drive::drive::document::private_document_store::private_document_store_key;
 use drive::drive::RootTree;
 use drive::grovedb::Element;
 use drive_proof_verifier::types::{
-    IdentityKeySelection, IdentityWithKeys, KeysInPath, SelectedIdentityKeys,
+    ContractBoundKeyKind, IdentityKeySelection, IdentityKeysPage, IdentityWithKeys, KeysInPath,
+    SelectedIdentityKeys,
 };
 use futures::FutureExt;
 use platform_encryption::{
@@ -222,6 +226,10 @@ pub enum KeyExchangeError {
     /// failure: the entry is not judged.
     #[error("key {key_id} of identity {identity} the entry names was not read")]
     KeyNotRead { identity: Identifier, key_id: KeyID },
+    /// The row given for the initiator is not one of the 16 of the grid
+    /// ([`prepare_key_exchange_in_row_with`]). Writing only: the caller's signer gave it.
+    #[error("row {0} is not one of the 16 rows of the key exchange buckets")]
+    InvalidRow(u8),
 }
 
 impl KeyExchangeError {
@@ -781,46 +789,21 @@ fn prepare_key_exchange_with(
     at_ms: TimestampMillis,
     randomness: &[u8; ml_kem_768_ecdh_p384::ENCAPSULATION_RANDOMNESS_SIZE],
 ) -> Result<PreparedKeyExchange, KeyExchangeError> {
-    if initiator.id() == recipient.id() {
-        return Err(KeyExchangeError::SameIdentity);
-    }
-    let initiator_key = key_exchange_initiator_key(initiator, initiator_key_id, at_ms)?.clone();
-    let recipient_key = key_exchange_recipient_key(recipient, recipient_key_id, at_ms)?;
-    let (kem_ciphertext, shared_secret) = ml_kem_768_ecdh_p384::encapsulate_deterministic(
-        recipient_key.data().as_slice(),
-        randomness,
-    )
-    .map_err(|e| KeyExchangeError::Encapsulation(e.to_string()))?;
-    let kem_ciphertext: Box<[u8; KEY_EXCHANGE_KEM_CIPHERTEXT_LEN]> = kem_ciphertext
-        .into_boxed_slice()
-        .try_into()
-        .map_err(|_| KeyExchangeError::Encapsulation("a ciphertext of another size".to_string()))?;
-    let exchange_id = key_exchange_id(&shared_secret);
-    let header = KeyExchangeHeader {
-        initiator_id: initiator.id().to_buffer(),
-        recipient_id: recipient.id().to_buffer(),
+    let encapsulated = encapsulate_key_exchange(
+        initiator,
         initiator_key_id,
+        recipient,
         recipient_key_id,
-        bucket: key_exchange_bucket(recovery_secret, &initiator.id(), &recipient.id()),
-    };
-    let recovery = key_exchange_recovery(recovery_secret, &kem_ciphertext, &shared_secret);
-    let signing_message = key_exchange_signing_message(
-        &key_exchange_contract::ID_BYTES,
-        KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
-        &exchange_id,
-        &header,
-        &kem_ciphertext,
-        &recovery,
+        at_ms,
+        randomness,
+    )?;
+    let row = platform_encryption::key_exchange_row(recovery_secret, initiator.id().as_bytes());
+    let recovery = key_exchange_recovery(
+        recovery_secret,
+        &encapsulated.kem_ciphertext,
+        &encapsulated.shared_secret,
     );
-    Ok(PreparedKeyExchange {
-        header,
-        exchange_id,
-        kem_ciphertext,
-        recovery,
-        shared_secret,
-        signing_message,
-        initiator_key,
-    })
+    Ok(encapsulated.prepared(row, recovery))
 }
 
 impl PreparedKeyExchange {
@@ -1644,6 +1627,364 @@ impl Sdk {
                 ))
             })?;
         Ok(KeyExchangePage::new(bucket, page))
+    }
+}
+
+// -------------------------------------------------------------------------
+// Writing an exchange from a wallet whose secrets stay in a signer: the
+// recipient's key read with a bound, and an exchange prepared without the
+// sender recovery secret.
+// -------------------------------------------------------------------------
+
+/// How many pages of a recipient's keys [`Sdk::fetch_key_exchange_recipient_key`] reads, at
+/// most, when the key the contract names as its current one cannot be written to. A page holds
+/// as many keys as one answer does (`max_returned_elements`). A writer reads another identity
+/// here, which may hold any number of keys, so it never reads them all: past the bound the
+/// read says it cannot tell ([`KeyExchangeRecipientKeyRead::Unsettled`]).
+pub const KEY_EXCHANGE_RECIPIENT_KEY_PAGES: usize = 2;
+
+/// The block a proved read is of: its height and its time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyExchangeProvedAt {
+    /// The height of the block the proof is of.
+    pub height: u64,
+    /// The time in milliseconds of the block the proof is of.
+    pub time_ms: TimestampMillis,
+}
+
+/// What a writer's read of the key to write an exchange to gives
+/// ([`Sdk::fetch_key_exchange_recipient_key`]). The first three are proved, at the block they
+/// name; the last proves nothing.
+///
+/// | Class | What the writer does | Outcomes |
+/// | --- | --- | --- |
+/// | A key | writes to it | [`Self::Key`] |
+/// | Final at that block | does not write | [`Self::IdentityNotFound`], [`Self::NoUsableKey`] |
+/// | Cannot tell | does not write, may read again | [`Self::Unsettled`], and every failed read (the error) |
+///
+/// A read that fails, one a node served stale, and one that stopped at the bound never say the
+/// recipient has no key: only a proof of every key it holds does.
+#[derive(Clone, Debug, PartialEq)]
+pub enum KeyExchangeRecipientKeyRead {
+    /// A key of the recipient an exchange can be written to, as proved.
+    Key {
+        /// The key.
+        key: IdentityPublicKey,
+        /// The block the read that holds it is of.
+        proved_at: KeyExchangeProvedAt,
+    },
+    /// The recipient is proved not to exist.
+    IdentityNotFound {
+        /// The block the proof is of.
+        proved_at: KeyExchangeProvedAt,
+    },
+    /// Every key of the recipient was read, at one block, and none is one an exchange can be
+    /// written to: it adds one before anybody can write to it.
+    NoUsableKey {
+        /// The block the keys were read at.
+        proved_at: KeyExchangeProvedAt,
+    },
+    /// No key was found, and the keys read do not prove there is none: the recipient holds
+    /// more keys than [`KEY_EXCHANGE_RECIPIENT_KEY_PAGES`] pages (`more_keys`), or its pages
+    /// were of different blocks. Nothing is proved about the keys not read. Pages of different
+    /// blocks may read at one block the next time; a recipient past the bound reads the same.
+    Unsettled {
+        /// How many keys were read.
+        keys_read: usize,
+        /// Whether keys were left unread at the bound.
+        more_keys: bool,
+    },
+}
+
+/// What preparing an exchange needs once both keys are checked and the secret is encapsulated,
+/// before anything of the initiator's seed is used: the row and the recovery block.
+struct EncapsulatedKeyExchange {
+    initiator_id: Identifier,
+    recipient_id: Identifier,
+    initiator_key: IdentityPublicKey,
+    recipient_key_id: KeyID,
+    kem_ciphertext: Box<[u8; KEY_EXCHANGE_KEM_CIPHERTEXT_LEN]>,
+    shared_secret: Zeroizing<[u8; KEY_EXCHANGE_SHARED_SECRET_LEN]>,
+}
+
+/// Checks both keys at the block time `at_ms` and encapsulates to the recipient's with
+/// `randomness`: the part of preparing an exchange every writer shares.
+fn encapsulate_key_exchange(
+    initiator: &Identity,
+    initiator_key_id: KeyID,
+    recipient: &Identity,
+    recipient_key_id: KeyID,
+    at_ms: TimestampMillis,
+    randomness: &[u8; ml_kem_768_ecdh_p384::ENCAPSULATION_RANDOMNESS_SIZE],
+) -> Result<EncapsulatedKeyExchange, KeyExchangeError> {
+    if initiator.id() == recipient.id() {
+        return Err(KeyExchangeError::SameIdentity);
+    }
+    let initiator_key = key_exchange_initiator_key(initiator, initiator_key_id, at_ms)?.clone();
+    let recipient_key = key_exchange_recipient_key(recipient, recipient_key_id, at_ms)?;
+    let (kem_ciphertext, shared_secret) = ml_kem_768_ecdh_p384::encapsulate_deterministic(
+        recipient_key.data().as_slice(),
+        randomness,
+    )
+    .map_err(|e| KeyExchangeError::Encapsulation(e.to_string()))?;
+    let kem_ciphertext: Box<[u8; KEY_EXCHANGE_KEM_CIPHERTEXT_LEN]> = kem_ciphertext
+        .into_boxed_slice()
+        .try_into()
+        .map_err(|_| KeyExchangeError::Encapsulation("a ciphertext of another size".to_string()))?;
+    Ok(EncapsulatedKeyExchange {
+        initiator_id: initiator.id(),
+        recipient_id: recipient.id(),
+        initiator_key,
+        recipient_key_id,
+        kem_ciphertext,
+        shared_secret,
+    })
+}
+
+impl EncapsulatedKeyExchange {
+    /// The exchange ready to be signed, in the bucket of the initiator's `row` and the
+    /// recipient's column, carrying `recovery`, the secret sealed for the initiator.
+    fn prepared(self, row: u8, recovery: [u8; KEY_EXCHANGE_RECOVERY_LEN]) -> PreparedKeyExchange {
+        let exchange_id = key_exchange_id(&self.shared_secret);
+        let header = KeyExchangeHeader {
+            initiator_id: self.initiator_id.to_buffer(),
+            recipient_id: self.recipient_id.to_buffer(),
+            initiator_key_id: self.initiator_key.id(),
+            recipient_key_id: self.recipient_key_id,
+            bucket: platform_encryption::key_exchange_bucket(
+                row,
+                platform_encryption::key_exchange_column(self.recipient_id.as_bytes()),
+            ),
+        };
+        let signing_message = key_exchange_signing_message(
+            &key_exchange_contract::ID_BYTES,
+            KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
+            &exchange_id,
+            &header,
+            &self.kem_ciphertext,
+            &recovery,
+        );
+        PreparedKeyExchange {
+            header,
+            exchange_id,
+            kem_ciphertext: self.kem_ciphertext,
+            recovery,
+            shared_secret: self.shared_secret,
+            signing_message,
+            initiator_key: self.initiator_key,
+        }
+    }
+}
+
+/// [`prepare_key_exchange`] for a writer whose sender recovery secret stays in a signer: the
+/// initiator's private `row` is given (`platform_encryption::key_exchange_row`, which the
+/// signer computes), and the recovery block comes from `seal_recovery`, called once with the
+/// ciphertext and the secret the encapsulation gave
+/// (`platform_encryption::key_exchange_recovery` under the sender recovery secret). The one
+/// place a writer's preparing rules live: the same key checks, the same bucket and the same
+/// message to sign as [`prepare_key_exchange`], which holds the secret itself.
+///
+/// `at_ms` and `rng` are [`prepare_key_exchange`]'s. The randomness is drawn before anything
+/// is awaited.
+///
+/// The outer error is `seal_recovery`'s own failure, the caller's: nothing was prepared. The
+/// inner result is [`prepare_key_exchange`]'s, and [`KeyExchangeError::InvalidRow`] for a `row`
+/// that is not one of the 16.
+///
+/// Nothing here can check the recovery block, which only the sender recovery secret opens. A
+/// writer has its signer open the sealed entry again before it pays for it
+/// (`platform_encryption::open_key_exchange_recovery`): an entry whose recovery block does not
+/// give its secret back is one the seed alone would never recover.
+#[allow(clippy::too_many_arguments)]
+pub async fn prepare_key_exchange_in_row_with<E, F, Fut>(
+    initiator: &Identity,
+    initiator_key_id: KeyID,
+    recipient: &Identity,
+    recipient_key_id: KeyID,
+    row: u8,
+    at_ms: TimestampMillis,
+    rng: &mut (impl CryptoRng + Send),
+    seal_recovery: F,
+) -> Result<Result<PreparedKeyExchange, KeyExchangeError>, E>
+where
+    F: FnOnce(&[u8; KEY_EXCHANGE_KEM_CIPHERTEXT_LEN], &[u8; KEY_EXCHANGE_SHARED_SECRET_LEN]) -> Fut,
+    Fut: std::future::Future<Output = Result<[u8; KEY_EXCHANGE_RECOVERY_LEN], E>>,
+{
+    let mut randomness = Zeroizing::new([0u8; ml_kem_768_ecdh_p384::ENCAPSULATION_RANDOMNESS_SIZE]);
+    rng.fill_bytes(randomness.as_mut_slice());
+    prepare_key_exchange_in_row_from(
+        initiator,
+        initiator_key_id,
+        recipient,
+        recipient_key_id,
+        row,
+        at_ms,
+        &randomness,
+        seal_recovery,
+    )
+    .await
+}
+
+/// [`prepare_key_exchange_in_row_with`] with the encapsulation's `randomness` given.
+#[allow(clippy::too_many_arguments)]
+async fn prepare_key_exchange_in_row_from<E, F, Fut>(
+    initiator: &Identity,
+    initiator_key_id: KeyID,
+    recipient: &Identity,
+    recipient_key_id: KeyID,
+    row: u8,
+    at_ms: TimestampMillis,
+    randomness: &[u8; ml_kem_768_ecdh_p384::ENCAPSULATION_RANDOMNESS_SIZE],
+    seal_recovery: F,
+) -> Result<Result<PreparedKeyExchange, KeyExchangeError>, E>
+where
+    F: FnOnce(&[u8; KEY_EXCHANGE_KEM_CIPHERTEXT_LEN], &[u8; KEY_EXCHANGE_SHARED_SECRET_LEN]) -> Fut,
+    Fut: std::future::Future<Output = Result<[u8; KEY_EXCHANGE_RECOVERY_LEN], E>>,
+{
+    if row >= KEY_EXCHANGE_ROWS {
+        return Ok(Err(KeyExchangeError::InvalidRow(row)));
+    }
+    let encapsulated = match encapsulate_key_exchange(
+        initiator,
+        initiator_key_id,
+        recipient,
+        recipient_key_id,
+        at_ms,
+        randomness,
+    ) {
+        Ok(encapsulated) => encapsulated,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    let recovery = seal_recovery(&encapsulated.kem_ciphertext, &encapsulated.shared_secret).await?;
+    Ok(Ok(encapsulated.prepared(row, recovery)))
+}
+
+/// The rows of the grid of key exchange buckets: 16, of 16 columns each.
+const KEY_EXCHANGE_ROWS: u8 = 16;
+
+/// The key of `keys`, some keys of an identity as one proved read holds them, to write an
+/// exchange to at the block time `at_ms`: [`key_exchange_recipient_keys`]'s rule, and of
+/// several the one with the highest key id, the one added last by an identity that numbers its
+/// keys in order.
+fn recipient_key_to_write_to(
+    keys: impl IntoIterator<Item = IdentityPublicKey>,
+    at_ms: TimestampMillis,
+) -> Option<IdentityPublicKey> {
+    keys.into_iter()
+        .filter(|key| why_not_recipient_key(key).is_none() && in_force_at(key, at_ms))
+        .max_by_key(|key| key.id())
+}
+
+impl Sdk {
+    /// The key of the identity `recipient_id` to write an exchange to, proved, without reading
+    /// the identity whole: what a writer needs of an identity that is not its own.
+    ///
+    /// 1. One small read names the key the key exchange contract keeps as the recipient's
+    ///    current one: the DECRYPTION key bound to `keyExchange` it registered last
+    ///    (`requiresIdentityDecryptionBoundedKey`). When an exchange can be written to it
+    ///    ([`key_exchange_recipient_keys`]'s rule), it is the answer.
+    /// 2. That reference stays on a key that was disabled since, while an older key may still
+    ///    be in force. So when the first read gives no such key, the recipient's keys are read
+    ///    page by page, keys only, at most [`KEY_EXCHANGE_RECIPIENT_KEY_PAGES`] pages, and the
+    ///    answer is the key with the highest id among those an exchange can be written to.
+    ///
+    /// Each key is judged at the later of `at_ms`, the writer's clock, and the time of the
+    /// block its read is of. A key found is proved by its own read, whatever the other pages
+    /// hold. "None" is proved only by every page, read at one block: pages of different blocks,
+    /// and a recipient with more keys than the bound, give
+    /// [`KeyExchangeRecipientKeyRead::Unsettled`], never
+    /// [`KeyExchangeRecipientKeyRead::NoUsableKey`]. A failed read is the error, to read again:
+    /// it says nothing of the recipient.
+    ///
+    /// The proof is of the block [`KeyExchangeProvedAt`] names, which a node that is behind
+    /// may serve from the past. The writer decides how old a read it writes from.
+    ///
+    /// The node that serves this read learns which identity the writer is about to write to;
+    /// an append to that identity's column soon after lets it link the two.
+    pub async fn fetch_key_exchange_recipient_key(
+        &self,
+        recipient_id: Identifier,
+        at_ms: TimestampMillis,
+    ) -> Result<KeyExchangeRecipientKeyRead, Error> {
+        let current = IdentityWithKeysQuery::by_id(recipient_id).with_keys(
+            IdentityKeySelection::Selected(SelectedIdentityKeys {
+                current_contract_bound: BTreeSet::from([ContractBoundKeyKind {
+                    contract_id: key_exchange_contract::ID_BYTES,
+                    document_type_name: Some(KEY_EXCHANGE_DOCUMENT_TYPE_NAME.to_string()),
+                    purpose: Purpose::DECRYPTION,
+                }]),
+                ..Default::default()
+            }),
+        );
+        let (read, metadata) = IdentityWithKeys::fetch_with_metadata(self, current, None).await?;
+        let proved_at = KeyExchangeProvedAt {
+            height: metadata.height,
+            time_ms: metadata.time_ms,
+        };
+        let Some(read) = read else {
+            return Ok(KeyExchangeRecipientKeyRead::IdentityNotFound { proved_at });
+        };
+        if let Some(key) =
+            recipient_key_to_write_to(read.public_keys.into_values(), at_ms.max(proved_at.time_ms))
+        {
+            return Ok(KeyExchangeRecipientKeyRead::Key { key, proved_at });
+        }
+
+        let mut found: Option<(IdentityPublicKey, KeyExchangeProvedAt)> = None;
+        let mut pages_at: Option<KeyExchangeProvedAt> = None;
+        let mut of_one_block = true;
+        let mut every_key_read = false;
+        let mut keys_read = 0usize;
+        let mut start_after = None;
+        for _ in 0..KEY_EXCHANGE_RECIPIENT_KEY_PAGES {
+            let (page, metadata) = IdentityKeysPage::fetch_with_metadata(
+                self,
+                IdentityKeysPageQuery {
+                    identity_id: recipient_id,
+                    start_after,
+                },
+                None,
+            )
+            .await?;
+            let proved_at = KeyExchangeProvedAt {
+                height: metadata.height,
+                time_ms: metadata.time_ms,
+            };
+            let Some(page) = page else {
+                return Ok(KeyExchangeRecipientKeyRead::IdentityNotFound { proved_at });
+            };
+            of_one_block &= pages_at.get_or_insert(proved_at).height == proved_at.height;
+            keys_read += page.public_keys.len();
+            let next_start_after = page.next_start_after;
+            if let Some(key) = recipient_key_to_write_to(
+                page.public_keys.into_values(),
+                at_ms.max(proved_at.time_ms),
+            ) {
+                if found
+                    .as_ref()
+                    .is_none_or(|(highest, _)| highest.id() < key.id())
+                {
+                    found = Some((key, proved_at));
+                }
+            }
+            match next_start_after {
+                Some(next) => start_after = Some(next),
+                None => {
+                    every_key_read = true;
+                    break;
+                }
+            }
+        }
+        Ok(match (found, pages_at) {
+            (Some((key, proved_at)), _) => KeyExchangeRecipientKeyRead::Key { key, proved_at },
+            (None, Some(proved_at)) if every_key_read && of_one_block => {
+                KeyExchangeRecipientKeyRead::NoUsableKey { proved_at }
+            }
+            (None, _) => KeyExchangeRecipientKeyRead::Unsettled {
+                keys_read,
+                more_keys: !every_key_read,
+            },
+        })
     }
 }
 
@@ -3337,5 +3678,422 @@ mod tests {
             Err(KeyExchangeError::NotForRecipient)
         );
         assert!(open_as_recipient(&entry, &recipient(), private_key_of).is_ok());
+    }
+
+    // ---------------------------------------------------------------------
+    // Writing from a wallet whose secrets stay in a signer
+    // ---------------------------------------------------------------------
+
+    /// [`prepare_key_exchange_in_row_from`] with the guide's inputs, the recovery block sealed
+    /// by `seal_recovery`, which counts its calls in `sealed`.
+    async fn prepare_in_row(
+        initiator: &Identity,
+        recipient: &Identity,
+        row: u8,
+        sealed: &std::cell::Cell<u32>,
+    ) -> Result<Result<PreparedKeyExchange, KeyExchangeError>, String> {
+        prepare_key_exchange_in_row_from(
+            initiator,
+            INITIATOR_KEY_ID,
+            recipient,
+            RECIPIENT_KEY_ID,
+            row,
+            APPENDED_AT,
+            &RANDOMNESS,
+            |kem_ciphertext, shared_secret| {
+                sealed.set(sealed.get() + 1);
+                std::future::ready(Ok(key_exchange_recovery(
+                    &RECOVERY_SECRET,
+                    kem_ciphertext,
+                    shared_secret,
+                )))
+            },
+        )
+        .await
+    }
+
+    /// A writer whose recovery secret stays in its signer prepares, from the row and the
+    /// recovery block the signer gives, the entry a writer holding the secret prepares: the
+    /// guide's vector, byte for byte. A row that is not one of the 16 and a key the rules
+    /// refuse are refused before the signer is asked for anything, and the signer's own
+    /// failure is the caller's, with nothing prepared.
+    #[tokio::test]
+    async fn should_prepare_in_a_given_row_the_entry_the_recovery_secret_prepares() {
+        let row = platform_encryption::key_exchange_row(&RECOVERY_SECRET, &INITIATOR_ID);
+        assert_eq!(row, 6, "the guide's row");
+        let sealed = std::cell::Cell::new(0);
+        let prepared = prepare_in_row(&initiator(), &recipient(), row, &sealed)
+            .await
+            .expect("the signer sealed")
+            .expect("prepared");
+        assert_eq!(sealed.get(), 1);
+        assert_eq!(prepared.bucket(), 108);
+        let signature =
+            ml_dsa_65_ecdsa_p384::sign(prepared.signing_message(), &INITIATOR_PRIVATE_KEY)
+                .expect("signed");
+        let entry = prepared.seal(&signature).expect("sealed").entry;
+        assert_eq!(
+            hex::encode(sha256::Hash::hash(&entry).to_byte_array()),
+            GUIDE_ENTRY_SHA256
+        );
+        assert_eq!(entry, guide_entry().entry);
+
+        // Another row: another bucket of the recipient's column, the same entry otherwise
+        let elsewhere = prepare_in_row(&initiator(), &recipient(), 15, &sealed)
+            .await
+            .expect("the signer sealed")
+            .expect("prepared");
+        assert_eq!(elsewhere.bucket(), 0xFC);
+
+        let sealed = std::cell::Cell::new(0);
+        assert!(matches!(
+            prepare_in_row(&initiator(), &recipient(), 16, &sealed).await,
+            Ok(Err(KeyExchangeError::InvalidRow(16)))
+        ));
+        let disabled = identity(
+            RECIPIENT_ID,
+            vec![recipient_key(
+                RECIPIENT_KEY_ID,
+                &RECIPIENT_PRIVATE_KEY,
+                Some(APPENDED_AT),
+            )],
+        );
+        assert!(matches!(
+            prepare_in_row(&initiator(), &disabled, row, &sealed).await,
+            Ok(Err(KeyExchangeError::UnusableKey { .. }))
+        ));
+        assert!(matches!(
+            prepare_in_row(&initiator(), &initiator(), row, &sealed).await,
+            Ok(Err(KeyExchangeError::SameIdentity))
+        ));
+        assert_eq!(sealed.get(), 0, "the signer was asked for nothing");
+
+        let failed = prepare_key_exchange_in_row_from(
+            &initiator(),
+            INITIATOR_KEY_ID,
+            &recipient(),
+            RECIPIENT_KEY_ID,
+            row,
+            APPENDED_AT,
+            &RANDOMNESS,
+            |_, _| std::future::ready(Err("the signer is gone".to_string())),
+        )
+        .await;
+        assert_eq!(failed.map(|_| ()), Err("the signer is gone".to_string()));
+
+        // The public entry point draws its own randomness: two exchanges, two secrets
+        let mut rng = StdRng::seed_from_u64(7);
+        let mut fresh = Vec::new();
+        for _ in 0..2 {
+            let prepared = prepare_key_exchange_in_row_with(
+                &initiator(),
+                INITIATOR_KEY_ID,
+                &recipient(),
+                RECIPIENT_KEY_ID,
+                row,
+                APPENDED_AT,
+                &mut rng,
+                |kem_ciphertext, shared_secret| {
+                    std::future::ready(Ok::<_, String>(key_exchange_recovery(
+                        &RECOVERY_SECRET,
+                        kem_ciphertext,
+                        shared_secret,
+                    )))
+                },
+            )
+            .await
+            .expect("the signer sealed")
+            .expect("prepared");
+            fresh.push(prepared.exchange_id);
+        }
+        assert_ne!(fresh[0], fresh[1]);
+    }
+
+    /// The read naming the key the key exchange contract keeps as the recipient's current one.
+    #[cfg(feature = "mocks")]
+    fn current_key_query() -> IdentityWithKeysQuery {
+        IdentityWithKeysQuery::by_id(Identifier::new(RECIPIENT_ID)).with_keys(
+            IdentityKeySelection::Selected(SelectedIdentityKeys {
+                current_contract_bound: BTreeSet::from([ContractBoundKeyKind {
+                    contract_id: key_exchange_contract::ID_BYTES,
+                    document_type_name: Some(KEY_EXCHANGE_DOCUMENT_TYPE_NAME.to_string()),
+                    purpose: Purpose::DECRYPTION,
+                }]),
+                ..Default::default()
+            }),
+        )
+    }
+
+    /// The page of the recipient's keys after `start_after`.
+    #[cfg(feature = "mocks")]
+    fn keys_page_query(start_after: Option<KeyID>) -> IdentityKeysPageQuery {
+        IdentityKeysPageQuery {
+            identity_id: Identifier::new(RECIPIENT_ID),
+            start_after,
+        }
+    }
+
+    /// A page holding `keys` of the recipient, with `next_start_after`.
+    #[cfg(feature = "mocks")]
+    fn keys_page(
+        keys: Vec<IdentityPublicKey>,
+        next_start_after: Option<KeyID>,
+    ) -> IdentityKeysPage {
+        IdentityKeysPage {
+            identity_id: Identifier::new(RECIPIENT_ID),
+            revision: 0,
+            public_keys: keys.into_iter().map(|key| (key.id(), key)).collect(),
+            next_start_after,
+        }
+    }
+
+    /// A mock SDK whose answers are proved at [`APPENDED_AT_HEIGHT`] and [`APPENDED_AT`], and
+    /// whose read of the recipient's current key gives `current`.
+    #[cfg(feature = "mocks")]
+    async fn sdk_with_current_key(current: Option<Vec<IdentityPublicKey>>) -> Sdk {
+        let mut sdk: Sdk = crate::SdkBuilder::new_mock()
+            .with_version(PlatformVersion::latest())
+            .build()
+            .expect("a mock sdk");
+        sdk.mock()
+            .set_response_height(APPENDED_AT_HEIGHT)
+            .set_response_time_ms(APPENDED_AT);
+        let answer = current.map(|keys| IdentityWithKeys {
+            id: Identifier::new(RECIPIENT_ID),
+            balance: Some(0),
+            revision: 0,
+            public_keys: keys.into_iter().map(|key| (key.id(), key)).collect(),
+            next_start_after: None,
+        });
+        sdk.mock()
+            .expect_fetch(current_key_query(), answer)
+            .await
+            .expect("the current key read is expected");
+        sdk
+    }
+
+    #[cfg(feature = "mocks")]
+    const PROVED_AT: KeyExchangeProvedAt = KeyExchangeProvedAt {
+        height: APPENDED_AT_HEIGHT,
+        time_ms: APPENDED_AT,
+    };
+
+    /// A writer reads the key the contract names as the recipient's current one, in one small
+    /// read, and writes to it when the rule takes it. No page of the recipient's keys is read
+    /// (the mock, expecting none, would fail it). A recipient proved absent is final.
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_read_the_recipient_s_current_key_in_one_read() {
+        let current = recipient_key(RECIPIENT_KEY_ID, &RECIPIENT_PRIVATE_KEY, None);
+        let sdk = sdk_with_current_key(Some(vec![current.clone()])).await;
+        assert_eq!(
+            sdk.fetch_key_exchange_recipient_key(Identifier::new(RECIPIENT_ID), 1)
+                .await
+                .expect("read"),
+            KeyExchangeRecipientKeyRead::Key {
+                key: current,
+                proved_at: PROVED_AT
+            }
+        );
+
+        let sdk = sdk_with_current_key(None).await;
+        assert_eq!(
+            sdk.fetch_key_exchange_recipient_key(Identifier::new(RECIPIENT_ID), 1)
+                .await
+                .expect("read"),
+            KeyExchangeRecipientKeyRead::IdentityNotFound {
+                proved_at: PROVED_AT
+            }
+        );
+    }
+
+    /// The contract's reference stays on the key registered last, disabled or not. When that
+    /// key takes no exchange, the recipient's keys are read page by page, keys only, and the
+    /// answer is the key in force with the highest id. A key is judged at the later of the
+    /// writer's clock and its proof's block time: one disabled between the two is not taken.
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_fall_back_to_an_older_key_still_in_force() {
+        let disabled = recipient_key(9, &[0x46; 112], Some(APPENDED_AT - 1));
+        let older = recipient_key(RECIPIENT_KEY_ID, &RECIPIENT_PRIVATE_KEY, None);
+        let oldest = recipient_key(1, &[0x45; 112], None);
+        let other = initiator_key(None);
+        let mut sdk = sdk_with_current_key(Some(vec![disabled.clone()])).await;
+        sdk.mock()
+            .expect_fetch(
+                keys_page_query(None),
+                Some(keys_page(
+                    vec![oldest, other.clone(), older.clone(), disabled.clone()],
+                    None,
+                )),
+            )
+            .await
+            .expect("the page is expected");
+        assert_eq!(
+            sdk.fetch_key_exchange_recipient_key(Identifier::new(RECIPIENT_ID), 1)
+                .await
+                .expect("read"),
+            KeyExchangeRecipientKeyRead::Key {
+                key: older,
+                proved_at: PROVED_AT
+            }
+        );
+
+        // Every key read, at one block, and none takes an exchange: final
+        let mut sdk = sdk_with_current_key(Some(vec![])).await;
+        sdk.mock()
+            .expect_fetch(
+                keys_page_query(None),
+                Some(keys_page(vec![other, disabled.clone()], None)),
+            )
+            .await
+            .expect("the page is expected");
+        assert_eq!(
+            sdk.fetch_key_exchange_recipient_key(Identifier::new(RECIPIENT_ID), 1)
+                .await
+                .expect("read"),
+            KeyExchangeRecipientKeyRead::NoUsableKey {
+                proved_at: PROVED_AT
+            }
+        );
+
+        // In force by the writer's clock, disabled by the block its proof is of
+        let disabled_since = recipient_key(RECIPIENT_KEY_ID, &RECIPIENT_PRIVATE_KEY, Some(100));
+        let mut sdk = sdk_with_current_key(Some(vec![disabled_since.clone()])).await;
+        sdk.mock()
+            .expect_fetch(
+                keys_page_query(None),
+                Some(keys_page(vec![disabled_since], None)),
+            )
+            .await
+            .expect("the page is expected");
+        assert_eq!(
+            sdk.fetch_key_exchange_recipient_key(Identifier::new(RECIPIENT_ID), 1)
+                .await
+                .expect("read"),
+            KeyExchangeRecipientKeyRead::NoUsableKey {
+                proved_at: PROVED_AT
+            }
+        );
+    }
+
+    /// A writer never reads all the keys of another identity: at most
+    /// [`KEY_EXCHANGE_RECIPIENT_KEY_PAGES`] pages. A recipient with more keys and none found is
+    /// "cannot tell", never "no key", and no further page is read (the mock, expecting none,
+    /// would fail it). Pages of different blocks prove nothing together either. A key found is
+    /// proved by its own page, whatever the others hold.
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_stop_at_the_bound_and_never_take_unread_keys_for_none() {
+        assert_eq!(KEY_EXCHANGE_RECIPIENT_KEY_PAGES, 2);
+        let other = |key_id: KeyID| {
+            key_v0(
+                key_id,
+                KeyType::ECDSA_SECP256K1,
+                Purpose::AUTHENTICATION,
+                SecurityLevel::HIGH,
+                None,
+                vec![2; 33],
+                None,
+            )
+        };
+        let full_page =
+            |from: KeyID| keys_page((from..from + 100).map(other).collect(), Some(from + 99));
+
+        // Two full pages, no key: past the bound
+        let mut sdk = sdk_with_current_key(Some(vec![])).await;
+        for (start_after, from) in [(None, 0), (Some(99), 100)] {
+            sdk.mock()
+                .expect_fetch(keys_page_query(start_after), Some(full_page(from)))
+                .await
+                .expect("the page is expected");
+        }
+        assert_eq!(
+            sdk.fetch_key_exchange_recipient_key(Identifier::new(RECIPIENT_ID), 1)
+                .await
+                .expect("read"),
+            KeyExchangeRecipientKeyRead::Unsettled {
+                keys_read: 200,
+                more_keys: true
+            }
+        );
+
+        // Every key read, in pages of two blocks, no key: nothing proves there is none
+        let last_page = keys_page(vec![other(100)], None);
+        let mut sdk = sdk_with_current_key(Some(vec![])).await;
+        sdk.mock()
+            .expect_fetch(keys_page_query(None), Some(full_page(0)))
+            .await
+            .expect("the page is expected");
+        sdk.mock()
+            .expect_fetch(keys_page_query(Some(99)), Some(last_page))
+            .await
+            .expect("the page is expected");
+        sdk.mock().set_response_height_for::<IdentityKeysPage, _>(
+            keys_page_query(Some(99)),
+            APPENDED_AT_HEIGHT + 1,
+        );
+        assert_eq!(
+            sdk.fetch_key_exchange_recipient_key(Identifier::new(RECIPIENT_ID), 1)
+                .await
+                .expect("read"),
+            KeyExchangeRecipientKeyRead::Unsettled {
+                keys_read: 101,
+                more_keys: false
+            }
+        );
+
+        // A key in the second page, of another block: proved by its own page
+        let key = recipient_key(150, &RECIPIENT_PRIVATE_KEY, None);
+        let mut second: Vec<IdentityPublicKey> = (100..150).map(other).collect();
+        second.push(key.clone());
+        let mut sdk = sdk_with_current_key(Some(vec![])).await;
+        sdk.mock()
+            .expect_fetch(keys_page_query(None), Some(full_page(0)))
+            .await
+            .expect("the page is expected");
+        sdk.mock()
+            .expect_fetch(
+                keys_page_query(Some(99)),
+                Some(keys_page(second, Some(150))),
+            )
+            .await
+            .expect("the page is expected");
+        sdk.mock().set_response_height_for::<IdentityKeysPage, _>(
+            keys_page_query(Some(99)),
+            APPENDED_AT_HEIGHT + 1,
+        );
+        assert_eq!(
+            sdk.fetch_key_exchange_recipient_key(Identifier::new(RECIPIENT_ID), 1)
+                .await
+                .expect("read"),
+            KeyExchangeRecipientKeyRead::Key {
+                key,
+                proved_at: KeyExchangeProvedAt {
+                    height: APPENDED_AT_HEIGHT + 1,
+                    time_ms: APPENDED_AT
+                }
+            }
+        );
+    }
+
+    /// A read that fails is the error, to read again: it says nothing of the recipient.
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_fail_a_recipient_key_read_that_is_not_answered() {
+        let sdk: Sdk = crate::SdkBuilder::new_mock()
+            .with_version(PlatformVersion::latest())
+            .build()
+            .expect("a mock sdk");
+        assert!(sdk
+            .fetch_key_exchange_recipient_key(Identifier::new(RECIPIENT_ID), 1)
+            .await
+            .is_err());
+        // The current key read answered, the page not
+        let sdk = sdk_with_current_key(Some(vec![])).await;
+        assert!(sdk
+            .fetch_key_exchange_recipient_key(Identifier::new(RECIPIENT_ID), 1)
+            .await
+            .is_err());
     }
 }

@@ -263,8 +263,10 @@ The chain does not record who is party to an exchange. The node that serves
 a wallet's reads can learn it. A page request names its bucket, and a wallet
 asks only for the buckets of its own row and column. To check an entry, the
 wallet then fetches the keys the entry names of its two identities, so that
-node can link the entry to both parties. Proofs stop a node from changing
-what it returns. They do not hide what the wallet asks for. This protocol and
+node can link the entry to both parties. A writer's proved read of the
+recipient's key, followed by an append in that recipient's column, lets the
+node that served the read link the writer's connection to the recipient.
+Proofs stop a node from changing what it returns. They do not hide what the wallet asks for. This protocol and
 the SDK provide no way to hide these reads; a wallet that must hide its
 contacts reads through a node it trusts.
 

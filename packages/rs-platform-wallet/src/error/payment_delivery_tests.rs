@@ -20,7 +20,7 @@ fn sdk_generic() -> dash_sdk::Error {
 }
 
 /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-const VARIANT_COUNT: usize = 146;
+const VARIANT_COUNT: usize = 155;
 
 /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
 /// not compile until it gets the next ordinal here (and
@@ -172,9 +172,18 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::CoreFundsAwaitingFinality { .. } => 140,
         E::TokenBurnFromPoolNotPermitted { .. } => 141,
         E::KeyExchangeNoShieldedFunds { .. } => 142,
-        E::KeyExchangeSendUnsupported => 143,
+        E::KeyExchangeSigningKeyMissing { .. } => 143,
         E::IdentityUpdateKeysAlreadyHeld { .. } => 144,
         E::NewIdentityClassicalDashPayKeys { .. } => 145,
+        E::KeyExchangeRecipientKeyMissing { .. } => 146,
+        E::KeyExchangeRecipientNotFound { .. } => 147,
+        E::KeyExchangeRecipientKeysUnsettled { .. } => 148,
+        E::KeyExchangeProofStale { .. } => 149,
+        E::KeyExchangeSameIdentity => 150,
+        E::KeyExchangePending { .. } => 151,
+        E::KeyExchangeAlreadyEstablished { .. } => 152,
+        E::KeyExchangeScanBehind { .. } => 153,
+        E::KeyExchangeNotSealed(_) => 154,
     }
 }
 
@@ -816,9 +825,51 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             },
             NotSent,
         ),
-        // The key exchange send refuses before anything is signed.
+        // The key exchange send refuses before anything is paid.
         (E::KeyExchangeNoShieldedFunds { account: 0 }, NotSent),
-        (E::KeyExchangeSendUnsupported, NotSent),
+        (E::KeyExchangeSigningKeyMissing { identity: id() }, NotSent),
+        (
+            E::KeyExchangeRecipientKeyMissing { recipient: id() },
+            NotSent,
+        ),
+        (E::KeyExchangeRecipientNotFound { recipient: id() }, NotSent),
+        (
+            E::KeyExchangeRecipientKeysUnsettled {
+                recipient: id(),
+                keys_read: 200,
+                more_keys: true,
+            },
+            NotSent,
+        ),
+        (
+            E::KeyExchangeRecipientKeysUnsettled {
+                recipient: id(),
+                keys_read: 101,
+                more_keys: false,
+            },
+            NotSent,
+        ),
+        (
+            E::KeyExchangeProofStale {
+                identity: id(),
+                proved_at_height: 7,
+                age_ms: 900_000,
+            },
+            NotSent,
+        ),
+        (E::KeyExchangeSameIdentity, NotSent),
+        (E::KeyExchangePending { recipient: id() }, NotSent),
+        (
+            E::KeyExchangeAlreadyEstablished { counterparty: id() },
+            NotSent,
+        ),
+        (
+            E::KeyExchangeScanBehind {
+                deferred_entries: 1,
+            },
+            NotSent,
+        ),
+        (E::KeyExchangeNotSealed("no".into()), NotSent),
     ]
 }
 
@@ -874,6 +925,16 @@ fn retryable_when_not_sent(error: &PlatformWalletError) -> bool {
             | PlatformWalletError::ShieldedOperationInProgress
             | PlatformWalletError::TokenConfigurationUnavailable { .. }
             | PlatformWalletError::ShieldedSpendNotExecuted { .. }
+            // A key exchange's reads: a node that was behind, buckets not
+            // read to their end, and pages of the recipient's keys that were
+            // of different blocks. Not a recipient with keys left unread at
+            // the wallet's bound, which reads the same again.
+            | PlatformWalletError::KeyExchangeProofStale { .. }
+            | PlatformWalletError::KeyExchangeScanBehind { .. }
+            | PlatformWalletError::KeyExchangeRecipientKeysUnsettled {
+                more_keys: false,
+                ..
+            }
     )
 }
 
@@ -922,6 +983,7 @@ fn should_class_a_request_blocked_by_another_payment_as_not_sent_and_not_retryab
             outpoint: out_point(),
         },
         E::PrivateContactRequestPending(id()),
+        E::KeyExchangePending { recipient: id() },
         E::ShieldedIdentityDebitPending {
             identity_id: [1; 32],
         },

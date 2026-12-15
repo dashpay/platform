@@ -1849,15 +1849,108 @@ pub enum PlatformWalletError {
     )]
     KeyExchangeNoShieldedFunds { account: u32 },
 
-    /// A key exchange was not written: its initiator signs it with an
-    /// `ML_DSA_65_ECDSA_P384` key, and the wallet does not sign with one yet.
-    /// Raised before anything is sealed, signed or sent, so nothing left the
-    /// wallet. Not retryable with this build.
+    /// A key exchange was not written: `identity`, the wallet's identity that
+    /// would write it, holds no `ML_DSA_65_ECDSA_P384` key that signs
+    /// exchanges, as the network proves it, or the wallet's seed does not
+    /// derive the one it holds. Raised before anything is sealed or sent. Not
+    /// retryable as it is: add the key with an identity update first
+    /// (`IdentityWallet::key_exchange_key_slot`).
     #[error(
-        "The wallet cannot write key exchanges yet: it does not sign with an \
-         ML_DSA_65_ECDSA_P384 key; nothing was signed or sent"
+        "Identity {identity} holds no key this wallet signs a key exchange with; nothing was \
+         signed or sent"
     )]
-    KeyExchangeSendUnsupported,
+    KeyExchangeSigningKeyMissing { identity: Identifier },
+
+    /// A key exchange was not written: `recipient` is proved to exist and to
+    /// hold no key an exchange can be written to, every key of it read at one
+    /// block. Final at that block: nobody can write to it until it adds one.
+    /// Raised before anything is sealed or sent.
+    #[error(
+        "Identity {recipient} holds no key a key exchange can be written to; nothing was signed \
+         or sent"
+    )]
+    KeyExchangeRecipientKeyMissing { recipient: Identifier },
+
+    /// A key exchange was not written: `recipient` is proved not to exist.
+    /// Raised before anything is sealed or sent.
+    #[error("Identity {recipient} does not exist; no key exchange was signed or sent")]
+    KeyExchangeRecipientNotFound { recipient: Identifier },
+
+    /// A key exchange was not written: the read of `recipient`'s keys found no
+    /// key to write to and does not prove there is none. It read `keys_read`
+    /// keys and stopped at the wallet's bound with keys left unread
+    /// (`more_keys`), or its pages were of different blocks. Never a verdict on
+    /// the recipient. Raised before anything is sealed or sent. Retryable when
+    /// every key was read: pages of different blocks may read at one block the
+    /// next time.
+    #[error(
+        "The keys of identity {recipient} could not be settled ({keys_read} read); no key \
+         exchange was signed or sent"
+    )]
+    KeyExchangeRecipientKeysUnsettled {
+        recipient: Identifier,
+        keys_read: u64,
+        more_keys: bool,
+    },
+
+    /// A key exchange was not written: `identity`, the writer or the
+    /// recipient, was proved at a block `age_ms` older than the device clock,
+    /// past what the wallet writes an exchange from: a key disabled since would
+    /// make an exchange its readers refuse. The node is behind, or the device
+    /// clock is wrong. Raised before anything is sealed or sent. Retryable.
+    #[error(
+        "Identity {identity} was proved at height {proved_at_height}, {age_ms} ms ago: too old \
+         to write a key exchange from; nothing was signed or sent"
+    )]
+    KeyExchangeProofStale {
+        identity: Identifier,
+        proved_at_height: u64,
+        age_ms: u64,
+    },
+
+    /// A key exchange was not written: it would be from an identity to
+    /// itself. Raised before anything is read, sealed or sent.
+    #[error("A key exchange is between two identities; nothing was signed or sent")]
+    KeyExchangeSameIdentity,
+
+    /// A key exchange was not written: an earlier one from the same identity
+    /// to `recipient` was paid for and its payment is unconfirmed, so it may
+    /// still be appended. Nothing was sealed or sent by this call. Not
+    /// retryable until that payment settles: sync
+    /// (`IdentityWallet::sync_key_exchanges`), then call again.
+    #[error(
+        "A key exchange to {recipient} is already paid for and unconfirmed; no second one was \
+         signed or sent"
+    )]
+    KeyExchangePending { recipient: Identifier },
+
+    /// A key exchange was not written: the wallet already keeps one with
+    /// `counterparty`, written by either of the two, whose recipient still
+    /// holds the key it was written to as one an exchange can be written to
+    /// (`IdentityWallet::find_key_exchange`). Use it. Raised before anything
+    /// is sealed or sent.
+    #[error(
+        "A key exchange with {counterparty} is already established; no second one was signed or \
+         sent"
+    )]
+    KeyExchangeAlreadyEstablished { counterparty: Identifier },
+
+    /// A key exchange was not written: the wallet's reading of its key
+    /// exchange buckets left `deferred_entries` entries for a later sync, so it
+    /// cannot rule out that one of them is an exchange it already wrote to the
+    /// same recipient. Raised before anything is sealed or sent. Retryable.
+    #[error(
+        "The key exchange buckets are not read to their end ({deferred_entries} entries left \
+         for later); no key exchange was signed or sent"
+    )]
+    KeyExchangeScanBehind { deferred_entries: u64 },
+
+    /// A key exchange was not written: preparing, signing or sealing it
+    /// failed in the wallet, or the sealed entry did not give its secret back
+    /// to the signer that sealed its recovery block. Raised before anything is
+    /// paid or sent.
+    #[error("The key exchange could not be sealed: {0}; nothing was sent")]
+    KeyExchangeNotSealed(String),
 }
 
 /// The SDK's invitation errors map onto the variants the wallet used before
@@ -2171,7 +2264,17 @@ impl PlatformWalletError {
             | Self::PrivateContactRecoveryUnsupported => NotSent,
             // The key exchange send refuses before anything is sealed, signed
             // or paid.
-            Self::KeyExchangeNoShieldedFunds { .. } | Self::KeyExchangeSendUnsupported => NotSent,
+            Self::KeyExchangeNoShieldedFunds { .. }
+            | Self::KeyExchangeSigningKeyMissing { .. }
+            | Self::KeyExchangeRecipientKeyMissing { .. }
+            | Self::KeyExchangeRecipientNotFound { .. }
+            | Self::KeyExchangeRecipientKeysUnsettled { .. }
+            | Self::KeyExchangeProofStale { .. }
+            | Self::KeyExchangeSameIdentity
+            | Self::KeyExchangePending { .. }
+            | Self::KeyExchangeAlreadyEstablished { .. }
+            | Self::KeyExchangeScanBehind { .. }
+            | Self::KeyExchangeNotSealed(_) => NotSent,
             // Reads that move no money: an object Platform does not have, a
             // balance history page proved below a height already read, a
             // shielded balance the wallet was too busy to read.
@@ -2458,6 +2561,12 @@ impl PlatformWalletError {
                 | Self::PlatformAddressStateBusy
                 | Self::ShieldedOperationInProgress
                 | Self::TokenConfigurationUnavailable { .. } => true,
+                // A key exchange's reads the same call gets past later: a
+                // node that was behind, buckets not read to their end, and
+                // pages of the recipient's keys that were of different blocks.
+                // Not a recipient with more keys than the wallet reads.
+                Self::KeyExchangeProofStale { .. } | Self::KeyExchangeScanBehind { .. } => true,
+                Self::KeyExchangeRecipientKeysUnsettled { more_keys, .. } => !more_keys,
                 // Proven never to execute, so a new attempt cannot pay twice;
                 // it selects other notes.
                 Self::ShieldedSpendNotExecuted { .. } => true,
@@ -2482,6 +2591,7 @@ impl PlatformWalletError {
                 | Self::ShieldedRecoveryCorrupted { .. }
                 | Self::ShieldedRecoveryKeysRequired { .. }
                 | Self::ShieldedTipPending
+                | Self::KeyExchangePending { .. }
                 | Self::TokenShieldedPoolSpendPending { .. } => false,
                 // Refusals running the same call again does not get past:
                 // the request, the wallet's state or the network has to
@@ -2575,7 +2685,14 @@ impl PlatformWalletError {
                 | Self::PrivateContactPaymentsNotRestored
                 | Self::PrivateContactRecoveryUnsupported
                 | Self::KeyExchangeNoShieldedFunds { .. }
-                | Self::KeyExchangeSendUnsupported
+                // A key to add, an identity that does not exist, an exchange
+                // to use, a wallet fault.
+                | Self::KeyExchangeSigningKeyMissing { .. }
+                | Self::KeyExchangeRecipientKeyMissing { .. }
+                | Self::KeyExchangeRecipientNotFound { .. }
+                | Self::KeyExchangeSameIdentity
+                | Self::KeyExchangeAlreadyEstablished { .. }
+                | Self::KeyExchangeNotSealed(_)
                 | Self::TransactionBroadcast(_)
                 | Self::Sdk(_)
                 | Self::TokenOperationFailed { .. } => false,
