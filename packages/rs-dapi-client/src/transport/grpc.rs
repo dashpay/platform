@@ -707,7 +707,8 @@ impl_transport_request_grpc!(
         ban_failed_address: None,
         ban_busy_address: None,
         connect_timeout: None,
-        max_decoding_message_size: None,
+        // Merged multi-item batch proofs can exceed tonic's 4 MiB default up to DAPI's response budget.
+        max_decoding_message_size: Some(MAX_DAPI_RESPONSE_BYTES),
     },
     wait_for_state_transition_result
 );
@@ -1515,3 +1516,17 @@ impl_transport_request_grpc!(
     },
     get_recent_compacted_address_balance_changes
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_allow_dapi_response_budget_for_wait_for_state_transition_result() {
+        assert_eq!(
+            platform_proto::WaitForStateTransitionResultRequest::SETTINGS_OVERRIDES
+                .max_decoding_message_size,
+            Some(MAX_DAPI_RESPONSE_BYTES),
+        );
+    }
+}

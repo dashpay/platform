@@ -193,7 +193,7 @@ impl Drive {
     ///
     /// Dispatches on the caller's `verify_state_transition_was_executed_with_proof`
     /// generation (refusing unknown generations) and delegates batch eligibility to
-    /// [`merged_batch`], keeping layout selection under a single owner.
+    /// `merged_batch`, keeping layout selection under a single owner.
     pub fn state_transition_expects_merged_proof(
         state_transition: &StateTransition,
         query_platform_version: &PlatformVersion,

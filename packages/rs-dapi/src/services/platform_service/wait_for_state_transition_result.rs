@@ -790,7 +790,17 @@ fn prover_failure_outcome(
         ),
     };
     match version {
-        WaitResponseVersion::V0 => Err(DapiError::Status(Status::new(code, message))),
+        WaitResponseVersion::V0 => {
+            // Legacy JS clients treat transport `DeadlineExceeded` as a non-retryable
+            // client timeout (`throwDeadlineExceeded`), so map a backend prover timeout
+            // to `Unavailable` on V0 while preserving the descriptive detail message.
+            let v0_code = if code == Code::DeadlineExceeded {
+                Code::Unavailable
+            } else {
+                code
+            };
+            Err(DapiError::Status(Status::new(v0_code, message)))
+        }
         WaitResponseVersion::V1 => Ok(error_to_wait_response(
             TenderdashStatus::new(code as i64, Some(message), None),
             WaitResponseVersion::V1,
@@ -2225,11 +2235,15 @@ mod tests {
                 );
             }
 
-            // 4. Prover refused / returned empty proof -> distinct non-empty error (never silent empty)
+            // 4. Prover refused / timed out / returned empty proof -> distinct non-empty V1 error
             for (answer, expected_code) in [
                 (
                     ProofsAnswer::Refuse(Code::InvalidArgument, "batch proof refused".to_string()),
                     Code::InvalidArgument as u32,
+                ),
+                (
+                    ProofsAnswer::Refuse(Code::DeadlineExceeded, "prover timed out".to_string()),
+                    Code::DeadlineExceeded as u32,
                 ),
                 (ProofsAnswer::Empty, Code::Internal as u32),
             ] {
@@ -2388,7 +2402,6 @@ mod tests {
             use base64::Engine;
             use dapi_grpc::platform::v0::platform_server::PlatformServer;
             use rs_dapi_client::{AddressList, DapiClient, DapiRequestExecutor, RequestSettings};
-            use std::sync::atomic::{AtomicUsize, Ordering};
             use tokio::net::TcpListener;
             use tokio_stream::wrappers::TcpListenerStream;
 
@@ -2405,6 +2418,7 @@ mod tests {
             for (case_idx, fault) in [
                 FirstProviderFault::ProverStatus(Code::Unavailable, "prover unavailable"),
                 FirstProviderFault::ProverStatus(Code::DeadlineExceeded, "prover timed out"),
+                FirstProviderFault::ProverStatus(Code::Internal, "prover internal error"),
                 FirstProviderFault::MissingTxBytes,
                 FirstProviderFault::UndecodableTxBytes,
             ]
@@ -2422,16 +2436,12 @@ mod tests {
                     }))
                 };
 
-                // Two real PlatformServer nodes: whichever one DapiClient picks first hits
-                // the failing node (we ban-check both orderings deterministically by wiring
-                // one failing provider and one healthy provider, and checking that when the
-                // failing provider is tried first, DapiClient retries onto the healthy one).
                 let failing_tx_field = match &fault {
                     FirstProviderFault::MissingTxBytes => "",
                     FirstProviderFault::UndecodableTxBytes => &bad_b64,
                     FirstProviderFault::ProverStatus(_, _) => &single_b64,
                 };
-                let failing_proofs_answer = match &fault {
+                let make_failing_proofs_answer = || match &fault {
                     FirstProviderFault::ProverStatus(code, msg) => {
                         ProofsAnswer::Refuse(*code, (*msg).to_string())
                     }
@@ -2443,16 +2453,9 @@ mod tests {
                 let failing_td =
                     LookupTenderdash::answering_in_turn(vec![tx_lookup_reply(failing_tx_field)])
                         .await;
-                let mut failing_fixture = Fixture::with_proofs_answer(failing_proofs_answer);
+                let mut failing_fixture = Fixture::with_proofs_answer(make_failing_proofs_answer());
                 failing_td.serve(&mut failing_fixture.service, Duration::from_secs(5));
 
-                let healthy_td =
-                    LookupTenderdash::answering_in_turn(vec![tx_lookup_reply(&single_b64)]).await;
-                let mut healthy_fixture = Fixture::with_proofs_answer(ProofsAnswer::Ok);
-                healthy_td.serve(&mut healthy_fixture.service, Duration::from_secs(5));
-
-                // Verify the failing provider returns a retryable gRPC transport Status (not
-                // an in-band StateTransitionBroadcastError) over the real Platform gRPC service.
                 let failing_listener = TcpListener::bind("127.0.0.1:0")
                     .await
                     .expect("bind failing server");
@@ -2465,20 +2468,9 @@ mod tests {
                         .await;
                 });
 
-                let healthy_listener = TcpListener::bind("127.0.0.1:0")
-                    .await
-                    .expect("bind healthy server");
-                let healthy_addr = healthy_listener.local_addr().expect("healthy addr");
-                let healthy_service = healthy_fixture.service.clone();
-                let healthy_server = tokio::spawn(async move {
-                    let _ = Server::builder()
-                        .add_service(PlatformServer::new(healthy_service))
-                        .serve_with_incoming(TcpListenerStream::new(healthy_listener))
-                        .await;
-                });
-
                 // First confirm directly that the failing provider answers with the expected
-                // retryable gRPC transport Status when called on its own.
+                // retryable gRPC transport Status (backend DeadlineExceeded maps to Unavailable
+                // on V0 so legacy JS clients retry too).
                 let single_list: AddressList = format!("http://{failing_addr}")
                     .parse()
                     .expect("failing address list");
@@ -2502,6 +2494,9 @@ mod tests {
                         "failing V0 provider must return transport error, not in-band refusal",
                     );
                 let expected_code = match &fault {
+                    FirstProviderFault::ProverStatus(Code::DeadlineExceeded, _) => {
+                        Code::Unavailable
+                    }
                     FirstProviderFault::ProverStatus(code, _) => *code,
                     FirstProviderFault::MissingTxBytes | FirstProviderFault::UndecodableTxBytes => {
                         Code::DataLoss
@@ -2516,6 +2511,12 @@ mod tests {
                 };
                 let rs_dapi_client::transport::TransportError::Grpc(status) = transport_err;
                 assert_eq!(status.code(), expected_code, "{status:?}");
+                if let FirstProviderFault::ProverStatus(_, expected_detail) = &fault {
+                    assert!(
+                        status.message().contains(expected_detail),
+                        "expected detail '{expected_detail}' in status: {status:?}"
+                    );
+                }
                 assert!(
                     rs_dapi_client::CanRetry::can_retry(status),
                     "V0 transport failure must be retryable: {status:?}"
@@ -2530,21 +2531,15 @@ mod tests {
                     );
                 }
 
-                // Now run a deterministic 2-provider failover test through DapiClient where
-                // the first provider returns the failing server's transport error and the
-                // second provider returns the healthy server's valid V0 proof, with zero
-                // rebroadcasts.
+                // Now run the real WaitForStateTransitionResultRequest through DapiClient
+                // with active_set_size = 1 primed to the failing provider and the healthy
+                // provider on standby, confirming real provider selection and failover
+                // without rebroadcasting.
                 let failing_td2 =
                     LookupTenderdash::answering_in_turn(vec![tx_lookup_reply(failing_tx_field)])
                         .await;
-                let mut failing_fixture2 = Fixture::with_proofs_answer(match &fault {
-                    FirstProviderFault::ProverStatus(code, msg) => {
-                        ProofsAnswer::Refuse(*code, (*msg).to_string())
-                    }
-                    FirstProviderFault::MissingTxBytes | FirstProviderFault::UndecodableTxBytes => {
-                        ProofsAnswer::Ok
-                    }
-                });
+                let mut failing_fixture2 =
+                    Fixture::with_proofs_answer(make_failing_proofs_answer());
                 failing_td2.serve(&mut failing_fixture2.service, Duration::from_secs(5));
                 let failing_listener2 = TcpListener::bind("127.0.0.1:0")
                     .await
@@ -2558,77 +2553,71 @@ mod tests {
                         .await;
                 });
 
-                // Route attempt 0 to the failing server and attempt 1 to the healthy server
-                // through DapiClient's real retry loop.
-                #[derive(Clone, Debug)]
-                struct OrderedWait {
-                    request: WaitForStateTransitionResultRequest,
-                    failing: std::net::SocketAddr,
-                    healthy: std::net::SocketAddr,
-                    attempt: Arc<AtomicUsize>,
-                }
+                let healthy_td =
+                    LookupTenderdash::answering_in_turn(vec![tx_lookup_reply(&single_b64)]).await;
+                let mut healthy_fixture = Fixture::with_proofs_answer(ProofsAnswer::Ok);
+                healthy_td.serve(&mut healthy_fixture.service, Duration::from_secs(5));
+                let healthy_listener = TcpListener::bind("127.0.0.1:0")
+                    .await
+                    .expect("bind healthy server");
+                let healthy_addr = healthy_listener.local_addr().expect("healthy addr");
+                let healthy_service = healthy_fixture.service.clone();
+                let healthy_server = tokio::spawn(async move {
+                    let _ = Server::builder()
+                        .add_service(PlatformServer::new(healthy_service))
+                        .serve_with_incoming(TcpListenerStream::new(healthy_listener))
+                        .await;
+                });
 
-                impl dapi_grpc::mock::Mockable for OrderedWait {}
-
-                impl rs_dapi_client::transport::TransportRequest for OrderedWait {
-                    type Client = rs_dapi_client::transport::PlatformGrpcClient;
-                    type Response = WaitForStateTransitionResultResponse;
-                    const SETTINGS_OVERRIDES: RequestSettings = RequestSettings::default();
-
-                    fn method_name(&self) -> &'static str {
-                        "waitForStateTransitionResult"
-                    }
-
-                    fn execute_transport<'c>(
-                        self,
-                        _client: &'c mut Self::Client,
-                        settings: &rs_dapi_client::transport::AppliedRequestSettings,
-                    ) -> rs_dapi_client::transport::BoxFuture<
-                        'c,
-                        Result<Self::Response, rs_dapi_client::transport::TransportError>,
-                    > {
-                        let idx = self.attempt.fetch_add(1, Ordering::SeqCst);
-                        let target = if idx == 0 { self.failing } else { self.healthy };
-                        let uri: rs_dapi_client::Uri = format!("http://{target}").parse().unwrap();
-                        let pool = rs_dapi_client::ConnectionPool::default();
-                        let settings = settings.clone();
-                        Box::pin(async move {
-                            let mut client =
-                                <rs_dapi_client::transport::PlatformGrpcClient as rs_dapi_client::transport::TransportClient>::with_uri_and_settings(
-                                    uri, &settings, &pool,
-                                )?;
-                            self.request.execute_transport(&mut client, &settings).await
-                        })
-                    }
-                }
-
-                let addresses: AddressList =
-                    format!("http://{failing_addr2},http://{healthy_addr}")
-                        .parse()
-                        .expect("two-provider address list");
-                let failover_client = DapiClient::new(
-                    addresses,
-                    RequestSettings {
-                        retries: Some(1),
-                        ..RequestSettings::default()
-                    },
+                let failing_uri: rs_dapi_client::Uri =
+                    format!("http://{failing_addr2}").parse().unwrap();
+                let healthy_uri: rs_dapi_client::Uri =
+                    format!("http://{healthy_addr}").parse().unwrap();
+                let mut addresses = AddressList::new().with_active_set_size(1);
+                addresses.add(
+                    rs_dapi_client::Address::try_from(failing_uri.clone())
+                        .expect("valid failing address"),
                 );
-                let attempt_counter = Arc::new(AtomicUsize::new(0));
+                assert_eq!(
+                    addresses
+                        .get_live_address()
+                        .expect("primed failing active slot")
+                        .uri(),
+                    &failing_uri
+                );
+                addresses.add(
+                    rs_dapi_client::Address::try_from(healthy_uri.clone())
+                        .expect("valid healthy address"),
+                );
+
+                let failover_client = DapiClient::new(addresses, RequestSettings::default());
                 let failover_response = failover_client
                     .execute(
-                        OrderedWait {
-                            request: wait_v0_request(hash, true).into_inner(),
-                            failing: failing_addr2,
-                            healthy: healthy_addr,
-                            attempt: Arc::clone(&attempt_counter),
+                        wait_v0_request(hash, true).into_inner(),
+                        RequestSettings {
+                            retries: Some(1),
+                            ..RequestSettings::default()
                         },
-                        RequestSettings::default(),
                     )
                     .await
                     .expect("second provider must confirm the V0 wait without rebroadcasting");
 
-                assert_eq!(attempt_counter.load(Ordering::SeqCst), 2);
                 assert_eq!(failover_response.retries, 1);
+                assert_eq!(failover_response.address.uri(), &healthy_uri);
+                assert_eq!(failing_td2.lookup_count(), 1);
+                assert_eq!(healthy_td.lookup_count(), 1);
+                let expected_failing_drive_calls = match fault {
+                    FirstProviderFault::ProverStatus(_, _) => 1,
+                    FirstProviderFault::MissingTxBytes | FirstProviderFault::UndecodableTxBytes => {
+                        0
+                    }
+                };
+                assert_eq!(failing_fixture2.calls().len(), expected_failing_drive_calls);
+                assert_eq!(
+                    healthy_fixture.calls(),
+                    vec![Call::GetProofs(single_bytes.clone())]
+                );
+
                 let Some(WaitResponseProtoVersion::V0(v0)) = failover_response.inner.version else {
                     panic!("expected V0 response from healthy provider");
                 };
@@ -2927,6 +2916,10 @@ mod tests {
                 let mut service = PlatformServiceImpl::without_backends();
                 self.serve(&mut service, wait_timeout);
                 service
+            }
+
+            pub(super) fn lookup_count(&self) -> usize {
+                self.lookups.load(Ordering::SeqCst)
             }
 
             /// Points `service`'s Tenderdash lookups here, lets the test deliver its events, and
