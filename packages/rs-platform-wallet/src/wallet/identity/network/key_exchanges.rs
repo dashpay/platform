@@ -471,6 +471,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         let KeyExchangeCounts {
             counts,
             proved_at_height,
+            ..
         } = source.counts().await?;
         let buckets: BTreeSet<u8> = readers
             .iter()

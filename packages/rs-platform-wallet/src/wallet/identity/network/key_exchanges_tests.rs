@@ -490,6 +490,7 @@ impl KeyExchangeSource for TestSource {
         Ok(KeyExchangeCounts {
             counts,
             proved_at_height: *self.counts_proved_at.lock().unwrap(),
+            proved_at_time_ms: APPENDED_AT,
         })
     }
 

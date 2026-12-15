@@ -401,6 +401,10 @@ pub struct KeyExchangeCounts {
     /// keyed by exchanges is set to
     /// (`private_document_exchange::ExchangeDocumentReader::set_exchanges_read_to`).
     pub proved_at_height: u64,
+    /// The block time in milliseconds of the earliest of the reads' proofs, the one at
+    /// [`Self::proved_at_height`] or below: how old the counts are, for a writer that refuses
+    /// counts too old to rule out an exchange it has not read.
+    pub proved_at_time_ms: u64,
 }
 
 impl KeyExchangePage {
@@ -1479,8 +1483,9 @@ impl Sdk {
     /// The number of entries in every bucket of the `keyExchange` type, proved: four reads of
     /// 64 bucket counts each, so the node is asked for every bucket and learns none a wallet
     /// reads. A wallet then reads pages only of the buckets whose count passed its cursor
-    /// ([`KeyExchangeCursors::buckets_to_read`]). The counts carry the lowest height the four
-    /// reads were proved at ([`KeyExchangeCounts::proved_at_height`]).
+    /// ([`KeyExchangeCursors::buckets_to_read`]). The counts carry the lowest height and the
+    /// earliest block time the four reads were proved at
+    /// ([`KeyExchangeCounts::proved_at_height`], [`KeyExchangeCounts::proved_at_time_ms`]).
     ///
     /// Below protocol version 16, where the contract and its stores do not exist yet, the call
     /// is refused with [`Error::ProtocolVersionNotActive`] before any store is read: the SDK
@@ -1493,9 +1498,11 @@ impl Sdk {
         .await?;
         let mut counts = [0u64; KEY_EXCHANGE_BUCKETS];
         let mut proved_at_height = u64::MAX;
+        let mut proved_at_time_ms = u64::MAX;
         for query in key_exchange_count_queries()? {
             let (elements, metadata) = Element::fetch_many_with_metadata(self, query, None).await?;
             proved_at_height = proved_at_height.min(metadata.height);
+            proved_at_time_ms = proved_at_time_ms.min(metadata.time_ms);
             for (key, element) in elements {
                 let [bucket] = key.as_slice() else {
                     return Err(Error::Generic(format!(
@@ -1524,6 +1531,7 @@ impl Sdk {
         Ok(KeyExchangeCounts {
             counts,
             proved_at_height,
+            proved_at_time_ms,
         })
     }
 
