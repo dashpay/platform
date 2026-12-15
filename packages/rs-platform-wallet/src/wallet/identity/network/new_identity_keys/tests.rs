@@ -91,7 +91,7 @@ fn latest() -> u32 {
 /// active at, by dpp's activation rule.
 fn before_post_quantum_keys() -> u32 {
     let keys: Vec<IdentityPublicKeyInCreation> =
-        derive_new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX)
+        derive_new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX, PlatformVersion::latest())
             .expect("the SDK's keys")
             .iter()
             .map(|key| IdentityPublicKeyInCreation::from(&key.public_key))
@@ -138,9 +138,15 @@ fn should_return_the_sdks_post_quantum_keys_where_the_network_admits_them() {
         .expect("keys")
         .keys;
     let expected =
-        derive_new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX).expect("the SDK's keys");
+        derive_new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX, PlatformVersion::latest())
+            .expect("the SDK's keys");
 
-    assert_eq!(keys.len(), expected.len() + 2);
+    // The wallet registers the SDK's set as it is, its key exchange keys included
+    assert_eq!(keys.len(), expected.len());
+    for (key, expected) in keys.iter().zip(&expected) {
+        assert_eq!(key.key, expected.public_key);
+        assert_eq!(*key.private_key, *expected.private_key);
+    }
     assert_eq!(
         keys.len(),
         usize::from(

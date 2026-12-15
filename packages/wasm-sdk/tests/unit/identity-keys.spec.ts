@@ -59,27 +59,36 @@ describe('Post-quantum identity keys', () => {
   });
 
   describe('newIdentityKeys()', () => {
-    it('should derive the four post-quantum keys of a new identity and a signer holding them', () => {
+    it('should derive the six keys of a new identity and a signer holding those that sign', () => {
       const keys = sdk.WasmSdk.newIdentityKeys({ seed, network: 'testnet', identityIndex: 0 });
       const { publicKeys, signer } = keys;
-      expect(publicKeys).to.have.length(4);
-      expect(publicKeys.map((key) => key.keyId)).to.deep.equal([0, 1, 2, 3]);
+      expect(publicKeys).to.have.length(6);
+      expect(publicKeys.map((key) => key.keyId)).to.deep.equal([0, 1, 2, 3, 4, 5]);
       expect(publicKeys.map((key) => key.keyType)).to.deep.equal([
         'ML_DSA_65_ECDSA_P384',
         'ML_DSA_44',
         'ML_DSA_65',
         'ML_DSA_65',
+        'ML_KEM_768_ECDH_P384',
+        'ML_DSA_65_ECDSA_P384',
       ]);
-      expect(signer.keyCount).to.equal(4);
+      // The two key exchange keys are bound to the key exchange contract's `keyExchange` type
+      expect(publicKeys.slice(0, 4).map((key) => key.contractBounds)).to.deep.equal(
+        [undefined, undefined, undefined, undefined],
+      );
+      expect(publicKeys.slice(4).map((key) => key.contractBounds?.documentTypeName))
+        .to.deep.equal(['keyExchange', 'keyExchange']);
+      // Every key but the key exchange recipient key signs
+      expect(signer.keyCount).to.equal(5);
 
-      // The signer from the seed holds the same four keys at the identity's index.
+      // The signer from the seed holds the same five signing keys at the identity's index.
       const restored = sdk.WasmSdk.identitySignerFromSeed({
         mnemonic: MNEMONIC,
         network: 'testnet',
         identityIndex: 0,
         publicKeys,
       });
-      expect(restored.keyCount).to.equal(4);
+      expect(restored.keyCount).to.equal(5);
 
       const elsewhere = sdk.WasmSdk.identitySignerFromSeed({
         seed,
@@ -88,6 +97,20 @@ describe('Post-quantum identity keys', () => {
         publicKeys,
       });
       expect(elsewhere.keyCount).to.equal(0);
+    });
+
+    it('should derive the four keys at a protocol version without key exchanges', () => {
+      const { publicKeys, signer } = sdk.WasmSdk.newIdentityKeys({
+        seed, network: 'testnet', identityIndex: 0, protocolVersion: 15,
+      });
+      expect(publicKeys.map((key) => key.keyId)).to.deep.equal([0, 1, 2, 3]);
+      expect(signer.keyCount).to.equal(4);
+    });
+
+    it('should refuse a protocol version the SDK does not know', () => {
+      expect(() => sdk.WasmSdk.newIdentityKeys({
+        seed, network: 'testnet', identityIndex: 0, protocolVersion: 100000,
+      })).to.throw();
     });
   });
 });
