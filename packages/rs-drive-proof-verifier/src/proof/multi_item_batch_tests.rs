@@ -43,6 +43,7 @@ use drive::drive::{Drive, RootTree};
 use drive::grovedb::operations::proof::{GroveDBProof, GroveDBProofV1, LayerProof, ProofBytes};
 use drive::grovedb::{Element, GroveDb, MerkProofNode, MerkProofOp, PathQuery, Query};
 use drive::grovedb_query::proofs::encode_into;
+use grovedb_merk::tree::hash::{combine_hash, value_hash};
 use platform_serialization::PLATFORM_BINCODE_CONFIG;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -147,43 +148,25 @@ fn encode_ops(ops: &[MerkProofOp]) -> ProofBytes {
 }
 
 /// Compute the exact parent `KVValueHashFeatureType` commitment hash
-/// (`combine_hash(value_hash(parent_value), child_root_hash)`) by asking
-/// GroveDB's verifier to check a single-parent wrapper layer.
+/// (`combine_hash(value_hash(parent_value), child_root_hash)`) using typed
+/// verify-only GroveDB and Merk hashing helpers.
 fn parent_commitment_hash(
-    parent_key: Vec<u8>,
-    parent_value: Vec<u8>,
+    parent_value: &[u8],
     child_layer: LayerProof,
     child_path: Vec<Vec<u8>>,
     leaf_key: Vec<u8>,
     version: &PlatformVersion,
 ) -> [u8; 32] {
-    let mut lower = BTreeMap::new();
-    lower.insert(parent_key.clone(), child_layer);
-    let probe = GroveDBProof::V1(GroveDBProofV1 {
-        root_layer: LayerProof {
-            merk_proof: encode_ops(&[MerkProofOp::Push(MerkProofNode::KVValueHashFeatureType(
-                parent_key.clone(),
-                parent_value,
-                [0u8; 32],
-                drive::grovedb::TreeFeatureType::BasicMerkNode,
-            ))]),
-            lower_layers: lower,
-        },
+    let child_proof = GroveDBProof::V1(GroveDBProofV1 {
+        root_layer: child_layer,
     });
-    let bytes = bincode::encode_to_vec(probe, PLATFORM_BINCODE_CONFIG).expect("encode probe");
-    let mut full_path = vec![parent_key];
-    full_path.extend(child_path);
-    let pq = PathQuery::new_unsized(full_path, Query::new_single_key(leaf_key));
-    let err = GroveDb::verify_query_raw(&bytes, &pq, &version.drive.grove_version)
-        .expect_err("placeholder hash must fail with exact combined hash");
-    let msg = err.to_string();
-    let hex_hash = msg
-        .rsplit("got ")
-        .next()
-        .expect("expected 'got <hex>' in error")
-        .trim_end_matches(|c: char| !c.is_ascii_hexdigit());
-    let decoded = hex::decode(hex_hash).expect("valid hex hash");
-    decoded.try_into().expect("32-byte hash")
+    let bytes =
+        bincode::encode_to_vec(child_proof, PLATFORM_BINCODE_CONFIG).expect("encode child proof");
+    let pq = PathQuery::new_unsized(child_path, Query::new_single_key(leaf_key));
+    let (child_root, _) = GroveDb::verify_query_raw(&bytes, &pq, &version.drive.grove_version)
+        .expect("child layer proof must verify");
+    let parent_val_hash = value_hash(parent_value).unwrap();
+    combine_hash(&parent_val_hash, &child_root).unwrap()
 }
 
 /// Build a genuine `GroveDBProof::V1` containing:
@@ -207,8 +190,7 @@ fn build_multi_item_grovedb_proof(token_id: Identifier, version: &PlatformVersio
         None,
     ));
     let balances_commitment = parent_commitment_hash(
-        vec![RootTree::Balances as u8],
-        balances_tree_val.clone(),
+        &balances_tree_val,
         balances_layer.clone(),
         vec![],
         OWNER.to_vec(),
@@ -236,8 +218,7 @@ fn build_multi_item_grovedb_proof(token_id: Identifier, version: &PlatformVersio
         None,
     ));
     let token_id_commitment = parent_commitment_hash(
-        token_id.to_vec(),
-        token_id_tree_val.clone(),
+        &token_id_tree_val,
         token_id_layer.clone(),
         vec![],
         RECIPIENT_A.to_vec(),
@@ -257,8 +238,7 @@ fn build_multi_item_grovedb_proof(token_id: Identifier, version: &PlatformVersio
     };
     let token_balances_tree_val = serialize(Element::Tree(Some(token_id.to_vec()), None));
     let token_balances_commitment = parent_commitment_hash(
-        vec![TOKEN_BALANCES_KEY],
-        token_balances_tree_val.clone(),
+        &token_balances_tree_val,
         token_balances_layer.clone(),
         vec![token_id.to_vec()],
         RECIPIENT_A.to_vec(),
@@ -278,8 +258,7 @@ fn build_multi_item_grovedb_proof(token_id: Identifier, version: &PlatformVersio
     };
     let tokens_tree_val = serialize(Element::Tree(Some(vec![TOKEN_BALANCES_KEY]), None));
     let tokens_commitment = parent_commitment_hash(
-        vec![RootTree::Tokens as u8],
-        tokens_tree_val.clone(),
+        &tokens_tree_val,
         tokens_layer.clone(),
         vec![vec![TOKEN_BALANCES_KEY], token_id.to_vec()],
         RECIPIENT_A.to_vec(),
@@ -762,12 +741,12 @@ fn should_reject_tampered_root_before_contract_lookup_and_reject_mismatched_fiel
     let v1_single_response = WaitForStateTransitionResultResponse {
         version: Some(Version::V1(WaitForStateTransitionResultResponseV1 {
             result: Some(V1Result::Proof(Proof::default())),
-            metadata: Some(metadata),
+            metadata: Some(metadata.clone()),
             state_before_block: None,
         })),
     };
     let err = verify_state_transition_result_around_block(
-        single_request,
+        single_request.clone(),
         v1_single_response,
         &UnreachableProvider,
         PlatformVersion::latest(),
@@ -776,6 +755,57 @@ fn should_reject_tampered_root_before_contract_lookup_and_reject_mismatched_fiel
     assert!(
         !matches!(err, Error::EmptyVersion),
         "V1 response must not be rejected as EmptyVersion, got {err:?}"
+    );
+
+    // 6. Single-item V1 `Proof` with `state_before_block` validates prior-state
+    // metadata against V1 response metadata (chain ID and adjacent height).
+    let mut wrong_chain_before = metadata.clone();
+    wrong_chain_before.chain_id = "other-chain".to_owned();
+    wrong_chain_before.height = metadata.height - 1;
+    let v1_wrong_chain = WaitForStateTransitionResultResponse {
+        version: Some(Version::V1(WaitForStateTransitionResultResponseV1 {
+            result: Some(V1Result::Proof(Proof::default())),
+            metadata: Some(metadata.clone()),
+            state_before_block: Some(StateBeforeBlockProto {
+                proof: Some(Proof::default()),
+                metadata: Some(wrong_chain_before),
+            }),
+        })),
+    };
+    let err = verify_state_transition_result_around_block(
+        single_request.clone(),
+        v1_wrong_chain,
+        &UnreachableProvider,
+        PlatformVersion::latest(),
+    )
+    .expect_err("mismatched prior-state chain_id must fail V1 around-block check");
+    assert!(
+        matches!(&err, Error::ResponseDecodeError { error } if error.contains("chain")),
+        "expected chain mismatch ResponseDecodeError, got {err:?}"
+    );
+
+    let mut non_adjacent_before = metadata.clone();
+    non_adjacent_before.height = metadata.height - 2;
+    let v1_non_adjacent = WaitForStateTransitionResultResponse {
+        version: Some(Version::V1(WaitForStateTransitionResultResponseV1 {
+            result: Some(V1Result::Proof(Proof::default())),
+            metadata: Some(metadata),
+            state_before_block: Some(StateBeforeBlockProto {
+                proof: Some(Proof::default()),
+                metadata: Some(non_adjacent_before),
+            }),
+        })),
+    };
+    let err = verify_state_transition_result_around_block(
+        single_request,
+        v1_non_adjacent,
+        &UnreachableProvider,
+        PlatformVersion::latest(),
+    )
+    .expect_err("non-adjacent prior-state height must fail V1 around-block check");
+    assert!(
+        matches!(&err, Error::ResponseDecodeError { error } if error.contains("not the block before block")),
+        "expected height mismatch ResponseDecodeError, got {err:?}"
     );
     let _ = StateBeforeBlockVerification::NotInResponse;
 }

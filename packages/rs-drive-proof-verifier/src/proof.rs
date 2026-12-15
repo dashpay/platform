@@ -114,7 +114,6 @@ use dpp::platform_value::{self};
 use dpp::prelude::{AddressNonce, DataContract, Identifier, Identity};
 use dpp::serialization::PlatformDeserializableUntrusted;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
-use dpp::state_transition::batch_transition::BatchTransition;
 use dpp::state_transition::proof_result::StateTransitionProofOutcome;
 use dpp::state_transition::StateTransition;
 use dpp::version::{PlatformVersion, LATEST_VERSION};
@@ -515,18 +514,21 @@ impl FromProof<platform::GetIdentityByPublicKeyHashRequest> for Identity {
 // still verify at a location a newer protocol no longer uses, so relocating such an
 // index needs an SDK update. Reserved mock versions also sit above the newest one, so
 // their tables are never looked up.
+fn lookup_known_proof_query_platform_version(
+    protocol_version: u32,
+) -> Result<&'static PlatformVersion, Error> {
+    PlatformVersion::get(protocol_version).map_err(|_| Error::ResponseDecodeError {
+        error: format!("unsupported proof query protocol version {protocol_version}"),
+    })
+}
+
 fn proof_query_platform_version(
     metadata: &ResponseMetadata,
 ) -> Result<&'static PlatformVersion, Error> {
     if metadata.protocol_version > LATEST_VERSION {
         return Ok(PlatformVersion::latest());
     }
-    PlatformVersion::get(metadata.protocol_version).map_err(|_| Error::ResponseDecodeError {
-        error: format!(
-            "unsupported proof query protocol version {}",
-            metadata.protocol_version
-        ),
-    })
+    lookup_known_proof_query_platform_version(metadata.protocol_version)
 }
 
 // Multi-item batch proofs report explicit absence, which cannot safely fall back to
@@ -544,12 +546,7 @@ fn strict_proof_query_platform_version(
             ),
         });
     }
-    PlatformVersion::get(metadata.protocol_version).map_err(|_| Error::ResponseDecodeError {
-        error: format!(
-            "unsupported proof query protocol version {}",
-            metadata.protocol_version
-        ),
-    })
+    lookup_known_proof_query_platform_version(metadata.protocol_version)
 }
 
 /// A context provider's configuration error, kept aside while Drive, whose errors cannot
@@ -2062,46 +2059,6 @@ fn extract_wait_response_proof(
     }
 }
 
-/// Whether `state_transition` expects a merged multi-item batch proof under the
-/// producer's `query_platform_version` and the caller's `platform_version`.
-fn expects_merged_batch_proof(
-    state_transition: &StateTransition,
-    query_platform_version: &PlatformVersion,
-    platform_version: &PlatformVersion,
-) -> Result<bool, Error> {
-    if platform_version
-        .drive
-        .methods
-        .verify
-        .state_transition
-        .verify_state_transition_was_executed_with_proof
-        < 2
-    {
-        return Ok(false);
-    }
-    let StateTransition::Batch(BatchTransition::V1(batch)) = state_transition else {
-        return Ok(false);
-    };
-    let cap = query_platform_version
-        .system_limits
-        .max_transitions_in_documents_batch;
-    if cap <= 1 || !(2..=usize::from(cap)).contains(&batch.transitions.len()) {
-        return Ok(false);
-    }
-    match query_platform_version
-        .drive
-        .methods
-        .prove
-        .prove_multi_item_batch_state_transition
-    {
-        None => Ok(false),
-        Some(0) => Ok(true),
-        Some(received) => Err(Error::ResponseDecodeError {
-            error: format!("unsupported multi-item batch prover version {received}"),
-        }),
-    }
-}
-
 /// Verifies the proof of a wait's response for a state transition the caller has decoded, as
 /// [`FromProof`] does for [`StateTransitionProofOutcome`]. The proof and its metadata are lent
 /// from `response`, so a caller that does not keep them copies nothing.
@@ -2145,8 +2102,12 @@ fn verify_state_transition_proof_outcome_for_query_version<'r>(
     query_platform_version: &PlatformVersion,
     platform_version: &PlatformVersion,
 ) -> Result<(StateTransitionProofOutcome, &'r ResponseMetadata, &'r Proof), Error> {
-    let expected_merged =
-        expects_merged_batch_proof(state_transition, query_platform_version, platform_version)?;
+    let expected_merged = Drive::state_transition_expects_merged_proof(
+        state_transition,
+        query_platform_version,
+        platform_version,
+    )
+    .map_drive_error(proof, mtd)?;
     match (expected_merged, proof_kind) {
         (true, WaitProofKind::SingleItem) => {
             return Err(Error::ResponseDecodeError {

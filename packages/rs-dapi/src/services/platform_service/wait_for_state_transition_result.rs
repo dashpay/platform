@@ -329,14 +329,13 @@ impl PlatformServiceImpl {
                 .filter(|bytes| !bytes.is_empty())
         };
 
-        Ok(self
-            .build_success_response(
-                tx_bytes,
-                options,
-                u64::try_from(tx_response.height).unwrap_or(0),
-                Some(deadline),
-            )
-            .await)
+        self.build_success_response(
+            tx_bytes,
+            options,
+            u64::try_from(tx_response.height).unwrap_or(0),
+            Some(deadline),
+        )
+        .await
     }
 
     /// Build a response from a streamed transaction event, handling success and error cases.
@@ -350,14 +349,13 @@ impl PlatformServiceImpl {
         match transaction_event.result {
             crate::clients::TransactionResult::Success => {
                 let tx_bytes = transaction_event.tx.filter(|bytes| !bytes.is_empty());
-                Ok(self
-                    .build_success_response(
-                        tx_bytes,
-                        options,
-                        transaction_event.height,
-                        Some(deadline),
-                    )
-                    .await)
+                self.build_success_response(
+                    tx_bytes,
+                    options,
+                    transaction_event.height,
+                    Some(deadline),
+                )
+                .await
             }
             crate::clients::TransactionResult::Error { code, info, data } => {
                 // Error case - create error response
@@ -391,30 +389,42 @@ impl PlatformServiceImpl {
     /// block that executed the transition (a read behind it answers with its
     /// metadata and no balance).
     ///
-    /// When `prove` is set, this never returns an empty result: missing
-    /// transaction bytes from Tenderdash, a V0 wait on a multi-item batch, and
-    /// prover refusals or failures each produce a distinct non-empty error
-    /// response so SDKs do not misread them as `NoProofInResult` and ban
-    /// healthy nodes.
+    /// When `prove` is set, this never returns an empty result:
+    /// - On V1, missing or undecodable transaction bytes and prover refusals or
+    ///   failures each produce a distinct non-empty V1 error response.
+    /// - On V0, a multi-item batch returns an in-band `FailedPrecondition` error
+    ///   directing the client to V1, while node-local infrastructure failures
+    ///   (missing/undecodable transaction bytes, prover outages or errors)
+    ///   propagate as gRPC transport statuses so existing V0 SDKs retry another
+    ///   node instead of treating them as terminal consensus refusals.
     async fn build_success_response(
         &self,
         tx_bytes: Option<Vec<u8>>,
         options: WaitOptions,
         executed_at_height: u64,
         deadline: Option<Instant>,
-    ) -> Response<WaitForStateTransitionResultResponse> {
+    ) -> Result<Response<WaitForStateTransitionResultResponse>, DapiError> {
         if options.prove {
             let Some(tx_bytes) = tx_bytes else {
                 debug!(
                     "Transaction executed, but Tenderdash returned no transaction bytes to build a proof"
                 );
-                return missing_tx_bytes_response(options.version);
+                return missing_tx_bytes_outcome(options.version);
             };
 
-            let is_multi_item = is_multi_item_batch(&tx_bytes);
+            let is_multi_item = match classify_multi_item_batch(&tx_bytes) {
+                Ok(is_multi_item) => is_multi_item,
+                Err(error) => {
+                    debug!(
+                        ?error,
+                        "Transaction executed, but its bytes could not be decoded as a state transition"
+                    );
+                    return undecodable_tx_bytes_outcome(&error, options.version);
+                }
+            };
             if is_multi_item && options.version == WaitResponseVersion::V0 {
                 debug!("Refusing V0 proved wait for multi-item batch; client must use V1");
-                return v0_multi_item_upgrade_response();
+                return Ok(v0_multi_item_upgrade_response());
             }
 
             // The proofs Drive made around the transition's block, when the client asked for
@@ -433,22 +443,26 @@ impl PlatformServiceImpl {
                     proof: Some(before.0),
                     metadata: Some(before.1),
                 });
-                return proof_wait_response(
+                return Ok(proof_wait_response(
                     options.version,
                     after.0,
                     after.1,
                     false,
                     state_before_block,
-                );
+                ));
             }
 
             return match self.fetch_proof_for_state_transition(tx_bytes).await {
-                Ok((proof, metadata)) => {
-                    proof_wait_response(options.version, proof, metadata, is_multi_item, None)
-                }
+                Ok((proof, metadata)) => Ok(proof_wait_response(
+                    options.version,
+                    proof,
+                    metadata,
+                    is_multi_item,
+                    None,
+                )),
                 Err(error) => {
                     debug!(?error, "Failed to fetch execution proof from Drive");
-                    prover_failure_response(error, options.version)
+                    prover_failure_outcome(error, options.version)
                 }
             };
         }
@@ -469,12 +483,16 @@ impl PlatformServiceImpl {
                     executed_at_height,
                     "Drive's state predates the block that executed the transition; not reporting the owner's balance"
                 );
-                return metadata_only_wait_response(options.version, metadata);
+                return Ok(metadata_only_wait_response(options.version, metadata));
             }
-            return owner_balance_wait_response(options.version, owner_balance, metadata);
+            return Ok(owner_balance_wait_response(
+                options.version,
+                owner_balance,
+                metadata,
+            ));
         }
 
-        empty_unproved_wait_response(options.version)
+        Ok(empty_unproved_wait_response(options.version))
     }
 
     /// An identity's credit balance as Drive holds it now, without a proof,
@@ -704,20 +722,34 @@ fn error_to_wait_response(
     }
 }
 
-fn missing_tx_bytes_response(
+fn missing_tx_bytes_outcome(
     version: WaitResponseVersion,
-) -> Response<WaitForStateTransitionResultResponse> {
-    error_to_wait_response(
-        TenderdashStatus::new(
-            Code::DataLoss as i64,
-            Some(
-                "transaction executed, but Tenderdash did not return its bytes to build a proof"
-                    .to_string(),
-            ),
-            None,
-        ),
-        version,
-    )
+) -> Result<Response<WaitForStateTransitionResultResponse>, DapiError> {
+    let message = "transaction executed, but Tenderdash did not return its bytes to build a proof"
+        .to_string();
+    match version {
+        WaitResponseVersion::V0 => Err(DapiError::Status(Status::data_loss(message))),
+        WaitResponseVersion::V1 => Ok(error_to_wait_response(
+            TenderdashStatus::new(Code::DataLoss as i64, Some(message), None),
+            WaitResponseVersion::V1,
+        )),
+    }
+}
+
+fn undecodable_tx_bytes_outcome(
+    error: &dpp::ProtocolError,
+    version: WaitResponseVersion,
+) -> Result<Response<WaitForStateTransitionResultResponse>, DapiError> {
+    let message = format!(
+        "transaction executed, but its bytes could not be decoded to build a proof: {error}"
+    );
+    match version {
+        WaitResponseVersion::V0 => Err(DapiError::Status(Status::data_loss(message))),
+        WaitResponseVersion::V1 => Ok(error_to_wait_response(
+            TenderdashStatus::new(Code::DataLoss as i64, Some(message), None),
+            WaitResponseVersion::V1,
+        )),
+    }
 }
 
 fn v0_multi_item_upgrade_response() -> Response<WaitForStateTransitionResultResponse> {
@@ -734,10 +766,10 @@ fn v0_multi_item_upgrade_response() -> Response<WaitForStateTransitionResultResp
     )
 }
 
-fn prover_failure_response(
+fn prover_failure_outcome(
     error: ProofFetchError,
     version: WaitResponseVersion,
-) -> Response<WaitForStateTransitionResultResponse> {
+) -> Result<Response<WaitForStateTransitionResultResponse>, DapiError> {
     let (code, message) = match error {
         ProofFetchError::DriveStatus(status) => {
             let code = if status.code() == Code::Ok {
@@ -757,10 +789,13 @@ fn prover_failure_response(
             "Drive returned no proof for executed state transition".to_string(),
         ),
     };
-    error_to_wait_response(
-        TenderdashStatus::new(code as i64, Some(message), None),
-        version,
-    )
+    match version {
+        WaitResponseVersion::V0 => Err(DapiError::Status(Status::new(code, message))),
+        WaitResponseVersion::V1 => Ok(error_to_wait_response(
+            TenderdashStatus::new(code as i64, Some(message), None),
+            WaitResponseVersion::V1,
+        )),
+    }
 }
 
 fn proof_wait_response(
@@ -895,12 +930,18 @@ fn empty_unproved_wait_response(
     body.into()
 }
 
-/// Whether `state_transition_bytes` decodes to a batch carrying more than one item.
-fn is_multi_item_batch(state_transition_bytes: &[u8]) -> bool {
-    matches!(
-        StateTransition::deserialize_from_bytes_untrusted(state_transition_bytes),
-        Ok(StateTransition::Batch(batch)) if batch.transitions_len() > 1
-    )
+/// Classify whether `state_transition_bytes` decodes to a batch carrying more
+/// than one item, failing when the bytes cannot be deserialized as a state
+/// transition.
+fn classify_multi_item_batch(
+    state_transition_bytes: &[u8],
+) -> Result<bool, Box<dpp::ProtocolError>> {
+    let transition = StateTransition::deserialize_from_bytes_untrusted(state_transition_bytes)
+        .map_err(Box::new)?;
+    Ok(matches!(
+        transition,
+        StateTransition::Batch(batch) if batch.transitions_len() > 1
+    ))
 }
 
 /// How long each optional call to Drive for an execution proof may take: the registration
@@ -1393,7 +1434,8 @@ mod tests {
                         executed_at_height,
                         deadline,
                     )
-                    .await;
+                    .await
+                    .expect("expected success response");
                 let Some(WaitResponseProtoVersion::V0(v0)) = response.into_inner().version else {
                     panic!("expected V0 response");
                 };
@@ -1554,9 +1596,9 @@ mod tests {
         #[tokio::test]
         async fn should_answer_with_drives_pair_around_the_block_of_the_transition() {
             let fixture = Fixture::with_execution_proof(pair(9, 10));
-            let tx = b"a transition";
+            let tx = single_item_batch_bytes();
 
-            let response = fixture.fill_success_result(tx, true, 10).await;
+            let response = fixture.fill_success_result(&tx, true, 10).await;
 
             assert_eq!(response.result, Some(WaitResult::Proof(proof_of(10))));
             assert_eq!(response.metadata, Some(metadata_at(10)));
@@ -1570,7 +1612,7 @@ mod tests {
             // Drive is asked by the transition's hash, and not for a proof of current state
             assert_eq!(
                 fixture.calls(),
-                vec![Call::GetExecutionProof(hash_single(tx).to_vec())]
+                vec![Call::GetExecutionProof(hash_single(&tx).to_vec())]
             );
         }
 
@@ -1578,9 +1620,9 @@ mod tests {
         async fn should_answer_with_a_proof_of_current_state_unless_asked_for_the_state_before() {
             // Drive has a pair, two blocks behind the tip, and the client did not ask for it
             let fixture = Fixture::with_execution_proof(pair(96, 97));
-            let tx = b"a transition";
+            let tx = single_item_batch_bytes();
 
-            let response = fixture.fill_success_result(tx, false, 97).await;
+            let response = fixture.fill_success_result(&tx, false, 97).await;
 
             assert_eq!(
                 response.result,
@@ -1588,16 +1630,16 @@ mod tests {
             );
             assert_eq!(response.metadata, Some(metadata_at(CURRENT_HEIGHT)));
             assert_eq!(response.state_before_block, None);
-            assert_eq!(fixture.calls(), vec![Call::GetProofs(tx.to_vec())]);
+            assert_eq!(fixture.calls(), vec![Call::GetProofs(tx)]);
         }
 
         #[tokio::test]
         async fn should_answer_with_a_proof_of_current_state_when_drive_has_no_pair() {
             for execution_proof in [Default::default(), pair(8, 9)] {
                 let fixture = Fixture::with_execution_proof(execution_proof);
-                let tx = b"a transition";
+                let tx = single_item_batch_bytes();
 
-                let response = fixture.fill_success_result(tx, true, 10).await;
+                let response = fixture.fill_success_result(&tx, true, 10).await;
 
                 assert_eq!(
                     response.result,
@@ -1608,8 +1650,8 @@ mod tests {
                 assert_eq!(
                     fixture.calls(),
                     vec![
-                        Call::GetExecutionProof(hash_single(tx).to_vec()),
-                        Call::GetProofs(tx.to_vec()),
+                        Call::GetExecutionProof(hash_single(&tx).to_vec()),
+                        Call::GetProofs(tx),
                     ]
                 );
             }
@@ -1625,10 +1667,10 @@ mod tests {
                 stall_execution_proof: true,
                 unregister_gate: None,
             });
-            let tx = b"a transition";
+            let tx = single_item_batch_bytes();
 
             let started = Instant::now();
-            let response = fixture.fill_success_result(tx, true, 10).await;
+            let response = fixture.fill_success_result(&tx, true, 10).await;
 
             assert!(started.elapsed() < EXECUTION_PROOF_CALL_TIMEOUT + Duration::from_millis(500));
             assert_eq!(
@@ -1648,13 +1690,13 @@ mod tests {
                 stall_execution_proof: true,
                 unregister_gate: None,
             });
-            let tx = b"a transition";
+            let tx = single_item_batch_bytes();
 
             // Less time is left of the wait than the lookup's own limit: the event arrived late
             let deadline = Instant::now() + Duration::from_millis(800);
             let response = tokio::time::timeout_at(
                 deadline,
-                fixture.fill_success_result_before(tx, true, 10, Some(deadline)),
+                fixture.fill_success_result_before(&tx, true, 10, Some(deadline)),
             )
             .await
             .expect("expected an answer before the wait's deadline");
@@ -1868,19 +1910,19 @@ mod tests {
                 stall_execution_proof: true,
                 unregister_gate: None,
             });
-            let tx = b"a transition";
+            let tx = single_item_batch_bytes();
 
             // The client's deadline leaves no time for optional work, as with a grpc-timeout
             // shorter than the ingress layer's margin
             let response = fixture
-                .fill_success_result_before(tx, true, 10, Some(Instant::now()))
+                .fill_success_result_before(&tx, true, 10, Some(Instant::now()))
                 .await;
 
             assert_eq!(
                 response.result,
                 Some(WaitResult::Proof(proof_of(CURRENT_HEIGHT)))
             );
-            assert_eq!(fixture.calls(), vec![Call::GetProofs(tx.to_vec())]);
+            assert_eq!(fixture.calls(), vec![Call::GetProofs(tx)]);
         }
 
         #[tokio::test(start_paused = true)]
@@ -2142,6 +2184,47 @@ mod tests {
                 assert!(err.message.contains("Tenderdash"), "got: {}", err.message);
             }
 
+            // 3b. Executed tx whose nonempty bytes cannot be decoded -> DataLoss before either Drive call
+            {
+                let undecodable_b64 = base64::prelude::BASE64_STANDARD.encode(b"not-a-transition");
+                let tenderdash =
+                    LookupTenderdash::answering_in_turn(vec![super::event_wait::Lookup::Found(
+                        json!({
+                            "hash": "05",
+                            "height": "10",
+                            "index": 0,
+                            "tx_result": { "code": 0, "data": "", "info": "", "log": "" },
+                            "tx": undecodable_b64,
+                        }),
+                    )])
+                    .await;
+                let mut fixture = Fixture::with_execution_proof(pair(9, 10));
+                tenderdash.serve(&mut fixture.service, Duration::from_secs(5));
+                let err = extract_v1_error(
+                    fixture
+                        .service
+                        .wait_for_state_transition_result_impl(wait_v1_request([5; 32], true, true))
+                        .await
+                        .expect("indexed undecodable tx bytes response"),
+                );
+                assert_eq!(err.code, Code::DataLoss as u32);
+                assert_eq!(err.item_index, None);
+                assert!(err.data.is_empty());
+                assert!(
+                    err.message.contains("decoded"),
+                    "expected transaction decode error, got: {}",
+                    err.message
+                );
+                assert!(
+                    fixture.calls().iter().all(|call| !matches!(
+                        call,
+                        Call::GetExecutionProof(_) | Call::GetProofs(_)
+                    )),
+                    "Drive proof lookups must not be called on undecodable bytes: {:?}",
+                    fixture.calls()
+                );
+            }
+
             // 4. Prover refused / returned empty proof -> distinct non-empty error (never silent empty)
             for (answer, expected_code) in [
                 (
@@ -2259,6 +2342,26 @@ mod tests {
             assert_eq!(streamed_missing.item_index, None);
             assert!(streamed_missing.data.is_empty());
 
+            let streamed_undecodable = run_streamed(
+                [15; 32],
+                TransactionEvent {
+                    hash: hex::encode_upper([15; 32]),
+                    height: 11,
+                    result: TransactionResult::Success,
+                    tx: Some(b"corrupt-tx-bytes".to_vec()),
+                },
+                ProofsAnswer::Ok,
+            )
+            .await;
+            assert_eq!(streamed_undecodable.code, Code::DataLoss as u32);
+            assert_eq!(streamed_undecodable.item_index, None);
+            assert!(streamed_undecodable.data.is_empty());
+            assert!(
+                streamed_undecodable.message.contains("decoded"),
+                "expected transaction decode error, got: {}",
+                streamed_undecodable.message
+            );
+
             let streamed_prover_refused = run_streamed(
                 [14; 32],
                 TransactionEvent {
@@ -2278,6 +2381,264 @@ mod tests {
                     .message
                     .contains("prover unavailable")
             );
+        }
+
+        #[tokio::test]
+        async fn should_retry_v0_wait_across_providers_when_first_provider_cannot_prove() {
+            use base64::Engine;
+            use dapi_grpc::platform::v0::platform_server::PlatformServer;
+            use rs_dapi_client::{AddressList, DapiClient, DapiRequestExecutor, RequestSettings};
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            use tokio::net::TcpListener;
+            use tokio_stream::wrappers::TcpListenerStream;
+
+            enum FirstProviderFault {
+                ProverStatus(Code, &'static str),
+                MissingTxBytes,
+                UndecodableTxBytes,
+            }
+
+            let single_bytes = single_item_batch_bytes();
+            let single_b64 = base64::prelude::BASE64_STANDARD.encode(&single_bytes);
+            let bad_b64 = base64::prelude::BASE64_STANDARD.encode(b"corrupt-transition-bytes");
+
+            for (case_idx, fault) in [
+                FirstProviderFault::ProverStatus(Code::Unavailable, "prover unavailable"),
+                FirstProviderFault::ProverStatus(Code::DeadlineExceeded, "prover timed out"),
+                FirstProviderFault::MissingTxBytes,
+                FirstProviderFault::UndecodableTxBytes,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let hash = [40u8 + case_idx as u8; 32];
+                let tx_lookup_reply = |tx_field: &str| {
+                    super::event_wait::Lookup::Found(json!({
+                        "hash": hex::encode_upper(hash),
+                        "height": "10",
+                        "index": 0,
+                        "tx_result": { "code": 0, "data": "", "info": "", "log": "" },
+                        "tx": tx_field,
+                    }))
+                };
+
+                // Two real PlatformServer nodes: whichever one DapiClient picks first hits
+                // the failing node (we ban-check both orderings deterministically by wiring
+                // one failing provider and one healthy provider, and checking that when the
+                // failing provider is tried first, DapiClient retries onto the healthy one).
+                let failing_tx_field = match &fault {
+                    FirstProviderFault::MissingTxBytes => "",
+                    FirstProviderFault::UndecodableTxBytes => &bad_b64,
+                    FirstProviderFault::ProverStatus(_, _) => &single_b64,
+                };
+                let failing_proofs_answer = match &fault {
+                    FirstProviderFault::ProverStatus(code, msg) => {
+                        ProofsAnswer::Refuse(*code, (*msg).to_string())
+                    }
+                    FirstProviderFault::MissingTxBytes | FirstProviderFault::UndecodableTxBytes => {
+                        ProofsAnswer::Ok
+                    }
+                };
+
+                let failing_td =
+                    LookupTenderdash::answering_in_turn(vec![tx_lookup_reply(failing_tx_field)])
+                        .await;
+                let mut failing_fixture = Fixture::with_proofs_answer(failing_proofs_answer);
+                failing_td.serve(&mut failing_fixture.service, Duration::from_secs(5));
+
+                let healthy_td =
+                    LookupTenderdash::answering_in_turn(vec![tx_lookup_reply(&single_b64)]).await;
+                let mut healthy_fixture = Fixture::with_proofs_answer(ProofsAnswer::Ok);
+                healthy_td.serve(&mut healthy_fixture.service, Duration::from_secs(5));
+
+                // Verify the failing provider returns a retryable gRPC transport Status (not
+                // an in-band StateTransitionBroadcastError) over the real Platform gRPC service.
+                let failing_listener = TcpListener::bind("127.0.0.1:0")
+                    .await
+                    .expect("bind failing server");
+                let failing_addr = failing_listener.local_addr().expect("failing addr");
+                let failing_service = failing_fixture.service.clone();
+                let failing_server = tokio::spawn(async move {
+                    let _ = Server::builder()
+                        .add_service(PlatformServer::new(failing_service))
+                        .serve_with_incoming(TcpListenerStream::new(failing_listener))
+                        .await;
+                });
+
+                let healthy_listener = TcpListener::bind("127.0.0.1:0")
+                    .await
+                    .expect("bind healthy server");
+                let healthy_addr = healthy_listener.local_addr().expect("healthy addr");
+                let healthy_service = healthy_fixture.service.clone();
+                let healthy_server = tokio::spawn(async move {
+                    let _ = Server::builder()
+                        .add_service(PlatformServer::new(healthy_service))
+                        .serve_with_incoming(TcpListenerStream::new(healthy_listener))
+                        .await;
+                });
+
+                // First confirm directly that the failing provider answers with the expected
+                // retryable gRPC transport Status when called on its own.
+                let single_list: AddressList = format!("http://{failing_addr}")
+                    .parse()
+                    .expect("failing address list");
+                let single_client = DapiClient::new(
+                    single_list,
+                    RequestSettings {
+                        retries: Some(0),
+                        ..RequestSettings::default()
+                    },
+                );
+                let direct_err = single_client
+                    .execute(
+                        wait_v0_request(hash, true).into_inner(),
+                        RequestSettings {
+                            retries: Some(0),
+                            ..RequestSettings::default()
+                        },
+                    )
+                    .await
+                    .expect_err(
+                        "failing V0 provider must return transport error, not in-band refusal",
+                    );
+                let expected_code = match &fault {
+                    FirstProviderFault::ProverStatus(code, _) => *code,
+                    FirstProviderFault::MissingTxBytes | FirstProviderFault::UndecodableTxBytes => {
+                        Code::DataLoss
+                    }
+                };
+                let transport_err = match &direct_err.inner {
+                    rs_dapi_client::DapiClientError::Transport(err) => err,
+                    rs_dapi_client::DapiClientError::NoAvailableAddressesToRetry(err) => {
+                        err.as_ref()
+                    }
+                    other => panic!("expected gRPC transport error, got {other:?}"),
+                };
+                let rs_dapi_client::transport::TransportError::Grpc(status) = transport_err;
+                assert_eq!(status.code(), expected_code, "{status:?}");
+                assert!(
+                    rs_dapi_client::CanRetry::can_retry(status),
+                    "V0 transport failure must be retryable: {status:?}"
+                );
+                if matches!(
+                    fault,
+                    FirstProviderFault::MissingTxBytes | FirstProviderFault::UndecodableTxBytes
+                ) {
+                    assert!(
+                        failing_fixture.calls().is_empty(),
+                        "Drive prover must not be called when tx bytes are missing/undecodable"
+                    );
+                }
+
+                // Now run a deterministic 2-provider failover test through DapiClient where
+                // the first provider returns the failing server's transport error and the
+                // second provider returns the healthy server's valid V0 proof, with zero
+                // rebroadcasts.
+                let failing_td2 =
+                    LookupTenderdash::answering_in_turn(vec![tx_lookup_reply(failing_tx_field)])
+                        .await;
+                let mut failing_fixture2 = Fixture::with_proofs_answer(match &fault {
+                    FirstProviderFault::ProverStatus(code, msg) => {
+                        ProofsAnswer::Refuse(*code, (*msg).to_string())
+                    }
+                    FirstProviderFault::MissingTxBytes | FirstProviderFault::UndecodableTxBytes => {
+                        ProofsAnswer::Ok
+                    }
+                });
+                failing_td2.serve(&mut failing_fixture2.service, Duration::from_secs(5));
+                let failing_listener2 = TcpListener::bind("127.0.0.1:0")
+                    .await
+                    .expect("bind failing server 2");
+                let failing_addr2 = failing_listener2.local_addr().expect("failing addr 2");
+                let failing_service2 = failing_fixture2.service.clone();
+                let failing_server2 = tokio::spawn(async move {
+                    let _ = Server::builder()
+                        .add_service(PlatformServer::new(failing_service2))
+                        .serve_with_incoming(TcpListenerStream::new(failing_listener2))
+                        .await;
+                });
+
+                // Route attempt 0 to the failing server and attempt 1 to the healthy server
+                // through DapiClient's real retry loop.
+                #[derive(Clone, Debug)]
+                struct OrderedWait {
+                    request: WaitForStateTransitionResultRequest,
+                    failing: std::net::SocketAddr,
+                    healthy: std::net::SocketAddr,
+                    attempt: Arc<AtomicUsize>,
+                }
+
+                impl dapi_grpc::mock::Mockable for OrderedWait {}
+
+                impl rs_dapi_client::transport::TransportRequest for OrderedWait {
+                    type Client = rs_dapi_client::transport::PlatformGrpcClient;
+                    type Response = WaitForStateTransitionResultResponse;
+                    const SETTINGS_OVERRIDES: RequestSettings = RequestSettings::default();
+
+                    fn method_name(&self) -> &'static str {
+                        "waitForStateTransitionResult"
+                    }
+
+                    fn execute_transport<'c>(
+                        self,
+                        _client: &'c mut Self::Client,
+                        settings: &rs_dapi_client::transport::AppliedRequestSettings,
+                    ) -> rs_dapi_client::transport::BoxFuture<
+                        'c,
+                        Result<Self::Response, rs_dapi_client::transport::TransportError>,
+                    > {
+                        let idx = self.attempt.fetch_add(1, Ordering::SeqCst);
+                        let target = if idx == 0 { self.failing } else { self.healthy };
+                        let uri: rs_dapi_client::Uri = format!("http://{target}").parse().unwrap();
+                        let pool = rs_dapi_client::ConnectionPool::default();
+                        let settings = settings.clone();
+                        Box::pin(async move {
+                            let mut client =
+                                <rs_dapi_client::transport::PlatformGrpcClient as rs_dapi_client::transport::TransportClient>::with_uri_and_settings(
+                                    uri, &settings, &pool,
+                                )?;
+                            self.request.execute_transport(&mut client, &settings).await
+                        })
+                    }
+                }
+
+                let addresses: AddressList =
+                    format!("http://{failing_addr2},http://{healthy_addr}")
+                        .parse()
+                        .expect("two-provider address list");
+                let failover_client = DapiClient::new(
+                    addresses,
+                    RequestSettings {
+                        retries: Some(1),
+                        ..RequestSettings::default()
+                    },
+                );
+                let attempt_counter = Arc::new(AtomicUsize::new(0));
+                let failover_response = failover_client
+                    .execute(
+                        OrderedWait {
+                            request: wait_v0_request(hash, true).into_inner(),
+                            failing: failing_addr2,
+                            healthy: healthy_addr,
+                            attempt: Arc::clone(&attempt_counter),
+                        },
+                        RequestSettings::default(),
+                    )
+                    .await
+                    .expect("second provider must confirm the V0 wait without rebroadcasting");
+
+                assert_eq!(attempt_counter.load(Ordering::SeqCst), 2);
+                assert_eq!(failover_response.retries, 1);
+                let Some(WaitResponseProtoVersion::V0(v0)) = failover_response.inner.version else {
+                    panic!("expected V0 response from healthy provider");
+                };
+                assert_eq!(v0.result, Some(WaitResult::Proof(proof_of(CURRENT_HEIGHT))));
+                assert_eq!(v0.metadata, Some(metadata_at(CURRENT_HEIGHT)));
+
+                failing_server.abort();
+                failing_server2.abort();
+                healthy_server.abort();
+            }
         }
 
         #[tokio::test]

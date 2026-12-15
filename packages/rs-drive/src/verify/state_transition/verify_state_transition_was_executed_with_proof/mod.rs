@@ -187,6 +187,40 @@ impl Drive {
         }
     }
 
+    /// Whether `state_transition` uses Drive's merged multi-item batch proof
+    /// layout under the producer's `query_platform_version` and the caller's
+    /// `platform_version`.
+    ///
+    /// Dispatches on the caller's `verify_state_transition_was_executed_with_proof`
+    /// generation (refusing unknown generations) and delegates batch eligibility to
+    /// [`merged_batch`], keeping layout selection under a single owner.
+    pub fn state_transition_expects_merged_proof(
+        state_transition: &StateTransition,
+        query_platform_version: &PlatformVersion,
+        platform_version: &PlatformVersion,
+    ) -> Result<bool, Error> {
+        match platform_version
+            .drive
+            .methods
+            .verify
+            .state_transition
+            .verify_state_transition_was_executed_with_proof
+        {
+            0 | 1 => Ok(false),
+            2 => match state_transition {
+                StateTransition::Batch(batch) => {
+                    Ok(merged_batch(batch, query_platform_version)?.is_some())
+                }
+                _ => Ok(false),
+            },
+            version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
+                method: "verify_state_transition_was_executed_with_proof".to_string(),
+                known_versions: vec![0, 1, 2],
+                received: version,
+            })),
+        }
+    }
+
     /// The preliminary root for a contract create, update or merged batch, and
     /// `None` for other transitions. For a merged batch this authenticates only
     /// the signer balance. The full verifier must still check the exact union
@@ -602,5 +636,95 @@ mod tests {
                 verify_empty_credit_transfer_proof(verifier, verifier)
             ),
         );
+    }
+
+    #[test]
+    fn should_select_merged_batch_proof_layout_by_verifier_and_producer_versions() {
+        use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransition;
+        use dpp::state_transition::batch_transition::batched_transition::BatchedTransition;
+        use dpp::state_transition::batch_transition::document_create_transition::DocumentCreateTransitionV0;
+        use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
+
+        let multi_item = StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
+            transitions: vec![
+                BatchedTransition::Document(DocumentTransition::Create(
+                    DocumentCreateTransitionV0::default().into(),
+                )),
+                BatchedTransition::Document(DocumentTransition::Create(
+                    DocumentCreateTransitionV0::default().into(),
+                )),
+            ],
+            ..Default::default()
+        }));
+
+        let latest = PlatformVersion::latest();
+        let mut active_producer = latest.clone();
+        active_producer
+            .system_limits
+            .max_transitions_in_documents_batch = 10;
+
+        // Active producer + latest verifier (gen 2) selects merged proof
+        assert!(Drive::state_transition_expects_merged_proof(
+            &multi_item,
+            &active_producer,
+            latest
+        )
+        .expect("known versions"));
+        // Cap = 1 keeps singleton layout
+        assert!(
+            !Drive::state_transition_expects_merged_proof(&multi_item, latest, latest)
+                .expect("known versions")
+        );
+        // Older verifier generation (0 or 1) keeps singleton layout
+        for old_gen in [0u16, 1] {
+            let mut old_verifier = latest.clone();
+            old_verifier
+                .drive
+                .methods
+                .verify
+                .state_transition
+                .verify_state_transition_was_executed_with_proof = old_gen;
+            assert!(!Drive::state_transition_expects_merged_proof(
+                &multi_item,
+                &active_producer,
+                &old_verifier,
+            )
+            .expect("old verifier generation"));
+        }
+        // Unknown verifier generation is rejected rather than treated like generation 2
+        let mut unknown_verifier = latest.clone();
+        unknown_verifier
+            .drive
+            .methods
+            .verify
+            .state_transition
+            .verify_state_transition_was_executed_with_proof = 3;
+        assert!(matches!(
+            Drive::state_transition_expects_merged_proof(
+                &multi_item,
+                &active_producer,
+                &unknown_verifier,
+            ),
+            Err(Error::Drive(DriveError::UnknownVersionMismatch {
+                method,
+                received: 3,
+                ..
+            })) if method == "verify_state_transition_was_executed_with_proof"
+        ));
+        // Unknown multi-item prover generation is rejected via merged_batch
+        let mut unknown_prover = active_producer;
+        unknown_prover
+            .drive
+            .methods
+            .prove
+            .prove_multi_item_batch_state_transition = Some(1);
+        assert!(matches!(
+            Drive::state_transition_expects_merged_proof(&multi_item, &unknown_prover, latest),
+            Err(Error::Drive(DriveError::UnknownVersionMismatch {
+                method,
+                received: 1,
+                ..
+            })) if method == "prove_multi_item_batch_state_transition"
+        ));
     }
 }

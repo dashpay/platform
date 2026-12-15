@@ -1642,7 +1642,6 @@ impl WasmSdk {
         // Parse the response
         use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
             wait_for_state_transition_result_response_v0::Result as V0Result,
-            wait_for_state_transition_result_response_v1::Result as V1Result,
             Version as ResponseVersion,
         };
 
@@ -1668,24 +1667,12 @@ impl WasmSdk {
                     None,
                 ),
             },
-            Some(ResponseVersion::V1(v1)) => match v1.result {
-                Some(V1Result::Error(e)) => {
-                    let error_message = format!("Code: {}, Message: {}", e.code, e.message);
-                    ("ERROR".to_string(), Some(error_message), None)
-                }
-                Some(V1Result::Proof(_)) | Some(V1Result::BatchFinalStateProof(_)) => {
-                    ("SUCCESS".to_string(), None, None)
-                }
-                Some(V1Result::SuccessWithOwnerBalance(success)) => {
-                    ("SUCCESS".to_string(), None, Some(success.owner_balance))
-                }
-                None if !self.prove() => ("SUCCESS".to_string(), None, None),
-                None => (
-                    "UNKNOWN".to_string(),
-                    Some("No result returned".to_string()),
-                    None,
-                ),
-            },
+            Some(ResponseVersion::V1(_)) => {
+                return Err(WasmSdkError::generic(
+                    "Unexpected V1 waitForStateTransitionResult response to a V0 request"
+                        .to_string(),
+                ));
+            }
             None => (
                 "UNKNOWN".to_string(),
                 Some("No version in response".to_string()),

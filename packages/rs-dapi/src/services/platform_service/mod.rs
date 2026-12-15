@@ -448,6 +448,14 @@ impl Platform for PlatformServiceImpl {
                 info!(method, "request succeeded");
                 Ok(response)
             }
+            Err(DapiError::Status(status)) => {
+                warn!(
+                    method,
+                    %status,
+                    "wait for state transition result request failed with transport status"
+                );
+                Err(status)
+            }
             Err(error) => {
                 warn!(method, error = %error, "wait for state transition result request failed");
                 let response =
