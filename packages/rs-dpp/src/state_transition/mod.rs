@@ -2209,6 +2209,56 @@ impl StateTransition {
         >,
         options: StateTransitionSigningOptions,
     ) -> Result<(), ProtocolError> {
+        self.verify_external_signing_key(
+            identity_public_key,
+            get_data_contract_security_level_requirement,
+            options,
+        )?;
+        let data = self.signable_bytes()?;
+        self.set_signature(signer.sign(identity_public_key, data.as_slice()).await?);
+        self.set_signature_public_key_id(identity_public_key.id());
+        Ok(())
+    }
+
+    /// Signs the split form of this transition with the identity key: the signature is made
+    /// over the split signed part ([`split_form::split_signed_part`]), which declares the
+    /// signing key id, so the id is set first. The key is checked as for the legacy form. A
+    /// transition with a shielded bundle must already carry its proofs and its bundle
+    /// signatures; the signed part declares the hash of each proof and does not contain the
+    /// bundle signatures.
+    #[cfg(feature = "state-transition-signing")]
+    pub async fn sign_external_split<S: Signer<IdentityPublicKey>>(
+        &mut self,
+        identity_public_key: &IdentityPublicKey,
+        signer: &S,
+        get_data_contract_security_level_requirement: Option<
+            impl Fn(Identifier, String) -> Result<SecurityLevel, ProtocolError>,
+        >,
+        options: StateTransitionSigningOptions,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), ProtocolError> {
+        self.verify_external_signing_key(
+            identity_public_key,
+            get_data_contract_security_level_requirement,
+            options,
+        )?;
+        self.set_signature_public_key_id(identity_public_key.id());
+        let data = split_form::split_signed_part(self, platform_version)?;
+        self.set_signature(signer.sign(identity_public_key, data.as_slice()).await?);
+        Ok(())
+    }
+
+    /// Checks that `identity_public_key` may sign this transition: its contract bounds, its
+    /// purpose and security level for the transition's kind, and that it is enabled.
+    #[cfg(feature = "state-transition-signing")]
+    fn verify_external_signing_key(
+        &self,
+        identity_public_key: &IdentityPublicKey,
+        get_data_contract_security_level_requirement: Option<
+            impl Fn(Identifier, String) -> Result<SecurityLevel, ProtocolError>,
+        >,
+        options: StateTransitionSigningOptions,
+    ) -> Result<(), ProtocolError> {
         self.verify_identity_key_bounds(identity_public_key)?;
         match self {
             StateTransition::DataContractCreate(st) => {
@@ -2397,9 +2447,6 @@ impl StateTransition {
                 st.verify_public_key_is_enabled(identity_public_key)?;
             }
         }
-        let data = self.signable_bytes()?;
-        self.set_signature(signer.sign(identity_public_key, data.as_slice()).await?);
-        self.set_signature_public_key_id(identity_public_key.id());
         Ok(())
     }
 

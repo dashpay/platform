@@ -2,7 +2,10 @@ use super::shielded::{change_witness, expected_content, omit, proof};
 use super::*;
 use crate::data_contract::document_type::action_fees::agreement::v0::DocumentActionFeeAgreementV0;
 use crate::group::GroupStateTransitionInfo;
-use crate::shielded::SerializedAction;
+use crate::shielded::{
+    orchard_bundle_commitment, split_bundle_sighash, SerializedAction, ORCHARD_FLAGS_OUTPUTS_ONLY,
+    ORCHARD_FLAGS_SPENDS_AND_OUTPUTS,
+};
 use crate::state_transition::batch_transition::batched_transition::{
     document_transition::DocumentTransitionV0Methods, token_transition::TokenTransitionV0Methods,
 };
@@ -10,10 +13,12 @@ use crate::state_transition::batch_transition::{
     document_base_transition::{
         v1::DocumentBaseTransitionV1, v2::DocumentBaseTransitionV2, DocumentBaseTransition,
     },
-    token_base_transition::TokenBaseTransition,
+    token_base_transition::{v0::TokenBaseTransitionV0, TokenBaseTransition},
+    token_burn_from_pool_transition::{TokenBurnFromPoolTransition, TokenBurnFromPoolTransitionV0},
     token_claim_to_pool_transition::{
         json_convertible_tests as claims, TokenClaimToPoolTransition,
     },
+    token_mint_to_pool_transition::{TokenMintToPoolTransition, TokenMintToPoolTransitionV0},
     token_shield_transition::{TokenShieldTransition, TokenShieldTransitionV0},
     BatchTransitionV1,
 };
@@ -441,4 +446,351 @@ fn should_check_both_limits_before_hashing_or_decoding_a_batch() {
         None,
         &TEST_PLATFORM_V8,
     ));
+}
+
+const GROUP_ACTION_ID: [u8; 32] = [0x45; 32];
+
+fn group_info(action_is_proposer: bool) -> GroupStateTransitionInfo {
+    GroupStateTransitionInfo {
+        group_contract_position: 3,
+        action_id: GROUP_ACTION_ID.into(),
+        action_is_proposer,
+    }
+}
+
+fn pool_base(group: Option<GroupStateTransitionInfo>) -> TokenBaseTransition {
+    TokenBaseTransition::V0(TokenBaseTransitionV0 {
+        identity_contract_nonce: 5,
+        token_contract_position: 1,
+        data_contract_id: [0x31; 32].into(),
+        token_id: [0x32; 32].into(),
+        using_group_info: group,
+    })
+}
+
+fn mint(n: usize, group: Option<GroupStateTransitionInfo>) -> BatchedTransition {
+    BatchedTransition::Token(TokenTransition::MintToPool(TokenMintToPoolTransition::V0(
+        TokenMintToPoolTransitionV0 {
+            base: pool_base(group),
+            amount: 300,
+            actions: actions(n),
+            anchor: [0xa7; 32],
+            proof: proof(n, 0xe2),
+            binding_signature: [0xd2; 64],
+            public_note: None,
+        },
+    )))
+}
+
+fn burn(n: usize, group: Option<GroupStateTransitionInfo>) -> BatchedTransition {
+    BatchedTransition::Token(TokenTransition::BurnFromPool(
+        TokenBurnFromPoolTransition::V0(TokenBurnFromPoolTransitionV0 {
+            base: pool_base(group),
+            amount: 400,
+            actions: actions(n),
+            anchor: [0xa8; 32],
+            proof: proof(n, 0xe3),
+            binding_signature: [0xd3; 64],
+            public_note: None,
+        }),
+    ))
+}
+
+/// The group sighash spelled out from the fields of a pool mint or burn, independently of the
+/// sighash walker.
+fn expected_group_sighash(
+    actions: &[SerializedAction],
+    flags: u8,
+    value_balance: i64,
+    anchor: &[u8; 32],
+    action_id: &[u8; 32],
+    proof: &[u8],
+) -> [u8; 32] {
+    let commitment = orchard_bundle_commitment(actions, flags, value_balance, anchor).unwrap();
+    let mut preimage = b"DashPlatformSplitGroupSighash".to_vec();
+    preimage.extend_from_slice(&commitment);
+    preimage.extend_from_slice(action_id);
+    preimage.extend_from_slice(&hash_single(proof));
+    hash_single(preimage)
+}
+
+/// Every way the sighashes of a split-form transition are computed: from the transition, from
+/// the decoded pair and from the pruned transaction.
+#[track_caller]
+fn every_sighash(st: &StateTransition) -> Vec<[u8; 32]> {
+    let raw = split(st);
+    let full = decoded(&raw).bundle_sighashes().unwrap();
+    let pruned = decoded(&RawStateTransition {
+        transaction: raw.transaction,
+        witness: None,
+    })
+    .bundle_sighashes()
+    .unwrap();
+    assert_eq!(pruned, full);
+    assert_eq!(split_bundle_sighashes(st, &TEST_PLATFORM_V8).unwrap(), full);
+    full
+}
+
+#[test]
+fn should_sign_a_group_bundle_over_its_action_and_every_other_bundle_over_its_slot() {
+    for action_is_proposer in [true, false] {
+        let st = batch(vec![
+            shield(1),
+            mint(2, Some(group_info(action_is_proposer))),
+            paid_document(1),
+            burn(1, Some(group_info(action_is_proposer))),
+        ]);
+        assert_round_trip(&st, &[1, 2, 1, 1]);
+        let signed_part = split_signed_part(&st, &TEST_PLATFORM_V8).unwrap();
+        let expected = vec![
+            split_bundle_sighash(&signed_part, 0),
+            expected_group_sighash(
+                &actions(2),
+                ORCHARD_FLAGS_OUTPUTS_ONLY,
+                -300,
+                &[0xa7; 32],
+                &GROUP_ACTION_ID,
+                &proof(2, 0xe2),
+            ),
+            split_bundle_sighash(&signed_part, 2),
+            expected_group_sighash(
+                &actions(1),
+                ORCHARD_FLAGS_SPENDS_AND_OUTPUTS,
+                400,
+                &[0xa8; 32],
+                &GROUP_ACTION_ID,
+                &proof(1, 0xe3),
+            ),
+        ];
+        assert_eq!(every_sighash(&st), expected);
+    }
+    // Without group information a pool mint or burn signs the split sighash of its slot.
+    let st = batch(vec![mint(1, None), burn(1, None)]);
+    let signed_part = split_signed_part(&st, &TEST_PLATFORM_V8).unwrap();
+    assert_eq!(
+        every_sighash(&st),
+        vec![
+            split_bundle_sighash(&signed_part, 0),
+            split_bundle_sighash(&signed_part, 1)
+        ]
+    );
+}
+
+#[test]
+fn should_agree_on_the_sighash_of_every_shielded_batch_variant() {
+    let mut covered = 0;
+    for item in fixtures().into_iter().filter(is_shielded_token_fixture) {
+        let BatchedTransition::Token(mut token) = item else {
+            panic!("expected token")
+        };
+        if let TokenTransition::ClaimToPool(TokenClaimToPoolTransition::V0(claim)) = token {
+            token = TokenTransition::ClaimToPool(TokenClaimToPoolTransition::new(claim, Some(42)));
+        }
+        let grouped = matches!(
+            token,
+            TokenTransition::MintToPool(_) | TokenTransition::BurnFromPool(_)
+        );
+        let mut st = batch(vec![BatchedTransition::Token(token)]);
+        let mut views = bundles_mut(&mut st);
+        let n = views[0].actions.len();
+        *views[0].proof = proof(n, 0xe0);
+        let signed_part = split_signed_part(&st, &TEST_PLATFORM_V8).unwrap();
+        assert_eq!(
+            every_sighash(&st),
+            vec![split_bundle_sighash(&signed_part, 0)]
+        );
+        if grouped {
+            let StateTransition::Batch(BatchTransition::V1(b)) = &mut st else {
+                unreachable!()
+            };
+            let BatchedTransition::Token(token) = &mut b.transitions[0] else {
+                unreachable!()
+            };
+            let TokenBaseTransition::V0(base) = token.base_mut();
+            base.using_group_info = Some(group_info(false));
+            let grouped_sighash = every_sighash(&st);
+            assert_ne!(
+                grouped_sighash,
+                vec![split_bundle_sighash(
+                    &split_signed_part(&st, &TEST_PLATFORM_V8).unwrap(),
+                    0
+                )]
+            );
+        }
+        covered += 1;
+    }
+    assert_eq!(covered, 7);
+    for document in [paid_document(1), paid_document(3)] {
+        for st in [
+            batch(vec![document.clone()]),
+            BatchTransition::V0(BatchTransitionV0 {
+                transitions: vec![match document.clone() {
+                    BatchedTransition::Document(doc) => doc,
+                    BatchedTransition::Token(_) => unreachable!(),
+                }],
+                signature_public_key_id: 7,
+                signature: vec![0x55; 65].into(),
+                ..Default::default()
+            })
+            .into(),
+        ] {
+            let signed_part = split_signed_part(&st, &TEST_PLATFORM_V8).unwrap();
+            assert_eq!(
+                every_sighash(&st),
+                vec![split_bundle_sighash(&signed_part, 0)]
+            );
+        }
+    }
+}
+
+/// Applies `change` to the only token transition of a one-transition batch.
+fn with_token(st: &StateTransition, change: impl FnOnce(&mut TokenTransition)) -> StateTransition {
+    let mut st = st.clone();
+    let StateTransition::Batch(BatchTransition::V1(b)) = &mut st else {
+        unreachable!()
+    };
+    let BatchedTransition::Token(token) = &mut b.transitions[0] else {
+        unreachable!()
+    };
+    change(token);
+    st
+}
+
+fn with_mint(
+    st: &StateTransition,
+    change: impl FnOnce(&mut TokenMintToPoolTransitionV0),
+) -> StateTransition {
+    with_token(st, |token| {
+        let TokenTransition::MintToPool(TokenMintToPoolTransition::V0(mint)) = token else {
+            unreachable!()
+        };
+        change(mint)
+    })
+}
+
+#[test]
+fn should_keep_the_group_sighash_for_every_signer_and_change_it_with_the_action() {
+    let original = batch(vec![mint(2, Some(group_info(true)))]);
+    let [group_sighash] = every_sighash(&original)[..] else {
+        panic!("expected one bundle")
+    };
+    let signed_part = split_signed_part(&original, &TEST_PLATFORM_V8).unwrap();
+
+    // What differs between the signers of one action changes the signed part, so the identity
+    // signature, and leaves the bundle's sighash alone.
+    let mut signers = Vec::new();
+    for (owner, nonce, key_id, fee_increase) in [
+        ([0x77; 32], 5, 7, 0),
+        ([0; 32], 6, 7, 0),
+        ([0; 32], 5, 8, 0),
+        ([0; 32], 5, 7, 9),
+    ] {
+        let mut st = original.clone();
+        let StateTransition::Batch(BatchTransition::V1(b)) = &mut st else {
+            unreachable!()
+        };
+        b.owner_id = owner.into();
+        b.signature_public_key_id = key_id;
+        b.user_fee_increase = fee_increase;
+        let st = with_mint(&st, |mint| {
+            let TokenBaseTransition::V0(base) = &mut mint.base;
+            base.identity_contract_nonce = nonce;
+        });
+        signers.push(st);
+    }
+    for (position, is_proposer) in [(4, true), (3, false)] {
+        signers.push(with_mint(&original, |mint| {
+            let TokenBaseTransition::V0(base) = &mut mint.base;
+            base.using_group_info = Some(GroupStateTransitionInfo {
+                group_contract_position: position,
+                action_is_proposer: is_proposer,
+                ..group_info(true)
+            });
+        }));
+    }
+    for st in signers {
+        assert_ne!(
+            split_signed_part(&st, &TEST_PLATFORM_V8).unwrap(),
+            signed_part
+        );
+        assert_eq!(every_sighash(&st), vec![group_sighash]);
+    }
+
+    // The bundle signatures are not part of what they sign.
+    let resigned = with_mint(&original, |mint| {
+        mint.binding_signature = [0x01; 64];
+        mint.actions[0].spend_auth_sig = [0x02; 64];
+    });
+    assert_eq!(every_sighash(&resigned), vec![group_sighash]);
+
+    // The action id, every input of the bundle commitment and the proof all change it.
+    let mut changed: Vec<StateTransition> = vec![
+        with_mint(&original, |mint| {
+            let TokenBaseTransition::V0(base) = &mut mint.base;
+            base.using_group_info = Some(GroupStateTransitionInfo {
+                action_id: [0x46; 32].into(),
+                ..group_info(true)
+            });
+        }),
+        with_mint(&original, |mint| mint.amount += 1),
+        with_mint(&original, |mint| mint.anchor[31] ^= 1),
+        with_mint(&original, |mint| mint.proof[100] ^= 1),
+        with_mint(&original, |mint| mint.actions.reverse()),
+        with_mint(&original, |mint| {
+            mint.actions.pop();
+            mint.proof = proof(1, 0xe2);
+        }),
+        // The same mint as a burn: other flags and the opposite value balance.
+        with_token(&original, |token| {
+            let TokenTransition::MintToPool(TokenMintToPoolTransition::V0(mint)) = token else {
+                unreachable!()
+            };
+            *token = TokenTransition::BurnFromPool(TokenBurnFromPoolTransition::V0(
+                TokenBurnFromPoolTransitionV0 {
+                    base: mint.base.clone(),
+                    amount: mint.amount,
+                    actions: mint.actions.clone(),
+                    anchor: mint.anchor,
+                    proof: mint.proof.clone(),
+                    binding_signature: mint.binding_signature,
+                    public_note: None,
+                },
+            ));
+        }),
+    ];
+    for index in 0..2 {
+        for byte in [0, 17, 31] {
+            changed.push(with_mint(&original, |m| {
+                m.actions[index].nullifier[byte] ^= 1
+            }));
+            changed.push(with_mint(&original, |m| m.actions[index].rk[byte] ^= 1));
+            changed.push(with_mint(&original, |m| m.actions[index].cmx[byte] ^= 1));
+            changed.push(with_mint(&original, |m| m.actions[index].cv_net[byte] ^= 1));
+        }
+        for byte in [0, 31, 32, 83, 84, 119, 120, 135, 136, 215] {
+            changed.push(with_mint(&original, |m| {
+                m.actions[index].encrypted_note[byte] ^= 1
+            }));
+        }
+    }
+    let mut seen = vec![group_sighash];
+    for st in &changed {
+        let [sighash] = every_sighash(st)[..] else {
+            panic!("expected one bundle")
+        };
+        assert!(!seen.contains(&sighash));
+        seen.push(sighash);
+    }
+}
+
+#[test]
+fn should_refuse_the_sighash_of_a_legacy_claim() {
+    let TokenClaimToPoolTransition::V0(mut claim) = claims::fixture() else {
+        panic!("expected legacy claim")
+    };
+    claim.proof = proof(1, 0xe0);
+    let st = batch(vec![BatchedTransition::Token(
+        TokenTransition::ClaimToPool(TokenClaimToPoolTransition::V0(claim)),
+    )]);
+    assert_write_error(split_bundle_sighashes(&st, &TEST_PLATFORM_V8));
 }

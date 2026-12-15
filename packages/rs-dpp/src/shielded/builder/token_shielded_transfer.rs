@@ -9,12 +9,21 @@ use crate::identity::signer::Signer;
 use crate::identity::IdentityPublicKey;
 use crate::prelude::{Identifier, IdentityNonce, UserFeeIncrease};
 use crate::shielded::{token_shielded_transfer_extra_sighash_data, OrchardBundleParams};
+use crate::state_transition::batch_transition::batched_transition::TokenTransition;
 use crate::state_transition::batch_transition::methods::v1::DocumentsBatchTransitionMethodsV1;
+use crate::state_transition::batch_transition::token_shielded_transfer_transition::{
+    TokenShieldedTransferTransition, TokenShieldedTransferTransitionV0,
+};
 use crate::state_transition::batch_transition::BatchTransition;
+use crate::state_transition::split_form::RawStateTransition;
 use crate::state_transition::StateTransition;
 use crate::ProtocolError;
 use platform_version::version::PlatformVersion;
 
+use super::split_form::{
+    check_value_balance, prove_and_sign_split_batch, single_bundle, token_base,
+    unsigned_token_batch, UnprovenBundle,
+};
 use super::{prove_and_sign_bundle, serialize_authorized_bundle, OrchardProver, SpendableNote};
 
 /// Builds a `TokenShieldedTransfer` batch transition: spends `spends` inside the token's
@@ -50,6 +59,144 @@ pub async fn build_token_shielded_transfer_transition<
     prover: &P,
     platform_version: &PlatformVersion,
 ) -> Result<StateTransition, ProtocolError> {
+    let builder = token_transfer_builder(
+        spends,
+        recipient,
+        transfer_amount,
+        change_address,
+        fvk,
+        anchor,
+        memo,
+    )?;
+
+    let extra_sighash_data = token_shielded_transfer_extra_sighash_data(
+        &token_id.to_buffer(),
+        &owner_id.to_buffer(),
+        platform_version,
+    )?;
+
+    let bundle = prove_and_sign_bundle(
+        builder,
+        prover,
+        std::slice::from_ref(ask),
+        &extra_sighash_data,
+    )?;
+    let sb = serialize_authorized_bundle(&bundle);
+
+    if sb.value_balance != 0 {
+        return Err(ProtocolError::ShieldedBuildError(format!(
+            "token shielded transfer bundle value balance must be zero, got {}",
+            sb.value_balance
+        )));
+    }
+
+    BatchTransition::new_token_shielded_transfer_transition(
+        token_id,
+        owner_id,
+        data_contract_id,
+        token_contract_position,
+        OrchardBundleParams {
+            actions: sb.actions,
+            anchor: sb.anchor,
+            proof: sb.proof,
+            binding_signature: sb.binding_signature,
+        },
+        identity_public_key,
+        identity_contract_nonce,
+        user_fee_increase,
+        signer,
+        platform_version,
+        None,
+    )
+    .await
+}
+
+/// Builds the split form of a `TokenShieldedTransfer` batch transition: the transaction and its
+/// witness. The bundle, the outputs and the checks are those of
+/// [`build_token_shielded_transfer_transition`]. The bundle signs the split sighash of its
+/// slot, which binds through the signed part the token, the owner and the nonce; the identity
+/// key signs the signed part. The split form must be available at `platform_version`; that is
+/// checked before proving.
+#[allow(clippy::too_many_arguments)]
+pub async fn build_split_token_shielded_transfer_transition<
+    S: Signer<IdentityPublicKey>,
+    P: OrchardProver,
+>(
+    token_id: Identifier,
+    owner_id: Identifier,
+    data_contract_id: Identifier,
+    token_contract_position: u16,
+    spends: Vec<SpendableNote>,
+    recipient: &OrchardAddress,
+    transfer_amount: TokenAmount,
+    change_address: &OrchardAddress,
+    fvk: &FullViewingKey,
+    ask: &SpendAuthorizingKey,
+    anchor: Anchor,
+    memo: [u8; 36],
+    identity_public_key: &IdentityPublicKey,
+    identity_contract_nonce: IdentityNonce,
+    user_fee_increase: UserFeeIncrease,
+    signer: &S,
+    prover: &P,
+    platform_version: &PlatformVersion,
+) -> Result<RawStateTransition, ProtocolError> {
+    let builder = token_transfer_builder(
+        spends,
+        recipient,
+        transfer_amount,
+        change_address,
+        fvk,
+        anchor,
+        memo,
+    )?;
+    let bundle = UnprovenBundle::build(builder, std::slice::from_ref(ask))?;
+    check_value_balance("token shielded transfer", &bundle, 0)?;
+    prove_and_sign_split_batch(
+        vec![bundle],
+        prover,
+        |bundles| {
+            let sb = single_bundle(bundles)?;
+            Ok(unsigned_token_batch(
+                owner_id,
+                TokenTransition::ShieldedTransfer(TokenShieldedTransferTransition::V0(
+                    TokenShieldedTransferTransitionV0 {
+                        base: token_base(
+                            token_id,
+                            data_contract_id,
+                            token_contract_position,
+                            identity_contract_nonce,
+                            None,
+                        ),
+                        actions: sb.actions,
+                        anchor: sb.anchor,
+                        proof: sb.proof,
+                        binding_signature: sb.binding_signature,
+                    },
+                )),
+                user_fee_increase,
+            ))
+        },
+        None,
+        identity_public_key,
+        signer,
+        platform_version,
+    )
+    .await
+}
+
+/// The Orchard builder of a token shielded transfer: spends `spends`, pays `transfer_amount` to
+/// `recipient` and returns the change to `change_address`, both under the spender's
+/// External-scope OVK. The value balance is zero.
+fn token_transfer_builder(
+    spends: Vec<SpendableNote>,
+    recipient: &OrchardAddress,
+    transfer_amount: TokenAmount,
+    change_address: &OrchardAddress,
+    fvk: &FullViewingKey,
+    anchor: Anchor,
+    memo: [u8; 36],
+) -> Result<Builder<DashMemo>, ProtocolError> {
     if transfer_amount == 0 {
         return Err(ProtocolError::ShieldedBuildError(
             "token shielded transfer amount must be greater than zero".to_string(),
@@ -106,46 +253,7 @@ pub async fn build_token_shielded_transfer_transition<
             })?;
     }
 
-    let extra_sighash_data = token_shielded_transfer_extra_sighash_data(
-        &token_id.to_buffer(),
-        &owner_id.to_buffer(),
-        platform_version,
-    )?;
-
-    let bundle = prove_and_sign_bundle(
-        builder,
-        prover,
-        std::slice::from_ref(ask),
-        &extra_sighash_data,
-    )?;
-    let sb = serialize_authorized_bundle(&bundle);
-
-    if sb.value_balance != 0 {
-        return Err(ProtocolError::ShieldedBuildError(format!(
-            "token shielded transfer bundle value balance must be zero, got {}",
-            sb.value_balance
-        )));
-    }
-
-    BatchTransition::new_token_shielded_transfer_transition(
-        token_id,
-        owner_id,
-        data_contract_id,
-        token_contract_position,
-        OrchardBundleParams {
-            actions: sb.actions,
-            anchor: sb.anchor,
-            proof: sb.proof,
-            binding_signature: sb.binding_signature,
-        },
-        identity_public_key,
-        identity_contract_nonce,
-        user_fee_increase,
-        signer,
-        platform_version,
-        None,
-    )
-    .await
+    Ok(builder)
 }
 
 #[cfg(test)]
