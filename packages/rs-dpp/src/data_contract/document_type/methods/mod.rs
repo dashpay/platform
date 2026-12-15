@@ -460,7 +460,9 @@ pub trait DocumentTypeBasicMethods: DocumentTypeV0Getters {
     /// float matches it and a negative zero does not match zero. A value holding an object
     /// member the type does not declare, at any depth, matches nothing: the serializer would
     /// leave the member out, so this type, such as a copy of the contract from before an
-    /// update added the member, cannot tell what was stored for it. A property the type does
+    /// update added the member, cannot tell what was stored for it. Nor does a value naming a
+    /// member twice, at any depth: the serializer would keep one of the two, and document
+    /// validation refuses such a write. A property the type does
     /// not declare, a `$` key such as `$price` included, is compared by value. A proof
     /// verifier rebuilds the document a create or a replace wrote and compares it with the
     /// proved one this way, as the document stores it.
@@ -483,8 +485,12 @@ pub trait DocumentTypeBasicMethods: DocumentTypeV0Getters {
                     b.get(field)
                         .is_some_and(|other| match self.properties().get(field) {
                             Some(property) => {
-                                property.property_type.declares_every_member(value)
-                                    && property.property_type.declares_every_member(other)
+                                let stores_all_of = |value: &Value| {
+                                    property.property_type.declares_every_member(value)
+                                        && value.first_repeated_text_key().is_none()
+                                };
+                                stores_all_of(value)
+                                    && stores_all_of(other)
                                     && property.stores_the_same(value, other)
                             }
                             None => value.equal_underlying_data(other),
@@ -1695,11 +1701,17 @@ mod tests {
                 Value::Text("kg".to_string()),
             ),
         ]);
+        // A member named twice, of which the serializer would keep one
+        let with_repeated_member = Value::Map(vec![
+            (Value::Text("level".to_string()), Value::Float(1.0)),
+            (Value::Text("level".to_string()), Value::Float(2.0)),
+        ]);
         for (field, value) in [
             ("amount", Some(Value::U64(6))),
             ("digest", None),
             ("meta", Some(level(Value::Float(2.5)))),
             ("meta", Some(with_undeclared_member)),
+            ("meta", Some(with_repeated_member)),
             ("$price", Some(Value::U64(11))),
             ("note", Some(Value::Text("undeclared".to_string()))),
         ] {
