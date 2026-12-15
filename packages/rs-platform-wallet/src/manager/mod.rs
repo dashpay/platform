@@ -388,12 +388,19 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     }
 
     /// [`Self::new`], keeping the operations whose outcome is not known yet
-    /// in `pending_operations` rather than in memory, so that they are still
-    /// known after a restart: a store that keeps them in the host's own
-    /// database ([`OutboxStore`]).
+    /// in `pending_operations`.
+    ///
+    /// They are still known after a restart only if that store keeps them
+    /// durably, in the host's own database ([`OutboxStore`]);
+    /// [`InMemoryOutboxStore`], which [`Self::new`] uses, does not.
     ///
     /// The store is the manager's from here on: a removed wallet's records
-    /// are purged from it, and a removal whose purge fails is refused.
+    /// are purged from it, and a removal whose purge fails is refused, with
+    /// or without records. So the store has to answer for as long as the
+    /// manager lives. The SQLite store answers only while the
+    /// `SqlitePersister` it came from does: take it from the persister
+    /// passed here (`SqlitePersister::pending_operation_store`), which the
+    /// manager keeps, or keep its own persister alive.
     pub fn with_pending_operation_store(
         sdk: Arc<dash_sdk::Sdk>,
         persister: Arc<P>,

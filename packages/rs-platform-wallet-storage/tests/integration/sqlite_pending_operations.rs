@@ -72,6 +72,9 @@ fn should_leave_the_persisters_durability_setting_as_it_was_after_a_write() {
     // with fullfsync on (`sqlite::outbox`'s own tests read that).
     assert_eq!(pragma(&persister, "synchronous"), 1);
     assert_eq!(pragma(&persister, "fullfsync"), 0);
+    // A checkpoint on this connection, its close included, stays synced
+    // through to the drive.
+    assert_eq!(pragma(&persister, "checkpoint_fullfsync"), 1);
 }
 
 #[test]

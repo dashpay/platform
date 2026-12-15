@@ -757,7 +757,9 @@ may still execute. A closed operation has no rows here.
 
 Every write to these tables is committed at `synchronous=EXTRA` with
 `fullfsync` on, whatever the persister is configured with: the wallet
-sends a transition right after its dispatch is recorded.
+sends a transition right after its dispatch is recorded. Connections that
+can write also set `checkpoint_fullfsync`, so a later WAL checkpoint keeps
+that guarantee.
 
 - PK: `outbox_operations(op_id)`, `outbox_attempts(op_id, seq)`,
   `outbox_gates(wallet_id, gate_kind, resource)`.

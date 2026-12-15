@@ -589,7 +589,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     ///
     /// Runs under the removed generation's lifecycle gate — see
     /// [`remove_wallet_with_teardown`](Self::remove_wallet_with_teardown), of
-    /// which this is the no-extra-teardown case.
+    /// which this is the no-extra-teardown case, also for what dropping the
+    /// future part way leaves behind.
     pub async fn remove_wallet(
         &self,
         wallet_id: &WalletId,
@@ -611,6 +612,12 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// from the public directory. Only remove the directory entry if it still names the old
     /// generation. The shielded coordinator detaches by ID; a new registration has not yet bound
     /// its shielded accounts.
+    ///
+    /// # Cancellation
+    ///
+    /// Drive the returned future to completion. Dropped part way, it leaves the wallet partly
+    /// removed: its pending operations may be gone and its shielded accounts detached while it is
+    /// still registered. Calling this again finishes the removal; do not go on using the wallet.
     pub async fn remove_wallet_with_teardown<F>(
         &self,
         wallet_id: &WalletId,

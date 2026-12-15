@@ -10,7 +10,9 @@
 //! returned stored survives a power loss, which the engine relies on when it
 //! sends a transition right after its dispatch is claimed. The two settings
 //! are raised for the write and put back after it, so the persister's own
-//! commits keep the durability its configuration asks for.
+//! commits keep the durability its configuration asks for. Checkpoints, which
+//! move a record out of the WAL later, are synced through to the drive on
+//! every connection that can write (`sqlite::conn::open_conn`).
 //!
 //! [`SqlitePersister`]: crate::sqlite::persister::SqlitePersister
 

@@ -113,7 +113,8 @@ pub(crate) enum Access {
 ///
 /// For [`Access::ReadWrite`], enables `PRAGMA foreign_keys = ON` and
 /// reads it back, returning [`WalletStorageError::ForeignKeysNotEnforced`]
-/// if the result is not `1`. For [`Access::ReadOnly`], opens with
+/// if the result is not `1`, and syncs WAL checkpoints through to the drive
+/// (`checkpoint_fullfsync`). For [`Access::ReadOnly`], opens with
 /// `SQLITE_OPEN_READ_ONLY` and performs no pragma. URI-like filenames are
 /// rejected and `SQLITE_OPEN_URI` is omitted so a path can't smuggle query
 /// parameters (e.g. `?mode=rwc`) that defeat the read-only intent.
@@ -139,6 +140,12 @@ pub(crate) fn open_conn(path: &Path, access: Access) -> Result<Connection, Walle
     conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, SQLITE_MAX_BLOB_BYTES)?;
     if access == Access::ReadWrite {
         enforce_foreign_keys(&conn)?;
+        // A checkpoint copies commits out of the WAL, and the last close then
+        // deletes it. On Apple platforms a plain `fsync` leaves the copy in
+        // the drive's cache, so a power loss there could take a pending
+        // operation that was synced through to the drive when it committed.
+        // `F_FULLFSYNC` for checkpoints alone costs ordinary commits nothing.
+        conn.pragma_update(None, "checkpoint_fullfsync", "ON")?;
     }
     Ok(conn)
 }
@@ -180,6 +187,19 @@ mod tests {
             .pragma_query_value(None, "foreign_keys", |r| r.get(0))
             .expect("read-back");
         assert_eq!(on, 1, "read-back must observe FK enforcement is on");
+    }
+
+    #[test]
+    fn should_sync_checkpoints_through_to_the_drive_on_a_read_write_open() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let conn = open_conn(&directory.path().join("wallet.db"), Access::ReadWrite)
+            .expect("read-write open");
+
+        let on: i64 = conn
+            .pragma_query_value(None, "checkpoint_fullfsync", |r| r.get(0))
+            .expect("read-back");
+
+        assert_eq!(on, 1);
     }
 
     /// The bundled build can't produce a FK-less SQLite, so assert the
