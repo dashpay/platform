@@ -1213,6 +1213,7 @@ impl IdentityWallet {
     /// failures are logged and skipped, never aborting the pass.
     pub async fn sync_dpns_marketplace(&self) -> WalletResult<DpnsMarketplaceSyncSummary> {
         let _operation = self.operations.dpns_operation_gate.lock().await;
+        self.save_owed_identity_records().await;
         let (identity_ids, labels_by_identity, previous_rows) = {
             let info = self.core.ledger().read().await?;
             let ids = info

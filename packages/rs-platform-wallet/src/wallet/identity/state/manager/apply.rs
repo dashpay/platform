@@ -18,6 +18,7 @@ impl IdentityManager {
         use dpp::identity::accessors::IdentitySettersV0;
 
         let id = entry.id;
+        self.unsaved_removals.remove(&id);
 
         if let Some(existing) = self.locate_mut(&id) {
             if entry.revision >= existing.identity.revision() {

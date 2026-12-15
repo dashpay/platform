@@ -468,7 +468,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                         written += 1;
                     }
                 }
-                if let Err(e) = self.persister.store(managed.snapshot_changeset().into()) {
+                if let Err(e) = managed.save(None, &self.persister) {
                     tracing::warn!(
                         owner = %owner_id,
                         error = %e,

@@ -5,6 +5,7 @@ mod contacts;
 mod dashpay;
 mod identity_ops;
 mod sync;
+mod unsaved;
 
 pub(crate) use contact_requests::{freshness, predates, SentContactRequestOutcome};
 pub use dashpay::{DashPayState, PrivateContact};
@@ -62,6 +63,8 @@ pub struct ManagedIdentity {
     pub wallet_id: Option<[u8; 32]>,
 
     dashpay: DashPayState,
+
+    unsaved: unsaved::Unsaved,
 }
 
 impl ManagedIdentity {

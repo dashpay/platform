@@ -19,7 +19,7 @@ use dpp::prelude::Identifier;
 use dpp::util::hash::ripemd160_sha256;
 use std::collections::BTreeMap;
 
-fn pubkey_hash_of(pub_key: &dpp::identity::IdentityPublicKey) -> [u8; 20] {
+pub(super) fn pubkey_hash_of(pub_key: &dpp::identity::IdentityPublicKey) -> [u8; 20] {
     let mut out = [0u8; 20];
     out.copy_from_slice(ripemd160_sha256(pub_key.data().as_slice()).as_slice());
     out
@@ -69,6 +69,7 @@ impl ManagedIdentity {
             contested_dpns_names: Vec::new(),
             wallet_id: None,
             dashpay: Default::default(),
+            unsaved: Default::default(),
         }
     }
 
@@ -89,6 +90,7 @@ impl ManagedIdentity {
             contested_dpns_names: Vec::new(),
             wallet_id: None,
             dashpay: Default::default(),
+            unsaved: Default::default(),
         }
     }
 
@@ -107,10 +109,7 @@ impl ManagedIdentity {
         persister: &WalletPersister,
     ) {
         self.dashpay.profile = profile;
-        let cs = self.snapshot_changeset();
-        if let Err(e) = persister.store(cs.into()) {
-            tracing::error!("Failed to persist changeset: {}", e);
-        }
+        self.save_or_log(persister);
     }
 
     /// Record a DashPay payment under its transaction id.
@@ -193,10 +192,7 @@ impl ManagedIdentity {
     /// Persists the resulting changeset via `persister` and returns `()`.
     pub fn set_status(&mut self, status: IdentityStatus, persister: &WalletPersister) {
         self.status = status;
-        let cs = self.snapshot_changeset();
-        if let Err(e) = persister.store(cs.into()) {
-            tracing::error!("Failed to persist changeset: {}", e);
-        }
+        self.save_or_log(persister);
     }
 
     /// Add a DPNS name associated with this identity.
@@ -204,10 +200,7 @@ impl ManagedIdentity {
     /// Persists the resulting changeset via `persister` and returns `()`.
     pub fn add_dpns_name(&mut self, name: DpnsNameInfo, persister: &WalletPersister) {
         self.dpns_names.push(name);
-        let cs = self.snapshot_changeset();
-        if let Err(e) = persister.store(cs.into()) {
-            tracing::error!("Failed to persist changeset: {}", e);
-        }
+        self.save_or_log(persister);
     }
 
     /// Merge fetched DPNS names into the list, skipping labels already
@@ -273,10 +266,7 @@ impl ManagedIdentity {
     /// Replace the DPNS-name list wholesale.
     pub fn set_dpns_names(&mut self, names: Vec<DpnsNameInfo>, persister: &WalletPersister) {
         self.dpns_names = names;
-        let cs = self.snapshot_changeset();
-        if let Err(e) = persister.store(cs.into()) {
-            tracing::error!("Failed to persist changeset: {}", e);
-        }
+        self.save_or_log(persister);
     }
 
     /// Remove one DPNS name by label (the sold / transferred-away case).
@@ -288,10 +278,7 @@ impl ManagedIdentity {
         if self.dpns_names.len() == before {
             return;
         }
-        let cs = self.snapshot_changeset();
-        if let Err(e) = persister.store(cs.into()) {
-            tracing::error!("Failed to persist changeset: {}", e);
-        }
+        self.save_or_log(persister);
     }
 
     /// Append a contested DPNS label this identity is contending for.
@@ -300,19 +287,13 @@ impl ManagedIdentity {
             return;
         }
         self.contested_dpns_names.push(label);
-        let cs = self.snapshot_changeset();
-        if let Err(e) = persister.store(cs.into()) {
-            tracing::error!("Failed to persist changeset: {}", e);
-        }
+        self.save_or_log(persister);
     }
 
     /// Replace the contested-name list wholesale.
     pub fn set_contested_dpns_names(&mut self, labels: Vec<String>, persister: &WalletPersister) {
         self.contested_dpns_names = labels;
-        let cs = self.snapshot_changeset();
-        if let Err(e) = persister.store(cs.into()) {
-            tracing::error!("Failed to persist changeset: {}", e);
-        }
+        self.save_or_log(persister);
     }
 
     /// Fold an identity fetched from Platform, at `block_time` (its proof's
@@ -452,13 +433,7 @@ impl ManagedIdentity {
         persister: &WalletPersister,
     ) -> Result<(), PersistenceError> {
         let keys_cs = self.layer_keys(keys);
-        let cs = crate::changeset::PlatformWalletChangeSet {
-            identities: Some(self.snapshot_changeset()),
-            identity_keys: Some(keys_cs),
-            ..Default::default()
-        };
-        persister.store(cs)?;
-        Ok(())
+        self.save(Some(keys_cs), persister)
     }
 
     fn layer_keys(&mut self, keys: Vec<KeyWithBreadcrumb>) -> IdentityKeysChangeSet {
@@ -527,13 +502,7 @@ impl ManagedIdentity {
                 derivation_indices: None,
             },
         );
-        let cs = crate::changeset::PlatformWalletChangeSet {
-            identities: Some(self.snapshot_changeset()),
-            identity_keys: Some(keys_cs),
-            ..Default::default()
-        };
-        persister.store(cs)?;
-        Ok(())
+        self.save(Some(keys_cs), persister)
     }
 
     /// Stamp `disabled_at` on the public keys named by `key_ids` and
@@ -591,13 +560,12 @@ impl ManagedIdentity {
 
         self.identity.set_public_keys(keys);
 
-        let cs = crate::changeset::PlatformWalletChangeSet {
-            identities: Some(self.snapshot_changeset()),
-            identity_keys: Some(keys_cs),
-            ..Default::default()
-        };
-        if let Err(e) = persister.store(cs) {
-            tracing::error!("Failed to persist changeset: {}", e);
+        if let Err(error) = self.save(Some(keys_cs), persister) {
+            tracing::error!(
+                identity = %identity_id,
+                %error,
+                "Failed to persist changeset; the change is kept and stored again later"
+            );
         }
     }
 }
