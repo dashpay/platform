@@ -539,17 +539,45 @@ class FfiSmokeTest {
 
     /**
      * `IdentityNative.newIdentityFundingMinimum` binds with its descriptor
-     * `(JZ)J` and `IdentityNative.registerIdentityFromAddressesAuto` with
+     * `(JZ)J`, `IdentityNative.newIdentityTakesClassicalDashPayKeys` with
+     * `(J)Z`, and `IdentityNative.registerIdentityFromAddressesAuto` with
      * `(JI[BJIJ)[B`, and their arguments arrive in order, without touching
      * the network or signing anything: an unknown wallet handle is `NotFound`
      * (98, shifted by the platform-wallet offset) for the minimum, with
-     * either value of the flag, before the network is asked; the
+     * either value of the flag, before the network is asked, and so is the
+     * classical DashPay pair query; the
      * registration refuses a negative identity index, a negative account
      * index and an amount that is not positive in the JNI layer (code 1,
      * each naming its argument), and, with every argument valid and the key
      * rows decoded, a null signer at the export's pointer check (3, shifted)
      * before any wallet handle is read.
      */
+    /**
+     * `IdentityNative.keyExchangeKeys` binds with its descriptor `(JJ[B)[B`
+     * and `IdentityNative.identityNeedsKeyExchangeKeys` with `(J[B)Z`, and
+     * their arguments arrive in order, without touching the network or a
+     * seed: an identity id that is not 32 bytes is refused in the JNI layer
+     * (code 1); with a 32-byte id, the key call refuses a null resolver at the
+     * export's pointer check (3, shifted) and the needs check an unknown
+     * wallet handle (98, shifted), before the network is asked.
+     */
+    @Test
+    fun keyExchangeKeySymbolsBindAndRejectInvalidInput() {
+        NativeLoader.ensureLoaded()
+        fun refusal(block: () -> Unit): DashSDKException = assertThrows(DashSDKException::class.java) { block() }
+        val unknownWallet = Long.MAX_VALUE
+        val shortId = ByteArray(31)
+        val identityId = ByteArray(32) { 1 }
+
+        assertEquals(1, refusal { IdentityNative.keyExchangeKeys(unknownWallet, 0L, shortId) }.code)
+        assertEquals(1, refusal { IdentityNative.identityNeedsKeyExchangeKeys(unknownWallet, shortId) }.code)
+        assertEquals(1000 + 3, refusal { IdentityNative.keyExchangeKeys(unknownWallet, 0L, identityId) }.code)
+        assertEquals(
+            1000 + 98,
+            refusal { IdentityNative.identityNeedsKeyExchangeKeys(unknownWallet, identityId) }.code,
+        )
+    }
+
     @Test
     fun newIdentityFundingSymbolsBindAndRejectInvalidInput() {
         NativeLoader.ensureLoaded()
@@ -561,6 +589,10 @@ class FfiSmokeTest {
                 refusal { IdentityNative.newIdentityFundingMinimum(unknownWallet, includeDashpayKeys) }.code,
             )
         }
+        assertEquals(
+            1000 + 98,
+            refusal { IdentityNative.newIdentityTakesClassicalDashPayKeys(unknownWallet) }.code,
+        )
 
         val keys = IdentityPubkeyCodec.encode(
             listOf(
