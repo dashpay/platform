@@ -1,34 +1,4 @@
 //! A token's event history, read from the token history system contract.
-//!
-//! Platform records token events as documents of that contract, one document type per kind of
-//! event, each carrying the token's id. This module reads one kind at a time, newest first, one
-//! proved page at a time, and turns each document back into the [`TokenEvent`] it was written
-//! from.
-//!
-//! Each read is one the contract has an index for, the token's id first and `$createdAt` last:
-//!
-//! - [`token_history_by_date`]: every event of a kind (`byDate`), for the kinds that have that
-//!   index. Freezes, unfreezes, destructions of frozen funds, emergency actions and
-//!   configuration updates do not.
-//! - [`token_history_by_identity`]: the events of a kind an identity caused or the ones that
-//!   name it, see [`TokenHistoryRole`].
-//! - [`token_emergency_action_history`]: the token's pauses or its resumptions (`byAction`).
-//! - [`token_config_update_history`]: the updates of one configuration item
-//!   (`byChangeItemType`).
-//!
-//! The contract has no index that lists a token's freezes or configuration updates by date
-//! alone, or an identity's events across tokens, so nothing here reads those.
-//!
-//! Which events exist depends on the token: mints, burns, transfers, freezes, unfreezes, price
-//! changes and direct purchases are recorded only while the token's `keepsHistory` rules say
-//! so; claims, destructions of frozen funds, emergency actions and configuration updates
-//! always. A token that records nothing reads as an empty page.
-//!
-//! Encrypted transfer notes come back as stored (ciphertext and key indices); nothing here
-//! decrypts them.
-//!
-//! Every read needs a network at protocol version 14 or later, see
-//! [`TOKEN_HISTORY_INITIAL_PROTOCOL_VERSION`].
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -61,15 +31,9 @@ const CREATED_AT: &str = "$createdAt";
 const ACTION: &str = "action";
 const CHANGE_ITEM_TYPE: &str = "changeItemType";
 
-/// The first protocol version whose query lowering serves these reads. Each is equalities on
-/// the leading index properties ordered by `$createdAt` descending with a `startAfter` cursor;
-/// the lowering before 14 walks the first page in the index's ascending order and the pages
-/// after it descending from the cursor, so a walk would end without the newer events. rs-sdk's
-/// identity withdrawals listing has the same floor for the same reason.
+/// The first protocol version whose query lowering serves these reads.
 pub const TOKEN_HISTORY_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 14;
 
-/// What a history read needs of the network. The SDK's own gate does not know these
-/// document queries need it, so the wallet states it before the read.
 fn history_requirement() -> ProtocolRequirement {
     ProtocolRequirement {
         protocol_version: TOKEN_HISTORY_INITIAL_PROTOCOL_VERSION,
@@ -102,9 +66,8 @@ pub enum TokenHistoryKind {
 pub enum TokenHistoryRole {
     /// The identity whose state transition caused the event, [`TokenHistoryEntry::actor_id`].
     Actor,
-    /// The identity the event names: the recipient of a mint, a transfer or a claim, the
-    /// identity tokens were burned from, the identity frozen, unfrozen or whose frozen funds
-    /// were destroyed.
+    /// The identity the event names: the recipient of a mint, a transfer or a claim, the identity
+    /// tokens were burned from, the identity frozen, unfrozen or whose frozen funds were destroyed.
     Subject,
 }
 
@@ -166,11 +129,6 @@ impl TokenHistoryKind {
         self.identity_property(role).is_some()
     }
 
-    /// The document property holding the identity in `role`, when the contract has an index
-    /// of (`tokenId`, that property, `$createdAt`) for this kind.
-    ///
-    /// Emergency actions and configuration updates are indexed by their actor only together
-    /// with the action or the item changed, and name no other identity.
     fn identity_property(self, role: TokenHistoryRole) -> Option<&'static str> {
         match (self, role) {
             (
@@ -306,15 +264,13 @@ pub async fn token_emergency_action_history(
     action: TokenEmergencyAction,
     page: DocumentsPage,
 ) -> Result<TokenHistoryPage, PlatformWalletError> {
-    // The number the event's document holds for the action.
     let action = Value::U8(action as u8);
     let kind = TokenHistoryKind::EmergencyAction;
     read_history_page(sdk, token_id, kind, Some((ACTION, action)), page).await
 }
 
-/// One page of the updates of one configuration item of the token `token_id`, newest first,
-/// proved. `change_item_type` is the item's number,
-/// [`TokenConfigurationChangeItem::u8_item_index`].
+/// One page of the updates of one configuration item of the token `token_id`, newest first, proved.
+/// `change_item_type` is the item's number, [`TokenConfigurationChangeItem::u8_item_index`].
 ///
 /// Pages as [`token_history_by_date`] does.
 ///
@@ -339,11 +295,8 @@ pub async fn token_config_update_history(
     .await
 }
 
-/// The equality a read adds after the token's id: the second property of the index that
-/// serves it, and the value to match.
 type Selection = (&'static str, Value);
 
-/// One page of the `kind` documents of `token_id` that match `selection`, newest first.
 async fn read_history_page(
     sdk: &Sdk,
     token_id: Identifier,
@@ -381,8 +334,6 @@ fn read_failed(error: dash_sdk::Error) -> PlatformWalletError {
     PlatformWalletError::token_operation_failed("history read", error)
 }
 
-/// The query for one page of the `kind` documents of `token_id` that match `selection`,
-/// served by the type's index of `tokenId`, the selection's property if any, `$createdAt`.
 fn history_query(
     contract: Arc<DataContract>,
     token_id: Identifier,
@@ -402,8 +353,6 @@ fn history_query(
         query = query.with_where(equal(property, value));
     }
     let mut query = query
-        // The order clause pins the index, whose last property is `$createdAt`: the
-        // equalities alone are the leading properties of more than one index of a type.
         .with_order_by(OrderClause {
             field: CREATED_AT.to_string(),
             ascending: false,
@@ -415,7 +364,6 @@ fn history_query(
     Ok(query)
 }
 
-/// The entry a `kind` history document holds.
 fn entry_from_document(
     kind: TokenHistoryKind,
     document: &Document,
@@ -440,8 +388,6 @@ fn entry_from_document(
     })
 }
 
-/// The event the properties of a `kind` history document describe: the inverse of
-/// [`TokenEvent::build_historical_document_owned`] for the kinds read here.
 fn event_from_properties(
     kind: TokenHistoryKind,
     properties: &BTreeMap<String, Value>,

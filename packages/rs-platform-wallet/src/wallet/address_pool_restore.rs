@@ -1,8 +1,4 @@
 //! Restore persisted address rows into a key-wallet [`AddressPool`].
-//!
-//! Hosts persisting the wallet through the FFI keep one row per derived
-//! address and hand those rows back at load; this module owns how they land in
-//! the pool, so the FFI layer only marshals them.
 
 use std::collections::BTreeSet;
 
@@ -11,12 +7,8 @@ use key_wallet::error::Error as KeyWalletError;
 use key_wallet::managed_account::address_pool::{AddressPool, AddressPoolType, KeySource};
 use key_wallet::AddressInfo;
 
-/// The most missing addresses one [`restore_address_rows`] call derives to
-/// close gaps below persisted rows, so a damaged store cannot make load derive
-/// without bound.
 #[cfg(not(test))]
 pub(crate) const MAX_RESTORE_GAP_FILL: u32 = 10_000;
-/// The same bound, smaller in unit tests so crossing it derives little.
 #[cfg(test)]
 pub(crate) const MAX_RESTORE_GAP_FILL: u32 = 50;
 
@@ -49,7 +41,6 @@ pub(crate) enum GapRows {
 pub(crate) struct AddressRowsRestore {
     pub(crate) restored: usize,
     pub(crate) refused: usize,
-    /// The highest valid normal index in the persisted rows, even if its row was refused.
     pub(crate) highest_valid_index: Option<u32>,
 }
 
@@ -70,24 +61,6 @@ pub fn derive_through(
     Ok(())
 }
 
-/// Store persisted `rows` in `pool`, in index order. A row overwrites the
-/// entry the pool pre-derived at its index.
-///
-/// A row whose public key is missing (written before rows carried one) keeps
-/// the typed key the pool already holds at that index, so pre-derived BLS
-/// operator keys survive a legacy store.
-///
-/// Rows missing below a row's index (a lost persistence round) are derived
-/// from `key_source` first, at most [`MAX_RESTORE_GAP_FILL`] per call, so the
-/// row is watched and its index is never handed out again. The cutoff is the
-/// highest valid normal index in the persisted rows, even if its row is refused.
-/// Any address at or below the cutoff that no row restored is left as `gap_rows`
-/// specifies, including pre-derived addresses and addresses derived to fill gaps.
-/// Hardened pools, which cannot derive, accept sparse rows at valid indices.
-///
-/// A row is refused, counted and skipped when the gap below it cannot be
-/// derived or exceeds the bound, its address is already stored at another
-/// index, or its index is not a normal child index.
 pub(crate) fn restore_address_rows(
     pool: &mut AddressPool,
     key_source: &KeySource,

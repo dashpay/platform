@@ -9,18 +9,20 @@
 //! event adapter does.
 
 use super::*;
-use crate::wallet::core::WalletGeneration;
-use crate::wallet::identity::IdentityManager;
-use dashcore::blockdata::transaction::special_transaction::asset_lock::AssetLockPayload;
-use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
-use dashcore::{BlockHash, OutPoint, ScriptBuf, Transaction, TxIn, TxOut, Txid, Witness};
-use key_wallet::bip32::ChildIndex;
-use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
-use key_wallet::managed_account::transaction_record::{InputDetail, TransactionDirection};
-use key_wallet::test_utils::TestWalletContext;
-use key_wallet::transaction_checking::{BlockInfo, WalletTransactionChecker};
-use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
-use key_wallet::{Wallet, WalletCoreBalance};
+use crate::test_support::prelude::*;
+use dashcore::{
+    blockdata::transaction::special_transaction::{
+        asset_lock::AssetLockPayload, TransactionPayload,
+    },
+    BlockHash, OutPoint, ScriptBuf, Transaction, TxIn, TxOut, Txid, Witness,
+};
+use key_wallet::{
+    managed_account::transaction_record::{InputDetail, TransactionDirection},
+    test_utils::TestWalletContext,
+    transaction_checking::WalletTransactionChecker,
+    wallet::managed_wallet_info::ManagedWalletInfo,
+    Wallet, WalletCoreBalance,
+};
 
 const FUNDING: u64 = 1_750_000;
 const FEE: u64 = 229;
@@ -29,7 +31,7 @@ const BLOCK_HEIGHT: u32 = 100_001;
 fn in_block(height: u32) -> TransactionContext {
     TransactionContext::InBlock(BlockInfo::new(
         height,
-        BlockHash::from_slice(&[1u8; 32]).expect("valid block hash"),
+        BlockHash::from_slice(&[1u8; 32]).unwrap(),
         1_234_567_890,
     ))
 }
@@ -48,12 +50,9 @@ struct NoChangeLock {
     managed_wallet: ManagedWalletInfo,
     wallet: Wallet,
     txid: Txid,
-    /// What the block check re-emitted (its `updated` records).
     block_updated: Vec<TransactionRecord>,
 }
 
-/// Fund BIP44 with one UTXO, then lock all of it: one input, the burn as
-/// the only output, the credit paid to the shielded top-up keys account.
 async fn no_change_lock() -> NoChangeLock {
     let TestWalletContext {
         mut managed_wallet,
@@ -61,19 +60,17 @@ async fn no_change_lock() -> NoChangeLock {
         receive_address,
         ..
     } = TestWalletContext::new_random();
-    let fund_tx = Transaction {
-        version: 2,
-        lock_time: 0,
-        input: vec![spend_of(OutPoint {
-            txid: Txid::from_slice(&[2u8; 32]).expect("valid txid"),
+    let fund_tx = fixtures::transaction(
+        2,
+        vec![spend_of(OutPoint {
+            txid: Txid::from_slice(&[2u8; 32]).unwrap(),
             vout: 0,
         })],
-        output: vec![TxOut {
+        vec![TxOut {
             value: FUNDING,
             script_pubkey: receive_address.script_pubkey(),
         }],
-        special_transaction_payload: None,
-    };
+    );
     assert!(
         managed_wallet
             .check_core_transaction(&fund_tx, in_block(100_000), &mut wallet, true, true)
@@ -86,14 +83,14 @@ async fn no_change_lock() -> NoChangeLock {
         .asset_lock_shielded_address_topup
         .as_ref()
         .map(|account| account.account_xpub)
-        .expect("shielded top-up account xpub");
+        .unwrap();
     let credit_address = managed_wallet
         .accounts
         .asset_lock_shielded_address_topup
         .as_mut()
-        .expect("shielded top-up account")
+        .unwrap()
         .next_address(Some(&xpub))
-        .expect("credit address");
+        .unwrap();
     let credit = FUNDING - FEE;
     let lock_tx = Transaction {
         version: 3,
@@ -128,11 +125,9 @@ async fn no_change_lock() -> NoChangeLock {
     let block = managed_wallet
         .check_core_transaction(&lock_tx, in_block(BLOCK_HEIGHT), &mut wallet, true, true)
         .await;
-    // Precondition: the block re-emits the funding slice, matched through
-    // the coin its mempool sighting already removed, and the keys marker.
     let funding_type = managed_wallet
         .first_bip44_managed_account()
-        .expect("bip44 account")
+        .unwrap()
         .managed_account_type()
         .to_account_type();
     assert!(
@@ -161,7 +156,6 @@ async fn no_change_lock() -> NoChangeLock {
     }
 }
 
-/// Only the keys account's detail-less marker of the block's `updated`.
 fn keys_marker_only(updated: Vec<TransactionRecord>) -> Vec<TransactionRecord> {
     updated
         .into_iter()
@@ -169,19 +163,16 @@ fn keys_marker_only(updated: Vec<TransactionRecord>) -> Vec<TransactionRecord> {
         .collect()
 }
 
-/// The held BIP44 slice of `txid`.
 fn held_funding_slice(managed_wallet: &ManagedWalletInfo, txid: &Txid) -> TransactionRecord {
     managed_wallet
         .first_bip44_managed_account()
-        .expect("bip44 account")
+        .unwrap()
         .transactions()
         .get(txid)
         .cloned()
         .expect("the funding account still holds the lock's slice")
 }
 
-/// An input detail no real slice of the lock carries: if a fold picks up
-/// a slice holding it, the row shows two inputs.
 fn foreign_input(template: &TransactionRecord) -> InputDetail {
     InputDetail {
         index: 1,
@@ -189,29 +180,15 @@ fn foreign_input(template: &TransactionRecord) -> InputDetail {
     }
 }
 
-/// Project the block event over a manager holding `managed_wallet` and
-/// return the lock's wallet-level row.
 async fn project_block(
     managed_wallet: ManagedWalletInfo,
     wallet: Wallet,
     txid: &Txid,
     updated: Vec<TransactionRecord>,
 ) -> TransactionRecord {
-    let info = PlatformWalletInfo {
-        core_wallet: managed_wallet,
-        generation: Arc::new(WalletGeneration::new()),
-        identity_manager: IdentityManager::new(),
-        tracked_asset_locks: BTreeMap::new(),
-        dpns_name_states: BTreeMap::new(),
-        dashpay_backfill: Default::default(),
-        rewind_barrier: Default::default(),
-        observed_input_conflicts: Default::default(),
-        finalized_spends: Default::default(),
-        tracked_collaterals: Default::default(),
-        funding_issuance_floors: Default::default(),
-    };
-    let mut wm = WalletManager::<PlatformWalletInfo>::new(dashcore::Network::Testnet);
-    let wallet_id = wm.insert_wallet(wallet, info).expect("insert wallet");
+    let info = PlatformWalletInfo::fixture(managed_wallet);
+    let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
+    let wallet_id = wm.insert_wallet(wallet, info).unwrap();
     let manager = Arc::new(RwLock::new(wm));
     let cs = build_core_changeset(
         &manager,
@@ -230,7 +207,7 @@ async fn project_block(
     )
     .await;
     let rows: Vec<&TransactionRecord> = cs.records.iter().filter(|r| r.txid == *txid).collect();
-    assert_eq!(rows.len(), 1, "one wallet-level row per transaction");
+    assert_eq!(rows.len(), 1);
     rows[0].clone()
 }
 
@@ -249,35 +226,25 @@ async fn should_keep_the_funding_accounting_when_a_block_updates_only_the_keys_m
         row.input_details.len(),
         1,
         "the wallet-level row must keep the funding input, not degrade to the keys \
-             marker (got {:?}, net {})",
+         marker (got {:?}, net {})",
         row.account_type,
         row.net_amount
     );
     assert_eq!(row.direction, TransactionDirection::Internal);
-    assert_eq!(
-        row.net_amount,
-        -(FUNDING as i64),
-        "a no-change lock costs the whole funding: credit + fee"
-    );
-    assert!(
-        row.context.block_info().is_some(),
-        "the row carries the block confirmation"
-    );
+    assert_eq!(row.net_amount, -(FUNDING as i64));
+    assert!(row.context.block_info().is_some());
 }
 
-/// The event stays authoritative for the accounts it carries: a held
-/// slice of an account the event already re-emitted is not folded in.
 #[tokio::test]
 async fn should_prefer_the_events_slice_over_a_held_slice_of_the_same_account() {
     let mut lock = no_change_lock().await;
-    // Mark the held copy so folding it in would show.
     let foreign = foreign_input(&held_funding_slice(&lock.managed_wallet, &lock.txid));
     lock.managed_wallet
         .first_bip44_managed_account_mut()
-        .expect("bip44 account")
+        .unwrap()
         .transactions_mut()
         .get_mut(&lock.txid)
-        .expect("held funding slice")
+        .unwrap()
         .input_details
         .push(foreign);
 
@@ -289,17 +256,11 @@ async fn should_prefer_the_events_slice_over_a_held_slice_of_the_same_account() 
     )
     .await;
 
-    assert_eq!(
-        row.input_details.len(),
-        1,
-        "the held slice of an account the event carries must not be folded in"
-    );
+    assert_eq!(row.input_details.len(), 1);
     assert_eq!(row.net_amount, -(FUNDING as i64));
     assert!(row.context.block_info().is_some());
 }
 
-/// A contact's watch-only slice never defines the wallet's row, so a
-/// held one is not folded in either.
 #[tokio::test]
 async fn should_not_fold_a_held_contact_watch_only_slice() {
     let mut lock = no_change_lock().await;
@@ -314,7 +275,7 @@ async fn should_not_fold_a_held_contact_watch_only_slice() {
     assert!(is_contact_watch_only(&watch_only));
     lock.managed_wallet
         .first_coinjoin_managed_account_mut()
-        .expect("default wallet has CoinJoin account 0")
+        .unwrap()
         .transactions_mut()
         .insert(lock.txid, watch_only);
 
@@ -326,10 +287,6 @@ async fn should_not_fold_a_held_contact_watch_only_slice() {
     )
     .await;
 
-    assert_eq!(
-        row.input_details.len(),
-        1,
-        "a held contact watch-only slice must stay out of the row"
-    );
+    assert_eq!(row.input_details.len(), 1);
     assert_eq!(row.net_amount, -(FUNDING as i64));
 }

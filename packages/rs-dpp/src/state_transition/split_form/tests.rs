@@ -1,6 +1,9 @@
 mod address_slots;
 mod batch_shielded;
+mod shield_kind15;
 mod shielded;
+#[cfg(feature = "state-transition-signing")]
+mod sign;
 
 use super::*;
 use crate::consensus::basic::BasicError;
@@ -205,29 +208,6 @@ fn should_join_every_eligible_kind_and_generation_with_or_without_its_sidecar() 
 }
 
 #[test]
-fn should_refuse_shield_on_both_paths() {
-    let (_, st) = every_kind_and_generation()
-        .into_iter()
-        .find(|(_, st)| matches!(st, StateTransition::Shield(_)))
-        .unwrap();
-    assert_eq!(st.signable_bytes().unwrap()[0], 15);
-    assert_write_error(RawStateTransition::split(&st, None, &TEST_PLATFORM_V8));
-    assert_write_error(split_signed_part(&st, &TEST_PLATFORM_V8));
-    let mut entry = vec![65];
-    entry.extend([0xaa; 65]);
-    for witness in [Some(entry), None] {
-        let raw = raw_with_declarations(&st, &[1, 3], witness);
-        let error = raw.decode(None, &TEST_PLATFORM_V8).unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("unsupported split-form transition kind"),
-            "{error}"
-        );
-    }
-}
-
-#[test]
 fn should_refuse_malformed_envelopes_even_for_valid_content() {
     let raw = split(&transfer());
     for length in 1..=35 {
@@ -254,6 +234,9 @@ fn should_preserve_legacy_bytes_and_refuse_an_attached_witness() {
         witness: None,
     };
     assert_eq!(raw.form(), StateTransitionForm::Legacy);
+    let mut version = TEST_PLATFORM_V8;
+    version.system_limits.max_state_transition_size = raw.transaction.len() as u64 - 1;
+    assert_size_error(raw.decode(None, &version));
     let mut padded = raw.clone();
     padded.transaction.push(0);
     assert!(padded.decode(None, &TEST_PLATFORM_V8).is_err());
@@ -511,7 +494,15 @@ fn should_read_v0_but_never_write_it_in_place_of_an_unsupported_default() {
             max_version,
             default_current_version,
         });
-        assert_eq!(raw.decode(None, &version).is_ok(), min_version == 0);
+        if min_version == 0 {
+            assert!(raw.decode(None, &version).is_ok());
+        } else {
+            assert!(matches!(
+                raw.decode(None, &version),
+                Err(ProtocolError::ConsensusError(err))
+                    if matches!(*err, ConsensusError::BasicError(BasicError::UnsupportedFeatureError(_)))
+            ));
+        }
         for error in [
             split_signed_part(&st, &version).unwrap_err(),
             RawStateTransition::split(&st, None, &version).unwrap_err(),

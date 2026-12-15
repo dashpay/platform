@@ -4,6 +4,8 @@ use super::wire::{
     byte, invalid, invalid_write, put_varint, take, varint, write_error, SPLIT_FORM_VERSION,
 };
 use crate::address_funds::PlatformAddress;
+use crate::consensus::basic::UnsupportedFeatureError;
+use crate::consensus::ConsensusError;
 use crate::identity::{KeyID, KeyType};
 use crate::state_transition::identity_create_from_addresses_transition::accessors::IdentityCreateFromAddressesTransitionAccessorsV0;
 use crate::state_transition::identity_create_from_shielded_pool_transition::IdentityCreateFromShieldedPoolTransition;
@@ -184,20 +186,27 @@ pub(super) fn split_version(
         .dpp
         .state_transition_serialization_versions
         .split_form
-        .as_ref()
-        .ok_or_else(|| ProtocolError::UnsupportedVersionMismatch {
-            method: "split_form".into(),
-            allowed_versions: vec![],
-            received: wire_version.map_or(u16::from(SPLIT_FORM_VERSION), u16::from),
-        })?;
-    let version = wire_version.map_or(bounds.default_current_version, u16::from);
+        .as_ref();
+    let version = match wire_version {
+        Some(version) => u16::from(version),
+        None => bounds.map_or(u16::from(SPLIT_FORM_VERSION), |b| b.default_current_version),
+    };
     if version != u16::from(SPLIT_FORM_VERSION) {
         return Err(invalid("unknown split form version"));
     }
-    if !(bounds.min_version..=bounds.max_version).contains(&version) {
+    if !bounds.is_some_and(|b| (b.min_version..=b.max_version).contains(&version)) {
+        if wire_version.is_some() {
+            return Err(ConsensusError::from(UnsupportedFeatureError::new(
+                "split form".into(),
+                platform_version.protocol_version,
+            ))
+            .into());
+        }
         return Err(ProtocolError::UnsupportedVersionMismatch {
             method: "split_form".into(),
-            allowed_versions: (bounds.min_version..=bounds.max_version).collect(),
+            allowed_versions: bounds
+                .map(|b| (b.min_version..=b.max_version).collect())
+                .unwrap_or_default(),
             received: version,
         });
     }
@@ -249,10 +258,8 @@ pub(super) fn declarations<'a>(
         StateTransition::IdentityCreateFromAddresses(_)
         | StateTransition::IdentityTopUpFromAddresses(_)
         | StateTransition::AddressFundsTransfer(_)
-        | StateTransition::AddressCreditWithdrawal(_) => {}
-        StateTransition::Shield(_) => {
-            return Err(invalid("unsupported split-form transition kind"))
-        }
+        | StateTransition::AddressCreditWithdrawal(_)
+        | StateTransition::Shield(_) => {}
         StateTransition::ShieldedTransfer(_)
         | StateTransition::Unshield(_)
         | StateTransition::ShieldedWithdrawal(_)
