@@ -16,14 +16,15 @@ use crate::state_transition::batch_transition::token_base_transition::v0::v0_met
 use crate::state_transition::batch_transition::token_mint_to_pool_transition::{
     TokenMintToPoolTransition, TokenMintToPoolTransitionV0,
 };
-use crate::state_transition::split_form::{require_split_form, RawStateTransition};
+use crate::state_transition::split_form::RawStateTransition;
 use crate::state_transition::StateTransition;
 use crate::ProtocolError;
 use platform_version::version::PlatformVersion;
 
 use super::split_form::{
-    check_pool_amount, check_value_balance, prove_and_sign_split_batch, sign_split_batch,
-    single_bundle, token_base, unsigned_token_batch, UnprovenBundle,
+    check_pool_amount, check_value_balance, prove_and_sign_batch_bundles,
+    require_split_token_batch, sign_split_batch, single_bundle, token_base, unsigned_token_batch,
+    UnprovenBundle,
 };
 use super::{
     build_output_only_bundle, output_only_bundle_builder, serialize_authorized_bundle,
@@ -168,6 +169,7 @@ pub async fn build_split_token_mint_to_pool_transition<
     prover: &P,
     platform_version: &PlatformVersion,
 ) -> Result<RawStateTransition, ProtocolError> {
+    require_split_token_batch(platform_version)?;
     check_pool_amount("token mint to pool amount", amount)?;
     let group_contract_position = match using_group_info {
         None => None,
@@ -180,53 +182,63 @@ pub async fn build_split_token_mint_to_pool_transition<
             ));
         }
     };
-    let builder = output_only_bundle_builder(recipient, amount, memo, sender_ovk, 0)?;
-    let bundle = UnprovenBundle::build(builder, &[])?;
-    check_value_balance("token mint to pool", &bundle, -(amount as i64))?;
-    let commitment = bundle.commitment();
-    prove_and_sign_split_batch(
-        vec![bundle],
-        prover,
-        |bundles| {
-            let sb = single_bundle(bundles)?;
-            let mut transition = TokenMintToPoolTransition::V0(TokenMintToPoolTransitionV0 {
-                base: token_base(
-                    token_id,
-                    data_contract_id,
-                    token_contract_position,
-                    identity_contract_nonce,
-                    None,
-                ),
-                amount,
-                actions: sb.actions,
-                anchor: sb.anchor,
-                proof: sb.proof,
-                binding_signature: sb.binding_signature,
-                public_note: public_note.clone(),
-            });
-            if let Some(group_contract_position) = group_contract_position {
-                // The action id and the group sighash take the commitment from the content.
-                if transition.split_bundle_digest()? != commitment {
-                    return Err(ProtocolError::ShieldedBuildError(
-                        "the bundle digest of the content differs from the Orchard commitment"
-                            .to_string(),
-                    ));
+    // The unproved bundle is not `Send`; it ends with this block, before the signer is
+    // awaited, so the future stays `Send`.
+    let transition = {
+        let builder = output_only_bundle_builder(recipient, amount, memo, sender_ovk, 0)?;
+        let bundle = UnprovenBundle::build(builder, &[])?;
+        check_value_balance("token mint to pool", &bundle, -(amount as i64))?;
+        let commitment = bundle.commitment();
+        prove_and_sign_batch_bundles(
+            vec![bundle],
+            prover,
+            |bundles| {
+                let sb = single_bundle(bundles)?;
+                let mut transition = TokenMintToPoolTransition::V0(TokenMintToPoolTransitionV0 {
+                    base: token_base(
+                        token_id,
+                        data_contract_id,
+                        token_contract_position,
+                        identity_contract_nonce,
+                        None,
+                    ),
+                    amount,
+                    actions: sb.actions,
+                    anchor: sb.anchor,
+                    proof: sb.proof,
+                    binding_signature: sb.binding_signature,
+                    public_note: public_note.clone(),
+                });
+                if let Some(group_contract_position) = group_contract_position {
+                    // The action id and the group sighash take the commitment from the content.
+                    if transition.split_bundle_digest()? != commitment {
+                        return Err(ProtocolError::ShieldedBuildError(
+                            "the bundle digest of the content differs from the Orchard commitment"
+                                .to_string(),
+                        ));
+                    }
+                    let action_id = transition.calculate_split_action_id(owner_id)?;
+                    transition
+                        .base_mut()
+                        .set_using_group_info(Some(GroupStateTransitionInfo {
+                            group_contract_position,
+                            action_id,
+                            action_is_proposer: true,
+                        }));
                 }
-                let action_id = transition.calculate_split_action_id(owner_id)?;
-                transition
-                    .base_mut()
-                    .set_using_group_info(Some(GroupStateTransitionInfo {
-                        group_contract_position,
-                        action_id,
-                        action_is_proposer: true,
-                    }));
-            }
-            Ok(unsigned_token_batch(
-                owner_id,
-                TokenTransition::MintToPool(transition),
-                user_fee_increase,
-            ))
-        },
+                unsigned_token_batch(
+                    owner_id,
+                    TokenTransition::MintToPool(transition),
+                    user_fee_increase,
+                    platform_version,
+                )
+            },
+            identity_public_key,
+            platform_version,
+        )?
+    };
+    sign_split_batch(
+        transition,
         None,
         identity_public_key,
         signer,
@@ -262,7 +274,7 @@ pub async fn build_split_token_mint_to_pool_group_confirmation<S: Signer<Identit
     signer: &S,
     platform_version: &PlatformVersion,
 ) -> Result<RawStateTransition, ProtocolError> {
-    require_split_form(platform_version)?;
+    require_split_token_batch(platform_version)?;
     check_pool_amount("token mint to pool amount", amount)?;
     if group_info.action_is_proposer {
         return Err(ProtocolError::ShieldedBuildError(
@@ -295,7 +307,8 @@ pub async fn build_split_token_mint_to_pool_group_confirmation<S: Signer<Identit
             owner_id,
             TokenTransition::MintToPool(transition),
             user_fee_increase,
-        ),
+            platform_version,
+        )?,
         None,
         identity_public_key,
         signer,

@@ -18,8 +18,9 @@ use crate::ProtocolError;
 use platform_version::version::PlatformVersion;
 
 use super::split_form::{
-    check_pool_amount, check_value_balance, prove_and_sign_split_batch, single_bundle,
-    spend_change, token_base, unsigned_token_batch, UnprovenBundle,
+    check_pool_amount, check_value_balance, prove_and_sign_batch_bundles,
+    require_split_token_batch, sign_split_batch, single_bundle, spend_change, token_base,
+    unsigned_token_batch, UnprovenBundle,
 };
 use super::{
     build_spend_bundle, serialize_authorized_bundle, spend_builder, OrchardProver, SpendableNote,
@@ -164,36 +165,49 @@ pub async fn build_split_token_unshield_transition<
     prover: &P,
     platform_version: &PlatformVersion,
 ) -> Result<RawStateTransition, ProtocolError> {
+    require_split_token_batch(platform_version)?;
     check_pool_amount("token unshield amount", amount)?;
     let change_amount = spend_change("token unshield amount", &spends, amount)?;
-    let builder = spend_builder(spends, change_address, change_amount, memo, fvk, anchor)?;
-    let bundle = UnprovenBundle::build(builder, std::slice::from_ref(ask))?;
-    check_value_balance("token unshield", &bundle, amount as i64)?;
-    prove_and_sign_split_batch(
-        vec![bundle],
-        prover,
-        |bundles| {
-            let sb = single_bundle(bundles)?;
-            Ok(unsigned_token_batch(
-                owner_id,
-                TokenTransition::Unshield(TokenUnshieldTransition::V0(TokenUnshieldTransitionV0 {
-                    base: token_base(
-                        token_id,
-                        data_contract_id,
-                        token_contract_position,
-                        identity_contract_nonce,
-                        None,
-                    ),
-                    amount,
-                    recipient_id,
-                    actions: sb.actions,
-                    anchor: sb.anchor,
-                    proof: sb.proof,
-                    binding_signature: sb.binding_signature,
-                })),
-                user_fee_increase,
-            ))
-        },
+    // The unproved bundle is not `Send`; it ends with this block, before the signer is
+    // awaited, so the future stays `Send`.
+    let transition = {
+        let builder = spend_builder(spends, change_address, change_amount, memo, fvk, anchor)?;
+        let bundle = UnprovenBundle::build(builder, std::slice::from_ref(ask))?;
+        check_value_balance("token unshield", &bundle, amount as i64)?;
+        prove_and_sign_batch_bundles(
+            vec![bundle],
+            prover,
+            |bundles| {
+                let sb = single_bundle(bundles)?;
+                unsigned_token_batch(
+                    owner_id,
+                    TokenTransition::Unshield(TokenUnshieldTransition::V0(
+                        TokenUnshieldTransitionV0 {
+                            base: token_base(
+                                token_id,
+                                data_contract_id,
+                                token_contract_position,
+                                identity_contract_nonce,
+                                None,
+                            ),
+                            amount,
+                            recipient_id,
+                            actions: sb.actions,
+                            anchor: sb.anchor,
+                            proof: sb.proof,
+                            binding_signature: sb.binding_signature,
+                        },
+                    )),
+                    user_fee_increase,
+                    platform_version,
+                )
+            },
+            identity_public_key,
+            platform_version,
+        )?
+    };
+    sign_split_batch(
+        transition,
         None,
         identity_public_key,
         signer,

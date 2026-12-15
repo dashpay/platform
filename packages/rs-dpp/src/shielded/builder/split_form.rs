@@ -28,6 +28,7 @@ use crate::state_transition::batch_transition::{BatchTransition, BatchTransition
 use crate::state_transition::split_form::{
     require_split_form, split_bundle_sighashes, split_signed_part, RawStateTransition,
 };
+use crate::state_transition::state_transitions::shielded::common_validation::validate_action_count;
 use crate::state_transition::{StateTransition, StateTransitionSigningOptions};
 use crate::ProtocolError;
 use platform_version::version::PlatformVersion;
@@ -143,14 +144,34 @@ fn prove_unsigned<P: OrchardProver>(
     Ok(ProvedBundle { unsigned, sign })
 }
 
+/// Refuses a bundle whose action count the protocol version does not allow, before it is
+/// proved: the split form refuses to encode it, and proving it would be wasted work.
+fn check_action_counts(
+    bundles: &[UnprovenBundle],
+    platform_version: &PlatformVersion,
+) -> Result<(), ProtocolError> {
+    let max_actions = platform_version
+        .system_limits
+        .max_shielded_transition_actions;
+    for bundle in bundles {
+        let validation = validate_action_count(bundle.action_count(), max_actions);
+        if let Some(error) = validation.errors.first() {
+            return Err(ProtocolError::ShieldedBuildError(format!(
+                "invalid shielded bundle action count: {error}"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Proves and signs `bundles`, the bundles of one transition in slot order, and returns the
 /// split form of the signed transition: its transaction and its witness.
 ///
 /// `assemble` builds the transition from serialized bundles given in the same order. It is
 /// called twice: with the proofs and zeroed signatures, which fixes the signed part, and then
 /// with the signatures. The bundle at position `i` is signed over the split sighash of bundle
-/// index `i`. The protocol version must have the split form; that is checked before anything is
-/// proved.
+/// index `i`. The protocol version must have the split form and every bundle an action count it
+/// allows; both are checked before anything is proved.
 pub(crate) fn prove_and_sign_split<P: OrchardProver>(
     bundles: Vec<UnprovenBundle>,
     prover: &P,
@@ -158,6 +179,7 @@ pub(crate) fn prove_and_sign_split<P: OrchardProver>(
     platform_version: &PlatformVersion,
 ) -> Result<RawStateTransition, ProtocolError> {
     require_split_form(platform_version)?;
+    check_action_counts(&bundles, platform_version)?;
     let proved = bundles
         .into_iter()
         .map(|bundle| prove_unsigned(bundle, prover))
@@ -278,20 +300,45 @@ pub(crate) fn token_base(
     })
 }
 
-/// The batch of one token transition, before it is signed.
+/// Refuses a protocol version whose batches cannot carry a token transition in the split form:
+/// one without the split form, or one that builds batches at a version other than 1, the only
+/// batch version with token transitions. Builders call it before building or proving anything.
+pub(crate) fn require_split_token_batch(
+    platform_version: &PlatformVersion,
+) -> Result<(), ProtocolError> {
+    require_split_form(platform_version)?;
+    match platform_version
+        .dpp
+        .state_transition_serialization_versions
+        .batch_state_transition
+        .default_current_version
+    {
+        1 => Ok(()),
+        version => Err(ProtocolError::UnknownVersionMismatch {
+            method: "split form token batch".to_string(),
+            known_versions: vec![1],
+            received: version,
+        }),
+    }
+}
+
+/// The batch of one token transition, before it is signed. The batch is version 1, the only
+/// version with token transitions; a protocol version that builds another is refused.
 pub(crate) fn unsigned_token_batch(
     owner_id: Identifier,
     transition: TokenTransition,
     user_fee_increase: UserFeeIncrease,
-) -> StateTransition {
-    BatchTransition::V1(BatchTransitionV1 {
+    platform_version: &PlatformVersion,
+) -> Result<StateTransition, ProtocolError> {
+    require_split_token_batch(platform_version)?;
+    Ok(BatchTransition::V1(BatchTransitionV1 {
         owner_id,
         transitions: vec![BatchedTransition::Token(transition)],
         user_fee_increase,
         signature_public_key_id: 0,
         signature: Default::default(),
     })
-    .into()
+    .into())
 }
 
 /// Signs a batch whose bundles already carry their signatures with the identity key, over the
@@ -323,28 +370,31 @@ pub(crate) async fn sign_split_batch<S: Signer<IdentityPublicKey>>(
     )
 }
 
-/// Proves and signs `bundles`, the bundles of one batch in slot order, signs the batch with the
-/// identity key and returns the split form of the signed batch.
+/// Proves `bundles`, the bundles of one batch in slot order, and signs each of them; returns the
+/// batch with its bundle signatures and without its identity signature, which
+/// [`sign_split_batch`] adds.
 ///
 /// `assemble` builds the batch from serialized bundles given in the same order, without an
 /// identity signature. It is called twice: with the proofs and zeroed signatures, which fixes
 /// the signed part, and then with the bundle signatures. Each bundle signs its sighash from
 /// [`split_bundle_sighashes`]: the split sighash of its slot, or the group sighash for the
 /// bundle of a group action, which is known once the bundle is proved and is the same for every
-/// signer of the action. The signed part declares the signing key id, so it is set before any
-/// sighash is computed. The identity signature is made last, over the same signed part;
-/// `document_security_level` is as for [`sign_split_batch`]. The protocol version must have the
-/// split form; that is checked before anything is proved.
-pub(crate) async fn prove_and_sign_split_batch<S: Signer<IdentityPublicKey>, P: OrchardProver>(
+/// signer of the action. The signed part declares the signing key id of `identity_public_key`,
+/// so it is set before any sighash is computed. The protocol version must have the split form
+/// and every bundle an action count it allows; both are checked before anything is proved.
+///
+/// It is synchronous on purpose: the unproved bundles and their signing steps are not `Send`, and
+/// the async builders drop them here, before they await the identity signer, so their futures
+/// are `Send`.
+pub(crate) fn prove_and_sign_batch_bundles<P: OrchardProver>(
     bundles: Vec<UnprovenBundle>,
     prover: &P,
     assemble: impl Fn(Vec<SerializedBundle>) -> Result<StateTransition, ProtocolError>,
-    document_security_level: Option<SecurityLevel>,
     identity_public_key: &IdentityPublicKey,
-    signer: &S,
     platform_version: &PlatformVersion,
-) -> Result<RawStateTransition, ProtocolError> {
+) -> Result<StateTransition, ProtocolError> {
     require_split_form(platform_version)?;
+    check_action_counts(&bundles, platform_version)?;
     let signing_key_id = identity_public_key.id();
     let assemble = |bundles| {
         let mut transition = assemble(bundles)?;
@@ -379,12 +429,5 @@ pub(crate) async fn prove_and_sign_split_batch<S: Signer<IdentityPublicKey>, P: 
             "signing changed the signed part of the split form".to_string(),
         ));
     }
-    sign_split_batch(
-        transition,
-        document_security_level,
-        identity_public_key,
-        signer,
-        platform_version,
-    )
-    .await
+    Ok(transition)
 }

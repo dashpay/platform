@@ -8,7 +8,8 @@
 
 use super::split_form_tests::{
     assert_signatures_fail, assert_verifies, checked_positions, decode, keys, platform_version,
-    reconstruct, signatures_over, spend, BundleFields, OUTPUTS_ONLY, SPENDS_AND_OUTPUTS,
+    reconstruct, signatures_over, spend, verifying_key, BundleFields, OUTPUTS_ONLY,
+    SPENDS_AND_OUTPUTS,
 };
 use super::test_helpers::{test_orchard_address, DummyIdentitySigner, TestProver};
 use super::*;
@@ -20,7 +21,7 @@ use crate::identity::signer::Signer;
 use crate::identity::{IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
 use crate::serialization::Signable;
 use crate::shielded::{
-    compute_platform_sighash, split_bundle_sighash, split_group_bundle_sighash,
+    compute_platform_sighash, serialized_actions_digest, split_bundle_sighash, split_group_bundle_sighash,
     token_pool_output_only_extra_sighash_data, token_shielded_transfer_extra_sighash_data,
     OrchardBundleParams,
 };
@@ -41,16 +42,26 @@ use crate::state_transition::batch_transition::token_base_transition::token_base
 use crate::state_transition::batch_transition::token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods;
 use crate::state_transition::batch_transition::token_base_transition::TokenBaseTransition;
 use crate::state_transition::batch_transition::token_burn_from_pool_transition::v0::v0_methods::TokenBurnFromPoolTransitionV0Methods;
-use crate::state_transition::batch_transition::token_burn_from_pool_transition::TokenBurnFromPoolTransition;
+use crate::state_transition::batch_transition::token_burn_from_pool_transition::{
+    TokenBurnFromPoolTransition, TokenBurnFromPoolTransitionV0,
+};
 use crate::state_transition::batch_transition::token_claim_to_pool_transition::TokenClaimToPoolTransition;
 use crate::state_transition::batch_transition::token_mint_to_pool_transition::v0::v0_methods::TokenMintToPoolTransitionV0Methods;
-use crate::state_transition::batch_transition::token_mint_to_pool_transition::TokenMintToPoolTransition;
+use crate::state_transition::batch_transition::token_direct_purchase_to_pool_transition::TokenDirectPurchaseToPoolTransition;
+use crate::state_transition::batch_transition::token_mint_to_pool_transition::{
+    TokenMintToPoolTransition, TokenMintToPoolTransitionV0,
+};
+use crate::state_transition::batch_transition::token_shield_transition::TokenShieldTransition;
+use crate::state_transition::batch_transition::token_shielded_transfer_transition::TokenShieldedTransferTransition;
+use crate::state_transition::batch_transition::token_unshield_transition::TokenUnshieldTransition;
 use crate::state_transition::batch_transition::BatchTransition;
 use crate::state_transition::split_form::{
     split_bundle_sighashes, split_signed_part, RawStateTransition, SlotDeclaration,
     SplitStateTransitionV0, StateTransitionForm,
 };
-use crate::state_transition::StateTransition;
+use crate::state_transition::{
+    GetDataContractSecurityLevelRequirementFn, StateTransition, StateTransitionSigningOptions,
+};
 use crate::tokens::token_payment_info::v0::TokenPaymentInfoV0;
 use crate::tokens::token_payment_info::TokenPaymentInfo;
 use grovedb_commitment_tree::{redpallas, ProvingKey};
@@ -199,7 +210,6 @@ fn batch_bundle(transition: &StateTransition) -> BundleFields {
         }
         BatchedTransition::Token(token) => match token {
             TokenTransition::Shield(t) => {
-                use crate::state_transition::batch_transition::token_shield_transition::TokenShieldTransition;
                 let TokenShieldTransition::V0(t) = t;
                 fields(
                     &t.actions,
@@ -211,7 +221,6 @@ fn batch_bundle(transition: &StateTransition) -> BundleFields {
                 )
             }
             TokenTransition::Unshield(t) => {
-                use crate::state_transition::batch_transition::token_unshield_transition::TokenUnshieldTransition;
                 let TokenUnshieldTransition::V0(t) = t;
                 fields(
                     &t.actions,
@@ -223,7 +232,6 @@ fn batch_bundle(transition: &StateTransition) -> BundleFields {
                 )
             }
             TokenTransition::ShieldedTransfer(t) => {
-                use crate::state_transition::batch_transition::token_shielded_transfer_transition::TokenShieldedTransferTransition;
                 let TokenShieldedTransferTransition::V0(t) = t;
                 fields(
                     &t.actions,
@@ -235,7 +243,6 @@ fn batch_bundle(transition: &StateTransition) -> BundleFields {
                 )
             }
             TokenTransition::DirectPurchaseToPool(t) => {
-                use crate::state_transition::batch_transition::token_direct_purchase_to_pool_transition::TokenDirectPurchaseToPoolTransition;
                 let TokenDirectPurchaseToPoolTransition::V0(t) = t;
                 fields(
                     &t.actions,
@@ -1080,7 +1087,7 @@ fn should_invalidate_every_group_bundle_signature_when_the_action_or_the_bundle_
                     *token = match token.clone() {
                         TokenTransition::MintToPool(TokenMintToPoolTransition::V0(t)) => {
                             TokenTransition::BurnFromPool(TokenBurnFromPoolTransition::V0(
-                                crate::state_transition::batch_transition::token_burn_from_pool_transition::TokenBurnFromPoolTransitionV0 {
+                                TokenBurnFromPoolTransitionV0 {
                                     base: t.base,
                                     amount: t.amount,
                                     actions: t.actions,
@@ -1093,7 +1100,7 @@ fn should_invalidate_every_group_bundle_signature_when_the_action_or_the_bundle_
                         }
                         TokenTransition::BurnFromPool(TokenBurnFromPoolTransition::V0(t)) => {
                             TokenTransition::MintToPool(TokenMintToPoolTransition::V0(
-                                crate::state_transition::batch_transition::token_mint_to_pool_transition::TokenMintToPoolTransitionV0 {
+                                TokenMintToPoolTransitionV0 {
                                     base: t.base,
                                     amount: t.amount,
                                     actions: t.actions,
@@ -1181,9 +1188,7 @@ fn should_refuse_another_proof_under_the_proposers_signatures() {
         ..fields
     });
     assert_signatures_fail(&swapped, &changed_sighash, "another proof");
-    assert!(swapped
-        .verify_proof(super::split_form_tests::verifying_key())
-        .is_err());
+    assert!(swapped.verify_proof(verifying_key()).is_err());
 }
 
 #[test]
@@ -1226,7 +1231,7 @@ fn should_tell_a_split_proposal_from_a_legacy_one() {
         unreachable!()
     };
     let legacy_digests = legacy_mint.group_bundle_digests().unwrap();
-    let legacy_stored = crate::shielded::serialized_actions_digest(&batch_bundle(&legacy).actions);
+    let legacy_stored = serialized_actions_digest(&batch_bundle(&legacy).actions);
     assert_eq!(legacy_digests.legacy, legacy_stored);
     assert_eq!(
         legacy_digests.form_of(&legacy_stored),
@@ -1474,4 +1479,453 @@ fn should_refuse_what_the_split_form_cannot_carry_before_proving() {
     ))
     .expect_err("a base of version 0 has no token payment");
     assert!(error.to_string().contains("version 0"), "{error}");
+}
+
+fn assert_send<T: Send>(_: T) {}
+
+#[test]
+fn should_return_send_futures_from_every_async_split_batch_builder() {
+    // The futures are created and dropped, never polled: only their types are checked.
+    let (key, signer) = proposer_identity();
+    let (fvk, ask) = keys();
+    let address = test_orchard_address();
+    let token_id = Identifier::from(TOKEN_ID);
+    let contract_id = Identifier::from(CONTRACT_ID);
+    let owner = Identifier::from(PROPOSER);
+    let version = platform_version();
+    let note = || token_spend();
+    let bundle = || OrchardBundleParams {
+        actions: vec![],
+        anchor: [0; 32],
+        proof: vec![],
+        binding_signature: [0; 64],
+    };
+    let info = GroupStateTransitionInfo {
+        group_contract_position: 1,
+        action_id: Identifier::from([1; 32]),
+        action_is_proposer: false,
+    };
+    assert_send(build_split_token_shield_transition(
+        token_id,
+        owner,
+        contract_id,
+        0,
+        &address,
+        1,
+        [0; 36],
+        None,
+        &key,
+        1,
+        0,
+        &signer,
+        &TestProver,
+        version,
+    ));
+    let (spend, anchor) = note();
+    assert_send(build_split_token_unshield_transition(
+        token_id,
+        owner,
+        contract_id,
+        0,
+        vec![spend],
+        owner,
+        1,
+        &address,
+        &fvk,
+        &ask,
+        anchor,
+        [0; 36],
+        &key,
+        1,
+        0,
+        &signer,
+        &TestProver,
+        version,
+    ));
+    let (spend, anchor) = note();
+    assert_send(build_split_token_shielded_transfer_transition(
+        token_id,
+        owner,
+        contract_id,
+        0,
+        vec![spend],
+        &address,
+        1,
+        &address,
+        &fvk,
+        &ask,
+        anchor,
+        [0; 36],
+        &key,
+        1,
+        0,
+        &signer,
+        &TestProver,
+        version,
+    ));
+    assert_send(build_split_token_direct_purchase_to_pool_transition(
+        token_id,
+        owner,
+        contract_id,
+        0,
+        &address,
+        1,
+        1,
+        [0; 36],
+        None,
+        &key,
+        1,
+        0,
+        &signer,
+        &TestProver,
+        version,
+    ));
+    assert_send(build_split_token_claim_to_pool_transition(
+        token_id,
+        owner,
+        contract_id,
+        0,
+        &address,
+        1,
+        TokenDistributionType::PreProgrammed,
+        None,
+        [0; 36],
+        None,
+        None,
+        &key,
+        1,
+        0,
+        &signer,
+        &TestProver,
+        version,
+    ));
+    assert_send(build_split_token_mint_to_pool_transition(
+        token_id,
+        owner,
+        contract_id,
+        0,
+        &address,
+        1,
+        [0; 36],
+        None,
+        None,
+        None,
+        &key,
+        1,
+        0,
+        &signer,
+        &TestProver,
+        version,
+    ));
+    let (spend, anchor) = note();
+    assert_send(build_split_token_burn_from_pool_transition(
+        token_id,
+        owner,
+        contract_id,
+        0,
+        vec![spend],
+        1,
+        &address,
+        &fvk,
+        &ask,
+        anchor,
+        [0; 36],
+        None,
+        None,
+        &key,
+        1,
+        0,
+        &signer,
+        &TestProver,
+        version,
+    ));
+    let (spend, anchor) = note();
+    assert_send(build_split_document_shielded_token_payment_transition(
+        owner,
+        paid_document_action(),
+        TokenPaymentInfoV0::default(),
+        vec![spend],
+        1,
+        &address,
+        &fvk,
+        &ask,
+        anchor,
+        [0; 36],
+        SecurityLevel::HIGH,
+        &key,
+        0,
+        &signer,
+        &TestProver,
+        version,
+    ));
+    assert_send(build_split_token_mint_to_pool_group_confirmation(
+        token_id,
+        owner,
+        contract_id,
+        0,
+        1,
+        bundle(),
+        info,
+        &key,
+        1,
+        0,
+        &signer,
+        version,
+    ));
+    assert_send(build_split_token_burn_from_pool_group_confirmation(
+        token_id,
+        owner,
+        contract_id,
+        0,
+        1,
+        bundle(),
+        info,
+        &key,
+        1,
+        0,
+        &signer,
+        version,
+    ));
+}
+
+fn paid_document_action() -> DocumentTransition {
+    DocumentTransition::Delete(DocumentDeleteTransition::V0(DocumentDeleteTransitionV0 {
+        base: DocumentBaseTransition::V1(DocumentBaseTransitionV1 {
+            id: Identifier::from([0x76; 32]),
+            identity_contract_nonce: 8,
+            document_type_name: "note".to_string(),
+            data_contract_id: Identifier::from([0x77; 32]),
+            token_payment_info: None,
+        }),
+    }))
+}
+
+#[test]
+fn should_refuse_a_bundle_with_too_many_actions_before_proving() {
+    // Every bundle these builders make has at least two actions.
+    let mut one_action = TEST_PLATFORM_V8;
+    one_action.system_limits.max_shielded_transition_actions = 1;
+    let (key, signer) = proposer_identity();
+    let (fvk, ask) = keys();
+    let address = test_orchard_address();
+    let error = block_on(build_split_token_shield_transition(
+        Identifier::from(TOKEN_ID),
+        Identifier::from(PROPOSER),
+        Identifier::from(CONTRACT_ID),
+        0,
+        &address,
+        500,
+        [1u8; 36],
+        None,
+        &key,
+        1,
+        0,
+        &signer,
+        &UnreachableProver,
+        &one_action,
+    ))
+    .expect_err("a batch bundle above the action limit");
+    assert!(error.to_string().contains("action count"), "{error}");
+    let (spend, anchor) = spend(1_000_000_000_000);
+    let error = build_split_shielded_transfer_transition(
+        vec![spend],
+        &address,
+        500,
+        &address,
+        &fvk,
+        &ask,
+        anchor,
+        &UnreachableProver,
+        [1u8; 36],
+        &one_action,
+    )
+    .expect_err("a standalone bundle above the action limit");
+    assert!(error.to_string().contains("action count"), "{error}");
+}
+
+#[test]
+fn should_refuse_a_token_batch_at_a_batch_version_without_token_transitions() {
+    let (key, signer) = proposer_identity();
+    let address = test_orchard_address();
+    for batch_version in [0, 2] {
+        let mut version = TEST_PLATFORM_V8;
+        version
+            .dpp
+            .state_transition_serialization_versions
+            .batch_state_transition
+            .default_current_version = batch_version;
+        let error = block_on(build_split_token_shield_transition(
+            Identifier::from(TOKEN_ID),
+            Identifier::from(PROPOSER),
+            Identifier::from(CONTRACT_ID),
+            0,
+            &address,
+            500,
+            [1u8; 36],
+            None,
+            &key,
+            1,
+            0,
+            &signer,
+            &UnreachableProver,
+            &version,
+        ))
+        .expect_err("a token batch must be version 1");
+        assert!(
+            matches!(
+                error,
+                ProtocolError::UnknownVersionMismatch { received, .. } if received == batch_version
+            ),
+            "{error}"
+        );
+        let error = block_on(build_split_token_mint_to_pool_group_confirmation(
+            Identifier::from(TOKEN_ID),
+            Identifier::from(CONFIRMER),
+            Identifier::from(CONTRACT_ID),
+            0,
+            5,
+            OrchardBundleParams {
+                actions: vec![],
+                anchor: [0; 32],
+                proof: vec![],
+                binding_signature: [0; 64],
+            },
+            GroupStateTransitionInfo {
+                group_contract_position: 1,
+                action_id: Identifier::from([1; 32]),
+                action_is_proposer: false,
+            },
+            &key,
+            1,
+            0,
+            &signer,
+            &version,
+        ))
+        .expect_err("a token batch must be version 1");
+        assert!(
+            matches!(error, ProtocolError::UnknownVersionMismatch { .. }),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn should_refuse_a_document_payment_outside_the_accepted_token_cost() {
+    let (key, signer) = proposer_identity();
+    let (fvk, ask) = keys();
+    let address = test_orchard_address();
+    for payment_info in [
+        TokenPaymentInfoV0 {
+            maximum_token_cost: Some(99),
+            ..Default::default()
+        },
+        TokenPaymentInfoV0 {
+            minimum_token_cost: Some(101),
+            ..Default::default()
+        },
+    ] {
+        let (spend, anchor) = token_spend();
+        let error = block_on(build_split_document_shielded_token_payment_transition(
+            Identifier::from(PROPOSER),
+            paid_document_action(),
+            payment_info,
+            vec![spend],
+            100,
+            &address,
+            &fvk,
+            &ask,
+            anchor,
+            [1u8; 36],
+            SecurityLevel::HIGH,
+            &key,
+            0,
+            &signer,
+            &UnreachableProver,
+            platform_version(),
+        ))
+        .expect_err("the amount is outside the accepted cost");
+        assert!(error.to_string().contains("token cost range"), "{error}");
+    }
+}
+
+/// A signer that always fails.
+#[derive(Debug)]
+struct FailingSigner;
+
+#[async_trait::async_trait]
+impl Signer<IdentityPublicKey> for FailingSigner {
+    async fn sign(
+        &self,
+        _key: &IdentityPublicKey,
+        _data: &[u8],
+    ) -> Result<BinaryData, ProtocolError> {
+        Err(ProtocolError::ExternalSignerError("refused".to_string()))
+    }
+
+    async fn sign_create_witness(
+        &self,
+        _key: &IdentityPublicKey,
+        _data: &[u8],
+    ) -> Result<AddressWitness, ProtocolError> {
+        Err(ProtocolError::ExternalSignerError("refused".to_string()))
+    }
+
+    fn can_sign_with(&self, _key: &IdentityPublicKey) -> bool {
+        true
+    }
+}
+
+#[test]
+fn should_leave_the_transition_unchanged_when_split_signing_fails() {
+    // A decoded split-form batch carries its key id and signature; signing it again with
+    // another key fails at the signer or at the encoding and must change neither.
+    let original = decode(&built_by_label("TokenShield").raw).transition;
+    let (other_key, other_signer) = confirmer_identity();
+    assert_ne!(original.signature_public_key_id(), Some(other_key.id()));
+
+    let mut transition = original.clone();
+    let error = block_on(transition.sign_external_split(
+        &other_key,
+        &FailingSigner,
+        None::<GetDataContractSecurityLevelRequirementFn>,
+        StateTransitionSigningOptions::default(),
+        platform_version(),
+    ))
+    .expect_err("the signer fails");
+    assert!(
+        matches!(error, ProtocolError::ExternalSignerError(_)),
+        "{error}"
+    );
+    assert_eq!(transition, original);
+
+    let error = block_on(transition.sign_external_split(
+        &other_key,
+        &other_signer,
+        None::<GetDataContractSecurityLevelRequirementFn>,
+        StateTransitionSigningOptions::default(),
+        PlatformVersion::latest(),
+    ))
+    .expect_err("no split form to encode");
+    assert!(
+        error.to_string().contains("split form is unavailable"),
+        "{error}"
+    );
+    assert_eq!(transition, original);
+
+    // On success both change together, and the signature is over the new signed part.
+    block_on(transition.sign_external_split(
+        &other_key,
+        &other_signer,
+        None::<GetDataContractSecurityLevelRequirementFn>,
+        StateTransitionSigningOptions::default(),
+        platform_version(),
+    ))
+    .expect("signs");
+    assert_eq!(transition.signature_public_key_id(), Some(other_key.id()));
+    let signed_part = split_signed_part(&transition, platform_version()).unwrap();
+    assert!(identity_signature_verifies(
+        &transition,
+        &signed_part,
+        &other_key
+    ));
 }

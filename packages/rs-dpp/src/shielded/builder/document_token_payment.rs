@@ -16,6 +16,7 @@ use crate::state_transition::batch_transition::{
     BatchTransition, BatchTransitionV0, BatchTransitionV1,
 };
 use crate::state_transition::split_form::RawStateTransition;
+use crate::tokens::token_payment_info::methods::v0::TokenPaymentInfoMethodsV0;
 use crate::tokens::token_payment_info::v0::TokenPaymentInfoV0;
 use crate::tokens::token_payment_info::v1::{TokenPaymentInfoV1, TokenShieldedPayment};
 use crate::tokens::token_payment_info::TokenPaymentInfo;
@@ -23,8 +24,8 @@ use crate::ProtocolError;
 use platform_version::version::PlatformVersion;
 
 use super::split_form::{
-    check_pool_amount, check_value_balance, prove_and_sign_split_batch, single_bundle,
-    spend_change, UnprovenBundle,
+    check_pool_amount, check_value_balance, prove_and_sign_batch_bundles, sign_split_batch,
+    single_bundle, spend_change, UnprovenBundle,
 };
 use super::{
     build_spend_bundle, serialize_authorized_bundle, spend_builder, OrchardProver, SpendableNote,
@@ -130,7 +131,8 @@ pub fn build_document_shielded_token_payment<P: OrchardProver>(
 ///
 /// `document_transition` is the document action, with a base of version 1 or 2 (version 0 has
 /// no token payment); its own token payment, if any, is replaced. The payment is
-/// `TokenPaymentInfo::V1` of `payment_info` and the built bundle of `amount`. The bundle signs
+/// `TokenPaymentInfo::V1` of `payment_info` and the built bundle of `amount`, which must lie in
+/// the payment's minimum and maximum token cost. The bundle signs
 /// the split sighash of its slot, which binds through the signed part the owner, the document
 /// action with its contract, id and nonce, the payment terms and the amount; the identity key
 /// signs the signed part and must meet `document_security_level`, the security level the
@@ -159,6 +161,11 @@ pub async fn build_split_document_shielded_token_payment_transition<
     platform_version: &PlatformVersion,
 ) -> Result<RawStateTransition, ProtocolError> {
     check_pool_amount("document token payment amount", amount)?;
+    if !TokenPaymentInfo::V0(payment_info).is_valid_for_required_cost(amount) {
+        return Err(ProtocolError::ShieldedBuildError(format!(
+            "document token payment amount {amount} is outside the payment's accepted token cost range"
+        )));
+    }
     if matches!(document_transition.base(), DocumentBaseTransition::V0(_)) {
         return Err(ProtocolError::ShieldedBuildError(
             "a document transition with a base of version 0 carries no token payment".to_string(),
@@ -177,48 +184,57 @@ pub async fn build_split_document_shielded_token_payment_transition<
         });
     }
     let change_amount = spend_change("document token payment amount", &spends, amount)?;
-    let builder = spend_builder(spends, change_address, change_amount, memo, fvk, anchor)?;
-    let bundle = UnprovenBundle::build(builder, std::slice::from_ref(ask))?;
-    check_value_balance("document token payment", &bundle, amount as i64)?;
-    prove_and_sign_split_batch(
-        vec![bundle],
-        prover,
-        |bundles| {
-            let sb = single_bundle(bundles)?;
-            let mut document_transition = document_transition.clone();
-            document_transition
-                .base_mut()
-                .set_token_payment_info(TokenPaymentInfo::V1(TokenPaymentInfoV1::from_v0(
-                    payment_info,
-                    TokenShieldedPayment {
-                        amount,
-                        actions: sb.actions,
-                        anchor: sb.anchor,
-                        proof: sb.proof,
-                        binding_signature: sb.binding_signature,
-                    },
-                )));
-            let batch: BatchTransition = if batch_version == 0 {
-                BatchTransitionV0 {
-                    owner_id,
-                    transitions: vec![document_transition],
-                    user_fee_increase,
-                    signature_public_key_id: 0,
-                    signature: Default::default(),
-                }
-                .into()
-            } else {
-                BatchTransitionV1 {
-                    owner_id,
-                    transitions: vec![BatchedTransition::Document(document_transition)],
-                    user_fee_increase,
-                    signature_public_key_id: 0,
-                    signature: Default::default(),
-                }
-                .into()
-            };
-            Ok(batch.into())
-        },
+    // The unproved bundle is not `Send`; it ends with this block, before the signer is
+    // awaited, so the future stays `Send`.
+    let transition = {
+        let builder = spend_builder(spends, change_address, change_amount, memo, fvk, anchor)?;
+        let bundle = UnprovenBundle::build(builder, std::slice::from_ref(ask))?;
+        check_value_balance("document token payment", &bundle, amount as i64)?;
+        prove_and_sign_batch_bundles(
+            vec![bundle],
+            prover,
+            |bundles| {
+                let sb = single_bundle(bundles)?;
+                let mut document_transition = document_transition.clone();
+                document_transition
+                    .base_mut()
+                    .set_token_payment_info(TokenPaymentInfo::V1(TokenPaymentInfoV1::from_v0(
+                        payment_info,
+                        TokenShieldedPayment {
+                            amount,
+                            actions: sb.actions,
+                            anchor: sb.anchor,
+                            proof: sb.proof,
+                            binding_signature: sb.binding_signature,
+                        },
+                    )));
+                let batch: BatchTransition = if batch_version == 0 {
+                    BatchTransitionV0 {
+                        owner_id,
+                        transitions: vec![document_transition],
+                        user_fee_increase,
+                        signature_public_key_id: 0,
+                        signature: Default::default(),
+                    }
+                    .into()
+                } else {
+                    BatchTransitionV1 {
+                        owner_id,
+                        transitions: vec![BatchedTransition::Document(document_transition)],
+                        user_fee_increase,
+                        signature_public_key_id: 0,
+                        signature: Default::default(),
+                    }
+                    .into()
+                };
+                Ok(batch.into())
+            },
+            identity_public_key,
+            platform_version,
+        )?
+    };
+    sign_split_batch(
+        transition,
         Some(document_security_level),
         identity_public_key,
         signer,
