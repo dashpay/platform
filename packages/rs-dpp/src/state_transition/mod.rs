@@ -223,7 +223,9 @@ use crate::state_transition::shield_from_identity_transition::{
     ShieldFromIdentityTransition, ShieldFromIdentityTransitionSignable,
     ShieldFromIdentityTransitionSplitContent,
 };
-use crate::state_transition::shield_transition::{ShieldTransition, ShieldTransitionSignable};
+use crate::state_transition::shield_transition::{
+    ShieldTransition, ShieldTransitionSignable, ShieldTransitionSplitContent,
+};
 use crate::state_transition::shielded_transfer_transition::{
     ShieldedTransferTransition, ShieldedTransferTransitionSignable,
     ShieldedTransferTransitionSplitContent,
@@ -731,6 +733,7 @@ pub enum StateTransition {
     AddressFundsTransfer(AddressFundsTransferTransition),
     AddressFundingFromAssetLock(AddressFundingFromAssetLockTransition),
     AddressCreditWithdrawal(AddressCreditWithdrawalTransition),
+    #[platform_split]
     Shield(ShieldTransition),
     #[platform_split]
     ShieldedTransfer(ShieldedTransferTransition),
