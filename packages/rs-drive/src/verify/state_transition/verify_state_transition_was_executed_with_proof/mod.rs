@@ -12,7 +12,7 @@ use dpp::version::PlatformVersion;
 
 mod v0;
 
-use v0::WrittenDocumentComparison;
+use v0::{written_document_as_stored, written_document_by_value};
 
 impl Drive {
     /// Verifies a state transition against a provided proof, returning the
@@ -139,7 +139,7 @@ impl Drive {
                 Self::proof_document_history_layout(query_platform_version)?,
                 Self::producer_registers_contracts_from_definitions(query_platform_version)?,
                 Self::producer_writes_in_the_owners_name(query_platform_version)?,
-                WrittenDocumentComparison::ByValue,
+                written_document_by_value,
                 platform_version,
             ),
             // The checks of generation 1, but on a document type with permissions, whose
@@ -163,7 +163,7 @@ impl Drive {
                 // Every generation knows how the producer writes a replace, though this one
                 // reads every proof by the rules of a producer writing in the owner's name
                 Self::producer_writes_in_the_owners_name(query_platform_version).map(|_| true)?,
-                WrittenDocumentComparison::AsStored,
+                written_document_as_stored,
                 platform_version,
             ),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
