@@ -5,6 +5,7 @@ use dapi_grpc::platform::v0::get_documents_request::{
 };
 use dapi_grpc::platform::v0::subscribe_to_state_transitions_request::{
     document_filter, state_transition_filter, DocumentFilter as ProtoDocumentFilter,
+    IdentityFilter as ProtoIdentityFilter, Role as ProtoRole,
     StateTransitionFilter as ProtoStateTransitionFilter, Version,
 };
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
@@ -34,17 +35,31 @@ use dpp::state_transition::batch_transition::batched_transition::BatchedTransiti
 use dpp::state_transition::batch_transition::document_base_transition::v1::DocumentBaseTransitionV1;
 use dpp::state_transition::batch_transition::document_base_transition::DocumentBaseTransition;
 use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
+use dpp::state_transition::contract_fee_claim_transition::v0::ContractFeeClaimTransitionV0;
+use dpp::state_transition::contract_fee_claim_transition::ContractFeeClaimTransition;
 use dpp::state_transition::identity_create_from_addresses_transition::v0::IdentityCreateFromAddressesTransitionV0;
 use dpp::state_transition::identity_create_from_addresses_transition::IdentityCreateFromAddressesTransition;
 use dpp::state_transition::identity_create_from_shielded_pool_transition::v0::IdentityCreateFromShieldedPoolTransitionV0;
 use dpp::state_transition::identity_create_from_shielded_pool_transition::IdentityCreateFromShieldedPoolTransition;
+use dpp::state_transition::identity_create_transition::v0::IdentityCreateTransitionV0;
+use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
 use dpp::state_transition::identity_credit_transfer_to_addresses_transition::v0::IdentityCreditTransferToAddressesTransitionV0;
 use dpp::state_transition::identity_credit_transfer_to_addresses_transition::IdentityCreditTransferToAddressesTransition;
+use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
+use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
+use dpp::state_transition::identity_credit_withdrawal_transition::v1::IdentityCreditWithdrawalTransitionV1;
+use dpp::state_transition::identity_credit_withdrawal_transition::IdentityCreditWithdrawalTransition;
+use dpp::state_transition::identity_top_up_from_shielded_pool_transition::v0::IdentityTopUpFromShieldedPoolTransitionV0;
+use dpp::state_transition::identity_top_up_from_shielded_pool_transition::IdentityTopUpFromShieldedPoolTransition;
 use dpp::state_transition::identity_topup_from_addresses_transition::v0::IdentityTopUpFromAddressesTransitionV0;
 use dpp::state_transition::identity_topup_from_addresses_transition::IdentityTopUpFromAddressesTransition;
+use dpp::state_transition::identity_topup_transition::v0::IdentityTopUpTransitionV0;
+use dpp::state_transition::identity_topup_transition::IdentityTopUpTransition;
 use dpp::state_transition::shield_from_asset_lock_transition::v0::ShieldFromAssetLockTransitionV0;
 use dpp::state_transition::shield_from_asset_lock_transition::v1::ShieldFromAssetLockTransitionV1;
 use dpp::state_transition::shield_from_asset_lock_transition::ShieldFromAssetLockTransition;
+use dpp::state_transition::shield_from_identity_transition::v0::ShieldFromIdentityTransitionV0;
+use dpp::state_transition::shield_from_identity_transition::ShieldFromIdentityTransition;
 use dpp::state_transition::shield_transition::v0::ShieldTransitionV0;
 use dpp::state_transition::shield_transition::ShieldTransition;
 use dpp::state_transition::unshield_transition::v0::UnshieldTransitionV0;
@@ -1127,4 +1142,265 @@ fn should_decode_a_committed_transition_by_the_generation_its_block_decoded_with
             Err(ProtocolError::UnknownVersionMismatch { received: 3, .. })
         ));
     }
+}
+
+fn identity_recipients(identity_ids: &[Identifier]) -> StateTransitionFilter {
+    StateTransitionFilter::IdentityRecipients(identity_ids.to_vec())
+}
+
+fn credit_transfer(sender: Identifier, recipient: Identifier) -> StateTransition {
+    StateTransition::IdentityCreditTransfer(IdentityCreditTransferTransition::V0(
+        IdentityCreditTransferTransitionV0 {
+            identity_id: sender,
+            recipient_id: recipient,
+            amount: 1000,
+            ..Default::default()
+        },
+    ))
+}
+
+/// Each variant that credits an identity it names as recipient, crediting `identity`.
+fn identity_credits(identity: Identifier) -> Vec<(&'static str, StateTransition)> {
+    vec![
+        ("identity credit transfer", credit_transfer(id(1), identity)),
+        (
+            "identity top up",
+            StateTransition::IdentityTopUp(IdentityTopUpTransition::V0(
+                IdentityTopUpTransitionV0 {
+                    identity_id: identity,
+                    ..Default::default()
+                },
+            )),
+        ),
+        (
+            "identity top up from addresses",
+            StateTransition::IdentityTopUpFromAddresses(IdentityTopUpFromAddressesTransition::V0(
+                IdentityTopUpFromAddressesTransitionV0 {
+                    inputs: funded_by(&[address(1)]),
+                    output: change_to(&[address(2)]),
+                    identity_id: identity,
+                    ..Default::default()
+                },
+            )),
+        ),
+        (
+            "identity top up from shielded pool",
+            StateTransition::IdentityTopUpFromShieldedPool(
+                IdentityTopUpFromShieldedPoolTransition::V0(
+                    IdentityTopUpFromShieldedPoolTransitionV0 {
+                        identity_id: identity,
+                        actions: vec![],
+                        top_up_amount: 1000,
+                        anchor: [0; 32],
+                        proof: vec![],
+                        binding_signature: [0; 64],
+                    },
+                ),
+            ),
+        ),
+    ]
+}
+
+#[test]
+fn should_match_the_identity_each_crediting_variant_names_as_recipient() {
+    let contract = contract();
+    let (watched, stranger) = (id(7), id(99));
+    let filters = resolve(vec![identity_recipients(&[stranger, watched])], &contract).unwrap();
+    let strangers_only = resolve(vec![identity_recipients(&[stranger])], &contract).unwrap();
+    for (name, state_transition) in identity_credits(watched) {
+        assert_eq!(
+            matches(&filters, &state_transition),
+            Some(FilterMatch {
+                matched_filters: vec![0],
+                matched_batch_positions: vec![],
+            }),
+            "{name}"
+        );
+        assert!(
+            matches(&strangers_only, &state_transition).is_none(),
+            "{name}: stranger"
+        );
+    }
+}
+
+#[test]
+fn should_not_match_the_sender_of_a_credit_transfer_as_recipient() {
+    let contract = contract();
+    let filters = resolve(vec![identity_recipients(&[id(1)])], &contract).unwrap();
+    assert!(matches(&filters, &credit_transfer(id(1), id(2))).is_none());
+}
+
+/// Variants that name an identity without crediting it as a recipient: a creation credits an
+/// identity that did not exist before, a fee claim credits the claimant that signs it, and the
+/// others debit the identity.
+#[test]
+fn should_not_match_identities_a_transition_does_not_credit_as_recipient() {
+    let contract = contract();
+    let identity = id(7);
+    let filters = resolve(vec![identity_recipients(&[identity])], &contract).unwrap();
+    let cases = [
+        (
+            "identity create",
+            StateTransition::IdentityCreate(IdentityCreateTransition::V0(
+                IdentityCreateTransitionV0 {
+                    identity_id: identity,
+                    ..Default::default()
+                },
+            )),
+        ),
+        (
+            "identity create from shielded pool",
+            StateTransition::IdentityCreateFromShieldedPool(
+                IdentityCreateFromShieldedPoolTransition::V0(
+                    IdentityCreateFromShieldedPoolTransitionV0 {
+                        public_keys: vec![],
+                        denomination: 1000,
+                        actions: vec![],
+                        anchor: [0; 32],
+                        proof: vec![],
+                        binding_signature: [0; 64],
+                        send_to_address_on_creation_failure: address(3),
+                        identity_id: identity,
+                    },
+                ),
+            ),
+        ),
+        (
+            "contract fee claim",
+            StateTransition::ContractFeeClaim(ContractFeeClaimTransition::V0(
+                ContractFeeClaimTransitionV0 {
+                    owner_id: identity,
+                    ..Default::default()
+                },
+            )),
+        ),
+        (
+            "identity credit withdrawal",
+            StateTransition::IdentityCreditWithdrawal(IdentityCreditWithdrawalTransition::V1(
+                IdentityCreditWithdrawalTransitionV1 {
+                    identity_id: identity,
+                    ..Default::default()
+                },
+            )),
+        ),
+        (
+            "identity credit transfer to addresses",
+            StateTransition::IdentityCreditTransferToAddresses(
+                IdentityCreditTransferToAddressesTransition::V0(
+                    IdentityCreditTransferToAddressesTransitionV0 {
+                        identity_id: identity,
+                        recipient_addresses: BTreeMap::from([(address(3), 100)]),
+                        ..Default::default()
+                    },
+                ),
+            ),
+        ),
+        (
+            "shield from identity",
+            StateTransition::ShieldFromIdentity(ShieldFromIdentityTransition::V0(
+                ShieldFromIdentityTransitionV0 {
+                    identity_id: identity,
+                    amount: 1000,
+                    actions: vec![],
+                    anchor: [0; 32],
+                    proof: vec![],
+                    binding_signature: [0; 64],
+                    nonce: 1,
+                    user_fee_increase: 0,
+                    signature_public_key_id: 0,
+                    signature: Default::default(),
+                },
+            )),
+        ),
+        (
+            "document transfer to the identity",
+            batch(id(1), vec![transfer_document(&contract, 1, identity)]),
+        ),
+    ];
+    for (name, state_transition) in cases {
+        assert!(matches(&filters, &state_transition).is_none(), "{name}");
+    }
+}
+
+#[test]
+fn should_report_identity_and_address_filters_matching_one_transition() {
+    let contract = contract();
+    let identity = id(7);
+    let top_up = &identity_credits(identity)[2].1;
+    let filters = resolve(
+        vec![
+            identity_recipients(&[id(99)]),
+            StateTransitionFilter::Addresses {
+                addresses: vec![address(1)],
+                role: Role::Sender,
+            },
+            identity_recipients(&[identity]),
+        ],
+        &contract,
+    )
+    .unwrap();
+    assert_eq!(
+        matches(&filters, top_up).map(|matched| matched.matched_filters),
+        Some(vec![1, 2])
+    );
+}
+
+#[test]
+fn should_enforce_identity_filter_limits() {
+    let contract = contract();
+    let identities = |count: usize| {
+        identity_recipients(
+            &(0..count)
+                .map(|i| {
+                    let mut bytes = [0u8; 32];
+                    bytes[..8].copy_from_slice(&(i as u64).to_be_bytes());
+                    Identifier::from(bytes)
+                })
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert!(resolve(vec![identities(0)], &contract).is_err());
+    assert!(resolve(vec![identities(MAX_IDENTITIES_PER_FILTER)], &contract).is_ok());
+    assert!(resolve(vec![identities(MAX_IDENTITIES_PER_FILTER + 1)], &contract).is_err());
+}
+
+#[test]
+fn should_round_trip_an_identity_filter_through_its_wire_form() {
+    let filter = identity_recipients(&[id(1), id(2)]);
+    let wire = filter.to_proto().unwrap();
+    let Some(state_transition_filter::Filter::Identities(identities)) = &wire.filter else {
+        panic!("expected an identity filter, got {wire:?}");
+    };
+    assert_eq!(identities.role, ProtoRole::Recipient as i32);
+    assert_eq!(over_the_wire(&filter), filter);
+}
+
+/// Only the recipient side is served; any other role is refused, not read as it, so it can be
+/// given a meaning later.
+#[test]
+fn should_reject_malformed_wire_identity_filters() {
+    let wire = |identity_ids: Vec<Vec<u8>>, role: i32| ProtoStateTransitionFilter {
+        filter: Some(state_transition_filter::Filter::Identities(
+            ProtoIdentityFilter { identity_ids, role },
+        )),
+    };
+    let valid = vec![id(1).to_vec()];
+    assert!(
+        StateTransitionFilter::from_proto(0, wire(valid.clone(), ProtoRole::Recipient as i32))
+            .is_ok()
+    );
+    for role in [ProtoRole::Any as i32, ProtoRole::Sender as i32, 7] {
+        assert!(
+            matches!(
+                StateTransitionFilter::from_proto(3, wire(valid.clone(), role)),
+                Err(SubscriptionFilterError::InvalidFilter { index: 3, .. })
+            ),
+            "role {role}"
+        );
+    }
+    assert!(StateTransitionFilter::from_proto(
+        0,
+        wire(vec![vec![1; 20]], ProtoRole::Recipient as i32)
+    )
+    .is_err());
 }

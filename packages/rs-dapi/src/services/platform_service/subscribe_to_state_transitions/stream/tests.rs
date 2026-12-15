@@ -13,10 +13,15 @@ use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use dash_platform_queries::subscriptions::{Role, StateTransitionFilter};
 use dpp::address_funds::PlatformAddress;
+use dpp::prelude::Identifier;
 use dpp::serialization::PlatformSerializable;
 use dpp::state_transition::StateTransition;
 use dpp::state_transition::address_funds_transfer_transition::AddressFundsTransferTransition;
 use dpp::state_transition::address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0;
+use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
+use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
+use dpp::state_transition::identity_topup_transition::IdentityTopUpTransition;
+use dpp::state_transition::identity_topup_transition::v0::IdentityTopUpTransitionV0;
 use drive_proof_verifier::block_proof::{check_state_transition_match, transaction_hash};
 use futures::FutureExt;
 use std::collections::BTreeMap;
@@ -356,6 +361,65 @@ async fn should_replay_history_then_follow_new_blocks_without_gaps() {
 
     let height = harness.commit(vec![transfer_to(9), transfer_to(7)]);
     expect_match(&mut stream, height, &transfer_to(7)).await;
+    expect_checkpoint(&mut stream, height).await;
+}
+
+/// A serialized credit transfer from identity 1 to identity `recipient`.
+fn credit_transfer_to(recipient: u8) -> Vec<u8> {
+    StateTransition::IdentityCreditTransfer(IdentityCreditTransferTransition::V0(
+        IdentityCreditTransferTransitionV0 {
+            identity_id: Identifier::from([1; 32]),
+            recipient_id: Identifier::from([recipient; 32]),
+            amount: 1000,
+            ..Default::default()
+        },
+    ))
+    .serialize_to_bytes()
+    .unwrap()
+}
+
+/// A serialized top-up of identity `identity` from an asset lock.
+fn top_up_of(identity: u8) -> Vec<u8> {
+    StateTransition::IdentityTopUp(IdentityTopUpTransition::V0(IdentityTopUpTransitionV0 {
+        identity_id: Identifier::from([identity; 32]),
+        ..Default::default()
+    }))
+    .serialize_to_bytes()
+    .unwrap()
+}
+
+#[tokio::test]
+async fn should_replay_and_follow_credits_to_a_watched_identity() {
+    let harness = harness(SubscriptionLimits::default());
+    // Identity 1, also watched, sends every credit transfer: a sender is not matched,
+    // and neither is the top-up of 9 or the address transfer to address 7.
+    harness.commit(vec![credit_transfer_to(9)]);
+    harness.commit(vec![credit_transfer_to(7)]);
+    harness.commit(vec![top_up_of(9), top_up_of(7)]);
+    harness.commit(vec![transfer_to(7)]);
+    let filters = ResolvedFilters::resolve(
+        vec![StateTransitionFilter::IdentityRecipients(vec![
+            Identifier::from([7; 32]),
+            Identifier::from([1; 32]),
+        ])],
+        |_| None,
+        PlatformVersion::latest(),
+    )
+    .unwrap();
+    let mut stream = harness
+        .service
+        .start(harness.service.admit(None).unwrap(), filters, Some(1))
+        .await
+        .unwrap();
+
+    expect_checkpoint(&mut stream, 0).await;
+    expect_match(&mut stream, 2, &credit_transfer_to(7)).await;
+    expect_checkpoint(&mut stream, 2).await;
+    expect_match(&mut stream, 3, &top_up_of(7)).await;
+    expect_checkpoint(&mut stream, 3).await;
+
+    let height = harness.commit(vec![top_up_of(9), credit_transfer_to(7)]);
+    expect_match(&mut stream, height, &credit_transfer_to(7)).await;
     expect_checkpoint(&mut stream, height).await;
 }
 

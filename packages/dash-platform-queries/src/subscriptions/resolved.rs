@@ -1,10 +1,11 @@
 //! Filters validated and bound to their data contracts, and matching.
 
-use super::participants::addresses;
+use super::participants::{addresses, credited_identity};
 use super::{
     check_filter_count, missing_action, DocumentAction, DocumentActionMatch, DocumentFilter, Role,
     StateTransitionFilter, SubscriptionFilterError, MAX_ACTIONS_PER_DOCUMENT_FILTER,
-    MAX_ADDRESSES_PER_FILTER, MAX_CLAUSES_PER_ACTION, MAX_OWNER_IDS_PER_ACTION,
+    MAX_ADDRESSES_PER_FILTER, MAX_CLAUSES_PER_ACTION, MAX_IDENTITIES_PER_FILTER,
+    MAX_OWNER_IDS_PER_ACTION,
 };
 use dpp::address_funds::PlatformAddress;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
@@ -52,6 +53,7 @@ enum ResolvedFilter {
         addresses: BTreeSet<PlatformAddress>,
         role: Role,
     },
+    IdentityRecipients(BTreeSet<Identifier>),
 }
 
 #[derive(Debug, Clone)]
@@ -118,6 +120,8 @@ impl ResolvedFilters {
                     .get_or_insert_with(|| addresses(state_transition))
                     .iter()
                     .any(|(address, side)| role.admits(*side) && watched.contains(address)),
+                ResolvedFilter::IdentityRecipients(watched) => credited_identity(state_transition)
+                    .is_some_and(|identity| watched.contains(&identity)),
                 ResolvedFilter::Documents(filter) => {
                     let StateTransition::Batch(batch) = state_transition else {
                         continue;
@@ -228,6 +232,15 @@ fn resolve_filter(
                 addresses: addresses.into_iter().collect(),
                 role,
             }
+        }
+        StateTransitionFilter::IdentityRecipients(identity_ids) => {
+            if identity_ids.is_empty() || identity_ids.len() > MAX_IDENTITIES_PER_FILTER {
+                return Err(invalid(format!(
+                    "an identity filter takes 1 to {MAX_IDENTITIES_PER_FILTER} identities, got {}",
+                    identity_ids.len()
+                )));
+            }
+            ResolvedFilter::IdentityRecipients(identity_ids.into_iter().collect())
         }
     })
 }

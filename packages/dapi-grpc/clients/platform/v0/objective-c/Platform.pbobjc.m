@@ -605,6 +605,7 @@ GPBObjCClassDeclaration(SubscribeToStateTransitionsRequest_AddressFilter);
 GPBObjCClassDeclaration(SubscribeToStateTransitionsRequest_DocumentFilter);
 GPBObjCClassDeclaration(SubscribeToStateTransitionsRequest_DocumentFilter_ActionMatch);
 GPBObjCClassDeclaration(SubscribeToStateTransitionsRequest_DocumentFilter_PriceClause);
+GPBObjCClassDeclaration(SubscribeToStateTransitionsRequest_IdentityFilter);
 GPBObjCClassDeclaration(SubscribeToStateTransitionsRequest_StateTransitionFilter);
 GPBObjCClassDeclaration(SubscribeToStateTransitionsRequest_SubscribeToStateTransitionsRequestV0);
 GPBObjCClassDeclaration(SubscribeToStateTransitionsResponse);
@@ -40791,6 +40792,75 @@ void SetSubscribeToStateTransitionsRequest_AddressFilter_Role_RawValue(Subscribe
   GPBSetMessageRawEnumField(message, field, value);
 }
 
+#pragma mark - SubscribeToStateTransitionsRequest_IdentityFilter
+
+@implementation SubscribeToStateTransitionsRequest_IdentityFilter
+
+@dynamic identityIdsArray, identityIdsArray_Count;
+@dynamic role;
+
+typedef struct SubscribeToStateTransitionsRequest_IdentityFilter__storage_ {
+  uint32_t _has_storage_[1];
+  SubscribeToStateTransitionsRequest_Role role;
+  NSMutableArray *identityIdsArray;
+} SubscribeToStateTransitionsRequest_IdentityFilter__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "identityIdsArray",
+        .dataTypeSpecific.clazz = Nil,
+        .number = SubscribeToStateTransitionsRequest_IdentityFilter_FieldNumber_IdentityIdsArray,
+        .hasIndex = GPBNoHasBit,
+        .offset = (uint32_t)offsetof(SubscribeToStateTransitionsRequest_IdentityFilter__storage_, identityIdsArray),
+        .flags = GPBFieldRepeated,
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "role",
+        .dataTypeSpecific.enumDescFunc = SubscribeToStateTransitionsRequest_Role_EnumDescriptor,
+        .number = SubscribeToStateTransitionsRequest_IdentityFilter_FieldNumber_Role,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(SubscribeToStateTransitionsRequest_IdentityFilter__storage_, role),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldHasEnumDescriptor | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeEnum,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[SubscribeToStateTransitionsRequest_IdentityFilter class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(SubscribeToStateTransitionsRequest_IdentityFilter__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(SubscribeToStateTransitionsRequest)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+int32_t SubscribeToStateTransitionsRequest_IdentityFilter_Role_RawValue(SubscribeToStateTransitionsRequest_IdentityFilter *message) {
+  GPBDescriptor *descriptor = [SubscribeToStateTransitionsRequest_IdentityFilter descriptor];
+  GPBFieldDescriptor *field = [descriptor fieldWithNumber:SubscribeToStateTransitionsRequest_IdentityFilter_FieldNumber_Role];
+  return GPBGetMessageRawEnumField(message, field);
+}
+
+void SetSubscribeToStateTransitionsRequest_IdentityFilter_Role_RawValue(SubscribeToStateTransitionsRequest_IdentityFilter *message, int32_t value) {
+  GPBDescriptor *descriptor = [SubscribeToStateTransitionsRequest_IdentityFilter descriptor];
+  GPBFieldDescriptor *field = [descriptor fieldWithNumber:SubscribeToStateTransitionsRequest_IdentityFilter_FieldNumber_Role];
+  GPBSetMessageRawEnumField(message, field, value);
+}
+
 #pragma mark - SubscribeToStateTransitionsRequest_StateTransitionFilter
 
 @implementation SubscribeToStateTransitionsRequest_StateTransitionFilter
@@ -40798,11 +40868,13 @@ void SetSubscribeToStateTransitionsRequest_AddressFilter_Role_RawValue(Subscribe
 @dynamic filterOneOfCase;
 @dynamic documents;
 @dynamic addresses;
+@dynamic identities;
 
 typedef struct SubscribeToStateTransitionsRequest_StateTransitionFilter__storage_ {
   uint32_t _has_storage_[2];
   SubscribeToStateTransitionsRequest_DocumentFilter *documents;
   SubscribeToStateTransitionsRequest_AddressFilter *addresses;
+  SubscribeToStateTransitionsRequest_IdentityFilter *identities;
 } SubscribeToStateTransitionsRequest_StateTransitionFilter__storage_;
 
 // This method is threadsafe because it is initially called
@@ -40826,6 +40898,15 @@ typedef struct SubscribeToStateTransitionsRequest_StateTransitionFilter__storage
         .number = SubscribeToStateTransitionsRequest_StateTransitionFilter_FieldNumber_Addresses,
         .hasIndex = -1,
         .offset = (uint32_t)offsetof(SubscribeToStateTransitionsRequest_StateTransitionFilter__storage_, addresses),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "identities",
+        .dataTypeSpecific.clazz = GPBObjCClass(SubscribeToStateTransitionsRequest_IdentityFilter),
+        .number = SubscribeToStateTransitionsRequest_StateTransitionFilter_FieldNumber_Identities,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(SubscribeToStateTransitionsRequest_StateTransitionFilter__storage_, identities),
         .flags = GPBFieldOptional,
         .dataType = GPBDataTypeMessage,
       },

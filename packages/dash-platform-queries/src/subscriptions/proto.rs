@@ -55,6 +55,12 @@ impl StateTransitionFilter {
                     role: role_to_proto(*role) as i32,
                 })
             }
+            StateTransitionFilter::IdentityRecipients(identity_ids) => {
+                state_transition_filter::Filter::Identities(proto::IdentityFilter {
+                    identity_ids: identity_ids.iter().map(Identifier::to_vec).collect(),
+                    role: proto::Role::Recipient as i32,
+                })
+            }
         };
         Ok(proto::StateTransitionFilter {
             filter: Some(filter),
@@ -86,6 +92,9 @@ impl StateTransitionFilter {
                         .collect::<Result<_, _>>()?,
                     role: role_from_proto(filter.role).map_err(invalid)?,
                 }
+            }
+            state_transition_filter::Filter::Identities(filter) => {
+                identity_recipients_from_proto(filter).map_err(invalid)?
             }
         })
     }
@@ -250,6 +259,28 @@ fn refuse_window_selection(operator: i32) -> Result<(), String> {
 fn identifier(bytes: &[u8]) -> Result<Identifier, String> {
     Identifier::from_bytes(bytes)
         .map_err(|_| format!("expected a 32-byte identifier, got {} bytes", bytes.len()))
+}
+
+/// An identity filter serves the recipient side only; the others are refused rather than read
+/// as it, so they can be given a meaning later.
+fn identity_recipients_from_proto(
+    filter: proto::IdentityFilter,
+) -> Result<StateTransitionFilter, String> {
+    match role_from_proto(filter.role)? {
+        Role::Recipient => {}
+        role @ (Role::Any | Role::Sender) => {
+            return Err(format!(
+                "an identity filter takes the role RECIPIENT only, got {role:?}"
+            ))
+        }
+    }
+    Ok(StateTransitionFilter::IdentityRecipients(
+        filter
+            .identity_ids
+            .iter()
+            .map(|bytes| identifier(bytes))
+            .collect::<Result<_, _>>()?,
+    ))
 }
 
 fn role_to_proto(role: Role) -> proto::Role {

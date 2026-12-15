@@ -29,6 +29,10 @@ filters, block by block, from a chosen height onward.
     (an address it names as an output or change output; it is credited what execution leaves
     for it, which can be nothing: a shield from an asset lock names where its surplus goes and
     may leave none)
+  - `identities`: up to 64 identity ids (32 bytes each) and a `role`, which must be
+    `RECIPIENT`: an existing identity the transition credits and that did not sign it. That is
+    the recipient of an identity credit transfer, and the identity of a top-up from an asset
+    lock, from addresses or from the shielded pool. Other roles are refused.
 - `fromBlockHeight`: first height to scan (inclusive); unset to start after the current tip.
   At most 50,000 blocks behind or 1,000 ahead of the node's tip. A node asked for a height
   above the block after its tip scans from that block: a checkpoint says every height up to it
@@ -94,6 +98,10 @@ Filters are evaluated against what a transition itself names, so:
   known, so a query's result set cannot be maintained from transitions alone: track the ids of
   matching documents and subscribe to them by `$id`;
 - shielded senders and recipients are not public;
+- an identity filter sees only credits a transition names an identity for: the proceeds of a
+  document or token sale credit a seller the transition does not name, and a creation credits
+  an identity that did not exist before. Only a credit transfer says exactly what it credits:
+  a top-up does not carry its fee, nor, from an asset lock, what is left of the lock;
 - a transition that failed is never delivered, even one that was charged for. Such a transition
   can still change the balance of an address it names: the fee taken from an address input, or
   the address credited when an identity cannot be created from the shielded pool. A wallet

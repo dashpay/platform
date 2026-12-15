@@ -30,6 +30,8 @@ pub use resolved::{FilterMatch, ResolvedFilters};
 pub const MAX_FILTERS: usize = 16;
 /// Most addresses one address filter may watch.
 pub const MAX_ADDRESSES_PER_FILTER: usize = 256;
+/// Most identities one identity filter may watch.
+pub const MAX_IDENTITIES_PER_FILTER: usize = 64;
 /// Most owner ids (transfer recipients or buyers) one action match may list.
 pub const MAX_OWNER_IDS_PER_ACTION: usize = 64;
 /// Most action matches one document filter may carry.
@@ -224,6 +226,11 @@ pub enum StateTransitionFilter {
         /// The side they must be on.
         role: Role,
     },
+    /// Transitions that credit one of these identities: an existing identity the transition
+    /// credits and that did not sign it. That is the recipient of an identity credit transfer,
+    /// and the identity of a top-up from an asset lock, from addresses or from the shielded
+    /// pool.
+    IdentityRecipients(Vec<Identifier>),
 }
 
 impl StateTransitionFilter {
@@ -231,7 +238,8 @@ impl StateTransitionFilter {
     pub fn document_data_contract_id(&self) -> Option<Identifier> {
         match self {
             StateTransitionFilter::Documents(filter) => Some(filter.data_contract_id),
-            StateTransitionFilter::Addresses { .. } => None,
+            StateTransitionFilter::Addresses { .. }
+            | StateTransitionFilter::IdentityRecipients(_) => None,
         }
     }
 }
