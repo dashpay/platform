@@ -1,6 +1,6 @@
-//! The key exchange book of an identity (V026): its cursor per bucket and the
-//! exchanges it opened, stored, restored by `load()` onto the identity, and
-//! gone with the identity.
+//! The key exchange book of an identity (V026): its cursor per bucket, the
+//! exchanges it opened and what it read under them, stored, restored by
+//! `load()` onto the identity, and gone with the identity.
 
 use crate::common;
 
@@ -8,14 +8,18 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use common::{ensure_wallet_meta, fresh_persister, store_and_flush, wid};
+use dash_sdk::platform::dashpay::PrivateContactRequestV2;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::prelude::Identifier;
 use platform_wallet::changeset::{
-    IdentityChangeSet, IdentityEntry, KeyExchangeChangeSet, KeyExchangeCursorEntry,
-    KeyExchangeRecord, KeyExchangeRewrap, PlatformWalletChangeSet, PlatformWalletPersistence,
+    ExchangeDocumentCursorEntry, IdentityChangeSet, IdentityEntry, KeyExchangeChangeSet,
+    KeyExchangeChannelCounterEntry, KeyExchangeCursorEntry, KeyExchangeReadToEntry,
+    KeyExchangeRecord, KeyExchangeRewrap, KeyExchangeTagKeyEntry, PlatformWalletChangeSet,
+    PlatformWalletPersistence, PrivateContactRequestV2Record,
 };
 use platform_wallet::wallet::identity::{
-    IdentityStatus, KeyExchangeBook, StoredKeyExchange, WrappedKeyExchangeSecret,
+    ExchangeWriter, IdentityStatus, KeyExchangeBook, PrivateContactRequestV2Contents,
+    StoredKeyExchange, StoredPrivateContactRequestV2, WrappedKeyExchangeSecret,
 };
 use platform_wallet::wallet::platform_wallet::WalletId;
 use platform_wallet_storage::{SqlitePersister, SqlitePersisterConfig};
@@ -288,4 +292,193 @@ fn should_refuse_a_book_for_an_identity_of_another_wallet() {
         stored.is_err() || persister.flush(w).is_err(),
         "a cursor of another wallet's identity must not be written"
     );
+}
+
+/// What an identity read under an exchange: the height its exchanges are read
+/// to, a tag key per writer, a counter, a cursor and the requests it opened,
+/// one a request and one rejected. Stored twice, the furthest height, counter
+/// and cursor and the first tag key and request stay; restored on a reopen;
+/// gone with the identity.
+#[test]
+fn should_restore_what_was_read_under_an_exchange_and_remove_it_with_the_identity() {
+    let (persister, _tmp, path) = fresh_persister();
+    let w = wid(0x67);
+    ensure_wallet_meta(&persister, &w);
+    let owner = Identifier::from([0x0A; 32]);
+    let other = Identifier::from([0x0B; 32]);
+    let contract_id = Identifier::from([0x0C; 32]);
+    let type_name = "privateContactRequestV2";
+    store_identity(&persister, w, identity(owner, w, 0));
+    store_book(
+        &persister,
+        w,
+        owner,
+        &[(0x6C, 4)],
+        vec![exchange(other, owner, 0xE1)],
+    );
+    let writer = |writer_id| ExchangeWriter {
+        initiator_id: other,
+        exchange_id: [0xE1; 32],
+        contract_id,
+        document_type_name: type_name.to_string(),
+        writer_id,
+    };
+    let request = |position, writer_id, contents| PrivateContactRequestV2Record {
+        owner_id: owner,
+        request: StoredPrivateContactRequestV2 {
+            bucket: 0x6C,
+            position,
+            initiator_id: other,
+            exchange_id: [0xE1; 32],
+            writer_id,
+            counter: position,
+            block_height: 950 + position,
+            block_time_ms: 1_700_000_000_000,
+            contents,
+            entry_hash: [0xA0 + position as u8; 32],
+        },
+    };
+    let received = request(
+        0,
+        other,
+        PrivateContactRequestV2Contents::Request(PrivateContactRequestV2 {
+            account_reference: 0x8000_0007,
+            address_roots: std::array::from_fn(|index| [index as u8; 32]),
+            account_label: Some("savings".to_string()),
+            auto_accept_proof: Some(vec![0x01; 38]),
+            shielded_address: Some([0x43; 43]),
+        }),
+    );
+    let sent = request(
+        1,
+        owner,
+        PrivateContactRequestV2Contents::Request(PrivateContactRequestV2 {
+            account_reference: 1,
+            address_roots: [[0x99; 32]; 16],
+            account_label: None,
+            auto_accept_proof: None,
+            shielded_address: None,
+        }),
+    );
+    let rejected = request(
+        2,
+        other,
+        PrivateContactRequestV2Contents::Rejected("not a request".to_string()),
+    );
+    let read = |height, tag_byte, highest_opened, next_position, requests| KeyExchangeChangeSet {
+        exchanges_read_to: vec![KeyExchangeReadToEntry {
+            identity_id: owner,
+            height,
+        }],
+        tag_keys: [owner, other]
+            .into_iter()
+            .map(|writer_id| KeyExchangeTagKeyEntry {
+                owner_id: owner,
+                writer: writer(writer_id),
+                tag_key: [tag_byte; 32],
+            })
+            .collect(),
+        channel_counters: vec![KeyExchangeChannelCounterEntry {
+            owner_id: owner,
+            writer: writer(other),
+            bucket: 0x6C,
+            highest_opened,
+        }],
+        document_cursors: vec![ExchangeDocumentCursorEntry {
+            owner_id: owner,
+            contract_id,
+            document_type_name: type_name.to_string(),
+            bucket: 0x6C,
+            next_position,
+        }],
+        private_contact_requests_v2: requests,
+        ..Default::default()
+    };
+    for changeset in [
+        read(
+            700,
+            0xF1,
+            3,
+            9,
+            vec![received.clone(), sent.clone(), rejected.clone()],
+        ),
+        // A staler peer: lower values, other tag keys, another request at a kept position
+        read(
+            500,
+            0xF2,
+            1,
+            4,
+            vec![request(
+                0,
+                other,
+                PrivateContactRequestV2Contents::Rejected("other".to_string()),
+            )],
+        ),
+    ] {
+        store_and_flush(
+            &persister,
+            w,
+            PlatformWalletChangeSet {
+                key_exchanges: Some(changeset),
+                ..Default::default()
+            },
+        );
+    }
+    drop(persister);
+
+    let books = reload(&path, &w);
+    let book = books.get(&owner).expect("the identity comes back");
+    assert_eq!(book.exchanges_read_to(), Some(700));
+    for writer_id in [owner, other] {
+        assert_eq!(book.tag_key(&writer(writer_id)), Some(&[0xF1; 32]));
+    }
+    assert_eq!(book.highest_opened(&writer(other), 0x6C), Some(3));
+    assert_eq!(book.highest_opened(&writer(owner), 0x6C), None);
+    assert_eq!(
+        book.document_next_position(&contract_id, type_name, 0x6C),
+        9
+    );
+    assert_eq!(
+        book.document_next_position(&contract_id, type_name, 0x6D),
+        0
+    );
+    assert_eq!(
+        book.private_contact_requests_v2()
+            .values()
+            .cloned()
+            .collect::<Vec<_>>(),
+        vec![received.request, sent.request, rejected.request]
+    );
+
+    let persister =
+        SqlitePersister::open(SqlitePersisterConfig::new(&path)).expect("reopen persister");
+    let mut removal = IdentityChangeSet::default();
+    removal.removed.insert(owner);
+    persister
+        .store(
+            w,
+            PlatformWalletChangeSet {
+                identities: Some(removal),
+                ..Default::default()
+            },
+        )
+        .expect("remove the identity");
+    persister.flush(w).expect("flush");
+    let conn = persister.lock_conn_for_test();
+    for (table, column) in [
+        ("key_exchange_read_heights", "identity_id"),
+        ("key_exchange_tag_keys", "owner_id"),
+        ("key_exchange_channel_counters", "owner_id"),
+        ("exchange_document_cursors", "owner_id"),
+        ("private_contact_requests_v2", "owner_id"),
+    ] {
+        let rows: i64 = conn
+            .query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE {column} = ?1"),
+                params![owner.as_slice()],
+                |row| row.get(0),
+            )
+            .expect("count");
+        assert_eq!(rows, 0, "{table} keeps no row of a removed identity");
+    }
 }

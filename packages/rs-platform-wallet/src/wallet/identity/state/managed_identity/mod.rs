@@ -12,7 +12,9 @@ pub use dashpay::{DashPayState, PrivateContact};
 pub(crate) use identity_ops::with_raised_limits;
 pub(crate) use key_exchanges::BookIncarnation;
 pub use key_exchanges::{
-    KeyExchangeBook, StoredKeyExchange, WrappedKeyExchangeSecret, WRAPPED_KEY_EXCHANGE_SECRET_LEN,
+    ExchangeWriter, KeyExchangeBook, KeyExchangeDocumentsRestore, PrivateContactRequestV2Contents,
+    StoredKeyExchange, StoredPrivateContactRequestV2, WrappedKeyExchangeSecret,
+    WRAPPED_KEY_EXCHANGE_SECRET_LEN,
 };
 
 pub use crate::wallet::identity::types::block_time::{self, BlockTime};
