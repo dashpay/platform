@@ -15,7 +15,6 @@ use dpp::identity::identity_nonce::IDENTITY_NONCE_VALUE_FILTER;
 use dpp::shielded::TokenClaimToPoolBundle;
 use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
 use dpp::tokens::calculate_token_id;
-use platform_version::version::mocks::v7_test::TEST_PLATFORM_V7;
 use platform_version::version::PlatformVersion;
 
 #[tokio::test]
@@ -226,32 +225,17 @@ async fn exercise_claim(
     for nullifier in &nullifiers {
         assert!(!nullifier_is_spent(&platform, token_id, nullifier));
     }
-    // Replay the identical signed bytes through the authorization processor before committing
-    // the network processor's transaction. Both see the same pre-claim distribution.
-    let mock_result = (platform_version.protocol_version
-        == PlatformVersion::latest().protocol_version)
-        .then(|| {
-            let mut state = platform.state.load().as_ref().clone();
-            state.set_current_protocol_version_in_consensus(TEST_PLATFORM_V7.protocol_version);
-            let transaction = platform.drive.grove.start_transaction();
-            platform
-                .platform
-                .process_raw_state_transitions(
-                    &[transition.serialize_to_bytes().unwrap()],
-                    &state,
-                    &BlockInfo::default(),
-                    &transaction,
-                    &TEST_PLATFORM_V7,
-                    false,
-                    None,
-                )
-                .unwrap()
-                .into_execution_results()
-        });
-    let result = process(&platform, &transition);
-    if let Some(mock) = mock_result {
-        assert_eq!(&mock, result.execution_results());
+    if platform_version.protocol_version == PlatformVersion::latest().protocol_version {
+        let expected = if stale {
+            Some(40727)
+        } else if invalid_proof {
+            Some(40902)
+        } else {
+            None
+        };
+        assert_batch_outcome(&platform, &transition, expected);
     }
+    let result = process(&platform, &transition);
     let results = result.execution_results();
     let minted = if inactive {
         assert_matches!(

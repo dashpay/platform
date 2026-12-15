@@ -278,8 +278,9 @@ fn assert_refused_witness(result: &StateTransitionExecutionResult) {
 }
 
 /// Every form of address witness, valid and tampered, spent through address funds transfers:
-/// P2PKH; P2SH 2-of-3 signed by each pair of its keys and by all three, which the walk of the
-/// script charges two, three, three and three ECDSA verifications; P2PQKH carrying a composite
+/// P2PKH; P2SH 2-of-3 signed by each pair of its keys, which the walk of the script charges two,
+/// three and three ECDSA verifications, and by all three, which protocol version 16 refuses as
+/// more signatures than the threshold; P2PQKH carrying a composite
 /// key; P2PQKH asking to have its key stored, then spending with the stored key, and spending
 /// with a key that was never stored; P2PQSH signed by its second and third keys; and a transfer
 /// with no witness for its input. Alike under both generations, check tx, fees and state roots
@@ -336,10 +337,10 @@ async fn should_process_every_form_of_address_witness_alike_under_both_generatio
         without_witness,
         transfer(signer, addresses.p2pqkh_never_stored, 1).await,
     ]);
-    for valid in [0, 2, 3, 4, 5, 7, 9, 10] {
+    for valid in [0, 2, 3, 4, 7, 9, 10] {
         assert_successful(&results[valid]);
     }
-    for refused in [1, 6, 8, 11, 12, 13] {
+    for refused in [1, 5, 6, 8, 11, 12, 13] {
         assert_refused_witness(&results[refused]);
     }
 

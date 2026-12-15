@@ -244,11 +244,26 @@ bucket sets before fetching them.
    V1 pages only where the count has grown. A page proof can include a
    compacted chunk even when there are no new entries. Check the returned
    bucket and positions and process each verified page before advancing the
-   cursor. The service can see which pages the wallet requests.
+   cursor. The service can see which pages the wallet requests. A recipient
+   reads its own identity whole, to try each of its keys before it can open
+   an entry. Once an entry is open, the reader checks it against only the
+   keys the entry names of its two identities, proved, never the other
+   party's whole identity.
 3. On restore, use a verified starting position at the identity's creation
    if available. Otherwise start at position zero. Never skip history based
    only on a hint from a server. The sender must be able to recover outgoing
    entries even when no contact list survives.
+
+### What the serving node learns
+
+The chain does not record who is party to an exchange. The node that serves
+a wallet's reads can learn it. A page request names its bucket, and a wallet
+asks only for the buckets of its own row and column. To check an entry, the
+wallet then fetches the keys the entry names of its two identities, so that
+node can link the entry to both parties. Proofs stop a node from changing
+what it returns. They do not hide what the wallet asks for. This protocol and
+the SDK provide no way to hide these reads; a wallet that must hide its
+contacts reads through a node it trusts.
 
 ## Application keys
 
@@ -273,3 +288,186 @@ symmetric key alone cannot prove which party wrote a message. Keep any
 exchange identifier inside the application's authenticated ciphertext.
 Publishing it would let observers link uses of the same exchange. These
 client conventions require independent cryptographic review before deployment.
+
+## Private documents through an exchange
+
+Two identities that share an exchange write each other private documents of
+any private type under its application keys. This is version 2 of the private
+document envelope. No identity key is used per entry, and one exchange serves a
+pair in both directions and for every contract and type: the application key
+takes the contract, the type and the writer. The `dash-sdk` module
+`private_document_exchange` seals and reads these entries. It takes the
+exchange's secret from the caller, never a private key, and its reader scans
+with tag keys alone, taking the secret only to open an entry that matched.
+
+### Entry layout, version 2
+
+An entry of a private type whose `entrySize` is `E` bytes is
+
+| Offset | Length | Field |
+| --- | --- | --- |
+| 0 | 16 | `tag`, in clear |
+| 16 | 16 | `salt`, in clear, 16 fresh random bytes |
+| 32 | `E - 32` | ChaCha20-Poly1305(`k`, nonce 0, `aad`, plaintext), with its 16-byte tag |
+
+```text
+use     = the application key above, for the document's contract, type and writer
+tag_key = H("Dash/PrivDoc/v2/tag-key" || use)
+tag     = H("Dash/PrivDoc/v2/tag" || tag_key || u8(bucket) || u64le(counter))[..16]
+k       = H("Dash/PrivDoc/v2/key" || use || u8(bucket) || u64le(counter) || salt)
+aad     = "Dash/PrivDoc/v2" || u8(bucket) || tag || salt
+```
+
+`bucket` is the bucket of the type's store the entry is appended to, 0 for a
+type without buckets. `counter` is the writer's in that bucket: one per entry
+it writes under that application key to that bucket, from 0. Each bucket is a
+sequence of its own, so a reader can read a type's buckets one at a time, in
+any order, and one writer's tags in two buckets have nothing in common. The
+plaintext, `E - 48` bytes, is a version
+byte `2`, the payload length as a two-byte little-endian integer, the payload
+(the type's properties, encoded as version 1 encodes them) and zero padding.
+The overhead is 51 bytes: an entry of `E` bytes holds a payload of up to
+`E - 51`.
+
+The application key binds the exchange, the contract, the type and the
+writer; the bucket and the counter are bound through the tag and `k`; the
+authentication
+covers the clear tag, salt and bucket and the whole plaintext. A reader
+rejects a version other than `2`, a payload length past the plaintext, and
+nonzero padding. An entry copied to another bucket, type, contract or
+exchange does not open.
+
+### Reading
+
+The tag key recognises entries and opens none. Whoever holds it can tell which
+entries are that writer's, under that exchange, contract and type, and can
+compute the tags of its later ones. It cannot open them, cannot write one that
+opens, and cannot give back the application key or the exchange's secret,
+since SHA-256 is one-way. So a wallet keeps each channel's tag key with its
+ordinary data, builds the expected tags from it, and takes the exchange's
+secret out of its secure store only for an entry whose tag matches.
+
+A reader recognises an entry by its tag, with no trial decryption. It takes a
+bucket's entries in append order and opens each match before matching the
+entries after it, since only an opened entry moves the counters it expects;
+a reader that matches ahead matches those entries again once the pending
+matches are opened. A match is judged as the reader stands when it is opened:
+one whose counter has left the range by then is passed over, as a fresh match
+of it would be. A match whose exchange's secret is out of reach (a locked
+device) holds the bucket's cursor at it. For each
+writer it follows under each exchange in each bucket it reads (a channel), it
+keeps the tags of the counters it expects:
+
+- 32 counters past the highest it has opened from that writer
+  (`PRIVATE_DOCUMENT_EXCHANGE_LOOKAHEAD`), and counters 0 to 31 before it has
+  opened any. This is part of the convention: writers and readers must agree
+  on it.
+- 32 counters up to and including the highest it has opened
+  (`PRIVATE_DOCUMENT_EXCHANGE_TRAILING`), whether opened already or not.
+
+A counter moves only on an entry that authenticates. An entry whose first 16
+bytes copy an expected tag but that does not open changes nothing: the tag
+stays expected, and the entry is tried as version 1 or passed over. A tag
+stays expected after it is matched, while its counter is in range, so a second
+entry under one counter opens too, before or after the range has moved past
+it. An entry outside the range is not recognised.
+
+An entry that does not open is not the reader's and is passed over, never an
+error; only a local failure is one. Neither version has an explicit version
+marker in clear, so version 1 and version 2 entries can share a store. Their
+wire formats are not guaranteed to be indistinguishable to an observer. A
+reader tries version 2 by the tag, and version 1 only for identities that
+still hold the keys it needs.
+
+Anyone can copy an entry's bytes and append them again. A copy in the same
+bucket authenticates, so a reader ignores an entry byte-identical to one it
+has already opened from that bucket. A copy in another bucket does not
+authenticate. A reader knows the entries it opened only while it runs: one
+restored from a channel's highest counter reads each bucket on from its
+cursor, so it is not handed an entry it read before, and keeps what it reads
+by the entry's bucket and position, so a page read twice changes nothing.
+
+A reader judges an entry only once it has read every exchange appended up to
+the entry's block. Its exchanges are read to height `H`, the lowest height to
+which all the `keyExchange` buckets it reads (its column and its row) are
+read: a bucket is read to the height its count was proved at once the cursor
+reaches that count, and to the block before an entry the cursor stopped at.
+In each bucket of the type's store, the reader handles entries appended at or
+below `H`, and its cursor stops at the first entry above it, which it reads
+again once `H` has moved. Since writers seal only under exchanges proved
+appended, an entry at or below `H` that no exchange opens is not the reader's,
+and no unmatched entry is kept for a later exchange. A bucket of exchanges that
+is held back (a key the wallet cannot use while locked, a proof from before
+the entry, a failed read) holds `H`, and so the documents, back with it.
+
+### Writing
+
+Read the bucket you write to, to the current height, first, and take the
+highest counter seen there from your identity under that application key plus
+one, or 0. A writer reads only that bucket, not the type's other buckets.
+Use a fresh salt for every entry, a retry included. Write under an exchange
+only once a proof shows it appended: an entry appended in a block before its
+exchange's may be passed over by a reader that judged it before reading that
+exchange.
+
+Two devices of one identity that write at once can take the same counter.
+The salts keep each key to one use, so nothing is exposed, but the two
+entries carry the same clear tag, which shows anyone that they belong
+together. Nothing in either links them to an identity or to other entries.
+The rule above avoids it. A writer that skips counters loses its later
+entries for a reader until the reader opens one closer, so a writer never
+takes more than the highest seen plus one.
+
+### Choosing the bucket
+
+A bucketed type may define its own routing. The recommended default for a
+type read through exchanges: every entry written under an exchange, by
+either party, goes to the exchange's own bucket reduced to the type's bucket
+count `B`.
+
+```text
+bucket = exchange_bucket mod B      (exchange_bucket = (row << 4) | column)
+```
+
+Both parties know the exchange's bucket: the initiator wrote the exchange
+there and the recipient read it there. So each writer's entries under an
+exchange form one channel in one bucket, and a reader expects their tags in
+that bucket alone. For a type of 256 buckets, a reader finds the entries
+written to it and by it in the 31 buckets it already reads for exchanges
+(its column and its row), and the serving node learns nothing new from those
+reads. For another count, a reader reads its 31 buckets reduced the same way;
+for 16 buckets or fewer that is every bucket of the type. The bucket depends
+on the recipient's column alone only when `B` divides 16 (1, 2, 4, 8 or 16):
+with 10 buckets, row 1 and column 2 (exchange bucket 18) give bucket 8, not
+2, so always compute it with the formula. The entries of a pair sit in the bucket of their
+exchange, which the timing of the two already shows.
+
+### What an exchange does not protect
+
+There is no forward secrecy. Whoever learns an exchange's secret reads every
+document keyed by it, past and future, of every contract and type. Writing a
+new exchange is the remedy, and when to rotate is the wallet's policy: when the
+recipient's key the exchange was written to is disabled or expires, when a
+compromise is suspected, or by its own schedule. Documents keyed by the old
+exchange stay readable to both parties.
+
+### Vectors
+
+Both use a shared secret of 32 × `0x11`, its exchange ID, a contract ID of
+32 × `0x77` and a writer ID of 32 × `0x22`.
+
+| Input | Type without buckets | Bucketed type |
+| --- | --- | --- |
+| Document type | `note` | `mail` |
+| Counter | 0 | 5 |
+| Salt | 16 × `0x33` | 16 × `0x44` |
+| Bucket | 0 | 108 |
+| Entry size | 128 | 384 |
+| Payload | `hello` (5 bytes) | 290 × `0x55` |
+
+| Output | Type without buckets | Bucketed type |
+| --- | --- | --- |
+| Application key | `1d116486e5d802e911b7ede2b2cfc627ccfd6d22e5f72d0873c72b559bb2c232` | `93c71336d62caa428941dc4228b4d5883f5c094d4c7f3189e016cfe4fec8158e` |
+| Tag key | `097f8c3d0a9979fd268826d338e8a0debe7165b889826f57652ff134a3860475` | `d14d5668b0845842ddbaeb2e711017d6d06442a828910ead062d1938a0c64fec` |
+| Tag | `645db5e075530067d4f8d9f545082b27` | `744054a5685f964461535b221eee08ad` |
+| SHA-256 of the entry | `3b2c083d409f20cf1a41ee4df91ef3daf9303d2ea57ac8d499a233d0e5e18cc0` | `e8cb6cd233f1c2e2926cb26e73a679279f5f5b8bf66f542e574fcb8459d7ff91` |

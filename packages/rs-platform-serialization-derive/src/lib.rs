@@ -6,6 +6,7 @@ mod deserialize_enum;
 mod deserialize_struct;
 mod serialize_enum;
 mod serialize_struct;
+mod split;
 
 extern crate proc_macro;
 
@@ -477,9 +478,27 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
 /// On variants, `#[platform_split]` delegates to another split enum and
 /// `#[platform_split(fields)]` wraps a split struct. An unmarked variant
 /// keeps its signable encoding and decoder.
+/// For types encoded directly inside another value, use `#[platform_split(nested)]`
+/// on a field (including an Option or Box) and `#[platform_split(embedded)]` on
+/// an enum. Embedded variants recurse unless marked `whole` (ordinary bincode)
+/// or `legacy_only` (refused in both directions).
 #[proc_macro_derive(PlatformSplitContent, attributes(platform_split))]
 pub fn derive_platform_split_content(input: TokenStream) -> TokenStream {
     let mut input = parse_macro_input!(input as DeriveInput);
+    if let Some(attr) = input
+        .attrs
+        .iter()
+        .find(|a| a.path().is_ident("platform_split"))
+    {
+        if !attr.parse_args::<Ident>().is_ok_and(|id| id == "embedded") {
+            return syn::Error::new_spanned(attr, "expected embedded")
+                .to_compile_error()
+                .into();
+        }
+        return split::embedded_enum(&input)
+            .unwrap_or_else(|e| e.into_compile_error())
+            .into();
+    }
     if let Err(error) = prepare_split_content(&mut input) {
         return error.to_compile_error().into();
     }
@@ -498,6 +517,7 @@ fn prepare_split_content(input: &mut DeriveInput) -> syn::Result<()> {
                     .filter(|a| a.path().is_ident("platform_split"))
                 {
                     *attr = match attr.parse_args::<Meta>()? {
+                        Meta::Path(path) if path.is_ident("nested") => continue,
                         Meta::Path(path) if path.is_ident("witness") => {
                             syn::parse_quote!(#[platform_signable(exclude_from_sig_hash)])
                         }
@@ -518,7 +538,12 @@ fn prepare_split_content(input: &mut DeriveInput) -> syn::Result<()> {
                             }
                             syn::parse_quote!(#[platform_signable(#item)])
                         }
-                        _ => return Err(syn::Error::new_spanned(attr, "expected witness or into")),
+                        _ => {
+                            return Err(syn::Error::new_spanned(
+                                attr,
+                                "expected witness, nested or into",
+                            ))
+                        }
                     };
                 }
             }
@@ -642,6 +667,29 @@ fn derive_content(input: DeriveInput, split: bool) -> TokenStream {
                 let ident = &field.ident;
                 let ty = &field.ty;
                 let decode_as = decode_as_type(field);
+                if split
+                    && field
+                        .attrs
+                        .iter()
+                        .any(|a| a.path().is_ident("platform_split"))
+                {
+                    let Some(id) = ident else {
+                        return syn::Error::new_spanned(field, "expected a named field")
+                            .to_compile_error()
+                            .into();
+                    };
+                    let (projected, borrow, restore) = match split::nested_field(ty, id) {
+                        Ok(parts) => parts,
+                        Err(e) => return e.to_compile_error().into(),
+                    };
+                    intermediate_fields.push(quote!(#id: #projected));
+                    field_decoders
+                        .push(quote!(#id: bincode::DecodeUntrusted::decode_untrusted(decoder)?));
+                    field_conversions.push(quote!(#id: #borrow));
+                    field_mapping.push(quote!(self.#id.encode(encoder)?;));
+                    restored_fields.push(quote!(#id: #restore));
+                    continue;
+                }
 
                 let conversion = field.attrs.iter().find_map(|attr| {
                     if attr.path().is_ident("platform_signable") {
