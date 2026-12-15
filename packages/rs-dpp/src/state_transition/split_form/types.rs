@@ -44,7 +44,8 @@ pub enum SplitStateTransition {
 
 #[derive(Debug)]
 pub struct SplitStateTransitionV0 {
-    /// Joined transition. With a pruned witness only the signatures are empty.
+    /// Joined transition. With a pruned witness proofs and variable-length signatures are
+    /// empty, and fixed-size signatures are zeroed.
     pub transition: StateTransition,
     pub slots: Vec<SlotDeclaration>,
     pub witness_present: bool,

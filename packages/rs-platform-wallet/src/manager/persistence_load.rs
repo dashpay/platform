@@ -2,7 +2,6 @@
 
 use crate::changeset::PersistenceError;
 
-/// Run one synchronous persister read on the blocking pool.
 // TODO(load-holds-persister-strong-ref): `spawn_blocking` is uncancellable, so
 // an abandoned caller retains its persister until `load` returns.
 pub(crate) async fn run_blocking_load<T, F>(op: F) -> Result<T, PersistenceError>

@@ -40,6 +40,7 @@ use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV
 use dpp::identity::{KeyType, PartialIdentity, Purpose, SecurityLevel};
 use dpp::platform_value::{BinaryData, Bytes32, Identifier};
 use dpp::serialization::Signable;
+use dpp::shielded::SerializedAction;
 use dpp::state_transition::identity_create_from_addresses_transition::accessors::IdentityCreateFromAddressesTransitionAccessorsV0;
 use dpp::state_transition::identity_create_transition::accessors::IdentityCreateTransitionAccessorsV0;
 use dpp::state_transition::identity_update_transition::accessors::IdentityUpdateTransitionAccessorsV0;
@@ -129,19 +130,9 @@ async fn transfers_of_each_witness_form(
     addresses: &mut Addresses,
 ) -> Vec<(StateTransition, AddressInputDeclaration)> {
     let signer = &addresses.signer;
-    let [p2sh_a, p2sh_b, p2sh_c, p2sh_d] = addresses.p2sh;
-    let all_three = {
-        let transition = transfer(signer, p2sh_d, 1).await;
-        let witness = signer
-            .sign_p2sh_all_keys(
-                p2sh_d,
-                &transition
-                    .signable_bytes()
-                    .expect("expected signable bytes"),
-            )
-            .expect("expected a witness");
-        with_witnesses(transition, vec![witness])
-    };
+    // A witness with all three signatures of a 2-of-3 is refused from protocol version 16, as
+    // more signatures than the threshold, so only the pairs are spent here.
+    let [p2sh_a, p2sh_b, p2sh_c, _] = addresses.p2sh;
     let key_to_store = signer
         .p2pqkh_public_key(&addresses.p2pqkh_to_store)
         .data()
@@ -163,7 +154,6 @@ async fn transfers_of_each_witness_form(
             with_p2sh_signers(transfer(signer, p2sh_c, 1).await, signer, &p2sh_c, &[1, 2]),
             AddressInputDeclaration::P2sh { checks: 3 },
         ),
-        (all_three, AddressInputDeclaration::P2sh { checks: 3 }),
         (
             transfer(signer, addresses.p2pqkh, 1).await,
             AddressInputDeclaration::P2pqkh {
@@ -284,8 +274,8 @@ async fn should_take_out_the_address_witnesses_and_leave_their_declarations() {
 
 /// The execution input of an identity create, an identity create from addresses and an identity
 /// update holds the keys they add without their proofs of possession, and the rest as it is. An
-/// identity create from the shielded pool keeps its proofs: they are verified with its shielded
-/// bundle.
+/// identity create from the shielded pool loses its proofs too, with the witness of its bundle:
+/// they are verified with its bundle.
 #[tokio::test]
 async fn should_take_out_the_proofs_of_possession() {
     let mut platform = platform();
@@ -355,10 +345,26 @@ async fn should_take_out_the_proofs_of_possession() {
             identity_id: Identifier::from([5; 32]),
         })
         .into();
-    assert_eq!(
-        execution_input(&from_shielded_pool).state_transition(),
-        &from_shielded_pool
-    );
+    let StateTransition::IdentityCreateFromShieldedPool(
+        IdentityCreateFromShieldedPoolTransition::V0(executed),
+    ) = execution_input(&from_shielded_pool)
+        .state_transition()
+        .clone()
+    else {
+        panic!("expected an identity create from the shielded pool");
+    };
+    let StateTransition::IdentityCreateFromShieldedPool(
+        IdentityCreateFromShieldedPoolTransition::V0(mut expected),
+    ) = from_shielded_pool
+    else {
+        panic!("expected an identity create from the shielded pool");
+    };
+    for key in expected.public_keys.iter_mut() {
+        key.set_signature(BinaryData::default());
+    }
+    expected.proof = vec![0];
+    expected.binding_signature = [0; 64];
+    assert_eq!(executed, expected);
 }
 
 /// The result and the operations of the address witness check of `witnesses_to_check` at
@@ -760,12 +766,13 @@ async fn should_refuse_proofs_of_possession_of_another_transition() {
     }
 }
 
-/// A shield spends from addresses in the legacy form only, and its address witnesses are
-/// authorization's as those of the other kinds are: its execution input holds their
-/// declarations and its shielded bundle as it is, and generation 2 of the address witness check
-/// charges them as generation 1 does, with the witness or without it.
+/// A shield spends from addresses, and its address witnesses are authorization's as those of the
+/// other kinds are: its execution input holds their declarations and its bundle without the
+/// witness the address witnesses sign, and generation 2 of the address witness check charges
+/// them as generation 1 does, with the witness or without it, over signable bytes of the length
+/// they have with the bundle witness.
 #[tokio::test]
-async fn should_take_out_and_charge_the_address_witnesses_of_a_shield_and_leave_its_bundle() {
+async fn should_take_out_and_charge_the_address_witnesses_of_a_shield_and_its_bundle_witness() {
     let mut platform = platform();
     let addresses = Addresses::funded(&mut platform);
     let signer = &addresses.signer;
@@ -804,6 +811,18 @@ async fn should_take_out_and_charge_the_address_witnesses_of_a_shield_and_leave_
     let StateTransition::Shield(ShieldTransition::V0(executed)) = input.state_transition() else {
         panic!("expected a shield");
     };
+    let actions_without_signatures: Vec<_> = original
+        .actions
+        .iter()
+        .map(|action| SerializedAction {
+            spend_auth_sig: [0; 64],
+            ..action.clone()
+        })
+        .collect();
+    assert!(original
+        .actions
+        .iter()
+        .all(|action| action.spend_auth_sig != [0; 64]));
     assert_eq!(
         (
             &executed.actions,
@@ -813,12 +832,23 @@ async fn should_take_out_and_charge_the_address_witnesses_of_a_shield_and_leave_
             executed.binding_signature
         ),
         (
-            &original.actions,
+            &actions_without_signatures,
             original.amount,
             original.anchor,
-            &original.proof,
-            original.binding_signature
+            &vec![0; original.proof.len()],
+            [0; 64]
         )
+    );
+    assert_eq!(
+        input
+            .state_transition()
+            .signable_bytes()
+            .expect("expected signable bytes")
+            .len(),
+        shield
+            .signable_bytes()
+            .expect("expected signable bytes")
+            .len()
     );
     assert_eq!(
         input.state_transition().address_witnesses(),

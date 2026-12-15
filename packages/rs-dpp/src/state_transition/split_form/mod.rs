@@ -1,11 +1,16 @@
 //! Transaction and witness codecs for the split form of a state transition.
 
+mod bundle;
 mod codec;
+mod sighash;
 mod slots;
 mod types;
 mod wire;
 
+#[cfg(feature = "shielded-client")]
+pub(crate) use codec::require_split_form;
 pub use codec::split_signed_part;
+pub use sighash::split_bundle_sighashes;
 pub use slots::SlotDeclaration;
 pub use types::{
     DecodedStateTransition, RawStateTransition, SplitStateTransition, SplitStateTransitionV0,

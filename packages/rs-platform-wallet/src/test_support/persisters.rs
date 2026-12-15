@@ -76,6 +76,7 @@ pub struct RecordingPersister {
     stored: Mutex<Vec<(WalletId, PlatformWalletChangeSet)>>,
     flushes: AtomicUsize,
     next_store_failure: Mutex<Option<PersistenceErrorKind>>,
+    store_refusal: Mutex<Option<PersistenceErrorKind>>,
     next_write_failure: Mutex<Option<PersistenceErrorKind>>,
     next_load_failure: Mutex<Option<PersistenceErrorKind>>,
 }
@@ -106,6 +107,7 @@ impl RecordingPersister {
             stored: Mutex::default(),
             flushes: AtomicUsize::new(0),
             next_store_failure: Mutex::default(),
+            store_refusal: Mutex::default(),
             next_write_failure: Mutex::default(),
             next_load_failure: Mutex::default(),
         }
@@ -159,6 +161,20 @@ impl RecordingPersister {
         locked(&self.stored).clone()
     }
 
+    /// As [`Self::stored`], without the wallet each one was stored for.
+    pub fn stored_changesets(&self) -> Vec<PlatformWalletChangeSet> {
+        locked(&self.stored)
+            .iter()
+            .map(|(_, changeset)| changeset.clone())
+            .collect()
+    }
+
+    /// Forget what [`Self::stored`] has recorded so far, so that a test reads
+    /// only what a later step stores. The buffer and the store keep theirs.
+    pub fn clear_stored(&self) {
+        locked(&self.stored).clear();
+    }
+
     /// The changesets committed for `wallet_id`, in order.
     pub fn committed(&self, wallet_id: &WalletId) -> Vec<PlatformWalletChangeSet> {
         self.store.committed(wallet_id)
@@ -183,6 +199,13 @@ impl RecordingPersister {
         *locked(&self.next_store_failure) = Some(kind);
     }
 
+    /// Refuse every `store` (and `store_and_commit`) from now on with the
+    /// kind given, before anything of it is buffered, or take them again when
+    /// given `None`.
+    pub fn refuse_stores(&self, refusal: Option<PersistenceErrorKind>) {
+        *locked(&self.store_refusal) = refusal;
+    }
+
     /// Fail the next commit of a buffer with `kind`: the next `flush`, or the
     /// next store of a persister that commits inline or in one step.
     pub fn fail_next_write(&self, kind: PersistenceErrorKind) {
@@ -202,6 +225,9 @@ impl RecordingPersister {
     ) -> Result<(), PersistenceError> {
         locked(&self.stored).push((wallet_id, changeset.clone()));
         if let Some(kind) = locked(&self.next_store_failure).take() {
+            return Err(refused(kind, "the store was refused"));
+        }
+        if let Some(kind) = *locked(&self.store_refusal) {
             return Err(refused(kind, "the store was refused"));
         }
         buffer.entry(wallet_id).or_default().push(changeset);
@@ -560,6 +586,31 @@ mod tests {
         assert_eq!(refusal.kind(), Some(PersistenceErrorKind::Constraint));
         assert_eq!(persister.stored().len(), 1);
         assert!(persister.buffered(&[2; 32]).is_empty());
+    }
+
+    #[test]
+    fn should_refuse_every_store_until_told_to_take_them_again() {
+        let persister = RecordingPersister::new();
+        persister.refuse_stores(Some(PersistenceErrorKind::Fatal));
+
+        for _ in 0..2 {
+            let refusal = persister
+                .store([4; 32], PlatformWalletChangeSet::default())
+                .expect_err("the store is refused");
+            assert_eq!(refusal.kind(), Some(PersistenceErrorKind::Fatal));
+        }
+        assert!(persister.buffered(&[4; 32]).is_empty());
+
+        persister.refuse_stores(None);
+        persister
+            .store([4; 32], PlatformWalletChangeSet::default())
+            .expect("the store is taken again");
+        assert_eq!(persister.buffered(&[4; 32]).len(), 1);
+        assert_eq!(persister.stored_changesets().len(), 3);
+
+        persister.clear_stored();
+        assert!(persister.stored().is_empty());
+        assert_eq!(persister.buffered(&[4; 32]).len(), 1);
     }
 
     #[test]

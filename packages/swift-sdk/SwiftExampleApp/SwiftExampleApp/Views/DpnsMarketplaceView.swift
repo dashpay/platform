@@ -633,7 +633,7 @@ private struct DpnsMarketplaceActionSheet: View {
         let confirmedPrice = parsedPrice ?? 0
         let confirmedRecipientId = recipient?.identityId ?? Data()
         isSubmitting = true
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
         let identityId = identity.identityId
 
         Task {

@@ -919,12 +919,40 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       each role leaf and total its decision may read, and, for each other contract a leaf
 ///       reads, the fetch of a stored contract of the most it can take, estimated without
 ///       state (`permission_reservation` `Some(0)`, `estimated_contract_fetch_cost` `Some(0)`).
+///
+/// 29. **Token claims into a shielded pool can sign an amount**. The active version range
+///     of a batch carrying `TokenClaimToPool` version 1 starts at protocol version 16,
+///     independently of the batch version. The serialization table selects version 1 by
+///     default for the claim builder. The signed amount must be in `1..=i64::MAX`.
+///     The transform compares it with the distribution before proof verification. A mismatch
+///     (40727) costs nothing in CheckTx and reserves no nonce. In a block it costs the fee
+///     and advances the identity contract nonce. On a match, CheckTx and block execution
+///     both verify the bundle against the negative of the signed amount. Version 0 remains
+///     valid and only block execution verifies its bundle.
+///
+/// 30. **A P2SH witness has one encoding, for a script whose keys are distinct**: witnesses are not signed, so before this version
+///     anyone relaying a transition that spends from a P2SH address could rewrite its witness
+///     and keep it valid: append up to the 17 entries a witness holds, empty or `[0x00]` or
+///     junk of any size after the signatures the check needs (a 1-of-1 spend padded to 65,535
+///     bytes executed), or rewrite the header byte of a signature, which the check never read.
+///     `verify_p2sh_witness` 1 (`STATE_TRANSITION_METHOD_VERSIONS_V4`, in place) takes exactly
+///     `threshold` entries, each a 65-byte compact signature whose header names a compressed
+///     key and the recovery id of the script key it verifies with, and whose S is low; no
+///     placeholder entry, leading or not. A witness that breaks it is refused unpaid, as a P2SH
+///     witness that does not verify is. A witness the signers make (the `threshold`
+///     signatures, in the order of their keys) verifies as before, with the same operations
+///     and fee. Protocol version 15 keeps generation 0, for replay.
+///     - A script naming one key twice (`OP_2 <K1> <K2> <K1> OP_3 OP_CHECKMULTISIG`) still has a
+///       few orderings of its signatures that verify (`[s1, s2]`, `[s1, s1]`, `[s2, s1]`), each
+///       exactly `threshold` signatures in their one form, the walk trying at most the
+///       script's keys. Such a script is only an address funded before this version, since a
+///       P2SH address can no longer be credited (note 13), so no rule is added for it.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the emergency switches' storage, and register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20); document_replace_transition 1 and document_update_price_transition 2 write in the document owner's name, and document_from_replace_transition_action 2 records the editor (note 28)
     drive_abci: DriveAbciVersion {
         methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: decode_raw_state_transitions 2 selects the wire limit by type (note 9), evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2); pool_withdrawals_into_transactions_queue 3 also passes over a queued withdrawal that does not fit the limits (note 19)
-        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_large_withdrawal_total_credits Some(0) refuses a withdrawal above 1500 Dash while Platform holds less than 50,000 Dash (note 19); validate_address_witnesses 1 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 12); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 12); data_contract_reference_validation 1 also checks the leaves of shared roles, and the batch document_reference_validation 2 checks a reference reading the actor with the identity signing, and the batch transform_into_action 3, contract_moderation_gate Some(1), create and replace structure 3 and 1, and create, replace, delete, erase, transfer, update price and purchase state 4, 3, 2, Some(1), 1, 1 and 1 enforce document permissions, and permission_reservation Some(0) reserves their reads in check tx (note 28)
+        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_large_withdrawal_total_credits Some(0) refuses a withdrawal above 1500 Dash while Platform holds less than 50,000 Dash (note 19); validate_address_witnesses 1 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 12); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 12); data_contract_reference_validation 1 also checks the leaves of shared roles, and the batch document_reference_validation 2 checks a reference reading the actor with the identity signing, and the batch transform_into_action 3, contract_moderation_gate Some(1), create and replace structure 3 and 1, and create, replace, delete, erase, transfer, update price and purchase state 4, 3, 2, Some(1), 1, 1 and 1 enforce document permissions, and permission_reservation Some(0) reserves their reads in check tx (note 28); the batch token_claim_to_pool_transition_structure_validation 1 bounds the signed amount of a claim to pool (note 29)
         query: DRIVE_ABCI_QUERY_VERSIONS_V4, // changed: getIdentity and getIdentityByPublicKeyHash accept request V1 and getIdentityByNonUniquePublicKeyHash request V2, which say which keys of the identity they want, and getIdentityKeys accepts request V1, which pages all keys with a proof (note 21); getPrivateDocumentEntries accepts request V1, which names a bucket (note 27)
         ..PLATFORM_V15.drive_abci
     },
@@ -933,9 +961,9 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         methods: DPP_METHOD_VERSIONS_V5, // changed: max_withdrawal_amount_with_core_fee Some(0) applies the largest withdrawal after the Core fee, and daily_withdrawal_limit 3 floors the daily limit at the most one withdrawal may reserve (note 19)
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
         validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3); document type update 4 and config update 3 freeze permissions and shared roles (note 28)
-        state_transition_method_versions: STATE_TRANSITION_METHOD_VERSIONS_V4, // changed: validate_identity_public_keys_structure 2 refuses a new key of a classical type outside its exceptions (note 15)
+        state_transition_method_versions: STATE_TRANSITION_METHOD_VERSIONS_V4, // changed: validate_identity_public_keys_structure 2 refuses a new key of a classical type outside its exceptions (note 15); verify_p2sh_witness 1 takes exactly threshold signatures, each in its one form, so the witness of a script with distinct keys has one encoding (note 30)
         state_transitions: STATE_TRANSITION_VERSIONS_V6, // changed: deprecated_output_address_types Some(0) refuses a P2pkh or a P2sh address a transition credits (note 13)
-        state_transition_serialization_versions: STATE_TRANSITION_SERIALIZATION_VERSIONS_V5, // changed: a private document create of version 1 names a bucket (note 27)
+        state_transition_serialization_versions: STATE_TRANSITION_SERIALIZATION_VERSIONS_V5, // a private document create of version 1 names a bucket (note 27), and the token claim to pool builder defaults to version 1 to sign the amount (note 29)
         ..PLATFORM_V15.dpp
     },
     system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: DashPay v4, whose profile publishes a post-quantum Platform address (note 22); the key exchange contract (note 25)
