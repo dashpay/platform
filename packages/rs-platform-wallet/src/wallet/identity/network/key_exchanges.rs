@@ -31,28 +31,33 @@
 //!   wallet makes one from the operating system's random number generator, never from the
 //!   seed, and has the store keep it before wrapping anything with it.
 //!
+//! - **Reading under it.** Keeping an exchange keeps, for each use the wallet reads (DashPay's
+//!   `privateContactRequestV2`), the tag key of each of its two writers, which recognises their
+//!   entries and opens none. A sync that read every entry it counted in an identity's buckets
+//!   records the height its counts were proved at as the height that identity's exchanges are
+//!   read to: a document written under an exchange is judged only up to it
+//!   (`private_contact_requests_v2`).
+//!
 //! Writing an exchange is not done here yet: an initiator signs with an `ML_DSA_65_ECDSA_P384`
 //! key, which the wallet does not sign with, and pays from shielded notes
 //! (`PlatformWallet::send_key_exchange`, which refuses with a typed error until then).
-//!
-//! DashPay's private hybrid contact requests are not wired to exchanges here: where they live
-//! (a new private DashPay document type, or `privateContactRequest` extended) is an open
-//! decision. A request would name an exchange inside its own encrypted payload and be keyed by
-//! `platform_encryption::key_exchange_use_key` over the exchange's secret.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use dash_sdk::platform::dashpay::PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME;
 use dash_sdk::platform::key_exchange::{
     key_exchange_buckets_of, key_exchange_recipient_key, open_key_exchange_as_recipient_with,
-    open_key_exchange_with_secret, KeyExchangeCheck, KeyExchangeEntry, KeyExchangePage, ProvedKeys,
-    RecipientDecapsulation, RecipientOpening, UnverifiedKeyExchange,
+    open_key_exchange_with_secret, KeyExchangeCheck, KeyExchangeCounts, KeyExchangeEntry,
+    KeyExchangePage, ProvedKeys, RecipientDecapsulation, RecipientOpening, UnverifiedKeyExchange,
 };
+use dash_sdk::platform::private_document_exchange::{ExchangeSecret, ExchangeTagKey};
 use dash_sdk::platform::proved_identity::ProvedIdentity;
+use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::{Identity, IdentityPublicKey, KeyID};
 use dpp::prelude::{Identifier, TimestampMillis};
 use platform_encryption::{
-    key_exchange_column, key_exchange_entry_parts, key_exchange_id, KEY_EXCHANGE_BUCKETS,
+    key_exchange_column, key_exchange_entry_parts, key_exchange_id,
     KEY_EXCHANGE_KEM_CIPHERTEXT_LEN, KEY_EXCHANGE_SHARED_SECRET_LEN,
 };
 use zeroize::Zeroizing;
@@ -61,14 +66,14 @@ use super::key_exchange_wrap::{
     new_key_exchange_wrapping_key, unwrap_key_exchange_secret, wrap_key_exchange_secret,
     KEY_EXCHANGE_WRAPPING_KEY_LEN,
 };
-use super::{ContactCryptoProvider, IdentityWallet};
+use super::{dashpay_contract, ContactCryptoProvider, IdentityWallet};
 use crate::broadcaster::TransactionBroadcaster;
 use crate::changeset::{
-    KeyExchangeChangeSet, KeyExchangeCursorEntry, KeyExchangeRecord, KeyExchangeRewrap, Merge,
-    PlatformWalletChangeSet,
+    KeyExchangeChangeSet, KeyExchangeCursorEntry, KeyExchangeReadToEntry, KeyExchangeRecord,
+    KeyExchangeRewrap, KeyExchangeTagKeyEntry, Merge, PlatformWalletChangeSet,
 };
 use crate::error::PlatformWalletError;
-use crate::wallet::identity::StoredKeyExchange;
+use crate::wallet::identity::{ExchangeWriter, StoredKeyExchange};
 
 /// What a recipient's key gave for an entry's ciphertext.
 pub enum KeyExchangeDecapsulation {
@@ -169,8 +174,8 @@ pub trait KeyExchangeCryptoProvider {
 /// Where the sync reads from: the network, through the SDK, or a test's canned answers.
 #[async_trait::async_trait]
 pub(crate) trait KeyExchangeSource: Send + Sync {
-    /// The number of entries in every bucket, proved.
-    async fn counts(&self) -> Result<[u64; KEY_EXCHANGE_BUCKETS], PlatformWalletError>;
+    /// The number of entries in every bucket, proved, with the height they were proved at.
+    async fn counts(&self) -> Result<KeyExchangeCounts, PlatformWalletError>;
     /// A proved page of `bucket` from `start_position`.
     async fn page(
         &self,
@@ -193,7 +198,7 @@ pub(crate) trait KeyExchangeSource: Send + Sync {
 
 #[async_trait::async_trait]
 impl KeyExchangeSource for dash_sdk::Sdk {
-    async fn counts(&self) -> Result<[u64; KEY_EXCHANGE_BUCKETS], PlatformWalletError> {
+    async fn counts(&self) -> Result<KeyExchangeCounts, PlatformWalletError> {
         Ok(self.fetch_key_exchange_counts().await?)
     }
 
@@ -262,6 +267,37 @@ struct OpenedExchange {
 }
 
 impl OpenedExchange {
+    /// The tag keys `owner_id` keeps of the exchange: those of both its writers, for each use
+    /// in `uses` (a contract and a private type).
+    fn tag_keys(
+        &self,
+        owner_id: &Identifier,
+        uses: &[(Identifier, &str)],
+    ) -> Vec<KeyExchangeTagKeyEntry> {
+        let exchange = ExchangeSecret::new(&self.shared_secret);
+        uses.iter()
+            .flat_map(|(contract_id, document_type_name)| {
+                [self.initiator_id, self.recipient_id].map(|writer_id| KeyExchangeTagKeyEntry {
+                    owner_id: *owner_id,
+                    writer: ExchangeWriter {
+                        initiator_id: self.initiator_id,
+                        exchange_id: self.exchange_id,
+                        contract_id: *contract_id,
+                        document_type_name: document_type_name.to_string(),
+                        writer_id,
+                    },
+                    tag_key: ExchangeTagKey::derive(
+                        exchange,
+                        contract_id,
+                        document_type_name,
+                        &writer_id,
+                    )
+                    .to_bytes(),
+                })
+            })
+            .collect()
+    }
+
     /// The exchange as `owner_id` keeps it, its secret wrapped under `wrapping_key`.
     fn wrapped(
         self,
@@ -352,6 +388,16 @@ pub(crate) fn identity_buckets(row: u8, column: u8) -> BTreeSet<u8> {
     key_exchange_buckets_of(row, column).into_iter().collect()
 }
 
+/// The uses of an exchange the wallet reads documents of: each a contract and its private type
+/// written under exchanges. An exchange kept keeps the tag keys of both its writers for each.
+pub(crate) fn exchange_document_types(
+) -> Result<Vec<(Identifier, &'static str)>, PlatformWalletError> {
+    Ok(vec![(
+        dashpay_contract()?.id(),
+        PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME,
+    )])
+}
+
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// Reads the key exchange buckets of this wallet's identities and keeps the exchanges
     /// written to them or by them ([`KeyExchangeBook`](crate::wallet::identity::KeyExchangeBook)):
@@ -399,12 +445,18 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         if readers.is_empty() {
             return Ok(report);
         }
-        let counts = source.counts().await?;
+        let uses = exchange_document_types()?;
+        let KeyExchangeCounts {
+            counts,
+            proved_at_height,
+        } = source.counts().await?;
         let buckets: BTreeSet<u8> = readers
             .iter()
             .flat_map(|reader| reader.buckets.iter().copied())
             .collect();
         let mut identities = ReadIdentities::default();
+        // The buckets whose entries this sync did not all read up to their count
+        let mut not_read_to_count: BTreeSet<u8> = BTreeSet::new();
 
         for bucket in buckets {
             let count = counts[bucket as usize];
@@ -423,6 +475,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 if page.entries.is_empty() {
                     // A node behind the one that counted: the next sync reads on.
                     report.entries_not_served.insert(bucket, count - position);
+                    not_read_to_count.insert(bucket);
                     break;
                 }
                 if let Some((index, entry)) = page
@@ -502,6 +555,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                             break 'entries;
                         };
                         report.exchanges_opened += 1;
+                        changeset
+                            .tag_keys
+                            .extend(opened.tag_keys(&reader.id, &uses));
                         changeset.exchanges.push(KeyExchangeRecord {
                             owner_id: reader.id,
                             exchange: opened.wrapped(&reader.id, &wrapping_key)?,
@@ -520,11 +576,27 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 }
                 self.keep_key_exchange_page(changeset).await?;
                 if deferred {
+                    not_read_to_count.insert(bucket);
                     break;
                 }
                 position = next;
             }
         }
+        // An identity whose every bucket was read to its count has read every exchange
+        // appended to them up to the height the counts were proved at
+        let exchanges_read_to: Vec<KeyExchangeReadToEntry> = readers
+            .iter()
+            .filter(|reader| reader.buckets.is_disjoint(&not_read_to_count))
+            .map(|reader| KeyExchangeReadToEntry {
+                identity_id: reader.id,
+                height: proved_at_height,
+            })
+            .collect();
+        self.keep_key_exchange_page(KeyExchangeChangeSet {
+            exchanges_read_to,
+            ..Default::default()
+        })
+        .await?;
         Ok(report)
     }
 
@@ -728,7 +800,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// is known to be on the host before any cursor moves, so a cursor never runs ahead of the
     /// exchanges kept behind it, after a restart included. When it is not, the error is
     /// returned and nothing moves: the next sync reads the page again.
-    async fn keep_key_exchange_page(
+    pub(crate) async fn keep_key_exchange_page(
         &self,
         changeset: KeyExchangeChangeSet,
     ) -> Result<(), PlatformWalletError> {
@@ -736,21 +808,50 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         let info = self.current_wallet_info_mut(&mut wm)?;
         let identities = &info.identity_manager;
         let held = |id: &Identifier| identities.wallet_identity(&self.wallet_id, id).is_some();
+        // Named so a field added to the changeset is a compile error here rather than one kept
+        // for an identity the wallet no longer holds
+        let KeyExchangeChangeSet {
+            cursors,
+            exchanges,
+            rewrapped,
+            exchanges_read_to,
+            tag_keys,
+            channel_counters,
+            document_cursors,
+            private_contact_requests_v2,
+        } = changeset;
         let changeset = KeyExchangeChangeSet {
-            cursors: changeset
-                .cursors
+            cursors: cursors
                 .into_iter()
                 .filter(|cursor| held(&cursor.identity_id))
                 .collect(),
-            exchanges: changeset
-                .exchanges
+            exchanges: exchanges
                 .into_iter()
                 .filter(|record| held(&record.owner_id))
                 .collect(),
-            rewrapped: changeset
-                .rewrapped
+            rewrapped: rewrapped
                 .into_iter()
                 .filter(|rewrap| held(&rewrap.owner_id))
+                .collect(),
+            exchanges_read_to: exchanges_read_to
+                .into_iter()
+                .filter(|read_to| held(&read_to.identity_id))
+                .collect(),
+            tag_keys: tag_keys
+                .into_iter()
+                .filter(|tag_key| held(&tag_key.owner_id))
+                .collect(),
+            channel_counters: channel_counters
+                .into_iter()
+                .filter(|counter| held(&counter.owner_id))
+                .collect(),
+            document_cursors: document_cursors
+                .into_iter()
+                .filter(|cursor| held(&cursor.owner_id))
+                .collect(),
+            private_contact_requests_v2: private_contact_requests_v2
+                .into_iter()
+                .filter(|record| held(&record.owner_id))
                 .collect(),
         };
         if changeset.is_empty() {
@@ -790,6 +891,49 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                     &rewrap.exchange_id,
                     rewrap.wrapped_secret.clone(),
                 );
+            }
+        }
+        let wallet_id = self.wallet_id;
+        let identities = &mut info.identity_manager;
+        for read_to in &changeset.exchanges_read_to {
+            if let Some(managed) = identities.wallet_identity_mut(&wallet_id, &read_to.identity_id)
+            {
+                managed
+                    .key_exchanges_mut()
+                    .read_exchanges_to(read_to.height);
+            }
+        }
+        for tag_key in &changeset.tag_keys {
+            if let Some(managed) = identities.wallet_identity_mut(&wallet_id, &tag_key.owner_id) {
+                managed
+                    .key_exchanges_mut()
+                    .keep_tag_key(tag_key.writer.clone(), tag_key.tag_key);
+            }
+        }
+        for counter in &changeset.channel_counters {
+            if let Some(managed) = identities.wallet_identity_mut(&wallet_id, &counter.owner_id) {
+                managed.key_exchanges_mut().open_counter(
+                    counter.writer.clone(),
+                    counter.bucket,
+                    counter.highest_opened,
+                );
+            }
+        }
+        for cursor in &changeset.document_cursors {
+            if let Some(managed) = identities.wallet_identity_mut(&wallet_id, &cursor.owner_id) {
+                managed.key_exchanges_mut().advance_document_cursor(
+                    cursor.contract_id,
+                    cursor.document_type_name.clone(),
+                    cursor.bucket,
+                    cursor.next_position,
+                );
+            }
+        }
+        for record in &changeset.private_contact_requests_v2 {
+            if let Some(managed) = identities.wallet_identity_mut(&wallet_id, &record.owner_id) {
+                managed
+                    .key_exchanges_mut()
+                    .record_private_contact_request_v2(record.request.clone());
             }
         }
         Ok(())
@@ -1097,4 +1241,4 @@ where
 
 #[cfg(test)]
 #[path = "key_exchanges_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -124,6 +124,9 @@ pub use key_exchanges::{
 };
 // The wrap of a key exchange's secret the wallet keeps.
 mod key_exchange_wrap;
+// DashPay's private contact requests through a key exchange, read under the kept exchanges.
+mod private_contact_requests_v2;
+pub use private_contact_requests_v2::PrivateContactRequestV2SyncReport;
 mod payment_handler;
 pub(crate) use payment_handler::DashPayPaymentHandler;
 // Re-exported for the payments unit tests, which drive the hooks

@@ -46,6 +46,15 @@ const ALLOWLIST: &[&str] = &[
     "wrapped_secret",
     "WrappedKeyExchangeSecret",
     "wrapped secret",
+    // `privateContactRequestV2` is the name of a DashPay document type, which
+    // is private in the sense that its entries are encrypted on chain. Its
+    // table, `private_contact_requests_v2`, holds what an identity opened: a
+    // contact request's account reference, label, auto-accept proof and
+    // payment destinations, and no key (SECRETS.md, "Key exchange secrets,
+    // stored wrapped").
+    "private_contact_requests_v2",
+    "PrivateContactRequestV2",
+    "PRIVATE_CONTACT_REQUEST_V2",
 ];
 
 fn line_is_allowlisted(line: &str) -> bool {

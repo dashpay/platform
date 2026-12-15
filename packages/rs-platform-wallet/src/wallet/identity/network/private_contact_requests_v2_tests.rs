@@ -1,0 +1,561 @@
+//! The reader of private contact requests through a key exchange over canned pages, with real
+//! entries: an exchange written by the SDK and kept by the key exchange sync, and requests
+//! sealed under it (`seal_private_contact_request_v2`), opened through the key exchange tests'
+//! seed-free crypto provider.
+
+use std::sync::{Arc, Mutex};
+
+use dash_sdk::platform::dashpay::seal_private_contact_request_v2;
+use dash_sdk::platform::key_exchange::SealedKeyExchange;
+use dash_sdk::platform::private_document_entries::PrivateDocumentEntry;
+use dpp::data_contract::document_type::accessors::DocumentTypeV2Getters;
+use dpp::version::PlatformVersion;
+use platform_encryption::{
+    key_exchange_use_key, seal_private_document_exchange_entry, PRIVATE_DOCUMENT_EXCHANGE_LOOKAHEAD,
+};
+
+use super::*;
+use crate::changeset::PersistenceErrorKind;
+use crate::test_support::RecordingPersister;
+use crate::wallet::identity::network::key_exchanges::tests::{
+    book_of, wallet_of, Party, TestCrypto, TestSource, APPENDED_AT, COUNTS_PROVED_AT,
+};
+use crate::wallet::identity::network::KeyExchangeSyncReport;
+use crate::wallet::platform_wallet::PlatformWallet;
+
+/// Canned pages of DashPay's `privateContactRequestV2` store.
+struct TestRequestSource {
+    buckets: BTreeMap<u16, Vec<PrivateDocumentEntry>>,
+    page_size: usize,
+    pages_read: Mutex<Vec<(u16, u64)>>,
+}
+
+impl TestRequestSource {
+    fn new() -> Self {
+        Self {
+            buckets: BTreeMap::new(),
+            page_size: 100,
+            pages_read: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Appends `entry` to `bucket` in the block at `block_height`.
+    fn append_at(&mut self, bucket: u16, block_height: u64, entry: Vec<u8>) {
+        let entries = self.buckets.entry(bucket).or_default();
+        entries.push(PrivateDocumentEntry {
+            position: entries.len() as u64,
+            block_height,
+            block_time_ms: APPENDED_AT,
+            data: entry,
+        });
+    }
+
+    fn pages_read(&self) -> Vec<(u16, u64)> {
+        self.pages_read.lock().unwrap().clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl PrivateContactRequestV2Source for TestRequestSource {
+    async fn page(
+        &self,
+        _contract_id: Identifier,
+        bucket: u16,
+        start_position: u64,
+    ) -> Result<PrivateDocumentEntries, PlatformWalletError> {
+        self.pages_read
+            .lock()
+            .unwrap()
+            .push((bucket, start_position));
+        let entries = self.buckets.get(&bucket).cloned().unwrap_or_default();
+        let total_count = entries.len() as u64;
+        Ok(PrivateDocumentEntries {
+            entries: entries
+                .into_iter()
+                .skip(start_position as usize)
+                .take(self.page_size)
+                .collect(),
+            total_count,
+            chunk_power: None,
+        })
+    }
+}
+
+/// The height the tests' requests are appended at: past every exchange, below the height the
+/// counts are proved at.
+const REQUESTED_AT: u64 = 2_000;
+
+/// A request whose fields all come from `byte`.
+fn request(byte: u8) -> PrivateContactRequestV2 {
+    PrivateContactRequestV2 {
+        account_reference: u32::from(byte),
+        address_roots: std::array::from_fn(|index| [byte ^ index as u8; 32]),
+        account_label: Some(format!("account {byte}")),
+        auto_accept_proof: None,
+        shielded_address: Some([byte; 43]),
+    }
+}
+
+/// `request` from `writer` under `exchange`, at the writer's `counter` in the exchange's bucket.
+fn seal(
+    exchange: &SealedKeyExchange,
+    writer: &Identifier,
+    counter: u64,
+    request: &PrivateContactRequestV2,
+) -> Vec<u8> {
+    seal_private_contact_request_v2(
+        &dashpay_contract().unwrap(),
+        ExchangeSecret::new(&exchange.shared_secret),
+        exchange.bucket,
+        *writer,
+        counter,
+        request,
+        &[counter as u8 ^ 0x5A; 16],
+        PlatformVersion::latest(),
+    )
+    .expect("sealed")
+    .to_vec()
+}
+
+/// An entry from `writer` under `exchange` at `counter` that opens to `payload`, which need
+/// not be a request.
+fn seal_payload(
+    exchange: &SealedKeyExchange,
+    writer: &Identifier,
+    counter: u64,
+    payload: &[u8],
+) -> Vec<u8> {
+    let contract = dashpay_contract().unwrap();
+    let use_key = key_exchange_use_key(
+        &exchange.shared_secret,
+        &exchange.exchange_id,
+        contract.id().as_bytes(),
+        PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME,
+        writer.as_bytes(),
+    );
+    let entry_size = contract
+        .document_type_for_name(PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME)
+        .unwrap()
+        .private_document()
+        .unwrap()
+        .entry_size() as usize;
+    seal_private_document_exchange_entry(
+        &use_key,
+        counter,
+        &[0x77; 16],
+        exchange.bucket,
+        entry_size,
+        payload,
+    )
+    .expect("sealed")
+}
+
+/// Alice, the wallet's identity, Xavier, who wrote her an exchange to her key 5, and that
+/// exchange, kept by a key exchange sync whose counts are proved at `counts_proved_at`.
+struct Fixture {
+    alice: Party,
+    xavier: Party,
+    wallet: Arc<PlatformWallet>,
+    persister: Arc<RecordingPersister>,
+    crypto: TestCrypto,
+    source: TestSource,
+    exchange: SealedKeyExchange,
+}
+
+impl Fixture {
+    async fn new(counts_proved_at: u64) -> Self {
+        let alice = Party::new(0xAA, &[(5, 0x45)]);
+        let xavier = Party::new(0xC4, &[(5, 0x48)]);
+        let (wallet, persister) = wallet_of(&[&alice]).await;
+        let crypto = TestCrypto::of(&[&alice]);
+        let mut source = TestSource::new(&[&alice, &xavier]);
+        *source.counts_proved_at.lock().unwrap() = counts_proved_at;
+        let exchange = xavier.write_to(&alice, 5, 1);
+        source.append_exchange(&exchange);
+        let fixture = Self {
+            alice,
+            xavier,
+            wallet,
+            persister,
+            crypto,
+            source,
+            exchange,
+        };
+        let report = fixture.sync_exchanges().await;
+        assert_eq!(report.exchanges_opened, 1);
+        fixture
+    }
+
+    async fn sync_exchanges(&self) -> KeyExchangeSyncReport {
+        self.wallet
+            .identity()
+            .sync_key_exchanges_from(&self.source, &self.crypto)
+            .await
+            .expect("synced")
+    }
+
+    async fn read(
+        &self,
+        requests: &TestRequestSource,
+    ) -> Result<PrivateContactRequestV2SyncReport, PlatformWalletError> {
+        self.wallet
+            .identity()
+            .sync_private_contact_requests_v2_from(requests, &self.source, &self.crypto)
+            .await
+    }
+
+    /// The bucket of DashPay's store the exchange's requests go to.
+    fn bucket(&self) -> u16 {
+        u16::from(self.exchange.bucket)
+    }
+
+    fn writer(&self, writer_id: Identifier) -> ExchangeWriter {
+        ExchangeWriter {
+            initiator_id: self.xavier.id,
+            exchange_id: self.exchange.exchange_id,
+            contract_id: dashpay_contract().unwrap().id(),
+            document_type_name: PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME.to_string(),
+            writer_id,
+        }
+    }
+
+    async fn book(&self) -> KeyExchangeBook {
+        book_of(&self.wallet, &self.alice.id).await
+    }
+
+    async fn next_position(&self) -> u64 {
+        self.book().await.document_next_position(
+            &dashpay_contract().unwrap().id(),
+            PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME,
+            self.bucket(),
+        )
+    }
+}
+
+/// A kept exchange carries the tag keys of both its writers and the height its sync read to;
+/// the reader reads the identity's 31 buckets, from 0, opens the requests both ways, passes
+/// over what is not its own or a copy of one it opened, and keeps the requests, the counters
+/// and the cursor, persisted. A second read reads on from the cursor.
+#[tokio::test]
+async fn should_open_requests_both_ways_under_a_kept_exchange() {
+    let fixture = Fixture::new(COUNTS_PROVED_AT).await;
+    let (alice, xavier) = (&fixture.alice, &fixture.xavier);
+    let book = fixture.book().await;
+    assert_eq!(book.exchanges_read_to(), Some(COUNTS_PROVED_AT));
+    for writer_id in [alice.id, xavier.id] {
+        assert!(book.tag_key(&fixture.writer(writer_id)).is_some());
+    }
+
+    let bucket = fixture.bucket();
+    let mut requests = TestRequestSource::new();
+    let from_xavier = seal(&fixture.exchange, &xavier.id, 0, &request(1));
+    requests.append_at(bucket, REQUESTED_AT, from_xavier.clone());
+    requests.append_at(bucket, REQUESTED_AT + 1, vec![0xEE; from_xavier.len()]);
+    requests.append_at(bucket, REQUESTED_AT + 2, from_xavier);
+    requests.append_at(
+        bucket,
+        REQUESTED_AT + 3,
+        seal(&fixture.exchange, &alice.id, 0, &request(2)),
+    );
+
+    let report = fixture.read(&requests).await.expect("read");
+    let contract = dashpay_contract().unwrap();
+    let buckets = private_contact_request_v2_buckets_to_read(
+        &contract,
+        identity_buckets(alice.row(), alice.column()),
+    )
+    .unwrap();
+    assert_eq!(buckets.len(), 31);
+    assert_eq!(
+        report.buckets_read,
+        buckets.iter().copied().collect::<Vec<_>>()
+    );
+    assert_eq!(
+        requests.pages_read(),
+        buckets
+            .iter()
+            .map(|bucket| (*bucket, 0))
+            .collect::<Vec<_>>(),
+        "one page of each of the identity's buckets, from the start"
+    );
+    assert_eq!(report.entries_read, 4);
+    assert_eq!(report.requests_opened, 2, "the copy is not kept again");
+    assert_eq!(report.entries_not_yet, 0);
+
+    let book = fixture.book().await;
+    let kept = book.private_contact_requests_v2();
+    assert_eq!(
+        kept.keys().copied().collect::<Vec<_>>(),
+        vec![(bucket, 0), (bucket, 3)]
+    );
+    let received = &kept[&(bucket, 0)];
+    assert_eq!(received.writer_id, xavier.id);
+    assert!(!received.is_sent_by(&alice.id));
+    assert_eq!((received.counter, received.block_height), (0, REQUESTED_AT));
+    assert_eq!(
+        received.contents,
+        PrivateContactRequestV2Contents::Request(request(1))
+    );
+    let sent = &kept[&(bucket, 3)];
+    assert!(sent.is_sent_by(&alice.id));
+    assert_eq!(
+        sent.contents,
+        PrivateContactRequestV2Contents::Request(request(2))
+    );
+    for writer_id in [alice.id, xavier.id] {
+        assert_eq!(
+            book.highest_opened(&fixture.writer(writer_id), fixture.exchange.bucket),
+            Some(0)
+        );
+    }
+    assert_eq!(fixture.next_position().await, 4);
+    let persisted: Vec<PrivateContactRequestV2Record> = fixture
+        .persister
+        .committed(&fixture.wallet.wallet_id())
+        .into_iter()
+        .flat_map(|changeset| changeset.key_exchanges)
+        .flat_map(|key_exchanges| key_exchanges.private_contact_requests_v2)
+        .collect();
+    assert_eq!(persisted.len(), 2);
+
+    let again = fixture.read(&requests).await.expect("read");
+    assert_eq!((again.entries_read, again.requests_opened), (0, 0));
+    assert!(requests.pages_read().contains(&(bucket, 4)));
+}
+
+/// An identity judges nothing before a key exchange sync read every entry it counted in its
+/// buckets: it reads no page, and is named as waiting. Once one has, it reads, while an
+/// identity the wallet gained since still waits.
+#[tokio::test]
+async fn should_read_for_an_identity_only_once_its_exchanges_are_read() {
+    let alice = Party::new(0xAA, &[(5, 0x45)]);
+    let bob = Party::new(0xB5, &[(5, 0x47)]);
+    let (wallet, _persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice, &bob]);
+    let source = TestSource::new(&[&alice, &bob]);
+    let requests = TestRequestSource::new();
+
+    let report = wallet
+        .identity()
+        .sync_private_contact_requests_v2_from(&requests, &source, &crypto)
+        .await
+        .expect("read");
+    assert_eq!(report.identities_waiting_for_exchanges, vec![alice.id]);
+    assert!(requests.pages_read().is_empty());
+
+    wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+    {
+        let mut wm = wallet.identity().wallet_manager.write().await;
+        let info = wm.get_wallet_info_mut(&wallet.wallet_id()).unwrap();
+        info.identity_manager
+            .add_identity(
+                bob.identity(),
+                1,
+                wallet.wallet_id(),
+                &wallet.identity().persister,
+            )
+            .unwrap();
+    }
+    let report = wallet
+        .identity()
+        .sync_private_contact_requests_v2_from(&requests, &source, &crypto)
+        .await
+        .expect("read");
+    assert_eq!(report.identities_waiting_for_exchanges, vec![bob.id]);
+    assert_eq!(report.buckets_read.len(), 31, "Alice's buckets only");
+}
+
+/// A request appended above the height the identity's exchanges are read to is not judged:
+/// its bucket's cursor stops at it. Once a key exchange sync reads further, it opens.
+#[tokio::test]
+async fn should_leave_a_request_above_the_height_the_exchanges_are_read_to_for_later() {
+    let fixture = Fixture::new(REQUESTED_AT - 1).await;
+    let bucket = fixture.bucket();
+    let mut requests = TestRequestSource::new();
+    requests.append_at(
+        bucket,
+        REQUESTED_AT,
+        seal(&fixture.exchange, &fixture.xavier.id, 0, &request(1)),
+    );
+
+    let report = fixture.read(&requests).await.expect("read");
+    assert_eq!((report.requests_opened, report.entries_not_yet), (0, 1));
+    assert!(!report.wrapping_key_unavailable);
+    assert_eq!(fixture.next_position().await, 0);
+    assert!(fixture
+        .book()
+        .await
+        .private_contact_requests_v2()
+        .is_empty());
+
+    *fixture.source.counts_proved_at.lock().unwrap() = REQUESTED_AT;
+    fixture.sync_exchanges().await;
+    assert_eq!(fixture.book().await.exchanges_read_to(), Some(REQUESTED_AT));
+    let report = fixture.read(&requests).await.expect("read");
+    assert_eq!((report.requests_opened, report.entries_not_yet), (1, 0));
+    assert_eq!(fixture.next_position().await, 1);
+}
+
+/// A key exchange sync that leaves an entry of an identity's buckets unread does not move the
+/// height its exchanges are read to: an exchange in that entry may be one a request is under.
+#[tokio::test]
+async fn should_not_move_the_read_height_past_an_entry_left_for_later() {
+    let fixture = Fixture::new(COUNTS_PROVED_AT).await;
+    let mut source = TestSource::new(&[&fixture.alice, &fixture.xavier]);
+    *source.counts_proved_at.lock().unwrap() = COUNTS_PROVED_AT + 10;
+    source.append_exchange(&fixture.exchange);
+    // A second exchange the wallet cannot wrap now: the store is locked
+    source.append_exchange(&fixture.xavier.write_to(&fixture.alice, 5, 2));
+    fixture.wallet.identity().forget_key_exchange_wrapping_key();
+    fixture.crypto.store().locked = true;
+
+    let report = fixture
+        .wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &fixture.crypto)
+        .await
+        .expect("synced");
+    assert_eq!(report.deferred_entries, 1);
+    assert_eq!(
+        fixture.book().await.exchanges_read_to(),
+        Some(COUNTS_PROVED_AT),
+        "still the height of the last sync that read everything"
+    );
+}
+
+/// An entry that opens under a channel but is not a request the type takes is kept as
+/// rejected, with why, and its counter moves as any opened entry's does: the writer's next
+/// request opens too.
+#[tokio::test]
+async fn should_keep_an_entry_that_opens_but_is_not_a_request_as_rejected() {
+    let fixture = Fixture::new(COUNTS_PROVED_AT).await;
+    let bucket = fixture.bucket();
+    let xavier = fixture.xavier.id;
+    let mut requests = TestRequestSource::new();
+    requests.append_at(
+        bucket,
+        REQUESTED_AT,
+        seal_payload(&fixture.exchange, &xavier, 0, b"not a request"),
+    );
+    requests.append_at(
+        bucket,
+        REQUESTED_AT + 1,
+        seal(&fixture.exchange, &xavier, 1, &request(3)),
+    );
+
+    let report = fixture.read(&requests).await.expect("read");
+    assert_eq!((report.requests_rejected, report.requests_opened), (1, 1));
+    let book = fixture.book().await;
+    let kept = book.private_contact_requests_v2();
+    assert!(matches!(
+        &kept[&(bucket, 0)].contents,
+        PrivateContactRequestV2Contents::Rejected(_)
+    ));
+    assert_eq!(
+        kept[&(bucket, 1)].contents,
+        PrivateContactRequestV2Contents::Request(request(3))
+    );
+    assert_eq!(
+        book.highest_opened(&fixture.writer(xavier), fixture.exchange.bucket),
+        Some(1)
+    );
+    assert_eq!(fixture.next_position().await, 2);
+}
+
+/// A request matched while the host's secure store is locked is not judged: the read reports
+/// the store, and the bucket's cursor stops at it. Unlocked, it opens.
+#[tokio::test]
+async fn should_leave_a_matched_request_for_later_while_the_store_is_locked() {
+    let fixture = Fixture::new(COUNTS_PROVED_AT).await;
+    let bucket = fixture.bucket();
+    let mut requests = TestRequestSource::new();
+    requests.append_at(
+        bucket,
+        REQUESTED_AT,
+        seal(&fixture.exchange, &fixture.xavier.id, 0, &request(1)),
+    );
+    fixture.wallet.identity().forget_key_exchange_wrapping_key();
+    fixture.crypto.store().locked = true;
+
+    let report = fixture.read(&requests).await.expect("read");
+    assert_eq!((report.requests_opened, report.entries_not_yet), (0, 1));
+    assert!(report.wrapping_key_unavailable);
+    assert_eq!(fixture.next_position().await, 0);
+
+    fixture.crypto.store().locked = false;
+    let report = fixture.read(&requests).await.expect("read");
+    assert_eq!(report.requests_opened, 1);
+    assert!(!report.wrapping_key_unavailable);
+    assert_eq!(fixture.next_position().await, 1);
+}
+
+/// A page the persister did not take moves no cursor and keeps nothing; the next read reads it
+/// again.
+#[tokio::test]
+async fn should_move_no_cursor_for_a_page_the_persister_did_not_take() {
+    let fixture = Fixture::new(COUNTS_PROVED_AT).await;
+    let bucket = fixture.bucket();
+    let mut requests = TestRequestSource::new();
+    requests.append_at(
+        bucket,
+        REQUESTED_AT,
+        seal(&fixture.exchange, &fixture.xavier.id, 0, &request(1)),
+    );
+
+    fixture
+        .persister
+        .fail_next_store(PersistenceErrorKind::Fatal);
+    assert!(fixture.read(&requests).await.is_err());
+    assert_eq!(fixture.next_position().await, 0);
+    assert!(fixture
+        .book()
+        .await
+        .private_contact_requests_v2()
+        .is_empty());
+
+    let report = fixture.read(&requests).await.expect("read");
+    assert_eq!(report.requests_opened, 1);
+    assert_eq!(fixture.next_position().await, 1);
+}
+
+/// A channel is followed from the highest counter kept: a counter past the counters a new
+/// reader expects opens on a later read, as the kept counter says it is expected.
+#[tokio::test]
+async fn should_follow_a_channel_from_its_highest_counter_kept() {
+    let fixture = Fixture::new(COUNTS_PROVED_AT).await;
+    let bucket = fixture.bucket();
+    let xavier = fixture.xavier.id;
+    let mut requests = TestRequestSource::new();
+    for counter in 0..PRIVATE_DOCUMENT_EXCHANGE_LOOKAHEAD {
+        requests.append_at(
+            bucket,
+            REQUESTED_AT,
+            seal(&fixture.exchange, &xavier, counter, &request(counter as u8)),
+        );
+    }
+    let report = fixture.read(&requests).await.expect("read");
+    assert_eq!(report.requests_opened, PRIVATE_DOCUMENT_EXCHANGE_LOOKAHEAD);
+
+    // One past what a reader starting from no counter expects
+    let past = PRIVATE_DOCUMENT_EXCHANGE_LOOKAHEAD;
+    requests.append_at(
+        bucket,
+        REQUESTED_AT,
+        seal(&fixture.exchange, &xavier, past, &request(0x7F)),
+    );
+    let report = fixture.read(&requests).await.expect("read");
+    assert_eq!(report.requests_opened, 1);
+    let book = fixture.book().await;
+    assert_eq!(
+        book.private_contact_requests_v2()[&(bucket, past)].counter,
+        past
+    );
+    assert_eq!(
+        book.highest_opened(&fixture.writer(xavier), fixture.exchange.bucket),
+        Some(past)
+    );
+}
