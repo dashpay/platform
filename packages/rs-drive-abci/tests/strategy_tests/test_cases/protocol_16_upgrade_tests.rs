@@ -984,24 +984,14 @@ mod tests {
             assert!(!after.contracts.contains_key(&token_market_id));
             // DashPay's document types are as they were, and v4 adds one: the private
             // `privateContactRequestV2`, its stores created empty
-            let added_type = b"privateContactRequestV2".to_vec();
-            assert!(!before.dashpay_document_types.contains_key(&added_type));
             assert_eq!(
-                after.dashpay_document_types.keys().collect::<BTreeSet<_>>(),
-                before
-                    .dashpay_document_types
-                    .keys()
-                    .chain([&added_type])
-                    .collect::<BTreeSet<_>>()
+                keys_added(
+                    "DashPay document types",
+                    &before.dashpay_document_types,
+                    &after.dashpay_document_types,
+                ),
+                BTreeSet::from([b"privateContactRequestV2".to_vec()])
             );
-            for (document_type, hash) in &before.dashpay_document_types {
-                assert_eq!(
-                    after.dashpay_document_types.get(document_type),
-                    Some(hash),
-                    "DashPay's {} documents must be as they were",
-                    String::from_utf8_lossy(document_type)
-                );
-            }
             let key_exchange = drive
                 .fetch_contract(
                     SystemDataContract::KeyExchange.id().to_buffer(),

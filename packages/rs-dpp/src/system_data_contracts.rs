@@ -2631,8 +2631,9 @@ mod dashpay_private_contact_request_v2_tests {
     }
 
     /// The largest request the type takes encodes to the entry size less version 2's envelope
-    /// overhead, so it fills the entry exactly; each field one byte longer, or 16 roots one byte
-    /// short, is refused by the type's schema.
+    /// overhead, so it fills the entry exactly; each field one byte past its bounds (longer,
+    /// or shorter where it has a minimum, as 16 roots one byte short) is refused by the type's
+    /// schema.
     #[test]
     fn should_fill_the_entry_exactly_with_the_largest_request() {
         let platform_version = PlatformVersion::latest();
@@ -2650,15 +2651,17 @@ mod dashpay_private_contact_request_v2_tests {
             encode_private_document_payload(document_type, largest_request()).expect("the payload");
         assert_eq!(payload.len() + EXCHANGE_ENVELOPE_OVERHEAD, entry_size);
 
-        for (name, longer) in [
+        for (name, out_of_bounds) in [
             ("addressRoots", Value::Bytes(vec![0x11; 16 * 32 + 1])),
             ("addressRoots", Value::Bytes(vec![0x11; 16 * 32 - 1])),
             ("accountLabel", Value::Text("a".repeat(64))),
             ("autoAcceptProof", Value::Bytes(vec![0x22; 103])),
+            ("autoAcceptProof", Value::Bytes(vec![0x22; 37])),
             ("shieldedAddress", Value::Bytes(vec![0x33; 44])),
+            ("shieldedAddress", Value::Bytes(vec![0x33; 42])),
         ] {
             let mut request = largest_request();
-            request.insert(name.to_string(), longer);
+            request.insert(name.to_string(), out_of_bounds);
             assert!(
                 refusal(&contract, request, platform_version).is_some(),
                 "{name} out of its bounds"
