@@ -57,6 +57,10 @@ for service in core drive platform; do
 done
 
 (cd "$STAGING" && "$PACKAGE_DIR/scripts/patch-protobuf-js.sh")
+# Use the same locked schema loader for field numbers/types and generated readers.
+pbjs -t json -p "$PACKAGE_DIR/protos" -o "$STAGING/platform-schema.json" \
+  "$PACKAGE_DIR/protos/platform/v0/platform.proto"
+python3 "$PACKAGE_DIR/scripts/patch-asset-lock-clients.py" "$STAGING/clients" "$STAGING/platform-schema.json"
 # Generation and patching have all succeeded. Preserve handwritten files by
 # replacing the staged copy of the complete client tree.
 mv "$PACKAGE_DIR/clients" "$STAGING/previous"

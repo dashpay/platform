@@ -504,170 +504,31 @@ fn persisted_statuses(ctx: &ConsumptionReportContext) -> Vec<AssetLockStatus> {
 }
 
 #[tokio::test]
-async fn settle_completes_drain_on_exact_outpoint_already_consumed_report() {
+async fn should_keep_drain_pending_on_exact_outpoint_already_consumed_report() {
     let (ctx, operation, _registration) = drain_report_context().await;
-    let landed = ctx
-        .manager
-        .settle_asset_lock_submit_result::<()>(
-            Err(already_consumed_error(ctx.out_point)),
-            &ctx.out_point,
-            &ctx.proof,
-            None,
-            Some(DRAIN_OPERATION_ID),
-        )
-        .await
-        .expect("an already-consumed drain lock completes the drain");
-    assert!(landed.is_none(), "nothing landed in this call");
-    let lock = live_lock(&ctx).await;
-    assert_eq!(lock.status, AssetLockStatus::DrainCompleted);
-    assert!(lock.proof.is_none());
-    // Completion is the only write: no consumption-unknown detour.
-    assert_eq!(
-        persisted_statuses(&ctx),
-        vec![AssetLockStatus::DrainCompleted]
-    );
-    assert_eq!(
-        operation.snapshot().state,
-        AssetLockOperationState::Completed
-    );
-    assert_eq!(operation.snapshot().out_point, Some(ctx.out_point));
-}
-
-#[tokio::test]
-async fn settle_defers_to_generic_reconciliation_without_operation_id() {
-    let ctx = consumption_report_context().await;
     let error = ctx
         .manager
-        .settle_asset_lock_submit_result::<()>(
+        .reconcile_asset_lock_submit_result::<()>(
             Err(already_consumed_error(ctx.out_point)),
             &ctx.out_point,
             &ctx.proof,
             None,
-            None,
         )
         .await
-        .expect_err("a generic lock keeps the typed host signal");
+        .expect_err("outpoint consumption does not prove the requested output landed");
     assert!(matches!(
         error,
         PlatformWalletError::AssetLockAlreadyConsumed(actual) if actual == ctx.out_point
     ));
     let lock = live_lock(&ctx).await;
     assert_eq!(lock.status, AssetLockStatus::RecoveredFromChain);
-    assert!(matches!(lock.proof, Some(AssetLockProof::Chain(_))));
-}
-
-#[tokio::test]
-async fn settle_leaves_drain_pending_on_foreign_outpoint_or_unrelated_error() {
-    let (ctx, operation, _registration) = drain_report_context().await;
-    let foreign = OutPoint::new(ctx.out_point.txid, ctx.out_point.vout + 1);
-    for error in [
-        already_consumed_error(foreign),
-        dash_sdk::Error::Generic("unrelated".into()),
-    ] {
-        let result = ctx
-            .manager
-            .settle_asset_lock_submit_result::<()>(
-                Err(error),
-                &ctx.out_point,
-                &ctx.proof,
-                None,
-                Some(DRAIN_OPERATION_ID),
-            )
-            .await;
-        assert!(matches!(result, Err(PlatformWalletError::Sdk(_))));
-        let lock = live_lock(&ctx).await;
-        assert_eq!(lock.status, AssetLockStatus::ChainLocked);
-        assert_eq!(lock.proof, Some(ctx.proof.clone()));
-        assert!(persisted_statuses(&ctx).is_empty());
-        assert_eq!(operation.snapshot().state, AssetLockOperationState::Pending);
-    }
-}
-
-#[tokio::test]
-async fn settle_passes_a_landed_result_through_for_a_drain() {
-    let (ctx, operation, _registration) = drain_report_context().await;
-    let landed = ctx
-        .manager
-        .settle_asset_lock_submit_result(
-            Ok::<_, dash_sdk::Error>(42u64),
-            &ctx.out_point,
-            &ctx.proof,
-            None,
-            Some(DRAIN_OPERATION_ID),
-        )
-        .await
-        .expect("a landed submit passes through");
-    assert_eq!(landed, Some(42));
-    // Completion is the caller's step 5, not the settle's.
-    assert_eq!(live_lock(&ctx).await.status, AssetLockStatus::ChainLocked);
-    assert!(persisted_statuses(&ctx).is_empty());
-    assert_eq!(operation.snapshot().state, AssetLockOperationState::Pending);
-}
-
-async fn settle_already_consumed(
-    ctx: &ConsumptionReportContext,
-) -> Result<Option<()>, PlatformWalletError> {
-    ctx.manager
-        .settle_asset_lock_submit_result::<()>(
-            Err(already_consumed_error(ctx.out_point)),
-            &ctx.out_point,
-            &ctx.proof,
-            None,
-            Some(DRAIN_OPERATION_ID),
-        )
-        .await
-}
-
-#[tokio::test]
-async fn settle_keeps_drain_pending_when_completion_persistence_fails() {
-    let (ctx, operation, _registration) = drain_report_context().await;
-    let settle = settle_already_consumed;
-
-    ctx.persistence
-        .fail_next_store
-        .store(true, Ordering::SeqCst);
-    assert!(matches!(
-        settle(&ctx).await,
-        Err(PlatformWalletError::Persistence(_))
-    ));
-    assert_eq!(live_lock(&ctx).await.status, AssetLockStatus::ChainLocked);
-    assert!(persisted_statuses(&ctx).is_empty());
-    assert_eq!(operation.snapshot().state, AssetLockOperationState::Pending);
-
-    // A buffered backend is refused outright, before any write: its
-    // retained changeset could otherwise commit through a later flush.
-    ctx.persistence
-        .store_commits_inline
-        .store(false, Ordering::SeqCst);
-    assert!(matches!(
-        settle(&ctx).await,
-        Err(PlatformWalletError::Persistence(message)) if message.contains("inline")
-    ));
-    assert_eq!(live_lock(&ctx).await.status, AssetLockStatus::ChainLocked);
-    assert!(persisted_statuses(&ctx).is_empty());
-    assert_eq!(operation.snapshot().state, AssetLockOperationState::Pending);
-
-    // An inline-committing backend already holds the row: a failed flush
-    // notification must not suppress the live publication.
-    ctx.persistence
-        .store_commits_inline
-        .store(true, Ordering::SeqCst);
-    *ctx.persistence
-        .fail_next_flush
-        .lock()
-        .expect("recording persistence mutex") = Some(PersistenceErrorKind::Transient);
-    assert!(settle(&ctx)
-        .await
-        .expect("inline commit completes")
-        .is_none());
+    assert_eq!(lock.proof, Some(ctx.proof.clone()));
     assert_eq!(
-        live_lock(&ctx).await.status,
-        AssetLockStatus::DrainCompleted
+        persisted_statuses(&ctx),
+        vec![AssetLockStatus::RecoveredFromChain]
     );
-    assert_eq!(
-        operation.snapshot().state,
-        AssetLockOperationState::Completed
-    );
+    assert_eq!(operation.snapshot().state, AssetLockOperationState::Pending);
+    assert_eq!(operation.snapshot().out_point, Some(ctx.out_point));
 }
 
 #[tokio::test]

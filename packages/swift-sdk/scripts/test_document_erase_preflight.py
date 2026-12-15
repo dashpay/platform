@@ -20,11 +20,41 @@ class DocumentErasePreflightTests(unittest.TestCase):
         display = (VIEWS / "DocumentsView.swift").read_text()
         display_start = display.index("func describeDocumentEraseOutcome(")
         display_end = display.index("struct EraseDocumentView:", display_start)
+        # Compile the real classifier too: the route now uses its submission
+        # hold and preserves the payment class when wrapping an unknown outcome.
+        payment_failure = (VIEWS.parent / "Utils/PaymentFailure.swift").read_text()
+        payment_failure = payment_failure.replace("import SwiftDashSDK\n", "")
         harness = r'''
 import Foundation
 
 enum SDKError: Error { case invalidParameter(String) }
-enum PlatformWalletError: Error { case transactionBroadcastUnconfirmed(String) }
+struct AssetLockBuiltOutPoint: Equatable, Sendable {
+    let rawBytes: Data
+    init?(rawBytes: Data) {
+        guard rawBytes.count == 36 else { return nil }
+        self.rawBytes = rawBytes
+    }
+    var outPointHex: String { rawBytes.base64EncodedString() }
+}
+enum PlatformPaymentDelivery: Equatable, Sendable {
+    case notSent, maybeSent, lockHeld(AssetLockBuiltOutPoint)
+}
+struct PlatformPaymentClass: Equatable, Sendable {
+    let delivery: PlatformPaymentDelivery
+    let isRetryable: Bool
+}
+enum PlatformWalletError: Error {
+    case walletOperation(String, payment: PlatformPaymentClass? = nil)
+    case transactionBroadcastUnconfirmed(String, payment: PlatformPaymentClass? = nil)
+    var payment: PlatformPaymentClass? {
+        switch self {
+        case .walletOperation(_, let payment), .transactionBroadcastUnconfirmed(_, let payment):
+            return payment
+        }
+    }
+}
+struct ShieldedIdentityCreateUnconfirmedError: Error { let payment: PlatformPaymentClass? }
+struct WalletDrainAttemptError: Error { let payment: PlatformPaymentClass? }
 enum LifecycleState: String { case active, deleted, erasing, absent }
 struct DocumentHistoryLifecycle {
     let state: LifecycleState
@@ -63,11 +93,16 @@ struct KeychainSigner { init(modelContainer: Int) {} }
 struct SDK {}
 @MainActor final class Wallet {
     let outcome: DocumentEraseOutcome
+    let error: Error?
     var calls = 0
-    init(_ outcome: DocumentEraseOutcome) { self.outcome = outcome }
+    init(_ outcome: DocumentEraseOutcome, error: Error? = nil) {
+        self.outcome = outcome
+        self.error = error
+    }
     func eraseDocumentAndObserve(submittingIdentityId: Data, contractId: Data,
         documentType: String, documentId: Data, signer: KeychainSigner) async throws -> DocumentEraseOutcome {
         calls += 1
+        if let error { throw error }
         return outcome
     }
 }
@@ -83,7 +118,7 @@ struct SDK {}
     let loaded: Wallet
     func wallet(for: Data) -> Wallet? { loaded }
 }
-''' + display[display_start:display_end] + r'''
+''' + payment_failure + display[display_start:display_end] + r'''
 @MainActor struct SettingsRoute {
     let selectedIdentityId = "signer"
     let identities: [Identity]
@@ -157,6 +192,36 @@ struct SDK {}
                 }
             }
         }
+        // A failed call never removes a local copy or retries the operation.
+        // Only NotSent passes through; held/unknown outcomes keep their exact
+        // class (including nil) when the route wraps them as unconfirmed.
+        let held = AssetLockBuiltOutPoint(rawBytes: Data(repeating: 1, count: 36))!
+        let failures: [(PlatformPaymentClass?, Bool)] = [
+            (nil, true),
+            (.init(delivery: .notSent, isRetryable: true), false),
+            (.init(delivery: .notSent, isRetryable: false), false),
+            (.init(delivery: .maybeSent, isRetryable: false), true),
+            (.init(delivery: .lockHeld(held), isRetryable: false), true),
+        ]
+        for (payment, holdsSubmission) in failures {
+            DocumentPersistence.removed = []
+            let wallet = Wallet(.submitted(before: erasing, after: absent),
+                error: PlatformWalletError.walletOperation("original failure", payment: payment))
+            let route = SettingsRoute(identities: [Identity()], walletManager: .init(loaded: wallet))
+            do {
+                _ = try await route.run()
+                fatalError("a failed erase must not report success")
+            } catch PlatformWalletError.transactionBroadcastUnconfirmed(let message, let actual) {
+                precondition(holdsSubmission)
+                precondition(message.contains("do not resubmit automatically"))
+                precondition(actual == payment, "the original payment class must survive the rethrow")
+            } catch PlatformWalletError.walletOperation(let message, let actual) {
+                precondition(!holdsSubmission)
+                precondition(message == "original failure" && actual == payment)
+            }
+            precondition(wallet.calls == 1, "an unknown outcome must not trigger another submission")
+            precondition(DocumentPersistence.removed.isEmpty, "a failed erase keeps its local copy")
+        }
         let wallet = Wallet(outcomes[0])
         var unlinked = Identity(); unlinked.wallet = nil
         do {
@@ -166,7 +231,7 @@ struct SDK {}
             precondition(message == "Identity has no wallet linkage; cannot erase document history")
         }
         precondition(wallet.calls == 0)
-        print("Seven typed outcomes, local-copy rules and wallet-linkage control passed")
+        print("Seven typed outcomes, five payment failures, local-copy rules and wallet-linkage control passed")
     }
 }
 '''
