@@ -4334,12 +4334,16 @@ impl PlatformWallet {
     /// spend is unresolved, which the wallet's shielded sync settles, and by
     /// step 3 once the entry is in its bucket.
     ///
-    /// Two cases are not covered, and cost one more fee each. A wallet
+    /// Three cases are not covered, and cost one more fee each. A wallet
     /// restarted right after a send's payment settled, before its shielded
-    /// scan has read that block, has neither a saved spend nor a floor. And a
-    /// payment still waiting in a mempool when the wallet is restored from
-    /// its seed elsewhere, or after its shielded store was cleared, shows
-    /// nowhere.
+    /// scan has read that block, has neither a saved spend nor a floor. A
+    /// retry of [`PlatformWalletError::KeyExchangeScanBehind`] whose every
+    /// read is served by a node one block behind sees no entry, and nothing
+    /// remembers that an earlier read counted one. And a payment still
+    /// waiting in a mempool when the wallet is restored from its seed
+    /// elsewhere, or after its shielded store was cleared, shows nowhere. The
+    /// first two need a durable record of the wallet's own key exchange
+    /// payments (dashpay/platform#7030).
     ///
     /// # `KeyExchangeScanBehind` is to be retried
     ///

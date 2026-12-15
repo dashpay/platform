@@ -64,8 +64,16 @@
 //!
 //! - A wallet restarted right after a send's payment settled, before its shielded scan has
 //!   read that block, has neither a saved spend nor a floor.
+//! - A send refused as behind is retried, and every read of the retry (the reader's counts and
+//!   pages, and the send's own counts) is served by a node that has not reached the block of
+//!   the entry. Those reads agree with each other and show no entry, and nothing remembers
+//!   that an earlier read counted one.
 //! - A payment still waiting in a mempool when the wallet is restored from its seed on another
 //!   device, or after its shielded store was cleared, shows nowhere.
+//!
+//! The first two close only with a durable record of the wallet's own key exchange payments
+//! (the block each settled in, and the bucket counts already seen), which this module does
+//! not keep: dashpay/platform#7030.
 
 use std::collections::BTreeSet;
 
