@@ -380,5 +380,56 @@
       "extendedPublicKey"
     ],
     "additionalProperties": false
+  },
+  "privateContactRequestV2": {
+    "type": "object",
+    "description": "A contact request whose contents are encrypted through a key exchange between the two identities: an entry of version 2 of the private document envelope, appended without an identity by a transition paid from the shielded pool. The entry names neither identity; the contract, the type and the bucket of an append are public. These properties describe the plaintext the recipient opens; the chain never reads it.",
+    "private": {
+      "entrySize": 784,
+      "buckets": 256
+    },
+    "documentsMutable": false,
+    "canBeDeleted": false,
+    "properties": {
+      "accountReference": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295,
+        "position": 0
+      },
+      "addressRoots": {
+        "type": "array",
+        "byteArray": true,
+        "minItems": 512,
+        "maxItems": 512,
+        "description": "The script tree roots of the 16 Core post-quantum addresses the recipient pays the sender to, each 32 bytes, one after the other: an address pays to `OP_2 <root>`.",
+        "position": 1
+      },
+      "accountLabel": {
+        "type": "string",
+        "maxBytes": 63,
+        "position": 2
+      },
+      "autoAcceptProof": {
+        "type": "array",
+        "byteArray": true,
+        "minItems": 38,
+        "maxItems": 102,
+        "position": 3
+      },
+      "shieldedAddress": {
+        "type": "array",
+        "byteArray": true,
+        "minItems": 43,
+        "maxItems": 43,
+        "description": "Raw Orchard receiving address for this contact: 11-byte diversifier followed by 32-byte diversified transmission key.",
+        "position": 4
+      }
+    },
+    "required": [
+      "accountReference",
+      "addressRoots"
+    ],
+    "additionalProperties": false
   }
 }

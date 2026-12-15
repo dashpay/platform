@@ -55,8 +55,9 @@ use platform_wallet_ffi::error::PlatformWalletFFIResultCode;
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::identity_registration_with_signer::IdentityPubkeyFFI;
 use platform_wallet_ffi::{
-    DocumentEraseNotSubmittedReasonFFI as Reason, DocumentEraseOutcomeKindFFI as Kind,
-    DocumentLifecycleObservationFFI, DocumentLifecycleObservationTagFFI as State,
+    platform_wallet_document_delete_by_values, DocumentEraseNotSubmittedReasonFFI as Reason,
+    DocumentEraseOutcomeKindFFI as Kind, DocumentLifecycleObservationFFI,
+    DocumentLifecycleObservationTagFFI as State,
 };
 use rs_sdk_ffi::SignerHandle;
 use std::ffi::{CStr, CString};
@@ -727,6 +728,75 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
     })
 }
 
+/// Delete + broadcast the `indexOnly` document `documentId` on `contractId`'s
+/// `documentType`, owned by `ownerId`, by its values — the JNI bridge over
+/// `platform_wallet_document_delete_by_values` (Swift
+/// `ManagedPlatformWallet.deleteDocument(...propertiesJSON:signer:)`).
+/// `propertiesJson` is the document's own properties as it was created with
+/// them, plus `"$createdAt"` (ms) for a type whose entries commit to it.
+/// Signed via `signerHandle` with the owner key Rust selects. Whether the type
+/// is index-only and which properties are accepted are Rust's; a refusal
+/// arrives before anything is signed, as a platform-wallet error.
+///
+/// `documentId` is the document's `$id` as a search returns it; an index-only
+/// document's entries are identified by their values, not matched against it.
+///
+/// Returns `documentId` as passed in, as a `byte[]`, once Platform's proof
+/// shows the entry absent at the proof's block; that proof would also hold
+/// had the entry never existed. Null after throwing on error.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_documentDeleteByValues(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    owner_id: JByteArray,
+    contract_id: JByteArray,
+    document_type: JString,
+    document_id: JByteArray,
+    properties_json: JString,
+    signer_handle: jlong,
+) -> jni::sys::jbyteArray {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let Some(owner) = read_id32(env, &owner_id, "ownerId") else {
+            return ptr::null_mut();
+        };
+        let Some(contract) = read_id32(env, &contract_id, "contractId") else {
+            return ptr::null_mut();
+        };
+        let Some(doc_id) = read_id32(env, &document_id, "documentId") else {
+            return ptr::null_mut();
+        };
+        let Some(doc_type) = read_cstring(env, &document_type, "documentType") else {
+            return ptr::null_mut();
+        };
+        let Some(properties) = read_cstring(env, &properties_json, "propertiesJson") else {
+            return ptr::null_mut();
+        };
+
+        let mut out_id = [0u8; 32];
+        // SAFETY: every pointer is to a local that outlives the call; Kotlin
+        // keeps the wallet and signer handles alive for its duration.
+        let result = unsafe {
+            platform_wallet_document_delete_by_values(
+                wallet_handle as Handle,
+                owner.as_ptr(),
+                contract.as_ptr(),
+                doc_type.as_ptr(),
+                doc_id.as_ptr(),
+                properties.as_ptr(),
+                signer_handle as *mut SignerHandle,
+                out_id.as_mut_ptr(),
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+
+        paid_byte_array(env, &out_id)
+    })
+}
+
 /// Marshal the wallet's single erase operation; selection and submission policy
 /// stay in Rust. The caller receives typed-outcome JSON, not an echoed id.
 #[no_mangle]
@@ -1147,6 +1217,29 @@ mod signer_vote_signature_tests {
                 .map(String::from)
                 .to_vec(),
                 "Unit".to_string()
+            )
+        );
+    }
+
+    /// The delete by values takes seven arguments; a Kotlin declaration that drifted from
+    /// them would pass the wrong JVM values only at run time.
+    #[test]
+    fn should_declare_the_delete_by_values_as_the_export_takes_it() {
+        assert_eq!(
+            kotlin_signature_in(TRANSACTIONS_NATIVE_KT, "documentDeleteByValues"),
+            (
+                [
+                    "Long",      // wallet_handle
+                    "ByteArray", // owner_id
+                    "ByteArray", // contract_id
+                    "String",    // document_type
+                    "ByteArray", // document_id
+                    "String",    // properties_json
+                    "Long",      // signer_handle
+                ]
+                .map(String::from)
+                .to_vec(),
+                "ByteArray".to_string()
             )
         );
     }
