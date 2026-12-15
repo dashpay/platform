@@ -70,6 +70,16 @@ use dpp::state_transition::token_purchase_from_shielded_pool_transition::v0::Tok
 use dpp::state_transition::token_purchase_from_shielded_pool_transition::TokenPurchaseFromShieldedPoolTransition;
 use dpp::state_transition::unshield_transition::v0::UnshieldTransitionV0;
 use dpp::state_transition::unshield_transition::UnshieldTransition;
+use dpp::moderation_charter::{
+    property_names, ADDED_MODERATOR_DOCUMENT_TYPE_NAME, MODERATION_CHARTERS_CONTRACT_ID,
+    REMOVED_MODERATOR_DOCUMENT_TYPE_NAME,
+};
+use dpp::state_transition::batch_transition::batched_transition::token_base_transition::v0::TokenBaseTransitionV0;
+use dpp::state_transition::batch_transition::batched_transition::token_base_transition::TokenBaseTransition;
+use dpp::state_transition::batch_transition::batched_transition::token_direct_purchase_transition::v0::TokenDirectPurchaseTransitionV0;
+use dpp::state_transition::batch_transition::batched_transition::token_direct_purchase_transition::TokenDirectPurchaseTransition;
+use dpp::state_transition::batch_transition::batched_transition::TokenTransition;
+use dpp::state_transition::identity_id_from_input_addresses;
 use dpp::state_transition::StateTransition;
 use dpp::tests::fixtures::get_data_contract_fixture;
 use dpp::version::PlatformVersion;
@@ -1236,18 +1246,67 @@ fn should_not_match_the_sender_of_a_credit_transfer_as_recipient() {
     assert!(matches(&filters, &credit_transfer(id(1), id(2))).is_none());
 }
 
-/// Variants that name an identity without crediting it as a recipient: a creation credits an
-/// identity that did not exist before, an owner-pot claim credits the claimant that signs it,
-/// and the others debit the identity or credit someone the transition does not name (a
-/// moderators-pot claim's team, a seller), so no identity they name is matched.
+/// A moderation-charters document (`addedModerator` or `removedModerator`) naming `member`.
+fn moderator_document(document_type: &str, member: Identifier) -> BatchedTransition {
+    BatchedTransition::Document(DocumentTransition::Create(DocumentCreateTransition::V0(
+        DocumentCreateTransitionV0 {
+            base: DocumentBaseTransition::V1(DocumentBaseTransitionV1 {
+                id: id(60),
+                document_type_name: document_type.to_string(),
+                data_contract_id: MODERATION_CHARTERS_CONTRACT_ID,
+                identity_contract_nonce: 0,
+                token_payment_info: None,
+            }),
+            entropy: [0u8; 32],
+            data: BTreeMap::from([(property_names::MEMBER_ID.to_string(), Value::from(member))]),
+            prefunded_voting_balance: None,
+        },
+    )))
+}
+
+/// The delete of a `removedModerator` document, which undoes the removal.
+fn removed_moderator_undo() -> BatchedTransition {
+    BatchedTransition::Document(DocumentTransition::Delete(DocumentDeleteTransition::V0(
+        DocumentDeleteTransitionV0 {
+            base: DocumentBaseTransition::V1(DocumentBaseTransitionV1 {
+                id: id(60),
+                document_type_name: REMOVED_MODERATOR_DOCUMENT_TYPE_NAME.to_string(),
+                data_contract_id: MODERATION_CHARTERS_CONTRACT_ID,
+                identity_contract_nonce: 0,
+                token_payment_info: None,
+            }),
+        },
+    )))
+}
+
+fn token_direct_purchase(data_contract_id: Identifier) -> BatchedTransition {
+    BatchedTransition::Token(TokenTransition::DirectPurchase(
+        TokenDirectPurchaseTransition::V0(TokenDirectPurchaseTransitionV0 {
+            base: TokenBaseTransition::V0(TokenBaseTransitionV0 {
+                data_contract_id,
+                ..Default::default()
+            }),
+            token_count: 5,
+            total_agreed_price: 500,
+        }),
+    ))
+}
+
+/// The recipient filter matches exactly credit transfers and the three top-ups. Every other
+/// transition is not reported, even one that changes the balance of an identity: each case
+/// watches the identities the transition credits or names (the created identity, the claimant,
+/// a moderator, a buyer, and the seller or contract owner its sale pays, though the transition
+/// does not name them) and must not match.
 #[test]
-fn should_not_match_identities_a_transition_does_not_credit_as_recipient() {
+fn should_not_match_any_other_transition_whatever_identity_it_credits() {
     let contract = contract();
-    let identity = id(7);
-    let filters = resolve(vec![identity_recipients(&[identity])], &contract).unwrap();
-    let cases = [
+    let (identity, member, buyer, seller) = (id(7), id(8), id(9), id(50));
+    let create_inputs = funded_by(&[address(1)]);
+    let created_from_addresses = identity_id_from_input_addresses(&create_inputs).unwrap();
+    let cases: Vec<(&str, Vec<Identifier>, StateTransition)> = vec![
         (
             "identity create",
+            vec![identity],
             StateTransition::IdentityCreate(IdentityCreateTransition::V0(
                 IdentityCreateTransitionV0 {
                     identity_id: identity,
@@ -1256,7 +1315,20 @@ fn should_not_match_identities_a_transition_does_not_credit_as_recipient() {
             )),
         ),
         (
+            "identity create from addresses",
+            vec![created_from_addresses],
+            StateTransition::IdentityCreateFromAddresses(
+                IdentityCreateFromAddressesTransition::V0(
+                    IdentityCreateFromAddressesTransitionV0 {
+                        inputs: create_inputs.clone(),
+                        ..Default::default()
+                    },
+                ),
+            ),
+        ),
+        (
             "identity create from shielded pool",
+            vec![identity],
             StateTransition::IdentityCreateFromShieldedPool(
                 IdentityCreateFromShieldedPoolTransition::V0(
                     IdentityCreateFromShieldedPoolTransitionV0 {
@@ -1273,18 +1345,8 @@ fn should_not_match_identities_a_transition_does_not_credit_as_recipient() {
             ),
         ),
         (
-            "identity create from addresses",
-            StateTransition::IdentityCreateFromAddresses(
-                IdentityCreateFromAddressesTransition::V0(
-                    IdentityCreateFromAddressesTransitionV0 {
-                        inputs: funded_by(&[address(1)]),
-                        ..Default::default()
-                    },
-                ),
-            ),
-        ),
-        (
             "owner pot claim",
+            vec![identity],
             StateTransition::ContractFeeClaim(ContractFeeClaimTransition::V0(
                 ContractFeeClaimTransitionV0 {
                     owner_id: identity,
@@ -1295,6 +1357,7 @@ fn should_not_match_identities_a_transition_does_not_credit_as_recipient() {
         ),
         (
             "moderators pot claim",
+            vec![identity, member],
             StateTransition::ContractFeeClaim(ContractFeeClaimTransition::V0(
                 ContractFeeClaimTransitionV0 {
                     owner_id: identity,
@@ -1304,7 +1367,35 @@ fn should_not_match_identities_a_transition_does_not_credit_as_recipient() {
             )),
         ),
         (
+            "added moderator",
+            vec![identity, member],
+            batch(
+                identity,
+                vec![moderator_document(
+                    ADDED_MODERATOR_DOCUMENT_TYPE_NAME,
+                    member,
+                )],
+            ),
+        ),
+        (
+            "removed moderator",
+            vec![identity, member],
+            batch(
+                identity,
+                vec![moderator_document(
+                    REMOVED_MODERATOR_DOCUMENT_TYPE_NAME,
+                    member,
+                )],
+            ),
+        ),
+        (
+            "removed moderator undone",
+            vec![identity, member],
+            batch(identity, vec![removed_moderator_undo()]),
+        ),
+        (
             "masternode vote",
+            vec![identity],
             StateTransition::MasternodeVote(MasternodeVoteTransition::V0(
                 MasternodeVoteTransitionV0 {
                     pro_tx_hash: identity,
@@ -1315,6 +1406,7 @@ fn should_not_match_identities_a_transition_does_not_credit_as_recipient() {
         ),
         (
             "identity credit withdrawal v0",
+            vec![identity],
             StateTransition::IdentityCreditWithdrawal(IdentityCreditWithdrawalTransition::V0(
                 IdentityCreditWithdrawalTransitionV0 {
                     identity_id: identity,
@@ -1323,30 +1415,8 @@ fn should_not_match_identities_a_transition_does_not_credit_as_recipient() {
             )),
         ),
         (
-            "token purchase from shielded pool",
-            StateTransition::TokenPurchaseFromShieldedPool(
-                TokenPurchaseFromShieldedPoolTransition::V0(
-                    TokenPurchaseFromShieldedPoolTransitionV0 {
-                        data_contract_id: identity,
-                        token_contract_position: 0,
-                        token_id: identity,
-                        token_count: 1,
-                        total_agreed_price: 1000,
-                        token_actions: vec![],
-                        token_anchor: [0; 32],
-                        token_proof: vec![],
-                        token_binding_signature: [0; 64],
-                        fee_actions: vec![],
-                        fee_anchor: [0; 32],
-                        fee_proof: vec![],
-                        fee_binding_signature: [0; 64],
-                        credit_amount: 1000,
-                    },
-                ),
-            ),
-        ),
-        (
             "identity credit withdrawal v1",
+            vec![identity],
             StateTransition::IdentityCreditWithdrawal(IdentityCreditWithdrawalTransition::V1(
                 IdentityCreditWithdrawalTransitionV1 {
                     identity_id: identity,
@@ -1356,6 +1426,7 @@ fn should_not_match_identities_a_transition_does_not_credit_as_recipient() {
         ),
         (
             "identity credit transfer to addresses",
+            vec![identity],
             StateTransition::IdentityCreditTransferToAddresses(
                 IdentityCreditTransferToAddressesTransition::V0(
                     IdentityCreditTransferToAddressesTransitionV0 {
@@ -1368,6 +1439,7 @@ fn should_not_match_identities_a_transition_does_not_credit_as_recipient() {
         ),
         (
             "shield from identity",
+            vec![identity],
             StateTransition::ShieldFromIdentity(ShieldFromIdentityTransition::V0(
                 ShieldFromIdentityTransitionV0 {
                     identity_id: identity,
@@ -1384,15 +1456,47 @@ fn should_not_match_identities_a_transition_does_not_credit_as_recipient() {
             )),
         ),
         (
-            "document purchase by the identity",
-            batch(identity, vec![purchase_document(&contract, 1)]),
+            "document purchase",
+            vec![buyer, seller],
+            batch(buyer, vec![purchase_document(&contract, 1)]),
         ),
         (
-            "document transfer to the identity",
+            "document transfer",
+            vec![identity],
             batch(id(1), vec![transfer_document(&contract, 1, identity)]),
         ),
+        (
+            "token direct purchase",
+            vec![buyer, seller],
+            batch(buyer, vec![token_direct_purchase(contract.id())]),
+        ),
+        (
+            "token purchase from shielded pool",
+            vec![seller],
+            StateTransition::TokenPurchaseFromShieldedPool(
+                TokenPurchaseFromShieldedPoolTransition::V0(
+                    TokenPurchaseFromShieldedPoolTransitionV0 {
+                        data_contract_id: contract.id(),
+                        token_contract_position: 0,
+                        token_id: id(51),
+                        token_count: 1,
+                        total_agreed_price: 1000,
+                        token_actions: vec![],
+                        token_anchor: [0; 32],
+                        token_proof: vec![],
+                        token_binding_signature: [0; 64],
+                        fee_actions: vec![],
+                        fee_anchor: [0; 32],
+                        fee_proof: vec![],
+                        fee_binding_signature: [0; 64],
+                        credit_amount: 1000,
+                    },
+                ),
+            ),
+        ),
     ];
-    for (name, state_transition) in cases {
+    for (name, watched, state_transition) in cases {
+        let filters = resolve(vec![identity_recipients(&watched)], &contract).unwrap();
         assert!(matches(&filters, &state_transition).is_none(), "{name}");
     }
 }

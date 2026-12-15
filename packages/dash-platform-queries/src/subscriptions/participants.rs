@@ -85,33 +85,31 @@ pub(super) fn addresses(state_transition: &StateTransition) -> Vec<(PlatformAddr
         .collect()
 }
 
-/// The identity `state_transition` credits as its recipient: an existing identity the
-/// transition credits and that did not sign it. `None` when it names none.
+/// The identity a recipient filter matches in `state_transition`.
+///
+/// The recipient filter matches exactly these transitions: IdentityCreditTransfer (to
+/// recipient_id), IdentityTopUp, IdentityTopUpFromAddresses, IdentityTopUpFromShieldedPool (to
+/// their identity_id). Any other change to an identity's balance (for example moderator-pot
+/// payouts, storage refunds, sale proceeds paid to a contract owner, an identity's starting
+/// balance) is not reported.
+/// `None` for every other transition.
 pub(super) fn credited_identity(state_transition: &StateTransition) -> Option<Identifier> {
     // Every variant is listed, so a new one must be classified here.
     match state_transition {
         StateTransition::IdentityCreditTransfer(transition) => Some(transition.recipient_id()),
         StateTransition::IdentityTopUp(transition) => Some(*transition.identity_id()),
-        StateTransition::IdentityTopUpFromAddresses(transition) => {
-            Some(*transition.identity_id())
-        }
+        StateTransition::IdentityTopUpFromAddresses(transition) => Some(*transition.identity_id()),
         StateTransition::IdentityTopUpFromShieldedPool(transition) => {
             Some(transition.identity_id())
         }
-        // Credit the identity they create, which did not exist before.
+        // Not reported, whatever balance change they cause.
         StateTransition::IdentityCreate(_)
         | StateTransition::IdentityCreateFromAddresses(_)
         | StateTransition::IdentityCreateFromShieldedPool(_)
-        // An owner-pot claim credits the claimant, which signs it. A moderators-pot claim
-        // also credits the other team members, which the transition does not name: they
-        // come from state.
         | StateTransition::ContractFeeClaim(_)
-        // Debit the identity they name, or credit addresses or the shielded pool.
         | StateTransition::IdentityCreditWithdrawal(_)
         | StateTransition::IdentityCreditTransferToAddresses(_)
         | StateTransition::ShieldFromIdentity(_)
-        // A purchase credits the seller, and a moderator's addition or removal settles the
-        // moderators pot to the team; the batch names neither: they come from state.
         | StateTransition::Batch(_)
         | StateTransition::DataContractCreate(_)
         | StateTransition::DataContractUpdate(_)
@@ -128,7 +126,6 @@ pub(super) fn credited_identity(state_transition: &StateTransition) -> Option<Id
         | StateTransition::ShieldedTransfer(_)
         | StateTransition::ShieldedWithdrawal(_)
         | StateTransition::TokenShieldedTransferWithShieldedFee(_)
-        // A token purchase credits the seller, which the transition does not name.
         | StateTransition::TokenPurchaseFromShieldedPool(_)
         | StateTransition::TokenUnshieldWithShieldedFee(_)
         | StateTransition::PrivateDocumentCreateFromShieldedPool(_) => None,
