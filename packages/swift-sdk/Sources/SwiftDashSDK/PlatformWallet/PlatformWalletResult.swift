@@ -470,9 +470,11 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// A new identity's keys carry the classical DashPay pair on a network
     /// with the key exchange contract (protocol version 16 on), where a new
     /// identity no longer registers it. Refused on every way the wallet
-    /// creates an identity, before anything was funded or sent: nothing was
-    /// sent, and it is not retryable as it is. The message is JSON
-    /// (`keyIds`, `networkVersion`); the typed case decodes it.
+    /// creates an identity, and not retryable as it is. On a fresh create it
+    /// is refused before anything is funded, as not sent; a resumed or
+    /// already funded lock is reported held, with that lock's class. The
+    /// message is JSON (`keyIds`, `networkVersion`); the typed case decodes
+    /// it.
     case errorNewIdentityClassicalDashPayKeys = 105
     /// An identity update would add a key the identity already holds, by its
     /// key id or as the same key. Refused before anything was signed: nothing
@@ -989,9 +991,13 @@ public enum PlatformWalletError: LocalizedError {
     /// which runs protocol version `networkVersion` (16 on), where a new
     /// identity no longer registers the pair (code 105). Refused on every way
     /// the wallet creates an identity (asset lock, Platform addresses,
-    /// shielded pool, invitation claim) before anything was funded or sent:
-    /// Rust classes it `.notSent`, not retryable as it is. Create the identity
-    /// again without the pair. A host asks before adding it
+    /// shielded pool, invitation claim), not retryable as it is. On a fresh
+    /// create it is refused before anything is funded, and Rust classes it
+    /// `.notSent`: create the identity again without the pair. A resumed or
+    /// already funded lock is reported held, with that lock's class in
+    /// `payment` (`.lockHeld`, or `.maybeSent`): never fund a new one. Read
+    /// `payment`, not this case, for what to offer. A host asks before
+    /// adding the pair
     /// (`ManagedPlatformWallet.newIdentityTakesClassicalDashPayKeys()`, or
     /// `NewIdentityKeySet.takesClassicalDashPayKeys`) and never infers it.
     case newIdentityClassicalDashPayKeys(keyIds: [UInt32], networkVersion: UInt32, payment: PlatformPaymentClass? = nil)
@@ -1667,7 +1673,13 @@ public enum PlatformWalletError: LocalizedError {
         case .identityFundingBelowMinimum(let fundingDuffs, let minimumDuffs, _):
             return "The new identity's keys need an asset lock of at least \(minimumDuffs) duffs; "
                 + "\(fundingDuffs) duffs were asked for."
-        case .newIdentityClassicalDashPayKeys:
+        // Refused before anything is funded on a fresh create, but reported
+        // under a resumed or already funded lock with that lock's class: say
+        // nothing was sent only when the error's own class says so.
+        case .newIdentityClassicalDashPayKeys(_, _, let payment):
+            guard case .notSent? = payment?.delivery else {
+                return "The network no longer takes the classical DashPay keys for a new identity."
+            }
             return "The network no longer takes the classical DashPay keys for a new identity. "
                 + "Nothing was sent; create the identity again."
         case .identityUpdateKeysAlreadyHeld(let identityId, let keyIds, _):

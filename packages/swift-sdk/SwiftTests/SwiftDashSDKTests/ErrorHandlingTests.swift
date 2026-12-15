@@ -1196,6 +1196,35 @@ final class ErrorHandlingTests: XCTestCase {
         }
     }
 
+    /// Code 105 reported under a resumed or already funded lock keeps that
+    /// lock's class, and its text does not say nothing was sent: only the
+    /// error's own class decides that.
+    func testShouldKeepTheHeldLockOfAClassicalDashPayPairRefusalAndNotSayNothingWasSent() {
+        let held = Self.result(
+            PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_NEW_IDENTITY_CLASSICAL_DASH_PAY_KEYS,
+            PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_LOCK_HELD,
+            held: Self.heldOutPoint
+        )
+        let error = PlatformWalletError(
+            code: .errorNewIdentityClassicalDashPayKeys,
+            message: #"{"keyIds":[4,5],"networkVersion":16}"#,
+            payment: held.paymentClass
+        )
+        guard case .newIdentityClassicalDashPayKeys(let keyIds, let networkVersion, _) = error else {
+            return XCTFail("lost typed new-identity classical DashPay keys error, got \(error)")
+        }
+        XCTAssertEqual(keyIds, [4, 5])
+        XCTAssertEqual(networkVersion, 16)
+        XCTAssertEqual(error.delivery, Self.expectedHeldLock)
+        XCTAssertFalse(error.isRetryable)
+        let description = error.errorDescription ?? ""
+        XCTAssertFalse(description.contains("Nothing was sent"), description)
+        XCTAssertEqual(
+            description,
+            "The network no longer takes the classical DashPay keys for a new identity."
+        )
+    }
+
     /// An identity update adding keys the identity already holds keeps its
     /// own code (106), and the typed case carries the identity's base58 id
     /// and the held key ids from the JSON detail, with Rust's class.
