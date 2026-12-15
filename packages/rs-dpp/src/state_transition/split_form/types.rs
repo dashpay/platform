@@ -45,7 +45,9 @@ pub enum SplitStateTransition {
 #[derive(Debug)]
 pub struct SplitStateTransitionV0 {
     /// Joined transition. With a pruned witness proofs and variable-length signatures are
-    /// empty, and fixed-size signatures are zeroed.
+    /// empty, and fixed-size signatures are zeroed. P2PQSH signer positions are
+    /// placeholders preserving each type's count. Only the slots retain P2SH check
+    /// bounds, so use signed_part for the exact bytes covered by the signatures.
     pub transition: StateTransition,
     pub slots: Vec<SlotDeclaration>,
     pub witness_present: bool,
