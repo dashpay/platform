@@ -655,7 +655,7 @@ async fn should_process_paid_failures_of_shields_from_identities_alike_under_bot
 
 /// The errors and a description of the event of executing `input` with `authorization` at the
 /// mock, against the state of `platform`
-fn execute(
+pub(in crate::execution::validation::state_transition) fn execute(
     platform: &TempPlatform<MockCoreRPCLike>,
     input: &ExecutionInput,
     authorization: &dyn StateTransitionAuthorization,

@@ -1,12 +1,17 @@
 //! Transaction and witness codecs for the split form of a state transition.
 
+mod address;
 mod bundle;
 mod codec;
 mod sighash;
+#[cfg(feature = "state-transition-signing")]
+pub mod sign;
 mod slots;
 mod types;
+mod verify;
 mod wire;
 
+pub use address::AddressSlot;
 #[cfg(feature = "shielded-client")]
 pub(crate) use codec::require_split_form;
 pub use codec::split_signed_part;
@@ -15,6 +20,10 @@ pub use slots::SlotDeclaration;
 pub use types::{
     DecodedStateTransition, RawStateTransition, SplitStateTransition, SplitStateTransitionV0,
     StateTransitionForm,
+};
+pub use verify::{
+    verify_address_entry, verify_asset_lock_key_entry, verify_identity_key_entry,
+    verify_proof_of_possession_entry,
 };
 pub use wire::{ENVELOPE_MARKER, ENVELOPE_VERSION, SPLIT_FORM_VERSION};
 

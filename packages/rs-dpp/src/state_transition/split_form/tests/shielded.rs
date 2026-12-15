@@ -125,7 +125,10 @@ fn should_join_every_standalone_shielded_kind_and_retain_its_content_when_pruned
         }
         assert_eq!(raw.transaction[35 + content.len()..], declarations);
         assert_eq!(raw.witness.as_ref().unwrap().len(), witness_len);
-        assert_write_error(RawStateTransition::split(&st, None, &PLATFORM_V16));
+        assert!(matches!(
+            RawStateTransition::split(&st, None, &PLATFORM_V16),
+            Err(ProtocolError::UnsupportedVersionMismatch { .. })
+        ));
         assert!(raw.decode(None, &PLATFORM_V16).is_err());
 
         raw.witness = None;
@@ -485,7 +488,7 @@ fn should_budget_both_bundles_and_read_their_action_counts_separately() {
             assert_eq!(decoded(&raw).transition, st);
             assert_eq!(raw.witness.unwrap().len(), 2 * 2788 + 2337 * 22);
         } else {
-            assert_write_error(RawStateTransition::split(&st, None, &TEST_PLATFORM_V8));
+            assert_size_error(RawStateTransition::split(&st, None, &TEST_PLATFORM_V8));
         }
     }
 }
@@ -519,7 +522,7 @@ fn should_check_the_combined_wire_limit_before_hashing_or_decoding() {
         limit
     );
     exact.decode(None, &TEST_PLATFORM_V8).unwrap();
-    assert_write_error(RawStateTransition::split(
+    assert_size_error(RawStateTransition::split(
         &with_payload(limit + 1 - overhead),
         None,
         &TEST_PLATFORM_V8,

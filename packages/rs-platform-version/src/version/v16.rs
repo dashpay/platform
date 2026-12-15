@@ -683,10 +683,11 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       identity, as a client that has not yet verified an answer of this version sends them.
 ///
 /// 22. **A DashPay profile publishes a post-quantum Platform address**:
-///     `SYSTEM_DATA_CONTRACT_VERSIONS_V5` selects DashPay contract v4, loaded at genesis from
-///     this version and written over v3 by the upgrade to it (`transition_to_version_16`), as
-///     the upgrade to 15 wrote v3: without the contract update checks and without storage
-///     flags. Only `profile` changes. Since note 13 the Platform address a v3 profile
+///     `SYSTEM_DATA_CONTRACT_VERSIONS_V5` selects DashPay contract
+///     v4, loaded at genesis from this version and written over v3 by the upgrade to it
+///     (`transition_to_version_16`), as the upgrade to 15 wrote v3: without the contract
+///     update checks and without storage flags. `profile` changes, and one private type is
+///     added (note 26). Since note 13 the Platform address a v3 profile
 ///     publishes, a `P2pkh` or a `P2sh` one, can no longer be paid.
 ///     - `postQuantumPlatformPaymentAddress` is a new property of 33 bytes, last in position:
 ///       the storage form of a `P2pqkh` (type byte 2) or a `P2pqsh` (type byte 3) address
@@ -701,8 +702,9 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       holds, byte for byte, or none. A create that carries one, and a replace that adds
 ///       or changes one, is refused (10422). An address already published stays until its
 ///       owner removes it.
-///     - `corePaymentAddress`, `shieldedAddress` and every other document type are as v3 has
-///       them. The contract has no data trigger, as from protocol version 15.
+///     - `corePaymentAddress`, `shieldedAddress` and every other document type, the 589-byte
+///       `privateContactRequest` included, are as v3 has them. The contract has no data
+///       trigger, as from protocol version 15.
 ///     - No fee number changes. The rule reads the stored profile a replace has fetched
 ///       already, so it adds no state read.
 ///
@@ -794,11 +796,22 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       and in a schema written back from a typed definition. Protocol version 15 keeps
 ///       generation 0, which accepts only `entrySize`.
 ///
+/// 26. **DashPay contact requests through a key exchange**: DashPay v4 (note 22) adds the
+///     private type `privateContactRequestV2`: 784-byte entries in 256 buckets (note 27),
+///     immutable, not deletable, with no bounded key requirement. Its entries are keyed by a
+///     key exchange between the two identities (note 25; version 2 of the private document
+///     envelope), and its plaintext carries the 16 script tree roots of Core post-quantum
+///     addresses in place of an extended public key. The upgrade creates its 256 stores, as a
+///     contract update adding a private type does. Where an entry is appended and which address
+///     a payer uses are client rules; the chain stores the entries without reading them.
+///     - The 589-byte `privateContactRequest` of protocol version 15 is as v3 has it.
+///     - No fee number changes: an append pays the ordinary private entry fee for its size.
+///
 /// 27. **Private document types in buckets**: a private document type may spread its entries
 ///     over up to 256 stores, its buckets (`private: { "entrySize": n, "buckets": b }`,
 ///     `max_private_document_buckets`, `SYSTEM_LIMITS_V6`), so that a reader downloads only the
 ///     buckets it needs. Which bucket an entry is for is the clients' convention: the chain
-///     never reads an entry. Note 26 is reserved for DashPay's contact request.
+///     never reads an entry.
 ///     - `buckets` is an optional keyword of the typed definition of `private`, available from
 ///       this version, the first that carries definitions; a type that leaves it out has one
 ///       bucket, bucket 0. Registration refuses 0 and more than 256 (`InvalidContractStructure`)
@@ -966,7 +979,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         state_transition_serialization_versions: STATE_TRANSITION_SERIALIZATION_VERSIONS_V5, // a private document create of version 1 names a bucket (note 27), and the token claim to pool builder defaults to version 1 to sign the amount (note 29)
         ..PLATFORM_V15.dpp
     },
-    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: DashPay v4, whose profile publishes a post-quantum Platform address (note 22); the key exchange contract (note 25)
+    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: DashPay v4, whose profile publishes a post-quantum Platform address and whose `privateContactRequestV2` goes through key exchanges (notes 22 and 26); the key exchange contract (note 25)
     system_limits: SYSTEM_LIMITS_V6, // changed: max_contract_state_transition_size is 112,000 bytes and max_state_transition_size is 65,535 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 19); max_private_document_entry_size is 16,384 bytes, where protocol version 15 takes 4096 (note 24); max_private_document_buckets holds a private type to 256 buckets and max_private_document_stores_per_contract a contract's private types to 1024 stores (note 27)
     ..PLATFORM_V15
 };

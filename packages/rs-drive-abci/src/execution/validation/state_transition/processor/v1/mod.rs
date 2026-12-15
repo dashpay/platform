@@ -1,5 +1,6 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::execution::validation::state_transition::batch::validate_batch_state;
 use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
 use crate::execution::validation::state_transition::address_funding_from_asset_lock::StateTransitionAddressFundingFromAssetLockTransitionActionTransformer;
@@ -64,7 +65,7 @@ use std::collections::BTreeMap;
 #[cfg(test)]
 pub(in crate::execution::validation::state_transition) mod address_witness_and_proof_tests;
 #[cfg(test)]
-mod shielded_tests;
+pub(in crate::execution::validation::state_transition) mod shielded_tests;
 #[cfg(test)]
 pub(in crate::execution::validation::state_transition) mod tests;
 
@@ -105,7 +106,8 @@ pub(super) fn process_state_transition_v1<'a, C: CoreRPCLike>(
 /// proofs of possession of the keys an identity create from the shielded pool adds (generation
 /// 3 of the shielded proof check, and generations 2 and 1 of the transforms of a shield from
 /// asset lock and a shield from identity, which verify the asset lock signature of the former
-/// too and keep the paid failure of a bundle that does not verify).
+/// too and keep the paid failure of a bundle that does not verify). A batch verifies each
+/// bundle at the end of its member's state validation, preserving the paid refusal there.
 pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
     platform: &'a PlatformRef<C>,
     block_info: &BlockInfo,
@@ -222,8 +224,14 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
     }
 
     if state_transition.has_basic_structure_validation(platform_version) {
-        let consensus_result =
-            state_transition.validate_basic_structure(platform.config.network, platform_version)?;
+        let consensus_result = match state_transition {
+            StateTransition::Batch(batch) => batch.validate_base_structure_with_group_digests(
+                Some(execution_input.group_actions_digests()),
+                platform_version,
+            )?,
+            _ => state_transition
+                .validate_basic_structure(platform.config.network, platform_version)?,
+        };
 
         if !consensus_result.is_valid() {
             return Ok(
@@ -383,7 +391,19 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
     };
 
     // An identity top up validates no state and returns the action that tops up
-    let result = if state_transition.has_state_validation() {
+    let result = if let StateTransition::Batch(batch) = state_transition {
+        validate_batch_state(
+            batch,
+            execution_input,
+            authorization,
+            action,
+            &platform.into(),
+            block_info,
+            &mut state_transition_execution_context,
+            transaction,
+            platform_version,
+        )?
+    } else if state_transition.has_state_validation() {
         state_transition.validate_state(
             action,
             platform,

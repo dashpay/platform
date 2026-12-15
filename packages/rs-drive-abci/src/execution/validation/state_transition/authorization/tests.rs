@@ -10,7 +10,7 @@ use crate::execution::types::state_transition_execution_context::{
 use crate::execution::validation::state_transition::address_funding_from_asset_lock::StateTransitionAddressFundingFromAssetLockTransitionActionTransformer;
 use crate::execution::validation::state_transition::authorization::{
     AddressInputDeclaration, AddressWitnessAuthorization, AssetLockSignatureAuthorization,
-    ExecutionInput, IdentitySignatureAuthorization, ProofOfPossessionAuthorization,
+    BatchBundleToCheck, BatchShieldedBundleAuthorization, ExecutionInput, IdentitySignatureAuthorization, ProofOfPossessionAuthorization,
     ShieldedBundleAuthorization, StateTransitionAuthorization,
 };
 use crate::execution::validation::state_transition::common::validate_state_transition_identity_signed::ValidateStateTransitionIdentitySignature;
@@ -126,6 +126,15 @@ impl ProofOfPossessionAuthorization for WitnessOmitted {
         _added_keys: &[IdentityPublicKeyInCreation],
         _signable_bytes: &[u8],
         _platform_version: &PlatformVersion,
+    ) -> Result<SimpleConsensusValidationResult, Error> {
+        Ok(SimpleConsensusValidationResult::new())
+    }
+}
+
+impl BatchShieldedBundleAuthorization for WitnessOmitted {
+    fn authorize_batch_shielded_bundle(
+        &self,
+        _bundle: BatchBundleToCheck<'_>,
     ) -> Result<SimpleConsensusValidationResult, Error> {
         Ok(SimpleConsensusValidationResult::new())
     }

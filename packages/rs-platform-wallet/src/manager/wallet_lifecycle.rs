@@ -27,32 +27,12 @@ use crate::wallet::PlatformWallet;
 
 use super::PlatformWalletManager;
 
-/// The error a registration of an already-registered wallet returns.
-///
-/// Built from the upstream variant `insert_wallet` would have produced, so the
-/// pre-read check and the insert itself are indistinguishable to the caller —
-/// which of the two answers first is an ordering detail, not a contract.
 fn already_registered(wallet_id: WalletId) -> PlatformWalletError {
     PlatformWalletError::WalletAlreadyExists(
         key_wallet_manager::WalletError::WalletExists(wallet_id).to_string(),
     )
 }
 
-/// Test-only rendezvous fired inside [`PlatformWalletManager::remove_wallet_with_teardown`],
-/// between the inner-manager removal and the public-map removal.
-///
-/// That window is exactly where a concurrent same-id `register_wallet` can
-/// publish a NEW generation into both maps — the id is free in the inner
-/// manager from the moment the removal above completes, and nothing gates
-/// registration. Reproducing it deterministically from outside is not possible:
-/// the window is bounded by two *different* synchronization domains — the
-/// inner manager's lock and the public map's `ArcSwap` publication — and a
-/// test holds no lock that could park the remover between them without also
-/// stalling the registration's own publish. A rendezvous is therefore the
-/// only way to pin this ordering without a sleep or a completion-order race.
-///
-/// Compiled under `cfg(test)` only: neither this static nor its call site
-/// exists in a production build, and it is not part of any public API.
 #[cfg(test)]
 pub(crate) type RemoveWalletMidpointHook = Box<
     dyn Fn(&WalletId) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
@@ -128,22 +108,9 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
 
     /// Create a PlatformWallet from raw seed bytes, initialize persisted
     /// state, register it with the manager and return an `Arc` handle.
-    ///
-    /// See [`Self::create_wallet_from_mnemonic`] for the
-    /// `birth_height_override` semantics. `None` scans from the
-    /// current SPV tip forward when SPV is running, otherwise from
-    /// the latest network checkpoint; `Some(h)` is for callers that need to see funding
-    /// deposited before the wallet was registered (e.g. a long-lived
-    /// bank address pre-funded with testnet duffs).
     pub async fn create_wallet_from_seed_bytes(
         &self,
         network: Network,
-        // By reference: the named stack copy we hold of the master secret is
-        // wrapped in `Zeroizing` and scrubbed on drop. (`[u8; 64]` is `Copy`,
-        // so a transient by-value copy still
-        // crosses into key-wallet's `from_seed_bytes`, which consumes it into
-        // its own zeroizing `Seed`; fully eliminating that residual copy
-        // needs `from_seed_bytes` to take `&[u8; 64]` upstream in key-wallet.)
         seed_bytes: &[u8; 64],
         accounts: WalletAccountCreationOptions,
         birth_height_override: Option<u32>,
@@ -158,41 +125,12 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         self.register_wallet(wallet, birth_height_override).await
     }
 
-    /// Register a pre-built `Wallet` with the manager: insert into the
-    /// `WalletManager`, build a `PlatformWallet` handle, load persisted
-    /// state, and return an `Arc` to the managed wallet.
-    ///
-    /// `birth_height_override` flows through to both the in-memory
-    /// `ManagedWalletInfo` sync checkpoint and the persisted
-    /// `WalletMetadataEntry` so the SPV scan window is consistent
-    /// across restarts. See [`Self::create_wallet_from_mnemonic`] for
-    /// the contract.
     #[allow(clippy::type_complexity)]
     async fn register_wallet(
         &self,
         mut wallet: Wallet,
         birth_height_override: Option<u32>,
     ) -> Result<Arc<PlatformWallet>, PlatformWalletError> {
-        // NOTE: the wallet id is NETWORK-SCOPED by construction.
-        // `Wallet::from_mnemonic` / `from_seed_bytes` now stamp a
-        // network-scoped id (key-wallet folds a domain-tagged,
-        // wire-stable network byte into the digest), so the same
-        // mnemonic yields a DISTINCT id per network. That makes every
-        // downstream `walletId`-keyed structure network-correct by
-        // construction — no per-network disambiguation needed in the
-        // persistence layer, and network-blind child tables (UTXOs,
-        // asset locks, platform addresses) cannot cross-feed
-        // between a mnemonic's per-network wallets. The watch-only
-        // restore path (`Wallet::new_external_signable`) reuses the
-        // persisted id verbatim, so it stays self-consistent across
-        // launches.
-
-        // Birth height resolution: explicit override wins; otherwise fall back
-        // to SPV's confirmed header tip (default for fresh wallets — they only
-        // need to see funding from now on). Before SPV has synced any headers
-        // the tip is 0, so a brand-new wallet created at startup would otherwise
-        // anchor at genesis and rescan the whole chain. Fall back to the latest
-        // hardcoded checkpoint instead, keeping the scan near the chain head.
         let birth_height: u32 = match birth_height_override {
             Some(h) => h,
             None => {
@@ -214,30 +152,13 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             }
         };
 
-        // `mut` so the platform-node (Ed25519) pool can be populated in
-        // place below, BEFORE the address-pool snapshot is taken.
         let mut wallet_info = ManagedWalletInfo::from_wallet(&wallet, birth_height);
 
-        // The id this wallet is about to occupy. Computed HERE — before
-        // `downgrade_to_external_signable` below flips the wallet type, and
-        // before `wallet` is moved into `insert_wallet` — because the
-        // generation must be born already holding this wallet's fence map.
-        //
-        // A registration under an id a previous generation held is exactly the
-        // remove-and-recreate case: that generation's pending-spend fences
-        // protect signed transactions that are still valid and still relayable,
-        // so the replacement inherits them rather than starting clean. A first
-        // registration finds no entry and gets an empty map.
         let registration_wallet_id = wallet.compute_wallet_id();
         let generation = Arc::new(WalletGeneration::with_fences(
             self.in_broadcast_fences_for(&registration_wallet_id),
         ));
 
-        // Snapshot per-account xpubs and address-pool entries BEFORE
-        // the wallet / managed-info are moved into insert_wallet. The
-        // persister sees everything needed to rebuild the wallet
-        // external-signable (via `Wallet::new_external_signable`) plus populate
-        // SwiftData's address table on next launch.
         let account_specs: Vec<(
             key_wallet::account::AccountType,
             key_wallet::bip32::ExtendedPubKey,
@@ -247,12 +168,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             .iter()
             .map(|a| (a.account_type, a.account_xpub))
             .collect();
-        // Provider key-material accounts (BLS operator keys / EdDSA
-        // platform-node keys) live in dedicated `Option` fields on the
-        // `AccountCollection` that `all_accounts()` deliberately
-        // excludes, so snapshot them separately. They carry a
-        // non-secp256k1 extended public key; the persister bincode-
-        // encodes it and the restore path rebuilds them watch-only.
         #[allow(unused_mut)]
         let mut provider_key_account_registrations: Vec<ProviderKeyAccountEntry> = Vec::new();
         #[cfg(feature = "bls")]
@@ -270,18 +185,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             .accounts
             .eddsa_account_of_type(key_wallet::account::AccountType::ProviderPlatformKeys)
         {
-            // Pre-derive a fixed batch of platform-node public keys while
-            // the wallet is still seed-bearing (`downgrade_to_external_signable`
-            // hasn't run yet). Ed25519/SLIP-10 is hardened-only, so this
-            // pool can never be extended later from the watch-only restore —
-            // populating the managed pool now lets those keys ride the
-            // normal typed-address persistence pipeline (persisted as
-            // `PublicKeyType::EdDSA` core-address rows, rehydrated on load
-            // by `restore_core_address_pools`) so the Node Keys screen lists
-            // them from persistence with no keychain prompt. A derivation
-            // failure here is non-fatal: fall back to an empty batch (the UI
-            // then uses its resolver-based "Load Keys" path) rather than
-            // aborting the whole wallet registration.
             let derived_platform_node_keys =
                 crate::wallet::provider_key_at_index::derive_platform_node_public_keys(
                     &wallet,
@@ -296,11 +199,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     );
                     Vec::new()
                 });
-            // Populate the managed platform-node pool in place, BEFORE the
-            // address-pool snapshot below reads `all_managed_accounts()`, so
-            // the EdDSA keys are captured as typed core-address rows. A
-            // population failure is non-fatal for the same reason the
-            // derivation failure above is.
             if let Err(e) = crate::wallet::provider_key_at_index::populate_platform_node_pool(
                 &mut wallet_info,
                 &derived_platform_node_keys,
@@ -319,9 +217,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 ),
             });
         }
-        // Snapshot core (BIP44/CoinJoin/identity/provider/DashPay)
-        // address pools. PlatformPayment accounts live in a separate
-        // collection on `ManagedWalletInfo` and are handled below.
         let mut address_snapshots: Vec<(
             key_wallet::account::AccountType,
             Vec<(
@@ -332,10 +227,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             .all_managed_accounts()
             .iter()
             .map(|managed| {
-                // `all_managed_accounts()` returns `ManagedAccountRef`;
-                // the upstream split made `managed_account_type` a
-                // delegating method (it was a field on the pre-split
-                // unified `ManagedCoreAccount`).
                 let account_type = managed.managed_account_type().to_account_type();
                 let pools = managed
                     .managed_account_type()
@@ -365,15 +256,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             address_snapshots.push((account_type, vec![(pool.pool_type(), infos)]));
         }
 
-        // Network-INDEPENDENT group id, snapshotted BEFORE `wallet` is
-        // moved into `insert_wallet` below. The per-network `wallet_id`
-        // differs per network for the same seed (see the scoping note
-        // above); this digest deliberately omits the network byte
-        // (`None`), so every network's wallet for one seed shares it and
-        // the persister can group a seed's sibling-network rows by it.
-        // Watch-only / external-signable wallets carry no root key, so
-        // there's nothing to hash — fall back to the scoped `wallet_id`
-        // (a group of one).
         let wallet_group_id = wallet
             .root_extended_pub_key_cow()
             .map(|root| Wallet::compute_wallet_id_from_root_extended_pub_key(&root, None))
@@ -392,24 +274,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             tracked_collaterals: Default::default(),
             funding_issuance_floors: Default::default(),
         };
-        // A tracked masternode's collateral may reach this wallet as it syncs:
-        // track it now so it is locked when it arrives. Any lock made here is
-        // stored with the registration below.
         let registration_locks = platform_info.lock_known_masternode_collaterals(
             &self.tracked_masternodes_service().known_collaterals(),
         );
 
-        // The wallet's `P2pqkh` platform addresses derive from its seed alone
-        // (every level of their path is hardened), so the first of them are
-        // derived here, the last point at which the wallet holds the seed.
-        // They are handed to the wallet and stored with the registration
-        // below. A failure is not fatal: the wallet then holds none until it
-        // is handed its seed again (`derive_p2pqkh_addresses`).
-        //
-        // Only on a backend that stores and restores them
-        // (`PLATFORM_P2PQKH_ADDRESSES`). On any other the wallet holds none:
-        // an address it showed would be one it no longer watches after a
-        // restart.
         let stores_p2pqkh_addresses = self
             .persister
             .persistence_capabilities()
@@ -429,13 +297,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
 
         wallet.downgrade_to_external_signable();
 
-        // Answer a duplicate registration before the read below, not after.
-        // Re-registering an existing wallet is a benign no-op the FFI / Swift
-        // call sites rely on, and it must stay one: a busy backend would
-        // otherwise turn it into a persister error that invites the caller to
-        // retry an operation that had nothing to do. `insert_wallet` stays the
-        // authority — this only decides which answer the caller gets first, so
-        // a wallet registered between the two checks still collides there.
         {
             let wm = self.wallet_manager.read().await;
             if wm.get_wallet_info(&registration_wallet_id).is_some() {
@@ -443,43 +304,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             }
         }
 
-        // Read the persisted state BEFORE the wallet exists anywhere the
-        // wallet-event producer can see it.
-        //
-        // The ordering is load-bearing, and the write it protects against is
-        // not one this function makes. An exhausted transient read reports
-        // `PersisterLoad(Transient)`, which tells the caller nothing was
-        // mutated and the registration is safe to re-issue. But
-        // `insert_wallet` publishes the wallet into the shared
-        // `WalletManager`, and the SPV filter loop scans under that same lock:
-        // a wallet whose `synced_height` is behind the chain is picked up by
-        // the next batch, whose matches and watermark advance travel the
-        // lossless channel to the wallet-event adapter and land in `store()`.
-        // Registering first therefore lets a durable write precede the promise
-        // that none happened — and the exhausting read is the slow case, so
-        // the producer has the most time to commit exactly when the promise is
-        // about to be made. Reading first leaves nothing for it to write.
-        //
-        // The caller owns retry policy for both this read and the `store`
-        // further down.
-        //
-        // The whole per-wallet map is carried across `insert_wallet` rather
-        // than sliced here: the authoritative id is the one that call returns,
-        // and it is deliberately not assumed equal to `registration_wallet_id`
-        // (see the divergence branch below).
-        //
-        // The same read also yields what the host holds for every persisted
-        // wallet: a registration that recreates a wallet the host already has
-        // must measure durable writes against the host's cursor, not the one
-        // it just built, and keeps the host's DashPay backfill record for the
-        // receival accounts it holds (see the seed below).
-        //
-        // And the private contact request scan state records the host kept
-        // marked for this id, its wallet's identities' or those kept after the
-        // wallet's removal: a private payment one stands for may still
-        // execute, while the identity is added afresh, with no reservation or
-        // record of it. Each such identity is held as it is added, before it
-        // can send or accept, in every build.
         let load_persister: Arc<dyn PlatformWalletPersistence> = Arc::clone(&self.persister) as _;
         let (mut persisted_platform_addresses, mut host_wallets, retained_markers) =
             match super::run_blocking_load(move || load_persister.load()).await {
@@ -526,61 +350,14 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 }
             };
 
-        // Insert into WalletManager. A duplicate (same network-scoped
-        // wallet id already registered) surfaces as the typed
-        // `WalletAlreadyExists` so the create FFI / Swift call sites can
-        // treat re-registering an existing wallet as a benign no-op
-        // instead of substring-matching the error text. Everything else
-        // stays `WalletCreation`.
+        // Lock cursors before the manager. Seed and settle backfill before publishing to SPV. A
+        // predecessor may have committed after the snapshot: its durable cursor wins even if the
+        // snapshot has no row. Carry a lower in-memory cursor as a reset in the inherited epoch.
         //
-        // The durable cursor is seeded in the same scope as the insert, under
-        // the cursor lock taken first (its order: cursor lock, then manager).
-        // The insert makes the wallet visible to the scanner and the event
-        // adapter; seeding after it would let an adapter commit or a
-        // reconcile record a newer durable height first, only for the seed to
-        // overwrite it with the creation one.
-        //
-        // A registration can recreate a wallet the host already holds (the
-        // same seed added again on a fresh manager). The host keeps that
-        // row's cursor — registration writes no core cursor, and a host
-        // preserves `syncedHeight` on the metadata upsert — so the seed is
-        // the host's cursor, not the freshly built one. The snapshot above
-        // was read before this lock, and a same-id predecessor still
-        // registered then may have had a commit accepted since — or a whole
-        // same-id registration may have come and gone, creating the row the
-        // snapshot did not see. The entry those writes left in
-        // `DurableCursors` is what the host holds now, so it wins over the
-        // snapshot, row or no row. When the built cursor is lower than the
-        // host's, the wallet is in effect reset in memory only: that reset is
-        // owed to the host like any other, in this wallet's inherited epoch,
-        // and the next DashPay backfill record round carries it, so coverage
-        // never reaches disk beside the host's higher cursor
-        // (dashpay/platform#4302 review).
-        //
-        // The host's record is kept only for the receival accounts the
-        // recreated wallet actually holds — none, when it is built from the
-        // seed. Coverage for an account that is absent while this wallet
-        // scans is not coverage: the scan does not watch the account's
-        // scripts, and the account-generation guard only stops batches still
-        // in flight, not an advance already committed. The host still holds
-        // the old record and the account rows, and would restore both beside
-        // this wallet's advanced cursor after a crash — so the filtered
-        // record is stored BEFORE the wallet is published to the scanner.
-        // Those accounts re-arm when they are registered, at the cost of one
-        // more backfill.
-        //
-        // Whether the snapshot held anything to prune is not the whole test,
-        // because the snapshot is older than the lock: a same-id registration
-        // can have been published after it, established a receival account,
-        // stored that account's coverage and been removed again, all before
-        // this one publishes. Nothing in this snapshot shows that coverage.
-        // An entry in `DurableCursors` is what tells: every publication leaves
-        // one and removal keeps it. So with an entry present the host's
-        // record is replaced with the one this wallet carries, whatever the
-        // snapshot showed (`settle_published_backfill`). The duplicate check
-        // runs first, so a wallet still registered under this id never has
-        // its record overwritten; every publisher holds the cursor lock, so
-        // none can appear between that check and the insert.
+        // Keep coverage only for receival accounts this wallet actually watches. A predecessor
+        // could publish, store coverage and disappear after our read, so a cursor entry also
+        // requires settling the record. Otherwise a restart can restore unwatched accounts
+        // beside an advanced cursor (dashpay/platform#4302).
         platform_info
             .identity_manager
             .retain_private_payment_markers(retained_markers);
@@ -667,28 +444,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 .insert(wallet_id, fences);
         }
 
-        // Now that the authoritative id is known, take this wallet's slice of
-        // the snapshot read above and drop the rest.
         let persisted_platform_addresses = persisted_platform_addresses.remove(&wallet_id);
 
-        // Emit metadata + per-account xpubs + per-pool address
-        // snapshots to the persister so the watch-only restore path
-        // has everything it needs on next launch. The whole
-        // registration round travels as a single
-        // [`PlatformWalletChangeSet`] through the canonical `store`
-        // entry point — backends (FFI, SQLite, in-memory) see one
-        // atomic round rather than three side-channel calls.
-        //
-        // This round is the only record a wallet can be rebuilt
-        // watch-only from on next launch, so it is load-bearing: a
-        // `store` error rolls back the in-memory insert and aborts
-        // registration — same shape as the `load_persisted` /
-        // `initialize_from_persisted` failure paths below.
-
-        // `birth_height` was resolved at the top of `register_wallet`
-        // and seeded into `ManagedWalletInfo`; reuse it here so the
-        // persisted `WalletMetadataEntry` agrees with the in-memory
-        // sync checkpoint.
         let mut registration_changeset = PlatformWalletChangeSet {
             wallet_metadata: Some(WalletMetadataEntry {
                 network: self.sdk.network,
@@ -717,12 +474,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             ..Default::default()
         };
 
-        // Every account type contributes at least one pool (external,
-        // or a single `Absent` pool for degenerate types); Standard
-        // accounts contribute two. Ordering within a pool is by
-        // derivation index via `BTreeMap::values`. Empty pools are
-        // dropped here so the FFI receiver can match the previous
-        // "skip empty pools" semantics without re-deciding it.
         for (account_type, pools) in &address_snapshots {
             for (pool_type, infos) in pools {
                 if infos.is_empty() {
@@ -738,8 +489,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             }
         }
 
-        // `store` is not retried here: the caller receives the typed,
-        // kind-classified `PersistenceError` and decides.
         if let Err(e) = self.persister.store(wallet_id, registration_changeset) {
             tracing::error!(
                 wallet_id = %hex::encode(wallet_id),
@@ -776,22 +525,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             Arc::clone(&self.durable_cursors),
         );
 
-        // Before any restore: what the store holds for these addresses is
-        // then added to them.
         platform_wallet
             .platform()
             .hold_p2pqkh_addresses(&p2pqkh_addresses);
 
-        // Restore the platform-address provider from the slice read above —
-        // the only area wired up today. `from_persisted` skips the live
-        // `AddressPool` scan `initialize` would otherwise do. Per-wallet
-        // UTXOs / unused asset locks ship in the snapshot but don't have an
-        // active restore path yet.
-        //
-        // A bare `?` here would leave the wallet half-registered exactly as on
-        // the read path above, so this too rolls the insert back before
-        // bailing. Unlike that path, the registration write has already
-        // landed: `PersisterRestore` says so, and promises no re-issue.
         if let Some(persisted) = persisted_platform_addresses {
             if let Err(e) = platform_wallet
                 .platform()
@@ -811,8 +548,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                         "rollback: remove_wallet failed while unwinding a failed wallet setup"
                     );
                 }
-                // Wrap the already-typed error rather than stringify it, so
-                // its concrete variant and source chain survive.
                 return Err(PlatformWalletError::from_restore_failure(e));
             }
         } else {
@@ -821,50 +556,19 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
 
         let platform_wallet = Arc::new(platform_wallet);
 
-        // Before the wallet is published: hold or restore its private
-        // payments (`PlatformWalletManager::hold_or_restore_private_payments`).
         #[cfg(feature = "shielded")]
         self.hold_or_restore_private_payments(&platform_wallet)
             .await;
 
-        // Register the PlatformWallet handle. `rcu` publishes a new map
-        // snapshot; the closure can rerun under a concurrent-writer
-        // retry, so it must stay pure map manipulation.
         self.wallets.rcu(|wallets| {
             let mut wallets = std::collections::BTreeMap::clone(wallets);
             wallets.insert(wallet_id, Arc::clone(&platform_wallet));
             wallets
         });
-        // A store configured since the check above restored the wallets it
-        // found published, which this one was not yet.
         #[cfg(feature = "shielded")]
         self.restore_private_payments_configured_since(&platform_wallet)
             .await;
 
-        // Re-seed the lock-free balance atomic from the wallet's inner
-        // balance now that the wallet is in `self.wallets`.
-        //
-        // A wallet added while SPV is already synced (e.g. importing an
-        // existing mnemonic with `birth_height = 0`) has its historical
-        // funds backfilled by an SPV rescan. `insert_wallet` does not
-        // request that rescan — it only publishes the wallet into the shared
-        // `WalletManager`; the SPV filter loop reads that same map, finds a
-        // wallet whose `synced_height` is behind the chain, and scans it on
-        // its next batch. That backfill can therefore complete — emitting the
-        // `BlockProcessed` event that carries the post-backfill balance —
-        // *before* this wallet lands in `self.wallets`, so
-        // `BalanceUpdateHandler` drops those events (the wallet isn't in
-        // the map yet) and the atomic stays at zero even though the inner
-        // `ManagedWalletInfo` balance is correct. Mirror the inner balance
-        // into the atomic here (as `manager::load` does for restored
-        // wallets); any later block events are applied normally now that
-        // the wallet is mapped.
-        //
-        // Last writer wins between this seed and the handler: if SPV
-        // processes another block between the read below and the `set`, the
-        // atomic briefly goes back to the older totals. The next
-        // balance-bearing event corrects it, and during the rescan this
-        // exists for those arrive continuously.
         {
             let wm = self.wallet_manager.read().await;
             if let Some(info) = wm.get_wallet_info(&wallet_id) {
@@ -878,17 +582,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             }
         }
 
-        // Registration deliberately runs no identity discovery. The wallet
-        // was downgraded to external-signable above, so the resident-key
-        // scan (`identity().discover(..)`) cannot derive its first auth key and
-        // fails before ever reaching Platform — all it did here was wait on
-        // the wallet-manager lock twice, spend one host persistence round
-        // and leave a spurious "scan incomplete at index 0" verdict behind
-        // (on a host whose persister commit was in flight, that wait
-        // stretched a wallet import to minutes). Discovery belongs to the
-        // host's startup sequence (`start_wallet_subsystems`: budgeted,
-        // master key resolved on demand) or to an explicit
-        // `identity().discover_from_seed(..)`.
         Ok(platform_wallet)
     }
 
@@ -904,75 +597,20 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         self.remove_wallet_with_teardown(wallet_id, |_| {}).await
     }
 
-    /// Remove a wallet from the manager and run `tear_down` on the removed
-    /// wallet — both under that generation's exclusive lifecycle gate, as one
-    /// linearization point.
+    /// Remove one wallet generation and run `tear_down` under its exclusive lifecycle gate.
     ///
-    /// # Why the gate lives here rather than in the caller
+    /// The synchronous callback can sweep signed-payment tokens and finalized transaction handles
+    /// before another payment can use them. Both the callback and return value refer to the
+    /// generation validated under the gate, never a replacement registered under the same ID.
     ///
-    /// Removing the generation and tearing down the deferred state that names it
-    /// (the [`SignedPaymentRegistry`](crate::SignedPaymentRegistry) tokens and
-    /// the FFI's finalized-transaction handles) must be indivisible. If they are
-    /// two steps, a retained handle can broadcast in the gap: the removal's own
-    /// `.await`s (shielded-coordinator and identity-sync unregistration) sit
-    /// inside it, `CoreWallet::is_same_generation` passes for a removed
-    /// generation (a removed generation matches itself), and the reservation age
-    /// guard is disabled once `last_processed_height` returns `None`. So a
-    /// payment for a wallet the host already deleted reaches the network.
+    /// # Lock order
     ///
-    /// Taking the gate *inside* this method rather than leaving it to the caller
-    /// is deliberate: `PlatformWalletManager` is public and `SignedPaymentRegistry`
-    /// is re-exported, so a direct Rust embedder that never goes through the FFI
-    /// would otherwise remove wallets with no exclusion at all, and could
-    /// interleave between a payment operation's liveness check and its register
-    /// or network action. `tear_down` is the hook that lets the FFI layer sweep
-    /// its own process-global handle storages inside the same critical section
-    /// without the gate ever being optional.
-    ///
-    /// `tear_down` is synchronous by design — it runs while the gate is held, and
-    /// every sweep it needs (`remove_entries_for_wallet`,
-    /// `HandleStorage::remove_matching`) is a synchronous map retain.
-    ///
-    /// ## Lock ordering
-    ///
-    /// The generation gate is always taken BEFORE the manager locks. The lookup
-    /// that finds the gate takes `wallets` briefly and **drops it before**
-    /// awaiting the gate, so no manager lock is ever held across a gate
-    /// acquisition; payment operations likewise take the gate and only then await
-    /// the manager. The order is total, so the two cannot deadlock.
-    ///
-    /// ## Removal is by generation identity, not by key
-    ///
-    /// The gate excludes *payment operations on this generation*. It does not
-    /// exclude a fresh **registration** under the same `wallet_id`:
-    /// [`register_wallet`](Self::register_wallet) mints its own
-    /// [`WalletGeneration`] and takes no gate at all, by design — a create must
-    /// never queue behind an unrelated wallet's teardown.
-    ///
-    /// So once this method has removed generation G1 from the inner
-    /// `wallet_manager`, the id is free and a concurrent registration can publish
-    /// a *different* generation G2 into both maps before this method reaches its
-    /// own `self.wallets` removal — the two removals are separately synchronized, with
-    /// no happens-before edge between them and the registration. Removing by key
-    /// there would take G2 out of the public map (leaving it registered in the
-    /// inner manager, invisible and unremovable) and hand G2 to `tear_down`,
-    /// which would sweep G2's registry tokens and V2 handles while holding only
-    /// G1's gate — i.e. with G2's payment operations *not* excluded, which is the
-    /// exact property this gate exists to provide.
-    ///
-    /// The `Arc<PlatformWallet>` validated under the gate is therefore retained,
-    /// and the public-map entry is removed only while it still names that same
-    /// generation. Both maps, the returned handle and the `tear_down` argument
-    /// then all name that one generation. The one remaining id-keyed step is
-    /// the shielded coordinator detach below, which has no generation concept
-    /// at all; a generation that has just been registered has not run
-    /// `bind_shielded` yet, so it holds no coordinator entry to detach.
-    ///
-    /// The inner-manager removal needs no such check: G1 can only leave
-    /// `wallet_manager` through this method (which requires G1's gate, held here)
-    /// or through a registration/load rollback for an insert that could not have
-    /// happened while G1 occupied the id — so while the gate is held and before
-    /// the removal below, the inner entry is still G1 by construction.
+    /// Look up the gate, release the directory guard, then acquire the generation gate **before**
+    /// manager locks. Payment operations use the same order. Registration does not take the old
+    /// gate: it can publish a new generation between removal from the inner manager and removal
+    /// from the public directory. Only remove the directory entry if it still names the old
+    /// generation. The shielded coordinator detaches by ID; a new registration has not yet bound
+    /// its shielded accounts.
     pub async fn remove_wallet_with_teardown<F>(
         &self,
         wallet_id: &WalletId,
@@ -981,15 +619,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     where
         F: FnOnce(&Arc<PlatformWallet>),
     {
-        // Find the generation registered under `wallet_id` and take ITS gate.
-        // Re-validated after acquisition because the wallet could have been
-        // removed and re-created under the same id while we waited: in that case
-        // we hold the OLD generation's gate, which excludes nothing relevant to
-        // the new one, so retry against the generation that is actually current.
-        //
-        // The validated handle is carried out of the loop: it is both what this
-        // call returns and tears down, and the identity every mutation below is
-        // matched against.
         let (removed, _teardown) = loop {
             let candidate = {
                 let wallets = self.wallets.load();
@@ -1010,7 +639,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             if still_current {
                 break (candidate, guard);
             }
-            // Drop this generation's guard and re-resolve.
             drop(guard);
         };
         let generation = Arc::clone(removed.generation());
@@ -1028,16 +656,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             .purge_wallet(*wallet_id)
             .map_err(|error| PlatformWalletError::PendingOperationStore(error.to_string()))?;
 
-        // Every ID-keyed side-registry teardown below runs BEFORE the inner
-        // wallet-manager removal frees `wallet_id`. The side registries
-        // (shielded coordinator, identity-sync rows) are keyed by wallet /
-        // identity id, not by generation, so an unregister that ran after the
-        // id was freed could delete state a concurrent same-id registration
-        // (G2) had just installed. The inner manager's `insert_wallet` is the
-        // create path's commit point — a same-id create fails with
-        // `WalletAlreadyExists` until the removal below — so completing all
-        // id-keyed cleanup first makes the window unreachable rather than
-        // merely narrow.
         let owned_identity_ids: Vec<dpp::prelude::Identifier> = {
             let wm = self.wallet_manager.read().await;
             match wm.get_wallet_info(wallet_id) {
@@ -1057,28 +675,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             }
         };
 
-        // Detach the wallet's shielded state from the network
-        // coordinator. After the Phase-2b refactor the coordinator
-        // owns the per-`SubwalletId` viewing-key registry and the
-        // per-wallet `WalletPersister`; without this call a deleted
-        // wallet's shielded notes keep getting fetched,
-        // trial-decrypted, and re-persisted through the stale
-        // persister on the next `coordinator.sync()` pass —
-        // resurrecting private shielded history on disk after the
-        // host believed the wallet was gone. Drops the registry +
-        // persister entries and the per-subwallet store state.
-        //
-        // The handle is marked detached first: a caller that resolved
-        // this wallet before the removal can still be inside a bind
-        // (the seed-backed path resolves a mnemonic through the host,
-        // so it may take arbitrarily long), and its registration would
-        // otherwise land after the unregister below and resurrect
-        // exactly the state this call exists to drop. The flag is read
-        // inside the coordinator's install transaction, which the
-        // unregister also takes, so the two cannot interleave.
-        // Unconditional: a removal with no coordinator yet has nothing
-        // to unregister, but the handle must still be barred from
-        // binding onto one a later `configure_shielded` installs.
+        // Detach under the same gate as bind. Invalidate the handle even without a coordinator,
+        // or it could later bind after removal.
         #[cfg(feature = "shielded")]
         removed.mark_shielded_detached();
         #[cfg(feature = "shielded")]
@@ -1092,12 +690,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 .await;
         }
 
-        // Only now free the id in the inner manager — the LAST id-keyed step.
-        // An identity registered on this wallet after the snapshot above (a
-        // host racing an identity add against its own removal) is left as a
-        // stale sync row rather than unregistered post-removal, because a
-        // post-removal unregister-by-id would reopen the very window this
-        // ordering closes for a same-id recreation's rows. Surface it instead.
         {
             let mut wm = self.wallet_manager.write().await;
             let late_identity_count = wm
@@ -1114,12 +706,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                      their identity-sync rows are left for the next launch to reconcile"
                 );
             }
-            // The reconcile schedule is keyed by id too: forget it while this
-            // generation still holds the id, so a same-id wallet added later
-            // is reconciled at once rather than waiting out this one's
-            // cadence, and no successor's checkpoint or claim is touched. A
-            // run in flight is marked forgotten and records nothing; one
-            // claimed from here on finds the wallet gone at its gate.
             self.forget_txo_reconcile(wallet_id);
             if let Err(e) = self.remove_from_wallet_manager(&mut wm, wallet_id) {
                 tracing::warn!(
@@ -1130,10 +716,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             }
         }
 
-        // Test-only rendezvous: the window a concurrent same-id registration can
-        // publish a new generation into. Sits AFTER every id-keyed unregister,
-        // so state a midpoint recreation installs is never torn down by this
-        // removal. See `REMOVE_WALLET_MIDPOINT_HOOK`.
         #[cfg(test)]
         {
             let pending = REMOVE_WALLET_MIDPOINT_HOOK
@@ -1146,18 +728,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             }
         }
 
-        // Remove the public-map entry only while it still names the generation
-        // validated under the gate. A concurrent same-id registration could have
-        // published a NEW generation here in the window since the inner removal
-        // above freed the id (see the "Removal is by generation identity" note on
-        // this method); removing by key would evict that live wallet and hand it
-        // to `tear_down` under the wrong gate.
         {
-            // `rcu` keeps the generation check and the removal atomic: the
-            // closure sees the map the CAS will replace, and a concurrent
-            // publication retries the whole closure against the new map.
-            // The `Cell` therefore ends up holding the verdict of the
-            // attempt that actually committed.
             let entry_is_ours = std::cell::Cell::new(false);
             self.wallets.rcu(|wallets| {
                 let ours = wallets
@@ -1169,7 +740,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     next.remove(wallet_id);
                     Arc::new(next)
                 } else {
-                    // Not ours: publish the map unchanged.
                     Arc::clone(wallets)
                 }
             });
@@ -1182,22 +752,12 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             }
         }
 
-        // Still under the generation's teardown gate: any deferred state naming
-        // this generation is dropped in the same critical section as the removal
-        // itself, so no payment operation can observe the wallet as live and then
-        // act on it after this returns.
         tear_down(&removed);
 
         Ok(removed)
     }
 }
 
-/// The identities of `wallet_id` whose private contact request scan state
-/// record the host kept marked
-/// (`PrivateContactRequestsPosition::private_payments_unresolved`): those of
-/// its own identities, when the host still holds the wallet, and those it kept
-/// after the wallet's removal
-/// (`ClientStartState::retained_private_contact_scan_states`).
 pub(super) fn retained_private_payment_markers(
     wallet_id: WalletId,
     wallets: &BTreeMap<WalletId, ClientWalletStartState>,
@@ -1226,8 +786,6 @@ mod scoped_wallet_id_tests {
     use key_wallet::wallet::Wallet;
     use key_wallet::Network;
 
-    // Canonical all-`abandon` BIP-39 test vector. Deterministic, so the
-    // ids below are reproducible across runs.
     const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
          abandon abandon abandon abandon abandon about";
 
@@ -1236,16 +794,9 @@ mod scoped_wallet_id_tests {
         let wallet =
             Wallet::from_mnemonic(mnemonic, network, WalletAccountCreationOptions::Default)
                 .expect("wallet construction");
-        // This is the id the manager keys on (insert_wallet returns it,
-        // the create FFI hands it to Swift) — exercises the same
-        // construction path `create_wallet_from_mnemonic` uses.
         wallet.wallet_id
     }
 
-    /// The network-INDEPENDENT group id `register_wallet` computes and
-    /// persists onto every per-network row, so the iOS Wallet Info
-    /// "Networks" section can group a seed's sibling-network wallets.
-    /// Mirrors the `register_wallet` derivation exactly.
     fn wallet_group_id_for(network: Network) -> [u8; 32] {
         let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).expect("valid test mnemonic");
         let wallet =
@@ -1257,9 +808,6 @@ mod scoped_wallet_id_tests {
             .unwrap_or(wallet.wallet_id)
     }
 
-    /// The same mnemonic must yield a DISTINCT wallet id on each network.
-    /// This is the property the whole per-network persistence model now
-    /// relies on (rust-dashcore #793: network-scoped id by default).
     #[test]
     fn same_mnemonic_yields_distinct_ids_per_network() {
         let mainnet = wallet_id_for(Network::Mainnet);
@@ -1279,9 +827,6 @@ mod scoped_wallet_id_tests {
         }
     }
 
-    /// Re-deriving the same (mnemonic, network) must be stable, otherwise
-    /// the watch-only restore path (which reuses the persisted id) would
-    /// drift across launches.
     #[test]
     fn same_mnemonic_same_network_is_stable() {
         for network in [
@@ -1298,12 +843,6 @@ mod scoped_wallet_id_tests {
         }
     }
 
-    /// The group id must be network-INDEPENDENT: the same seed yields
-    /// the SAME group id on every network (this is what lets the Wallet
-    /// Info "Networks" section discover a seed's sibling-network rows
-    /// now that the scoped `walletId` differs per network). It must also
-    /// differ from the scoped id, or grouping would collapse back into
-    /// the per-network id and find nothing.
     #[test]
     fn group_id_is_network_independent_and_differs_from_scoped_id() {
         let g_main = wallet_group_id_for(Network::Mainnet);
@@ -1332,11 +871,5 @@ mod register_wallet_duplicate_tests;
 #[cfg(test)]
 mod persister_error_tests;
 
-/// Removal versus a same-id re-registration that lands *during* the removal.
-///
-/// The invariant: `remove_wallet_with_teardown` removes, returns and tears down
-/// exactly the wallet generation it validated under that generation's lifecycle
-/// gate — never a different generation that appeared under the same
-/// `wallet_id` while the removal was in progress.
 #[cfg(test)]
 mod remove_versus_recreate_tests;

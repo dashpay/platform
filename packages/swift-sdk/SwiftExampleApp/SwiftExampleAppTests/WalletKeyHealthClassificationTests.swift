@@ -311,6 +311,12 @@ final class WalletKeyHealthClassificationTests: XCTestCase {
         override func retrieveMnemonicUTF8Bytes(for walletId: Data) throws -> Data {
             Data(mnemonic.utf8)
         }
+
+        // The resolver reads the passphrase after the mnemonic. The phrase
+        // has none, and the base read would go to the Keychain.
+        override func retrievePassphraseUTF8Bytes(for walletId: Data) throws -> Data? {
+            nil
+        }
     }
 
     /// The check derives each key by its own type through Rust, so the keys
