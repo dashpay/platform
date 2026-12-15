@@ -18,11 +18,12 @@ use crate::drive::tokens::paths::{
 use crate::drive::{Drive, RootTree};
 use crate::error::Error;
 use crate::error::proof::ProofError;
-use crate::query::ContractLookupFn;
+use crate::query::{ContractLookupFn, SingleDocumentDriveQueryContestedStatus};
 use crate::query::index_only_synthesis::index_only_proof_index;
-use crate::util::common::batch_proof::{check_wire_bounds, merged_query, Terminal};
+use crate::util::common::batch_proof::{check_wire_bounds, merged_batch, merged_query, Terminal};
 use crate::verify::grovedb_proof_envelope::require_supported_grovedb_proof_envelope;
 use crate::verify::{with_proved_root_on_budget_exceeded, RootHash};
+use bincode::de::{read::SliceReader, DecodeUntrusted, Decoder, DecoderImpl};
 use dpp::block::block_info::BlockInfo;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::DocumentTypeRef;
@@ -33,7 +34,9 @@ use dpp::group::group_action_status::GroupActionStatus;
 use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
 use dpp::prelude::{DataContract, Identifier};
 use dpp::serialization::PlatformDeserializableUntrusted;
+use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::BatchTransitionV1;
+use dpp::state_transition::StateTransition;
 use dpp::state_transition::batch_transition::batched_transition::document_index_only_delete_transition::v0::v0_methods::DocumentIndexOnlyDeleteTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
@@ -61,7 +64,6 @@ use dpp::tokens::token_pricing_schedule::TokenPricingSchedule;
 use dpp::version::PlatformVersion;
 use grovedb::operations::proof::{GroveDBProof, LayerProof, ProofBytes};
 use grovedb::{Element, GroveDb, MerkProofDecoder, MerkProofOp};
-use platform_version::version::v16::PLATFORM_V16;
 use std::collections::{BTreeMap, BTreeSet};
 
 fn incorrect(message: &str) -> Error {
@@ -78,6 +80,43 @@ fn amount(element: &Element) -> Result<u64, Error> {
 }
 
 impl Drive {
+    pub(super) fn verify_state_transition_proof_root_before_contract_build_v2(
+        state_transition: &StateTransition,
+        proof: &[u8],
+        query_platform_version: &PlatformVersion,
+        platform_version: &PlatformVersion,
+    ) -> Result<Option<RootHash>, Error> {
+        let carries_owner_balance = Self::proof_carries_owner_balance(query_platform_version)?;
+        if let StateTransition::Batch(batch) = state_transition {
+            if let Some(batch) = merged_batch(batch, query_platform_version)? {
+                check_wire_bounds(batch, proof.len(), query_platform_version)?;
+                require_supported_grovedb_proof_envelope(proof, "batch proof")?;
+                // This entry point has no contract provider. Every merged layout
+                // includes this key independently of any contract definition.
+                let (root, balance) = Self::verify_identity_balance_for_identity_id(
+                    proof,
+                    batch.owner_id.to_buffer(),
+                    true,
+                    platform_version,
+                )?;
+                balance.ok_or(ProofError::IncompleteProof("missing batch signer balance"))?;
+                return Ok(Some(root));
+            }
+            if batch.transitions_len() > 1 {
+                return Err(ProofError::InvalidTransition(
+                    "merged batch proof is not active for this batch".into(),
+                )
+                .into());
+            }
+        }
+        Self::verify_state_transition_proof_root_before_contract_build_v0(
+            state_transition,
+            proof,
+            carries_owner_balance,
+            platform_version,
+        )
+    }
+
     pub(super) fn verify_batch_final_state_v2(
         batch: &BatchTransitionV1,
         block: &BlockInfo,
@@ -97,9 +136,9 @@ impl Drive {
         let (root, entries) = GroveDb::verify_query_with_absence_proof(
             proof,
             &plan.query,
-            &producer.drive.grove_version,
+            &platform_version.drive.grove_version,
         )?;
-        check_revealed_keys(proof, &plan.keys)?;
+        check_revealed_keys(proof, &plan.keys, producer)?;
         let mut facts = BTreeMap::new();
         for (path, key, value) in entries {
             let terminal = (path, key);
@@ -199,6 +238,8 @@ impl Snapshot<'_> {
                     contract_id,
                     document_type,
                     document_id,
+                    contested: SingleDocumentDriveQueryContestedStatus::of_document_transition(doc)
+                        == SingleDocumentDriveQueryContestedStatus::Contested,
                 },
                 state: match element {
                     None => CellState::Absent,
@@ -399,14 +440,26 @@ impl Snapshot<'_> {
 // the requested keys. A wider proof can therefore reveal another value in the
 // same leaf layer without putting it in the result. Check the disclosure as
 // well as the result. Digest-only neighbours are necessary for absence.
-fn check_revealed_keys(proof: &[u8], keys: &BTreeSet<Terminal>) -> Result<(), Error> {
-    // Leave room for the decoded layer maps in addition to their wire bytes.
-    const DECODE_LIMIT: usize = 2 * PLATFORM_V16.system_limits.max_batch_proof_bytes as usize;
-    let (decoded, _): (GroveDBProof, _) = bincode::decode_from_slice_untrusted(
-        proof,
-        PLATFORM_BINCODE_CONFIG.with_limit::<DECODE_LIMIT>(),
-    )
-    .map_err(|e| ProofError::CorruptedProof(e.to_string()))?;
+fn check_revealed_keys(
+    proof: &[u8],
+    keys: &BTreeSet<Terminal>,
+    query_platform_version: &PlatformVersion,
+) -> Result<(), Error> {
+    // Bincode's limit is const-generic. Reserve the unused portion of GroveDB's
+    // canonical envelope budget up front, leaving twice the producer's byte
+    // limit for the encoded proof and the decoded child maps.
+    const ENVELOPE_LIMIT: usize = 256 * 1024 * 1024;
+    let budget =
+        (query_platform_version.system_limits.max_batch_proof_bytes as usize).saturating_mul(2);
+    let mut decoder = DecoderImpl::new_untrusted(
+        SliceReader::new(proof),
+        PLATFORM_BINCODE_CONFIG.with_limit::<ENVELOPE_LIMIT>(),
+        (),
+    );
+    let decoded = decoder
+        .claim_bytes_read(ENVELOPE_LIMIT.saturating_sub(budget))
+        .and_then(|()| GroveDBProof::decode_untrusted(&mut decoder))
+        .map_err(|e| ProofError::CorruptedProof(e.to_string()))?;
     let GroveDBProof::V1(proof) = decoded else {
         return Err(incorrect("expected a V1 GroveDB proof"));
     };

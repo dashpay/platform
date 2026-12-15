@@ -2,14 +2,11 @@
 //!
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
-use crate::error::proof::ProofError;
 use crate::error::Error;
 use crate::query::ContractLookupFn;
-use crate::util::common::batch_proof::{check_wire_bounds, merged_batch};
-use crate::verify::grovedb_proof_envelope::require_supported_grovedb_proof_envelope;
+use crate::util::common::batch_proof::merged_batch;
 use crate::verify::RootHash;
 use dpp::block::block_info::BlockInfo;
-use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use dpp::state_transition::proof_result::StateTransitionProofOutcome;
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
@@ -153,6 +150,8 @@ impl Drive {
             // its `$editorId` included, is checked, and every write but a create is proved as the
             // affected state only
             2 => {
+                let carries_owner_balance =
+                    Self::proof_carries_owner_balance(query_platform_version)?;
                 if let StateTransition::Batch(batch) = state_transition {
                     if let Some(batch) = merged_batch(batch, query_platform_version)? {
                         return Self::verify_batch_final_state_v2(
@@ -170,7 +169,7 @@ impl Drive {
                     block_info,
                     proof,
                     known_contracts_provider_fn,
-                    Self::proof_carries_owner_balance(query_platform_version)?,
+                    carries_owner_balance,
                     Self::proof_document_history_layout(query_platform_version)?,
                     Self::producer_registers_contracts_from_definitions(query_platform_version)?,
                     // Every generation knows how the producer writes a replace, though this one
@@ -216,37 +215,18 @@ impl Drive {
             .state_transition
             .verify_state_transition_was_executed_with_proof
         {
-            generation @ 0..=2 => {
-                if let (2, StateTransition::Batch(batch)) = (generation, state_transition) {
-                    if let Some(batch) = merged_batch(batch, query_platform_version)? {
-                        check_wire_bounds(batch, proof.len(), query_platform_version)?;
-                        require_supported_grovedb_proof_envelope(proof, "batch proof")?;
-                        // This entry point has no contract provider. Every layout includes
-                        // this one fixed key, independently of any contract definition.
-                        let (root, balance) = Self::verify_identity_balance_for_identity_id(
-                            proof,
-                            batch.owner_id.to_buffer(),
-                            true,
-                            platform_version,
-                        )?;
-                        balance
-                            .ok_or(ProofError::IncompleteProof("missing batch signer balance"))?;
-                        return Ok(Some(root));
-                    }
-                    if batch.transitions_len() > 1 {
-                        return Err(ProofError::InvalidTransition(
-                            "merged batch proof is not active for this batch".into(),
-                        )
-                        .into());
-                    }
-                }
-                Drive::verify_state_transition_proof_root_before_contract_build_v0(
-                    state_transition,
-                    proof,
-                    Self::proof_carries_owner_balance(query_platform_version)?,
-                    platform_version,
-                )
-            }
+            0 | 1 => Self::verify_state_transition_proof_root_before_contract_build_v0(
+                state_transition,
+                proof,
+                Self::proof_carries_owner_balance(query_platform_version)?,
+                platform_version,
+            ),
+            2 => Self::verify_state_transition_proof_root_before_contract_build_v2(
+                state_transition,
+                proof,
+                query_platform_version,
+                platform_version,
+            ),
             // The generation read is that of the verification this is the first step of,
             // so an unknown one is reported under its name, as the verification reports it
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {

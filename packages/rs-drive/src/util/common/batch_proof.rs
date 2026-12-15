@@ -19,9 +19,11 @@ use dpp::state_transition::batch_transition::batched_transition::{
     BatchedTransition, BatchedTransitionRef, DocumentTransition, TokenTransition,
 };
 use dpp::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
+use dpp::state_transition::batch_transition::document_base_transition::v1::v1_methods::DocumentBaseTransitionV1Methods;
 use dpp::state_transition::batch_transition::token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods;
 use dpp::state_transition::batch_transition::token_mint_transition::v0::v0_methods::TokenMintTransitionV0Methods;
 use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
+use dpp::tokens::token_payment_info::v1::v1_accessors::TokenPaymentInfoAccessorsV1;
 use dpp::version::PlatformVersion;
 use grovedb::PathQuery;
 use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
@@ -39,7 +41,7 @@ fn invalid(reason: &str) -> ProofError {
     ProofError::InvalidTransition(reason.to_owned())
 }
 
-/// The producer selects the layout. No shipped table has this slot. An out-of-range
+/// Only protocol versions enabling multi-item proofs set this slot. An out-of-range
 /// count stays on the singleton path, which retains its version-specific refusal.
 pub(crate) fn merged_batch<'a>(
     batch: &'a BatchTransition,
@@ -90,11 +92,16 @@ pub(crate) fn check_wire_bounds(
     let mut expansion = 1 + batch.transitions.len();
     let mut has_bundle = false;
     for item in &batch.transitions {
-        match item {
+        let actions = match item {
             BatchedTransition::Document(DocumentTransition::Erase(_)) => {
                 return Err(invalid("history erase requires a single-item batch"))
             }
-            BatchedTransition::Document(_) => {}
+            BatchedTransition::Document(doc) => doc
+                .base()
+                .token_payment_info_ref()
+                .as_ref()
+                .and_then(|info| info.shielded_payment())
+                .map(|payment| payment.actions.as_slice()),
             BatchedTransition::Token(token) => {
                 if token.base().using_group_info().is_some() {
                     expansion += 2;
@@ -106,21 +113,25 @@ pub(crate) fn check_wire_bounds(
                 {
                     return Err(invalid("a multi-item mint must name its recipient"));
                 }
-                if let Some(actions) = token.shielded_pool_actions() {
-                    if has_bundle
-                        || actions.is_empty()
-                        || actions.len() > usize::from(limits.max_shielded_transition_actions)
-                    {
-                        return Err(invalid("a batch permits one bounded shielded bundle"));
-                    }
-                    if matches!(
-                        token,
-                        TokenTransition::ShieldedTransfer(_) | TokenTransition::BurnFromPool(_)
-                    ) {
-                        expansion += actions.len() - 1;
-                    }
-                    has_bundle = true;
-                }
+                token.shielded_pool_actions()
+            }
+        };
+        if let Some(actions) = actions {
+            if has_bundle
+                || actions.is_empty()
+                || actions.len() > usize::from(limits.max_shielded_transition_actions)
+            {
+                return Err(invalid("a batch permits one bounded shielded bundle"));
+            }
+            has_bundle = true;
+            // A shielded document payment still selects only the document.
+            if matches!(
+                item,
+                BatchedTransition::Token(
+                    TokenTransition::ShieldedTransfer(_) | TokenTransition::BurnFromPool(_)
+                )
+            ) {
+                expansion += actions.len() - 1;
             }
         }
     }

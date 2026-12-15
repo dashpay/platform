@@ -147,6 +147,8 @@ pub enum StateKey {
         contract_id: Identifier,
         document_type: String,
         document_id: Identifier,
+        /// True for the contest area. Absence there says nothing about ordinary storage.
+        contested: bool,
     },
     IndexOnly {
         contract_id: Identifier,

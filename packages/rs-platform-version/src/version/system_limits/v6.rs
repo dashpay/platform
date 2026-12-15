@@ -54,18 +54,20 @@ use crate::version::system_limits::SystemLimits;
 ///   `None` before), which bounds what admitting a contract builds: about 30 bytes of a
 ///   contract declare a type of 256 buckets, so the size of a contract alone would let one
 ///   carry over 500,000 stores.
+/// * Merged batch proof keys (`max_batch_proof_keys`, zero before): 46 covers 16 nullifiers,
+///   two signer branches for that bundle, nine more grouped items of three keys each and
+///   the batch signer's balance. The item cap remains one.
+/// * Merged batch proof bytes (`max_batch_proof_bytes`, zero before): 16 MiB leaves space
+///   for the wait response envelope within DAPI's 32 MiB message limit.
 pub const SYSTEM_LIMITS_V6: SystemLimits = SystemLimits {
-    // One bundle with 16 nullifiers and two signer branches, nine more grouped
-    // items of three keys each, and the owner's balance.
-    max_batch_proof_keys: 46,
-    // Reserve headroom for the wait envelope below the 32 MiB transport limit.
-    max_batch_proof_bytes: 16 * 1024 * 1024,
     max_state_transition_size: 65_535, // changed: the largest length a 16-bit number holds, where every earlier version takes 20,480
     max_witness_size: None,
     max_contract_state_transition_size: 112_000,
     max_expanded_definitions_size: Some(262_144), // changed: a contract's document types expand to at most 256 KiB, every reference to a definition written out
     max_elected_moderated_field_value_size: Some(64_000), // changed: a value of a document an elected team may delete takes up to 64,000 bytes
     max_p2pqsh_keys: Some(16), // changed: a P2pqsh address is the hash of at most 16 keys
+    max_batch_proof_keys: 46,
+    max_batch_proof_bytes: 16 * 1024 * 1024,
     max_withdrawal_amount: 400_000_000_000_000, // changed: 4000 Dash (500 Dash before)
     withdrawal_pooling_candidates_per_block_limit: Some(16), // changed: pooling reads the first 16 queued withdrawals and passes over one that does not fit
     large_withdrawal_min_total_credits: Some(5_000_000_000_000_000), // changed: a withdrawal above 1500 Dash is accepted only while Platform holds 50,000 Dash

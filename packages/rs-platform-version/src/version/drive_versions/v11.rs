@@ -77,7 +77,7 @@ use crate::version::drive_versions::{
 pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
     methods: DriveMethodVersions {
         prove: DriveProveMethodVersions {
-            prove_multi_item_batch_state_transition: Some(0),
+            prove_multi_item_batch_state_transition: Some(0), // changed in v11: one final-state proof when the batch limit exceeds one
             ..DRIVE_VERSION_V10.methods.prove
         },
         initialization: DriveInitializationMethodVersions {

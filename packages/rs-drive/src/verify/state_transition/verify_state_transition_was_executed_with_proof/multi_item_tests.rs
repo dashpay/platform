@@ -1,12 +1,15 @@
 use super::*;
 use crate::drive::balances::balance_path_vec;
 use crate::drive::document::index_only_row_commitment;
-use crate::drive::tokens::paths::token_balances_path_vec;
+use crate::drive::tokens::paths::{token_balances_path_vec, token_identity_infos_path_vec};
+use crate::drive::votes::paths::vote_contested_resource_contract_documents_storage_path_vec;
 use crate::util::common::batch_proof::batch_item_query;
 use crate::util::object_size_info::DocumentInfo::DocumentRefInfo;
 use crate::util::object_size_info::{DocumentAndContractInfo, OwnedDocumentInfo};
 use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
-use document_base_transition::{v0::DocumentBaseTransitionV0, DocumentBaseTransition};
+use document_base_transition::{
+    v0::DocumentBaseTransitionV0, v1::DocumentBaseTransitionV1, DocumentBaseTransition,
+};
 use document_create_transition::v0::DocumentCreateTransitionV0;
 use document_erase_transition::v0::DocumentEraseTransitionV0;
 use document_index_only_delete_transition::v0::DocumentIndexOnlyDeleteTransitionV0;
@@ -16,7 +19,8 @@ use dpp::data_contract::associated_token::token_configuration_item::TokenConfigu
 use dpp::data_contract::associated_token::token_distribution_rules::accessors::v0::TokenDistributionRulesV0Setters;
 use dpp::data_contract::conversion::json::DataContractJsonConversionMethodsV0;
 use dpp::data_contract::group::{v0::GroupV0, Group};
-use dpp::document::Document;
+use dpp::document::serialization_traits::DocumentPlatformConversionMethodsV0;
+use dpp::document::{Document, DocumentV0Getters};
 use dpp::group::GroupStateTransitionInfo;
 use dpp::group::{
     action_event::GroupActionEvent,
@@ -25,7 +29,7 @@ use dpp::group::{
 };
 use dpp::platform_value::Value;
 use dpp::prelude::{DataContract, Identifier};
-use dpp::serialization::PlatformSerializable;
+use dpp::serialization::{PlatformSerializable, PlatformSerializableWithPlatformVersion};
 use dpp::shielded::SerializedAction;
 use dpp::state_transition::batch_transition::batched_transition::*;
 use dpp::state_transition::batch_transition::document_create_transition::DocumentFromCreateTransition;
@@ -36,7 +40,14 @@ use dpp::state_transition::proof_result::{
     BatchItemKind, CellState, StateCell, StateKey, StateTransitionProofGuarantee,
     StateTransitionProofResult, StateValue, VerifiedBatchFinalState,
 };
+use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
+use dpp::tokens::info::IdentityTokenInfo;
 use dpp::tokens::token_event::TokenEvent;
+use dpp::tokens::token_payment_info::{
+    v1::{TokenPaymentInfoV1, TokenShieldedPayment},
+    TokenPaymentInfo,
+};
+use dpp::tokens::token_pricing_schedule::TokenPricingSchedule;
 use grovedb::{Element, PathQuery};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -159,6 +170,26 @@ impl Fixture {
                 &self.version.drive.grove_version,
             )
             .unwrap()
+            .unwrap();
+    }
+
+    fn store_document(&self, doc: &Document, name: &str) {
+        self.drive
+            .add_document_for_contract(
+                DocumentAndContractInfo {
+                    owned_document_info: OwnedDocumentInfo {
+                        document_info: DocumentRefInfo((doc, None)),
+                        owner_id: None,
+                    },
+                    contract: &self.contract,
+                    document_type: self.contract.document_type_for_name(name).unwrap(),
+                },
+                false,
+                BlockInfo::default(),
+                true,
+                None,
+                &self.version,
+            )
             .unwrap();
     }
 
@@ -366,6 +397,55 @@ impl Fixture {
             for (cell, (_, _, value)) in verified.cells.iter().zip(direct) {
                 assert!(!matches!(cell.key, StateKey::Other { .. }));
                 assert_eq!(cell.state == CellState::Absent, value.is_none());
+                // Compare decoded values with the bytes or sum read directly from GroveDB.
+                if let (CellState::Value(decoded), Some(element)) = (&cell.state, value) {
+                    let bytes = match decoded {
+                        StateValue::TokenInfo(info) => info.serialize_to_bytes().unwrap(),
+                        StateValue::TokenPricingSchedule(price) => price
+                            .serialize_to_bytes_with_platform_version(&self.version)
+                            .unwrap(),
+                        StateValue::RawBytes(raw) => raw.clone(),
+                        StateValue::TokenAmount(amount) => {
+                            assert_eq!(
+                                element.as_sum_item_value().unwrap(),
+                                i64::try_from(*amount).unwrap()
+                            );
+                            continue;
+                        }
+                        StateValue::Document(doc) => {
+                            let history;
+                            let (contract, name) = match &cell.key {
+                                StateKey::Document { document_type, .. } => {
+                                    (&*self.contract, document_type)
+                                }
+                                StateKey::TokenHistoryDocument { document_type, .. } => {
+                                    history = load_system_data_contract(
+                                        SystemDataContract::TokenHistory,
+                                        &self.version,
+                                    )
+                                    .unwrap();
+                                    (&history, document_type)
+                                }
+                                _ => panic!("unexpected document key"),
+                            };
+                            doc.serialize(
+                                contract.document_type_for_name(name).unwrap(),
+                                contract,
+                                &self.version,
+                            )
+                            .unwrap()
+                        }
+                        StateValue::GroupSignerPower { member_power, .. } => {
+                            assert_eq!(
+                                element.as_sum_item_value().unwrap(),
+                                i64::from(*member_power)
+                            );
+                            continue;
+                        }
+                        _ => panic!("unexpected cell value {decoded:?}"),
+                    };
+                    assert_eq!(element.as_item_bytes().unwrap(), bytes.as_slice());
+                }
             }
         }
         result
@@ -462,6 +542,167 @@ fn should_prove_the_final_state_of_every_item_in_wire_order() {
 }
 
 #[test]
+fn should_decode_populated_token_and_history_cells() {
+    let f = Fixture::new();
+    let v = &f.version;
+    let token = f.contract.token_id(0).unwrap();
+    let id = token.to_buffer();
+    let block = BlockInfo::default();
+    let frozen = IdentityTokenInfo::new(true, v).unwrap();
+    f.insert(
+        token_identity_infos_path_vec(id),
+        &[1; 32],
+        Element::new_item(frozen.serialize_to_bytes().unwrap()),
+    );
+    let price = TokenPricingSchedule::SinglePrice(900);
+    f.drive
+        .token_set_direct_purchase_price(id, Some(price.clone()), &block, true, None, v)
+        .unwrap();
+    let history = load_system_data_contract(SystemDataContract::TokenHistory, v).unwrap();
+    f.drive
+        .insert_contract(&history, block, true, None, v)
+        .unwrap();
+    let event = TokenEvent::DestroyFrozenFunds(Identifier::new([3; 32]), 72, None);
+    let ops = f
+        .drive
+        .add_token_transaction_history_operations(
+            token, OWNER, 3, event, &block, &mut None, None, v,
+        )
+        .unwrap();
+    let pool = f
+        .drive
+        .create_token_shielded_pool_trees_operations(id, true, &mut None, None, v)
+        .unwrap();
+    for operations in [
+        ops,
+        pool,
+        Drive::update_token_pool_total_balance_op(id, 27, v).unwrap(),
+        Drive::insert_token_pool_nullifiers(id, &[[1; 32]], v).unwrap(),
+    ] {
+        f.drive
+            .apply_batch_low_level_drive_operations(None, None, operations, &mut vec![], &v.drive)
+            .unwrap();
+    }
+
+    let log = f.item("log", 4);
+    let Item::Document(Doc::Create(ref create)) = log else {
+        unreachable!()
+    };
+    let doc = Document::try_from_create_transition(
+        create,
+        OWNER,
+        &block,
+        &f.contract,
+        &f.contract.document_type_for_name("log").unwrap(),
+        v,
+    )
+    .unwrap();
+    f.store_document(&doc, "log");
+    let result = f.snapshot(vec![
+        f.item("freeze", 1),
+        f.item("price", 2),
+        f.item("history", 3),
+        log,
+        f.item("mintPool", 5),
+    ]);
+    let values: Vec<_> = result
+        .items
+        .into_iter()
+        .map(|mut item| item.cells.remove(0).state)
+        .collect();
+    assert_eq!(values[0], CellState::Value(StateValue::TokenInfo(frozen)));
+    assert_eq!(
+        values[1],
+        CellState::Value(StateValue::TokenPricingSchedule(price))
+    );
+    assert!(matches!(
+        values[2],
+        CellState::Value(StateValue::Document(_))
+    ));
+    assert_eq!(
+        values[3],
+        CellState::Value(StateValue::Document(Box::new(doc)))
+    );
+    assert_eq!(values[4], CellState::Value(StateValue::TokenAmount(27)));
+
+    // The nullifier query requires its own bundle.
+    let burn = f.snapshot(vec![f.item("burnPool", 6), f.item("doc", 7)]);
+    assert_eq!(
+        burn.items[0].cells[0].state,
+        CellState::Value(StateValue::RawBytes(vec![]))
+    );
+    assert_eq!(burn.items[0].cells[1].state, CellState::Absent);
+}
+
+#[test]
+fn should_distinguish_a_resolved_contest_from_the_winners_ordinary_location() {
+    let f = Fixture::new();
+    let ty = f.contract.document_type_for_name("doc").unwrap();
+    let contest = f.item("contest", 1);
+    let Item::Document(Doc::Create(ref create)) = contest else {
+        unreachable!()
+    };
+    let winner = Document::try_from_create_transition(
+        create,
+        OWNER,
+        &BlockInfo::default(),
+        &f.contract,
+        &ty,
+        &f.version,
+    )
+    .unwrap();
+    let path = vote_contested_resource_contract_documents_storage_path_vec(
+        f.contract.id().as_bytes(),
+        "doc",
+    );
+    let grove = &f.version.drive.grove_version;
+    for (i, key) in path.iter().enumerate().skip(3) {
+        f.drive
+            .grove
+            .insert_if_not_exists(&path[..i], key, Element::empty_tree(), None, grove)
+            .unwrap()
+            .unwrap();
+    }
+    f.insert(
+        path.clone(),
+        winner.id().as_bytes(),
+        Element::new_item(winner.serialize(ty, &f.contract, &f.version).unwrap()),
+    );
+    let items = vec![contest, f.item("doc", 1)];
+    let pending = f.snapshot(items.clone());
+    let expected = CellState::Value(StateValue::Document(Box::new(winner.clone())));
+    assert_eq!(pending.items[0].cells[0].state, expected);
+    assert_eq!(pending.items[1].cells[0].state, CellState::Absent);
+
+    // Model the two writes made at resolution. The create still names the contest.
+    f.drive
+        .grove
+        .delete(path.as_slice(), winner.id().as_bytes(), None, None, grove)
+        .unwrap()
+        .unwrap();
+    f.store_document(&winner, "doc");
+    let resolved = f.snapshot(items);
+    let contender = &resolved.items[0].cells[0];
+    let ordinary = &resolved.items[1].cells[0];
+    assert_eq!(contender.state, CellState::Absent);
+    assert_eq!(ordinary.state, expected);
+    assert!(matches!(
+        contender.key,
+        StateKey::Document {
+            contested: true,
+            ..
+        }
+    ));
+    assert!(matches!(
+        ordinary.key,
+        StateKey::Document {
+            contested: false,
+            ..
+        }
+    ));
+}
+
+#[test]
 fn should_report_absence_and_commitments_without_building_documents() {
     let f = Fixture::new();
     let ty = f.contract.document_type_for_name("like").unwrap();
@@ -488,23 +729,7 @@ fn should_report_absence_and_commitments_without_building_documents() {
     )
     .unwrap();
     let commitment = index_only_row_commitment(&doc, ty, &f.version).unwrap();
-    f.drive
-        .add_document_for_contract(
-            DocumentAndContractInfo {
-                owned_document_info: OwnedDocumentInfo {
-                    document_info: DocumentRefInfo((&doc, None)),
-                    owner_id: None,
-                },
-                contract: &f.contract,
-                document_type: ty,
-            },
-            false,
-            BlockInfo::default(),
-            true,
-            None,
-            &f.version,
-        )
-        .unwrap();
+    f.store_document(&doc, "like");
     let items = vec![delete, create];
     let present = f.snapshot(items.clone());
     assert_eq!(present.items[0].cells[0].key, present.items[1].cells[0].key);
@@ -742,6 +967,128 @@ fn refused(f: &Fixture, st: &StateTransition, version: &PlatformVersion) {
     assert!(
         Drive::verify_state_transition_proof_root_before_contract_build(st, &[], version, version)
             .is_err()
+    );
+}
+
+#[test]
+fn should_bound_shielded_document_payments_before_looking_up_contracts() {
+    let f = Fixture::new();
+    let paid = |n: u8, count: usize| {
+        let Item::Document(Doc::Create(DocumentCreateTransition::V0(mut create))) =
+            f.item("doc", n)
+        else {
+            unreachable!()
+        };
+        create.base = DocumentBaseTransition::V1(DocumentBaseTransitionV1 {
+            id: Identifier::new([n; 32]),
+            document_type_name: "doc".into(),
+            data_contract_id: f.contract.id(),
+            identity_contract_nonce: n.into(),
+            token_payment_info: Some(TokenPaymentInfo::V1(TokenPaymentInfoV1 {
+                shielded_payment: Box::new(TokenShieldedPayment {
+                    actions: vec![action(n); count],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })),
+        });
+        Item::Document(Doc::Create(DocumentCreateTransition::V0(create)))
+    };
+    let max = usize::from(f.version.system_limits.max_shielded_transition_actions);
+    let plain = f.item("doc", 2);
+    let valid = batch(vec![paid(1, max), plain.clone()]);
+    let proof = f.proof(&valid);
+    for items in [
+        vec![paid(1, 1), paid(2, 1)],
+        vec![f.item("burnPool", 1), paid(2, 1)],
+        vec![paid(1, 0), plain.clone()],
+        vec![paid(1, max + 1), plain],
+    ] {
+        let st = batch(items);
+        refused(&f, &st, &f.version);
+        assert!(
+            Drive::verify_state_transition_proof_root_before_contract_build(
+                &st, &proof, &f.version, &f.version
+            )
+            .is_err()
+        );
+        assert!(Drive::verify_state_transition_was_executed_with_proof(
+            &st,
+            &BlockInfo::default(),
+            &proof,
+            &|_| panic!("unexpected lookup"),
+            &f.version
+        )
+        .is_err());
+    }
+    // A document payment selects the document alone, regardless of its actions.
+    let mut narrow = f.version.clone();
+    narrow.system_limits.max_batch_proof_keys = 3;
+    assert!(f
+        .drive
+        .prove_state_transition(&valid, None, &narrow)
+        .unwrap()
+        .is_valid());
+}
+
+#[test]
+fn should_reject_an_unknown_outer_prover_for_both_merged_checks() {
+    let f = Fixture::new();
+    let st = batch(vec![f.item("mint", 1), f.item("doc", 2)]);
+    let proof = f.proof(&st);
+    let mut producer = f.version.clone();
+    producer.drive.methods.prove.prove_state_transition = 255;
+    let root = Drive::verify_state_transition_proof_root_before_contract_build(
+        &st, &proof, &producer, &f.version,
+    );
+    let full = Drive::verify_state_transition_was_executed_with_proof_for_query_version(
+        &st,
+        &BlockInfo::default(),
+        &proof,
+        &|_| Ok(Some(f.contract.clone())),
+        &producer,
+        &f.version,
+    );
+    for err in [root.unwrap_err(), full.unwrap_err()] {
+        assert!(
+            matches!(err, Error::Drive(DriveError::UnknownVersionMismatch { method, received: 255, .. }) if method == "prove_state_transition")
+        );
+    }
+}
+
+#[test]
+fn should_verify_merged_proofs_by_the_callers_grove_rules() {
+    let f = Fixture::new();
+    let st = batch(vec![f.item("mint", 1), f.item("doc", 2)]);
+    let proof = f.proof(&st);
+    let mut other = f.version.clone();
+    let rules = &mut other.drive.grove_version.grovedb_versions.operations.proof;
+    rules.verify_query_with_absence_proof = 255;
+    rules.verify_subset_query_with_absence_proof = 255;
+    assert!(
+        Drive::verify_state_transition_proof_root_before_contract_build(
+            &st, &proof, &f.version, &other
+        )
+        .is_err()
+    );
+    let verify = |producer: &PlatformVersion, caller: &PlatformVersion| {
+        Drive::verify_state_transition_was_executed_with_proof_for_query_version(
+            &st,
+            &BlockInfo::default(),
+            &proof,
+            &|_| Ok(Some(f.contract.clone())),
+            producer,
+            caller,
+        )
+    };
+    assert!(verify(&f.version, &other).is_err());
+    let (root, _) = verify(&other, &f.version).unwrap();
+    assert_eq!(
+        Drive::verify_state_transition_proof_root_before_contract_build(
+            &st, &proof, &other, &f.version
+        )
+        .unwrap(),
+        Some(root)
     );
 }
 
