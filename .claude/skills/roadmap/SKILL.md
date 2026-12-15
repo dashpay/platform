@@ -46,7 +46,7 @@ Never fabricate progress, readiness, or status when PR Hygiene or GitHub data is
 
 Every mutation MUST run as a dry run first. Show the planned diff to the developer and run with `--apply` only after explicit confirmation.
 
-`move` accepts either `--epic <epic_key>` (canonical roadmap epic) or `--issue <number>` (tracked Project #3 issue/task), and optionally `--health "<On Track|At Risk|Blocked>"`.
+`move` accepts either `--epic <epic_key>` (canonical roadmap epic) or `--issue <number>` (tracked Project #3 issue/task; defaults to `dashpay/platform`, pass `--repo dashpay/<sibling>` for a sibling-repo issue card), and optionally `--health "<On Track|At Risk|Blocked>"`.
 
 - **Start work on an epic or task:**
   ```sh
