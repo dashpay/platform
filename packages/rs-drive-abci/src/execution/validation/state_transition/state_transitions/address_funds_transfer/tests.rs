@@ -6751,133 +6751,151 @@ mod tests {
         }
 
         /// A 2-of-3 multisig witness with 5 signatures, the first three by the three keys in
-        /// order: the keys are matched in order and the extra signatures are never reached, so
-        /// the spend is accepted and the output credited, less the fee. The output is an address
+        /// order. Generation 0 of `verify_p2sh_witness` matches the keys in order and never
+        /// reaches the extra signatures, so at protocol version 15 the spend is accepted and the
+        /// output credited, less the fee. Generation 1, from protocol version 16, takes exactly
+        /// the threshold of signatures, so the spend is refused unpaid. The output is an address
         /// the version may credit, so the outcome is the witness's and not the receiver rule's.
         #[tokio::test]
-        async fn should_accept_a_p2sh_witness_with_signatures_beyond_the_threshold() {
-            let platform_version = PlatformVersion::latest();
-            let platform_config = PlatformConfig {
-                testing_configs: PlatformTestConfig {
-                    disable_instant_lock_signature_verification: true,
+        async fn should_accept_a_p2sh_witness_with_signatures_beyond_the_threshold_only_before_protocol_version_16(
+        ) {
+            for platform_version in [
+                PlatformVersion::get(15).expect("expected protocol version 15"),
+                PlatformVersion::latest(),
+            ] {
+                let platform_config = PlatformConfig {
+                    testing_configs: PlatformTestConfig {
+                        disable_instant_lock_signature_verification: true,
+                        ..Default::default()
+                    },
                     ..Default::default()
-                },
-                ..Default::default()
-            };
+                };
 
-            let mut platform = TestPlatformBuilder::new()
-                .with_config(platform_config)
-                .with_latest_protocol_version()
-                .build_with_mock_rpc()
-                .set_genesis_state();
+                let mut platform = TestPlatformBuilder::new()
+                    .with_config(platform_config)
+                    .with_initial_protocol_version(platform_version.protocol_version)
+                    .build_with_mock_rpc()
+                    .set_genesis_state();
 
-            let mut signer = TestAddressSigner::new();
+                let mut signer = TestAddressSigner::new();
 
-            // Create 3 keys for 2-of-3
-            let seeds: Vec<[u8; 32]> = (1..=3)
-                .map(|i| {
-                    let mut seed = [0u8; 32];
-                    seed[0] = i;
-                    seed[31] = i;
-                    seed
-                })
-                .collect();
+                // Create 3 keys for 2-of-3
+                let seeds: Vec<[u8; 32]> = (1..=3)
+                    .map(|i| {
+                        let mut seed = [0u8; 32];
+                        seed[0] = i;
+                        seed[31] = i;
+                        seed
+                    })
+                    .collect();
 
-            let input_address = signer.add_p2sh_multisig(2, &seeds);
-            let output_address = create_output_address_for(99, platform_version);
+                let input_address = signer.add_p2sh_multisig(2, &seeds);
+                let output_address = create_output_address_for(99, platform_version);
 
-            let amount = dash_to_credits!(1.0);
-            setup_address_with_balance(&mut platform, input_address, 0, amount);
+                let amount = dash_to_credits!(1.0);
+                setup_address_with_balance(&mut platform, input_address, 0, amount);
 
-            // Get the P2SH entry to create custom witness with extra signatures
-            let hash = match input_address {
-                PlatformAddress::P2sh(h) => h,
-                _ => panic!("Expected P2SH"),
-            };
-            let entry = signer.get_p2sh_entry(&hash).unwrap();
+                // Get the P2SH entry to create custom witness with extra signatures
+                let hash = match input_address {
+                    PlatformAddress::P2sh(h) => h,
+                    _ => panic!("Expected P2SH"),
+                };
+                let entry = signer.get_p2sh_entry(&hash).unwrap();
 
-            let mut inputs = BTreeMap::new();
-            inputs.insert(input_address, (1 as AddressNonce, amount));
-            let mut outputs = BTreeMap::new();
-            outputs.insert(output_address, amount);
+                let mut inputs = BTreeMap::new();
+                inputs.insert(input_address, (1 as AddressNonce, amount));
+                let mut outputs = BTreeMap::new();
+                outputs.insert(output_address, amount);
 
-            // Create unsigned transition to get signable bytes
-            let unsigned = AddressFundsTransferTransitionV0 {
-                inputs: inputs.clone(),
-                outputs: outputs.clone(),
-                fee_strategy: vec![AddressFundsFeeStrategyStep::ReduceOutput(0)],
-                user_fee_increase: 0,
-                input_witnesses: vec![],
-            };
-
-            let state_transition: StateTransition = unsigned.into();
-            let signable_bytes = state_transition.signable_bytes().expect("signable bytes");
-
-            // Create 5 signatures (more than the 2 needed)
-            // We only have 3 keys, so we'll sign with all 3 plus duplicate 2 more
-            let mut signatures = Vec::new();
-            for i in 0..5 {
-                let key_idx = i % entry.secret_keys.len();
-                let sig =
-                    TestAddressSigner::sign_data(&signable_bytes, &entry.secret_keys[key_idx]);
-                signatures.push(BinaryData::new(sig));
-            }
-
-            let witness = AddressWitness::P2sh {
-                signatures,
-                redeem_script: BinaryData::new(entry.redeem_script.clone()),
-            };
-
-            // Serialized as a state transition, the form a block carries, so the witness is
-            // what is judged.
-            let transition: StateTransition =
-                AddressFundsTransferTransition::V0(AddressFundsTransferTransitionV0 {
-                    inputs,
-                    outputs,
+                // Create unsigned transition to get signable bytes
+                let unsigned = AddressFundsTransferTransitionV0 {
+                    inputs: inputs.clone(),
+                    outputs: outputs.clone(),
                     fee_strategy: vec![AddressFundsFeeStrategyStep::ReduceOutput(0)],
                     user_fee_increase: 0,
-                    input_witnesses: vec![witness],
-                })
-                .into();
+                    input_witnesses: vec![],
+                };
 
-            let transition_bytes = transition.serialize_to_bytes().unwrap();
+                let state_transition: StateTransition = unsigned.into();
+                let signable_bytes = state_transition.signable_bytes().expect("signable bytes");
 
-            let platform_state = platform.state.load();
-            let transaction = platform.drive.grove.start_transaction();
+                // Create 5 signatures (more than the 2 needed)
+                // We only have 3 keys, so we'll sign with all 3 plus duplicate 2 more
+                let mut signatures = Vec::new();
+                for i in 0..5 {
+                    let key_idx = i % entry.secret_keys.len();
+                    let sig =
+                        TestAddressSigner::sign_data(&signable_bytes, &entry.secret_keys[key_idx]);
+                    signatures.push(BinaryData::new(sig));
+                }
 
-            let processing_result = platform
-                .platform
-                .process_raw_state_transitions(
-                    &vec![transition_bytes],
-                    &platform_state,
-                    &BlockInfo::default(),
-                    &transaction,
-                    platform_version,
-                    false,
-                    None,
-                )
-                .expect("expected to process");
+                let witness = AddressWitness::P2sh {
+                    signatures,
+                    redeem_script: BinaryData::new(entry.redeem_script.clone()),
+                };
 
-            assert_matches!(
-                processing_result.execution_results().as_slice(),
-                [StateTransitionExecutionResult::SuccessfulExecution { .. }]
-            );
+                // Serialized as a state transition, the form a block carries, so the witness is
+                // what is judged.
+                let transition: StateTransition =
+                    AddressFundsTransferTransition::V0(AddressFundsTransferTransitionV0 {
+                        inputs,
+                        outputs,
+                        fee_strategy: vec![AddressFundsFeeStrategyStep::ReduceOutput(0)],
+                        user_fee_increase: 0,
+                        input_witnesses: vec![witness],
+                    })
+                    .into();
 
-            platform
-                .drive
-                .grove
-                .commit_transaction(transaction)
-                .unwrap()
-                .expect("expected to commit");
-            let (_, output_balance) = platform
-                .drive
-                .fetch_balance_and_nonce(&output_address, None, platform_version)
-                .expect("expected to fetch")
-                .expect("expected the output to be credited");
-            assert!(
-                output_balance > 0 && output_balance < amount,
-                "the output is credited the amount less the fee, got {output_balance}"
-            );
+                let transition_bytes = transition.serialize_to_bytes().unwrap();
+
+                let platform_state = platform.state.load();
+                let transaction = platform.drive.grove.start_transaction();
+
+                let processing_result = platform
+                    .platform
+                    .process_raw_state_transitions(
+                        &vec![transition_bytes],
+                        &platform_state,
+                        &BlockInfo::default(),
+                        &transaction,
+                        platform_version,
+                        false,
+                        None,
+                    )
+                    .expect("expected to process");
+
+                if platform_version.protocol_version >= 16 {
+                    assert_matches!(
+                        processing_result.execution_results().as_slice(),
+                        [StateTransitionExecutionResult::UnpaidConsensusError(
+                            ConsensusError::SignatureError(
+                                SignatureError::InvalidStateTransitionSignatureError(_)
+                            )
+                        )]
+                    );
+                    continue;
+                }
+                assert_matches!(
+                    processing_result.execution_results().as_slice(),
+                    [StateTransitionExecutionResult::SuccessfulExecution { .. }]
+                );
+
+                platform
+                    .drive
+                    .grove
+                    .commit_transaction(transaction)
+                    .unwrap()
+                    .expect("expected to commit");
+                let (_, output_balance) = platform
+                    .drive
+                    .fetch_balance_and_nonce(&output_address, None, platform_version)
+                    .expect("expected to fetch")
+                    .expect("expected the output to be credited");
+                assert!(
+                    output_balance > 0 && output_balance < amount,
+                    "the output is credited the amount less the fee, got {output_balance}"
+                );
+            }
         }
 
         #[tokio::test]
@@ -7255,6 +7273,151 @@ mod tests {
                             )
                         )],
                         "protocol version {protocol_version} refuses the high-S twin unpaid"
+                    );
+                }
+            }
+        }
+
+        /// A 1-of-1 P2SH spend whose witness carries 16 entries after its signature, the most
+        /// a witness holds (`MAX_P2SH_SIGNATURES`). Generation 0 of `verify_p2sh_witness` never
+        /// reads them, and witnesses are not signed, so anyone relaying the transition can pad
+        /// it up to the largest state transition: at protocol version 16 that is 65,535 bytes,
+        /// executed for the fee of its size. Generation 1, from protocol version 16, refuses the
+        /// padded transition unpaid in `check_tx` and in a block; protocol version 15 keeps
+        /// executing it (padded to fit its 20,480-byte limit), for replay. The transition as
+        /// its key signed it passes `check_tx` and executes at both.
+        #[tokio::test]
+        async fn should_refuse_a_padded_p2sh_witness_from_protocol_version_16_and_execute_it_at_15()
+        {
+            use dpp::address_funds::MAX_P2SH_SIGNATURES;
+
+            for (platform_version, padding_entry_size) in [
+                (
+                    PlatformVersion::get(15).expect("expected protocol version 15"),
+                    1_200,
+                ),
+                (PlatformVersion::latest(), 4_000),
+            ] {
+                let protocol_version = platform_version.protocol_version;
+                let mut platform = TestPlatformBuilder::new()
+                    .with_config(PlatformConfig::default())
+                    .with_initial_protocol_version(protocol_version)
+                    .build_with_mock_rpc()
+                    .set_genesis_state();
+
+                let mut signer = TestAddressSigner::new();
+                let input_address = signer.add_p2sh_1of1([0x5a; 32]);
+                setup_address_with_balance(&mut platform, input_address, 0, dash_to_credits!(1.0));
+                let mut inputs = BTreeMap::new();
+                inputs.insert(input_address, (1 as AddressNonce, dash_to_credits!(0.1)));
+                // An address the version may credit, so each outcome below is the witness's
+                // to decide.
+                let mut outputs = BTreeMap::new();
+                outputs.insert(
+                    create_output_address_for(99, platform_version),
+                    dash_to_credits!(0.1),
+                );
+                let signed = AddressFundsTransferTransitionV0::try_from_inputs_with_signer(
+                    inputs,
+                    outputs,
+                    vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
+                    &signer,
+                    0,
+                    platform_version,
+                )
+                .await
+                .expect("should create signed transition");
+
+                // The relayer appends entries without any key.
+                let mut padded = signed.clone();
+                let StateTransition::AddressFundsTransfer(AddressFundsTransferTransition::V0(
+                    padded_v0,
+                )) = &mut padded
+                else {
+                    panic!("expected an address funds transfer");
+                };
+                let AddressWitness::P2sh { signatures, .. } = &mut padded_v0.input_witnesses[0]
+                else {
+                    panic!("expected a P2SH witness");
+                };
+                assert_eq!(signatures.len(), 1, "the key signs once");
+                signatures.extend(
+                    (1..MAX_P2SH_SIGNATURES)
+                        .map(|i| BinaryData::new(vec![i as u8; padding_entry_size])),
+                );
+                let padded_bytes = padded.serialize_to_bytes().expect("serializes");
+                assert!(
+                    padded_bytes.len() as u64
+                        <= platform_version.system_limits.max_state_transition_size,
+                    "the padded transition fits protocol version {protocol_version}'s size limit"
+                );
+                if protocol_version >= 16 {
+                    assert!(
+                        padded_bytes.len() > 64_000,
+                        "the padding takes the transition to the largest size: {} bytes",
+                        padded_bytes.len()
+                    );
+                }
+
+                // Each transition runs in its own uncommitted block transaction, so both spend
+                // the same nonce.
+                let process = |transition: &StateTransition| {
+                    let platform_state = platform.state.load();
+                    let transaction = platform.drive.grove.start_transaction();
+                    platform
+                        .platform
+                        .process_raw_state_transitions(
+                            &[transition.serialize_to_bytes().expect("serializes")],
+                            &platform_state,
+                            &BlockInfo::default(),
+                            &transaction,
+                            platform_version,
+                            false,
+                            None,
+                        )
+                        .expect("expected to process state transition")
+                        .into_execution_results()
+                };
+                let admitted = |transition: &StateTransition| {
+                    check_tx_is_valid(
+                        &platform,
+                        &transition.serialize_to_bytes().expect("serializes"),
+                        platform_version,
+                    )
+                };
+
+                assert!(
+                    admitted(&signed),
+                    "check_tx at protocol version {protocol_version} admits the signed transfer"
+                );
+                assert_matches!(
+                    process(&signed).as_slice(),
+                    [StateTransitionExecutionResult::SuccessfulExecution { .. }],
+                    "protocol version {protocol_version} executes the signed transfer"
+                );
+                if protocol_version < 16 {
+                    assert!(
+                        admitted(&padded),
+                        "check_tx at protocol version {protocol_version} admits the padded transfer"
+                    );
+                    assert_matches!(
+                        process(&padded).as_slice(),
+                        [StateTransitionExecutionResult::SuccessfulExecution { .. }],
+                        "protocol version {protocol_version} executes the padded transfer"
+                    );
+                } else {
+                    assert!(
+                        !admitted(&padded),
+                        "check_tx at protocol version {protocol_version} refuses the padded transfer"
+                    );
+                    assert_matches!(
+                        process(&padded).as_slice(),
+                        [StateTransitionExecutionResult::UnpaidConsensusError(
+                            ConsensusError::SignatureError(
+                                SignatureError::InvalidStateTransitionSignatureError(_)
+                            )
+                        )],
+                        "protocol version {protocol_version} refuses the padded transfer unpaid"
                     );
                 }
             }
