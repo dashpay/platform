@@ -362,11 +362,27 @@ bucket authenticates, so a reader ignores an entry byte-identical to one it
 has already opened from that bucket. A copy in another bucket does not
 authenticate.
 
+A reader judges an entry only once it has read every exchange appended up to
+the entry's block. Its exchanges are read to height `H`, the lowest height to
+which all the `keyExchange` buckets it reads (its column and its row) are
+read: a bucket is read to the height its count was proved at once the cursor
+reaches that count, and to the block before an entry the cursor stopped at.
+In each bucket of the type's store, the reader handles entries appended at or
+below `H`, and its cursor stops at the first entry above it, which it reads
+again once `H` has moved. Since writers seal only under exchanges proved
+appended, an entry at or below `H` that no exchange opens is not the reader's,
+and no unmatched entry is kept for a later exchange. A bucket of exchanges that
+is held back (a key the wallet cannot use while locked, a proof from before
+the entry, a failed read) holds `H`, and so the documents, back with it.
+
 ### Writing
 
 Read the type's store to the current height first, and take the highest
 counter seen from your identity under that application key plus one, or 0.
-Use a fresh salt for every entry, a retry included.
+Use a fresh salt for every entry, a retry included. Write under an exchange
+only once a proof shows it appended: an entry appended in a block before its
+exchange's may be passed over by a reader that judged it before reading that
+exchange.
 
 Two devices of one identity that write at once can take the same counter.
 The salts keep each key to one use, so nothing is exposed, but the two

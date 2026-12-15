@@ -29,6 +29,12 @@
 //! - A byte-identical entry the reader has opened before is a copy, appended again by anyone
 //!   who read the first one, and is ignored ([`ExchangeEntryOutcome::Duplicate`]). A copy into
 //!   another bucket does not open: the bucket is authenticated.
+//! - It judges an entry only once every exchange appended up to the entry's block is read
+//!   ([`ExchangeDocumentReader::set_exchanges_read_to`]). A writer seals under an exchange only
+//!   once a proof shows it appended, so an entry's exchange is appended no later than the
+//!   entry: read to that height, an entry no channel opens is not the reader's. One above it
+//!   is not judged yet ([`ExchangeEntryOutcome::NotYet`]): the bucket's cursor stops there and
+//!   the entry is read again once the exchanges are read further. No entry is kept unmatched.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
@@ -155,6 +161,10 @@ pub enum ExchangeDocumentSealError {
 /// Seals `request` into one entry of its type's store, of the type's entry size, keyed by
 /// `exchange` (the exchange's use key for the type and the writer, at the request's counter).
 /// `salt` must be 16 fresh random bytes for every entry, never reused, not even on a retry.
+///
+/// Seal under an exchange only once a proof shows it appended. An entry appended in a block
+/// before its exchange's may be passed over: a reader judges an entry once it has read the
+/// exchanges up to the entry's block, and this one's exchange is not among them yet.
 pub fn seal_private_document_with_exchange(
     request: &ExchangeDocumentRequest,
     exchange: ExchangeSecret,
@@ -263,6 +273,12 @@ pub enum ExchangeEntryOutcome {
     /// Not an entry of a channel the reader follows, at a counter it expects, or not one that
     /// opens there: passed over. Nothing changed.
     NotMine,
+    /// Appended in a block above the height the reader's exchanges are read to
+    /// ([`ExchangeDocumentReader::set_exchanges_read_to`]), so it may be under an exchange not
+    /// read yet: nothing is judged and nothing changed. Stop the bucket's cursor at this entry
+    /// and read it again once the exchanges are read further; every later entry of the bucket
+    /// is appended at or above its block, so the rest of the page waits too.
+    NotYet,
 }
 
 impl fmt::Debug for ExchangeEntryOutcome {
@@ -278,6 +294,7 @@ impl fmt::Debug for ExchangeEntryOutcome {
                 .field("channel", channel)
                 .finish(),
             Self::NotMine => f.write_str("NotMine"),
+            Self::NotYet => f.write_str("NotYet"),
         }
     }
 }
@@ -315,6 +332,7 @@ pub struct ExchangeDocumentReader {
     document_type_name: String,
     channels: Vec<Channel>,
     tags: HashMap<[u8; PRIVATE_DOCUMENT_EXCHANGE_TAG_LEN], (usize, u64)>,
+    exchanges_read_to: u64,
 }
 
 impl fmt::Debug for ExchangeDocumentReader {
@@ -335,7 +353,23 @@ impl ExchangeDocumentReader {
             document_type_name: document_type_name.to_string(),
             channels: Vec::new(),
             tags: HashMap::new(),
+            exchanges_read_to: 0,
         }
+    }
+
+    /// Sets the height the exchanges of the reader's identity are read to: the lowest height to
+    /// which every `keyExchange` bucket the identity reads (its column and its row) is read.
+    /// A bucket is read to the height its count was proved at once its cursor reaches that
+    /// count, and to the block before an entry its cursor stopped at. Add the channels of every
+    /// exchange appended up to it ([`Self::add_channel`]) first. Entries appended above it are
+    /// not judged ([`ExchangeEntryOutcome::NotYet`]); a new reader is at 0, which judges none.
+    pub fn set_exchanges_read_to(&mut self, height: u64) {
+        self.exchanges_read_to = height;
+    }
+
+    /// The height the exchanges are read to ([`Self::set_exchanges_read_to`]), 0 before any.
+    pub fn exchanges_read_to(&self) -> u64 {
+        self.exchanges_read_to
     }
 
     /// Follows the entries `writer_id` writes under `exchange`: the counterparty's to read
@@ -397,8 +431,17 @@ impl ExchangeDocumentReader {
         channel.opened.retain(|counter, _| now.contains(counter));
     }
 
-    /// Reads `entry`, read from the type's store at `bucket` (0 for a type without buckets).
-    pub fn open_entry(&mut self, bucket: u16, entry: &[u8]) -> ExchangeEntryOutcome {
+    /// Reads `entry`, read from the type's store at `bucket` (0 for a type without buckets),
+    /// appended in the block at `block_height`.
+    pub fn open_entry(
+        &mut self,
+        bucket: u16,
+        block_height: u64,
+        entry: &[u8],
+    ) -> ExchangeEntryOutcome {
+        if block_height > self.exchanges_read_to {
+            return ExchangeEntryOutcome::NotYet;
+        }
         let Ok(bucket) = u8::try_from(bucket) else {
             return ExchangeEntryOutcome::NotMine;
         };
@@ -463,6 +506,8 @@ mod tests {
     const SECRET: [u8; 32] = [0x11; 32];
     const ALICE: [u8; 32] = [0xA1; 32];
     const BOB: [u8; 32] = [0xB2; 32];
+    /// The block the test entries are appended in, and the height the exchanges are read to.
+    const AT: u64 = 50;
 
     /// A contract with the private type `note` (no buckets) and the bucketed private type
     /// `mail` (4 buckets), each holding a required `text` of at most 80 characters.
@@ -550,6 +595,7 @@ mod tests {
             &Identifier::new(ALICE),
             None,
         );
+        reader.set_exchanges_read_to(AT);
         (reader, alice)
     }
 
@@ -577,7 +623,7 @@ mod tests {
         let entry = seal(&contract, "note", 0, ALICE, 0, 1, "hello");
         assert_eq!(entry.len(), 160);
         let (mut reader, alice) = bobs_reader(&contract, "note");
-        let outcome = reader.open_entry(0, &entry);
+        let outcome = reader.open_entry(0, AT, &entry);
         assert!(
             matches!(&outcome, ExchangeEntryOutcome::Opened { channel, .. } if *channel == alice)
         );
@@ -587,11 +633,11 @@ mod tests {
         let mail = seal(&contract, "mail", 3, ALICE, 0, 1, "hello");
         let (mut reader, _) = bobs_reader(&contract, "mail");
         assert!(matches!(
-            reader.open_entry(2, &mail),
+            reader.open_entry(2, AT, &mail),
             ExchangeEntryOutcome::NotMine
         ));
         assert!(matches!(
-            reader.open_entry(3, &mail),
+            reader.open_entry(3, AT, &mail),
             ExchangeEntryOutcome::Opened { counter: 0, .. }
         ));
     }
@@ -662,15 +708,15 @@ mod tests {
         let entry = seal(&contract, "mail", 1, ALICE, 0, 1, "hello");
         let (mut reader, alice) = bobs_reader(&contract, "mail");
         assert!(matches!(
-            reader.open_entry(1, &entry),
+            reader.open_entry(1, AT, &entry),
             ExchangeEntryOutcome::Opened { .. }
         ));
         assert!(matches!(
-            reader.open_entry(1, &entry),
+            reader.open_entry(1, AT, &entry),
             ExchangeEntryOutcome::Duplicate { channel } if channel == alice
         ));
         assert!(matches!(
-            reader.open_entry(2, &entry),
+            reader.open_entry(2, AT, &entry),
             ExchangeEntryOutcome::NotMine
         ));
         assert_eq!(reader.highest_opened(alice), Some(0));
@@ -687,28 +733,28 @@ mod tests {
         for order in [[&first, &second], [&second, &first]] {
             let (mut reader, _) = bobs_reader(&contract, "note");
             assert!(matches!(
-                reader.open_entry(0, order[0]),
+                reader.open_entry(0, AT, order[0]),
                 ExchangeEntryOutcome::Opened { counter: 4, .. }
             ));
             assert!(matches!(
-                reader.open_entry(0, order[1]),
+                reader.open_entry(0, AT, order[1]),
                 ExchangeEntryOutcome::Opened { counter: 4, .. }
             ));
         }
 
         let (mut reader, alice) = bobs_reader(&contract, "note");
         assert!(matches!(
-            reader.open_entry(0, &first),
+            reader.open_entry(0, AT, &first),
             ExchangeEntryOutcome::Opened { .. }
         ));
         let later = seal(&contract, "note", 0, ALICE, 20, 3, "later");
         assert!(matches!(
-            reader.open_entry(0, &later),
+            reader.open_entry(0, AT, &later),
             ExchangeEntryOutcome::Opened { counter: 20, .. }
         ));
         assert_eq!(reader.highest_opened(alice), Some(20));
         assert!(matches!(
-            reader.open_entry(0, &second),
+            reader.open_entry(0, AT, &second),
             ExchangeEntryOutcome::Opened { counter: 4, .. }
         ));
         // Neither moves the highest counter back
@@ -732,7 +778,7 @@ mod tests {
             "far",
         );
         assert!(matches!(
-            reader.open_entry(0, &too_far),
+            reader.open_entry(0, AT, &too_far),
             ExchangeEntryOutcome::NotMine
         ));
         let last_expected = seal(
@@ -745,12 +791,12 @@ mod tests {
             "edge",
         );
         assert!(matches!(
-            reader.open_entry(0, &last_expected),
+            reader.open_entry(0, AT, &last_expected),
             ExchangeEntryOutcome::Opened { .. }
         ));
         // Now the one that was too far is next
         assert!(matches!(
-            reader.open_entry(0, &too_far),
+            reader.open_entry(0, AT, &too_far),
             ExchangeEntryOutcome::Opened { .. }
         ));
         let highest = PRIVATE_DOCUMENT_EXCHANGE_LOOKAHEAD;
@@ -765,7 +811,7 @@ mod tests {
             "behind",
         );
         assert!(matches!(
-            reader.open_entry(0, &behind),
+            reader.open_entry(0, AT, &behind),
             ExchangeEntryOutcome::NotMine
         ));
         let trailing = seal(
@@ -778,7 +824,7 @@ mod tests {
             "trailing",
         );
         assert!(matches!(
-            reader.open_entry(0, &trailing),
+            reader.open_entry(0, AT, &trailing),
             ExchangeEntryOutcome::Opened { .. }
         ));
     }
@@ -794,29 +840,70 @@ mod tests {
         forged[last] ^= 1;
         let (mut reader, alice) = bobs_reader(&contract, "note");
         assert!(matches!(
-            reader.open_entry(0, &forged),
+            reader.open_entry(0, AT, &forged),
             ExchangeEntryOutcome::NotMine
         ));
         assert_eq!(reader.highest_opened(alice), None);
         assert_eq!(reader.next_counter(alice), 0);
         assert!(matches!(
-            reader.open_entry(0, &real),
+            reader.open_entry(0, AT, &real),
             ExchangeEntryOutcome::Opened { counter: 0, .. }
         ));
         // An entry of another writer, or of no writer at all, is passed over too
         let bobs = seal(&contract, "note", 0, BOB, 0, 1, "bob's");
         assert!(matches!(
-            reader.open_entry(0, &bobs),
+            reader.open_entry(0, AT, &bobs),
             ExchangeEntryOutcome::NotMine
         ));
         assert!(matches!(
-            reader.open_entry(0, &[0u8; 160]),
+            reader.open_entry(0, AT, &[0u8; 160]),
             ExchangeEntryOutcome::NotMine
         ));
         assert!(matches!(
-            reader.open_entry(0, &[0u8; 10]),
+            reader.open_entry(0, AT, &[0u8; 10]),
             ExchangeEntryOutcome::NotMine
         ));
+    }
+
+    /// An entry appended above the height the exchanges are read to is not judged, before any
+    /// height is set too: nothing changes, and once the exchanges are read to its block, it
+    /// opens. One appended at that height is judged.
+    #[test]
+    fn should_judge_no_entry_above_the_height_the_exchanges_are_read_to() {
+        let contract = contract();
+        let entry = seal(&contract, "note", 0, ALICE, 0, 1, "hello");
+        let id = exchange_id();
+        let mut reader = ExchangeDocumentReader::new(contract.id(), "note");
+        let alice = reader.add_channel(
+            ExchangeSecret {
+                shared_secret: &SECRET,
+                exchange_id: &id,
+            },
+            &Identifier::new(ALICE),
+            None,
+        );
+        assert_eq!(reader.exchanges_read_to(), 0);
+        assert!(matches!(
+            reader.open_entry(0, 1, &entry),
+            ExchangeEntryOutcome::NotYet
+        ));
+        reader.set_exchanges_read_to(AT - 1);
+        assert!(matches!(
+            reader.open_entry(0, AT, &entry),
+            ExchangeEntryOutcome::NotYet
+        ));
+        // A forged entry above the height is not judged either: nothing is read from it
+        assert!(matches!(
+            reader.open_entry(0, AT, &[0u8; 160]),
+            ExchangeEntryOutcome::NotYet
+        ));
+        assert_eq!(reader.highest_opened(alice), None);
+        reader.set_exchanges_read_to(AT);
+        assert!(matches!(
+            reader.open_entry(0, AT, &entry),
+            ExchangeEntryOutcome::Opened { counter: 0, .. }
+        ));
+        assert_eq!(reader.next_counter(alice), 1);
     }
 
     /// A reader restored with a channel's highest counter expects from there on, and gives the
@@ -834,15 +921,16 @@ mod tests {
             &Identifier::new(ALICE),
             Some(40),
         );
+        reader.set_exchanges_read_to(AT);
         assert_eq!(reader.next_counter(alice), 41);
         let next = seal(&contract, "note", 0, ALICE, 41, 1, "next");
         assert!(matches!(
-            reader.open_entry(0, &next),
+            reader.open_entry(0, AT, &next),
             ExchangeEntryOutcome::Opened { counter: 41, .. }
         ));
         let first = seal(&contract, "note", 0, ALICE, 0, 1, "first");
         assert!(matches!(
-            reader.open_entry(0, &first),
+            reader.open_entry(0, AT, &first),
             ExchangeEntryOutcome::NotMine
         ));
     }
@@ -863,16 +951,17 @@ mod tests {
             "ExchangeDocumentReader { document_type_name: \"note\", channels: 1, .. }"
         );
         let entry = seal(&contract, "note", 0, ALICE, 7, 1, "hello");
-        let outcome = reader.open_entry(0, &entry);
+        let outcome = reader.open_entry(0, AT, &entry);
         assert_eq!(
             format!("{outcome:?}"),
             "Opened { channel: ExchangeChannelId(0), .. }"
         );
         assert_eq!(
-            format!("{:?}", reader.open_entry(0, &entry)),
+            format!("{:?}", reader.open_entry(0, AT, &entry)),
             "Duplicate { channel: ExchangeChannelId(0) }"
         );
         assert_eq!(format!("{:?}", ExchangeEntryOutcome::NotMine), "NotMine");
+        assert_eq!(format!("{:?}", ExchangeEntryOutcome::NotYet), "NotYet");
         let properties = text("hello");
         let request = ExchangeDocumentRequest {
             contract: &contract,
