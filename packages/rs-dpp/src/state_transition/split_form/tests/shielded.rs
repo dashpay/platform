@@ -16,7 +16,7 @@ use crate::state_transition::{
 };
 use platform_version::version::v16::PLATFORM_V16;
 
-fn proof(n: usize, fill: u8) -> Vec<u8> {
+pub(super) fn proof(n: usize, fill: u8) -> Vec<u8> {
     vec![fill; 2720 + 2272 * n]
 }
 
@@ -40,7 +40,7 @@ fn transfer_with_actions(n: usize) -> StateTransition {
     .into()
 }
 
-fn change_witness(
+pub(super) fn change_witness(
     raw: &RawStateTransition,
     change: impl FnOnce(&mut Vec<u8>),
 ) -> RawStateTransition {
@@ -53,12 +53,12 @@ fn change_witness(
 
 // Remove exactly the omitted fields from the legacy signable bytes, independently
 // of the split projection. The fixtures use distinct byte runs for each such field.
-fn omit(bytes: &mut Vec<u8>, field: &[u8]) {
+pub(super) fn omit(bytes: &mut Vec<u8>, field: &[u8]) {
     let start = bytes.windows(field.len()).position(|v| v == field).unwrap();
     bytes.drain(start..start + field.len());
 }
 
-fn expected_content(st: &StateTransition) -> Vec<u8> {
+pub(super) fn expected_content(st: &StateTransition) -> Vec<u8> {
     let mut expected = st.signable_bytes().unwrap();
     for bundle in bundles(st) {
         for action in bundle.actions {
