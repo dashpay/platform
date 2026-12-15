@@ -621,7 +621,7 @@ impl MnemonicResolverCoreSigner {
     }
 
     /// The sender recovery secret of the identity at `identity_index`: the 32-byte private key
-    /// at its sender recovery path, `m/9'/coin_type'/5'/65538'/identity_index'`, built by the
+    /// at its sender recovery path, `m/9'/coin_type'/5'/8'/identity_index'`, built by the
     /// SDK's one definition of the path (`dash_sdk::platform::identity_keys::sender_recovery_path`)
     /// for this signer's network. Private: the secret opens every key exchange the identity
     /// wrote, so it is only ever used inside this signer ([`Self::key_exchange_row`],
@@ -1316,7 +1316,8 @@ mod tests {
     }
 
     /// The sender recovery secret is the private key at the SDK's one sender recovery path,
-    /// `m/9'/coin'/5'/65538'/identity'`, a sub-feature of its own and no identity key slot. The
+    /// `m/9'/coin'/5'/8'/identity'`, the identities feature's sub-feature 8, a sub-feature of
+    /// its own and no identity key slot. The
     /// signer derives it from an identity index only, so no caller can point it at another
     /// path. The row it gives is `platform_encryption::key_exchange_row` of that secret, and
     /// it opens the recovery block of an entry sealed with that secret and no other: another
@@ -1328,14 +1329,14 @@ mod tests {
             unsafe { MnemonicResolverCoreSigner::new(resolver, [0u8; 32], Network::Testnet) };
         let identity_id = [0xAA; 32];
 
-        let recovery_path = DerivationPath::from_str("m/9'/1'/5'/65538'/2'").expect("path");
+        let recovery_path = DerivationPath::from_str("m/9'/1'/5'/8'/2'").expect("path");
         assert_eq!(
             sender_recovery_path(Network::Testnet, 2).expect("a path"),
             recovery_path
         );
         assert_eq!(
             sender_recovery_path(Network::Mainnet, 2).expect("a path"),
-            DerivationPath::from_str("m/9'/5'/5'/65538'/2'").expect("path")
+            DerivationPath::from_str("m/9'/5'/5'/8'/2'").expect("path")
         );
         assert!(sender_recovery_path(Network::Testnet, 1 << 31).is_err());
         assert!(signer.key_exchange_row(1 << 31, &identity_id).is_err());
@@ -1345,10 +1346,11 @@ mod tests {
             signer.key_exchange_row(2, &identity_id).expect("a row"),
             platform_encryption::key_exchange_row(&secret, &identity_id)
         );
-        // The ECDSA identity key at slot 65538, the old path, is not the secret
-        let old_path = DerivationPath::from_str("m/9'/1'/5'/0'/0'/2'/65538'").expect("path");
+        // The ECDSA identity key at slot 8 of the identity, an identity key slot with the same
+        // number, is not the secret
+        let slot_path = DerivationPath::from_str("m/9'/1'/5'/0'/0'/2'/8'").expect("path");
         assert_ne!(
-            *signer.derive_priv(&old_path).expect("a key"),
+            *signer.derive_priv(&slot_path).expect("a key"),
             *secret,
             "the secret is no identity key"
         );

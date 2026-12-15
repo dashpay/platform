@@ -174,11 +174,14 @@ without first knowing the recipient. Bind the recovery data to the
 encapsulation and authenticate it before use. Never derive the recovery
 secret from a publicly registered identity key or publish its public key.
 
-The proposed convention in #6840 uses the 32-byte private key at the fully
-hardened path `m/9'/coin'/5'/65538'/identity_index'`. Here `coin` is the
-network's coin type and `identity_index` is the identity's wallet index.
-The path is provisional. All clients must agree on it before deployment
-because it determines both sender recovery and the outgoing row.
+The recovery secret is the 32-byte private key at the fully hardened path
+`m/9'/coin'/5'/8'/identity_index'`: sub-feature 8 of the identities feature,
+the next free one after 0 to 7. Here `coin` is the network's coin type and
+`identity_index` is the identity's wallet index. The key exchange is a
+Platform system that every dapp's private documents go through, so it takes
+an ordinary sub-feature number; numbers as high as DIP-15's 65536 and 65537
+belong to one dapp. All clients must derive it at this path, because it
+determines both sender recovery and the outgoing row.
 
 ## Finding entries and restoring a wallet
 
