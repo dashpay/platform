@@ -211,7 +211,7 @@ mod derivation {
     /// belong to one dapp (DashPay), while the key exchange is a Platform system every dapp's
     /// private documents go through. Named as key-wallet names its identities sub-features, so
     /// that it can move there unchanged.
-    pub const FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_KEY_EXCHANGE_RECOVERY: u32 = 8;
+    pub const FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_KEY_EXCHANGE_SENDER_RECOVERY: u32 = 8;
 
     /// The path of the sender recovery secret of the identity at `identity_index` on `network`:
     /// `m/9'/coin_type'/5'/8'/identity_index'`, every level hardened, the coin type 5 on
@@ -235,7 +235,7 @@ mod derivation {
             FEATURE_PURPOSE,
             coin_type,
             FEATURE_PURPOSE_IDENTITIES,
-            FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_KEY_EXCHANGE_RECOVERY,
+            FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_KEY_EXCHANGE_SENDER_RECOVERY,
             identity_index,
         ]
         .into_iter()
@@ -1046,7 +1046,7 @@ mod tests {
                 FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_TOPUP,
             };
             assert_eq!(
-                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_KEY_EXCHANGE_RECOVERY,
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_KEY_EXCHANGE_SENDER_RECOVERY,
                 8
             );
             let taken = [
@@ -1060,7 +1060,8 @@ mod tests {
                 FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_APPLICATION_ENCRYPTION,
             ];
             assert_eq!(taken, [0, 1, 2, 3, 4, 5, 6, 7]);
-            assert!(!taken.contains(&FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_KEY_EXCHANGE_RECOVERY));
+            assert!(!taken
+                .contains(&FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_KEY_EXCHANGE_SENDER_RECOVERY));
             assert_eq!(
                 sender_recovery_path(Network::Testnet, 2)
                     .expect("a path")
