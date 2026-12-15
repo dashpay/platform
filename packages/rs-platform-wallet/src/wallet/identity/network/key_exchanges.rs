@@ -433,9 +433,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// none for (a new or restored identity): nothing proves yet where an identity's history
     /// in a bucket begins, so none of it is skipped.
     ///
-    /// One sync runs at a time per wallet: a second one waits for the first, and a read of the
-    /// documents written under exchanges waits for it too. A secret's use, a find, and an
-    /// identity's removal or load do not wait.
+    /// One sync runs at a time per wallet: a second one waits for the first. A secret's use, a
+    /// find, and an identity's removal or load do not wait.
     ///
     /// Refused with [`PlatformWalletError::SeedMismatch`] before any row is computed or bucket
     /// read when `crypto` does not resolve this wallet's seed (`verify_seed_binds`): another
