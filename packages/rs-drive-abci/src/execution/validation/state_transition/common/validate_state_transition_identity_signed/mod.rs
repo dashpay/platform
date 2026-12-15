@@ -7,6 +7,7 @@ use drive::grovedb::TransactionArg;
 use crate::error::Error;
 use crate::error::execution::ExecutionError;
 use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
+use crate::execution::validation::state_transition::authorization::IdentitySignatureAuthorization;
 use crate::execution::validation::state_transition::common::validate_state_transition_identity_signed::v0::ValidateStateTransitionIdentitySignatureV0;
 
 pub mod v0;
@@ -14,14 +15,21 @@ mod v1;
 use v1::ValidateStateTransitionIdentitySignatureV1;
 mod v2;
 use v2::ValidateStateTransitionIdentitySignatureV2;
+mod v3;
+use v3::ValidateStateTransitionIdentitySignatureV3;
 
 pub trait ValidateStateTransitionIdentitySignature {
+    /// Fetches the identity with the key that signed the transition, refuses a key that may
+    /// not sign it, charges the retrieval and the verification, and has the signature
+    /// verified. `authorization` verifies it from generation 3; generations 0 to 2 verify the
+    /// signature the transition carries.
     #[allow(clippy::too_many_arguments)] // Keep explicit versioned validation inputs.
     fn validate_state_transition_identity_signed(
         &self,
         drive: &Drive,
         request_balance: bool,
         request_revision: bool,
+        authorization: &dyn IdentitySignatureAuthorization,
         transaction: TransactionArg,
         execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
@@ -34,6 +42,7 @@ impl ValidateStateTransitionIdentitySignature for StateTransition {
         drive: &Drive,
         request_balance: bool,
         request_revision: bool,
+        authorization: &dyn IdentitySignatureAuthorization,
         transaction: TransactionArg,
         execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
@@ -69,9 +78,18 @@ impl ValidateStateTransitionIdentitySignature for StateTransition {
                 execution_context,
                 platform_version,
             ),
+            3 => self.validate_state_transition_identity_signed_v3(
+                drive,
+                request_balance,
+                request_revision,
+                authorization,
+                transaction,
+                execution_context,
+                platform_version,
+            ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "StateTransition::validate_state_transition_identity_signature".to_string(),
-                known_versions: vec![0, 1, 2],
+                known_versions: vec![0, 1, 2, 3],
                 received: version,
             })),
         }

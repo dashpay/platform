@@ -58,12 +58,13 @@ pub trait StateTransitionWitnessValidation: StateTransitionWitnessSigned + Signa
     ///   Only the addresses whose witness leaves the public key out are looked up; such a
     ///   witness whose address is absent does not verify. A caller with no state at hand
     ///   passes an empty map
-    /// * `platform_version` - Selects `verify_hash_signature` for P2PKH witnesses
+    /// * `platform_version` - Selects `verify_hash_signature` for P2PKH witnesses and
+    ///   `verify_p2sh_witness` for P2SH witnesses
     ///
     /// # Returns
     /// * `Ok(WitnessValidationResult)` - Contains validation result and operations performed
     /// * `Err(ProtocolError::UnknownVersionMismatch)` - This build does not know the selected
-    ///   `verify_hash_signature` version
+    ///   `verify_hash_signature` or `verify_p2sh_witness` version
     fn validate_witnesses(
         &self,
         signable_bytes: &[u8],
@@ -100,9 +101,9 @@ pub trait StateTransitionWitnessValidation: StateTransitionWitnessSigned + Signa
                 }
                 // A version this build does not know is an internal error, not a witness that
                 // does not verify. The verification returns it only from the
-                // `verify_hash_signature` dispatcher, and every protocol version selects a known
-                // `verify_hash_signature`, so no witness that maps to a consensus error below is
-                // turned into this one.
+                // `verify_hash_signature` and `verify_p2sh_witness` dispatchers, and every
+                // protocol version selects a known generation of both, so no witness that maps to
+                // a consensus error below is turned into this one.
                 Err(e @ ProtocolError::UnknownVersionMismatch { .. }) => return Err(e),
                 Err(e) => {
                     return Ok(WitnessValidationResult::new_with_error(

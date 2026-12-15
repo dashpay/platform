@@ -15,7 +15,7 @@ final class ShieldFromIdentityToRecipientGuardTests: XCTestCase {
     }()
 
     private func makeSigner() throws -> KeychainSigner {
-        KeychainSigner(modelContainer: try DashModelContainer.createInMemory())
+        KeychainSigner(modelContainer: try DashModelContainer.createInMemory(), network: .testnet)
     }
 
     private func call(

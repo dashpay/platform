@@ -37,9 +37,10 @@ use dpp::state_transition::private_document_create_from_shielded_pool_transition
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::state_transition::StateTransition;
+use dpp::system_data_contracts::key_exchange_contract::v1::document_types::key_exchange;
 use dpp::system_data_contracts::load_system_data_contract;
 use dpp::version::TryFromPlatformVersioned;
-use drive::drive::Drive;
+use drive::drive::{Drive, RootTree};
 use grovedb_commitment_tree::{
     Builder, BundleType, ClientMemoryCommitmentTree, DashMemo, ExtractedNoteCommitment,
     FullViewingKey, Note, NoteValue, Position, ProvingKey, RandomSeed, Retention, Rho, Scope,
@@ -429,6 +430,111 @@ fn should_append_the_entries_behind_the_block_header_and_pay_exactly_the_fee() {
     }
 }
 
+/// Prove that genesis installed all 256 stores and that an opaque exchange reaches only
+/// the bucket named by its shielded transition, at the ordinary private entry fee.
+#[test]
+fn should_append_a_private_key_exchange_to_the_last_bucket() {
+    let platform_version = PlatformVersion::latest();
+    let platform = setup_platform();
+    let contract = load_system_data_contract(SystemDataContract::KeyExchange, platform_version)
+        .expect("key exchange contract");
+    let document_type = contract
+        .document_type_for_name(key_exchange::NAME)
+        .expect("keyExchange");
+    let entries = entries(1, key_exchange::ENTRY_SIZE);
+    let (st, anchor) = proven_transition_in(
+        contract.id(),
+        key_exchange::NAME,
+        Some(255),
+        entries.clone(),
+    );
+    seed_pool(&platform, &anchor);
+    let block = BlockInfo {
+        height: 3,
+        time_ms: 1_700_000_000_123,
+        ..Default::default()
+    };
+    let (fee_results, _) =
+        process_state_transitions(&platform, &[st], block, &platform.state.load());
+    assert_eq!(fee_results[0].total_base_fee(), fee(&entries));
+    // A wallet can verify the counts before deciding which pages to download. Use
+    // the same multi-key proof as getPathElements, in batches below the query limit.
+    let path = vec![
+        vec![RootTree::DataContractDocuments as u8],
+        contract.id().to_vec(),
+        vec![1],
+        key_exchange::NAME.as_bytes().to_vec(),
+    ];
+    let keys: Vec<_> = (0..=u8::MAX).map(|bucket| vec![bucket]).collect();
+    let root = platform
+        .drive
+        .grove
+        .root_hash(None, &platform_version.drive.grove_version)
+        .value
+        .expect("root");
+    for batch in keys.chunks(64) {
+        let proof = platform
+            .drive
+            .prove_elements(path.clone(), batch.to_vec(), None, platform_version)
+            .expect("prove store counts");
+        let (proved_root, stores) =
+            Drive::verify_elements(&proof, path.clone(), batch.to_vec(), platform_version)
+                .expect("verify store counts");
+        assert_eq!(proved_root, root);
+        for key in batch {
+            let store = stores[key].as_ref().expect("genesis created this store");
+            assert_eq!(
+                store.non_merk_entry_count(),
+                Some(u64::from(key[0] == 255)),
+                "bucket {key:?}"
+            );
+        }
+    }
+    // A restored wallet judges both keys at the entry's append time. Verify that
+    // time and height from the same proof as the ciphertext.
+    let proof = platform
+        .drive
+        .prove_private_document_entries(
+            contract.id().to_buffer(),
+            document_type,
+            255,
+            0,
+            platform_version,
+        )
+        .expect("prove changed bucket");
+    let (page_root, page) = Drive::verify_private_document_entries(
+        &proof,
+        contract.id().to_buffer(),
+        document_type,
+        255,
+        0,
+        platform_version,
+    )
+    .expect("verify changed bucket");
+    assert_eq!(page_root, root);
+    assert_eq!(page.total_count, 1);
+    assert_eq!(page.entries[0].block_height, block.height);
+    assert_eq!(page.entries[0].block_time_ms, block.time_ms);
+    assert_eq!(page.entries[0].data, entries[0].to_vec());
+}
+
+#[test]
+fn should_refuse_a_short_private_key_exchange() {
+    let platform = setup_platform();
+    let (st, anchor) = proven_transition_in(
+        SystemDataContract::KeyExchange.id(),
+        key_exchange::NAME,
+        Some(1),
+        entries(1, key_exchange::ENTRY_SIZE - 1),
+    );
+    seed_pool(&platform, &anchor);
+    assert_matches!(
+        single_unpaid_error(&platform, st),
+        ConsensusError::StateError(StateError::PrivateDocumentEntrySizeMismatchError(e))
+            if e.entry_size() == key_exchange::ENTRY_SIZE && e.size() == key_exchange::ENTRY_SIZE - 1
+    );
+}
+
 /// DashPay's `privateContactRequest` (DashPay v3, which a chain born at protocol version 15
 /// registers at genesis) takes entries: its store exists, and a transition appending two
 /// 589-byte entries to it executes and leaves them in the store.
@@ -485,6 +591,66 @@ fn should_append_private_contact_requests_to_dashpay() {
             .map(|entry| entry.to_vec())
             .collect::<Vec<_>>()
     );
+}
+
+/// DashPay v4's `privateContactRequestV2` (registered at genesis from protocol version 16)
+/// takes 784-byte entries in each of its 256 buckets: a transition appending one to the last
+/// bucket executes, leaves it there and in no other bucket, and pays the private entry fee
+/// for one 784-byte entry, pinned here.
+#[test]
+fn should_append_a_private_contact_request_v2_to_dashpay() {
+    let platform_version = PlatformVersion::latest();
+    let platform = setup_platform();
+    let dashpay = load_system_data_contract(SystemDataContract::Dashpay, platform_version)
+        .expect("DashPay v4");
+    let request = dashpay
+        .document_type_for_name("privateContactRequestV2")
+        .expect("the privateContactRequestV2 type");
+    let private = request
+        .private_document()
+        .expect("privateContactRequestV2 is private");
+    assert_eq!(private.entry_size(), 784);
+    assert_eq!(private.buckets(), 256);
+
+    let entries = entries(1, private.entry_size());
+    assert_eq!(fee(&entries), 146_498_400);
+    let (st, anchor) = proven_transition_in(
+        dashpay.id(),
+        "privateContactRequestV2",
+        Some(255),
+        entries.clone(),
+    );
+    seed_pool(&platform, &anchor);
+    let platform_state = platform.state.load();
+    let (fee_results, _) = process_state_transitions(
+        &platform,
+        &[st],
+        BlockInfo {
+            height: 3,
+            time_ms: 1_700_000_000_000,
+            ..Default::default()
+        },
+        &platform_state,
+    );
+    assert_eq!(fee_results[0].total_base_fee(), fee(&entries));
+
+    for (bucket, count) in [(255, 1), (0, 0), (254, 0)] {
+        let page = platform
+            .drive
+            .fetch_private_document_entries(
+                dashpay.id().to_buffer(),
+                request,
+                bucket,
+                0,
+                None,
+                platform_version,
+            )
+            .expect("expected to read DashPay's store");
+        assert_eq!(page.total_count, count, "bucket {bucket}");
+        if count == 1 {
+            assert_eq!(page.entries[0].data, entries[0].to_vec());
+        }
+    }
 }
 
 #[test]

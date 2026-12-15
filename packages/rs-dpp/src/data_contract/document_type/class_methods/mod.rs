@@ -15,6 +15,7 @@ mod create_document_types_from_definitions;
 mod create_document_types_from_document_schemas;
 mod parse_typed_array;
 mod reference_shape;
+pub(in crate::data_contract) mod shared_validation;
 mod should_use_creator_id;
 mod system_properties;
 // Writes back the schema a definition declares, for the document type to keep
@@ -44,6 +45,7 @@ pub(in crate::data_contract) use try_from_schema::{
     resolve_derived_index_properties, validate_preallocated_indexes_kept_on_removal,
     validate_summable_off_count_indexes_lossless,
 };
+#[cfg(feature = "validation")]
 pub(in crate::data_contract) use validate_permissions::validate_declared_roles;
 pub use validate_permissions::{
     role_source_error, role_where_referenced_side_error, where_referenced_side_unread_error,

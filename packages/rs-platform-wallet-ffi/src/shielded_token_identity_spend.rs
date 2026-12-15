@@ -304,6 +304,141 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_token_unshield_from_id
     })
 }
 
+/// The operation name the token burn from pool export reports.
+const TOKEN_BURN_FROM_POOL_FROM_IDENTITY_OPERATION: &str =
+    "shielded token burn from pool from identity";
+
+/// Destroy tokens held in the token's shielded pool, with the fee paid by
+/// the identity that burns: a batch carrying `TokenTransition::BurnFromPool`.
+/// `amount` of the token at `token_contract_position` of `data_contract_id`
+/// (in the token's smallest unit) leaves `account`'s notes in the token's
+/// pool and exists no more: the pool and the token's total supply both fall
+/// by it, no balance of any identity changes, and it cannot be undone. The
+/// change returns to the account's default address in the pool.
+/// `mnemonic_resolver_handle` supplies the spend authority over the notes,
+/// as it does for `platform_wallet_manager_shielded_token_transfer`.
+/// `identity_id` signs the batch with its AUTHENTICATION key at CRITICAL
+/// level through `signer_identity_handle`, the signer its other token
+/// transitions use, and pays the fee in credits. It has to be an identity
+/// the token's manual burning rule lets burn by itself: no group takes part
+/// and no public note is sent. No note of the credit pool is spent.
+///
+/// Success means the nullifiers of the spent token notes were proved spent.
+/// That proof does not bind this burn: another spend of the same notes
+/// leaves the same evidence. The notes stay reserved, and the token pool's
+/// balance shows them as pending, until a shielded sync has seen them spent;
+/// the manager requests that sync. No shielded activity entry is written.
+///
+/// Errors follow
+/// `platform_wallet_manager_shielded_token_transfer_from_identity`.
+/// `ErrorShieldedSpendUnconfirmed` means the burn may have reached a node
+/// and its outcome is unknown, or Platform refused it after the broadcast (a
+/// paused token, a pool holding fewer notes than the token asks for): its
+/// notes stay reserved until a shielded sync has seen them spent or has
+/// shown that the burn can no longer execute, so do not repeat the call
+/// before the reserved amount has settled. Every other error was raised
+/// before anything was sent and holds no note; an identity the token's
+/// burning rule does not authorize alone, and an amount above the most one
+/// transition takes out of a token pool, are refused with Rust's reason in
+/// the message, under the code every spend export gives a refusal it has no
+/// code of its own for (`ErrorWalletOperation`).
+///
+/// Blocks the calling thread for the proof, the broadcast and the result
+/// wait; never call it from a thread of the Rust runtime.
+///
+/// # Safety
+/// - `wallet_id_bytes`, `identity_id` and `data_contract_id` must each point
+///   to 32 readable bytes.
+/// - `mnemonic_resolver_handle` must be a valid, non-destroyed
+///   `*mut MnemonicResolverHandle` that outlives this call. The mnemonic is
+///   read into a buffer that is wiped, and the seed derived from it is wiped
+///   when the call returns.
+/// - `signer_identity_handle` must be a valid, non-destroyed `*const SignerHandle`
+///   that outlives this call. Both variants of `VTableSigner` sign for an
+///   identity: a native one, or a callback one, whose callbacks are invoked
+///   from a Rust worker thread.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_token_burn_from_pool_from_identity(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    account: u32,
+    identity_id: *const u8,
+    data_contract_id: *const u8,
+    token_contract_position: u16,
+    amount: u64,
+    signer_identity_handle: *const SignerHandle,
+) -> PlatformWalletFFIResult {
+    // Under `catch_unwind` like the other token pool spends: a panic in the
+    // proving task must not reach this `extern "C"` frame, and the notes may
+    // already be reserved or the transition broadcast when it strikes.
+    catch_spend_panic(TOKEN_BURN_FROM_POOL_FROM_IDENTITY_OPERATION, || unsafe {
+        check_ptr!(wallet_id_bytes);
+        check_ptr!(mnemonic_resolver_handle);
+        check_ptr!(identity_id);
+        check_ptr!(data_contract_id);
+        check_ptr!(signer_identity_handle);
+        // Never park a runtime worker on this call.
+        if let Err(result) = ensure_not_on_runtime(TOKEN_BURN_FROM_POOL_FROM_IDENTITY_OPERATION) {
+            return result;
+        }
+
+        let mut wallet_id = [0u8; 32];
+        std::ptr::copy_nonoverlapping(wallet_id_bytes, wallet_id.as_mut_ptr(), 32);
+        let identity_id = unwrap_result_or_return!(read_identifier(identity_id));
+        let data_contract_id = unwrap_result_or_return!(read_identifier(data_contract_id));
+
+        let Some(purchaser) = PLATFORM_WALLET_MANAGER_STORAGE.with_item(handle, |manager| {
+            runtime().block_on(manager.shielded_token_purchaser_before_dispatch(&wallet_id))
+        }) else {
+            return PlatformWalletFFIResult::err(
+                PlatformWalletFFIResultCode::ErrorInvalidHandle,
+                format!("invalid manager handle: {handle}"),
+            );
+        };
+        let purchaser = match purchaser {
+            Ok(purchaser) => purchaser,
+            Err(e) => {
+                return map_spend_result(Err(e), TOKEN_BURN_FROM_POOL_FROM_IDENTITY_OPERATION)
+            }
+        };
+
+        let seed = match resolve_seed_from_resolver(mnemonic_resolver_handle, &wallet_id) {
+            Ok(seed) => seed,
+            Err(result) => return result,
+        };
+
+        // The signer is borrowed again inside the worker task, which this call
+        // waits for.
+        let signer_addr = signer_identity_handle as usize;
+        let result = block_on_worker(async move {
+            // SAFETY: valid for the duration of this synchronously-awaited task
+            // per the caller's documented lifetime contract.
+            let identity_signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
+            let prover = CachedOrchardProver::new();
+            purchaser
+                .burn_from_pool_from_identity(
+                    seed.as_ref(),
+                    account,
+                    &identity_id,
+                    &data_contract_id,
+                    token_contract_position,
+                    amount,
+                    identity_signer,
+                    &prover,
+                )
+                .await
+        });
+        map_spend_result(
+            result.map(|outcome| match outcome {
+                ShieldedTokenSpendOutcome::Submitted => (),
+            }),
+            TOKEN_BURN_FROM_POOL_FROM_IDENTITY_OPERATION,
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -400,6 +535,57 @@ mod tests {
         let p = id.as_ptr();
 
         let result = unsafe { unshield((p, resolver, p, p, p, signer)) };
+
+        assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorInvalidHandle);
+    }
+
+    /// Call the burn export with the given pointers (wallet, resolver,
+    /// identity, contract, signer), on a handle no manager has.
+    unsafe fn burn(
+        wallet: *const u8,
+        resolver: *mut MnemonicResolverHandle,
+        identity: *const u8,
+        contract: *const u8,
+        signer: *const SignerHandle,
+    ) -> PlatformWalletFFIResult {
+        platform_wallet_manager_shielded_token_burn_from_pool_from_identity(
+            Handle::MAX,
+            wallet,
+            resolver,
+            0,
+            identity,
+            contract,
+            0,
+            1_000,
+            signer,
+        )
+    }
+
+    #[test]
+    fn should_refuse_null_pointers_of_a_burn_from_pool() {
+        let id = [1u8; 32];
+        let (resolver, signer) = dangling();
+        let p = id.as_ptr();
+
+        for (wallet, resolver, identity, contract, signer) in [
+            (ptr::null(), resolver, p, p, signer),
+            (p, ptr::null_mut(), p, p, signer),
+            (p, resolver, ptr::null(), p, signer),
+            (p, resolver, p, ptr::null(), signer),
+            (p, resolver, p, p, ptr::null()),
+        ] {
+            let result = unsafe { burn(wallet, resolver, identity, contract, signer) };
+            assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
+        }
+    }
+
+    #[test]
+    fn should_answer_an_unknown_manager_for_a_burn_from_pool() {
+        let id = [1u8; 32];
+        let (resolver, signer) = dangling();
+        let p = id.as_ptr();
+
+        let result = unsafe { burn(p, resolver, p, p, signer) };
 
         assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorInvalidHandle);
     }

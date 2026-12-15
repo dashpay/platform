@@ -371,7 +371,8 @@ class IdentityKeySignersTest {
      * [KeystoreSigner] constructor (the public one, for hosts, records
      * WalletStorage facts only), [KeystoreSigner.forIdentityKeys] is called by
      * [IdentityKeySigners] alone, and the manager builds its own signer, the
-     * unlock drain's and the startup's through `identityKeySigners.newSigner()`.
+     * unlock drain's, the startup's and the one-call signer of
+     * `withAdditionalSigningKeys` (made in `withAdditionalSigningKeysSigner`) through `identityKeySigners.newSigner()`.
      */
     @Test
     fun shouldBuildEveryIdentitySignerOfTheManagerThroughTheOneFactory() {
@@ -392,12 +393,12 @@ class IdentityKeySignersTest {
         }
         val manager = File(root, "wallet/PlatformWalletManager.kt").readText()
         assertEquals(
-            "the manager's own signer, the drain's and the startup's",
-            3,
+            "the manager's own signer, the drain's, the startup's and withAdditionalSigningKeys'",
+            4,
             Regex("""identityKeySigners\.newSigner\(\)""").findAll(manager).count(),
         )
-        for (function in listOf("unlockWalletFromKeystore", "startWalletSubsystems")) {
-            val start = manager.indexOf("fun $function(")
+        for (function in listOf("unlockWalletFromKeystore", "startWalletSubsystems", "withAdditionalSigningKeysSigner")) {
+            val start = Regex("""fun (<[^>]+> )?$function\(""").find(manager)?.range?.first ?: -1
             assertTrue("$function not found", start >= 0)
             val end = manager.indexOf("\n    /**", start).let { if (it < 0) manager.length else it }
             if ("identityKeySigners.newSigner()" !in manager.substring(start, end)) {

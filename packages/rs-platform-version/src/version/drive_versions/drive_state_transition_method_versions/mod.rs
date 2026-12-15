@@ -3,6 +3,7 @@ pub mod v2;
 pub mod v3;
 pub mod v4;
 pub mod v5;
+pub mod v6;
 
 use crate::version::drive_versions::DriveDataContractOperationMethodVersions;
 use versioned_feature_core::{FeatureVersion, OptionalFeatureVersion};
@@ -19,7 +20,9 @@ pub struct DriveStateTransitionMethodVersions {
 /// built document with the data contract version its bytes conform to
 /// (create assigns, replace re-assigns); it must only be selected by
 /// platform versions whose document serialization format writes the stamp
-/// (format 3, protocol v14+).
+/// (format 3, protocol v14+). Replace generation 2 (protocol v16) also records
+/// as `$editorId` the identity writing the replace when it is not the
+/// document's owner, which only format 3 holds.
 #[derive(Clone, Debug, Default)]
 pub struct DriveDocumentFromActionVersions {
     pub document_from_create_transition_action: FeatureVersion,

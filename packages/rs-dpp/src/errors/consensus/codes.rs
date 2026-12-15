@@ -416,6 +416,7 @@ impl ErrorWithCode for StateError {
             Self::ReferencedDocumentTypeRequirementNotMetError(_) => 40153,
             Self::DocumentSumOverflowError(_) => 40154,
             Self::PrivateDocumentBucketNotFoundError(_) => 40155,
+            Self::DocumentActionNotPermittedError(_) => 40156,
 
             // Identity Errors: 40200-40299
             Self::IdentityAlreadyExistsError(_) => 40200,
@@ -493,6 +494,7 @@ impl ErrorWithCode for StateError {
             Self::TokenShieldedPaymentAmountMismatchError(_) => 40724,
             Self::TokenShieldedPaymentNotRequiredError(_) => 40725,
             Self::TokenNotTransferableError(_) => 40726,
+            Self::TokenClaimToPoolAmountMismatchError(_) => 40727,
 
             // Group errors: 40800-40899
             Self::IdentityNotMemberOfGroupError(_) => 40800,

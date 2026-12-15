@@ -251,7 +251,24 @@ an unshield inside a batch, the identity-less `TokenUnshieldWithShieldedFee`, a 
 pool, and a document's token cost paid from the pool. Transfers inside the pool are not
 limited.
 
-State validation runs in this order, and the first failure is returned:
+From protocol version 16, `TokenClaimToPool` version 1 includes the amount in the signed
+transition. Its range is 1 through `i64::MAX`. An earlier protocol version or an amount outside
+that range leads to an unpaid refusal. Version 0 remains valid and omits the amount.
+
+The transform resolves both claim versions against the distribution. For version 1, it
+compares the signed amount with the resolved amount before proof verification. A mismatch
+gives `TokenClaimToPoolAmountMismatchError` (40727). When the amounts match, `CheckTx` and
+block execution both verify the bundle against the negative of the signed amount. A bad
+proof gives `InvalidShieldedProofError` (40902). Only block execution verifies a version 0
+claim's bundle.
+
+In `CheckTx` either error refuses the claim without charging a fee. A mismatch is refused
+before the proof is verified, so it reserves no nonce; a failed proof reserves its nonce at
+that node, like any batch bundle that fails admission. In a block either error charges the fee
+and advances the identity contract nonce. The distribution remains unclaimed and the pool stays
+unchanged.
+
+Block state validation runs in the following order.
 
 1. The token base transition (contract exists, position valid, nonce).
 2. `hasShieldedPool` on the token's configuration, else `TokenShieldedPoolNotEnabledError`.
@@ -335,6 +352,8 @@ proves the spent nullifiers in the token's pool.
 `build_token_claim_to_pool_transition` and `build_token_direct_purchase_to_pool_transition`.
 They prove the bundle, bind the extra sighash data, and call the batch constructors
 (`new_token_shield_transition` and siblings) which sign with the identity key.
+The claim builder selects version 1 from protocol version 16. The batch constructor also
+accepts plain `OrchardBundleParams` for a version 0 claim at either protocol version.
 `build_document_shielded_token_payment` builds the bundle of a `TokenPaymentInfo::V1`.
 For document creation, call `Document::set_id_for_creation` with the creation nonce before
 building the payment: the proof must bind the final document ID, not the factory placeholder.

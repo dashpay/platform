@@ -239,3 +239,21 @@ impl From<token_market_contract::Error> for Error {
         }
     }
 }
+
+#[cfg(feature = "key-exchange")]
+impl From<key_exchange_contract::Error> for Error {
+    fn from(e: key_exchange_contract::Error) -> Self {
+        match e {
+            key_exchange_contract::Error::UnknownVersionMismatch {
+                method,
+                known_versions,
+                received,
+            } => Error::UnknownVersionMismatch {
+                method,
+                known_versions,
+                received,
+            },
+            key_exchange_contract::Error::InvalidSchemaJson(e) => Error::InvalidSchemaJson(e),
+        }
+    }
+}

@@ -2,6 +2,7 @@
 //! spend note's client-tree anchor is inserted explicitly. Every spend carries a real
 //! Validator-verified proof. Production batches remain capped at one.
 
+use dpp::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
 use super::token_shielded_pool_tests::{
     assert_tokens_conserved, assert_tokens_conserved_at_protocol_version, build_shield_bundle,
     build_spend_bundle, enable_shielded_pool, insert_token_pool_anchor, nullifier_is_spent,
@@ -748,7 +749,7 @@ async fn should_preserve_single_entry_full_processor_fees_and_result() {
                 .value
                 .unwrap()
         ),
-        "140117bedce0d96e6fe8e84ffabf416fb27876a7f2c183c5ea902e6ef5b09180"
+        "3aee097b4555552ec99afcdedd0a320c18444f73a6d3751d7c711f08c4771f8f"
     );
     assert_eq!(
         pool.platform
@@ -1787,17 +1788,19 @@ async fn should_reject_a_duplicate_payment_before_its_failing_trigger_without_ch
 
 #[tokio::test]
 async fn should_preserve_a_real_single_payment_sponsor_on_first_check_recheck_and_execution() {
-    // PROTOCOL_VERSION_16: as protocol version 15: the token market contract, which would
-    // change the actual processing fee, comes with the token marketplace in 17.
+    // PROTOCOL_VERSION_16: the key exchange contract joins the genesis contracts tree. A
+    // contract more changes the shape of that tree, and so what a write below it costs: the
+    // actual processing fee is 45,920 credits lower than at protocol version 15. No fee rate
+    // changed.
     run_real_single_payment_sponsor_at_protocol_version(
         PlatformVersion::latest().protocol_version,
-        3_916_360,
-        92_785_480,
+        3_870_440,
+        92_739_560,
     )
     .await;
 }
 
-/// PROTOCOL_VERSION_15: the genesis contracts tree without the token market contract. Pinned so
+/// PROTOCOL_VERSION_15: the genesis contracts tree without the key exchange contract. Pinned so
 /// v15 chain history stays bit-for-bit reproducible.
 #[tokio::test]
 async fn should_preserve_a_real_single_payment_sponsor_on_first_check_recheck_and_execution_protocol_version_15(
@@ -2200,6 +2203,15 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         // rules of its types and the protocol version its cached contract was parsed under are
         // incidental Debug output; keep actions, charges and operations in the original pin.
         // Only an absent value is stripped, so a type with permission rules still moves it.
+        // The fixture's types declare no permissions, so what a permission decision reads is
+        // absent from every action, and stripping it hides no change
+        assert!(
+            pool.contract
+                .document_types()
+                .values()
+                .all(|document_type| document_type.permissions().is_none()),
+            "{case}: the fixture's types declare no permissions"
+        );
         let validation = format!(
             "{validated:?}/{:?}/{operations:?}",
             context.operations_slice()
@@ -2207,6 +2219,13 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         .replace(", documents_can_be_erased: false", "")
         .replace(", big_sums: false", "")
         .replace(", permissions: None", "")
+        // What a permission decision reads, which an action on a type without permissions
+        // carries none of
+        .replace(", change_set: None", "")
+        .replace(", judged: None", "")
+        .replace(", bar: None", "")
+        // The editor a revision records, which no write on a type without permissions records
+        .replace(", editor_id: None", "")
         // A document type built from a schema holds no typed definition
         .replace(", definition: None", "")
         .replace(&parsed_under_debug_field(version), "")
@@ -2273,42 +2292,54 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         // again, and so every settled hash, and no validation hash.
         // DashPay v4, the contract a chain born at protocol version 16 stores at genesis,
         // moved every root again, and so every settled hash, and no validation hash.
+        // From protocol version 16 a document type stored compiled is in form 1, which holds its
+        // permissions. The payment cases' contract, held as schemas, is stored one byte longer
+        // for its one document type: that moved the roots of the payment cases, and the
+        // validation hash of the case that fetches it covers the bytes the fetch loads (3,668
+        // for 3,667). With that count put back in the text it is the hash pinned before.
+        // The private key exchange contract and its 256 stores in protocol version 16
+        // genesis change each state root and settled hash. No validation hash changes.
+        // The longer description of its `exchangeId`, which the stored definitions keep,
+        // moved every root again, and so every settled hash, and no validation hash.
+        // DashPay v4's private `privateContactRequestV2` type and its 256 stores, in the
+        // contract a chain born at protocol version 16 stores at genesis, moved every root
+        // again, and so every settled hash, and no validation hash.
         let (expected_validation, expected_settled) = match case {
             "shield" => (
                 "7e3cf25f4080c94ef028ede8d3bdc982d0055feaef0d9e75dcae11287146d425",
-                "e4aba93b4e20097dc7d1646b873a27c449e9efe121f01879be4bb2ebcd3e6c42",
+                "79fc3d687b0a6d4fe7fe648f579869298ff851238818132f075a2b90a9a69719",
             ),
             "valid-payment" => (
-                "83ae5b969711414e9effc878eb3e74fd3b860c459f00acf934e6dd0120b88bb7",
-                "7df9d8e67ef6d29d434ec8818b30958b0938eb0eba3395f8461c6d9f878a7438",
+                "4bc230496e993385fb579b67b1158a990d4b0d3d2b762c3faa3180028145c57a",
+                "c436ad8722753d842e8e4ebbe45323964c111fc7dea035f670672c526d9fb0aa",
             ),
             "failed-payment" => (
                 "d9b5fe191841bea952494f2a45e3833f925f4d367a1937b2ef1235a1aa01f51e",
-                "f30f59361fadd67745301aa585f897414a60eb852c1e78827cc17073cf0f9a54",
+                "4629351287021848f3a027ef797e31b634a64a7d6df5446f41710e901a6863a0",
             ),
             "within-bundle-repeat" => (
                 "8023e03a697a20f6a78396a05503a4bc583ca8f69e19bd7ee07a6ae0ce7be478",
-                "4f88700177ac5dc1e11ad3d6f74f048347b8008a1b57409234163995360f7d3a",
+                "3a4910875b40837536c434a67e3e96f66912ba7e5537c2a204011151d4674f45",
             ),
             "stored-repeat" => (
                 "05652ac85c972902e8c09d20a7d8586e17e9434a478b335da136ad85f73def01",
-                "ed4094c42a72677ca2bb20b36402aa34e3550f2f2b5685f07d75c93938a9e1a3",
+                "2b14937ca96d4abf84d22a9e4ddbf1c693fbca23300992639b0481ab21541c25",
             ),
             "open-mint-group" => (
                 "7f694d1f3507aaca0c5b5b1254eef3f8cd595379c23c32dea1d0a9c21d302088",
-                "6c0f1d42f646648ccea74cb3f50b7c03a597ce851b53c470cfeb26523ac4632a",
+                "17806bfa8fe6ed411c0fa86610570b178712229030e074e4d9f3f64757a01a6b",
             ),
             "closing-mint-group" => (
                 "1901253314ac7c543ffa24ae22b91f6790365b66bfa9b477dce90bacd3c97e75",
-                "97075eef53d7972189702e9116025ccb607e5dca3e2449f946825e4f17b454be",
+                "d90cdc6cd288069733b58d7d2cd27110a3cc5286481a8404a2e0dd281b5b9ea0",
             ),
             "open-burn-group" => (
                 "eb4786ab90fb36ffc33d8167e199316929ef28cceb0dcff61e6612cd6fcc1d73",
-                "5f0c71d3c54ddba4ada64327b0da01f3be6a1d8705dd4c1b88dfa11f2fb15d8c",
+                "bbdfda614db99c675f530183a8623054f92f7d75c2e88dba59ddc00eff653de7",
             ),
             "closing-burn-group" => (
                 "dbb52b37ff8c4b451cf36ee3a6a8b1d299d0f786f55cad6c700ef1b947bc1179",
-                "28dd31f5c04ce70bbd366cbe92b69dea383c6c25a637bcfa2b30b769051c75a5",
+                "677390a45741d9b2a201d08b063969f53f2d541a6417cf6bd54e71b55fb3f7f8",
             ),
             _ => unreachable!("enumerated characterization case"),
         };
