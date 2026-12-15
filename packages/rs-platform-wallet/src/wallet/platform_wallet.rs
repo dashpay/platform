@@ -3915,6 +3915,57 @@ impl PlatformWallet {
         })
     }
 
+    /// Writes a key exchange from `initiator_id`, one of this wallet's
+    /// identities, to `recipient`, paid for from `account`'s shielded notes
+    /// (`PrivateDocumentCreateFromShieldedPool`): an entry of the key exchange
+    /// contract's private `keyExchange` type, prepared and sealed by
+    /// `dash_sdk::platform::key_exchange`, with the recovery block under
+    /// the initiator's sender recovery secret, which `crypto` holds.
+    ///
+    /// **Not written yet.** The initiator signs the exchange with an
+    /// `ML_DSA_65_ECDSA_P384` key, and the wallet does not sign with one, so
+    /// every call is refused before anything is sealed, signed or sent:
+    ///
+    /// - a wallet removed or re-created since this handle was taken, with
+    ///   [`PlatformWalletError::WalletRemovedBeforeSend`];
+    /// - a wallet not bound to `coordinator`, with
+    ///   [`PlatformWalletError::ShieldedNotBound`];
+    /// - otherwise with [`PlatformWalletError::KeyExchangeSendUnsupported`],
+    ///   whatever `account` holds: the balance is not read, so no balance the
+    ///   wallet has not scanned yet is taken for a lack of funds.
+    ///
+    /// All are `NotSent`. Once it writes, it follows
+    /// [`Self::create_private_document_entry`]: admitted from the liveness
+    /// check until the spend returns, and a failure once the transition may
+    /// have reached a node is `MaybeSent`, the spend unconfirmed, and the
+    /// exchange may already be in its bucket: do not write it again, and let
+    /// [`IdentityWallet::sync_key_exchanges`] find it.
+    #[cfg(feature = "shielded")]
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_key_exchange<C, P>(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        seed: &[u8],
+        account: u32,
+        initiator_id: &Identifier,
+        recipient: &Identity,
+        crypto: &C,
+        prover: P,
+    ) -> Result<crate::KeyExchangeSent, PlatformWalletError>
+    where
+        C: crate::KeyExchangeCryptoProvider + Sync,
+        P: OrchardProver,
+    {
+        let _ = (seed, account, initiator_id, recipient, crypto, prover);
+        if !self.core().is_current_generation().await {
+            return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
+                self.wallet_id,
+            )));
+        }
+        self.ensure_shielded_bound_on(coordinator)?;
+        Err(PlatformWalletError::KeyExchangeSendUnsupported)
+    }
+
     /// Withdraw from `account`'s notes to a Core L1 address
     /// (Base58Check string). `core_fee_per_byte` is the L1 fee
     /// rate (duffs/byte). `seed` supplies the transient spend
