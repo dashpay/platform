@@ -409,7 +409,13 @@ struct TestSource {
     /// Per bucket, how many of its entries the node serving pages holds: a node behind the one
     /// that counted serves the rest as empty pages.
     served_below: Mutex<BTreeMap<u8, usize>>,
+    /// Run once when the page of a bucket from a position is read, as another task's work
+    /// would while the read is outstanding.
+    on_page: Mutex<Option<OnPage>>,
 }
+
+/// A bucket and a position, and what runs when the page there is read.
+type OnPage = ((u8, u64), Box<dyn FnOnce() + Send>);
 
 impl TestSource {
     fn new(identities: &[&Party]) -> Self {
@@ -427,6 +433,7 @@ impl TestSource {
             failing_page: Mutex::new(None),
             pages_read: Mutex::new(Vec::new()),
             served_below: Mutex::new(BTreeMap::new()),
+            on_page: Mutex::new(None),
         }
     }
 
@@ -479,6 +486,19 @@ impl KeyExchangeSource for TestSource {
             .lock()
             .unwrap()
             .push((bucket, start_position));
+        let on_page = {
+            let mut on_page = self.on_page.lock().unwrap();
+            match on_page.take() {
+                Some((at, run)) if at == (bucket, start_position) => Some(run),
+                other => {
+                    *on_page = other;
+                    None
+                }
+            }
+        };
+        if let Some(run) = on_page {
+            run();
+        }
         let entries = self.buckets.get(&bucket).cloned().unwrap_or_default();
         let total_count = entries.len() as u64;
         let served = self
@@ -1131,10 +1151,13 @@ async fn should_keep_a_page_only_for_the_identities_the_wallet_still_holds() {
     };
     wallet
         .identity()
-        .keep_key_exchange_page(KeyExchangeChangeSet {
-            cursors: vec![cursor(alice.id), cursor(bob.id)],
-            ..Default::default()
-        })
+        .keep_key_exchange_page(
+            KeyExchangeChangeSet {
+                cursors: vec![cursor(alice.id), cursor(bob.id)],
+                ..Default::default()
+            },
+            &[],
+        )
         .await
         .expect("kept");
     assert_eq!(book_of(&wallet, &alice.id).await.next_position(9), 4);
@@ -1206,6 +1229,10 @@ async fn should_make_one_wrapping_key_for_two_first_uses_at_once() {
     );
     assert_eq!(*first, *second);
     let store = crypto.store();
+    assert_eq!(
+        store.reads, 1,
+        "the second use waited for the first, then held its key"
+    );
     assert_eq!(store.writes, 1);
     assert_eq!(store.key, Some(*first));
 }
@@ -1810,4 +1837,114 @@ async fn should_not_pass_over_an_entry_whose_party_read_failed() {
         .await
         .expect("synced once the read succeeds");
     assert_eq!(report.exchanges_opened, 1, "read again, and kept");
+}
+
+/// An identity removed and loaded again while a page was read for it is not the book the page
+/// was read for: its new book has not read what came before the page. Nothing of the page is
+/// kept for it, its cursor stays where its new book is, nothing is persisted for it, and the
+/// next sync reads its buckets from there.
+#[tokio::test]
+async fn should_keep_nothing_of_a_page_for_an_identity_loaded_again_while_it_was_read() {
+    let alice = Party::new(0xB9, &[(5, 0x45)]);
+    let (wallet, persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice]);
+    let mut source = TestSource::new(&[&alice]);
+    let bucket = key_exchange_bucket(0, alice.column());
+    source.append_noise(bucket);
+    source.append_noise(bucket);
+    wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+    assert_eq!(book_of(&wallet, &alice.id).await.next_position(bucket), 2);
+
+    source.append_noise(bucket);
+    source.append_noise(bucket);
+    let reload = {
+        let wallet = Arc::clone(&wallet);
+        let identity = alice.identity();
+        Box::new(move || {
+            let handle = wallet.identity();
+            let mut wm = handle
+                .wallet_manager
+                .try_write()
+                .expect("not held while a page is read");
+            let info = handle.current_wallet_info_mut(&mut wm).unwrap();
+            info.identity_manager
+                .remove_identity(&identity.id(), &handle.persister)
+                .expect("removed");
+            info.identity_manager
+                .add_identity(identity, 0, wallet.wallet_id(), &handle.persister)
+                .expect("loaded again");
+        }) as Box<dyn FnOnce() + Send>
+    };
+    *source.on_page.lock().unwrap() = Some(((bucket, 2), reload));
+    let persisted = persisted_cursors(&persister, &alice.id);
+    wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+    assert_eq!(
+        book_of(&wallet, &alice.id).await.next_position(bucket),
+        0,
+        "the new book is not moved past what it has not read"
+    );
+    assert_eq!(persisted_cursors(&persister, &alice.id), persisted);
+
+    wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+    assert_eq!(book_of(&wallet, &alice.id).await.next_position(bucket), 4);
+}
+
+/// A wallet removed while a lost copy's entry was read again is not handed the secret: the
+/// recovery ends with the wallet's removal, not with success.
+#[tokio::test]
+async fn should_not_hand_out_a_secret_recovered_after_its_wallet_was_removed() {
+    let alice = Party::new(0xBB, &[(5, 0x45)]);
+    let xavier = Party::new(0xC4, &[(5, 0x48)]);
+    let (wallet, _persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice]);
+    let mut source = TestSource::new(&[&alice, &xavier]);
+    let sealed = xavier.write_to(&alice, 5, 17);
+    source.append_exchange(&sealed);
+    wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+    let kept = book_of(&wallet, &alice.id)
+        .await
+        .exchange(&xavier.id, &sealed.exchange_id)
+        .cloned()
+        .expect("kept");
+
+    // A restore of the host's store under another key, and a new session
+    crypto.store().key = Some([0x77; 32]);
+    wallet.identity().forget_key_exchange_wrapping_key();
+    let remove = {
+        let wallet = Arc::clone(&wallet);
+        Box::new(move || {
+            let mut wm = wallet
+                .identity()
+                .wallet_manager
+                .try_write()
+                .expect("not held while a page is read");
+            wm.remove_wallet(&wallet.wallet_id()).expect("removed");
+        }) as Box<dyn FnOnce() + Send>
+    };
+    *source.on_page.lock().unwrap() = Some(((sealed.bucket, kept.position), remove));
+    let refused = wallet
+        .identity()
+        .key_exchange_secret_from(&source, &alice.id, &kept, &crypto)
+        .await;
+    assert!(
+        matches!(refused, Err(PlatformWalletError::WalletNotFound(_))),
+        "{:?}",
+        refused.map(|_| ())
+    );
 }
