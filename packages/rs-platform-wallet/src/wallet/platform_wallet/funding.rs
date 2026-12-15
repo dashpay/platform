@@ -6,10 +6,7 @@ impl PlatformWallet {
         &self,
         payment_account: u32,
     ) -> WalletResult<ShieldedShieldInputPlan> {
-        let wallet_manager = self.wallet_manager().read().await;
-        let wallet_info = wallet_manager
-            .get_wallet_info(&self.wallet_id())
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id())))?;
+        let wallet_info = self.ledger().read().await?;
         let account = ChildIndex::new(payment_account)
             .ok()
             .and_then(|index| {
@@ -361,8 +358,7 @@ impl PlatformWallet {
             self.admit_single_flight_shielded_spend(coordinator).await?;
 
         let identity = {
-            let wm = self.wallet_manager().read().await;
-            let info = wm.get_wallet_info(&self.wallet_id()).ok_or_else(|| {
+            let info = self.ledger().read().await.map_err(|_| {
                 PlatformWalletError::WalletNotFound(
                     "Wallet info not found in wallet manager".to_string(),
                 )
@@ -404,9 +400,10 @@ impl PlatformWallet {
             .await?;
 
         {
-            let mut wm = self.wallet_manager().write().await;
-            let managed = wm
-                .get_wallet_info_mut(&self.wallet_id())
+            let mut state = self.ledger().write().await;
+            let managed = state
+                .as_mut()
+                .ok()
                 .and_then(|info| info.identity_manager.managed_identity_mut(identity_id));
             if let Some(managed) = managed {
                 new_balance = managed.persist_confirmed_balance(

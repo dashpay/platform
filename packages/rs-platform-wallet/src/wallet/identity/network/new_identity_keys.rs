@@ -477,8 +477,7 @@ impl IdentityWallet {
     /// its id, since the handle was taken. For a caller about to hand a new identity's keys to
     /// the host's store, which must not receive the keys of a wallet that is gone.
     pub async fn refuse_if_wallet_replaced(&self) -> WalletResult<()> {
-        let wm = self.core.wallet_manager.read().await;
-        self.current_wallet_info(&wm).map(|_| ()).map_err(|_| {
+        self.core.ledger().read().await.map(|_| ()).map_err(|_| {
             PlatformWalletError::WalletRemovedBeforeKeysStored(hex::encode(self.core.wallet_id))
         })
     }

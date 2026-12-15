@@ -22,7 +22,8 @@ use super::*;
 use crate::broadcaster::TransactionBroadcaster;
 use crate::changeset::{DurableCursor, PlatformWalletChangeSet};
 use crate::error::PlatformWalletError;
-use crate::wallet::core::{funds_awaiting_finality, WalletGeneration};
+use crate::wallet::core::funds_awaiting_finality;
+use crate::wallet::ledger::{WalletLedger, WalletWrite};
 use crate::wallet::persister::NotDurable;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 use crate::wallet::reservations::release_reservation_after_rejected_broadcast;
@@ -42,10 +43,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     pub async fn reconcile_incoming_payments(&self) -> WalletResult<usize> {
         use std::collections::BTreeMap;
 
-        let mut wm = self.core.wallet_manager.write().await;
-        let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) else {
+        let Ok(mut info) = self.core.ledger().write().await else {
             return Ok(0);
         };
+        let info = &mut *info;
 
         let mut totals: BTreeMap<(Identifier, Identifier, String), u64> = BTreeMap::new();
         for (key, account) in &info.core_wallet.accounts.dashpay_receival_accounts {
@@ -92,10 +93,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 
         let mut durable_cursors = self.operations.durable_cursors.lock().await;
-        let mut wm = self.core.wallet_manager.write().await;
-        let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) else {
+        let Ok(mut info) = self.core.ledger().write().await else {
             return Ok(None);
         };
+        let info = &mut *info;
         let durable = durable_cursors.get(&self.core.wallet_id).copied();
         // A cursor owed since an in-memory lowering is paid once the host
         // has accepted a scan advance from the lowering's epoch or later: the
@@ -402,10 +403,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }
 
         let contact_digests: Vec<(Identifier, Identifier, Option<[u8; 32]>)> = {
-            let wm = self.core.wallet_manager.read().await;
-            let info = match wm.get_wallet_info(&self.core.wallet_id) {
-                Some(info) => info,
-                None => return Ok(0),
+            let info = match self.core.ledger().read().await {
+                Ok(info) => info,
+                Err(_) => return Ok(0),
             };
             let mut out = Vec::new();
             for key in info.core_wallet.accounts.dashpay_external_accounts.keys() {
@@ -446,15 +446,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }
 
         let mut windows: Vec<ContactWindow> = {
-            let wm = self.core.wallet_manager.read().await;
-            let info = match wm.get_wallet_info(&self.core.wallet_id) {
-                Some(info) => info,
-                None => return Ok(0),
+            let state = match self.core.ledger().read().await {
+                Ok(state) => state,
+                Err(_) => return Ok(0),
             };
-            let wallet = match wm.get_wallet(&self.core.wallet_id) {
-                Some(wallet) => wallet,
-                None => return Ok(0),
-            };
+            let (wallet, info) = state.wallet_and_info();
             let mut out = Vec::new();
             for (key, account) in &info.core_wallet.accounts.dashpay_external_accounts {
                 let owner = Identifier::from(key.user_identity_id);
@@ -644,10 +640,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             "reconcile_sent_payments_from_tx_history: scan complete"
         );
 
-        let mut wm = self.core.wallet_manager.write().await;
-        let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) else {
+        let Ok(mut info) = self.core.ledger().write().await else {
             return Ok(0);
         };
+        let info = &mut *info;
 
         let mut recorded = 0usize;
         let mut write_failed_for: BTreeSet<(Identifier, Identifier)> = BTreeSet::new();
@@ -736,8 +732,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         use crate::wallet::identity::types::dashpay::payment::{PaymentDirection, PaymentStatus};
 
         let pending: Vec<(Identifier, String)> = {
-            let wm = self.core.wallet_manager.read().await;
-            let Some(info) = wm.get_wallet_info(&self.core.wallet_id) else {
+            let Ok(info) = self.core.ledger().read().await else {
                 return Ok(0);
             };
             let mut out = Vec::new();
@@ -781,13 +776,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             if sent_payment_status_for_record(&record) != PaymentStatus::Confirmed {
                 continue;
             }
-            confirm_sent_payment_by_txid(
-                &self.core.wallet_manager,
-                &self.core.wallet_id,
-                &self.persister,
-                &txid_str,
-            )
-            .await;
+            confirm_sent_payment_by_txid(self.core.ledger(), &self.persister, &txid_str).await;
             confirmed += 1;
         }
         if let Some(e) = permanent_read_failure {
@@ -952,17 +941,16 @@ pub(crate) fn sent_payment_status_for_record(
 }
 
 async fn confirm_sent_payment_by_txid(
-    wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
-    wallet_id: &WalletId,
+    ledger: &WalletLedger,
     persister: &crate::wallet::persister::WalletPersister,
     txid: &str,
 ) {
     use crate::wallet::identity::types::dashpay::payment::{PaymentDirection, PaymentStatus};
 
-    let mut wm = wallet_manager.write().await;
-    let Some(info) = wm.get_wallet_info_mut(wallet_id) else {
+    let Ok(mut info) = ledger.write().await else {
         return;
     };
+    let info = &mut *info;
 
     for owner in info.identity_manager.identity_ids() {
         let Some(managed) = info.identity_manager.managed_identity_mut(&owner) else {
@@ -1002,9 +990,7 @@ enum ContactAddressClaim {
 }
 
 pub(super) fn contact_external_account<'w>(
-    wm: &'w mut WalletManager<PlatformWalletInfo>,
-    wallet_id: WalletId,
-    generation: Option<&Arc<WalletGeneration>>,
+    state: &'w mut WalletWrite<'_>,
     from_identity_id: &Identifier,
     to_contact_id: &Identifier,
 ) -> WalletResult<(
@@ -1012,9 +998,8 @@ pub(super) fn contact_external_account<'w>(
     &'w mut key_wallet::managed_account::ManagedCoreFundsAccount,
 )> {
     let key = contact_key(from_identity_id, to_contact_id);
-    let contact_xpub = wm
-        .get_wallet(&wallet_id)
-        .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(wallet_id)))?
+    let (wallet, info) = state.wallet_and_info_mut();
+    let contact_xpub = wallet
         .accounts
         .dashpay_external_accounts
         .get(&key)
@@ -1026,10 +1011,7 @@ pub(super) fn contact_external_account<'w>(
                 to_contact_id
             ))
         })?;
-    let external_account = wm
-        .get_wallet_info_mut(&wallet_id)
-        .filter(|info| generation.is_none_or(|g| Arc::ptr_eq(&info.generation, g)))
-        .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(wallet_id)))?
+    let external_account = info
         .core_wallet
         .accounts
         .dashpay_external_accounts
@@ -1081,14 +1063,12 @@ fn mark_contact_addresses_paid_on_chain(
 }
 
 pub(super) fn record_contact_addresses_paid_on_chain(
-    wm: &mut WalletManager<PlatformWalletInfo>,
-    wallet_id: WalletId,
-    generation: Option<&Arc<WalletGeneration>>,
+    state: &mut WalletWrite<'_>,
     from_identity_id: &Identifier,
     to_contact_id: &Identifier,
 ) -> WalletResult<Option<PlatformWalletChangeSet>> {
     let (contact_xpub, external_account) =
-        contact_external_account(wm, wallet_id, generation, from_identity_id, to_contact_id)?;
+        contact_external_account(state, from_identity_id, to_contact_id)?;
     Ok(
         mark_contact_addresses_paid_on_chain(external_account, &contact_xpub)?
             .then(|| pool_changeset(from_identity_id, to_contact_id, external_account)),
@@ -1096,14 +1076,13 @@ pub(super) fn record_contact_addresses_paid_on_chain(
 }
 
 fn reserve_contact_payment_address(
-    wm: &mut WalletManager<PlatformWalletInfo>,
-    wallet_id: WalletId,
+    state: &mut WalletWrite<'_>,
     from_identity_id: &Identifier,
     to_contact_id: &Identifier,
     claim: ContactAddressClaim,
 ) -> WalletResult<(dashcore::Address, PlatformWalletChangeSet)> {
     let (contact_xpub, external_account) =
-        contact_external_account(wm, wallet_id, None, from_identity_id, to_contact_id)?;
+        contact_external_account(state, from_identity_id, to_contact_id)?;
     let payment_address = external_account
         .next_address(Some(&contact_xpub))
         .map_err(|e| PlatformWalletError::TransactionBuild(e.to_string()))?;
@@ -1166,17 +1145,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .await?;
         let _payment_guard = self.persister.lock_contact_payments().await;
         let (address, changeset) = {
-            let mut wm = self.core.wallet_manager.write().await;
-            record_contact_addresses_paid_on_chain(
-                &mut wm,
-                self.core.wallet_id,
-                None,
-                from_identity_id,
-                to_contact_id,
-            )?;
+            let mut state = self.core.ledger().write().await?;
+            record_contact_addresses_paid_on_chain(&mut state, from_identity_id, to_contact_id)?;
             reserve_contact_payment_address(
-                &mut wm,
-                self.core.wallet_id,
+                &mut state,
                 from_identity_id,
                 to_contact_id,
                 ContactAddressClaim::Used,
@@ -1268,20 +1240,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
         let lifecycle_generation = self
             .core
-            .wallet_manager
+            .ledger()
             .read()
             .await
-            .get_wallet_info(&self.core.wallet_id)
-            .map(|info| Arc::clone(&info.generation))
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)))?;
+            .map(|info| Arc::clone(&info.generation))?;
         let _lifecycle = lifecycle_generation.payment_guard().await;
-        let still_current = self
-            .core
-            .wallet_manager
-            .read()
-            .await
-            .get_wallet_info(&self.core.wallet_id)
-            .is_some_and(|info| Arc::ptr_eq(&info.generation, &lifecycle_generation));
+        let still_current = self.core.ledger().is_current().await;
         if !still_current {
             return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
                 self.core.wallet_id,
@@ -1299,43 +1263,24 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // memory and rides the contact's next stored pool snapshot. (The
         // prepared path likewise returns this store's failure, on refusal.)
         let found_paid = {
-            let mut wm = self.core.wallet_manager.write().await;
-            record_contact_addresses_paid_on_chain(
-                &mut wm,
-                self.core.wallet_id,
-                None,
-                from_identity_id,
-                to_contact_id,
-            )?
+            let mut state = self.core.ledger().write().await?;
+            record_contact_addresses_paid_on_chain(&mut state, from_identity_id, to_contact_id)?
         };
         if let Some(changeset) = found_paid {
             self.store_durably(changeset)?;
         }
 
-        let (
-            payment_address,
-            reservation_changeset,
-            tx,
-            fee,
-            funding_accounts,
-            in_broadcast_pin,
-            generation,
-        ) = {
-            let mut wm = self.core.wallet_manager.write().await;
+        let (payment_address, reservation_changeset, tx, fee, funding_accounts, in_broadcast_pin) = {
+            let mut state = self.core.ledger().write().await?;
 
             let (payment_address, reservation_changeset) = reserve_contact_payment_address(
-                &mut wm,
-                self.core.wallet_id,
+                &mut state,
                 from_identity_id,
                 to_contact_id,
                 ContactAddressClaim::Reserved,
             )?;
             let key = contact_key(from_identity_id, to_contact_id);
-            let (wallet, info) = wm
-                .get_wallet_and_info_mut(&self.core.wallet_id)
-                .ok_or_else(|| {
-                    PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id))
-                })?;
+            let (wallet, info) = state.wallet_and_info_mut();
 
             let current_height = info.core_wallet.synced_height();
 
@@ -1422,7 +1367,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 fee,
                 offered_accounts,
                 in_broadcast_pin,
-                info.generation.clone(),
             )
         };
 
@@ -1439,7 +1383,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             let mut in_broadcast_pin = in_broadcast_pin;
             in_broadcast_pin.settle_released_on_drop();
             self.settle_payment_address_gated(
-                &generation,
+                self.core.ledger(),
                 from_identity_id,
                 to_contact_id,
                 &payment_address,
@@ -1447,8 +1391,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             )
             .await;
             release_reservation_after_rejected_broadcast(
-                &self.core.wallet_manager,
-                &self.core.wallet_id,
+                self.core.ledger(),
                 &funding_accounts,
                 &tx,
                 None,
@@ -1465,8 +1408,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 let mut in_broadcast_pin = in_broadcast_pin;
                 in_broadcast_pin.settle_released_on_drop();
                 release_reservation_after_rejected_broadcast(
-                    &self.core.wallet_manager,
-                    &self.core.wallet_id,
+                    self.core.ledger(),
                     &funding_accounts,
                     &tx,
                     None,
@@ -1487,7 +1429,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 // seed — has already promoted it to used and keeps it so, even
                 // after a ChainLock evicted its record.
                 self.settle_payment_address(
-                    &generation,
+                    self.core.ledger(),
                     from_identity_id,
                     to_contact_id,
                     &payment_address,
@@ -1499,7 +1441,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             other => {
                 in_broadcast_pin.settle_pending_spend();
                 self.settle_payment_address(
-                    &generation,
+                    self.core.ledger(),
                     from_identity_id,
                     to_contact_id,
                     &payment_address,
@@ -1526,12 +1468,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             memo,
         );
         {
-            let mut wm = self.core.wallet_manager.write().await;
+            let mut state = self.core.ledger().write().await;
             // Bound to the funding generation: a wallet re-created meanwhile
             // must not receive this payment.
-            let recorded = match wm
-                .get_wallet_info_mut(&self.core.wallet_id)
-                .filter(|info| Arc::ptr_eq(&info.generation, &generation))
+            let recorded = match state
+                .as_mut()
+                .ok()
                 .and_then(|info| info.identity_manager.managed_identity_mut(from_identity_id))
             {
                 Some(managed) => managed

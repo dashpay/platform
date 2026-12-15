@@ -77,10 +77,7 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
         // lock, which every balance read and send path also needs. Nothing is
         // mutated here, so there is no validate-then-mutate window to protect.
         let (target, path) = {
-            let wm = self.wallet_manager.read().await;
-            let (_, info) = wm
-                .get_wallet_and_info(&self.wallet_id)
-                .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+            let info = self.ledger().read().await?;
 
             let network = info.core_wallet.network();
 

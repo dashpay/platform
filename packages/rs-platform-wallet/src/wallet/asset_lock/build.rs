@@ -257,11 +257,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             ));
         }
 
-        let mut wm = self.core.wallet_manager.write().await;
-        let (wallet, info) = wm
-            .get_wallet_mut_and_info_mut(&self.core.wallet_id)
-            .filter(|(_, info)| self.core.owns(info))
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)))?;
+        let mut state = self.core.write_info().await?;
+        let (wallet, info) = state.wallet_mut_and_info_mut();
 
         if funding_type == AssetLockFundingType::IdentityTopUp {
             self.ensure_identity_topup_account(wallet, info, identity_index, signer)
@@ -927,8 +924,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     ) {
         in_broadcast_pin.settle_released_on_drop();
         crate::wallet::reservations::release_reservation_after_rejected_broadcast(
-            &self.core.wallet_manager,
-            &self.core.wallet_id,
+            self.core.ledger(),
             funding_accounts,
             tx,
             reservation_token,
@@ -1035,27 +1031,20 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 let mut in_broadcast_pin = in_broadcast_pin;
                 in_broadcast_pin.settle_released_on_drop();
                 crate::wallet::reservations::release_reservation_after_rejected_broadcast(
-                    &self.core.wallet_manager,
-                    &self.core.wallet_id,
+                    self.core.ledger(),
                     &funding_accounts,
                     &tx,
                     reservation_token,
                 )
                 .await;
-                {
-                    let mut wm = self.core.wallet_manager.write().await;
-                    if let Some((_, info)) = wm
-                        .get_wallet_mut_and_info_mut(&self.core.wallet_id)
-                        .filter(|(_, info)| self.core.owns(info))
-                    {
-                        if in_broadcast_pin.is_on(&info.generation) {
-                            Self::release_discarded_funding_index(
-                                &mut info.core_wallet,
-                                funding_type,
-                                identity_index,
-                                &path,
-                            );
-                        }
+                if let Ok(mut info) = self.core.write_info().await {
+                    if in_broadcast_pin.is_on(&info.generation) {
+                        Self::release_discarded_funding_index(
+                            &mut info.core_wallet,
+                            funding_type,
+                            identity_index,
+                            &path,
+                        );
                     }
                 }
                 // The build→persist gate is held until the index is handed
@@ -1259,8 +1248,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     let mut in_broadcast_pin = in_broadcast_pin;
                     in_broadcast_pin.settle_released_on_drop();
                     crate::wallet::reservations::release_reservation_after_rejected_broadcast(
-                        &self.core.wallet_manager,
-                        &self.core.wallet_id,
+                        self.core.ledger(),
                         &funding_accounts,
                         &tx,
                         reservation_token,

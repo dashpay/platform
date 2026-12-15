@@ -78,13 +78,8 @@ impl PlatformWallet {
             self.core().sdk.version(),
         )?;
         let (candidates, height) = {
-            let manager = self.wallet_manager().read().await;
-            let (wallet, info) =
-                manager
-                    .get_wallet_and_info(&self.wallet_id())
-                    .ok_or_else(|| {
-                        PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id()))
-                    })?;
+            let state = self.ledger().read().await?;
+            let (wallet, info) = state.wallet_and_info();
             let height = info.core_wallet.last_processed_height();
             let accounts = &info.core_wallet.accounts;
             let funding = resolved_funding_accounts(

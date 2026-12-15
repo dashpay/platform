@@ -102,10 +102,8 @@ impl IdentityWallet {
         let wallet_id = self.core.wallet_id;
 
         let (keys, network, holder) = {
-            let wm = self.core.wallet_manager.read().await;
-            let (wallet, info) = self.current_wallet_and_info(&wm).ok_or_else(|| {
-                PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id))
-            })?;
+            let state = self.core.ledger().read().await?;
+            let (wallet, info) = state.wallet_and_info();
             let network = wallet.network;
             let keys = match source {
                 LoadKeyHashSource::ResidentWallet => ResolvedLoadKeys::Resident(
@@ -173,8 +171,7 @@ impl IdentityWallet {
         // handle's wallet generation: the fetches above ran without the lock,
         // and a wallet re-created under its id meanwhile must not receive it.
         {
-            let mut wm = self.core.wallet_manager.write().await;
-            let info = self.current_wallet_info_mut(&mut wm)?;
+            let mut info = self.core.ledger().write().await?;
             // Checked again under the write lock: a registration or a scan may
             // have put another identity at this index while this one's keys
             // were derived. This one is then not the index's, whether the
@@ -229,8 +226,7 @@ impl IdentityWallet {
 
         match self.fetch_owned_dpns_names(identity_id, None).await {
             Ok((names, fetch)) => {
-                let mut wm = self.core.wallet_manager.write().await;
-                let info = self.current_wallet_info_mut(&mut wm)?;
+                let mut info = self.core.ledger().write().await?;
                 if let Some(managed) = info.identity_manager.managed_identity_mut(&identity_id) {
                     managed.apply_fetched_dpns_names(names, fetch, &self.persister);
                 }
@@ -251,10 +247,7 @@ impl IdentityWallet {
     }
 
     pub(super) async fn ensure_current_generation(&self) -> WalletResult<()> {
-        let wm = self.core.wallet_manager.read().await;
-        self.current_wallet_and_info(&wm)
-            .map(|_| ())
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)))
+        self.core.ledger().read().await.map(|_| ())
     }
 
     /// Refresh an identity that is already in the local manager by
@@ -313,8 +306,7 @@ impl IdentityWallet {
     /// Refresh DPNS names for all identities in the manager.
     pub async fn refresh_dpns_names(&self) -> WalletResult<()> {
         let identity_ids: Vec<Identifier> = {
-            let wm = self.core.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&self.core.wallet_id).ok_or_else(|| {
+            let info = self.core.ledger().read().await.map_err(|_| {
                 PlatformWalletError::WalletNotFound(
                     "Wallet info not found in wallet manager".to_string(),
                 )
@@ -329,14 +321,11 @@ impl IdentityWallet {
         for identity_id in identity_ids {
             match self.fetch_owned_dpns_names(identity_id, None).await {
                 Ok((names, fetch)) => {
-                    let mut wm = self.core.wallet_manager.write().await;
-                    let info = wm
-                        .get_wallet_info_mut(&self.core.wallet_id)
-                        .ok_or_else(|| {
-                            PlatformWalletError::WalletNotFound(
-                                "Wallet info not found in wallet manager".to_string(),
-                            )
-                        })?;
+                    let mut info = self.core.ledger().write().await.map_err(|_| {
+                        PlatformWalletError::WalletNotFound(
+                            "Wallet info not found in wallet manager".to_string(),
+                        )
+                    })?;
                     if let Some(managed) = info.identity_manager.managed_identity_mut(&identity_id)
                     {
                         managed.apply_fetched_dpns_names(names, fetch, &self.persister);
@@ -383,14 +372,11 @@ impl IdentityWallet {
             })?;
 
         {
-            let mut wm = self.core.wallet_manager.write().await;
-            let info = wm
-                .get_wallet_info_mut(&self.core.wallet_id)
-                .ok_or_else(|| {
-                    PlatformWalletError::WalletNotFound(
-                        "Wallet info not found in wallet manager".to_string(),
-                    )
-                })?;
+            let mut info = self.core.ledger().write().await.map_err(|_| {
+                PlatformWalletError::WalletNotFound(
+                    "Wallet info not found in wallet manager".to_string(),
+                )
+            })?;
             info.identity_manager
                 .add_out_of_wallet_identity(identity.clone(), &self.persister)?;
         }
@@ -406,8 +392,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         on_store_failure: FoldStoreFailure,
     ) -> WalletResult<(Identity, u64)> {
         {
-            let wm = self.core.wallet_manager.read().await;
-            let info = self.current_wallet_info(&wm)?;
+            let info = self.core.ledger().read().await?;
             if info.identity_manager.identity(identity_id).is_none() {
                 return Err(PlatformWalletError::IdentityNotFound(*identity_id));
             }
@@ -425,8 +410,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         let block_time = BlockTime::from(metadata);
 
         {
-            let mut wm = self.core.wallet_manager.write().await;
-            let info = self.current_wallet_info_mut(&mut wm)?;
+            let mut info = self.core.ledger().write().await?;
             let managed = info
                 .identity_manager
                 .managed_identity_mut(identity_id)

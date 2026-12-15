@@ -5011,14 +5011,14 @@ async fn confirm_flips_sent_payment_pending_to_confirmed() {
         PaymentStatus::Pending
     );
 
-    super::confirm_sent_payment_by_txid(&iw.core.wallet_manager, &wallet_id, &p, &txid).await;
+    super::confirm_sent_payment_by_txid(iw.core.ledger(), &p, &txid).await;
     let entry = read_entry(iw, &wallet_id, &owner, &txid).await;
     assert_eq!(entry.status, PaymentStatus::Confirmed);
     assert_eq!(entry.direction, PaymentDirection::Sent);
     assert_eq!(entry.amount_duffs, 50_000);
     assert_eq!(entry.memo.as_deref(), Some("dinner"));
 
-    super::confirm_sent_payment_by_txid(&iw.core.wallet_manager, &wallet_id, &p, &txid).await;
+    super::confirm_sent_payment_by_txid(iw.core.ledger(), &p, &txid).await;
     assert_eq!(
         read_entry(iw, &wallet_id, &owner, &txid).await.status,
         PaymentStatus::Confirmed

@@ -690,47 +690,6 @@ impl IdentityWallet {
 }
 
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
-    /// This handle's wallet in `wm`, the wallet manager under its write lock, while it is still
-    /// this handle's generation: refused, as not found, once the wallet was removed, or re-created
-    /// under its id, since the handle was taken. Work that ran without the wallet's lifecycle gate
-    /// (network reads, host key resolution) applies its results through this, so a replacement
-    /// never receives a stale handle's state: the check and the write are under the one lock a
-    /// removal takes.
-    pub(crate) fn current_wallet_info_mut<'w>(
-        &self,
-        wm: &'w mut WalletManager<PlatformWalletInfo>,
-    ) -> WalletResult<&'w mut PlatformWalletInfo> {
-        self.core
-            .registered_info_mut(wm)
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)))
-    }
-
-    pub(crate) fn current_wallet_and_info<'w>(
-        &self,
-        wm: &'w WalletManager<PlatformWalletInfo>,
-    ) -> Option<(&'w Wallet, &'w PlatformWalletInfo)> {
-        wm.get_wallet_and_info(&self.core.wallet_id)
-            .filter(|(_, info)| self.core.owns(info))
-    }
-
-    pub(crate) fn current_wallet_info<'w>(
-        &self,
-        wm: &'w WalletManager<PlatformWalletInfo>,
-    ) -> WalletResult<&'w PlatformWalletInfo> {
-        self.core
-            .registered_info(wm)
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)))
-    }
-
-    pub(crate) fn current_wallet_and_info_mut<'w>(
-        &self,
-        wm: &'w mut WalletManager<PlatformWalletInfo>,
-    ) -> WalletResult<(&'w mut Wallet, &'w mut PlatformWalletInfo)> {
-        wm.get_wallet_mut_and_info_mut(&self.core.wallet_id)
-            .filter(|(_, info)| self.core.owns(info))
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)))
-    }
-
     /// Build the DIP-9 identity authentication derivation path.
     ///
     /// Path format: `m/9'/coin_type'/5'/0'/key_type'/identity_index'/key_id'`
@@ -820,21 +779,21 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     pub async fn wallet_manager_read(
         &self,
     ) -> tokio::sync::RwLockReadGuard<'_, WalletManager<PlatformWalletInfo>> {
-        self.core.wallet_manager.read().await
+        self.core.ledger().registry().read().await
     }
 
     /// Get a write-lock handle to the shared [`WalletManager`].
     pub async fn wallet_manager_write(
         &self,
     ) -> tokio::sync::RwLockWriteGuard<'_, WalletManager<PlatformWalletInfo>> {
-        self.core.wallet_manager.write().await
+        self.core.ledger().registry().write().await
     }
 
     /// Try to acquire a write-lock on the shared [`WalletManager`] without blocking.
     pub fn try_wallet_manager_write(
         &self,
     ) -> Option<tokio::sync::RwLockWriteGuard<'_, WalletManager<PlatformWalletInfo>>> {
-        self.core.wallet_manager.try_write().ok()
+        self.core.ledger().registry().try_write().ok()
     }
 
     /// The wallet ID for this identity wallet's underlying key material.

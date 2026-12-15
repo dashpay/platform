@@ -13,6 +13,7 @@ use crate::changeset::{
     PersistenceErrorKind, PlatformWalletChangeSet, PlatformWalletPersistence, StoreAndCommitError,
 };
 use crate::error::PlatformWalletError;
+use crate::wallet::core::WalletGeneration;
 use crate::wallet::platform_wallet::WalletId;
 use dpp::prelude::Identifier;
 
@@ -47,6 +48,11 @@ impl Drop for TransientMissTally {
 pub struct WalletPersister {
     wallet_id: WalletId,
     inner: Arc<dyn PlatformWalletPersistence>,
+    /// The registration this handle stores for, when it was made for one
+    /// ([`Self::for_registration`]). Once that registration is retired the handle stores nothing
+    /// more: the wallet's id may name another registration by then, or none, and its records are
+    /// no longer this handle's to write.
+    registration: Option<Arc<WalletGeneration>>,
     flush_ledger: Arc<FlushLedger>,
     #[cfg(feature = "shielded")]
     flush_losses_at_start: u64,
@@ -165,12 +171,31 @@ struct FlushesSoFar {
 impl WalletPersister {
     /// A handle for `wallet_id`'s records on `inner`.
     pub fn new(wallet_id: WalletId, inner: Arc<dyn PlatformWalletPersistence>) -> Self {
+        Self::with_registration(wallet_id, inner, None)
+    }
+
+    /// A handle for the records of the wallet registered as `registration`, which stores nothing
+    /// once that registration is retired.
+    pub(crate) fn for_registration(
+        wallet_id: WalletId,
+        inner: Arc<dyn PlatformWalletPersistence>,
+        registration: Arc<WalletGeneration>,
+    ) -> Self {
+        Self::with_registration(wallet_id, inner, Some(registration))
+    }
+
+    fn with_registration(
+        wallet_id: WalletId,
+        inner: Arc<dyn PlatformWalletPersistence>,
+        registration: Option<Arc<WalletGeneration>>,
+    ) -> Self {
         let flush_ledger = FlushLedgers::of_backend(&inner).of(wallet_id);
         #[cfg(feature = "shielded")]
         let flush_losses_at_start = losses_of(&flush_ledger, inner.as_ref(), wallet_id);
         Self {
             wallet_id,
             inner,
+            registration,
             #[cfg(feature = "shielded")]
             flush_losses_at_start,
             flush_ledger,
@@ -477,8 +502,30 @@ impl WalletPersister {
     }
 
     pub(crate) fn store(&self, changeset: PlatformWalletChangeSet) -> Result<(), PersistenceError> {
+        self.refuse_once_retired()?;
         self.inner
             .store(self.wallet_id, self.as_the_backend_keeps_it(changeset))
+    }
+
+    /// Refuse a changeset from a handle whose registration was retired, before anything of it
+    /// reaches the backend: nothing is staged, so the caller may undo what it applied in memory.
+    /// Not retryable: the registration does not come back.
+    ///
+    /// Exact for a store made under the wallet's ledger guard, which a removal waits for. A store
+    /// made without one can pass this check as the removal begins and still reach the backend.
+    fn refuse_once_retired(&self) -> Result<(), PersistenceError> {
+        match &self.registration {
+            Some(registration) if registration.is_retired() => {
+                Err(PersistenceError::backend_with_kind(
+                    PersistenceErrorKind::Fatal,
+                    format!(
+                        "wallet {} was removed; its handle stores nothing more",
+                        hex::encode(self.wallet_id)
+                    ),
+                ))
+            }
+            _ => Ok(()),
+        }
     }
 
     fn as_the_backend_keeps_it(
@@ -606,6 +653,7 @@ impl WalletPersister {
     }
 
     fn store_and_commit(&self, changeset: PlatformWalletChangeSet) -> Result<(), NotDurable> {
+        self.refuse_once_retired().map_err(NotDurable::Store)?;
         self.flush_ledger
             .store_and_commit(
                 self.inner.as_ref(),

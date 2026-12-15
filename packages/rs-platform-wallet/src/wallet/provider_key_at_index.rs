@@ -305,10 +305,7 @@ impl PlatformWallet {
     pub fn provider_operator_tracked_window(&self) -> WalletResult<u32> {
         use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 
-        let wm = self.wallet_manager().blocking_read();
-        let info = wm
-            .get_wallet_info(&self.wallet_id())
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id())))?;
+        let info = self.ledger().blocking_read()?;
         Ok(info
             .core_wallet
             .accounts
@@ -338,10 +335,7 @@ impl PlatformWallet {
     pub fn provider_voting_tracked_window(&self) -> WalletResult<u32> {
         use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 
-        let wm = self.wallet_manager().blocking_read();
-        let info = wm
-            .get_wallet_info(&self.wallet_id())
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id())))?;
+        let info = self.ledger().blocking_read()?;
         Ok(info
             .core_wallet
             .accounts

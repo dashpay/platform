@@ -24,13 +24,15 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
         transaction: &Transaction,
     ) -> GuardedDispatch {
         let in_broadcast_pin = {
-            let wm = self.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&self.wallet_id);
-            let height = info.map(|info| info.core_wallet.last_processed_height());
+            let info = self.ledger().read().await.ok();
+            let height = info
+                .as_ref()
+                .map(|info| info.core_wallet.last_processed_height());
             if reservation_expired(reservation_height, height) {
                 return GuardedDispatch::Stale;
             }
-            info.map(|info| info.generation.pin_in_broadcast(transaction))
+            info.as_ref()
+                .map(|info| info.generation.pin_in_broadcast(transaction))
         };
         let outcome = self.broadcaster.broadcast(transaction).await;
         if let Some(pin) = in_broadcast_pin {

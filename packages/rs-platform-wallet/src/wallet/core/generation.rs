@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::ops::Deref;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use dashcore::{OutPoint, Transaction};
@@ -38,6 +39,7 @@ pub struct WalletGeneration {
     balance: WalletBalance,
     lifecycle: Arc<RwLock<()>>,
     in_broadcast: Arc<InBroadcastFences>,
+    retired: AtomicBool,
     #[cfg(test)]
     settle_boundary_hook: SettleBoundaryHook,
 }
@@ -131,9 +133,23 @@ impl WalletGeneration {
             balance: WalletBalance::new(),
             lifecycle: Arc::new(RwLock::new(())),
             in_broadcast: fences,
+            retired: AtomicBool::new(false),
             #[cfg(test)]
             settle_boundary_hook: SettleBoundaryHook::default(),
         }
+    }
+
+    /// Mark this generation as no longer registered. The manager calls it under the wallet
+    /// manager's write lock as it takes the wallet out, so whoever holds that lock for this
+    /// generation's state sees it either registered and not retired, or gone.
+    pub(crate) fn retire(&self) {
+        self.retired.store(true, Ordering::Release);
+    }
+
+    /// Whether the wallet this generation was registered for has been removed. Never reset: a
+    /// wallet added back under the same id is a new generation.
+    pub(crate) fn is_retired(&self) -> bool {
+        self.retired.load(Ordering::Acquire)
     }
 
     /// This generation's lock-free balance.
