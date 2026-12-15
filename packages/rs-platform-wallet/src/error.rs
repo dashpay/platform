@@ -1840,9 +1840,12 @@ pub enum PlatformWalletError {
     MasternodeVotingKeyNotInWallet { voting_key_hash: [u8; 20] },
 
     /// A key exchange was not written: the shielded account that would pay
-    /// for it (`account`) has no unspent notes. Raised before anything is
-    /// sealed, signed or sent, so nothing left the wallet. Not retryable as
-    /// it is: shield funds into the account first.
+    /// for it (`account`) has no unspent notes, as of a note scan completed
+    /// in this process (not as of the chain's tip). An account that shows
+    /// none before such a scan gives
+    /// [`Self::KeyExchangeShieldedBalanceNotKnown`] instead. Raised before
+    /// anything is sealed, signed or sent, so nothing left the wallet. Not
+    /// retryable as it is: shield funds into the account first.
     #[error(
         "Shielded account {account} has no notes to pay for a key exchange; nothing was signed \
          or sent"
@@ -1983,7 +1986,9 @@ pub enum PlatformWalletError {
     /// `entries_left` entries of the writer's buckets were left for a later
     /// sync or were counted, proved, and not yet served as a page. It is 0
     /// when the counts themselves were proved too long ago, or before the
-    /// block the wallet's last key exchange payment settled in. Raised before
+    /// block the wallet's last key exchange payment settled in, and when the
+    /// writer was removed and loaded again while the send read for it (its
+    /// new record of the exchanges has not read them yet). Raised before
     /// anything is sealed or sent. Retryable.
     #[error(
         "The key exchange buckets are not read to their end ({entries_left} entries left); no \

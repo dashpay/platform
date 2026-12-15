@@ -387,7 +387,7 @@ const WRITER_PROVED_AT_HEIGHT: u64 = 1_000_000;
 #[allow(clippy::too_many_arguments)]
 async fn may_write_with(
     wallet: &PlatformWallet,
-    exchanges: &TestSource,
+    exchanges: &dyn KeyExchangeSource,
     identities: &WriteSource,
     crypto: &WriterCrypto,
     writer: &Party,
@@ -1171,6 +1171,121 @@ async fn should_not_send_while_the_reader_was_not_served_what_it_counted() {
     may_write_with(&wallet, &source, &to_dave, &crypto, &alice, &dave, NOW, 0)
         .await
         .expect("no bucket of alice's is short");
+    assert_eq!(crypto.signatures(), 0);
+}
+
+/// `inner`, with something run once when an identity's keys are read, as another task's work
+/// would while that read is outstanding.
+struct WhileKeysAreRead<'a> {
+    inner: &'a TestSource,
+    run: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+#[async_trait::async_trait]
+impl KeyExchangeSource for WhileKeysAreRead<'_> {
+    async fn counts(&self) -> Result<[u64; KEY_EXCHANGE_BUCKETS], PlatformWalletError> {
+        self.inner.counts().await
+    }
+
+    async fn page(
+        &self,
+        bucket: u8,
+        start_position: u64,
+    ) -> Result<KeyExchangePage, PlatformWalletError> {
+        self.inner.page(bucket, start_position).await
+    }
+
+    async fn identity(&self, id: Identifier) -> Result<ProvedIdentity, PlatformWalletError> {
+        self.inner.identity(id).await
+    }
+
+    async fn identity_keys(
+        &self,
+        id: Identifier,
+        key_ids: &BTreeSet<KeyID>,
+    ) -> Result<ProvedKeys, PlatformWalletError> {
+        let run = self.run.lock().unwrap().take();
+        if let Some(run) = run {
+            run();
+        }
+        self.inner.identity_keys(id, key_ids).await
+    }
+}
+
+/// The whole decision is made on one book. A writer removed and loaded again has another
+/// book, which has not read what the first one read or kept, so the send is refused, to try
+/// again, wherever that shows.
+///
+/// First, under the reader: it reads the page that holds the exchange for a book that is gone
+/// by the time the page is served, keeps nothing of it and says so. The send's own recount,
+/// served by a node that is behind, counts no entry, so the new book's cursors would pass for
+/// read to their end. Then, after the reader: the wallet keeps the exchange, and the writer is
+/// loaded again while the recipient's keys are read. The new book holds no exchange, and its
+/// "none" is not taken for "the kept one is no longer usable". Each time the next send reads
+/// the new book to its end and is refused for the exchange.
+#[tokio::test]
+async fn should_not_send_on_the_word_of_a_book_the_writer_no_longer_has() {
+    let alice = Party::new(0xA0, &[(5, 0x45)]);
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let (wallet, _) = wallet_of(&[&alice]).await;
+    let crypto = WriterCrypto::of(&[&alice]);
+    let mut source = TestSource::new(&[&alice, &bob]);
+    let written = alice.write_to(&bob, 5, 1);
+    source.append_exchange(&written);
+    // The node that serves the send's recount holds no entry yet
+    let behind = WriteSource::new(&alice, &bob, 5);
+    let assert_refused_to_retry = |refused: PlatformWalletError| {
+        assert!(
+            matches!(
+                refused,
+                PlatformWalletError::KeyExchangeScanBehind { entries_left: 0 }
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+        assert!(refused.is_retryable());
+    };
+    let assert_established = |refused: PlatformWalletError| {
+        assert!(
+            matches!(
+                refused,
+                PlatformWalletError::KeyExchangeAlreadyEstablished { counterparty }
+                    if counterparty == bob.id
+            ),
+            "{refused:?}"
+        );
+    };
+
+    // Loaded again while the reader reads the exchange's page
+    *source.on_page.lock().unwrap() = Some(((written.bucket, 0), reload_identity(&wallet, &alice)));
+    assert_refused_to_retry(
+        may_write_with(&wallet, &source, &behind, &crypto, &alice, &bob, NOW, 0)
+            .await
+            .expect_err("the page was read for a book alice no longer has"),
+    );
+    assert!(book_of(&wallet, &alice.id).await.exchanges().is_empty());
+    assert_established(
+        may_write_with(&wallet, &source, &behind, &crypto, &alice, &bob, NOW, 0)
+            .await
+            .expect_err("the new book reads the exchange"),
+    );
+
+    // Loaded again while bob's keys are read, after the book that keeps the exchange was read
+    let reloading = WhileKeysAreRead {
+        inner: &source,
+        run: Mutex::new(Some(reload_identity(&wallet, &alice))),
+    };
+    assert_refused_to_retry(
+        may_write_with(&wallet, &reloading, &behind, &crypto, &alice, &bob, NOW, 0)
+            .await
+            .expect_err("the book that kept the exchange is gone"),
+    );
+    assert!(book_of(&wallet, &alice.id).await.exchanges().is_empty());
+    assert_established(
+        may_write_with(&wallet, &source, &behind, &crypto, &alice, &bob, NOW, 0)
+            .await
+            .expect_err("the new book reads the exchange"),
+    );
     assert_eq!(crypto.signatures(), 0);
 }
 

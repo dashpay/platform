@@ -103,6 +103,7 @@ use super::loading::FoldStoreFailure;
 use super::{ContactCryptoProvider, IdentityWallet};
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
+use crate::wallet::identity::BookIncarnation;
 use crate::BlockTime;
 
 /// How far from the device clock, in either direction, the block time of a proved read may be
@@ -482,6 +483,13 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// - The reader was served every entry it counted in the writer's 31 buckets
     ///   (`KeyExchangeSyncReport::entries_not_served`). A node behind the one that counted
     ///   serves a page short of the count, and only the reader knows it stopped there.
+    /// - The whole decision is made on one book: the one the writer has before the reader
+    ///   reads into it. A writer removed and loaded again has another book, which has not read
+    ///   what the first one read or kept. The reader says so when it happens under it
+    ///   (`KeyExchangeSyncReport::identities_replaced`), and the send checks which book it
+    ///   reads again where it reads the cursors and the kept exchanges, and once more after
+    ///   it has looked for an exchange: the recipient's keys are read from the network in
+    ///   between, and another book's "none" says nothing of an exchange the first one kept.
     /// - `identities` gives the count of every bucket, proved, and every one of the writer's
     ///   31 buckets is read up to its count. This holds the reading to counts the send takes
     ///   itself, after the reader is done.
@@ -523,6 +531,13 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     where
         C: KeyExchangeCryptoProvider + ContactCryptoProvider + Sync,
     {
+        // The book the whole decision is made on: the one the writer has before the reader
+        // reads into it. A writer removed and loaded again from here on has another book,
+        // which has not read what this one read
+        let book_read = self
+            .key_exchange_book_of(initiator_id)
+            .await?
+            .ok_or(PlatformWalletError::IdentityNotFound(*initiator_id))?;
         let report = self
             .sync_key_exchanges_from(exchanges, crypto)
             .await
@@ -538,6 +553,11 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             return Err(PlatformWalletError::KeyExchangeScanBehind {
                 entries_left: report.deferred_entries,
             });
+        }
+        // The writer was removed and loaded again while the reader read for it: what was read
+        // after that was kept nowhere, and its new book has not read it
+        if report.identities_replaced.contains(initiator_id) {
+            return Err(PlatformWalletError::KeyExchangeScanBehind { entries_left: 0 });
         }
         let row = crypto
             .key_exchange_row(identity_index, initiator_id)
@@ -574,10 +594,18 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         if too_far_from(now(), counted_at.time_ms) || counted_at.height < settled_at_height {
             return Err(PlatformWalletError::KeyExchangeScanBehind { entries_left: 0 });
         }
-        // What is left unread of the writer's buckets, the keys of the recipient the kept
-        // exchanges with it were written to with the latest block of those exchanges, and the
-        // latest block of the exchanges it wrote to the writer
-        let (entries_left, keeps_any, written_to, kept_at_height, kept_to_writer_at_height) = {
+        // Read from the writer's book under one lock: whether it is still the book the reader
+        // read into, what is left unread of the writer's buckets, the keys of the recipient
+        // the kept exchanges with it were written to with the latest block of those
+        // exchanges, and the latest block of the exchanges it wrote to the writer
+        let (
+            same_book,
+            entries_left,
+            keeps_any,
+            written_to,
+            kept_at_height,
+            kept_to_writer_at_height,
+        ) = {
             let wm = self.wallet_manager.read().await;
             let book = self
                 .current_wallet_info(&wm)
@@ -601,6 +629,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                     .filter(|exchange| exchange.recipient_id == *recipient_id)
             };
             (
+                book.incarnation().is(&book_read),
                 entries_left,
                 !with_recipient.is_empty(),
                 to_recipient()
@@ -618,6 +647,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                     .unwrap_or(0),
             )
         };
+        // Another book: the reader's report and the counts above are not about it
+        if !same_book {
+            return Err(PlatformWalletError::KeyExchangeScanBehind { entries_left: 0 });
+        }
         if entries_left > 0 {
             return Err(PlatformWalletError::KeyExchangeScanBehind { entries_left });
         }
@@ -660,16 +693,42 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 .collect()
         };
         let recipient = identity_with_keys(*recipient_id, recipient_keys);
-        match self
+        if self
             .find_key_exchange(initiator_id, &recipient, now())
             .await
             .map_err(PlatformWalletError::before_dispatch)?
+            .is_some()
         {
-            Some(_) => Err(PlatformWalletError::KeyExchangeAlreadyEstablished {
+            return Err(PlatformWalletError::KeyExchangeAlreadyEstablished {
                 counterparty: *recipient_id,
-            }),
-            None => Ok(()),
+            });
         }
+        // "None" is the word of the writer's book as it is now, and the recipient's keys were
+        // read from the network since the book was read above. Another book's "none" says
+        // nothing of the exchange the first one kept
+        if !self
+            .key_exchange_book_of(initiator_id)
+            .await?
+            .is_some_and(|book| book.is(&book_read))
+        {
+            return Err(PlatformWalletError::KeyExchangeScanBehind { entries_left: 0 });
+        }
+        Ok(())
+    }
+
+    /// Which book `owner_id` reads the key exchanges into now, or `None` when the wallet does
+    /// not hold the identity. An identity removed and loaded again has another book.
+    async fn key_exchange_book_of(
+        &self,
+        owner_id: &Identifier,
+    ) -> Result<Option<BookIncarnation>, PlatformWalletError> {
+        let wm = self.wallet_manager.read().await;
+        Ok(self
+            .current_wallet_info(&wm)
+            .map_err(PlatformWalletError::before_dispatch)?
+            .identity_manager
+            .managed_identity(owner_id)
+            .map(|managed| managed.key_exchanges().incarnation().clone()))
     }
 
     /// The exchange from `initiator`, this wallet's identity at `identity_index` as
