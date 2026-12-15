@@ -9,9 +9,6 @@ use crate::platform::Fetch;
 use crate::Error;
 use crate::Sdk;
 use dapi_grpc::platform::v0::ResponseMetadata;
-use dpp::data_contract::document_type::accessors::DocumentTypeV2Getters;
-use dpp::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
-use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::document::Document;
 use dpp::fee::Credits;
 use dpp::prelude::{DataContract, Identifier, Identity};
@@ -83,15 +80,17 @@ impl Waitable for Document {
 /// of the same identity.
 ///
 /// Unlike [`Waitable::wait_for_response`] for a document, this accepts an
-/// affected-state outcome too: an indexOnly document type's proof can only
-/// attest the resulting entry, not this transition's execution, and its
-/// document is then a snapshot rebuilt from the transition.
+/// affected-state outcome too: it takes the guarantee the verifier gives this
+/// write, as the typed document waits do. The proof of a write to an indexOnly
+/// type, of a write whose token cost is paid from a shielded pool, and, on a
+/// document type with permissions, of any write but a create shows the state
+/// the write leaves; every other document write is proved executed.
 pub async fn wait_for_document_and_owner_balance(
     sdk: &Sdk,
     state_transition: StateTransition,
     settings: Option<PutSettings>,
 ) -> Result<(Document, Option<Credits>), Error> {
-    wait_for_document_and_owner_balance_with_metadata(sdk, state_transition, settings, false)
+    wait_for_document_and_owner_balance_with_metadata(sdk, state_transition, settings)
         .await
         .map(|(document, owner_balance, _metadata)| (document, owner_balance))
 }
@@ -99,24 +98,37 @@ pub async fn wait_for_document_and_owner_balance(
 /// [`wait_for_document_and_owner_balance`] that also returns the verified
 /// metadata of the response: its height is the block the balance is a
 /// snapshot at, so a caller that keeps the balance can order it against
-/// balances it read elsewhere. With `execution_proof_required` an
-/// affected-state outcome is refused, as [`Waitable::wait_for_response`]
-/// refuses it for a document.
+/// balances it read elsewhere.
 pub(crate) async fn wait_for_document_and_owner_balance_with_metadata(
     sdk: &Sdk,
     state_transition: StateTransition,
     settings: Option<PutSettings>,
-    execution_proof_required: bool,
 ) -> Result<(Document, Option<Credits>, ResponseMetadata), Error> {
     let doc_id = single_document_id(&state_transition)?;
     let (outcome, metadata) = state_transition
         .wait_for_outcome_with_metadata(sdk, settings)
         .await?;
-    document_and_owner_balance(outcome, doc_id, execution_proof_required)
+    document_and_owner_balance(outcome, doc_id, false)
         .map(|(document, owner_balance)| (document, owner_balance, metadata))
 }
 
 impl TransitionSubmission<'_> {
+    /// The document this submission's verified proof holds. With
+    /// `execution_proof_required` the proof must show that this write executed
+    /// (strict, as [`Waitable::wait_for_response`] is for a document).
+    ///
+    /// Without it, the outcome is taken with the guarantee the proof gives: the
+    /// verifier (`Drive::verify_state_transition_was_executed_with_proof`)
+    /// tags it `ExecutionProved` or `AffectedState` by Drive's classification of
+    /// this transition, the one rule that decides what a document proof can
+    /// bind. The proof of a write to an indexOnly type, of a write whose token
+    /// cost is paid from a shielded pool, and, on a document type with
+    /// permissions, of any write but a create shows the state the write leaves,
+    /// not that this write executed: no stronger proof exists for it. Every other
+    /// document write is proved executed. The typed document waits
+    /// (`PutDocument`, `TransferDocument`, `PurchaseDocument`,
+    /// `UpdatePriceOfDocument` and the document builders) wait this way, so they
+    /// never refuse a write that landed for want of a proof Drive does not make.
     pub(crate) async fn wait_for_document(
         &self,
         sdk: &Sdk,
@@ -157,21 +169,6 @@ fn document_and_owner_balance(
     };
     let mut documents: BTreeMap<Identifier, Option<Document>> = convert_proof_result(result)?;
     take_document(&mut documents, doc_id).map(|document| (document, owner_balance))
-}
-
-/// Whether the proof of a write to a document of `document_type` can prove that this write
-/// executed, not only the state it leaves; `grantable` for any write but a create. An indexOnly
-/// type keeps no row: its proof shows the entry a write leaves, which an earlier identical write
-/// leaves too. On a type with permissions another identity may replace, reprice, transfer or
-/// delete a document, and a transfer to an identity leaves what its purchase does, so the
-/// document such a write leaves, or its absence, is the same whoever signed it. No stronger
-/// proof exists for either, so their waits accept the state the write leaves rather than failing
-/// a write that landed.
-pub(crate) fn proof_binds_document_write(
-    document_type: DocumentTypeRef<'_>,
-    grantable: bool,
-) -> bool {
-    !document_type.index_only() && !(grantable && document_type.permissions().is_some())
 }
 
 /// The id of the one document a batch transition modifies.
@@ -276,96 +273,8 @@ impl Waitable for Vote {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dpp::data_contract::accessors::v0::DataContractV0Getters;
-    use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
     use dpp::document::DocumentV0;
-    use dpp::platform_value::platform_value;
-    use dpp::platform_value::string_encoding::Encoding;
     use dpp::state_transition::proof_result::StateTransitionProofResult;
-    use dpp::version::PlatformVersion;
-
-    /// A contract of a note type with permissions, a note type without, and an indexOnly like.
-    fn notes_and_likes() -> DataContract {
-        DataContract::from_value(
-            platform_value!({
-                "$formatVersion": "1",
-                "id": Identifier::from([7; 32]).to_string(Encoding::Base58),
-                "ownerId": Identifier::from([8; 32]).to_string(Encoding::Base58),
-                "version": 1,
-                "config": { "$formatVersion": "3", "roles": {} },
-                "documentSchemas": {
-                    "sharedNote": {
-                        "type": "object",
-                        "documentsMutable": true,
-                        "canBeDeleted": true,
-                        "properties": {
-                            "text": { "type": "string", "maxLength": 50, "position": 0 }
-                        },
-                        "additionalProperties": false,
-                        "permissions": {
-                            "anyoneCreates": {
-                                "roles": "$authenticated", "actions": ["create"], "fields": ["*"]
-                            },
-                            "ownerEdits": {
-                                "roles": "$owner", "actions": ["replace"], "fields": ["*"]
-                            }
-                        }
-                    },
-                    "note": {
-                        "type": "object",
-                        "documentsMutable": true,
-                        "canBeDeleted": true,
-                        "properties": {
-                            "text": { "type": "string", "maxLength": 50, "position": 0 }
-                        },
-                        "additionalProperties": false
-                    },
-                    "like": {
-                        "type": "object",
-                        "indexOnly": true,
-                        "documentsMutable": false,
-                        "properties": {
-                            "hashtag": { "type": "string", "maxLength": 63, "position": 0 }
-                        },
-                        "required": ["hashtag"],
-                        "indices": [{
-                            "name": "byHashtag",
-                            "properties": [{ "hashtag": "asc" }],
-                            "terminal": "$ownerId"
-                        }],
-                        "additionalProperties": false
-                    }
-                }
-            }),
-            true,
-            PlatformVersion::latest(),
-        )
-        .unwrap_or_else(|error| panic!("expected the contract to register: {error}"))
-    }
-
-    /// Any write but a create on a type with permissions, and any write of an indexOnly
-    /// document, proves only the state it leaves; every other document write proves that it
-    /// executed.
-    #[test]
-    fn should_wait_for_the_state_a_write_leaves_where_its_proof_cannot_bind_it() {
-        let contract = notes_and_likes();
-        let document_type = |name: &str| {
-            contract
-                .document_type_for_name(name)
-                .expect("the contract declares the type")
-        };
-        assert!(!proof_binds_document_write(
-            document_type("sharedNote"),
-            true
-        ));
-        assert!(proof_binds_document_write(
-            document_type("sharedNote"),
-            false
-        ));
-        assert!(proof_binds_document_write(document_type("note"), true));
-        assert!(proof_binds_document_write(document_type("note"), false));
-        assert!(!proof_binds_document_write(document_type("like"), false));
-    }
 
     const OWNER_BALANCE: Credits = 2_743_797_100;
 
