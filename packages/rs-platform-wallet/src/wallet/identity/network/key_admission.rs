@@ -18,7 +18,9 @@
 //! ([`refuse_classical_dashpay_keys`]). Platform still admits the pair; DashPay contacts move to
 //! key exchanges there.
 
-use dash_sdk::platform::identity_keys::{check_identity_create_keys, IdentityCreateKeysError};
+use dash_sdk::platform::identity_keys::{
+    check_identity_create_keys, has_key_exchange_contract, IdentityCreateKeysError,
+};
 use dash_sdk::Sdk;
 use dpp::data_contracts::SystemDataContract;
 use dpp::identity::contract_bounds::ContractBounds;
@@ -49,7 +51,7 @@ pub(crate) fn network_has_key_exchanges_at(
         }
         .before_dispatch()
     })?;
-    Ok(platform_version.system_data_contracts.key_exchange != 0)
+    Ok(has_key_exchange_contract(platform_version))
 }
 
 /// Whether `key` is one of the classical DashPay pair: an `ECDSA_SECP256K1` ENCRYPTION or
