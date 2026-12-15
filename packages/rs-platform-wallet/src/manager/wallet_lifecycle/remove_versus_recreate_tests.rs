@@ -12,6 +12,7 @@ use crate::{
     },
     wallet::{core::WalletGeneration, identity::state::managed_identity::ManagedIdentity},
 };
+use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
 
 const SHARED_IDENTITY_ID: [u8; 32] = [0x1D; 32];
 
@@ -198,4 +199,54 @@ async fn should_store_nothing_through_a_removed_wallets_handle() {
         .store(PlatformWalletChangeSet::default())
         .is_err());
     assert_eq!(recorder.stored().len(), stored_by_the_registration + 1);
+}
+
+#[tokio::test]
+async fn should_not_move_a_replacement_wallets_addresses_through_an_old_handle() {
+    let recorder = Arc::new(RecordingPersister::new().committing_inline());
+    let (manager, wallet_id) = test_platform_wallet_manager_with(Arc::clone(&recorder)).await;
+    let replaced = manager.registered_wallet(&wallet_id).await;
+    let first = replaced
+        .core()
+        .next_receive_address_for_account(0)
+        .await
+        .unwrap();
+
+    manager.remove_wallet(&wallet_id).await.unwrap();
+    let seed_bytes = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap().to_seed("");
+    let replacement = manager
+        .create_wallet_from_seed_bytes(
+            Network::Testnet,
+            &seed_bytes,
+            WalletAccountCreationOptions::Default,
+            Some(0),
+        )
+        .await
+        .unwrap();
+    assert_eq!(replacement.wallet_id(), wallet_id);
+
+    assert_matches!(
+        replaced.core().next_receive_address_for_account(0).await,
+        Err(PlatformWalletError::WalletNotFound(_))
+    );
+    assert_matches!(
+        replaced.core().next_change_address_for_account(0).await,
+        Err(PlatformWalletError::WalletNotFound(_))
+    );
+    assert_matches!(
+        replaced
+            .core()
+            .set_gap_limit(AccountTypePreference::BIP44, 0, 1)
+            .await,
+        Err(PlatformWalletError::WalletNotFound(_))
+    );
+
+    assert_eq!(
+        replacement
+            .core()
+            .next_receive_address_for_account(0)
+            .await
+            .unwrap(),
+        first
+    );
 }
