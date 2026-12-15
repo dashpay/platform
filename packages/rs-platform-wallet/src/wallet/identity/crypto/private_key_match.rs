@@ -20,9 +20,6 @@ pub enum IdentityPrivateKeyMatch {
     CannotCheck,
 }
 
-/// An identity key of `key_type` whose data is `public_key_data`, for dpp's checks of a private
-/// key against a key and its signing. Only the key type and the data take part in either; the
-/// other fields are placeholders.
 pub(crate) fn identity_key_with_data(
     key_type: KeyType,
     public_key_data: &[u8],
@@ -63,8 +60,6 @@ pub fn identity_private_key_match(
     private_key: &[u8],
     network: Network,
 ) -> IdentityPrivateKeyMatch {
-    // No private key gives a script hash, so a script hash key is never decided, whatever the
-    // size of the bytes offered for it: dpp would refuse a wrong size before the key type.
     if key_type == KeyType::BIP13_SCRIPT_HASH {
         return IdentityPrivateKeyMatch::CannotCheck;
     }

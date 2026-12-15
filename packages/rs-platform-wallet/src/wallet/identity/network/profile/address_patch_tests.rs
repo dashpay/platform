@@ -1,28 +1,26 @@
 use super::*;
-use crate::{PaymentAddressUpdate, ProfileUpdate};
+use crate::{test_support::prelude::*, PaymentAddressUpdate, ProfileUpdate};
+use dpp::{document::DocumentV0, system_data_contracts::load_system_data_contract};
 
-/// A wallet whose SDK fetches `dashpay` as the network's DashPay contract.
-async fn wallet_on_network_with(dashpay: DataContract) -> crate::PlatformWallet {
-    let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+async fn wallet_on_network_with(dashpay: DataContract) -> PlatformWallet {
+    let mut sdk = dash_sdk::Sdk::new_mock();
     sdk.mock()
         .expect_fetch(SystemDataContract::Dashpay.id(), Some(dashpay))
         .await
         .unwrap();
-    let (wm, wallet_id, generation, _) = crate::test_support::funded_wallet_manager(
-        key_wallet::account::StandardAccountType::BIP44Account,
-    )
-    .await;
+    let (wm, wallet_id, generation, _) =
+        crate::test_support::funded_wallet_manager(StandardAccountType::BIP44Account).await;
     let spv = Arc::new(crate::spv::SpvRuntime::new(
         wm.clone(),
         Arc::new(crate::events::PlatformEventManager::new(vec![])),
     ));
-    crate::PlatformWallet::new(
+    PlatformWallet::new(
         Arc::new(sdk),
         wallet_id,
         wm,
         generation,
         Arc::new(tokio::sync::Notify::new()),
-        Arc::new(crate::wallet::persister::NoPlatformPersistence),
+        Arc::new(NoPlatformPersistence),
         Arc::new(crate::broadcaster::SpvBroadcaster::new(spv)),
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
         crate::changeset::DurableCursors::default(),
@@ -31,8 +29,6 @@ async fn wallet_on_network_with(dashpay: DataContract) -> crate::PlatformWallet 
 
 #[tokio::test]
 async fn should_report_no_payment_address_before_the_network_contract_has_them() {
-    use dpp::system_data_contracts::load_system_data_contract;
-    use dpp::version::PlatformVersion;
     let contract = load_system_data_contract(
         SystemDataContract::Dashpay,
         PlatformVersion::get(13).unwrap(),
@@ -41,8 +37,7 @@ async fn should_report_no_payment_address_before_the_network_contract_has_them()
     let wallet = wallet_on_network_with(contract).await;
 
     let support = wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .payment_address_support()
         .await
         .unwrap();
@@ -52,9 +47,6 @@ async fn should_report_no_payment_address_before_the_network_contract_has_them()
 
 #[tokio::test]
 async fn should_report_each_payment_address_the_network_contract_has() {
-    use dpp::system_data_contracts::load_system_data_contract;
-    use dpp::version::PlatformVersion;
-    // Protocol version 14's DashPay contract (v2) is the first with the three fields.
     let contract = load_system_data_contract(
         SystemDataContract::Dashpay,
         PlatformVersion::get(14).unwrap(),
@@ -63,8 +55,7 @@ async fn should_report_each_payment_address_the_network_contract_has() {
     let wallet = wallet_on_network_with(contract).await;
 
     let support = wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .payment_address_support()
         .await
         .unwrap();
@@ -74,7 +65,6 @@ async fn should_report_each_payment_address_the_network_contract_has() {
         ProfilePaymentAddressSupport {
             core: true,
             platform: true,
-            // The shielded address also needs a build that can publish it.
             shielded: cfg!(feature = "shielded"),
         }
     );
@@ -83,7 +73,6 @@ async fn should_report_each_payment_address_the_network_contract_has() {
 #[tokio::test]
 async fn should_allow_removal_without_contract_activation_but_reject_unsupported_set() {
     use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
-    use dpp::version::PlatformVersion;
     let contract = load_system_data_contract(
         SystemDataContract::Dashpay,
         PlatformVersion::get(13).unwrap(),
@@ -98,8 +87,7 @@ async fn should_allow_removal_without_contract_activation_but_reject_unsupported
         ..Default::default()
     };
     wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .validate_payment_address_update(&remove)
         .await
         .unwrap();
@@ -118,8 +106,7 @@ async fn should_allow_removal_without_contract_activation_but_reject_unsupported
         ..Default::default()
     };
     let error = wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .validate_payment_address_update(&mixed)
         .await
         .unwrap_err();
@@ -132,9 +119,6 @@ async fn should_allow_removal_without_contract_activation_but_reject_unsupported
 async fn should_sync_address_only_profile_and_retain_it_in_snapshots() {
     use dash_sdk::drive::query::{OrderClause, WhereClause, WhereOperator};
     use dash_sdk::{platform::DocumentQuery, query_types::Documents};
-    use dpp::document::DocumentV0;
-    use dpp::identity::IdentityV0;
-    use dpp::version::PlatformVersion;
 
     let owner = Identifier::from([0x61; 32]);
     let key = orchard::keys::SpendingKey::from_bytes([42; 32]).unwrap();
@@ -162,7 +146,7 @@ async fn should_sync_address_only_profile_and_retain_it_in_snapshots() {
         ..Default::default()
     });
     let mut sdk = dash_sdk::SdkBuilder::new_mock()
-        .with_network(key_wallet::Network::Testnet)
+        .with_network(Network::Testnet)
         .with_version(PlatformVersion::latest())
         .build()
         .unwrap();
@@ -173,34 +157,26 @@ async fn should_sync_address_only_profile_and_retain_it_in_snapshots() {
         )
         .await
         .unwrap();
-    let (wm, wallet_id, generation, _) = crate::test_support::funded_wallet_manager(
-        key_wallet::account::StandardAccountType::BIP44Account,
-    )
-    .await;
-    let persister: Arc<dyn crate::changeset::PlatformWalletPersistence> =
-        Arc::new(crate::wallet::persister::NoPlatformPersistence);
+    let (wm, wallet_id, generation, _) =
+        crate::test_support::funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let persister: Arc<dyn PlatformWalletPersistence> = Arc::new(NoPlatformPersistence);
     wm.write()
         .await
         .get_wallet_info_mut(&wallet_id)
         .unwrap()
         .identity_manager
         .add_identity(
-            Identity::V0(IdentityV0 {
-                id: owner,
-                public_keys: Default::default(),
-                balance: 0,
-                revision: 0,
-            }),
+            fixtures::identity(owner, Default::default()),
             0,
             wallet_id,
-            &crate::wallet::persister::WalletPersister::new(wallet_id, persister.clone()),
+            &WalletPersister::new(wallet_id, persister.clone()),
         )
         .unwrap();
     let spv = Arc::new(crate::spv::SpvRuntime::new(
         wm.clone(),
         Arc::new(crate::events::PlatformEventManager::new(vec![])),
     ));
-    let wallet = crate::PlatformWallet::new(
+    let wallet = PlatformWallet::new(
         Arc::new(sdk),
         wallet_id,
         wm.clone(),
@@ -211,17 +187,9 @@ async fn should_sync_address_only_profile_and_retain_it_in_snapshots() {
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
         crate::changeset::DurableCursors::default(),
     );
-    assert_eq!(
-        wallet.identity().dashpay().sync_profiles().await.unwrap(),
-        1
-    );
+    assert_eq!(wallet.test_dashpay().sync_profiles().await.unwrap(), 1);
     let manager = wm.read().await;
-    let managed = manager
-        .get_wallet_info(&wallet_id)
-        .unwrap()
-        .identity_manager
-        .managed_identity(&owner)
-        .unwrap();
+    let managed = manager.get_wallet_info(&wallet_id).unwrap().managed(&owner);
     let snapshot = crate::changeset::IdentityEntry::from_managed(managed);
     assert_eq!(
         snapshot.dashpay_profile.unwrap().shielded_address,
@@ -229,20 +197,14 @@ async fn should_sync_address_only_profile_and_retain_it_in_snapshots() {
     );
 }
 
-/// A wallet holding the identity `Identifier::default()` with signing
-/// keys, on a network at `platform_version`: its DashPay contract is that
-/// version's, and the identity's stored profile there has `stored` as its
-/// properties.
 async fn wallet_with_a_stored_profile_on_a_network_at(
-    platform_version: &'static dpp::version::PlatformVersion,
-    stored: std::collections::BTreeMap<String, Value>,
-) -> Arc<crate::PlatformWallet> {
+    platform_version: &'static PlatformVersion,
+    stored: BTreeMap<String, Value>,
+) -> Arc<PlatformWallet> {
     use super::super::signing_key::tests::wallet_with_signing_keys_on;
     use dash_sdk::drive::query::{OrderClause, WhereClause, WhereOperator};
     use dash_sdk::query_types::{Documents, IdentityContractNonceFetcher};
     use dash_sdk::{platform::DocumentQuery, Sdk};
-    use dpp::document::DocumentV0;
-    use dpp::system_data_contracts::load_system_data_contract;
 
     let owner = Identifier::default();
     let contract =
@@ -267,65 +229,49 @@ async fn wallet_with_a_stored_profile_on_a_network_at(
         ..Default::default()
     });
     let mut sdk: Sdk = dash_sdk::SdkBuilder::new_mock()
-        .with_network(key_wallet::Network::Testnet)
+        .with_network(Network::Testnet)
         .with_version(platform_version)
         .build()
         .unwrap();
     sdk.mock()
         .expect_fetch(SystemDataContract::Dashpay.id(), Some(contract.clone()))
         .await
-        .expect("expects the contract read");
+        .unwrap();
     sdk.mock()
         .expect_fetch_many::<Identifier, Document, _, Documents>(
             query,
             Some([(document.id(), Some(document))].into()),
         )
         .await
-        .expect("expects the profile read");
+        .unwrap();
     sdk.mock()
         .expect_fetch(
             (owner, contract.id()),
             Some(IdentityContractNonceFetcher(3)),
         )
         .await
-        .expect("expects the nonce read");
-    wallet_with_signing_keys_on(
-        sdk,
-        Arc::new(crate::wallet::persister::NoPlatformPersistence),
-    )
-    .await
+        .unwrap();
+    wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await
 }
 
-/// The stored profile of an owner who published a P2SH Platform address.
-fn profile_with_an_older_platform_address() -> std::collections::BTreeMap<String, Value> {
+fn profile_with_an_older_platform_address() -> BTreeMap<String, Value> {
     [
         ("displayName".to_string(), Value::Text("Alice".into())),
         (
             "platformPaymentAddress".to_string(),
-            Value::Bytes(dpp::address_funds::PlatformAddress::P2sh([1; 20]).to_bytes()),
+            Value::Bytes(PlatformAddress::P2sh([1; 20]).to_bytes()),
         ),
     ]
     .into()
 }
 
-/// Whether the write went as far as its one broadcast, which the mock
-/// refuses: it was built, passed every check made before signing, and was
-/// signed.
 fn reached_the_broadcast(error: &PlatformWalletError) -> bool {
     format!("{error:?}").contains("BroadcastStateTransitionRequest")
 }
 
-/// On a network whose DashPay is v4 (protocol version 16), a profile
-/// keeps the P2PKH or P2SH Platform address it holds and cannot change
-/// it or publish a new one. The wallet refuses both before anything is
-/// signed, with the rule of the network's contract that refuses them, and
-/// lets the owner send the stored address back, or replace it with a
-/// post-quantum one.
 #[tokio::test]
 async fn should_refuse_a_new_older_platform_address_before_signing_on_a_dashpay_v4_network() {
     use super::super::signing_key::tests::MismatchedStoredKeys;
-    use dpp::address_funds::PlatformAddress;
-    use dpp::version::PlatformVersion;
 
     let owner = Identifier::default();
     let update = |address: PlatformAddress| ProfileUpdate {
@@ -336,7 +282,6 @@ async fn should_refuse_a_new_older_platform_address_before_signing_on_a_dashpay_
     for (changed_to, kept) in [
         (PlatformAddress::P2sh([2; 20]), false),
         (PlatformAddress::P2pkh([1; 20]), false),
-        // The address the profile holds
         (PlatformAddress::P2sh([1; 20]), true),
         (PlatformAddress::P2pqkh([3; 32]), true),
         (PlatformAddress::P2pqsh([3; 32]), true),
@@ -348,8 +293,7 @@ async fn should_refuse_a_new_older_platform_address_before_signing_on_a_dashpay_
         .await;
         let signer = MismatchedStoredKeys::new(&[]);
         let error = wallet
-            .identity()
-            .dashpay()
+            .test_dashpay()
             .update_profile_with_external_signer(&owner, update(changed_to), &signer)
             .await
             .unwrap_err();
@@ -368,7 +312,6 @@ async fn should_refuse_a_new_older_platform_address_before_signing_on_a_dashpay_
         }
     }
 
-    // A new profile has no address to keep.
     for (address, taken) in [
         (PlatformAddress::P2pkh([1; 20]), false),
         (PlatformAddress::P2pqkh([3; 32]), true),
@@ -380,8 +323,7 @@ async fn should_refuse_a_new_older_platform_address_before_signing_on_a_dashpay_
         .await;
         let signer = MismatchedStoredKeys::new(&[]);
         let error = wallet
-            .identity()
-            .dashpay()
+            .test_dashpay()
             .create_profile_with_external_signer(&owner, update(address), &signer)
             .await
             .unwrap_err();
@@ -397,15 +339,9 @@ async fn should_refuse_a_new_older_platform_address_before_signing_on_a_dashpay_
     }
 }
 
-/// This build bundles DashPay v4, and a network still at protocol version
-/// 15 has v3: an owner there changes a P2PKH or P2SH Platform address as
-/// before, and is told that a post-quantum one has no property yet. The
-/// write is judged against the network's contract, not the bundled one.
 #[tokio::test]
 async fn should_change_an_older_platform_address_on_a_network_before_dashpay_v4() {
     use super::super::signing_key::tests::MismatchedStoredKeys;
-    use dpp::address_funds::PlatformAddress;
-    use dpp::version::PlatformVersion;
 
     let owner = Identifier::default();
     let version_15 = PlatformVersion::get(15).unwrap();
@@ -421,8 +357,7 @@ async fn should_change_an_older_platform_address_on_a_network_before_dashpay_v4(
     .await;
     let signer = MismatchedStoredKeys::new(&[]);
     let error = wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .update_profile_with_external_signer(
             &owner,
             update(PlatformAddress::P2pkh([2; 20])),
@@ -440,8 +375,7 @@ async fn should_change_an_older_platform_address_on_a_network_before_dashpay_v4(
     .await;
     let signer = MismatchedStoredKeys::new(&[]);
     let error = wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .update_profile_with_external_signer(
             &owner,
             update(PlatformAddress::P2pqkh([3; 32])),
@@ -458,27 +392,22 @@ async fn should_change_an_older_platform_address_on_a_network_before_dashpay_v4(
     assert!(signer.asked().is_empty());
 }
 
-/// The Platform address of a profile is the post-quantum one when the
-/// profile has it, and a profile whose only property is that address is a
-/// profile, not an absent one.
 #[test]
 fn should_read_the_post_quantum_platform_address_of_a_profile() {
-    use dpp::address_funds::PlatformAddress;
-
     let post_quantum = PlatformAddress::P2pqsh([3; 32]).to_bytes();
     let older = PlatformAddress::P2pkh([1; 20]).to_bytes();
     let properties = |addresses: &[(&str, &Vec<u8>)]| {
         addresses
             .iter()
             .map(|(property, bytes)| (property.to_string(), Value::Bytes((*bytes).clone())))
-            .collect::<std::collections::BTreeMap<String, Value>>()
+            .collect::<BTreeMap<String, Value>>()
     };
 
     let only = cacheable_profile(&properties(&[(
         "postQuantumPlatformPaymentAddress",
         &post_quantum,
     )]))
-    .expect("a profile with a post-quantum address alone is present");
+    .unwrap();
     assert_eq!(only.platform_payment_address, Some(post_quantum.clone()));
 
     let both = profile_from_properties(&properties(&[
@@ -509,7 +438,7 @@ fn should_read_the_post_quantum_platform_address_of_a_profile() {
 
 #[test]
 fn should_ignore_invalid_addresses_without_losing_profile() {
-    let profile = profile_from_properties(&std::collections::BTreeMap::from([
+    let profile = profile_from_properties(&BTreeMap::from([
         ("displayName".into(), Value::Text("Alice".into())),
         ("shieldedAddress".into(), Value::Bytes(vec![255; 43])),
         ("corePaymentAddress".into(), Value::Bytes(vec![255; 21])),
@@ -522,15 +451,11 @@ fn should_ignore_invalid_addresses_without_losing_profile() {
 #[cfg(feature = "shielded")]
 #[test]
 fn should_accept_external_addresses_with_nondefault_diversifiers() {
-    let keys = crate::wallet::shielded::OrchardKeySet::from_seed(
-        &[9; 64],
-        key_wallet::Network::Testnet,
-        7,
-    )
-    .unwrap();
+    let keys =
+        crate::wallet::shielded::OrchardKeySet::from_seed(&[9; 64], Network::Testnet, 7).unwrap();
     let raw = keys.address_at(19).to_raw_address_bytes();
     assert_ne!(raw, keys.default_address.to_raw_address_bytes());
-    let profile = profile_from_properties(&std::collections::BTreeMap::from([(
+    let profile = profile_from_properties(&BTreeMap::from([(
         "shieldedAddress".into(),
         Value::Bytes(raw.to_vec()),
     )]));

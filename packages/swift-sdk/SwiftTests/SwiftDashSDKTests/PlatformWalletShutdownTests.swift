@@ -327,7 +327,7 @@ final class PlatformWalletShutdownTests: XCTestCase {
             destroy: base.destroy)
         let manager = PlatformWalletManager.makeForTesting(handle: 79, calls: calls)
         let resolver = MnemonicResolver()
-        let signer = KeychainSigner(modelContainer: try DashModelContainer.createInMemory())
+        let signer = KeychainSigner(modelContainer: try DashModelContainer.createInMemory(), network: .testnet)
         let malformedWallet = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: Data())
         // Malformed IDs ensure the baseline fails on parameter validation
         // instead of entering native spending code with this test's fake handle.

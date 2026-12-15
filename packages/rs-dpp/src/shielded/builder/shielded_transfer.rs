@@ -8,10 +8,12 @@ use crate::fee::Credits;
 use crate::shielded::compute_minimum_shielded_fee;
 use crate::state_transition::shielded_transfer_transition::methods::ShieldedTransferTransitionMethodsV0;
 use crate::state_transition::shielded_transfer_transition::ShieldedTransferTransition;
+use crate::state_transition::split_form::RawStateTransition;
 use crate::state_transition::StateTransition;
 use crate::ProtocolError;
 use platform_version::version::PlatformVersion;
 
+use super::split_form::{prove_and_sign_split, single_bundle, UnprovenBundle};
 use super::{prove_and_sign_bundle, serialize_authorized_bundle, OrchardProver, SpendableNote};
 
 /// Builds a ShieldedTransfer state transition (shielded pool -> shielded pool).
@@ -52,6 +54,96 @@ pub fn build_shielded_transfer_transition<P: OrchardProver>(
     memo: [u8; 36],
     platform_version: &PlatformVersion,
 ) -> Result<(StateTransition, Credits), ProtocolError> {
+    let (builder, fee) = transfer_builder(
+        spends,
+        recipient,
+        transfer_amount,
+        change_address,
+        fvk,
+        anchor,
+        memo,
+        platform_version,
+    )?;
+
+    // ShieldedTransfer has no extra_data in sighash
+    let bundle = prove_and_sign_bundle(builder, prover, std::slice::from_ref(ask), &[])?;
+    let sb = serialize_authorized_bundle(&bundle);
+
+    // value_balance = fee (the amount leaving the shielded pool as fee)
+    let state_transition = ShieldedTransferTransition::try_from_bundle(
+        sb.actions,
+        sb.value_balance as u64,
+        sb.anchor,
+        sb.proof,
+        sb.binding_signature,
+        platform_version,
+    )?;
+    Ok((state_transition, fee))
+}
+
+/// Builds the split form of a ShieldedTransfer: the transaction and its witness, with the
+/// bundle signed over its split sighash ([`split_bundle_sighash`] of bundle index 0). The
+/// parameters, the outputs and the fee are those of [`build_shielded_transfer_transition`].
+/// Returns the pair together with the fee that was applied. The split form must be available at
+/// `platform_version`; that is checked before proving.
+///
+/// [`split_bundle_sighash`]: crate::shielded::split_bundle_sighash
+#[allow(clippy::too_many_arguments)]
+pub fn build_split_shielded_transfer_transition<P: OrchardProver>(
+    spends: Vec<SpendableNote>,
+    recipient: &OrchardAddress,
+    transfer_amount: u64,
+    change_address: &OrchardAddress,
+    fvk: &FullViewingKey,
+    ask: &SpendAuthorizingKey,
+    anchor: Anchor,
+    prover: &P,
+    memo: [u8; 36],
+    platform_version: &PlatformVersion,
+) -> Result<(RawStateTransition, Credits), ProtocolError> {
+    let (builder, fee) = transfer_builder(
+        spends,
+        recipient,
+        transfer_amount,
+        change_address,
+        fvk,
+        anchor,
+        memo,
+        platform_version,
+    )?;
+    let bundle = UnprovenBundle::build(builder, std::slice::from_ref(ask))?;
+    let raw = prove_and_sign_split(
+        vec![bundle],
+        prover,
+        |bundles| {
+            let sb = single_bundle(bundles)?;
+            ShieldedTransferTransition::try_from_bundle(
+                sb.actions,
+                sb.value_balance as u64,
+                sb.anchor,
+                sb.proof,
+                sb.binding_signature,
+                platform_version,
+            )
+        },
+        platform_version,
+    )?;
+    Ok((raw, fee))
+}
+
+/// The Orchard builder of a shielded transfer and its fee: spends `spends`, pays
+/// `transfer_amount` to `recipient` and returns the change, after the fee, to `change_address`.
+#[allow(clippy::too_many_arguments)]
+fn transfer_builder(
+    spends: Vec<SpendableNote>,
+    recipient: &OrchardAddress,
+    transfer_amount: u64,
+    change_address: &OrchardAddress,
+    fvk: &FullViewingKey,
+    anchor: Anchor,
+    memo: [u8; 36],
+    platform_version: &PlatformVersion,
+) -> Result<(Builder<DashMemo>, Credits), ProtocolError> {
     let total_spent: u64 = spends.iter().map(|s| s.note.value().inner()).sum();
 
     // Conservative action count: at least (spends, 2) since we always have
@@ -118,20 +210,7 @@ pub fn build_shielded_transfer_transition<P: OrchardProver>(
             })?;
     }
 
-    // ShieldedTransfer has no extra_data in sighash
-    let bundle = prove_and_sign_bundle(builder, prover, std::slice::from_ref(ask), &[])?;
-    let sb = serialize_authorized_bundle(&bundle);
-
-    // value_balance = fee (the amount leaving the shielded pool as fee)
-    let state_transition = ShieldedTransferTransition::try_from_bundle(
-        sb.actions,
-        sb.value_balance as u64,
-        sb.anchor,
-        sb.proof,
-        sb.binding_signature,
-        platform_version,
-    )?;
-    Ok((state_transition, fee))
+    Ok((builder, fee))
 }
 
 #[cfg(test)]

@@ -1,4 +1,7 @@
 use super::*;
+use crate::execution::validation::state_transition::authorization::batch_shielded_bundle_tests::{
+    assert_batch_authorization, assert_batch_outcome, assert_changed_group_actions,
+};
 use drive::util::grove_operations::DirectQueryType;
 
 mod claim_to_pool;
@@ -578,6 +581,7 @@ mod token_shielded_pool_tests {
         .await
         .expect("token shield transition");
 
+        assert_batch_authorization(&platform, &shield, &signer, &key).await;
         let result = process(&platform, &shield);
         assert_matches!(
             result.execution_results().as_slice(),
@@ -658,6 +662,7 @@ mod token_shielded_pool_tests {
         .expect("token unshield transition");
 
         assert_check_tx_accepts(&platform, &unshield);
+        assert_batch_authorization(&platform, &unshield, &signer, &key).await;
         let result = process(&platform, &unshield);
         assert_matches!(
             result.execution_results().as_slice(),
@@ -737,6 +742,7 @@ mod token_shielded_pool_tests {
         .expect("token shielded transfer transition");
 
         assert_check_tx_accepts(&platform, &transfer);
+        assert_batch_authorization(&platform, &transfer, &signer, &key).await;
         let result = process(&platform, &transfer);
         assert_matches!(
             result.execution_results().as_slice(),
@@ -1995,6 +2001,7 @@ mod token_pool_mint_burn_claim_purchase_tests {
         // reached for the wrong tag there would drop every honest transition of this kind
         // at admission while block-level tests stayed green.
         assert_check_tx_accepts(&platform, &mint);
+        assert_batch_authorization(&platform, &mint, &signer, &key).await;
         let result = process(&platform, &mint);
         assert_matches!(
             result.execution_results().as_slice(),
@@ -2266,6 +2273,7 @@ mod token_pool_mint_burn_claim_purchase_tests {
         .expect("token burn from pool transition");
 
         assert_check_tx_accepts(&platform, &burn);
+        assert_batch_authorization(&platform, &burn, &signer, &key).await;
         let result = process(&platform, &burn);
         assert_matches!(
             result.execution_results().as_slice(),
@@ -2418,6 +2426,7 @@ mod token_pool_mint_burn_claim_purchase_tests {
         .await
         .expect("token burn from pool proposal");
         assert_check_tx_accepts(&platform, &proposal);
+        assert_batch_authorization(&platform, &proposal, &proposer_signer, &proposer_key).await;
         let result = process(&platform, &proposal);
         assert_matches!(
             result.execution_results().as_slice(),
@@ -2485,6 +2494,7 @@ mod token_pool_mint_burn_claim_purchase_tests {
         )
         .await
         .expect("token burn from pool confirmation with a substituted bundle");
+        assert_batch_outcome(&platform, &substituted, Some(40804));
         let result = process(&platform, &substituted);
         assert_matches!(
             result.execution_results().as_slice(),
@@ -2541,6 +2551,7 @@ mod token_pool_mint_burn_claim_purchase_tests {
         )
         .await
         .expect("confirmation with an invalid binding signature");
+        assert_batch_outcome(&platform, &corrupted, Some(40902));
         assert!(corrupted
             .validate_shielded_proof(platform_version)
             .expect("stateless proof check")
@@ -2569,6 +2580,10 @@ mod token_pool_mint_burn_claim_purchase_tests {
             }]
         );
         drop(transaction);
+        assert_batch_authorization(&platform, &confirmation, &confirmer_signer, &confirmer_key)
+            .await;
+        assert_changed_group_actions(&platform, &confirmation, &confirmer_signer, &confirmer_key)
+            .await;
         let result = process(&platform, &confirmation);
         assert_matches!(
             result.execution_results().as_slice(),
@@ -3565,6 +3580,7 @@ mod token_pool_mint_burn_claim_purchase_tests {
         // reached for the wrong tag there would drop every honest transition of this kind
         // at admission while block-level tests stayed green.
         assert_check_tx_accepts(&platform, &purchase);
+        assert_batch_authorization(&platform, &purchase, &signer, &key).await;
         let result = process(&platform, &purchase);
         assert_matches!(
             result.execution_results().as_slice(),
@@ -3687,10 +3703,15 @@ mod document_shielded_token_payment_tests {
     use dpp::data_contract::accessors::v0::DataContractV0Setters;
     use dpp::data_contract::accessors::v1::DataContractV1Setters;
     use dpp::data_contract::associated_token::token_configuration::accessors::v1::TokenConfigurationV1Setters;
+    use dpp::data_contract::config::moderation::{
+        ContractModerationConfig, ContractModerationReason, ContractModerators,
+    };
     use dpp::data_contract::document_type::DocumentTypeRef;
     use dpp::data_contract::DataContract;
     use dpp::document::{Document, DocumentV0Getters};
     use dpp::identity::accessors::IdentityGettersV0;
+    use dpp::identity::identity_nonce::IDENTITY_NONCE_VALUE_FILTER;
+    use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
     use dpp::identity::{Identity, IdentityPublicKey};
     use dpp::prelude::IdentityNonce;
     use dpp::shielded::{
@@ -3699,6 +3720,10 @@ mod document_shielded_token_payment_tests {
     };
     use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
     use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
+    use dpp::state_transition::contract_user_moderation_transition::methods::ContractUserModerationTransitionMethodsV0;
+    use dpp::state_transition::contract_user_moderation_transition::{
+        ContractUserModerationAction, ContractUserModerationTransition,
+    };
     use dpp::tokens::calculate_token_id;
     use dpp::tokens::gas_fees_paid_by::GasFeesPaidBy;
     use dpp::tokens::token_payment_info::v1::{TokenPaymentInfoV1, TokenShieldedPayment};
@@ -3922,6 +3947,7 @@ mod document_shielded_token_payment_tests {
         .expect("document create transition");
 
         assert_check_tx_accepts(&platform, &transition);
+        assert_batch_authorization(&platform, &transition, &signer, &key).await;
         let result = process(&platform, &transition);
         assert_matches!(
             result.execution_results().as_slice(),
@@ -4247,6 +4273,94 @@ mod document_shielded_token_payment_tests {
     }
 
     #[tokio::test]
+    async fn should_charge_only_the_moderation_refusal_before_batch_bundle_authorization() {
+        let version = PlatformVersion::latest();
+        let mut platform = platform_with_latest_version();
+        let (owner, owner_signer, owner_key) =
+            setup_identity(&mut platform, 9381, dash_to_credits!(1.0));
+        let (writer, signer, key) = setup_identity(&mut platform, 9382, dash_to_credits!(1.0));
+        let contract_id = DataContract::generate_data_contract_id_v0(owner.id(), 1);
+        let contract = setup_contract(
+            &platform.drive,
+            "tests/supporting_files/contract/crypto-card-game/crypto-card-game-in-game-currency-burn-tokens.json",
+            Some(contract_id.to_buffer()),
+            Some(owner.id().to_buffer()),
+            Some(|contract: &mut DataContract| {
+                contract.set_config(contract.config().clone().with_moderation(Some(ContractModerationConfig {
+                    banlist: true, suspensions: false, warnings: false, moderators: ContractModerators::ContractOwner,
+                })));
+                contract.tokens_mut().unwrap().get_mut(&0).unwrap().set_has_shielded_pool(true);
+            }),
+            None,
+            Some(version),
+        );
+        let ban = ContractUserModerationTransition::try_from_identity_with_signer(
+            &owner,
+            &owner_key.id(),
+            contract.id(),
+            ContractUserModerationAction::Ban {
+                identity_id: writer.id(),
+                reason: ContractModerationReason::from_text("spam"),
+            },
+            1,
+            0,
+            &owner_signer,
+            version,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_matches!(
+            process(&platform, &ban).execution_results().as_slice(),
+            [StateTransitionExecutionResult::SuccessfulExecution { .. }]
+        );
+        let card = contract.document_type_for_name("card").unwrap();
+        let (document, entropy) = random_card(
+            &mut StdRng::seed_from_u64(9383),
+            card,
+            writer.id(),
+            1,
+            version,
+        );
+        // A proof that cannot verify must not displace the earlier moderation refusal.
+        let transition = BatchTransition::new_document_creation_transition_from_document(
+            document,
+            card,
+            entropy.0,
+            &key,
+            1,
+            0,
+            Some(payment_info(shielded_payment(dummy_bundle(), CARD_COST))),
+            &signer,
+            version,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_batch_outcome(&platform, &transition, Some(41107));
+        let result = process(&platform, &transition);
+        assert_matches!(
+            result.execution_results().as_slice(),
+            [StateTransitionExecutionResult::PaidConsensusError {
+                error: ConsensusError::StateError(StateError::ContractUserBannedError(_)),
+                ..
+            }]
+        );
+        let nonce = platform
+            .drive
+            .fetch_identity_contract_nonce(
+                writer.id().to_buffer(),
+                contract.id().to_buffer(),
+                true,
+                None,
+                version,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(nonce & IDENTITY_NONCE_VALUE_FILTER, 1);
+    }
+
+    #[tokio::test]
     async fn test_document_creation_shielded_payment_must_match_the_token_cost() {
         let platform_version = PlatformVersion::latest();
         let mut platform = platform_with_latest_version();
@@ -4308,6 +4422,7 @@ mod document_shielded_token_payment_tests {
         .await
         .expect("document create transition");
 
+        assert_batch_outcome(&platform, &transition, Some(40724));
         let result = process(&platform, &transition);
         assert_matches!(
             result.execution_results().as_slice(),
@@ -6182,6 +6297,7 @@ mod token_pool_outputs_only_copy_tests {
         .await
         .expect("client-built token mint to pool proposal");
         assert_check_tx_accepts(&platform, &proposal);
+        assert_batch_authorization(&platform, &proposal, &proposer_signer, &proposer_key).await;
         assert_matches!(
             process(&platform, &proposal).execution_results().as_slice(),
             [StateTransitionExecutionResult::SuccessfulExecution { .. }]
@@ -6229,6 +6345,10 @@ mod token_pool_outputs_only_copy_tests {
         .await
         .expect("token mint to pool confirmation");
         assert_check_tx_accepts(&platform, &confirmation);
+        assert_batch_authorization(&platform, &confirmation, &confirmer_signer, &confirmer_key)
+            .await;
+        assert_changed_group_actions(&platform, &confirmation, &confirmer_signer, &confirmer_key)
+            .await;
         assert_matches!(
             process(&platform, &confirmation)
                 .execution_results()
