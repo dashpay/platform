@@ -3,8 +3,9 @@ import SwiftDashSDK
 @testable import SwiftExampleApp
 
 /// What the create-identity, claim and reclaim flows compute around the new
-/// identity's keys, which Rust decides: the key id the DashPay pair starts at,
-/// and the Core-funded amount the create screen fills in from Rust's minimum.
+/// identity's keys, which Rust decides: whether the classical DashPay pair is
+/// added, the key id it starts at, and the Core-funded amount the create
+/// screen fills in from Rust's minimum.
 final class IdentityRegistrationKeyPlanTests: XCTestCase {
 
     private func ownKeys(_ count: Int) -> [ManagedPlatformWallet.IdentityPubkey] {
@@ -17,6 +18,16 @@ final class IdentityRegistrationKeyPlanTests: XCTestCase {
                 pubkeyBytes: Data(repeating: UInt8(keyId), count: 1952)
             )
         }
+    }
+
+    /// The classical DashPay pair is added only where Rust says the network
+    /// takes it and the user chose it: never where the network does not
+    /// take it, whatever the user chose.
+    func testTheDashPayPairIsAddedOnlyWhereTheNetworkTakesItAndTheUserChoseIt() {
+        XCTAssertTrue(IdentityRegistrationKeys.registersClassicalDashPayPair(networkTakesIt: true, userChoseIt: true))
+        XCTAssertFalse(IdentityRegistrationKeys.registersClassicalDashPayPair(networkTakesIt: true, userChoseIt: false))
+        XCTAssertFalse(IdentityRegistrationKeys.registersClassicalDashPayPair(networkTakesIt: false, userChoseIt: true))
+        XCTAssertFalse(IdentityRegistrationKeys.registersClassicalDashPayPair(networkTakesIt: false, userChoseIt: false))
     }
 
     /// The DashPay pair takes the key ids right after the identity's own
