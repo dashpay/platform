@@ -1,31 +1,24 @@
 use super::*;
-use std::collections::BTreeSet;
+use crate::test_support::prelude::*;
 
-use dpp::address_funds::{AddressPublicKey, PlatformAddress};
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+use dpp::address_funds::AddressPublicKey;
 use key_wallet::{Mnemonic, Wallet};
 use zeroize::Zeroizing;
 
-// key-wallet's `derivation_hardened` test mnemonic
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
 fn seed() -> Zeroizing<[u8; 64]> {
-    Mnemonic::from_phrase(MNEMONIC)
-        .expect("valid mnemonic")
-        .to_seed("")
+    Mnemonic::from_phrase(MNEMONIC).unwrap().to_seed("")
 }
 
 fn first_slot() -> P2pqkhAddressSlot {
     P2pqkhAddressBranch::new(0, DEFAULT_P2PQKH_KEY_TYPE).slot(0)
 }
 
-/// The address dpp pins for this mnemonic
-/// (`address_funds::hardened_derivation::tests::should_keep_the_first_address_of_a_mnemonic`).
 #[test]
 fn should_derive_the_address_dpp_pins_for_a_mnemonic() {
-    let key = derive_p2pqkh_address_key_from_seed(&seed(), Network::Testnet, first_slot())
-        .expect("derives");
+    let key = derive_p2pqkh_address_key_from_seed(&seed(), Network::Testnet, first_slot()).unwrap();
     assert_eq!(
         hex::encode(key.public_key.hash()),
         "d95bdf5e780ea9607d2ca93bdeb74b348c2dd029117f45ae91e44476db446d45"
@@ -36,13 +29,11 @@ fn should_derive_the_address_dpp_pins_for_a_mnemonic() {
     );
     assert_eq!(key.path, "m/9'/1'/17'/0'/0'/5'/0'");
     assert_eq!(
-        derive_p2pqkh_address_from_seed(&seed(), Network::Testnet, first_slot()).expect("derives"),
+        derive_p2pqkh_address_from_seed(&seed(), Network::Testnet, first_slot()).unwrap(),
         key.public_key.hash()
     );
-    // The private key is the one the address is spent with.
     assert_eq!(
-        AddressPublicKey::from_private_key(DEFAULT_P2PQKH_KEY_TYPE, &key.private_key)
-            .expect("a public key"),
+        AddressPublicKey::from_private_key(DEFAULT_P2PQKH_KEY_TYPE, &key.private_key).unwrap(),
         key.public_key
     );
 }
@@ -55,18 +46,14 @@ fn should_refuse_a_key_type_an_address_may_not_use() {
         KeyType::ECDSA_P384,
     ] {
         let slot = P2pqkhAddressBranch::new(0, key_type).slot(0);
-        assert!(
-            matches!(
-                derive_p2pqkh_address_from_seed(&seed(), Network::Testnet, slot),
-                Err(PlatformWalletError::KeyDerivation(_))
-            ),
+        assert_matches!(
+            derive_p2pqkh_address_from_seed(&seed(), Network::Testnet, slot),
+            Err(PlatformWalletError::KeyDerivation(_)),
             "{key_type}"
         );
     }
 }
 
-/// Every key type an address may use has its own branch of addresses, the composite
-/// ML-DSA-65 with ECDSA P-384 key included.
 #[test]
 fn should_derive_an_address_of_every_key_type_an_address_may_use() {
     let mut hashes = BTreeSet::new();
@@ -83,38 +70,33 @@ fn should_derive_an_address_of_every_key_type_an_address_may_use() {
     }
 }
 
-/// The wallet makes its branches in the SDK's key class, and a slot recorded in another
-/// key class (one a store gave back) is derived in that class, at its own path, so the
-/// wallet still signs for an address it holds there.
 #[test]
 fn should_derive_a_slot_in_the_key_class_it_was_recorded_in() {
     assert_eq!(first_slot().branch.key_class, P2PQKH_KEY_CLASS);
-    let first = derive_p2pqkh_address_key_from_seed(&seed(), Network::Testnet, first_slot())
-        .expect("derives");
+    let first =
+        derive_p2pqkh_address_key_from_seed(&seed(), Network::Testnet, first_slot()).unwrap();
     let mut slot = first_slot();
     slot.branch.key_class = P2PQKH_KEY_CLASS + 1;
-    let other =
-        derive_p2pqkh_address_key_from_seed(&seed(), Network::Testnet, slot).expect("derives");
+    let other = derive_p2pqkh_address_key_from_seed(&seed(), Network::Testnet, slot).unwrap();
     assert_eq!(other.path, "m/9'/1'/17'/0'/1'/5'/0'");
     assert_ne!(other.public_key.hash(), first.public_key.hash());
     assert_eq!(
         other.public_key,
-        AddressPublicKey::from_private_key(DEFAULT_P2PQKH_KEY_TYPE, &other.private_key)
-            .expect("a public key")
+        AddressPublicKey::from_private_key(DEFAULT_P2PQKH_KEY_TYPE, &other.private_key).unwrap()
     );
 }
 
 #[test]
 fn should_tell_the_seed_of_an_account_from_another_seed() {
     let network = Network::Testnet;
-    let wallet = Wallet::from_seed_bytes(*seed(), network, WalletAccountCreationOptions::Default)
-        .expect("a wallet");
+    let wallet =
+        Wallet::from_seed_bytes(*seed(), network, WalletAccountCreationOptions::Default).unwrap();
     let (key, account) = wallet
         .accounts
         .platform_payment_accounts
         .iter()
         .next()
-        .expect("the default wallet has a platform payment account");
+        .unwrap();
     let owns = |seed: &[u8; 64]| {
         seed_derives_platform_payment_account(
             seed,
@@ -123,14 +105,12 @@ fn should_tell_the_seed_of_an_account_from_another_seed() {
             key.key_class.get(),
             &account.account_xpub,
         )
-        .expect("derives the account key")
+        .unwrap()
     };
     assert!(owns(&seed()));
     let mut other = *seed();
     other[0] ^= 1;
     assert!(!owns(&other));
-    // A stored key reads back with the network its prefix names, which for a devnet key
-    // is testnet: the label is not part of what is compared.
     let mut relabeled = account.account_xpub;
     relabeled.network = Network::Devnet;
     assert_ne!(relabeled, account.account_xpub);
@@ -141,7 +121,7 @@ fn should_tell_the_seed_of_an_account_from_another_seed() {
         key.key_class.get(),
         &account.account_xpub,
     )
-    .expect("derives the account key"));
+    .unwrap());
     assert!(seed_derives_platform_payment_account(
         &seed(),
         network,
@@ -149,9 +129,8 @@ fn should_tell_the_seed_of_an_account_from_another_seed() {
         key.key_class.get(),
         &relabeled,
     )
-    .expect("derives the account key"));
+    .unwrap());
 
-    // The same seed on another network derives another account key.
     assert!(!seed_derives_platform_payment_account(
         &seed(),
         Network::Mainnet,
@@ -159,5 +138,5 @@ fn should_tell_the_seed_of_an_account_from_another_seed() {
         key.key_class.get(),
         &account.account_xpub,
     )
-    .expect("derives the account key"));
+    .unwrap());
 }

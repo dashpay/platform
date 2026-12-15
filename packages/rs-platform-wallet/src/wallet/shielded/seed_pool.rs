@@ -1,32 +1,4 @@
 //! Orchestrated batch seeding of the shielded pool's anonymity set.
-//!
-//! Dash Platform's shielded pool enforces a 250-note anonymity-set
-//! minimum on every *outgoing* shielded transition (transfer / unshield
-//! / withdrawal / identity-create-from-pool): `validate_minimum_pool_notes`
-//! in rs-drive-abci rejects them with "pool has N notes but minimum 250
-//! required". After a devnet reset *without* the `DRIVE_SHIELDED_SNAPSHOT`
-//! genesis ingest, the pool starts empty and the whole shielded feature
-//! set is unusable until enough notes exist.
-//!
-//! This module seeds the pool from the example app in one user action:
-//! it submits a series of `ShieldFromAssetLock` (Type 18) transitions,
-//! each carrying one real note to the wallet's own default shielded
-//! address plus **zero-value anonymity-set filler** outputs
-//! (`dummy_outputs`). Each batch publishes as many Orchard actions as one
-//! transition carries at the network's protocol version: the 16 of the
-//! consensus cap (`max_shielded_transition_actions`) from protocol version
-//! 16, and before it the 6 that fit the 20 KiB transaction-size limit; see
-//! [`max_actions_per_batch`]. Inbound transitions (Type 15 Shield, Type
-//! 18 ShieldFromAssetLock) are NOT subject to the 250-note minimum, so
-//! seeding runs against an empty pool.
-//!
-//! ## Why this is a devnet/testnet-only utility
-//!
-//! Seeding burns real asset-lock value (one L1 lock + the per-action
-//! shielded fee per batch) purely to inflate the note count. It is a
-//! development/testing convenience; the mainnet pool is seeded at genesis
-//! via `DRIVE_SHIELDED_SNAPSHOT`. [`shielded_seed_pool_notes`] therefore
-//! hard-errors on `Network::Mainnet`.
 
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::types::shielded::fetch_shielded_notes_count;
@@ -41,14 +13,6 @@ use crate::wallet::shielded::CachedOrchardProver;
 use crate::wallet::PlatformWallet;
 use crate::PlatformWalletError;
 
-/// Maximum Orchard actions per seeding batch: the most actions one shielded transition carries
-/// on `platform_version`. Through protocol version 15 that is bounded by the transition size
-/// limit (`system_limits.max_state_transition_size`, 20,480 bytes there) and not by the
-/// consensus action cap, because the Halo 2 proof grows with the action count; from protocol
-/// version 16 the limit is 65,535 bytes and the cap is the bound. See
-/// [`max_shielded_actions_per_transition`] for the measured sizes. Where the size binds, a lock
-/// whose InstantSend proof is large (many funding inputs) carries a smaller batch, sized once
-/// its proof is known (`shielded_fund_from_asset_lock`).
 fn max_actions_per_batch(platform_version: &PlatformVersion) -> u64 {
     u64::from(max_shielded_actions_per_transition(platform_version))
 }
@@ -57,21 +21,10 @@ fn max_actions_per_batch(platform_version: &PlatformVersion) -> u64 {
 /// anonymity-set minimum the seeding exists to satisfy.
 pub const DEFAULT_SEED_POOL_TARGET_NOTES: u64 = 250;
 
-/// Value (in credits) of the single *real* note each batch shields to the
-/// wallet's own default address. Kept small — the point of seeding is the
-/// note count, not the balance — but non-zero so the real output is a
-/// spendable, recoverable note for the seeding wallet (the fillers are
-/// zero-value and unrecoverable).
 const REAL_NOTE_VALUE_CREDITS: u64 = 1_000_000;
 
-/// Attempts per batch before a `FinalityTimeout` is treated as fatal.
-/// Each retry pauses [`SEED_BATCH_RETRY_PAUSE`] first, long enough for a
-/// core block to confirm the chained asset-lock change outputs that
-/// caused the IS/CL proofs to stall (observed around ~25-30 rapid
-/// back-to-back batches, core's unconfirmed-ancestor depth limit).
 const SEED_BATCH_FINALITY_RETRIES: u32 = 3;
 
-/// Pause before retrying a batch whose finality proof timed out.
 const SEED_BATCH_RETRY_PAUSE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Progress update emitted once per batch (before and after submission).
@@ -80,8 +33,7 @@ pub struct SeedPoolProgress {
     /// 0-based index of the batch about to run / just completed.
     pub batch_index: u64,
     /// Estimated total number of batches needed to reach `target` from
-    /// the count observed when the operation started. An estimate only —
-    /// concurrent activity on the pool can shift the real count.
+    /// the count observed when the operation started.
     pub batches_total_estimate: u64,
     /// Pool note count observed at this checkpoint.
     pub pool_notes_now: u64,
@@ -102,10 +54,9 @@ pub struct SeedPoolOutcome {
 }
 
 impl PlatformWallet {
-    /// Seed the shielded pool up to `target_total_notes` by submitting a
-    /// series of `ShieldFromAssetLock` (Type 18) batches, each adding up
-    /// to [`max_actions_per_batch`] notes (1 real, the others zero-value
-    /// anonymity-set fillers).
+    /// Seed the shielded pool up to `target_total_notes` by submitting a series of
+    /// `ShieldFromAssetLock` (Type 18) batches, each adding up to [`max_actions_per_batch`] notes
+    /// (1 real, the others zero-value anonymity-set fillers).
     ///
     /// Devnet/testnet-only: hard-errors on `Network::Mainnet` (the mainnet
     /// pool is seeded at genesis via `DRIVE_SHIELDED_SNAPSHOT`).
@@ -131,10 +82,9 @@ impl PlatformWallet {
     /// * `settings` — optional `PutSettings` forwarded to each batch's
     ///   broadcast.
     ///
-    /// Batches run **serially**: each waits for proven execution (the
-    /// same `broadcast_and_wait` the single-note fund flow uses) before
-    /// the next starts. A batch failure aborts the run and returns the
-    /// error; notes from already-completed batches stay in the pool.
+    /// Batches run **serially**: each waits for proven execution (the same `broadcast_and_wait` the
+    /// single-note fund flow uses) before the next starts. A batch failure aborts the run and
+    /// returns the error; notes from already-completed batches stay in the pool.
     #[cfg(feature = "shielded")]
     #[allow(clippy::too_many_arguments)]
     pub async fn shielded_seed_pool_notes<AS, F>(
@@ -152,9 +102,6 @@ impl PlatformWallet {
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
         F: Fn(SeedPoolProgress) + Send + Sync,
     {
-        // HARD GATE: this is a devnet/testnet seeding utility. The mainnet
-        // pool is seeded at genesis (DRIVE_SHIELDED_SNAPSHOT); seeding it
-        // from a client would burn real value to no purpose.
         if self.network() == key_wallet::Network::Mainnet {
             return Err(seed_refusal(
                 PlatformWalletError::ShieldedBuildError(
@@ -167,8 +114,6 @@ impl PlatformWallet {
             ));
         }
 
-        // The wallet must own this id and have its shielded sub-wallet
-        // bound, or there's no default address to send the real notes to.
         if self.wallet_id() != *wallet_id {
             return Err(seed_refusal(
                 PlatformWalletError::ShieldedBuildError(format!(
@@ -179,8 +124,6 @@ impl PlatformWallet {
                 false,
             ));
         }
-        // Snapshot the starting count so the batch-total estimate is
-        // stable for the whole run.
         let sdk = self.sdk_arc();
         let start_notes = fetch_shielded_notes_count(&sdk).await.map_err(|e| {
             seed_refusal(
@@ -195,7 +138,6 @@ impl PlatformWallet {
         let batches_total_estimate =
             estimate_batches(start_notes, target_total_notes, max_batch_actions);
 
-        // Already satisfied — nothing to do.
         if start_notes >= target_total_notes {
             let outcome = SeedPoolOutcome {
                 final_pool_notes: start_notes,
@@ -211,16 +153,11 @@ impl PlatformWallet {
             return Ok(outcome);
         }
 
-        // Resolved only once seeding is actually needed, so the
-        // already-satisfied no-op path above works even when the
-        // shielded sub-wallet isn't bound.
         let recipient = self
             .seed_pool_recipient(account)
             .await
             .map_err(|e| seed_refusal(e, false))?;
 
-        // One prover handle for the whole run (zero-sized; shares the
-        // process-global cached proving key).
         let prover: &'static CachedOrchardProver = &CachedOrchardProver;
 
         let mut pool_notes_now = start_notes;
@@ -229,12 +166,7 @@ impl PlatformWallet {
         while pool_notes_now < target_total_notes {
             let remaining = target_total_notes - pool_notes_now;
 
-            // Notes this batch adds: 1 real + `dummy_outputs` fillers,
-            // capped at the per-transition action limit. On the final
-            // stretch, only add as many as still needed.
             let notes_this_batch = std::cmp::min(remaining, max_batch_actions).max(1) as usize;
-            // `notes_this_batch` includes the real note; the rest are
-            // fillers. (`max(1, ..)` above guarantees `>= 1`.)
             let dummy_outputs = notes_this_batch - 1;
 
             progress(SeedPoolProgress {
@@ -244,12 +176,6 @@ impl PlatformWallet {
                 target: target_total_notes,
             });
 
-            // Size the per-batch asset lock: pool_fee (priced from the
-            // SAME on-wire action count consensus charges) + the real
-            // note's value. `shielded_fund_from_asset_lock` re-derives
-            // `shield_amount = lock_value − pool_fee` internally, so the
-            // real note lands at ~REAL_NOTE_VALUE_CREDITS and the surplus
-            // is structurally zero.
             let num_actions = shield_from_asset_lock_num_actions(dummy_outputs);
             let pool_fee = Self::shield_from_asset_lock_pool_fee(num_actions, self.sdk.version())
                 .map_err(|e| seed_refusal(e, batches_submitted > 0))?;
@@ -265,7 +191,6 @@ impl PlatformWallet {
                 })?;
             let amount_duffs = lock_credits.div_ceil(CREDITS_PER_DUFF);
 
-            // Retries a finality timeout by resuming the batch's own lock.
             fund_seed_batch(
                 batches_submitted,
                 AssetLockFunding::FromWalletBalance {
@@ -283,8 +208,6 @@ impl PlatformWallet {
                         None,
                         dummy_outputs,
                         settings,
-                        // Bounded: a ChainLock timeout here is the deliberate
-                        // unconfirmed-ancestor pacing signal the batch retries on.
                         Some(CL_FALLBACK_TIMEOUT),
                         None,
                     )
@@ -294,10 +217,6 @@ impl PlatformWallet {
 
             batches_submitted += 1;
 
-            // Re-poll the on-chain count: this is the authoritative loop
-            // condition (the proven batch's notes are now committed) and
-            // the number the host shows. A poll failure here is fatal —
-            // we can't tell whether to keep going.
             pool_notes_now = fetch_shielded_notes_count(&sdk).await.map_err(|e| {
                 PlatformWalletError::ShieldedBuildError(format!(
                     "failed to fetch shielded notes count after seed batch {batches_submitted}: {e}"
@@ -328,9 +247,6 @@ impl PlatformWallet {
         })
     }
 
-    /// The wallet's own default Orchard address for `account`, as an
-    /// `OrchardAddress` ready for the bundle builder. Errors if the
-    /// shielded sub-wallet isn't bound for `account`.
     #[cfg(feature = "shielded")]
     async fn seed_pool_recipient(
         &self,
@@ -352,29 +268,6 @@ impl PlatformWallet {
     }
 }
 
-/// Fund one seed batch with `fund`, starting from `funding`, and class its
-/// failure for the whole run ([`seed_batch_failure`]).
-///
-/// Rapid back-to-back batches chain unconfirmed L1 change outputs; around
-/// core's unconfirmed-ancestor depth limit (~25 chained txs) InstantSend /
-/// ChainLock proofs stop arriving until a core block confirms the chain, and
-/// the funding resolution surfaces `FinalityTimeout`. That's a transient
-/// pacing condition, not a failure — retry the batch a few times with a pause
-/// to let a block land instead of aborting the whole run.
-///
-/// The timed-out lock is already broadcast and tracked, so the retry MUST
-/// resume it (`FromExistingAssetLock` with the outpoint from the error) rather
-/// than build a fresh lock: re-funding from wallet balance would strand the
-/// original lock, burn another UTXO per attempt, and chain the new lock on top
-/// of the very unconfirmed-ancestor depth that caused the stall. A failure of
-/// that retry follows this batch's own broadcast, so it is classed as
-/// dispatched even in the run's first batch.
-///
-/// Only a timeout that names its lock as held is retried: that class proves
-/// no Platform submission of the batch happened, so the retry is the batch's
-/// first. A timeout that names no held lock (the ChainLock upgrade after an
-/// InstantSend submission that may have reached a node) ends the run, since
-/// the retry would sign and submit a new shield transition for the batch.
 async fn fund_seed_batch<F, Fut>(
     batches_submitted: u64,
     mut funding: AssetLockFunding,
@@ -408,16 +301,11 @@ where
                 };
                 tokio::time::sleep(SEED_BATCH_RETRY_PAUSE).await;
             }
-            // A retry resumes the lock this batch already broadcast, so the
-            // batch dispatched even when the resume is refused.
             Err((_, e)) => return Err(seed_batch_failure(e, batches_submitted > 0 || attempt > 1)),
         }
     }
 }
 
-/// A refusal of the seed run raised before its next batch builds a lock:
-/// `NotSent` while no batch has dispatched, the run's failure after an
-/// earlier batch ([`seed_batch_failure`]).
 fn seed_refusal(error: PlatformWalletError, dispatched: bool) -> PlatformWalletError {
     if dispatched {
         seed_batch_failure(error, true)
@@ -426,17 +314,6 @@ fn seed_refusal(error: PlatformWalletError, dispatched: bool) -> PlatformWalletE
     }
 }
 
-/// The error a seed run ends with, classed for the whole run rather than the
-/// last batch alone. `dispatched` says the run already moved Core funds: a
-/// committed batch, or this batch's own lock broadcast (a finality retry that
-/// resumes it). After that a refusal is not `NotSent`.
-///
-/// A held batch lock is not offered for resume either, and becomes
-/// `MaybeSent` with no held lock, keeping its diagnostic: the batch carried
-/// `dummy_outputs` fillers that the generic resume (a single-note shield)
-/// cannot reproduce, so resuming it would not complete the batch the run was
-/// building. The lock stays tracked, so the wallet's resumable-lock list still
-/// lists it.
 fn seed_batch_failure(error: PlatformWalletError, dispatched: bool) -> PlatformWalletError {
     use crate::PaymentDelivery;
     match error.payment_delivery() {
@@ -446,10 +323,6 @@ fn seed_batch_failure(error: PlatformWalletError, dispatched: bool) -> PlatformW
     }
 }
 
-/// Estimate the number of [`max_actions_per_batch`]-note batches needed to
-/// move the pool count from `current` to `target`, given `per_batch` notes
-/// per batch. Returns `0` when already at/above target. Pure arithmetic so
-/// it can be unit-tested without a wallet/SDK.
 fn estimate_batches(current: u64, target: u64, per_batch: u64) -> u64 {
     let per_batch = per_batch.max(1);
     target.saturating_sub(current).div_ceil(per_batch)
