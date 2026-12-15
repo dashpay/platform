@@ -62,7 +62,7 @@ pub(crate) async fn expect_one_index_lookup(
 }
 
 /// The identity a wallet registers at `identity_index` from protocol version 16: the
-/// four post-quantum keys the SDK derives for a new identity.
+/// six post-quantum keys the SDK derives for a new identity.
 pub(crate) fn post_quantum_identity(
     seed: &[u8; 64],
     network: Network,

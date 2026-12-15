@@ -1,6 +1,7 @@
 use super::*;
 use crate::PaymentDelivery;
 use dash_sdk::platform::identity_keys::{derive_identity_key, NEW_IDENTITY_KEYS};
+use dpp::balances::credits::CREDITS_PER_DUFF;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::version::PlatformVersion;
 use key_wallet::bip32::{ExtendedPrivKey, ExtendedPubKey, KeyDerivationType};
@@ -677,6 +678,87 @@ fn should_not_price_the_classical_dashpay_pair_where_the_network_has_key_exchang
         "{refused:?}"
     );
     assert_refused_before_dispatch(&refused);
+}
+
+/// The funding minimum hosts quote for a new identity at the latest protocol version, pinned:
+/// the six keys a new identity registers there (the composite MASTER, the ML-DSA-44 HIGH, the
+/// two type 5 CRITICAL keys, and the two keys for key exchanges), whatever the seed and with
+/// or without `include_dashpay_keys`, in credits and in the whole duffs a host asks a lock to
+/// hold (rounded up). A fee or key set change that moves it fails here, so the figure the
+/// hosts show moves with it.
+#[test]
+fn should_pin_the_funding_minimum_of_the_six_keys_at_the_latest_protocol_version() {
+    const SIX_KEYS_FUNDING_MINIMUM_CREDITS: Credits = 514_610_140;
+    const SIX_KEYS_FUNDING_MINIMUM_DUFFS: u64 = 514_611;
+
+    let version = latest();
+    let keys = new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX, version).expect("keys");
+    assert_eq!(
+        keys.keys
+            .iter()
+            .map(|key| (
+                key.key.id(),
+                key.key.key_type(),
+                key.key.purpose(),
+                key.key.security_level()
+            ))
+            .collect::<Vec<_>>(),
+        vec![
+            (
+                0,
+                KeyType::ML_DSA_65_ECDSA_P384,
+                Purpose::AUTHENTICATION,
+                SecurityLevel::MASTER
+            ),
+            (
+                1,
+                KeyType::ML_DSA_44,
+                Purpose::AUTHENTICATION,
+                SecurityLevel::HIGH
+            ),
+            (
+                2,
+                KeyType::ML_DSA_65,
+                Purpose::AUTHENTICATION,
+                SecurityLevel::CRITICAL
+            ),
+            (
+                3,
+                KeyType::ML_DSA_65,
+                Purpose::TRANSFER,
+                SecurityLevel::CRITICAL
+            ),
+            (
+                4,
+                KeyType::ML_KEM_768_ECDH_P384,
+                Purpose::DECRYPTION,
+                SecurityLevel::MEDIUM
+            ),
+            (
+                5,
+                KeyType::ML_DSA_65_ECDSA_P384,
+                Purpose::AUTHENTICATION,
+                SecurityLevel::HIGH
+            ),
+        ],
+        "the six keys at protocol version {version}"
+    );
+    assert_eq!(
+        keys.funding_minimum_credits, SIX_KEYS_FUNDING_MINIMUM_CREDITS,
+        "the six keys' funding minimum at protocol version {version}"
+    );
+    for include_dashpay_keys in [false, true] {
+        assert_eq!(
+            new_identity_funding_minimum(NETWORK, include_dashpay_keys, version)
+                .expect("a minimum"),
+            SIX_KEYS_FUNDING_MINIMUM_CREDITS,
+            "include_dashpay_keys: {include_dashpay_keys}"
+        );
+    }
+    assert_eq!(
+        SIX_KEYS_FUNDING_MINIMUM_CREDITS.div_ceil(CREDITS_PER_DUFF),
+        SIX_KEYS_FUNDING_MINIMUM_DUFFS
+    );
 }
 
 /// The key an identity holds for key exchanges is an `ML_KEM_768_ECDH_P384` DECRYPTION
