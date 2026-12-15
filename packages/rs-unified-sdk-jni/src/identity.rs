@@ -586,6 +586,108 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_newIde
     })
 }
 
+/// The keys the identity `identityId` (32 bytes) of the wallet lacks for key exchanges
+/// (protocol version 16), with their private keys, for Kotlin to store and add with one
+/// identity update: thin marshaler over
+/// `platform_wallet_key_exchange_keys_with_private_keys`. Rust decides whether a key is needed
+/// (the network proves a version with key exchanges and the identity, as the network holds it,
+/// lacks an enabled key of either role), picks the key ids after the identity's highest,
+/// recipient key first, and derives the keys there from the wallet's seed, resolved through
+/// `resolverHandle` and checked to be the wallet's: the `ML_KEM_768_ECDH_P384` key an exchange is
+/// written to (DECRYPTION, MEDIUM) and the `ML_DSA_65_ECDSA_P384` key that signs the exchanges
+/// the identity writes (AUTHENTICATION, HIGH), each bound to the key exchange contract's
+/// `keyExchange` type, whichever it lacks. Where none is needed the resolver is not called.
+///
+/// Returns the blob of `newIdentityKeys`, in the same layout: `funding_minimum_credits` 0 and
+/// `takes_classical_dashpay_keys` 0 (the keys go in an update, paid from the identity's
+/// balance), then the rows, each with its private key (112 bytes for the `ML_KEM_768_ECDH_P384`
+/// key, 80 for the `ML_DSA_65_ECDSA_P384` key) and its bounds. No rows (`row_count` 0) when the
+/// identity needs no key. The caller zeroes the array once it has stored the keys; the Rust
+/// rows and the blob's Rust copy are wiped before this returns. Throws `DashSDKException` with
+/// the platform-wallet code offset by 1000 on a failure (`ErrorIdentityNotFound` for an
+/// identity the wallet does not hold), and code 1 for an `identityId` that is not 32 bytes.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_keyExchangeKeys(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    resolver_handle: jlong,
+    identity_id: JByteArray,
+) -> jbyteArray {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let Some(identity_id) = read_id32(env, &identity_id, "identityId") else {
+            return ptr::null_mut();
+        };
+        let mut keys = NewIdentityKeysFFI {
+            items: ptr::null_mut(),
+            count: 0,
+            funding_minimum_credits: 0,
+            takes_classical_dashpay_keys: false,
+        };
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_key_exchange_keys_with_private_keys(
+                wallet_handle as Handle,
+                identity_id.as_ptr(),
+                resolver_handle as *mut MnemonicResolverHandle,
+                &mut keys,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        let blob = unsafe { encode_new_identity_keys(&keys) };
+        unsafe { platform_wallet_ffi::platform_wallet_new_identity_keys_free(&mut keys) };
+        let blob = match blob {
+            Ok(blob) => blob,
+            Err(message) => {
+                throw_sdk_exception(env, 99, &message);
+                return ptr::null_mut();
+            }
+        };
+        env.byte_array_from_slice(&blob)
+            .map(|a| a.into_raw())
+            .unwrap_or(ptr::null_mut())
+    })
+}
+
+/// Whether the identity `identityId` (32 bytes) of the wallet has yet to add a key for key
+/// exchanges: thin marshaler over `platform_wallet_identity_needs_key_exchange_keys`. Rust
+/// answers from the identity as the network holds it now: `true` where the network proves a
+/// version with key exchanges and the identity lacks an enabled key an exchange can be written
+/// to or one that can sign an exchange; `false` where the network has no key exchanges.
+/// `keyExchangeKeys` gives what it lacks. Reads no seed. Throws `DashSDKException` with the
+/// platform-wallet code offset by 1000 on a failure, and code 1 for an `identityId` that is not
+/// 32 bytes.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_identityNeedsKeyExchangeKeys(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    identity_id: JByteArray,
+) -> jboolean {
+    guard(&mut env, JNI_FALSE, |env| {
+        let Some(identity_id) = read_id32(env, &identity_id, "identityId") else {
+            return JNI_FALSE;
+        };
+        let mut needs = false;
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_identity_needs_key_exchange_keys(
+                wallet_handle as Handle,
+                identity_id.as_ptr(),
+                &mut needs,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return JNI_FALSE;
+        }
+        if needs {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
+    })
+}
+
 /// Resolver-keyed derive of the identity key of `keyType` at
 /// `(identityIndex, keyIndex)`, as the wallet derives that key type (the
 /// ECDSA identity path for `ECDSA_SECP256K1` / `ECDSA_HASH160` /
