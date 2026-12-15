@@ -130,6 +130,8 @@ pub struct DriveProveMethodVersions {
     /// needs a mapping in `Drive::proof_carries_owner_balance`, which refuses an
     /// unmapped one with `UnknownVersionMismatch`.
     pub prove_state_transition: FeatureVersion,
+    /// Merged final-state proof for a V1 batch when the item limit exceeds one.
+    pub prove_multi_item_batch_state_transition: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
