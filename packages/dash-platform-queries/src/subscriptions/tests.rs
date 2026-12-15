@@ -107,10 +107,55 @@ use dpp::state_transition::token_unshield_with_shielded_fee_transition::TokenUns
 use dpp::state_transition::StateTransitionType;
 use dpp::version::TryFromPlatformVersioned;
 use dpp::withdrawal::Pooling;
+use dpp::platform_value::IdentifierBytes32;
+use dpp::state_transition::batch_transition::batched_transition::document_index_only_delete_transition::v0::DocumentIndexOnlyDeleteTransitionV0;
+use dpp::state_transition::batch_transition::batched_transition::document_index_only_delete_transition::DocumentIndexOnlyDeleteTransition;
+use dpp::state_transition::batch_transition::batched_transition::document_replace_transition::v0::DocumentReplaceTransitionV0;
+use dpp::state_transition::batch_transition::batched_transition::document_replace_transition::DocumentReplaceTransition;
+use dpp::state_transition::batch_transition::batched_transition::document_transition_action_type::DocumentTransitionActionType;
+use dpp::state_transition::batch_transition::batched_transition::document_update_price_transition::v0::DocumentUpdatePriceTransitionV0;
+use dpp::state_transition::batch_transition::batched_transition::document_update_price_transition::DocumentUpdatePriceTransition;
+use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
+use dpp::state_transition::contract_user_moderation_transition::v0::ContractUserModerationAction;
+use dpp::state_transition::batch_transition::batched_transition::token_burn_transition::v0::TokenBurnTransitionV0;
+use dpp::state_transition::batch_transition::batched_transition::token_burn_transition::TokenBurnTransition;
+use dpp::state_transition::batch_transition::batched_transition::token_mint_transition::v0::TokenMintTransitionV0;
+use dpp::state_transition::batch_transition::batched_transition::token_mint_transition::TokenMintTransition;
+use dpp::state_transition::batch_transition::batched_transition::token_transfer_transition::v0::TokenTransferTransitionV0;
+use dpp::state_transition::batch_transition::batched_transition::token_transfer_transition::TokenTransferTransition;
+use dpp::state_transition::batch_transition::batched_transition::token_freeze_transition::v0::TokenFreezeTransitionV0;
+use dpp::state_transition::batch_transition::batched_transition::token_freeze_transition::TokenFreezeTransition;
+use dpp::state_transition::batch_transition::batched_transition::token_unfreeze_transition::v0::TokenUnfreezeTransitionV0;
+use dpp::state_transition::batch_transition::batched_transition::token_unfreeze_transition::TokenUnfreezeTransition;
+use dpp::state_transition::batch_transition::batched_transition::token_destroy_frozen_funds_transition::v0::TokenDestroyFrozenFundsTransitionV0;
+use dpp::state_transition::batch_transition::batched_transition::token_destroy_frozen_funds_transition::TokenDestroyFrozenFundsTransition;
+use dpp::state_transition::batch_transition::batched_transition::token_claim_transition::v0::TokenClaimTransitionV0;
+use dpp::state_transition::batch_transition::batched_transition::token_claim_transition::TokenClaimTransition;
+use dpp::state_transition::batch_transition::batched_transition::token_emergency_action_transition::v0::TokenEmergencyActionTransitionV0;
+use dpp::state_transition::batch_transition::batched_transition::token_emergency_action_transition::TokenEmergencyActionTransition;
+use dpp::state_transition::batch_transition::batched_transition::token_config_update_transition::v0::TokenConfigUpdateTransitionV0;
+use dpp::state_transition::batch_transition::batched_transition::token_config_update_transition::TokenConfigUpdateTransition;
+use dpp::state_transition::batch_transition::batched_transition::token_set_price_for_direct_purchase_transition::v0::TokenSetPriceForDirectPurchaseTransitionV0;
+use dpp::state_transition::batch_transition::batched_transition::token_set_price_for_direct_purchase_transition::TokenSetPriceForDirectPurchaseTransition;
+use dpp::state_transition::batch_transition::batched_transition::token_shield_transition::v0::TokenShieldTransitionV0;
+use dpp::state_transition::batch_transition::batched_transition::token_shield_transition::TokenShieldTransition;
+use dpp::state_transition::batch_transition::batched_transition::token_mint_to_pool_transition::v0::TokenMintToPoolTransitionV0;
+use dpp::state_transition::batch_transition::batched_transition::token_mint_to_pool_transition::TokenMintToPoolTransition;
+use dpp::state_transition::batch_transition::batched_transition::token_burn_from_pool_transition::v0::TokenBurnFromPoolTransitionV0;
+use dpp::state_transition::batch_transition::batched_transition::token_burn_from_pool_transition::TokenBurnFromPoolTransition;
+use dpp::state_transition::batch_transition::batched_transition::token_claim_to_pool_transition::v0::TokenClaimToPoolTransitionV0;
+use dpp::state_transition::batch_transition::batched_transition::token_claim_to_pool_transition::TokenClaimToPoolTransition;
+use dpp::state_transition::batch_transition::batched_transition::token_direct_purchase_to_pool_transition::v0::TokenDirectPurchaseToPoolTransitionV0;
+use dpp::state_transition::batch_transition::batched_transition::token_direct_purchase_to_pool_transition::TokenDirectPurchaseToPoolTransition;
+use dpp::state_transition::batch_transition::batched_transition::token_unshield_transition::v0::TokenUnshieldTransitionV0;
+use dpp::state_transition::batch_transition::batched_transition::token_unshield_transition::TokenUnshieldTransition;
+use dpp::state_transition::batch_transition::batched_transition::token_shielded_transfer_transition::v0::TokenShieldedTransferTransitionV0;
+use dpp::state_transition::batch_transition::batched_transition::token_shielded_transfer_transition::TokenShieldedTransferTransition;
 use dpp::state_transition::StateTransition;
 use dpp::tests::fixtures::get_data_contract_fixture;
 use dpp::version::PlatformVersion;
 use drive::query::{ValueClause, WhereClause, WhereOperator};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -1319,6 +1364,356 @@ fn token_direct_purchase(data_contract_id: Identifier) -> BatchedTransition {
     ))
 }
 
+/// The identity that signs the batches of [`batched_cases`].
+const BATCH_SIGNER: Identifier = Identifier(IdentifierBytes32([1; 32]));
+
+/// One batched kind: a document or a token action.
+#[derive(Debug, Clone, Copy)]
+enum BatchedKind {
+    Document(DocumentTransitionActionType),
+    Token(TokenTransitionActionType),
+}
+
+impl BatchedKind {
+    /// The kind after this one; every kind is reached from the first. The match is exhaustive,
+    /// so a new kind does not compile until it is placed in the chain, and then
+    /// [`batched_case`] needs a case for it.
+    fn next(self) -> Option<Self> {
+        use DocumentTransitionActionType as D;
+        use TokenTransitionActionType as T;
+        Some(match self {
+            BatchedKind::Document(kind) => BatchedKind::Document(match kind {
+                D::Create => D::Replace,
+                D::Replace => D::Delete,
+                D::Delete => D::Transfer,
+                D::Transfer => D::Purchase,
+                D::Purchase => D::UpdatePrice,
+                D::UpdatePrice => D::IgnoreWhileBumpingRevision,
+                D::IgnoreWhileBumpingRevision => D::IndexOnlyDelete,
+                D::IndexOnlyDelete => D::Erase,
+                D::Erase => return Some(BatchedKind::Token(T::Burn)),
+            }),
+            BatchedKind::Token(kind) => BatchedKind::Token(match kind {
+                T::Burn => T::Mint,
+                T::Mint => T::Transfer,
+                T::Transfer => T::Freeze,
+                T::Freeze => T::Unfreeze,
+                T::Unfreeze => T::DestroyFrozenFunds,
+                T::DestroyFrozenFunds => T::Claim,
+                T::Claim => T::EmergencyAction,
+                T::EmergencyAction => T::ConfigUpdate,
+                T::ConfigUpdate => T::DirectPurchase,
+                T::DirectPurchase => T::SetPriceForDirectPurchase,
+                T::SetPriceForDirectPurchase => T::Shield,
+                T::Shield => T::MintToPool,
+                T::MintToPool => T::BurnFromPool,
+                T::BurnFromPool => T::ClaimToPool,
+                T::ClaimToPool => T::DirectPurchaseToPool,
+                T::DirectPurchaseToPool => T::Unshield,
+                T::Unshield => T::ShieldedTransfer,
+                T::ShieldedTransfer => return None,
+            }),
+        })
+    }
+}
+
+fn token_base(contract: &DataContract) -> TokenBaseTransition {
+    TokenBaseTransition::V0(TokenBaseTransitionV0 {
+        data_contract_id: contract.id(),
+        ..Default::default()
+    })
+}
+
+/// The case of one batched kind, signed by [`BATCH_SIGNER`], with the identities it watches:
+/// the signer, every identity the transition names, and the contract owner, which a sale or a
+/// token action can pay. `None` for a kind no transition carries on the wire.
+fn batched_case(
+    kind: BatchedKind,
+    contract: &DataContract,
+) -> Option<(&'static str, Vec<Identifier>, BatchedTransition)> {
+    use DocumentTransitionActionType as D;
+    use TokenTransitionActionType as T;
+    let (named, seller) = (id(8), id(50));
+    let owner = contract.owner_id();
+    let document = |transition| Some(BatchedTransition::Document(transition));
+    let token = |transition| Some(BatchedTransition::Token(transition));
+    let (name, watched, transition) = match kind {
+        BatchedKind::Document(D::Create) => (
+            "document create with a prefunded voting balance",
+            vec![],
+            document(DocumentTransition::Create(DocumentCreateTransition::V0(
+                DocumentCreateTransitionV0 {
+                    base: document_base(contract, 1),
+                    entropy: [0; 32],
+                    data: BTreeMap::new(),
+                    prefunded_voting_balance: Some(("index".to_string(), 1000)),
+                },
+            ))),
+        ),
+        BatchedKind::Document(D::Replace) => (
+            "document replace",
+            vec![],
+            document(DocumentTransition::Replace(DocumentReplaceTransition::V0(
+                DocumentReplaceTransitionV0 {
+                    base: document_base(contract, 1),
+                    revision: 2,
+                    ..Default::default()
+                },
+            ))),
+        ),
+        BatchedKind::Document(D::Delete) => ("document delete", vec![], {
+            let BatchedTransition::Document(transition) = delete_document(contract, 1) else {
+                unreachable!("a document transition")
+            };
+            document(transition)
+        }),
+        BatchedKind::Document(D::Transfer) => ("document transfer", vec![named], {
+            let BatchedTransition::Document(transition) = transfer_document(contract, 1, named)
+            else {
+                unreachable!("a document transition")
+            };
+            document(transition)
+        }),
+        BatchedKind::Document(D::Purchase) => ("document purchase", vec![seller], {
+            let BatchedTransition::Document(transition) = purchase_document(contract, 1) else {
+                unreachable!("a document transition")
+            };
+            document(transition)
+        }),
+        BatchedKind::Document(D::UpdatePrice) => (
+            "document update price",
+            vec![],
+            document(DocumentTransition::UpdatePrice(
+                DocumentUpdatePriceTransition::V0(DocumentUpdatePriceTransitionV0 {
+                    base: document_base(contract, 1),
+                    revision: 2,
+                    price: 100,
+                }),
+            )),
+        ),
+        // An action of Drive's, not a transition on the wire.
+        BatchedKind::Document(D::IgnoreWhileBumpingRevision) => return None,
+        BatchedKind::Document(D::IndexOnlyDelete) => (
+            "index only document delete",
+            vec![],
+            document(DocumentTransition::IndexOnlyDelete(
+                DocumentIndexOnlyDeleteTransition::V0(DocumentIndexOnlyDeleteTransitionV0 {
+                    base: document_base(contract, 1),
+                    data: BTreeMap::new(),
+                }),
+            )),
+        ),
+        BatchedKind::Document(D::Erase) => ("document erase", vec![], {
+            let BatchedTransition::Document(transition) = erase_document(contract, 1) else {
+                unreachable!("a document transition")
+            };
+            document(transition)
+        }),
+        BatchedKind::Token(T::Burn) => (
+            "token burn",
+            vec![],
+            token(TokenTransition::Burn(TokenBurnTransition::V0(
+                TokenBurnTransitionV0 {
+                    base: token_base(contract),
+                    burn_amount: 1,
+                    public_note: None,
+                },
+            ))),
+        ),
+        BatchedKind::Token(T::Mint) => (
+            "token mint",
+            vec![named],
+            token(TokenTransition::Mint(TokenMintTransition::V0(
+                TokenMintTransitionV0 {
+                    base: token_base(contract),
+                    issued_to_identity_id: Some(named),
+                    amount: 1,
+                    public_note: None,
+                },
+            ))),
+        ),
+        BatchedKind::Token(T::Transfer) => (
+            "token transfer",
+            vec![named],
+            token(TokenTransition::Transfer(TokenTransferTransition::V0(
+                TokenTransferTransitionV0 {
+                    base: token_base(contract),
+                    amount: 1,
+                    recipient_id: named,
+                    ..Default::default()
+                },
+            ))),
+        ),
+        BatchedKind::Token(T::Freeze) => (
+            "token freeze",
+            vec![named],
+            token(TokenTransition::Freeze(TokenFreezeTransition::V0(
+                TokenFreezeTransitionV0 {
+                    base: token_base(contract),
+                    identity_to_freeze_id: named,
+                    public_note: None,
+                },
+            ))),
+        ),
+        BatchedKind::Token(T::Unfreeze) => (
+            "token unfreeze",
+            vec![named],
+            token(TokenTransition::Unfreeze(TokenUnfreezeTransition::V0(
+                TokenUnfreezeTransitionV0 {
+                    base: token_base(contract),
+                    frozen_identity_id: named,
+                    public_note: None,
+                },
+            ))),
+        ),
+        BatchedKind::Token(T::DestroyFrozenFunds) => (
+            "token destroy frozen funds",
+            vec![named],
+            token(TokenTransition::DestroyFrozenFunds(
+                TokenDestroyFrozenFundsTransition::V0(TokenDestroyFrozenFundsTransitionV0 {
+                    base: token_base(contract),
+                    frozen_identity_id: named,
+                    public_note: None,
+                }),
+            )),
+        ),
+        BatchedKind::Token(T::Claim) => (
+            "token claim",
+            vec![],
+            token(TokenTransition::Claim(TokenClaimTransition::V0(
+                TokenClaimTransitionV0 {
+                    base: token_base(contract),
+                    ..Default::default()
+                },
+            ))),
+        ),
+        BatchedKind::Token(T::EmergencyAction) => (
+            "token emergency action",
+            vec![],
+            token(TokenTransition::EmergencyAction(
+                TokenEmergencyActionTransition::V0(TokenEmergencyActionTransitionV0 {
+                    base: token_base(contract),
+                    ..Default::default()
+                }),
+            )),
+        ),
+        BatchedKind::Token(T::ConfigUpdate) => (
+            "token config update",
+            vec![],
+            token(TokenTransition::ConfigUpdate(
+                TokenConfigUpdateTransition::V0(TokenConfigUpdateTransitionV0 {
+                    base: token_base(contract),
+                    ..Default::default()
+                }),
+            )),
+        ),
+        BatchedKind::Token(T::DirectPurchase) => (
+            "token direct purchase",
+            vec![],
+            Some(token_direct_purchase(contract.id())),
+        ),
+        BatchedKind::Token(T::SetPriceForDirectPurchase) => (
+            "token set price for direct purchase",
+            vec![],
+            token(TokenTransition::SetPriceForDirectPurchase(
+                TokenSetPriceForDirectPurchaseTransition::V0(
+                    TokenSetPriceForDirectPurchaseTransitionV0 {
+                        base: token_base(contract),
+                        ..Default::default()
+                    },
+                ),
+            )),
+        ),
+        BatchedKind::Token(T::Shield) => (
+            "token shield",
+            vec![],
+            token(TokenTransition::Shield(TokenShieldTransition::V0(
+                TokenShieldTransitionV0 {
+                    base: token_base(contract),
+                    ..Default::default()
+                },
+            ))),
+        ),
+        BatchedKind::Token(T::MintToPool) => (
+            "token mint to pool",
+            vec![],
+            token(TokenTransition::MintToPool(TokenMintToPoolTransition::V0(
+                TokenMintToPoolTransitionV0 {
+                    base: token_base(contract),
+                    ..Default::default()
+                },
+            ))),
+        ),
+        BatchedKind::Token(T::BurnFromPool) => (
+            "token burn from pool",
+            vec![],
+            token(TokenTransition::BurnFromPool(
+                TokenBurnFromPoolTransition::V0(TokenBurnFromPoolTransitionV0 {
+                    base: token_base(contract),
+                    ..Default::default()
+                }),
+            )),
+        ),
+        BatchedKind::Token(T::ClaimToPool) => (
+            "token claim to pool",
+            vec![],
+            token(TokenTransition::ClaimToPool(
+                TokenClaimToPoolTransition::V0(TokenClaimToPoolTransitionV0 {
+                    base: token_base(contract),
+                    ..Default::default()
+                }),
+            )),
+        ),
+        BatchedKind::Token(T::DirectPurchaseToPool) => (
+            "token direct purchase to pool",
+            vec![],
+            token(TokenTransition::DirectPurchaseToPool(
+                TokenDirectPurchaseToPoolTransition::V0(TokenDirectPurchaseToPoolTransitionV0 {
+                    base: token_base(contract),
+                    ..Default::default()
+                }),
+            )),
+        ),
+        BatchedKind::Token(T::Unshield) => (
+            "token unshield",
+            vec![named],
+            token(TokenTransition::Unshield(TokenUnshieldTransition::V0(
+                TokenUnshieldTransitionV0 {
+                    base: token_base(contract),
+                    recipient_id: named,
+                    ..Default::default()
+                },
+            ))),
+        ),
+        BatchedKind::Token(T::ShieldedTransfer) => (
+            "token shielded transfer",
+            vec![],
+            token(TokenTransition::ShieldedTransfer(
+                TokenShieldedTransferTransition::V0(TokenShieldedTransferTransitionV0 {
+                    base: token_base(contract),
+                    ..Default::default()
+                }),
+            )),
+        ),
+    };
+    let mut watched = watched;
+    watched.extend([BATCH_SIGNER, owner]);
+    transition.map(|transition| (name, watched, transition))
+}
+
+/// A case for every batched kind, walking the chain [`BatchedKind::next`] builds.
+fn batched_cases(
+    contract: &DataContract,
+) -> Vec<(&'static str, Vec<Identifier>, BatchedTransition)> {
+    let mut cases = Vec::new();
+    let mut kind = Some(BatchedKind::Document(DocumentTransitionActionType::Create));
+    while let Some(current) = kind {
+        cases.extend(batched_case(current, contract));
+        kind = current.next();
+    }
+    cases
+}
+
 /// The transitions of type `kind` the closed-list test runs, each with the identities it
 /// watches: the one a crediting transition credits, and for every other transition each
 /// identity it names or credits. A sale's proceeds go to a seller or contract owner the
@@ -1327,8 +1722,8 @@ fn token_direct_purchase(data_contract_id: Identifier) -> BatchedTransition {
 fn cases_of(
     kind: StateTransitionType,
     contract: &Arc<DataContract>,
-) -> Vec<(&'static str, Vec<Identifier>, StateTransition)> {
-    let (identity, member, buyer, seller) = (id(7), id(8), id(9), id(50));
+) -> Vec<(Cow<'static, str>, Vec<Identifier>, StateTransition)> {
+    let (identity, member) = (id(7), id(8));
     let owner = contract.owner_id();
     let serialized_contract = || {
         DataContractInSerializationFormat::try_from_platform_versioned(
@@ -1341,7 +1736,7 @@ fn cases_of(
         identity_credits(identity)
             .into_iter()
             .filter(|(name, _)| *name == wanted)
-            .map(|(name, state_transition)| (name, vec![identity], state_transition))
+            .map(|(name, state_transition)| (name.into(), vec![identity], state_transition))
             .collect()
     };
     match kind {
@@ -1354,7 +1749,7 @@ fn cases_of(
             crediting("identity top up from shielded pool")
         }
         StateTransitionType::IdentityCreate => vec![(
-            "identity create",
+            "identity create".into(),
             vec![identity],
             StateTransition::IdentityCreate(IdentityCreateTransition::V0(
                 IdentityCreateTransitionV0 {
@@ -1366,7 +1761,7 @@ fn cases_of(
         StateTransitionType::IdentityCreateFromAddresses => {
             let inputs = funded_by(&[address(1)]);
             vec![(
-                "identity create from addresses",
+                "identity create from addresses".into(),
                 vec![identity_id_from_input_addresses(&inputs).unwrap()],
                 StateTransition::IdentityCreateFromAddresses(
                     IdentityCreateFromAddressesTransition::V0(
@@ -1379,7 +1774,7 @@ fn cases_of(
             )]
         }
         StateTransitionType::IdentityCreateFromShieldedPool => vec![(
-            "identity create from shielded pool",
+            "identity create from shielded pool".into(),
             vec![identity],
             StateTransition::IdentityCreateFromShieldedPool(
                 IdentityCreateFromShieldedPoolTransition::V0(
@@ -1398,7 +1793,7 @@ fn cases_of(
         )],
         StateTransitionType::ContractFeeClaim => vec![
             (
-                "owner pot claim",
+                "owner pot claim".into(),
                 vec![identity],
                 StateTransition::ContractFeeClaim(ContractFeeClaimTransition::V0(
                     ContractFeeClaimTransitionV0 {
@@ -1409,7 +1804,7 @@ fn cases_of(
                 )),
             ),
             (
-                "moderators pot claim",
+                "moderators pot claim".into(),
                 vec![identity, member],
                 StateTransition::ContractFeeClaim(ContractFeeClaimTransition::V0(
                     ContractFeeClaimTransitionV0 {
@@ -1422,7 +1817,7 @@ fn cases_of(
         ],
         StateTransitionType::Batch => vec![
             (
-                "added moderator",
+                "added moderator".into(),
                 vec![identity, member],
                 batch(
                     identity,
@@ -1433,7 +1828,7 @@ fn cases_of(
                 ),
             ),
             (
-                "removed moderator",
+                "removed moderator".into(),
                 vec![identity, member],
                 batch(
                     identity,
@@ -1444,28 +1839,22 @@ fn cases_of(
                 ),
             ),
             (
-                "removed moderator undone",
+                "removed moderator undone".into(),
                 vec![identity, member],
                 batch(identity, vec![removed_moderator_undo()]),
             ),
-            (
-                "document purchase",
-                vec![buyer, seller, owner],
-                batch(buyer, vec![purchase_document(contract, 1)]),
-            ),
-            (
-                "document transfer",
-                vec![identity],
-                batch(id(1), vec![transfer_document(contract, 1, identity)]),
-            ),
-            (
-                "token direct purchase",
-                vec![buyer, owner],
-                batch(buyer, vec![token_direct_purchase(contract.id())]),
-            ),
-        ],
+        ]
+        .into_iter()
+        .chain(
+            batched_cases(contract)
+                .into_iter()
+                .map(|(name, watched, batched)| {
+                    (name.into(), watched, batch(BATCH_SIGNER, vec![batched]))
+                }),
+        )
+        .collect(),
         StateTransitionType::TokenPurchaseFromShieldedPool => vec![(
-            "token purchase from shielded pool",
+            "token purchase from shielded pool".into(),
             vec![owner, contract.id(), id(51)],
             StateTransition::TokenPurchaseFromShieldedPool(
                 TokenPurchaseFromShieldedPoolTransition::V0(
@@ -1489,7 +1878,7 @@ fn cases_of(
             ),
         )],
         StateTransitionType::TokenUnshieldWithShieldedFee => vec![(
-            "token unshield with shielded fee",
+            "token unshield with shielded fee".into(),
             vec![identity, contract.id(), id(51)],
             StateTransition::TokenUnshieldWithShieldedFee(
                 TokenUnshieldWithShieldedFeeTransition::V0(
@@ -1513,7 +1902,7 @@ fn cases_of(
             ),
         )],
         StateTransitionType::TokenShieldedTransferWithShieldedFee => vec![(
-            "token shielded transfer with shielded fee",
+            "token shielded transfer with shielded fee".into(),
             vec![contract.id(), id(51), owner],
             StateTransition::TokenShieldedTransferWithShieldedFee(
                 TokenShieldedTransferWithShieldedFeeTransition::V0(
@@ -1535,7 +1924,7 @@ fn cases_of(
             ),
         )],
         StateTransitionType::PrivateDocumentCreateFromShieldedPool => vec![(
-            "private document create from shielded pool",
+            "private document create from shielded pool".into(),
             vec![contract.id(), owner],
             StateTransition::PrivateDocumentCreateFromShieldedPool(
                 PrivateDocumentCreateFromShieldedPoolTransition::V0(
@@ -1553,7 +1942,7 @@ fn cases_of(
             ),
         )],
         StateTransitionType::DataContractCreate => vec![(
-            "data contract create",
+            "data contract create".into(),
             vec![owner, contract.id()],
             StateTransition::DataContractCreate(DataContractCreateTransition::V0(
                 DataContractCreateTransitionV0 {
@@ -1566,7 +1955,7 @@ fn cases_of(
             )),
         )],
         StateTransitionType::DataContractUpdate => vec![(
-            "data contract update",
+            "data contract update".into(),
             vec![owner, contract.id()],
             StateTransition::DataContractUpdate(DataContractUpdateTransition::V0(
                 DataContractUpdateTransitionV0 {
@@ -1579,18 +1968,21 @@ fn cases_of(
             )),
         )],
         StateTransitionType::ContractUserModeration => vec![(
-            "contract user moderation",
-            vec![identity, contract.id()],
+            "contract user moderation".into(),
+            vec![identity, member, contract.id()],
             StateTransition::ContractUserModeration(ContractUserModerationTransition::V0(
                 ContractUserModerationTransitionV0 {
                     owner_id: identity,
                     data_contract_id: contract.id(),
+                    action: ContractUserModerationAction::Unban {
+                        identity_id: member,
+                    },
                     ..Default::default()
                 },
             )),
         )],
         StateTransitionType::IdentityUpdate => vec![(
-            "identity update",
+            "identity update".into(),
             vec![identity],
             StateTransition::IdentityUpdate(IdentityUpdateTransition::V0(
                 IdentityUpdateTransitionV0 {
@@ -1600,7 +1992,7 @@ fn cases_of(
             )),
         )],
         StateTransitionType::IdentityKeyLimitsUpdate => vec![(
-            "identity key limits update",
+            "identity key limits update".into(),
             vec![identity],
             StateTransition::IdentityKeyLimitsUpdate(IdentityKeyLimitsUpdateTransition::V0(
                 IdentityKeyLimitsUpdateTransitionV0 {
@@ -1610,7 +2002,7 @@ fn cases_of(
             )),
         )],
         StateTransitionType::MasternodeVote => vec![(
-            "masternode vote",
+            "masternode vote".into(),
             vec![identity],
             StateTransition::MasternodeVote(MasternodeVoteTransition::V0(
                 MasternodeVoteTransitionV0 {
@@ -1622,7 +2014,7 @@ fn cases_of(
         )],
         StateTransitionType::IdentityCreditWithdrawal => vec![
             (
-                "identity credit withdrawal v0",
+                "identity credit withdrawal v0".into(),
                 vec![identity],
                 StateTransition::IdentityCreditWithdrawal(IdentityCreditWithdrawalTransition::V0(
                     IdentityCreditWithdrawalTransitionV0 {
@@ -1632,7 +2024,7 @@ fn cases_of(
                 )),
             ),
             (
-                "identity credit withdrawal v1",
+                "identity credit withdrawal v1".into(),
                 vec![identity],
                 StateTransition::IdentityCreditWithdrawal(IdentityCreditWithdrawalTransition::V1(
                     IdentityCreditWithdrawalTransitionV1 {
@@ -1643,7 +2035,7 @@ fn cases_of(
             ),
         ],
         StateTransitionType::IdentityCreditTransferToAddresses => vec![(
-            "identity credit transfer to addresses",
+            "identity credit transfer to addresses".into(),
             vec![identity],
             StateTransition::IdentityCreditTransferToAddresses(
                 IdentityCreditTransferToAddressesTransition::V0(
@@ -1656,7 +2048,7 @@ fn cases_of(
             ),
         )],
         StateTransitionType::ShieldFromIdentity => vec![(
-            "shield from identity",
+            "shield from identity".into(),
             vec![identity],
             StateTransition::ShieldFromIdentity(ShieldFromIdentityTransition::V0(
                 ShieldFromIdentityTransitionV0 {
@@ -1675,7 +2067,7 @@ fn cases_of(
         )],
         // These name no identity: the case watches one all the same.
         StateTransitionType::AddressFundsTransfer => vec![(
-            "address funds transfer",
+            "address funds transfer".into(),
             vec![identity],
             address_transfer(address(1), address(2)),
         )],
@@ -1686,12 +2078,10 @@ fn cases_of(
         | StateTransitionType::Unshield => address_role_cases()
             .into_iter()
             .filter(|(_, state_transition, _, _)| state_transition.state_transition_type() == kind)
-            .map(|(_, state_transition, _, _)| {
-                ("names addresses only", vec![identity], state_transition)
-            })
+            .map(|(name, state_transition, _, _)| (name.into(), vec![identity], state_transition))
             .collect(),
         StateTransitionType::ShieldedTransfer => vec![(
-            "shielded transfer",
+            "shielded transfer".into(),
             vec![identity],
             StateTransition::ShieldedTransfer(ShieldedTransferTransition::V0(
                 ShieldedTransferTransitionV0 {
@@ -1704,7 +2094,7 @@ fn cases_of(
             )),
         )],
         StateTransitionType::ShieldedWithdrawal => vec![(
-            "shielded withdrawal",
+            "shielded withdrawal".into(),
             vec![identity],
             StateTransition::ShieldedWithdrawal(ShieldedWithdrawalTransition::V0(
                 ShieldedWithdrawalTransitionV0 {
