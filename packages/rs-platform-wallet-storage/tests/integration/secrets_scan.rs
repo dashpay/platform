@@ -57,8 +57,14 @@ const ALLOWLIST: &[&str] = &[
     "PRIVATE_CONTACT_REQUEST_V2",
 ];
 
+/// Substrings that keep a line from being allow-listed, whatever it also
+/// contains: an allow-listed name inside a forbidden one (`wrapped_secret`
+/// inside `unwrapped_secret`) is still reported.
+const NEVER_ALLOWLISTED: &[&str] = &["unwrapped"];
+
 fn line_is_allowlisted(line: &str) -> bool {
-    ALLOWLIST.iter().any(|needle| line.contains(needle))
+    !NEVER_ALLOWLISTED.iter().any(|needle| line.contains(needle))
+        && ALLOWLIST.iter().any(|needle| line.contains(needle))
 }
 
 fn scan_dir(dir: &Path, offenders: &mut Vec<String>) {

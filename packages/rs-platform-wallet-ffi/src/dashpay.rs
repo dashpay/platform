@@ -40,16 +40,21 @@ use dash_sdk::platform::dashpay::PrivateContactRequest;
 use dash_sdk::platform::private_document_entries::PrivateDocumentEntries;
 use dash_sdk::platform::private_document_scan::PrivateDocumentScan;
 use dash_sdk::platform::private_document_seal::PrivateDocumentEntryRequest;
-use dpp::identity::{Identity, KeyID};
+use dpp::identity::{Identity, IdentityPublicKey, KeyID};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::{DataContract, Identifier};
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
-use platform_wallet::{ContactRequest, PlatformWalletError, PrivateDocumentKeyPaths};
+use platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN;
+use platform_wallet::{
+    ContactRequest, KeyExchangeCryptoProvider, KeyExchangeDecapsulation, KeyExchangeWrappingKey,
+    PlatformWalletError, PrivateDocumentKeyPaths,
+};
 use rs_sdk_ffi::{
     MnemonicResolverCoreSigner, MnemonicResolverHandle, MnemonicResolverSignerError, SignerHandle,
     VTableSigner,
 };
+use zeroize::Zeroizing;
 
 use crate::contact_request::CONTACT_REQUEST_STORAGE;
 use crate::core_wallet::classify_broadcast_result;
@@ -1188,12 +1193,12 @@ pub(crate) unsafe fn resolver_key_exchange_crypto_provider(
 /// secret and the `ML_KEM_768_ECDH_P384` private keys are derived inside the
 /// signer and never leave it; only a row and one exchange's secret do.
 #[async_trait::async_trait]
-impl platform_wallet::KeyExchangeCryptoProvider for ResolverContactCryptoProvider {
+impl KeyExchangeCryptoProvider for ResolverContactCryptoProvider {
     async fn key_exchange_row(
         &self,
         identity_index: u32,
-        identity_id: &dpp::prelude::Identifier,
-    ) -> Result<u8, platform_wallet::PlatformWalletError> {
+        identity_id: &Identifier,
+    ) -> Result<u8, PlatformWalletError> {
         self.signer
             .key_exchange_row(identity_index, identity_id.as_bytes())
             .map_err(private_document_signer_error)
@@ -1203,7 +1208,7 @@ impl platform_wallet::KeyExchangeCryptoProvider for ResolverContactCryptoProvide
         &self,
         identity_index: u32,
         entry: &[u8],
-    ) -> Result<Option<zeroize::Zeroizing<[u8; 32]>>, platform_wallet::PlatformWalletError> {
+    ) -> Result<Option<Zeroizing<[u8; 32]>>, PlatformWalletError> {
         match self
             .signer
             .open_key_exchange_recovery(identity_index, entry)
@@ -1219,11 +1224,9 @@ impl platform_wallet::KeyExchangeCryptoProvider for ResolverContactCryptoProvide
     async fn key_exchange_decapsulate(
         &self,
         identity_index: u32,
-        key: &dpp::identity::IdentityPublicKey,
-        kem_ciphertext: &[u8; platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN],
-    ) -> Result<platform_wallet::KeyExchangeDecapsulation, platform_wallet::PlatformWalletError>
-    {
-        use platform_wallet::KeyExchangeDecapsulation;
+        key: &IdentityPublicKey,
+        kem_ciphertext: &[u8; KEY_EXCHANGE_KEM_CIPHERTEXT_LEN],
+    ) -> Result<KeyExchangeDecapsulation, PlatformWalletError> {
         // The SDK decides whether the seed holds the key; the signer
         // translates.
         match self
@@ -1243,7 +1246,7 @@ impl platform_wallet::KeyExchangeCryptoProvider for ResolverContactCryptoProvide
 
     async fn key_exchange_wrapping_key(
         &self,
-    ) -> Result<platform_wallet::KeyExchangeWrappingKey, platform_wallet::PlatformWalletError> {
+    ) -> Result<KeyExchangeWrappingKey, PlatformWalletError> {
         let (store, wallet_id) = self.key_exchange_secret_store()?;
         store.read_wrapping_key(wallet_id)
     }
@@ -1251,7 +1254,7 @@ impl platform_wallet::KeyExchangeCryptoProvider for ResolverContactCryptoProvide
     async fn store_key_exchange_wrapping_key(
         &self,
         key: &[u8; 32],
-    ) -> Result<(), platform_wallet::PlatformWalletError> {
+    ) -> Result<(), PlatformWalletError> {
         let (store, wallet_id) = self.key_exchange_secret_store()?;
         store.write_wrapping_key(wallet_id, key)
     }

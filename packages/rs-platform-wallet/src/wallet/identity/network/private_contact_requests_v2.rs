@@ -50,7 +50,7 @@ use dpp::identity::accessors::IdentityGettersV0;
 use dpp::prelude::{DataContract, Identifier};
 use platform_encryption::key_exchange_column;
 
-use super::key_exchanges::{identity_buckets, KeyExchangeSource, ReadFrom};
+use super::key_exchanges::{identity_buckets, KeyExchangeSource};
 use super::{dashpay_contract, ContactCryptoProvider, IdentityWallet, KeyExchangeCryptoProvider};
 use crate::broadcaster::TransactionBroadcaster;
 use crate::changeset::{
@@ -59,8 +59,8 @@ use crate::changeset::{
 };
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::{
-    ExchangeWriter, KeyExchangeBook, PrivateContactRequestV2Contents, StoredKeyExchange,
-    StoredPrivateContactRequestV2,
+    BookIncarnation, ExchangeWriter, KeyExchangeBook, PrivateContactRequestV2Contents,
+    StoredKeyExchange, StoredPrivateContactRequestV2,
 };
 
 /// Where the reader reads DashPay's `privateContactRequestV2` store from: the network, through
@@ -133,6 +133,8 @@ struct Reader {
     /// The identity was removed and loaded again while the read ran: nothing more is read for
     /// it, and its new book is read from where it stands by the next read.
     replaced: bool,
+    /// The book the reader started from: what it reads is kept only for that book.
+    book: BookIncarnation,
 }
 
 impl Reader {
@@ -394,17 +396,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                         }
                     }
                 }
-                // Where each identity's cursor stood when the page was read for it
-                let read_from: Vec<ReadFrom> = reading
-                    .iter()
-                    .map(|index| ReadFrom::DocumentBucket {
-                        identity_id: readers[*index].owner_id,
-                        contract_id: contract.id(),
-                        document_type_name: PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME,
-                        bucket,
-                        position: readers[*index].next_position(bucket),
-                    })
-                    .collect();
                 for index in &reading {
                     let reader = &mut readers[*index];
                     let next = stopped.get(index).copied().unwrap_or(page_end);
@@ -422,7 +413,14 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                             });
                     }
                 }
-                let replaced = self.keep_key_exchange_page(changeset, &read_from).await?;
+                let read_by: Vec<(Identifier, BookIncarnation)> = reading
+                    .iter()
+                    .map(|index| (readers[*index].owner_id, readers[*index].book.clone()))
+                    .collect();
+                let replaced = self
+                    .keep_key_exchange_page(changeset, &read_by)
+                    .await?
+                    .replaced;
                 if !replaced.is_empty() {
                     tracing::warn!(
                         identities = replaced.len(),
@@ -524,6 +522,7 @@ fn request_reader(
         channels,
         without_tag_keys,
         replaced: false,
+        book: owner.book.incarnation().clone(),
     })
 }
 

@@ -13,6 +13,7 @@ mod sync;
 pub(crate) use contact_requests::{freshness, predates, SentContactRequestOutcome};
 pub use dashpay::{DashPayState, PrivateContact};
 pub(crate) use identity_ops::with_raised_limits;
+pub(crate) use key_exchanges::BookIncarnation;
 pub use key_exchanges::{
     ExchangeWriter, KeyExchangeBook, KeyExchangeDocumentsRestore, PrivateContactRequestV2Contents,
     StoredKeyExchange, StoredPrivateContactRequestV2, WrappedKeyExchangeSecret,
