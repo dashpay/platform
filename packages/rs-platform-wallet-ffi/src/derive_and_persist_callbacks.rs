@@ -84,7 +84,9 @@ use std::os::raw::c_char;
 ///   (`KeyType::private_key_size`), 32 bytes for the secp256k1 scalar
 ///   of an `ECDSA_SECP256K1` key or the seed of an `ML_DSA_65` or
 ///   `ML_DSA_44` key pair, 80 bytes for the seed and scalar of an
-///   `ML_DSA_65_ECDSA_P384` key. Read `private_key_len`. Treat as
+///   `ML_DSA_65_ECDSA_P384` key, 112 bytes for the ML-KEM seed and P-384
+///   scalar of an `ML_KEM_768_ECDH_P384` key (a new identity's key 4, which
+///   signs nothing but opens key exchanges). Read `private_key_len`. Treat as
 ///   sensitive: copy into the Keychain immediately and let the local
 ///   reference drop.
 /// - `key_type` / `purpose` / `security_level` are the DPP
@@ -108,10 +110,10 @@ pub struct PersistKeyArgs {
     pub private_key_len: usize,
 }
 
-// Compile-time layout assertions. Mirrors the runtime
-// `assertPersistKeyArgsLayout` check on the Swift side. If any
-// field is added / reordered / resized below, BOTH sides need
-// to be updated; the constants here turn drift into a build
+// Compile-time layout assertions. The Swift side reads the struct at
+// these offsets, so a layout check of its own belongs beside its
+// trampoline. If any field is added / reordered / resized below, BOTH
+// sides need to be updated; the constants here turn drift into a build
 // failure rather than an EXC_BAD_ACCESS at trampoline time.
 //
 // Layout on 64-bit ABI:
