@@ -384,6 +384,10 @@ pub(crate) fn decode_registration_pubkeys_blob(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dpp::data_contracts::SystemDataContract;
+    use dpp::identity::contract_bounds::ContractBounds;
+    use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+    use dpp::identity::KeyType;
 
     /// DPP discriminants used across the fixtures (see the Kotlin
     /// `KeyType` / `KeyPurpose` / `SecurityLevel` enums).
@@ -914,5 +918,90 @@ mod tests {
 
         let err = parse_pubkey_rows(&bytes).expect_err("truncated budget");
         assert!(err.contains("truncated"), "{err}");
+    }
+    /// The protocol version 16 golden fixture (`registration_pubkeys_v16.bin`, next to the v2
+    /// one, which stays the set below 16): the rows a host sends to register the six keys a new
+    /// identity holds there, each of its own type, keys 4 and 5 bound to the key exchange
+    /// contract's `keyExchange`, as Rust encodes them from the wallet's own key set. Kotlin's
+    /// encoder must give the same bytes for the same keys.
+    #[test]
+    fn golden_fixture_v16_holds_the_post_quantum_key_set() {
+        let keys = crate::golden_v16::keys();
+        let rows: Vec<Row> = keys
+            .keys
+            .iter()
+            .map(|key| {
+                let key = &key.key;
+                Row {
+                    key_id: key.id(),
+                    key_type: key.key_type() as u8,
+                    purpose: key.purpose() as u8,
+                    security_level: key.security_level() as u8,
+                    read_only: 0,
+                    pubkey: key.data().to_vec(),
+                    bounds: key.contract_bounds().map(|bounds| match bounds {
+                        ContractBounds::SingleContractDocumentType {
+                            id,
+                            document_type_name,
+                        } => (2, id.to_buffer(), Some(document_type_name.clone())),
+                        other => panic!("a new identity's key is bound as {other:?}"),
+                    }),
+                    total_budget: None,
+                    expires_at: None,
+                }
+            })
+            .collect();
+        let bytes = encode(&rows);
+        crate::golden_v16::check_or_write("registration_pubkeys_v16.bin", &bytes);
+
+        let parsed = parse_pubkey_rows(&bytes).expect("the fixture parses");
+        check_registration_invariants(&parsed).expect("a valid registration set");
+        assert_eq!(
+            parsed
+                .iter()
+                .map(|row| (row.key_id, row.key_type, row.purpose, row.security_level))
+                .collect::<Vec<_>>(),
+            vec![
+                (
+                    0,
+                    KeyType::ML_DSA_65_ECDSA_P384 as u8,
+                    PURPOSE_AUTH,
+                    SEC_MASTER
+                ),
+                (1, KeyType::ML_DSA_44 as u8, PURPOSE_AUTH, SEC_HIGH),
+                (2, KeyType::ML_DSA_65 as u8, PURPOSE_AUTH, SEC_CRITICAL),
+                (3, KeyType::ML_DSA_65 as u8, PURPOSE_TRANSFER, SEC_CRITICAL),
+                (
+                    4,
+                    KeyType::ML_KEM_768_ECDH_P384 as u8,
+                    PURPOSE_DECRYPTION,
+                    SEC_MEDIUM
+                ),
+                (
+                    5,
+                    KeyType::ML_DSA_65_ECDSA_P384 as u8,
+                    PURPOSE_AUTH,
+                    SEC_HIGH
+                ),
+            ]
+        );
+        let key_exchange = SystemDataContract::KeyExchange.id().to_buffer();
+        for row in &parsed {
+            if row.key_id >= 4 {
+                assert_eq!(row.contract_bounds_kind, 2, "key {}", row.key_id);
+                assert_eq!(row.contract_bounds_id, Some(key_exchange));
+                assert_eq!(
+                    row.contract_bounds_document_type
+                        .as_ref()
+                        .map(|name| name.to_str().expect("UTF-8")),
+                    Some("keyExchange")
+                );
+            } else {
+                assert_eq!(row.contract_bounds_kind, 0, "key {}", row.key_id);
+            }
+        }
+        for (row, key) in parsed.iter().zip(&keys.keys) {
+            assert_eq!(row.pubkey_bytes, key.key.data().to_vec());
+        }
     }
 }
