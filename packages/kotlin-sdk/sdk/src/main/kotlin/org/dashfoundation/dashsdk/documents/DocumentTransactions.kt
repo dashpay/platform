@@ -2,6 +2,7 @@ package org.dashfoundation.dashsdk.documents
 
 import org.dashfoundation.dashsdk.errors.handbackFailure
 import org.dashfoundation.dashsdk.wallet.op
+import org.dashfoundation.dashsdk.wallet.opReturningCompletedResult
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -210,6 +211,63 @@ class DocumentTransactions internal constructor(
                 contractId,
                 documentType,
                 documentId,
+                signerHandle,
+            )
+        }
+    }
+
+    /**
+     * Delete + broadcast the `indexOnly` document [documentId] on [contractId]'s [documentType],
+     * owned by [ownerId], by its values — signed via [signerHandle] with the owner's
+     * AUTHENTICATION key that the document type's security level requires and the signer can
+     * sign with, which Rust selects. Mirrors Swift
+     * `ManagedPlatformWallet.deleteDocument(ownerIdentityId:contractId:documentType:documentId:propertiesJSON:signer:)`,
+     * over `platform_wallet_document_delete_by_values`.
+     *
+     * The delete an `indexOnly` document type needs: it keeps no document row, so the
+     * transition carries the values that identify its entries, and [delete] (ids only) is
+     * refused for it. Any other document type is refused here before anything is signed.
+     * Take [documentId] from the document as a search returns it (its `$id`), not from the
+     * create's result: the create reports the id it built before the broadcast, which can
+     * differ from the stored one. Platform identifies the entries by their values and does not
+     * match [documentId] against them. [propertiesJson] is the document's own properties as it
+     * was created with them, in the create's format. A type whose entries commit to `$createdAt`
+     * also needs that timestamp as a `"$createdAt"` number of milliseconds in the same object;
+     * no other `$` field and no property the type does not declare is accepted. Rust decides all
+     * of it. Its refusals arrive as a [org.dashfoundation.dashsdk.errors.DashSdkError] whose
+     * delivery is "may have been sent", like a failed broadcast: platform-wallet raises both as
+     * the same error, so a caller cannot yet tell a refusal before signing from a delete that
+     * may have reached Platform, and should read the document's state before trying again
+     * (dashpay/platform#6977).
+     *
+     * A delete whose proof came back is returned even when the caller is cancelled while the
+     * native call finishes, so a caller never mistakes a completed delete for a cancelled one.
+     *
+     * @return the 32-byte [documentId] that was passed in, once Platform returns a proof that
+     * the entry is absent at the proof's block. An index-only document keeps no row, so that
+     * proof would hold even had the entry never existed: a return does not prove that this call
+     * removed it (`Sdk::document_delete` in rs-sdk documents the same limit).
+     */
+    suspend fun deleteByValues(
+        walletHandle: Long,
+        ownerId: ByteArray,
+        contractId: ByteArray,
+        documentType: String,
+        documentId: ByteArray,
+        propertiesJson: String,
+        signerHandle: Long,
+    ): ByteArray = gate.opReturningCompletedResult {
+        require(ownerId.size == 32) { "ownerId must be 32 bytes" }
+        require(contractId.size == 32) { "contractId must be 32 bytes" }
+        require(documentId.size == 32) { "documentId must be 32 bytes" }
+        mapNativeErrors {
+            TransactionsNative.documentDeleteByValues(
+                walletHandle,
+                ownerId,
+                contractId,
+                documentType,
+                documentId,
+                propertiesJson,
                 signerHandle,
             )
         }

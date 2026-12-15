@@ -49,6 +49,12 @@ final class IdentityResolverSignIntegrationTests: XCTestCase {
             mnemonics[walletId] = nil
         }
 
+        // The resolver reads the passphrase after the mnemonic. These
+        // wallets have none, and the base read would go to the Keychain.
+        override func retrievePassphraseUTF8Bytes(for walletId: Data) throws -> Data? {
+            nil
+        }
+
         // `hasMnemonic` (the `canSign` preflight) delegates here.
         override func mnemonicAvailability(for walletId: Data) -> MnemonicAvailability {
             lock.lock()
@@ -633,6 +639,48 @@ final class IdentityResolverSignIntegrationTests: XCTestCase {
 
         guard case .failure(.publicKeyNotFound) = result else {
             return XCTFail("expected publicKeyNotFound, got \(result)")
+        }
+    }
+
+    /// A breadcrumb signs only on a signer of its own network: the mainnet
+    /// identity path signs on a mainnet signer, and a testnet signer refuses
+    /// it (`derivedKeyNotTheKey`), for the same row and seed.
+    func testABreadcrumbSignsOnlyOnTheSignerOfItsNetwork() throws {
+        let container = try DashModelContainer.createInMemory()
+        let walletId = Data(repeating: 0x7C, count: 32)
+
+        let path = try KeyDerivation.getIdentityAuthenticationPath(
+            network: .mainnet, identityIndex: 0, keyIndex: 1)
+        let pubkey = try derivePublicKey(path: path)
+
+        let storage = InMemoryWalletStorage()
+        try storage.storeMnemonic(mnemonic, for: walletId)
+        defer { try? storage.deleteMnemonic(for: walletId) }
+
+        let ctx = ModelContext(container)
+        let row = PersistentPublicKey(
+            keyId: 1, purpose: .authentication, securityLevel: .high,
+            keyType: .ecdsaSecp256k1, publicKeyData: pubkey, identityId: "id1")
+        row.walletId = walletId
+        row.identityDerivationPath = path
+        ctx.insert(row)
+        try ctx.save()
+
+        let message = Data("contact request".utf8)
+        let mainnetSigner = KeychainSigner(modelContainer: container, network: .mainnet, storage: storage)
+        guard case .success(let signature)? = mainnetSigner.signIdentityKeyOnDemand(
+            publicKey: pubkey, keyType: 0, data: message)
+        else {
+            XCTFail("a mainnet breadcrumb must sign on a mainnet signer")
+            return
+        }
+        XCTAssertEqual(signature.count, 65)
+
+        let testnetSigner = KeychainSigner(modelContainer: container, network: .testnet, storage: storage)
+        let refused = testnetSigner.signIdentityKeyOnDemand(publicKey: pubkey, keyType: 0, data: message)
+        guard case .failure(.derivedKeyNotTheKey)? = refused else {
+            XCTFail("expected a refusal on a testnet signer, got \(String(describing: refused))")
+            return
         }
     }
 

@@ -250,6 +250,27 @@ struct PlatformWalletCreateParams: Sendable {
     let network: Network
     let accountOptions: UInt32
     let birthHeight: UInt32?
+    /// The wallet's BIP-39 passphrase, `nil` for a wallet without one.
+    let passphrase: String?
+
+    init(
+        mnemonic: String,
+        network: Network,
+        accountOptions: UInt32,
+        birthHeight: UInt32?,
+        passphrase: String? = nil
+    ) {
+        self.mnemonic = mnemonic
+        self.network = network
+        self.accountOptions = accountOptions
+        self.birthHeight = birthHeight
+        self.passphrase = passphrase
+    }
+
+    /// What a log line about this create must not show.
+    var secrets: [String] {
+        [mnemonic] + (passphrase.map { [$0] } ?? [])
+    }
 }
 
 /// Native entry point used by the off-main create orchestration in
@@ -264,7 +285,7 @@ struct PlatformWalletCreateParams: Sendable {
 /// a process-global registry, so an arbitrary non-zero test value is not
 /// guaranteed to miss a live Rust entry owned by another test.
 struct PlatformWalletNativeCreateCalls: @unchecked Sendable {
-    /// Mirrors `platform_wallet_manager_create_wallet_from_mnemonic_with_birth_height`,
+    /// Mirrors `platform_wallet_manager_create_wallet_from_mnemonic_with_passphrase`,
     /// folding the two out-params into the return value (the 32-byte wallet
     /// id already copied into a `Data`).
     typealias Call = @Sendable (Handle, PlatformWalletCreateParams)
@@ -278,16 +299,19 @@ struct PlatformWalletNativeCreateCalls: @unchecked Sendable {
             var walletId: FFIByteTuple32 =
                 (0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0)
             let result = params.mnemonic.withCString { mnemonicPtr in
-                platform_wallet_manager_create_wallet_from_mnemonic_with_birth_height(
-                    managerHandle,
-                    mnemonicPtr,
-                    params.network.ffiValue,
-                    params.accountOptions,
-                    params.birthHeight != nil,
-                    params.birthHeight ?? 0,
-                    &walletHandle,
-                    &walletId
-                )
+                KeyDerivation.withOptionalCString(params.passphrase) { passphrasePtr in
+                    platform_wallet_manager_create_wallet_from_mnemonic_with_passphrase(
+                        managerHandle,
+                        mnemonicPtr,
+                        passphrasePtr,
+                        params.network.ffiValue,
+                        params.accountOptions,
+                        params.birthHeight != nil,
+                        params.birthHeight ?? 0,
+                        &walletHandle,
+                        &walletId
+                    )
+                }
             }
             let idData = withUnsafeBytes(of: &walletId) { Data($0) }
             return (result, walletHandle, idData)
@@ -657,6 +681,55 @@ public class PlatformWalletManager: ObservableObject {
     /// drain, and reusing these beats duplicating the construction there.
     var modelContainer: ModelContainer?
     var signerNetwork: Network?
+
+    /// The identity document signer for the auto-accept drain of `wallet`,
+    /// over `storage` (the mnemonic source the drain verified). Built for
+    /// the network the wallet's Rust side runs on, which is the network the
+    /// drain derives its DashPay keys and new identities their key paths
+    /// on, so the drain and its signer agree. A wallet whose network cannot
+    /// be read is logged and signs on the configured network.
+    func autoAcceptIdentitySigner(
+        for wallet: ManagedPlatformWallet,
+        storage: WalletStorage = WalletStorage()
+    ) -> KeychainSigner? {
+        let walletNetwork: Network?
+        do {
+            walletNetwork = try wallet.coreWallet().network()
+        } catch {
+            SDKLogger.event(
+                "auto_accept_wallet_network_unreadable",
+                category: .lifecycle,
+                severity: .warning,
+                fields: ["wallet_reference": .reference(wallet.walletId)],
+                error: error
+            )
+            walletNetwork = nil
+        }
+        return autoAcceptIdentitySigner(walletNetwork: walletNetwork, storage: storage)
+    }
+
+    /// The identity document signer for a drain of a wallet on
+    /// `walletNetwork`, or on the network captured at `configure` when the
+    /// wallet's own network cannot be read. Nil without persistence, and nil
+    /// when neither network is known: a signer of a guessed network would
+    /// refuse every identity key whose breadcrumb is another network's path.
+    /// Without a signer the drain skips auto-accept.
+    func autoAcceptIdentitySigner(
+        walletNetwork: Network?,
+        storage: WalletStorage = WalletStorage()
+    ) -> KeychainSigner? {
+        guard let modelContainer else { return nil }
+        guard let network = walletNetwork ?? signerNetwork else {
+            SDKLogger.event(
+                "auto_accept_signer_unavailable",
+                category: .lifecycle,
+                severity: .warning,
+                fields: ["reason": .publicText("no_network")]
+            )
+            return nil
+        }
+        return KeychainSigner(modelContainer: modelContainer, network: network, storage: storage)
+    }
 
     /// Convenience reference; the FFI callback context's lifetime is
     /// owned by Rust (retained reference transferred at `configure`,
@@ -1297,7 +1370,10 @@ public class PlatformWalletManager: ObservableObject {
         )
     }
 
-    /// Configure with a raw Sdk pointer (advanced usage).
+    /// Configure with a raw Sdk pointer (advanced usage). Pass `network`
+    /// together with `modelContainer`: without it the DashPay drain of a
+    /// wallet that is not loaded yet has no identity signer and skips
+    /// auto-accept.
     public func configure(
         sdkPointer: UnsafeRawPointer,
         modelContainer: ModelContainer? = nil,
@@ -1520,15 +1596,29 @@ public class PlatformWalletManager: ObservableObject {
     /// (including DashPay payments) received before this device knew the wallet;
     /// without it, history — and the coreHeight rescan backfill — is clamped to
     /// the tip. `Some(h)` pins a known funding height.
+    ///
+    /// `passphrase` is the wallet's optional BIP-39 passphrase (the "25th
+    /// word"), taken as typed. `nil` and `""` create the wallet the phrase
+    /// has without one; any other value creates a different wallet with a
+    /// different id (`Mnemonic.walletId(for:passphrase:network:)`). Rust does
+    /// not keep the passphrase: store it with
+    /// `WalletStorage.storeMnemonic(_:passphrase:for:)` under that id, or the
+    /// wallet cannot sign. Rust refuses a passphrase of 1024 UTF-8 bytes or
+    /// more; one with a NUL is refused here, because the C string would end
+    /// there.
     @discardableResult
     public func createWallet(
         mnemonic: String,
+        passphrase: String? = nil,
         network: Network,
         name: String? = nil,
         createDefaultAccounts: Bool = true,
         birthHeight: UInt32? = nil
     ) throws -> ManagedPlatformWallet {
         try ensureSyncNativeOpAllowed("createWallet")
+        if let passphrase {
+            try KeyDerivation.requireNoNUL(passphrase, "Passphrase")
+        }
         SDKLogger.event(
             "wallet_create_started",
             category: .lifecycle,
@@ -1546,16 +1636,19 @@ public class PlatformWalletManager: ObservableObject {
 
         do {
             try mnemonic.withCString { mnemonicPtr in
-                try platform_wallet_manager_create_wallet_from_mnemonic_with_birth_height(
-                    handle,
-                    mnemonicPtr,
-                    network.ffiValue,
-                    accountOptions,
-                    birthHeight != nil,
-                    birthHeight ?? 0,
-                    &walletHandle,
-                    &walletId
-                ).check()
+                try KeyDerivation.withOptionalCString(passphrase) { passphrasePtr in
+                    try platform_wallet_manager_create_wallet_from_mnemonic_with_passphrase(
+                        handle,
+                        mnemonicPtr,
+                        passphrasePtr,
+                        network.ffiValue,
+                        accountOptions,
+                        birthHeight != nil,
+                        birthHeight ?? 0,
+                        &walletHandle,
+                        &walletId
+                    ).check()
+                }
             }
         } catch {
             SDKLogger.event(
@@ -1567,7 +1660,7 @@ public class PlatformWalletManager: ObservableObject {
                     "source": .publicText("mnemonic"),
                 ],
                 error: error,
-                redacting: [mnemonic]
+                redacting: [mnemonic] + (passphrase.map { [$0] } ?? [])
             )
             throw error
         }
@@ -1606,6 +1699,7 @@ public class PlatformWalletManager: ObservableObject {
     @discardableResult
     public func createWallet(
         mnemonic: String,
+        passphrase: String? = nil,
         network: Network,
         name: String? = nil,
         createDefaultAccounts: Bool = true,
@@ -1615,6 +1709,9 @@ public class PlatformWalletManager: ObservableObject {
         // the count increment, so `shutdown()`'s drain can never miss an
         // admitted create.
         try ensureConfigured()
+        if let passphrase {
+            try KeyDerivation.requireNoNUL(passphrase, "Passphrase")
+        }
         try admitNativeOp("createWallet")
         defer { finishNativeOp() }
 
@@ -1623,7 +1720,8 @@ public class PlatformWalletManager: ObservableObject {
             mnemonic: mnemonic,
             network: network,
             accountOptions: createDefaultAccounts ? 1 : 0,
-            birthHeight: birthHeight)
+            birthHeight: birthHeight,
+            passphrase: passphrase)
         let calls = nativeCreateCalls
 
         // Deliberately a direct continuation, NOT the `Task {}` wrapper
@@ -1699,7 +1797,7 @@ public class PlatformWalletManager: ObservableObject {
                     "source": .publicText("mnemonic"),
                 ],
                 error: PlatformWalletError(result: result),
-                redacting: [params.mnemonic]
+                redacting: params.secrets
             )
             return .failure(PlatformWalletError(result: result))
         }
@@ -2343,12 +2441,14 @@ public class PlatformWalletManager: ObservableObject {
         // (loadFromPersistor's log-and-continue) is unchanged.
         do {
             let storedMarker = persistenceHandler?.seedBindingMarker(walletId: walletId)
-            // Attribute-only stamp of the mnemonic Keychain item (secret never
-            // materialized). Rust binds the marker to it, so any rewrite of
-            // the item invalidates the cached verification. `nil` (attributes
-            // unreadable) disables the cache for this launch — Rust then
-            // always runs the full check and hands back no marker.
-            let keychainStamp = walletStorage.mnemonicKeychainStamp(for: walletId)
+            // Attribute-only stamp of the Keychain items the seed is made of:
+            // the mnemonic and, for a wallet that has one, the BIP-39
+            // passphrase (secrets never materialized). Rust binds the marker
+            // to it, so any rewrite of either item invalidates the cached
+            // verification. `nil` (attributes unreadable) disables the cache
+            // for this launch — Rust then always runs the full check and
+            // hands back no marker.
+            let keychainStamp = walletStorage.seedKeychainStamp(for: walletId)
             // Set only when a full verification ran and bound — the signal to
             // persist the fresh marker. Freed unconditionally below.
             var newMarkerPtr: UnsafeMutablePointer<CChar>? = nil
@@ -2485,9 +2585,7 @@ public class PlatformWalletManager: ObservableObject {
         // configured → the drain runs provider-only (account build / contactInfo)
         // and skips auto-accept. `KeychainSigner` is `@unchecked Sendable`;
         // captured (with the resolver) in the detached task below.
-        let identitySigner: KeychainSigner? = self.modelContainer.map {
-            KeychainSigner(modelContainer: $0, network: self.signerNetwork ?? .testnet)
-        }
+        let identitySigner = self.autoAcceptIdentitySigner(for: wallet)
 
         // Drain deferred contact-crypto in the background — it re-fetches and
         // decrypts over the network, so it must not block the caller. The
@@ -2926,8 +3024,13 @@ public class PlatformWalletManager: ObservableObject {
         let remaining = try persistenceHandler.walletRowCountAcrossNetworks(walletId: walletId)
         if remaining == 0 {
             let storage = WalletStorage()
-            // Delete metadata first so the mnemonic remains available for retry.
+            // Delete metadata first so the mnemonic remains available for
+            // retry. The BIP-39 passphrase goes before the mnemonic: if the
+            // mnemonic's delete then fails, what is left is a flagged
+            // mnemonic without its passphrase, which resolves to an error
+            // rather than to the keys of the wallet without one.
             try storage.deleteMetadata(for: walletId)
+            try storage.deletePassphrase(for: walletId)
             try storage.deleteMnemonic(for: walletId)
         }
     }

@@ -1,8 +1,10 @@
 pub mod from_document;
 pub mod v2_methods;
 
+use crate::tokens::token_payment_info::TokenPaymentInfoSplitContent;
 use bincode::{Decode, DecodeUntrusted, Encode};
 use derive_more::Display;
+use platform_serialization_derive::PlatformSplitContent;
 
 use crate::data_contract::document_type::action_fees::agreement::DocumentActionFeeAgreement;
 use crate::identifier::Identifier;
@@ -27,6 +29,7 @@ use serde::{Deserialize, Serialize};
     document_type_name,
     data_contract_id
 )]
+#[derive(PlatformSplitContent)]
 pub struct DocumentBaseTransitionV2 {
     /// The document ID
     #[cfg_attr(feature = "serde-conversion", serde(rename = "$id"))]
@@ -44,6 +47,7 @@ pub struct DocumentBaseTransitionV2 {
         feature = "serde-conversion",
         serde(default, rename = "$tokenPaymentInfo")
     )]
+    #[platform_split(nested)]
     pub token_payment_info: Option<TokenPaymentInfo>,
     /// The action fees the transition agrees to pay. Required when the document type charges a
     /// fee for the action: the amounts must be the ones it declares.

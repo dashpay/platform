@@ -22,7 +22,7 @@ and must have that sha256.
 
 # The archive keyring as infra published it on dashpay/platform#4246, by its sha256.
 KEYRING_URL=https://apt.services.dash.org/dashmate/dashmate-archive-keyring.gpg
-KEYRING_SHA256=08006df56f24e282f19012a29e539dad431654abefefd697832ac61918b01230
+KEYRING_SHA256=125c88496371e021c9a141662799563263e18b5b169c447bca4f617fe6e75ba0
 REPOSITORY_URL=https://apt.services.dash.org/dashmate
 IMAGE=ubuntu:24.04
 

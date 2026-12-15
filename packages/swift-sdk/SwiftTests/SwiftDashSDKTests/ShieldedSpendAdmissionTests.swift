@@ -246,7 +246,7 @@ final class ShieldedSpendAdmissionTests: XCTestCase {
 
     private func allSpends() throws -> [Spend] {
         let resolver = MnemonicResolver()
-        let signer = KeychainSigner(modelContainer: try DashModelContainer.createInMemory())
+        let signer = KeychainSigner(modelContainer: try DashModelContainer.createInMemory(), network: .testnet)
         let wid = Self.walletId
         let id32 = Data(repeating: 2, count: 32)
         let raw43 = Data(repeating: 3, count: 43)

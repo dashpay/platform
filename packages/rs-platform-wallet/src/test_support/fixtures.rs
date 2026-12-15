@@ -29,6 +29,7 @@ pub(crate) async fn funded_bip44() -> (
     funded_wallet_manager(StandardAccountType::BIP44Account).await
 }
 
+#[track_caller]
 pub(crate) fn latest_sdk() -> dash_sdk::Sdk {
     dash_sdk::SdkBuilder::new_mock()
         .with_version(PlatformVersion::latest())
@@ -136,10 +137,12 @@ mod shielded {
     use dashcore::Network;
     use std::path::Path;
 
+    #[track_caller]
     pub(crate) fn open_store(path: impl AsRef<Path>) -> FileBackedShieldedStore {
         FileBackedShieldedStore::open_path(path, 100).unwrap()
     }
 
+    #[track_caller]
     pub(crate) fn orchard_keys(seed: &[u8], account: u32) -> OrchardKeySet {
         OrchardKeySet::from_seed(seed, Network::Testnet, account).unwrap()
     }
