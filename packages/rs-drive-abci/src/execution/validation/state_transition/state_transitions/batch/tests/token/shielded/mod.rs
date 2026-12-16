@@ -9,6 +9,7 @@ mod gas_sponsored_bundle;
 mod minimum_pool_notes;
 mod nullifier_batch_guard;
 mod pool_nullifier_admission;
+mod split_batch;
 mod token_pool_paid_fee_binding;
 
 /// Token shielded pool transitions: shield, unshield and shielded transfer inside a batch.
@@ -3738,7 +3739,7 @@ mod document_shielded_token_payment_tests {
 
     /// The card game contract with an in-game currency: creating a `card` costs `CARD_COST` of
     /// token 0, burned (`burn`) or paid to the contract owner. `pool` gives token 0 a shielded pool.
-    fn card_game_contract(
+    pub(super) fn card_game_contract(
         platform: &TempPlatform<MockCoreRPCLike>,
         owner_id: Identifier,
         burn: bool,

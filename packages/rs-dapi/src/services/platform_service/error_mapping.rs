@@ -209,6 +209,7 @@ impl TenderdashStatus {
 
         let message = WaitForStateTransitionResultResponse {
             version: Some(Version::V1(WaitForStateTransitionResultResponseV1 {
+                transaction_receipt: None,
                 metadata: None,
                 result: Some(wait_for_state_transition_result_response_v1::Result::Error(
                     st_error,

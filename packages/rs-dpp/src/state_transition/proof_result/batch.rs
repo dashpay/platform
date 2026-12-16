@@ -20,6 +20,8 @@ use platform_value::Identifier;
 )]
 pub struct VerifiedBatchFinalState {
     pub items: Vec<BatchItemResult>,
+    /// Reserved for batch-wide cells. The signer's credit balance belongs
+    /// exclusively to `StateTransitionProofOutcome::owner_balance`.
     pub batch_cells: Vec<StateCell>,
 }
 
@@ -248,14 +250,11 @@ mod tests {
     fn should_only_report_affected_state_for_a_batch_snapshot() {
         let result = StateTransitionProofResult::VerifiedBatchFinalState(VerifiedBatchFinalState {
             items: vec![],
-            batch_cells: vec![StateCell {
-                key: StateKey::IdentityCreditBalance {
-                    identity_id: Identifier::default(),
-                },
-                state: CellState::Value(StateValue::Credits(u64::MAX)),
-            }],
+            batch_cells: Vec::new(),
         });
-        let outcome = StateTransitionProofOutcome::execution_proved(result);
+        let outcome = StateTransitionProofOutcome::execution_proved(result)
+            .with_owner_balance(Some(u64::MAX));
+        assert_eq!(outcome.owner_balance(), Some(u64::MAX));
         assert_eq!(
             outcome.guarantee(),
             StateTransitionProofGuarantee::AffectedState

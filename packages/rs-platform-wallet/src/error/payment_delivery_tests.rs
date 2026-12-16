@@ -18,7 +18,7 @@ fn sdk_generic() -> dash_sdk::Error {
     dash_sdk::Error::Generic("transport".into())
 }
 
-const VARIANT_COUNT: usize = 151;
+const VARIANT_COUNT: usize = 163;
 
 fn ordinal(error: &PlatformWalletError) -> usize {
     use PlatformWalletError as E;
@@ -167,13 +167,25 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::TokenBurnFromPoolNotPermitted { .. } => 141,
         E::P2pqkhAddressStorageUnsupported => 142,
         E::KeyExchangeNoShieldedFunds { .. } => 143,
-        E::KeyExchangeSendUnsupported => 144,
+        E::KeyExchangeSigningKeyMissing { .. } => 144,
         E::IdentityUpdateKeysAlreadyHeld { .. } => 145,
         E::NewIdentityClassicalDashPayKeys { .. } => 146,
         E::KeyExchangeSecretNotReopened { .. } => 147,
         E::KeyExchangeSecretNotYetReopened { .. } => 148,
         E::KeyExchangeNotKept { .. } => 149,
-        E::PendingOperationStore(_) => 150,
+        E::KeyExchangeRecipientKeyMissing { .. } => 150,
+        E::KeyExchangeRecipientNotFound { .. } => 151,
+        E::KeyExchangeRecipientKeysUnsettled { .. } => 152,
+        E::KeyExchangeProofStale { .. } => 153,
+        E::KeyExchangeSameIdentity => 154,
+        E::KeyExchangePending { .. } => 155,
+        E::KeyExchangeAlreadyEstablished { .. } => 156,
+        E::KeyExchangeScanBehind { .. } => 157,
+        E::KeyExchangeNotSealed(_) => 158,
+        E::KeyExchangeSigningKeyNotHeld { .. } => 159,
+        E::KeyExchangeShieldedBalanceNotKnown { .. } => 160,
+        E::KeyExchangeKeyNoLongerInForce { .. } => 161,
+        E::PendingOperationStore(_) => 162,
     }
 }
 
@@ -808,9 +820,57 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             },
             NotSent,
         ),
-        // The key exchange send refuses before anything is signed.
+        // The key exchange send refuses before anything is paid.
         (E::KeyExchangeNoShieldedFunds { account: 0 }, NotSent),
-        (E::KeyExchangeSendUnsupported, NotSent),
+        (E::KeyExchangeSigningKeyMissing { identity: id() }, NotSent),
+        (
+            E::KeyExchangeRecipientKeyMissing { recipient: id() },
+            NotSent,
+        ),
+        (E::KeyExchangeRecipientNotFound { recipient: id() }, NotSent),
+        (
+            E::KeyExchangeRecipientKeysUnsettled {
+                recipient: id(),
+                keys_read: 200,
+                more_keys: true,
+            },
+            NotSent,
+        ),
+        (
+            E::KeyExchangeRecipientKeysUnsettled {
+                recipient: id(),
+                keys_read: 101,
+                more_keys: false,
+            },
+            NotSent,
+        ),
+        (
+            E::KeyExchangeProofStale {
+                identity: id(),
+                proved_at_height: 7,
+            },
+            NotSent,
+        ),
+        (E::KeyExchangeSameIdentity, NotSent),
+        (E::KeyExchangePending { recipient: id() }, NotSent),
+        (
+            E::KeyExchangeAlreadyEstablished { counterparty: id() },
+            NotSent,
+        ),
+        (E::KeyExchangeScanBehind { entries_left: 1 }, NotSent),
+        (E::KeyExchangeNotSealed("no".into()), NotSent),
+        (E::KeyExchangeSigningKeyNotHeld { identity: id() }, NotSent),
+        (
+            E::KeyExchangeShieldedBalanceNotKnown { account: 0 },
+            NotSent,
+        ),
+        (
+            E::KeyExchangeKeyNoLongerInForce {
+                identity: id(),
+                key_id: 5,
+            },
+            NotSent,
+        ),
         // A kept exchange's secret that did not open, before anything is sealed.
         (
             E::KeyExchangeSecretNotReopened {
@@ -889,6 +949,19 @@ fn retryable_when_not_sent(error: &PlatformWalletError) -> bool {
             | PlatformWalletError::ShieldedOperationInProgress
             | PlatformWalletError::TokenConfigurationUnavailable { .. }
             | PlatformWalletError::ShieldedSpendNotExecuted { .. }
+            // A key exchange's reads: a node that was behind, buckets not
+            // read to their end, and pages of the recipient's keys that were
+            // of different blocks. Not a recipient with keys left unread at
+            // the wallet's bound, which reads the same again.
+            | PlatformWalletError::KeyExchangeProofStale { .. }
+            | PlatformWalletError::KeyExchangeScanBehind { .. }
+            // A paying account no scan of this process has read yet.
+            | PlatformWalletError::KeyExchangeShieldedBalanceNotKnown { .. }
+            | PlatformWalletError::KeyExchangeKeyNoLongerInForce { .. }
+            | PlatformWalletError::KeyExchangeRecipientKeysUnsettled {
+                more_keys: false,
+                ..
+            }
             | PlatformWalletError::KeyExchangeSecretNotYetReopened { .. }
             | PlatformWalletError::KeyExchangeNotKept { .. }
     )
@@ -926,6 +999,7 @@ fn should_class_a_request_blocked_by_another_payment_as_not_sent_and_not_retryab
             outpoint: out_point(),
         },
         E::PrivateContactRequestPending(id()),
+        E::KeyExchangePending { recipient: id() },
         E::ShieldedIdentityDebitPending {
             identity_id: [1; 32],
         },

@@ -1,14 +1,14 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::types::execution_operation::signature_verification_operation::SignatureVerificationOperation;
-use crate::execution::types::execution_operation::{ValidationOperation, SHA256_BLOCK_SIZE};
+use crate::execution::types::execution_operation::{sha256_block_count, ValidationOperation, SHA256_BLOCK_SIZE};
 use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
 };
 use crate::execution::validation::state_transition::common::asset_lock::proof::validate::AssetLockProofValidation;
 use crate::execution::validation::state_transition::common::asset_lock::transaction::fetch_asset_lock_transaction_output_sync::fetch_asset_lock_transaction_output_sync;
 use crate::execution::validation::state_transition::authorization::{
-    ExecutionInput, StateTransitionAuthorization,
+    ExecutionInput, StateTransitionAuthorization, TransitionForm,
 };
 use crate::execution::validation::state_transition::state_transitions::shielded_common::{
     read_pool_total_balance, validate_nullifiers,
@@ -46,15 +46,9 @@ use drive::state_transition_action::StateTransitionAction;
 /// verification of the signature, checks the funding floor, the fee cap and the nullifiers, in
 /// generation 1's order and with its errors. Where generation 1 verified the asset lock
 /// signature it asks the authorization step, whose refusal is returned as it is, without a fee.
-/// Where generation 1 verified the bundle it asks the authorization step too, and a bundle that
-/// does not verify consumes the asset lock with the penalty, as in generation 1: the asset lock
-/// signature, verified first, covers the proof and the bundle signatures of the legacy form,
-/// so only its signer can make the bundle fail.
-///
-/// The signable bytes of a shield from asset lock hold the witness of its bundle. Execution
-/// reads their length from the transition, whose bundle keeps the shape of its witness, and
-/// their hash from the execution input: the hash the asset lock signature is verified over,
-/// checked against the transitions the asset lock records as used, and recorded on a penalty.
+/// Only a failed legacy bundle consumes the asset lock with a penalty. The legacy signature
+/// covers the whole witness. A split signature covers the signed part, so the bundle must
+/// authorize before the asset lock can be consumed.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::execution::validation::state_transition::state_transitions::shield_from_asset_lock) fn transform_into_action_v2<
     C: CoreRPCLike,
@@ -154,9 +148,11 @@ impl ShieldFromAssetLockStateTransitionTransformIntoActionValidationV2
             ExecutionError::Overflow("shield_amount + pool_fee overflow in shield_from_asset_lock"),
         ))?;
 
-        // The length of the signable bytes as they are signed, which the bundle's shape keeps,
-        // and their hash, which the execution input holds
-        let signable_bytes_len = execution_input.state_transition().signable_bytes()?.len();
+        // Split hashing fees include the witness commitment, but the replay tag excludes it.
+        let signable_bytes_len = match execution_input.form() {
+            TransitionForm::Legacy => execution_input.state_transition().signable_bytes()?.len(),
+            TransitionForm::Split => execution_input.split_transaction_len()?,
+        };
 
         let signable_bytes_hash =
             execution_input
@@ -260,8 +256,12 @@ impl ShieldFromAssetLockStateTransitionTransformIntoActionValidationV2
                     ))
                 })?;
 
-            let block_count =
-                (signable_bytes_len / SHA256_BLOCK_SIZE as usize).min(u16::MAX as usize) as u16;
+            let block_count = match execution_input.form() {
+                TransitionForm::Legacy => {
+                    (signable_bytes_len / SHA256_BLOCK_SIZE as usize).min(u16::MAX as usize) as u16
+                }
+                TransitionForm::Split => sha256_block_count(signable_bytes_len, platform_version)?,
+            };
 
             execution_context.add_operation(ValidationOperation::DoubleSha256(block_count));
             execution_context.add_operation(ValidationOperation::SignatureVerification(
@@ -373,8 +373,7 @@ impl ShieldFromAssetLockStateTransitionTransformIntoActionValidationV2
         // CheckTx admits the expensive proof only after the asset lock, its
         // signature, funding, fee cap, current pool state and nullifiers have
         // all passed.
-        // Proposal and block processing pass `None` and retain the existing
-        // penalty action when proof verification fails.
+        // Proposal and block processing pass `None`.
         let _check_tx_permit = match check_tx_proof_verifier {
             Some(verifier) => Some(verifier.try_acquire(num_actions).ok_or(Error::Execution(
                 ExecutionError::CheckTxProofVerificationBusy,
@@ -382,12 +381,20 @@ impl ShieldFromAssetLockStateTransitionTransformIntoActionValidationV2
             None => None,
         };
 
-        // Step 9: The authorization step verifies the bundle, bound to the kind and to the
-        // funding asset lock as generation 1 verifies it
+        // Step 9: Verify the bundle after all unpaid funding and nullifier checks.
+        // A split failure leaves the lock untouched. Only legacy failures pay a penalty.
         let bundle_result = authorization
             .authorize_shielded_bundles(execution_input.state_transition(), platform_version)?;
         if !bundle_result.is_valid() {
-            // Step 10: ZK proof failed -- consume asset lock with penalty (PartiallyUseAssetLockAction)
+            match execution_input.form() {
+                TransitionForm::Split => {
+                    return Ok(ConsensusValidationResult::new_with_errors(
+                        bundle_result.errors,
+                    ));
+                }
+                TransitionForm::Legacy => {}
+            }
+            // Step 10: A failed legacy bundle consumes the asset lock with a penalty.
             let penalty = platform_version
                 .drive_abci
                 .validation_and_processing
