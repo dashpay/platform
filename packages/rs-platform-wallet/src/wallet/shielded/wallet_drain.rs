@@ -29,10 +29,9 @@ pub enum WalletDrainPreviewStatus {
     InputLimitMayBeExceeded,
 }
 
-/// Optimistic preview: the account reservation sets are private to key-wallet,
-/// so other operations' reserved inputs may be counted. It never reserves,
-/// signs or consumes a change/funding address. A caller that passes
-/// `estimated_lock_duffs` to the drain as its minimum lock value gets a drain
+/// Optimistic preview: the account reservation sets are private to key-wallet, so other operations'
+/// reserved inputs may be counted. It never reserves, signs or consumes a change/funding address. A
+/// caller that passes `estimated_lock_duffs` to the drain as its minimum lock value gets a drain
 /// refused before broadcast rather than one that delivers less.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WalletDrainPreview {
@@ -130,9 +129,6 @@ impl PlatformWallet {
             preview.status = WalletDrainPreviewStatus::InputLimitMayBeExceeded;
             return Ok(preview);
         }
-        // Only a P2PKH placeholder is needed for the payload size. No wallet
-        // key or address is touched. With no add_funding calls this local
-        // builder carries no live reservation sets.
         let built = core_transaction_builder()
             .set_current_height(height)
             .set_selection_strategy(SelectionStrategy::All)

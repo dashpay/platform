@@ -1,4 +1,6 @@
-use super::{check_hash_signature, invalid_signature, normalize, SplitSigning};
+use super::{
+    check_hash_signature, invalid_signature, local_signature_error, normalize, SplitSigning,
+};
 use crate::address_funds::{
     AddressKeySet, AddressPublicKey, AddressWitness, P2pqkhWitnessForm, P2pqshKeyWitness,
     PlatformAddress,
@@ -6,7 +8,6 @@ use crate::address_funds::{
 use crate::identity::signer::Signer;
 use crate::state_transition::split_form::address::set_witnesses;
 use crate::state_transition::split_form::wire::invalid_write;
-use crate::state_transition::split_form::{AddressSlot, SlotDeclaration};
 use crate::state_transition::StateTransition;
 use crate::util::hash::hash_double;
 use crate::util::witness_signature::{verify_secp256k1, Secp256k1Signer};
@@ -42,6 +43,8 @@ pub enum AddressInput<K> {
 
 struct ScriptSigners {
     checks: u8,
+    /// The script's key count, the bound the codec declares by default.
+    key_count: usize,
     keys: Vec<Vec<u8>>,
 }
 
@@ -88,7 +91,11 @@ impl ScriptSigners {
                 "P2SH check bound outside last match through key count",
             ));
         }
-        Ok(Self { checks, keys })
+        Ok(Self {
+            checks,
+            key_count: script_keys.len(),
+            keys,
+        })
     }
 
     fn check(&self, signatures: &mut [BinaryData], data: &[u8]) -> Result<(), ProtocolError> {
@@ -308,7 +315,7 @@ impl PreparedInputs {
                 "signing choices must match all address inputs",
             ));
         }
-        let mut scripts = BTreeMap::new();
+        let mut scripts = BTreeMap::<PlatformAddress, ScriptSigners>::new();
         let mut templates = Vec::with_capacity(inputs.len());
         for (address, input) in inputs {
             if let AddressInput::P2sh {
@@ -327,35 +334,14 @@ impl PreparedInputs {
 
         let mut candidate = transition.clone();
         set_witnesses(&mut candidate, templates)?;
-        let mut signing = SplitSigning::new(candidate, platform_version)?;
-        if !scripts.is_empty() {
-            // Address slots are the final declarations of every supported address
-            // transition. Reuse the codec's exact encoding to locate the suffix and
-            // replace only the bounds that AddressWitness cannot represent.
-            let mut original = Vec::new();
-            let mut selected = Vec::new();
-            for (address, template) in inputs.keys().zip(signing.transition.address_witnesses()) {
-                let slot = AddressSlot::split(address, template, None, platform_version)?;
-                let mut declaration = SlotDeclaration::Address(slot);
-                declaration.encode(&mut original)?;
-                if let Some(script) = scripts.get(address) {
-                    declaration = SlotDeclaration::Address(AddressSlot::P2sh {
-                        checks: script.checks,
-                    });
-                }
-                declaration.encode(&mut selected)?;
-            }
-            if original != selected {
-                let start = signing
-                    .signed_part
-                    .strip_suffix(original.as_slice())
-                    .ok_or_else(|| invalid_write("missing address declarations"))?
-                    .len();
-                signing.signed_part.truncate(start);
-                signing.signed_part.extend(selected);
-                signing.custom_bounds = true;
-            }
-        }
+        // An AddressWitness cannot hold a bound below the script's key count, so the codec
+        // declares those bounds from this map, in place, wherever the address slots fall.
+        let p2sh_checks = scripts
+            .iter()
+            .filter(|(_, script)| usize::from(script.checks) != script.key_count)
+            .map(|(address, script)| (*address, script.checks))
+            .collect();
+        let signing = SplitSigning::with_p2sh_checks(candidate, p2sh_checks, platform_version)?;
         Ok(Self { signing, scripts })
     }
 
@@ -366,6 +352,20 @@ impl PreparedInputs {
 }
 
 impl StateTransition {
+    /// The message every slot of the transition signs once `inputs` fix the declarations of
+    /// its address inputs, P2SH check bounds included: what [`Self::sign_address_inputs_split`]
+    /// and [`Self::sign_address_inputs_external_split`] sign with the same choices. A shielded
+    /// bundle signs the split sighash of this message, so a builder can sign its bundles before
+    /// its inputs. No signature is made or read.
+    pub fn address_inputs_split_signed_part<K>(
+        &self,
+        inputs: &BTreeMap<PlatformAddress, AddressInput<K>>,
+        platform_version: &PlatformVersion,
+    ) -> Result<Vec<u8>, ProtocolError> {
+        let prepared = PreparedInputs::new(self, inputs, platform_version)?;
+        Ok(prepared.signing.signed_part)
+    }
+
     /// Sign every input over one message, on a copy. Sign any asset lock or
     /// proofs of possession on the result, then call [SplitSigning::into_raw].
     pub fn sign_address_inputs_split(
@@ -381,13 +381,17 @@ impl StateTransition {
             .zip(prepared.signing.transition.address_witnesses())
         {
             let witness = input.sign(template, data)?;
-            witnesses.push(input.checked_witness(
-                address,
-                prepared.scripts.get(address),
-                witness,
-                data,
-                platform_version,
-            )?);
+            witnesses.push(
+                input
+                    .checked_witness(
+                        address,
+                        prepared.scripts.get(address),
+                        witness,
+                        data,
+                        platform_version,
+                    )
+                    .map_err(local_signature_error)?,
+            );
         }
         prepared.finish(witnesses)
     }

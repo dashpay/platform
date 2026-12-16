@@ -1,15 +1,4 @@
 //! How the wallet derives the key and the address of a `P2pqkh` platform address from its seed.
-//!
-//! Pure: no wallet state and no network. The key, the key class and the default key type are
-//! the SDK's (`dash_sdk::platform::address_keys`, over dpp's
-//! `address_funds::hardened_derivation` and key-wallet's `HardenedKeyPath::platform_payment`),
-//! the same ones the JavaScript SDK derives with, so every client derives the same addresses
-//! from one mnemonic.
-//!
-//! Every level of that path is hardened, so there is no extended public key to derive an
-//! address from: a key, and the address that is its hash, comes from the BIP39 seed and from
-//! nothing less. The wallet therefore derives addresses while it holds the seed and keeps them
-//! (see [`P2pqkhAddressBook`](super::P2pqkhAddressBook)).
 
 use dash_sdk::platform::address_keys::derive_p2pqkh_address_key_in_class;
 use dpp::address_funds::P2PQKH_HASH_SIZE;
@@ -31,7 +20,7 @@ pub use dash_sdk::platform::address_keys::{
 pub type P2pqkhAddressHash = [u8; P2PQKH_HASH_SIZE];
 
 /// One run of `P2pqkh` addresses of a wallet: the addresses of one key type, in one key class
-/// of one platform payment account. The levels of the derivation path above the address index.
+/// of one platform payment account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct P2pqkhAddressBranch {
@@ -148,9 +137,6 @@ pub fn seed_derives_platform_payment_account(
     let account_key = master
         .derive_priv(&path)
         .map_err(|e| PlatformWalletError::KeyDerivation(e.to_string()))?;
-    // The key itself and its chain code, not the whole extended key: that also carries a
-    // network label, which a stored key does not keep exactly (a devnet key is written with
-    // the testnet prefix and reads back as a testnet one).
     let derived = ExtendedPubKey::from_priv(&account_key);
     Ok(derived.public_key == account_xpub.public_key
         && derived.chain_code == account_xpub.chain_code)

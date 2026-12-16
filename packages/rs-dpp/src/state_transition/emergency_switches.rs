@@ -114,16 +114,20 @@ impl StateTransition {
         )
     }
 
-    /// The identity keys this transition adds to an identity, new or existing. The match is
-    /// exhaustive on purpose, and the decoder of a build without `validation` reads the keys
-    /// through it too: a transition added later does not compile until it says which keys it
-    /// registers, for the switches and for the activation of key types alike.
-    pub(super) fn public_keys_in_creation(&self) -> &[IdentityPublicKeyInCreation] {
+    /// The keys this transition adds to an identity, or an empty slice if it adds none.
+    pub fn public_keys_in_creation(&self) -> &[IdentityPublicKeyInCreation] {
+        self.public_keys_in_creation_field().unwrap_or_default()
+    }
+
+    /// The key list in content order. An update adding no keys has an empty list,
+    /// while a transition without a key field returns `None`. Authorization needs
+    /// this distinction to bind the proof list to the right kind of transition.
+    pub fn public_keys_in_creation_field(&self) -> Option<&[IdentityPublicKeyInCreation]> {
         match self {
-            StateTransition::IdentityCreate(st) => st.public_keys(),
-            StateTransition::IdentityUpdate(st) => st.public_keys_to_add(),
-            StateTransition::IdentityCreateFromAddresses(st) => st.public_keys(),
-            StateTransition::IdentityCreateFromShieldedPool(st) => st.public_keys(),
+            StateTransition::IdentityCreate(st) => Some(st.public_keys()),
+            StateTransition::IdentityUpdate(st) => Some(st.public_keys_to_add()),
+            StateTransition::IdentityCreateFromAddresses(st) => Some(st.public_keys()),
+            StateTransition::IdentityCreateFromShieldedPool(st) => Some(st.public_keys()),
             StateTransition::DataContractCreate(_)
             | StateTransition::DataContractUpdate(_)
             | StateTransition::Batch(_)
@@ -149,7 +153,7 @@ impl StateTransition {
             | StateTransition::Unshield(_)
             | StateTransition::ShieldFromAssetLock(_)
             | StateTransition::ShieldedWithdrawal(_)
-            | StateTransition::ShieldFromIdentity(_) => &[],
+            | StateTransition::ShieldFromIdentity(_) => None,
         }
     }
 

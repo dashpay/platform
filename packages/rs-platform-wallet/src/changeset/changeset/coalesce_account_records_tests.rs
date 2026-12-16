@@ -1,10 +1,9 @@
 use super::*;
-use dashcore::{Address, BlockHash, Network, PubkeyHash, TxOut};
-use key_wallet::bip32::ChildIndex;
+use crate::test_support::prelude::*;
+use dashcore::{Address, BlockHash, PubkeyHash, TxOut};
 use key_wallet::managed_account::transaction_record::{
     InputDetail, OutputDetail, OutputRole, TransactionDirection,
 };
-use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
 
 fn record(net_amount: i64, context: TransactionContext) -> TransactionRecord {
     let addresses = [5, 9].map(|tag| {
@@ -33,9 +32,9 @@ fn record(net_amount: i64, context: TransactionContext) -> TransactionRecord {
     tx.lock_time = 1;
     let mut record = TransactionRecord::new(
         tx,
-        key_wallet::account::AccountType::Standard {
+        AccountType::Standard {
             index: ChildIndex::ZERO,
-            standard_account_type: key_wallet::account::StandardAccountType::BIP44Account,
+            standard_account_type: StandardAccountType::BIP44Account,
         },
         context,
         key_wallet::transaction_checking::transaction_router::TransactionType::Standard,
@@ -70,12 +69,9 @@ fn in_block() -> TransactionContext {
     TransactionContext::InBlock(BlockInfo::new(100, BlockHash::all_zeros(), 0))
 }
 
-/// A later record of equal or higher rank replaces an earlier one; a
-/// stale mempool record never overwrites a confirmed one.
 #[test]
 fn should_coalesce_to_the_latest_record_of_the_highest_rank() {
     let mempool = || TransactionContext::Mempool;
-    // (case, earlier context, later context, (kept net, kept confirmed))
     for (case, earlier, later, kept) in [
         (
             "stale mempool after confirmed",

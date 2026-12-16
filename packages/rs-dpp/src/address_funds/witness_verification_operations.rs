@@ -173,6 +173,30 @@ impl AddressWitnessVerificationOperations {
         Some(operations)
     }
 
+    /// Counts the same operations as [`Self::for_p2pqsh_of_keys`] from the key types and
+    /// signer counts of a declaration. Only signing types need a supported scheme.
+    pub fn for_p2pqsh_of_counts(
+        key_types: &[KeyType],
+        signer_counts: &BTreeMap<KeyType, u8>,
+    ) -> Option<Self> {
+        let mut operations = Self::default();
+        let set_hashed_size = 2 + key_types.len().saturating_mul(1 + P2PQSH_HASH_SIZE);
+        operations.public_key_hash_blocks = sha256_blocks(set_hashed_size);
+        for (&key_type, &count) in signer_counts {
+            if count == 0 {
+                continue;
+            }
+            let (public_key_size, _) = scheme_sizes(key_type)?;
+            let blocks = sha256_blocks(AddressKeySet::key_hashed_size(public_key_size));
+            for _ in 0..count {
+                operations.public_key_hash_blocks =
+                    operations.public_key_hash_blocks.saturating_add(blocks);
+                operations.count_key_set_signature(key_type);
+            }
+        }
+        Some(operations)
+    }
+
     /// Combine operations from multiple witness verifications
     pub fn combine(&mut self, other: &Self) {
         self.ecdsa_signature_verifications = self
@@ -222,6 +246,53 @@ mod tests {
     use super::*;
     use crate::address_funds::{AddressKeySetKey, AddressWitness, P2pqshSigningKey};
     use platform_version::version::PlatformVersion;
+
+    #[test]
+    fn should_count_p2pqsh_operations_identically_for_signer_counts_and_positions() {
+        let ml = KeyType::ML_DSA_65;
+        let composite = KeyType::ML_DSA_65_ECDSA_P384;
+        let slh = KeyType::SLH_DSA_SHA2_128S;
+        let unsupported = KeyType::ECDSA_SECP256K1;
+        for types in [
+            vec![ml],
+            vec![ml, ml, composite, slh, composite],
+            vec![unsupported, ml],
+        ] {
+            for mask in 0..(1 << types.len()) {
+                let mut counts = BTreeMap::new();
+                let mut keys = Vec::new();
+                for (index, &ty) in types.iter().enumerate() {
+                    let signs = mask & (1 << index) != 0;
+                    *counts.entry(ty).or_default() += u8::from(signs);
+                    keys.push((ty, signs));
+                }
+                let by_count =
+                    AddressWitnessVerificationOperations::for_p2pqsh_of_counts(&types, &counts);
+                assert_eq!(by_count.is_none(), keys.contains(&(unsupported, true)));
+                assert_eq!(
+                    by_count,
+                    AddressWitnessVerificationOperations::for_p2pqsh_of_keys(&keys),
+                    "{keys:?}"
+                );
+            }
+        }
+
+        let max_keys = PlatformVersion::latest()
+            .system_limits
+            .max_p2pqsh_keys
+            .unwrap();
+        let types = vec![ml; usize::from(max_keys)];
+        for count in 0..=max_keys {
+            let keys: Vec<_> = (0..max_keys).map(|i| (ml, i < count)).collect();
+            assert_eq!(
+                AddressWitnessVerificationOperations::for_p2pqsh_of_counts(
+                    &types,
+                    &[(ml, count)].into()
+                ),
+                AddressWitnessVerificationOperations::for_p2pqsh_of_keys(&keys)
+            );
+        }
+    }
 
     #[test]
     fn test_p2pkh_operations() {
