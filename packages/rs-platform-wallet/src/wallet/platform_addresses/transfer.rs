@@ -576,7 +576,7 @@ impl PlatformAddressWallet {
     }
 }
 
-fn amount_selection_is_withdrawal_only() -> PlatformWalletError {
+pub(super) fn amount_selection_is_withdrawal_only() -> PlatformWalletError {
     PlatformWalletError::InvalidParameter(
         "InputSelection::AutoForAmount is for withdrawals; a transfer takes its amount \
          from the outputs, so use InputSelection::Auto"

@@ -2,6 +2,7 @@ use crate::version::drive_versions::drive_address_funds_method_versions::v3::DRI
 use crate::version::drive_versions::drive_contract_method_versions::{
     DriveContractApplyMethodVersions, DriveContractCostsMethodVersions, DriveContractMethodVersions,
 };
+use crate::version::drive_versions::drive_credit_pool_method_versions::v2::CREDIT_POOL_METHOD_VERSIONS_V2;
 use crate::version::drive_versions::drive_identity_method_versions::{
     DriveIdentityFetchFullIdentityMethodVersions, DriveIdentityFetchMethodVersions,
     DriveIdentityKeyHashesToIdentityInsertMethodVersions, DriveIdentityKeysMethodVersions,
@@ -24,6 +25,10 @@ use crate::version::drive_versions::{
 ///   `DRIVE_VERIFY_METHOD_VERSIONS_V5` verifies their proofs. The token marketplace's escrow
 ///   trees are not part of protocol v16: generation 6, which no protocol version of this
 ///   release selects, adds them to what generation 5 creates.
+/// * **Archive fee pool**: genesis and the upgrade create the pool below the first epoch key.
+///   In `CREDIT_POOL_METHOD_VERSIONS_V2`, generation 1 of `get_epochs_infos` and
+///   `get_epochs_protocol_versions` skips root items, and generation 1 of
+///   `get_epoch_total_credits_for_distribution` includes the epoch's archive share.
 /// * **Contracts stored as typed definitions**: from protocol v16 a contract held as typed
 ///   definitions is stored in format version 3, its typed definitions alone, with no compiled
 ///   document type, and one held as JSON schemas in format version 2, as before.
@@ -76,12 +81,13 @@ use crate::version::drive_versions::{
 /// Everything else matches `DRIVE_VERSION_V10`.
 pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
     methods: DriveMethodVersions {
+        credit_pools: CREDIT_POOL_METHOD_VERSIONS_V2, // changed in v11: include archive credits and skip root items in epoch queries
         prove: DriveProveMethodVersions {
             prove_multi_item_batch_state_transition: Some(0), // changed in v11: one final-state proof when the batch limit exceeds one
             ..DRIVE_VERSION_V10.methods.prove
         },
         initialization: DriveInitializationMethodVersions {
-            create_initial_state_structure: 5, // changed in v11: the emergency switches branch and the tree of the stored address public keys
+            create_initial_state_structure: 5, // changed in v11: the emergency switches branch, stored address public keys and archive fee pool
         },
         vote: DRIVE_VOTE_METHOD_VERSIONS_V5, // changed in v11: the emergency switches' flips and statuses; register_identity_vote 2 and remove_all_votes_given_by_identities 2 know a flip
         address_funds: DRIVE_ADDRESS_FUNDS_METHOD_VERSIONS_V3, // changed in v11: the stored public keys of P2pqkh addresses; for_address_balance_update 2 describes their 33 byte keys and the stored keys tree in the layer above

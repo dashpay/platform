@@ -12,7 +12,7 @@ use dpp::fee::Credits;
 use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::managed_platform_account::ManagedPlatformAccount;
 use key_wallet::PlatformP2PKHAddress;
-use tokio::sync::RwLock;
+use tokio::sync::{OwnedRwLockReadGuard, RwLock};
 
 use crate::broadcaster::SpvBroadcaster;
 use crate::error::PlatformWalletError;
@@ -140,6 +140,22 @@ impl PlatformAddressWallet {
             wm.get_wallet_info(&self.wallet_id)
                 .is_some_and(|info| Arc::ptr_eq(&info.generation, registration))
         })
+    }
+
+    /// Keeps the wallet registered until the guard is dropped: a removal waits for it. `None` for
+    /// a wallet bound to no registration.
+    pub(super) async fn guard_registered(
+        &self,
+    ) -> Result<Option<OwnedRwLockReadGuard<()>>, NotRegistered> {
+        // Before the manager's lock, as the lock ordering requires.
+        let guard = match &self.registration {
+            Some(registration) => Some(registration.payment_guard_owned().await),
+            None => None,
+        };
+        if !self.is_registered(&*self.wallet_manager.read().await) {
+            return Err(NotRegistered);
+        }
+        Ok(guard)
     }
 
     pub(crate) fn store_registered<T>(
