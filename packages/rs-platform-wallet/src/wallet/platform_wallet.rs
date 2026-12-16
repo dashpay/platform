@@ -3841,8 +3841,12 @@ impl PlatformWallet {
     ///
     /// - a wallet removed or re-created since this handle was taken, with
     ///   [`PlatformWalletError::WalletRemovedBeforeSend`];
-    /// - a wallet whose keys are not bound on its manager's coordinator, with
-    ///   [`PlatformWalletError::ShieldedNotBound`];
+    /// - a manager whose shielded support is not configured, as
+    ///   [`Self::ensure_shielded_configured`] refuses it;
+    /// - a Clear whose host wipe has not completed, with
+    ///   [`PlatformWalletError::ShieldedClearIncomplete`];
+    /// - a wallet whose keys are not bound on its manager's coordinator since
+    ///   the last Clear, with [`PlatformWalletError::ShieldedNotBound`];
     /// - otherwise with [`PlatformWalletError::KeyExchangeSendUnsupported`],
     ///   whatever `account` holds: the balance is not read, so no balance the
     ///   wallet has not scanned yet is taken for a lack of funds.

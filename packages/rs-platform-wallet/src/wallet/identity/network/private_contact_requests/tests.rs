@@ -898,7 +898,7 @@ async fn should_hold_a_record_whose_request_a_lost_flush_dropped_until_a_restart
         .await;
     assert_eq!(fixture.journaled().await, 1);
 
-    let (_dir, db_path) = fixture.exit();
+    let (_dir, db_path) = fixture.exit().await;
     let manager = PlatformWalletManager::new(
         Arc::new(
             dashpay_sdk(
@@ -6768,7 +6768,20 @@ impl ExpiryFixture {
     const ANCHOR_SET_HEIGHT: u64 = 10;
     const ANCHOR: [u8; 32] = [0x7C; 32];
 
-    fn exit(self) -> (tempfile::TempDir, std::path::PathBuf) {
+    /// Drop the fixture's manager and wallet, and wait until nothing holds its coordinator, so
+    /// the store file is closed for the restart that opens it again.
+    async fn exit(self) -> (tempfile::TempDir, std::path::PathBuf) {
+        let coordinator = Arc::downgrade(&self.coordinator);
+        let kept = self.into_store_dir();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while coordinator.strong_count() > 0 {
+            assert!(tokio::time::Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        kept
+    }
+
+    fn into_store_dir(self) -> (tempfile::TempDir, std::path::PathBuf) {
         (self._dir, self.db_path)
     }
 
