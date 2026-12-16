@@ -73,7 +73,7 @@ use dpp::state_transition::batch_transition::batched_transition::token_transitio
 use {
     super::identity::network::{
         dashpay_contract, restore_journaled_private_payments, seed_verified_key_ids,
-        JournaledPrivatePayment,
+        JournaledPrivatePayment, KeyExchangeSource, KeyExchangeToSend, KeyExchangeWriteSource,
     },
     super::shielded::operations::{
         discharge_read_back_private_payments, private_document_create_from_pool_with_metadata,
@@ -94,13 +94,17 @@ use {
     },
     super::shielded::{
         is_shielded_identity_account, AccountViewingKeys, FileBackedShieldedStore,
-        NetworkShieldedCoordinator, OrchardKeySet, ShieldedStore,
+        NetworkShieldedCoordinator, OrchardKeySet, ShieldedBalanceSource,
+        ShieldedLocalBalanceState, ShieldedStore,
     },
+    crate::util::now_ms,
     crate::{
         AutoAcceptProofSource, ContactCryptoProvider, ContactRequest, EstablishedContact,
-        NewPrivateDocumentEntry, PaymentStarted, PrivateDocumentEntryCreated,
+        KeyExchangeSendOutcome, KeyExchangeWriterCryptoProvider, NewPrivateDocumentEntry,
+        PaymentStarted, PrivateDocumentEntryCreated,
     },
     dash_sdk::platform::dashpay::PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
+    dash_sdk::platform::key_exchange::KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
     dpp::address_funds::OrchardAddress,
     dpp::balances::credits::TokenAmount,
     dpp::data_contract::accessors::v0::DataContractV0Getters,
@@ -111,7 +115,9 @@ use {
     dpp::shielded::builder::OrchardProver,
     dpp::state_transition::private_document_create_from_shielded_pool_transition::accessors::PrivateDocumentCreateFromShieldedPoolTransitionAccessorsV0,
     dpp::state_transition::StateTransition,
+    dpp::system_data_contracts::key_exchange_contract,
     sha2::{Digest, Sha256},
+    std::sync::atomic::{AtomicU64, Ordering},
 };
 
 /// Unique identifier for a wallet (32-byte hash).
@@ -407,6 +413,10 @@ pub(crate) struct ShieldedSession {
     detached: std::sync::atomic::AtomicBool,
     binding: std::sync::Mutex<Option<ShieldedBinding>>,
     restores: Arc<std::sync::Mutex<PrivatePaymentRestores>>,
+    /// Serialize the pair check, payment and readback across all handles of this session.
+    key_exchange_send_turn: tokio::sync::Mutex<()>,
+    /// Later sends must prove bucket counts at least as recent as this session's last settlement.
+    key_exchange_settled_at_height: AtomicU64,
 }
 
 #[cfg(feature = "shielded")]
@@ -1808,6 +1818,63 @@ where
     ))
 }
 
+/// The `keyExchange` entries the saved transitions `redrives` carry, each with
+/// the bucket its transition names; each record comes with the account whose
+/// notes its spend consumes. A record that is not a private document create for
+/// the key exchange contract's `keyExchange` type carries none. One whose
+/// transition does not decode, or names a bucket past the 256 the type has, may
+/// be an exchange nothing here can read: it fails the read
+/// ([`PlatformWalletError::ShieldedRecoveryCorrupted`]) instead of being passed
+/// over.
+#[cfg(feature = "shielded")]
+fn key_exchange_redrive_entries<'a>(
+    redrives: impl IntoIterator<Item = (u32, &'a PendingRedrive)>,
+) -> WalletResult<Vec<(u8, Vec<u8>)>> {
+    let unreadable =
+        |account_index: u32, reason: String| PlatformWalletError::ShieldedRecoveryCorrupted {
+            account_index: Some(account_index),
+            reason,
+        };
+    let mut entries = Vec::new();
+    for (account_index, redrive) in redrives {
+        let transition = match StateTransition::deserialize_from_bytes_trusted(&redrive.st_bytes) {
+            Ok(StateTransition::PrivateDocumentCreateFromShieldedPool(transition)) => transition,
+            Ok(_) => continue,
+            Err(error) => {
+                return Err(unreadable(
+                    account_index,
+                    format!(
+                        "a saved, unconfirmed payment does not decode, and may be a key \
+                         exchange: {error}"
+                    ),
+                ))
+            }
+        };
+        if transition.data_contract_id() != key_exchange_contract::ID
+            || transition.document_type_name() != KEY_EXCHANGE_DOCUMENT_TYPE_NAME
+        {
+            continue;
+        }
+        let bucket = u8::try_from(transition.bucket()).map_err(|_| {
+            unreadable(
+                account_index,
+                format!(
+                    "a saved, unconfirmed key exchange names bucket {}, which the type does \
+                     not have",
+                    transition.bucket()
+                ),
+            )
+        })?;
+        entries.extend(
+            transition
+                .entries()
+                .iter()
+                .map(|entry| (bucket, entry.to_vec())),
+        );
+    }
+    Ok(entries)
+}
+
 #[cfg(feature = "shielded")]
 fn private_contact_request_redrive_entries<'a>(
     redrives: impl IntoIterator<Item = &'a PendingRedrive>,
@@ -2061,6 +2128,101 @@ mod private_contact_request_redrive_tests {
             private_contact_request_redrive_entries(&[] as &[PendingRedrive], dashpay_id),
             Vec::<BinaryData>::new()
         );
+    }
+
+    /// Only the entries of type 29 transitions to the key exchange contract's
+    /// `keyExchange` type are read, each with the bucket its transition names:
+    /// not another contract's and not another type's. A version 0 transition
+    /// names bucket 0. A saved transition that does not decode may be an
+    /// exchange nothing can read, so it fails the read, with the account its
+    /// spend is from, instead of being passed over.
+    #[test]
+    fn should_read_key_exchanges_with_their_buckets_from_unconfirmed_spends() {
+        let entry = |byte: u8| BinaryData::new(vec![byte; 5_120]);
+        let serialized = |transition: StateTransition| {
+            transition
+                .serialize_to_bytes()
+                .expect("the transition serializes")
+        };
+        let action = SerializedAction {
+            nullifier: [1; 32],
+            rk: [2; 32],
+            cmx: [3; 32],
+            encrypted_note: vec![4; 216],
+            cv_net: [5; 32],
+            spend_auth_sig: [6; 64],
+        };
+        let in_bucket = |contract: Identifier, bucket: u16, entries: Vec<BinaryData>| {
+            PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle_in_bucket(
+                contract,
+                KEY_EXCHANGE_DOCUMENT_TYPE_NAME.to_string(),
+                bucket,
+                entries,
+                vec![action.clone(), action.clone()],
+                0,
+                [7; 32],
+                vec![8; 64],
+                [9; 64],
+                PlatformVersion::latest(),
+            )
+            .expect("a version 1 type 29 transition")
+        };
+        let redrives = [
+            redrive(serialized(in_bucket(
+                key_exchange_contract::ID,
+                0x6C,
+                vec![entry(1)],
+            ))),
+            redrive(serialized(in_bucket(
+                Identifier::new([4; 32]),
+                0x6C,
+                vec![entry(2)],
+            ))),
+            redrive(serialized(private_document_create(
+                key_exchange_contract::ID,
+                "privateNote",
+                vec![entry(3)],
+            ))),
+            redrive(serialized(private_document_create(
+                key_exchange_contract::ID,
+                KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
+                vec![entry(4)],
+            ))),
+            redrive(serialized(in_bucket(
+                key_exchange_contract::ID,
+                0xFF,
+                vec![entry(5)],
+            ))),
+        ];
+        let saved = |redrives: &'_ [PendingRedrive]| {
+            key_exchange_redrive_entries(redrives.iter().map(|redrive| (3, redrive)))
+        };
+        assert_eq!(
+            saved(&redrives).expect("every record reads"),
+            vec![
+                (0x6C, vec![1; 5_120]),
+                (0, vec![4; 5_120]),
+                (0xFF, vec![5; 5_120])
+            ]
+        );
+        assert_eq!(saved(&[]).expect("no record"), Vec::<(u8, Vec<u8>)>::new());
+
+        // One record does not decode: nothing is read out, and nothing is sent
+        let mut damaged = redrives.to_vec();
+        damaged.insert(1, redrive(vec![0xFF; 16]));
+        let refused = saved(&damaged).expect_err("a record that may be an exchange is unread");
+        assert!(
+            matches!(
+                refused,
+                PlatformWalletError::ShieldedRecoveryCorrupted {
+                    account_index: Some(3),
+                    ..
+                }
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(refused.payment_delivery(), crate::PaymentDelivery::NotSent);
+        assert!(!refused.is_retryable());
     }
 }
 
