@@ -42,26 +42,21 @@ object DashAddress {
         if (network == Network.MAINNET) "dash" else "tdash"
 
     /**
-     * Rust's Core address check for [network]: mainnet, or testnet for every
-     * other network, whose addresses share testnet's prefixes
-     * (← DashAddress.swift `keyWalletNetwork`).
-     */
-    private fun isValidCoreAddress(address: String, network: Network): Boolean =
-        Address.validate(address, if (network == Network.MAINNET) Network.MAINNET else Network.TESTNET)
-
-    /**
      * Parse any address string and detect its family — port of
      * `DashAddress.parse(_:network:)`. Platform and Orchard share the
      * dash/tdash HRP and are distinguished by the payload's leading type
      * byte (0xb0/0x80 = platform, 0x10 = orchard).
      *
-     * [isValidCoreAddress] is Rust's Core address check; JVM tests, which do
-     * not load the native library, pass their own.
+     * Text that is not a Platform or Orchard address is a Core address when
+     * [isValidCoreAddress] accepts it for [network], which by default is
+     * Rust's `Address.validate`: Rust owns the Base58Check, payload and
+     * network-prefix rules. JVM tests, which do not load the native library,
+     * pass their own check.
      */
     fun parse(
         input: String,
         network: Network,
-        isValidCoreAddress: (String, Network) -> Boolean = ::isValidCoreAddress,
+        isValidCoreAddress: (String, Network) -> Boolean = Address::validate,
     ): DashAddressType {
         val trimmed = input.trim()
         if (trimmed.isEmpty()) return DashAddressType.Unknown
@@ -82,11 +77,8 @@ object DashAddress {
             return DashAddressType.Unknown
         }
 
-        // 2. Core: Rust checks Base58Check and the network
-        //    (← DashAddress.swift `Address.validate`). Text that does not
-        //    decode to a 25-byte payload cannot be a Core address, so it
-        //    never needs the native call.
-        if (Base58.decode(trimmed)?.size == 25 && isValidCoreAddress(trimmed, network)) {
+        // 2. Core: Rust decides (← DashAddress.swift `Address.validate`).
+        if (isValidCoreAddress(trimmed, network)) {
             return DashAddressType.Core(trimmed)
         }
 

@@ -69,6 +69,11 @@ object Mnemonic {
      * phrase alone; any other passphrase gives a different id. Rust refuses a
      * passphrase no wallet can have (1024 UTF-8 bytes or more).
      *
+     * [PlatformWalletManager.createWallet][org.dashfoundation.dashsdk.wallet.PlatformWalletManager.createWallet]
+     * takes no passphrase, so a wallet created through the Kotlin SDK has the
+     * id of the phrase alone; the id for a non-empty passphrase is that of a
+     * wallet another app (such as the Swift SDK) created with it.
+     *
      * @throws org.dashfoundation.dashsdk.errors.DashSdkError for a phrase in
      *   no supported wordlist or a refused passphrase.
      */
@@ -82,6 +87,8 @@ object Mnemonic {
     /**
      * The first receive address of [mnemonic] on [network]: index 0 of the
      * external chain of BIP-44 account 0. Only the address comes back.
+     * It is derived with no BIP-39 passphrase, as a wallet created through
+     * the Kotlin SDK is.
      *
      * @throws org.dashfoundation.dashsdk.errors.DashSdkError for a phrase in
      *   no supported wordlist.

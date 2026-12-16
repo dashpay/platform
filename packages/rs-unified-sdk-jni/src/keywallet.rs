@@ -131,23 +131,36 @@ unsafe fn owned_jstring(
     }
 }
 
-/// The 32-byte wallet id of the NUL-terminated `mnemonic` and optional
-/// `passphrase` on `network`. JNI-free core of `walletIdFromMnemonic`.
-///
-/// # Safety
-/// `mnemonic` must be NUL-terminated, and so must `passphrase` when given.
-unsafe fn wallet_id(
-    mnemonic: &[u8],
-    passphrase: Option<&[u8]>,
+/// The buffer [`read_phrase`] filled, as the C string it holds, or a throw
+/// (code 1) and `None` if it is not one.
+fn as_c_str<'a>(env: &mut JNIEnv, buffer: &'a [u8], field: &str) -> Option<&'a CStr> {
+    match CStr::from_bytes_with_nul(buffer) {
+        Ok(c) => Some(c),
+        Err(e) => {
+            throw_sdk_exception(env, 1, &format!("{field} is not a C string: {e}"));
+            None
+        }
+    }
+}
+
+/// The 32-byte wallet id of `mnemonic` and optional `passphrase` on
+/// `network`. JNI-free core of `walletIdFromMnemonic`.
+fn wallet_id(
+    mnemonic: &CStr,
+    passphrase: Option<&CStr>,
     network: FFINetwork,
 ) -> Result<[u8; 32], PlatformWalletFFIResult> {
     let mut wallet_id = [0u8; 32];
-    let result = platform_wallet_wallet_id_from_mnemonic_with_passphrase(
-        mnemonic.as_ptr().cast(),
-        passphrase.map_or(ptr::null(), |p| p.as_ptr().cast()),
-        network,
-        wallet_id.as_mut_ptr(),
-    );
+    // SAFETY: both strings are NUL-terminated and outlive the call, and the
+    // out buffer holds the 32 bytes the function writes.
+    let result = unsafe {
+        platform_wallet_wallet_id_from_mnemonic_with_passphrase(
+            mnemonic.as_ptr(),
+            passphrase.map_or(ptr::null(), CStr::as_ptr),
+            network,
+            wallet_id.as_mut_ptr(),
+        )
+    };
     if result.code != PlatformWalletFFIResultCode::Success {
         return Err(result);
     }
@@ -203,6 +216,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyWalletNative_walle
         let Some(c_mnemonic) = read_phrase(env, &mnemonic, "mnemonic") else {
             return ptr::null_mut();
         };
+        let Some(mnemonic) = as_c_str(env, &c_mnemonic, "mnemonic") else {
+            return ptr::null_mut();
+        };
         let c_passphrase = if passphrase.is_null() {
             None
         } else {
@@ -211,13 +227,14 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyWalletNative_walle
             };
             Some(c)
         };
-        let id = unsafe {
-            wallet_id(
-                &c_mnemonic,
-                c_passphrase.as_ref().map(|c| c.as_slice()),
-                net_from_ord(network_ord),
-            )
+        let passphrase = match c_passphrase.as_deref() {
+            None => None,
+            Some(buffer) => match as_c_str(env, buffer, "passphrase") {
+                Some(c) => Some(c),
+                None => return ptr::null_mut(),
+            },
         };
+        let id = wallet_id(mnemonic, passphrase, net_from_ord(network_ord));
         match id {
             Ok(id) => env
                 .byte_array_from_slice(&id)
@@ -432,6 +449,7 @@ mod tests {
     //! Kotlin instrumented `KeyWalletHelpersTest` pins the same values
     //! through JNI.
     use super::*;
+    use std::ffi::CString;
 
     const ENGLISH: &str = "abandon abandon abandon abandon abandon abandon abandon abandon \
                            abandon abandon abandon about";
@@ -443,14 +461,18 @@ mod tests {
         bytes
     }
 
+    fn c_string(s: &str) -> CString {
+        CString::new(s).unwrap()
+    }
+
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|b| format!("{b:02x}")).collect()
     }
 
     #[test]
     fn should_give_the_pinned_wallet_ids_with_and_without_an_empty_passphrase() {
-        let phrase = nul_terminated(ENGLISH);
-        let empty = nul_terminated("");
+        let phrase = c_string(ENGLISH);
+        let empty = c_string("");
         for (network, id) in [
             (
                 FFINetwork::Mainnet,
@@ -461,13 +483,13 @@ mod tests {
                 "0c9776ef403f2da80ef4cb3884a96d591805934effc0e014eadd2bb98a94ea6c",
             ),
         ] {
-            let plain = unsafe { wallet_id(&phrase, None, network) }.unwrap();
+            let plain = wallet_id(&phrase, None, network).unwrap();
             assert_eq!(hex(&plain), id);
-            let with_empty = unsafe { wallet_id(&phrase, Some(&empty), network) }.unwrap();
+            let with_empty = wallet_id(&phrase, Some(&empty), network).unwrap();
             assert_eq!(with_empty, plain);
         }
-        let trezor = nul_terminated("TREZOR");
-        let other = unsafe { wallet_id(&phrase, Some(&trezor), FFINetwork::Testnet) }.unwrap();
+        let trezor = c_string("TREZOR");
+        let other = wallet_id(&phrase, Some(&trezor), FFINetwork::Testnet).unwrap();
         assert_ne!(
             hex(&other),
             "0c9776ef403f2da80ef4cb3884a96d591805934effc0e014eadd2bb98a94ea6c"
@@ -476,8 +498,7 @@ mod tests {
 
     #[test]
     fn should_refuse_a_wallet_id_for_a_phrase_in_no_wordlist() {
-        let err = unsafe { wallet_id(&nul_terminated(GIBBERISH), None, FFINetwork::Mainnet) }
-            .unwrap_err();
+        let err = wallet_id(&c_string(GIBBERISH), None, FFINetwork::Mainnet).unwrap_err();
         assert_eq!(err.code, PlatformWalletFFIResultCode::ErrorInvalidParameter);
     }
 

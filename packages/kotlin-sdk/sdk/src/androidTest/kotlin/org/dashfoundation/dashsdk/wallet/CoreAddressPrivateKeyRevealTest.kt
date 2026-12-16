@@ -43,6 +43,12 @@ class CoreAddressPrivateKeyRevealTest {
     // A valid testnet P2PKH address this wallet does not track.
     private val foreignAddress = "yMqShkrgjTRuReBGFpQr7FozEF1QcNBBYA"
 
+    // This wallet's m/44'/1'/0'/0/299 and m/44'/1'/0'/1/250 (as in Rust's
+    // core_address_key tests): inside the BIP-44 scan, outside the pool the
+    // wallet tracks, so only the scanned reveal reaches them.
+    private val scannedReceiveAddress = "yRAQmPT8V8eA4kpjNDoTqKYw24VPMzfiAm"
+    private val scannedChangeAddress = "yRUPQQA1bX3tKHHh1irbQfwfNPMuRoKyht"
+
     private lateinit var db: DashDatabase
     private lateinit var walletStorage: WalletStorage
     private lateinit var sdk: Sdk
@@ -137,6 +143,22 @@ class CoreAddressPrivateKeyRevealTest {
                 scanned.clear()
                 tracked.clear()
             }
+
+            assertEquals("m/44'/1'/0'/0/299", wallet.findBip44AddressPath(scannedReceiveAddress))
+            assertEquals("m/44'/1'/0'/1/250", wallet.findBip44AddressPath(scannedChangeAddress))
+            val outOfPool = manager.bip44AddressPrivateKey(created.walletId, scannedReceiveAddress)
+            try {
+                assertEquals("a 32-byte key in hex", 64, outOfPool.hex.size)
+            } finally {
+                outOfPool.clear()
+            }
+            val trackedOnly = runCatching {
+                manager.coreAddressPrivateKey(created.walletId, scannedReceiveAddress)
+            }.exceptionOrNull()
+            assertTrue(
+                "the tracked reveal refuses an address outside the pool, got $trackedOnly",
+                trackedOnly is DashSdkError,
+            )
 
             val foreign = runCatching {
                 manager.bip44AddressPrivateKey(created.walletId, foreignAddress)
