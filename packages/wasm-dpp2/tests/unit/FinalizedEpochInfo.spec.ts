@@ -83,6 +83,23 @@ describe('FinalizedEpochInfo', () => {
       info.free();
     });
 
+    it('should preserve the V1 format and archive totals through JSON', () => {
+      const original = new wasm.FinalizedEpochInfo(finalizedOptions);
+      const fixture = {
+        ...original.toJSON(),
+        $formatVersion: '1',
+        protocolVersion: 16,
+        totalDistributedArchiveFees: 10,
+        totalCreatedArchiveFees: 11,
+      };
+      const restored = wasm.FinalizedEpochInfo.fromJSON(fixture);
+
+      expect(restored.toJSON()).to.deep.equal(fixture);
+
+      original.free();
+      restored.free();
+    });
+
     it('should round-trip through JSON', () => {
       const info = new wasm.FinalizedEpochInfo(finalizedOptions);
 
