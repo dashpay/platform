@@ -1,3 +1,4 @@
+use crate::util::common::batch_proof::{batch_item_query, document_query};
 use std::collections::BTreeMap;
 use std::io::BufReader;
 use crate::verify::with_proved_root_on_budget_exceeded;
@@ -35,7 +36,6 @@ use dpp::state_transition::data_contract_create_transition::accessors::DataContr
 use dpp::state_transition::data_contract_update_transition::accessors::DataContractUpdateTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
-use dpp::state_transition::batch_transition::document_create_transition::v0::v0_methods::DocumentCreateTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
 use dpp::state_transition::identity_create_from_addresses_transition::accessors::IdentityCreateFromAddressesTransitionAccessorsV0;
 use dpp::state_transition::identity_create_transition::accessors::IdentityCreateTransitionAccessorsV0;
@@ -215,7 +215,9 @@ impl Drive {
     /// credit balance: a document batch's proof is verified strictly as one merged
     /// query, an identity update's through the identity keys verifier's own
     /// composition, and the others as subsets of the merged proof; the outcome
-    /// carries the balance.
+    /// carries the balance. `is_the_document_written`, the calling generation's own
+    /// function, compares the document a create or a replace describes with the proved
+    /// one.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn verify_state_transition_was_executed_with_proof_v0(
         state_transition: &StateTransition,
@@ -226,6 +228,7 @@ impl Drive {
         proof_document_history_layout: u16,
         producer_registers_contracts_from_definitions: bool,
         writes_in_the_owners_name: bool,
+        is_the_document_written: WrittenDocumentComparison,
         platform_version: &PlatformVersion,
     ) -> Result<(RootHash, StateTransitionProofOutcome), Error> {
         // The balance a document batch's proof carried, set by its arm.
@@ -315,32 +318,21 @@ impl Drive {
                         // prover used.
                         {
                             use dpp::data_contract::document_type::accessors::DocumentTypeV2Getters;
-                            use dpp::state_transition::batch_transition::batched_transition::document_index_only_delete_transition::v0::v0_methods::DocumentIndexOnlyDeleteTransitionV0Methods;
                             if document_type.index_only() {
-                                let values = match document_transition {
-                                    DocumentTransition::Create(create_transition) => {
-                                        create_transition.data().clone()
-                                    }
-                                    // The indexOnlyDelete kind always
-                                    // carries its values.
-                                    DocumentTransition::IndexOnlyDelete(delete_transition) => {
-                                        delete_transition.data().clone()
-                                    }
-                                    _ => {
-                                        return Err(Error::Proof(ProofError::IncorrectProof(
-                                            "indexOnly documents only support create and \
-                                             indexOnlyDelete"
-                                                .to_string(),
-                                        )));
-                                    }
-                                };
-                                let path_query = crate::query::index_only_synthesis::index_only_transition_entry_path_query(
-                                    contract.id(),
-                                    document_type,
-                                    &values,
-                                    documents_batch_transition.owner_id(),
+                                // The shared builder targets the same proof index at every
+                                // version. Retain the singleton verifier's error classification.
+                                let path_query = batch_item_query(
+                                    transition,
+                                    &contract,
+                                    owner_id,
                                     platform_version,
-                                )?;
+                                )
+                                .map_err(|error| match error {
+                                    Error::Proof(ProofError::InvalidTransition(reason)) => {
+                                        Error::Proof(ProofError::IncorrectProof(reason))
+                                    }
+                                    other => other,
+                                })?;
                                 let (root_hash, entry_element, owner_balance) =
                                     if carries_owner_balance {
                                         // One strict verification of the prover's
@@ -528,19 +520,6 @@ impl Drive {
                             }
                         }
 
-                        let contested_status =
-                            SingleDocumentDriveQueryContestedStatus::of_document_transition(
-                                document_transition,
-                            );
-
-                        let query = SingleDocumentDriveQuery {
-                            contract_id: document_transition.data_contract_id().into_buffer(),
-                            document_type_name: document_transition.document_type_name().clone(),
-                            document_type_keeps_history: document_type.documents_keep_history(),
-                            document_id: document_transition.base().id().into_buffer(),
-                            block_time_ms: None, //None because we want latest
-                            contested_status,
-                        };
                         let mut verification_version = platform_version.clone();
                         verification_version
                             .drive
@@ -551,9 +530,13 @@ impl Drive {
                             // One strict verification of the prover's merged query:
                             // the document (present or proven absent) and the
                             // owner's balance, and nothing else.
-                            let mut document_path_query =
-                                query.construct_path_query(&verification_version)?;
-                            document_path_query.query.limit = None;
+                            // The producer's history layout still selects the same singleton key.
+                            let document_path_query = batch_item_query(
+                                transition,
+                                &contract,
+                                owner_id,
+                                &verification_version,
+                            )?;
                             let owner_balance_query =
                                 Drive::identity_balance_query(&owner_id.to_buffer());
                             let mut merged_query = PathQuery::merge(
@@ -598,6 +581,7 @@ impl Drive {
                         } else {
                             // Only the stored path follows the signed producer version.
                             // Verification dispatch and decoding keep the caller's tables.
+                            let query = document_query(document_transition, document_type);
                             let (root_hash, document) = query.verify_proof(
                                 false,
                                 proof,
@@ -625,15 +609,10 @@ impl Drive {
                                     document.properties(),
                                 );
 
-                                let transient_fields = document_type
-                                    .transient_fields()
-                                    .iter()
-                                    .map(|a| a.as_str())
-                                    .collect();
-
-                                if !document.is_equal_ignoring_time_based_fields(
+                                if !is_the_document_written(
+                                    &document,
                                     &expected_document,
-                                    Some(transient_fields),
+                                    document_type,
                                     platform_version,
                                 )? {
                                     return Err(Error::Proof(ProofError::IncorrectProof(format!("proof of state transition execution did not contain expected document (time fields were not checked) after create, got: [{}] vs expected: [{}], state transition is [{}]", document, expected_document, create_transition))));
@@ -697,15 +676,10 @@ impl Drive {
                                     return Err(Error::Proof(ProofError::IncorrectProof(format!("proof of state transition execution did not name the expected editor after replace, got: [{}], state transition is [{}]", document, replace_transition))));
                                 }
 
-                                let transient_fields = document_type
-                                    .transient_fields()
-                                    .iter()
-                                    .map(|a| a.as_str())
-                                    .collect();
-
-                                if !document.is_equal_ignoring_time_based_fields(
+                                if !is_the_document_written(
+                                    &document,
                                     &expected_document,
-                                    Some(transient_fields),
+                                    document_type,
                                     platform_version,
                                 )? {
                                     return Err(Error::Proof(ProofError::IncorrectProof(format!("proof of state transition execution did not contain expected document (time fields were not checked) after replace, got: [{}] vs expected: [{}], state transition is [{}]", document, expected_document, replace_transition))));
@@ -3970,6 +3944,55 @@ fn verify_contract_document_change_execution(
     }
 }
 
+/// Whether `proved` is the document `expected`, rebuilt from a create or a replace of a
+/// document of `document_type`, describes, its time-based fields left out. Each verifier
+/// generation's dispatcher arm passes its own: [`written_document_by_value`] or
+/// [`written_document_as_stored`].
+pub(super) type WrittenDocumentComparison = fn(
+    proved: &Document,
+    expected: &Document,
+    document_type: DocumentTypeRef,
+    platform_version: &PlatformVersion,
+) -> Result<bool, Error>;
+
+/// The [`WrittenDocumentComparison`] of verifier generation 2: the same id, owner and revision,
+/// and the same properties as `document_type` stores each one
+/// ([`DocumentTypeBasicMethods::stores_the_same_properties`]): an integer a `number` property
+/// stores as the same float is the value written, and a negative zero is not zero.
+pub(super) fn written_document_as_stored(
+    proved: &Document,
+    expected: &Document,
+    document_type: DocumentTypeRef,
+    _platform_version: &PlatformVersion,
+) -> Result<bool, Error> {
+    Ok(proved.id() == expected.id()
+        && proved.owner_id() == expected.owner_id()
+        && proved.revision() == expected.revision()
+        && document_type.stores_the_same_properties(proved.properties(), expected.properties()))
+}
+
+/// The [`WrittenDocumentComparison`] of verifier generations 0 and 1: by value, the type's
+/// transient properties left out (`is_equal_ignoring_time_based_fields`), as they shipped. The
+/// create and replace arms made this call inline before; moving it here leaves their outcome
+/// unchanged.
+pub(super) fn written_document_by_value(
+    proved: &Document,
+    expected: &Document,
+    document_type: DocumentTypeRef,
+    platform_version: &PlatformVersion,
+) -> Result<bool, Error> {
+    let transient_fields = document_type
+        .transient_fields()
+        .iter()
+        .map(|a| a.as_str())
+        .collect();
+    Ok(proved.is_equal_ignoring_time_based_fields(
+        expected,
+        Some(transient_fields),
+        platform_version,
+    )?)
+}
+
 /// Whether `document`, proved after a `write` to `revision`, is the document that write left
 /// (`true`) or a later write's (`false`). A document with no revision, or an older one, is not
 /// what the write left.
@@ -4002,6 +4025,9 @@ mod carried_contract_format_tests;
 
 #[cfg(test)]
 mod permission_tests;
+
+#[cfg(test)]
+mod stored_encoding_tests;
 
 #[cfg(test)]
 mod tests {
@@ -7244,6 +7270,152 @@ mod tests {
                 !binds,
                 "{name}: proof must be classified as an affected-state snapshot"
             );
+        }
+    }
+
+    /// A document write whose token cost is paid from a shielded pool proves the state it leaves:
+    /// the proved document, or its absence, does not name the bundle that paid, so two payments
+    /// leave the same proof. The same write paid otherwise proves that it executed. The SDK's
+    /// typed document waits take the outcome as the verifier tags it, so they accept the first
+    /// rather than refusing a write that landed.
+    #[test]
+    fn should_prove_a_document_write_paid_from_a_shielded_pool_as_the_affected_state() {
+        use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
+        use dpp::platform_value::string_encoding::Encoding;
+        use dpp::shielded::SerializedAction;
+        use dpp::state_transition::batch_transition::batched_transition::document_delete_transition::DocumentDeleteTransitionV0;
+        use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransition;
+        use dpp::state_transition::batch_transition::batched_transition::DocumentDeleteTransition;
+        use dpp::state_transition::batch_transition::document_base_transition::v1::DocumentBaseTransitionV1;
+        use dpp::state_transition::batch_transition::document_base_transition::DocumentBaseTransition;
+        use dpp::state_transition::batch_transition::document_create_transition::{
+            DocumentCreateTransition, DocumentCreateTransitionV0,
+        };
+        use dpp::state_transition::batch_transition::document_replace_transition::{
+            DocumentReplaceTransition, DocumentReplaceTransitionV0,
+        };
+        use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV0};
+        use dpp::tokens::gas_fees_paid_by::GasFeesPaidBy;
+        use dpp::tokens::token_payment_info::v0::TokenPaymentInfoV0;
+        use dpp::tokens::token_payment_info::v1::{TokenPaymentInfoV1, TokenShieldedPayment};
+        use dpp::tokens::token_payment_info::TokenPaymentInfo;
+
+        let contract = DataContract::from_value(
+            dpp::platform_value::platform_value!({
+                "$formatVersion": "1",
+                "id": Identifier::from([0x51; 32]).to_string(Encoding::Base58),
+                "ownerId": Identifier::from([0x52; 32]).to_string(Encoding::Base58),
+                "version": 1,
+                "config": { "$formatVersion": "1" },
+                "documentSchemas": {
+                    "note": {
+                        "type": "object",
+                        "documentsMutable": true,
+                        "canBeDeleted": true,
+                        "properties": {
+                            "text": { "type": "string", "maxLength": 50, "position": 0 }
+                        },
+                        "additionalProperties": false
+                    }
+                }
+            }),
+            true,
+            PlatformVersion::latest(),
+        )
+        .expect("the contract registers");
+        let contract = Arc::new(contract);
+        let known_contracts: &ContractLookupFn = &|_| Ok(Some(contract.clone()));
+
+        let paid_in_tokens = TokenPaymentInfoV0 {
+            payment_token_contract_id: None,
+            token_contract_position: 0,
+            minimum_token_cost: None,
+            maximum_token_cost: Some(10),
+            gas_fees_paid_by: GasFeesPaidBy::DocumentOwner,
+        };
+        let paid_from_a_shielded_pool = TokenPaymentInfo::V1(TokenPaymentInfoV1::from_v0(
+            paid_in_tokens,
+            TokenShieldedPayment {
+                amount: 10,
+                actions: vec![SerializedAction {
+                    nullifier: [1; 32],
+                    rk: [2; 32],
+                    cmx: [3; 32],
+                    encrypted_note: vec![4; 216],
+                    cv_net: [5; 32],
+                    spend_auth_sig: [6; 64],
+                }],
+                anchor: [7; 32],
+                proof: vec![8; 10],
+                binding_signature: [9; 64],
+            },
+        ));
+        let base = |payment: Option<TokenPaymentInfo>| {
+            DocumentBaseTransition::V1(DocumentBaseTransitionV1 {
+                id: Identifier::from([0x53; 32]),
+                identity_contract_nonce: 1,
+                document_type_name: "note".to_string(),
+                data_contract_id: contract.id(),
+                token_payment_info: payment,
+            })
+        };
+        let writes = |payment: Option<TokenPaymentInfo>| {
+            let data = BTreeMap::from([("text".to_string(), Value::Text("hi".to_string()))]);
+            [
+                (
+                    "create",
+                    DocumentTransition::Create(DocumentCreateTransition::V0(
+                        DocumentCreateTransitionV0 {
+                            base: base(payment.clone()),
+                            entropy: [0x54; 32],
+                            data: data.clone(),
+                            prefunded_voting_balance: None,
+                        },
+                    )),
+                ),
+                (
+                    "replace",
+                    DocumentTransition::Replace(DocumentReplaceTransition::V0(
+                        DocumentReplaceTransitionV0 {
+                            base: base(payment.clone()),
+                            revision: 2,
+                            data,
+                        },
+                    )),
+                ),
+                (
+                    "delete",
+                    DocumentTransition::Delete(DocumentDeleteTransition::V0(
+                        DocumentDeleteTransitionV0 {
+                            base: base(payment),
+                        },
+                    )),
+                ),
+            ]
+        };
+        let binds = |transition: DocumentTransition| {
+            let batch = StateTransition::Batch(BatchTransition::V0(BatchTransitionV0 {
+                owner_id: Identifier::from([0x55; 32]),
+                transitions: vec![transition],
+                ..Default::default()
+            }));
+            Drive::state_transition_proof_binds_execution(&batch, known_contracts, false, true)
+                .expect("the note type is known")
+        };
+
+        for (write, transition) in writes(Some(paid_from_a_shielded_pool)) {
+            assert!(
+                !binds(transition),
+                "a {write} paid from a shielded pool proves the state it leaves"
+            );
+        }
+        for payment in [None, Some(TokenPaymentInfo::V0(paid_in_tokens))] {
+            for (write, transition) in writes(payment.clone()) {
+                assert!(
+                    binds(transition),
+                    "a {write} paid with {payment:?} proves that it executed"
+                );
+            }
         }
     }
 

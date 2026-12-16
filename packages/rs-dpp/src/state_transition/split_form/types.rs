@@ -1,5 +1,5 @@
 use super::slots::SlotDeclaration;
-use super::wire::ENVELOPE_MARKER;
+use super::wire::{ENVELOPE_MARKER, WITNESS_HASH_LEN};
 use crate::state_transition::StateTransition;
 use crate::util::hash::hash_single;
 
@@ -53,4 +53,12 @@ pub struct SplitStateTransitionV0 {
     pub witness_present: bool,
     /// Exact bytes covered by signatures, including both envelope tag bytes.
     pub signed_part: Vec<u8>,
+}
+
+impl SplitStateTransitionV0 {
+    /// Wire length of the transaction, including the witness hash and excluding
+    /// the sidecar. Pruning leaves this length unchanged.
+    pub fn transaction_len(&self) -> usize {
+        self.signed_part.len() + WITNESS_HASH_LEN
+    }
 }

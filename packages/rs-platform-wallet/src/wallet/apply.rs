@@ -59,6 +59,10 @@ impl PlatformWalletInfo {
             account_address_pools: _,
             account_pool_resets: _,
             pending_contact_crypto_added: _,
+            // The key exchange book is persistence-only here too: the sync mutates each
+            // identity's book directly as it reads the buckets, and a load restores it from
+            // the store. No changeset-replay hook in apply.
+            key_exchanges: _,
             pending_contact_crypto_cleared: _,
             shielded: _,
         } = cs;
@@ -238,6 +242,7 @@ impl PlatformWalletInfo {
                     if !entry.preserve_recovery_metadata(
                         existing.operation_id,
                         existing.shielded_recipient,
+                        existing.identity_recipient,
                     ) {
                         continue;
                     }
@@ -246,6 +251,7 @@ impl PlatformWalletInfo {
                     {
                         existing.operation_id = entry.operation_id;
                         existing.shielded_recipient = entry.shielded_recipient;
+                        existing.identity_recipient = entry.identity_recipient;
                         continue;
                     }
                 }
@@ -262,6 +268,7 @@ impl PlatformWalletInfo {
                         status: entry.status,
                         proof: entry.proof,
                         shielded_recipient: entry.shielded_recipient,
+                        identity_recipient: entry.identity_recipient,
                     },
                 );
             }

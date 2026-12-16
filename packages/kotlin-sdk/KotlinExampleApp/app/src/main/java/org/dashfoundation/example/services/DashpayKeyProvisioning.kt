@@ -17,8 +17,12 @@ import org.dashfoundation.example.util.toHex
  * ([org.dashfoundation.dashsdk.identity.IdentityRegistration.newIdentityKeys]):
  * how many, and each key's type, purpose and security level, from the
  * network's protocol version. This helper stores each one's private key and
- * registers its row unchanged; it adds only the optional DashPay pair after
- * them ([RegistrationKeys]).
+ * registers its row unchanged, contract bounds included; it adds only the
+ * optional classical DashPay pair after them ([RegistrationKeys]), and only
+ * where Rust says the network takes it
+ * ([NewIdentityKeySet.takesClassicalDashPayKeys]). Where the network has the
+ * key exchange contract (protocol version 16 on), Rust's keys already include
+ * the two keys for key exchanges and no pair is added.
  *
  * ## Why a dedicated helper rather than reusing `IdentityKeyAdditionFlow`
  *
@@ -52,15 +56,23 @@ object DashpayKeyProvisioning {
         }
 
     /**
-     * Store each private key of [keys] and, with [includeDashPayKeys], of the
-     * DashPay pair, and return the registration rows tied to the identity HD
-     * slot of [keys].
+     * Store each private key of [keys] and, with [includeDashPayKeys] where
+     * Rust says the network takes it, of the classical DashPay pair, and
+     * return the registration rows tied to the identity HD slot of [keys].
      *
      * Each own key's private key is stored under its public key's hex
      * ([org.dashfoundation.dashsdk.identity.NewIdentityKey.publicKeyHex]), the
      * entry the signer reads when Rust asks it to sign as that key, whatever
-     * the key's type. The rows of [keys] are registered unchanged, in key id
-     * order. With [includeDashPayKeys] the DashPay ENCRYPTION and DECRYPTION
+     * the key's type (an 80-byte `ML_DSA_65_ECDSA_P384` key and a 112-byte
+     * `ML_KEM_768_ECDH_P384` key included). The rows of [keys] are registered
+     * unchanged, in key id order, with their contract bounds.
+     *
+     * [includeDashPayKeys] says whether the calling flow wants the pair (every
+     * fresh-funding create and an invitation claim; not an asset-lock
+     * resume). The pair is added only when it is set AND
+     * [NewIdentityKeySet.takesClassicalDashPayKeys] is true, Rust's answer for
+     * the protocol version [keys] were derived at; this decides nothing
+     * itself. When both hold, the DashPay ENCRYPTION and DECRYPTION
      * keys are derived by [dashPayKeyDeriver] as
      * [RegistrationKeys.DASHPAY_KEY_TYPE] at `(keys.identityIndex, keyId)` for
      * the two key ids after the own keys ([RegistrationKeys.dashPayFirstKeyId]),
@@ -95,7 +107,7 @@ object DashpayKeyProvisioning {
             keys.close()
         }
         val ownRows = keys.registrationRows()
-        val dashPayPublicKeys = if (includeDashPayKeys) {
+        val dashPayPublicKeys = if (includeDashPayKeys && keys.takesClassicalDashPayKeys) {
             val firstKeyId = RegistrationKeys.dashPayFirstKeyId(ownRows)
             (0 until RegistrationKeys.DASHPAY_KEY_COUNT).map { offset ->
                 val derived = dashPayKeyDeriver.derive(

@@ -207,6 +207,9 @@ fn readable_key_info(known_path: KnownPath, key_info: &KeyInfo) -> (String, Opti
                 }
 
                 KnownPath::PoolsRoot if key.len() == 1 => match key[0] {
+                    epochs::epochs_root_tree_key_constants::KEY_ARCHIVE_FEE_POOL_U8 => {
+                        ("ArchiveFeePool(0x00)".to_string(), None)
+                    }
                     epochs::epochs_root_tree_key_constants::KEY_STORAGE_FEE_POOL_U8 => {
                         ("StorageFeePool(ascii:'s')".to_string(), None)
                     }
@@ -232,6 +235,9 @@ fn readable_key_info(known_path: KnownPath, key_info: &KeyInfo) -> (String, Opti
                 KnownPath::PoolsInsideEpoch(_) if key.len() == 1 => {
                     // this is an epoch
                     match key[0] {
+                        credit_pools::epochs::epoch_key_constants::KEY_POOL_ARCHIVE_FEES_U8 => {
+                            ("PoolArchiveFees(ascii:'a')".to_string(), None)
+                        }
                         credit_pools::epochs::epoch_key_constants::KEY_POOL_PROCESSING_FEES_U8 => {
                             ("PoolProcessingFees(ascii:'p')".to_string(), None)
                         }

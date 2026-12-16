@@ -101,9 +101,9 @@ async fn should_work_out_the_size_of_the_identity_registration_its_signers_will_
     .keys;
     let mut identity_signer = SimpleSigner::default();
     for key in &keys {
-        identity_signer.add_identity_public_key(
+        identity_signer.add_identity_public_key_with_private_key_bytes(
             key.key.clone(),
-            <[u8; 32]>::try_from(key.private_key.as_slice()).unwrap(),
+            key.private_key.to_vec(),
         );
     }
     let identity = fixtures::identity(
@@ -142,7 +142,17 @@ async fn should_work_out_the_size_of_the_identity_registration_its_signers_will_
         estimated <= signed + 4 * inputs.len(),
         "{estimated} > {signed} + 12"
     );
-    assert!(signed > 7 * 5_261 && signed < 7 * 5_400, "{signed}");
+    // Six keys and their proofs of possession: the composite MASTER key (2,001 + 3,405
+    // bytes), the ML-DSA-44 HIGH key (1,312 + 2,420), two ML-DSA-65 keys (1,952 + 3,309
+    // each), the ML-KEM key an exchange is written to (1,233, no proof) and the composite key
+    // that signs exchanges (2,001 + 3,405); three ML-DSA-65 witnesses of some 5,261 bytes
+    // each.
+    let keys_and_proofs = 2 * (2_001 + 3_405) + 1_312 + 2_420 + 2 * (1_952 + 3_309) + 1_233;
+    let witnesses = 3 * 5_261;
+    assert!(
+        signed > keys_and_proofs + witnesses && signed < keys_and_proofs + witnesses + 1_000,
+        "{signed}"
+    );
 }
 
 #[tokio::test]
@@ -819,6 +829,64 @@ async fn should_look_up_no_p2pqkh_address_where_the_type_does_not_exist() {
         older.protocol_version
     ));
     assert!(!explicit_version_is_below(None, u32::MAX));
+}
+
+/// A transfer that names a `P2pqkh` address, as an input the caller chose or as an
+/// output, is refused on a network that does not have the address type yet, before a
+/// nonce is looked up or anything is built: the refusal is the wallet's own (the SDKs
+/// here answer no lookup). On a network that has the type the same transfers pass that
+/// check, and fail only where the SDK is asked.
+#[tokio::test]
+async fn should_refuse_a_transfer_that_names_a_p2pqkh_address_until_the_network_has_the_type() {
+    let since = POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION;
+    let to_p2pkh: BTreeMap<_, _> = [(p2pkh(0xEE), DASH)].into();
+    let to_p2pqkh: BTreeMap<_, _> = [(p2pqkh(0xEE), DASH)].into();
+    let transfers = || {
+        [
+            (
+                "an explicit P2PQKH input",
+                InputSelection::Explicit([(p2pqkh(1), DASH)].into()),
+                to_p2pkh.clone(),
+            ),
+            (
+                "an explicit P2PQKH input with its nonce",
+                InputSelection::ExplicitWithNonces([(p2pqkh(1), (1, DASH))].into()),
+                to_p2pkh.clone(),
+            ),
+            (
+                "a P2PQKH output of explicit inputs",
+                InputSelection::Explicit([(p2pkh(1), DASH)].into()),
+                to_p2pqkh.clone(),
+            ),
+            (
+                "a P2PQKH output of automatic selection",
+                InputSelection::Auto,
+                to_p2pqkh.clone(),
+            ),
+        ]
+    };
+    let dormant = |error: &PlatformWalletError| {
+        matches!(error, PlatformWalletError::AddressOperation(message)
+            if message.contains(&format!("P2PQKH addresses exist from protocol version {since}")))
+    };
+
+    for (network, refused) in [(since - 1, true), (since, false)] {
+        let (platform, _) = wallet_on(|_| cold_mock_sdk_on_network_at(network)).await;
+        for (case, input_selection, outputs) in transfers() {
+            let error = platform
+                .transfer(
+                    0,
+                    input_selection,
+                    outputs,
+                    vec![AddressFundsFeeStrategyStep::ReduceOutput(0)],
+                    None,
+                    &SignsP2pqkhOnly,
+                )
+                .await
+                .expect_err("the mock SDK completes no transfer");
+            assert_eq!(dormant(&error), refused, "{case} at {network}: {error:?}");
+        }
+    }
 }
 
 #[test]

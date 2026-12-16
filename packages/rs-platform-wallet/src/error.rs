@@ -8,7 +8,7 @@ use dpp::consensus::state::identity::invalid_identity_revision_error::InvalidIde
 use dpp::consensus::ConsensusError;
 use dpp::fee::Credits;
 use dpp::identifier::Identifier;
-use dpp::identity::{KeyType, Purpose, SecurityLevel};
+use dpp::identity::{KeyID, KeyType, Purpose, SecurityLevel};
 use dpp::prelude::{AddressNonce, CoreBlockHeight};
 use key_wallet::account::{AccountType, StandardAccountType};
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
@@ -161,6 +161,23 @@ pub enum PlatformWalletError {
     /// mutation has already happened for this session; the error tells the caller (FFI → UI) to
     /// surface the failure and retry rather than reporting a success that didn't reach disk.
     Persistence(String),
+
+    /// An asset lock was built, and its outpoint handed to the caller, but its
+    /// row could not be made durable before the broadcast. The row's removal
+    /// then was, and its inputs were released: nothing was sent, nothing can
+    /// send it, and a new call is safe. Unlike [`Self::Persistence`], which
+    /// leaves the outcome of a write open, this one is settled.
+    ///
+    /// `retryable` is whether the store's failure was transient. A new call
+    /// cannot pay twice either way, but only a transient failure lets the
+    /// same call get past it; a permanent refusal (a key conflict, a backend
+    /// that cannot store the row) meets the same refusal again.
+    #[error("asset lock {out_point} was not sent and its row was removed: {reason}")]
+    AssetLockAbandonedBeforeSend {
+        out_point: dashcore::OutPoint,
+        reason: String,
+        retryable: bool,
+    },
 
     #[error("Contact request not found: {0}")]
     ContactRequestNotFound(Identifier),
@@ -413,6 +430,24 @@ pub enum PlatformWalletError {
     #[error("Asset lock {0} cannot be reused; Platform completion is unconfirmed")]
     AssetLockAlreadyConsumed(dashcore::OutPoint),
 
+    /// An unbound identity top-up lock that records no recipient was assigned
+    /// one without `acknowledge_unknown_consumption`. Every build of an
+    /// unbound lock records its recipient, so one without a recipient was
+    /// rebuilt from the chain (status
+    /// [`RecoveredFromChain`](crate::wallet::asset_lock::tracked::AssetLockStatus::RecoveredFromChain)
+    /// after a restore), recovered from a host's record, or built before
+    /// recipients were recorded: whether Platform already used it is unknown,
+    /// and no query tells the wallet. Assigning is permanent, so the caller
+    /// must acknowledge that the lock may be spent; assigning again with the
+    /// acknowledgement proceeds. Platform uses an outpoint once, so a spent
+    /// lock is refused there and nothing is paid twice. Nothing was assigned.
+    /// The FFI reports it as `ErrorAssetLockConsumptionUnknown` (90).
+    #[error(
+        "Asset lock {0} may already have been consumed on Platform; it records no identity \
+         and is assigned one only with the acknowledgement that it may be spent"
+    )]
+    AssetLockConsumptionUnknown(dashcore::OutPoint),
+
     /// A tracked outpoint belongs to another funding family or identity
     /// index.
     #[error(
@@ -544,6 +579,44 @@ pub enum PlatformWalletError {
         out_point: dashcore::OutPoint,
         recorded: crate::changeset::ShieldedRecipientRaw,
         requested: crate::changeset::ShieldedRecipientRaw,
+    },
+
+    /// An unbound identity top-up lock is being resumed (or assigned) to a
+    /// different identity than the one its tracked row recorded. The recorded
+    /// identity is the one the user confirmed; nothing was submitted or paid.
+    /// Resume with the recorded identity instead. The FFI reports it with the
+    /// same code as [`Self::AssetLockRecipientMismatch`].
+    #[error(
+        "Asset lock {out_point} was built to top up identity {recorded} and cannot be resumed to {requested}"
+    )]
+    AssetLockIdentityRecipientMismatch {
+        out_point: dashcore::OutPoint,
+        recorded: Identifier,
+        requested: Identifier,
+    },
+
+    /// An unbound identity top-up lock records no recipient (it was rebuilt
+    /// from the chain or recovered from a host's record, and its credit
+    /// output names no identity), so no resume pays it: it may have been
+    /// meant for someone else's identity. Nothing was submitted or paid. The
+    /// funds may be recoverable: assign the lock a recipient the user chooses,
+    /// acknowledging that Platform may already have used it
+    /// ([`Self::AssetLockConsumptionUnknown`] without the acknowledgement),
+    /// then resume it.
+    #[error("Asset lock {0} records no identity to top up; assign a recipient before resuming it")]
+    AssetLockRecipientUnknown(dashcore::OutPoint),
+
+    /// A bound identity top-up lock pays the wallet's identity at its
+    /// registration index, but the wallet holds no identity there yet (for
+    /// example, identities are still being discovered after a restore).
+    /// Nothing was submitted or paid; resume after the identity is loaded.
+    #[error(
+        "Asset lock {out_point} tops up the wallet's identity at index {identity_index}, \
+         which this wallet does not hold yet"
+    )]
+    AssetLockIdentityNotLoaded {
+        out_point: dashcore::OutPoint,
+        identity_index: u32,
     },
 
     /// `source` ended a payment that had already dispatched funds: a Core asset lock it broadcast
@@ -854,6 +927,23 @@ pub enum PlatformWalletError {
     #[error("Key derivation failed: {0}")]
     KeyDerivation(String),
 
+    /// An identity update would add a key the identity, as the network holds it, cannot
+    /// take: a key id it already holds, or a key whose hash one of its keys already has.
+    /// check_tx does not catch it, so Platform finds it only in a block, in validation or when
+    /// the write fails, depending on the keys and the protocol version. The managed wallet
+    /// refuses it here, before anything is signed, and sends nothing. A retry of the same update meets the
+    /// same refusal: the host plans the addition again from the identity as it is now, which
+    /// for the key a key exchange is written to is
+    /// `IdentityWallet::key_exchange_key_slot` again.
+    #[error(
+        "identity {identity_id} already holds key ids {key_ids:?} or the same keys this update \
+         adds; nothing was sent: plan the addition again from the identity as it is now"
+    )]
+    IdentityUpdateKeysAlreadyHeld {
+        identity_id: Identifier,
+        key_ids: Vec<KeyID>,
+    },
+
     #[error("Wallet is locked — unlock it before performing this operation")]
     WalletLocked,
 
@@ -1024,6 +1114,25 @@ pub enum PlatformWalletError {
         active_from: u32,
     },
 
+    /// The keys of a new identity include the classical DashPay pair (`key_ids`): an
+    /// `ECDSA_SECP256K1` ENCRYPTION or DECRYPTION key bound to DashPay's `contactRequest`
+    /// documents, which a new identity no longer registers where the network has the key
+    /// exchange contract (from protocol version 16). There its DashPay contacts are key
+    /// exchanges. Platform still admits the pair; the wallet refuses it, before anything is
+    /// funded or sent, on every way it creates an identity. A retry of the same keys meets the
+    /// same refusal: the host registers the identity without them. An identity that already
+    /// holds the pair keeps it, and an identity update is not checked.
+    #[error(
+        "A new identity no longer registers the classical DashPay keys {key_ids:?} (secp256k1 \
+         ENCRYPTION or DECRYPTION keys bound to DashPay's contactRequest) on a network with key \
+         exchanges (protocol version {network_version}); nothing was sent: register the \
+         identity without them"
+    )]
+    NewIdentityClassicalDashPayKeys {
+        key_ids: Vec<KeyID>,
+        network_version: u32,
+    },
+
     /// An asset-lock-funded identity registration would lock less than its keys need: the
     /// wallet's estimate of the credits the identity create, submitted with its user fee
     /// increase, takes from the lock (`IdentityCreateTransition::estimated_funding_for_keys` at
@@ -1035,6 +1144,11 @@ pub enum PlatformWalletError {
     /// refused before that relay: the call withheld it, the lock stays tracked and is named as
     /// held, an earlier send of it may still confirm, and the host registers keys it covers, or
     /// leaves it. A lock with its proof is never refused for its amount.
+    ///
+    /// A new DashPay invitation voucher below the wallet's estimate of what a new identity's
+    /// keys need at the network's protocol version is refused the same way, before it is funded
+    /// (`IdentityWallet::create_invitation`): a claim pays the registration from the voucher
+    /// alone.
     #[error(
         "An identity registering these keys needs a lock of at least {minimum_duffs} duffs; a \
          lock of {funding_duffs} duffs was refused, and nothing was sent"
@@ -1051,6 +1165,17 @@ pub enum PlatformWalletError {
          no further key was stored"
     )]
     WalletRemovedBeforeKeysStored(String),
+
+    /// The wallet's storage backend does not store and restore `P2pqkh` platform addresses
+    /// (`PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES`), so the wallet holds none and
+    /// takes no seed to derive any: an address the backend does not store is one a restarted
+    /// wallet no longer watches. A retry does not lift it: only a backend that stores them
+    /// does.
+    #[error(
+        "this wallet's storage does not keep post-quantum (P2PQKH) platform addresses, so none \
+         was derived"
+    )]
+    P2pqkhAddressStorageUnsupported,
 
     /// A Platform Payment-account shield cannot be represented from the
     /// wallet's deterministic address-input set at the requested amount.
@@ -1396,6 +1521,241 @@ pub enum PlatformWalletError {
         hex::encode(voting_key_hash)
     )]
     MasternodeVotingKeyNotInWallet { voting_key_hash: [u8; 20] },
+
+    /// A key exchange was not written: the shielded account that would pay
+    /// for it (`account`) has no currently spendable notes in its local
+    /// ledger, as of a note scan completed in this process (not as of the
+    /// chain's tip). Pending spends may have reserved its unspent notes. An
+    /// account that shows none before such a scan gives
+    /// [`Self::KeyExchangeShieldedBalanceNotKnown`] instead. Raised before
+    /// anything is sealed, signed or sent, so nothing left the wallet. Not
+    /// retryable as it is: wait for pending spends to settle, or shield
+    /// funds into the account, before trying again.
+    #[error(
+        "Shielded account {account} has no spendable notes to pay for a key exchange; nothing \
+         was signed or sent"
+    )]
+    KeyExchangeNoShieldedFunds { account: u32 },
+
+    /// The secret the wallet keeps for a key exchange did not open under its wrapping key, and
+    /// the exchange's entry, read again at `bucket` and `position` and opened with the seed,
+    /// did not reopen to that exchange. The exchange is kept as it is and named by where its
+    /// entry is, never by its id. Raised before anything is sealed, signed or sent. Not
+    /// retryable as it is.
+    #[error(
+        "The key exchange of identity {owner_id} at position {position} of bucket {bucket} \
+         could not be opened again; nothing was signed or sent"
+    )]
+    KeyExchangeSecretNotReopened {
+        owner_id: Identifier,
+        bucket: u8,
+        position: u64,
+    },
+
+    /// The secret the wallet keeps for a key exchange did not open under its wrapping key, and
+    /// its entry cannot be read again yet: the node serving the page at `bucket` and `position`
+    /// is behind `block_height`, the block that appended it (`proved_at_height` is `None`), or
+    /// the owner's identity, read for the key the exchange was written to, is proved only at
+    /// `proved_at_height`, below that block. Nothing is judged: the exchange is kept as it is
+    /// and named by where its entry is, never by its id. Raised before anything is sealed,
+    /// signed or sent. Retryable: the same call opens it once the node serving it has the
+    /// block.
+    #[error(
+        "The key exchange of identity {owner_id} at position {position} of bucket {bucket} cannot \
+         be read again yet: {}; nothing was signed or sent",
+        not_yet_reopened_reason(*.block_height, *.proved_at_height)
+    )]
+    KeyExchangeSecretNotYetReopened {
+        owner_id: Identifier,
+        bucket: u8,
+        position: u64,
+        block_height: u64,
+        proved_at_height: Option<u64>,
+    },
+
+    /// The secret of a key exchange `owner_id`'s book does not keep was asked for: the exchange
+    /// was handed out (by `IdentityWallet::find_key_exchange`, say) from a book the wallet has
+    /// replaced since, the identity removed and loaded again, or the book never kept it. It is
+    /// named by where its entry is, never by its id. Raised before the store or the network is
+    /// asked, and before anything is sealed, signed or sent. Retryable: once a key exchange
+    /// sync has read the new book, find the exchange again.
+    #[error(
+        "Identity {owner_id} does not keep the key exchange at position {position} of bucket \
+         {bucket}; nothing was signed or sent"
+    )]
+    KeyExchangeNotKept {
+        owner_id: Identifier,
+        bucket: u8,
+        position: u64,
+    },
+
+    /// A key exchange was not written: `identity`, the wallet's identity that
+    /// would write it, holds no `ML_DSA_65_ECDSA_P384` key that signs
+    /// exchanges, as the network proves it (or is proved not to exist).
+    /// Raised before anything is sealed or sent. Not retryable as it is: add
+    /// the key with an identity update first
+    /// (`IdentityWallet::key_exchange_key_slot`). An identity that holds such
+    /// a key the wallet's seed does not derive is
+    /// [`Self::KeyExchangeSigningKeyNotHeld`].
+    #[error(
+        "Identity {identity} holds no key that signs a key exchange; nothing was signed or sent"
+    )]
+    KeyExchangeSigningKeyMissing { identity: Identifier },
+
+    /// A key exchange was not written: `recipient` is proved to exist and to
+    /// hold no key an exchange can be written to, every key of it read at one
+    /// block. Final at that block: nobody can write to it until it adds one.
+    /// Raised before anything is sealed or sent.
+    #[error(
+        "Identity {recipient} holds no key a key exchange can be written to; nothing was signed \
+         or sent"
+    )]
+    KeyExchangeRecipientKeyMissing { recipient: Identifier },
+
+    /// A key exchange was not written: `recipient` is proved not to exist.
+    /// Raised before anything is sealed or sent.
+    #[error("Identity {recipient} does not exist; no key exchange was signed or sent")]
+    KeyExchangeRecipientNotFound { recipient: Identifier },
+
+    /// A key exchange was not written: the read of `recipient`'s keys found no
+    /// key to write to and does not prove there is none. It read `keys_read`
+    /// keys and stopped at the wallet's bound with keys left unread
+    /// (`more_keys`), or its pages were of different blocks. Never a verdict on
+    /// the recipient. Raised before anything is sealed or sent. Retryable when
+    /// every key was read: pages of different blocks may read at one block the
+    /// next time.
+    #[error(
+        "The keys of identity {recipient} could not be settled ({keys_read} read); no key \
+         exchange was signed or sent"
+    )]
+    KeyExchangeRecipientKeysUnsettled {
+        recipient: Identifier,
+        keys_read: u64,
+        more_keys: bool,
+    },
+
+    /// A key exchange was not written: `identity`, the writer or the
+    /// recipient, was proved at `proved_at_height`, a block too old to write
+    /// an exchange from. Its block time is further from the device clock than
+    /// the wallet allows, or it is before the block of an exchange the wallet
+    /// keeps with that identity, whose keys it was read to judge. A key
+    /// changed since would make an exchange its readers refuse, or hide one
+    /// the pair already has. The node is behind, or the device clock is wrong.
+    /// Raised before anything is paid or sent, possibly once the entry is
+    /// signed and sealed: the proofs are checked again then. Retryable.
+    #[error(
+        "Identity {identity} was proved at height {proved_at_height}: proof not fresh enough to \
+         write a key exchange from; nothing was sent"
+    )]
+    KeyExchangeProofStale {
+        identity: Identifier,
+        proved_at_height: u64,
+    },
+
+    /// A key exchange was not written: it would be from an identity to
+    /// itself. Raised before anything is read, sealed or sent.
+    #[error("A key exchange is between two identities; nothing was signed or sent")]
+    KeyExchangeSameIdentity,
+
+    /// A key exchange was not written: an earlier one between the same two
+    /// identities, written by either when the wallet holds both, was paid for
+    /// and its payment is unconfirmed, so it may still be appended. Nothing
+    /// was sealed or sent by this call. Not retryable until that payment
+    /// settles, which the wallet's shielded sync does (it proves the spend
+    /// executed or never can). `IdentityWallet::sync_key_exchanges` then reads
+    /// the exchange, if it was appended.
+    #[error(
+        "A key exchange with {recipient} is already paid for and unconfirmed; no second one \
+         was signed or sent"
+    )]
+    KeyExchangePending { recipient: Identifier },
+
+    /// A key exchange was not written: the wallet already keeps one with
+    /// `counterparty`, written by either of the two, whose recipient still
+    /// holds the key it was written to as one an exchange can be written to
+    /// (`IdentityWallet::find_key_exchange`). Use it. Raised before anything
+    /// is sealed or sent.
+    #[error(
+        "A key exchange with {counterparty} is already established; no second one was signed or \
+         sent"
+    )]
+    KeyExchangeAlreadyEstablished { counterparty: Identifier },
+
+    /// A key exchange was not written: the wallet's reading of its key
+    /// exchange buckets is not at their end, so it cannot rule out that an
+    /// exchange the two identities already have is among what it has not read.
+    /// `entries_left` entries of the writer's buckets were left for a later
+    /// sync or were counted, proved, and not yet served as a page. It is 0
+    /// when the counts themselves were proved too long ago, or before the
+    /// block the wallet's last key exchange payment settled in, and when the
+    /// writer was removed and loaded again while the send read for it (its
+    /// new record of the exchanges has not read them yet). Raised before
+    /// anything is sealed or sent. Retryable.
+    #[error(
+        "The key exchange buckets are not read to their end ({entries_left} entries left); no \
+         key exchange was signed or sent"
+    )]
+    KeyExchangeScanBehind { entries_left: u64 },
+
+    /// A key exchange was not written: preparing, signing or sealing it
+    /// failed in the wallet, or the sealed entry did not give its secret back
+    /// to the signer that sealed its recovery block. Raised before anything is
+    /// paid or sent.
+    #[error("The key exchange could not be sealed: {0}; nothing was sent")]
+    KeyExchangeNotSealed(String),
+
+    /// A key exchange was not written: `identity`, the wallet's identity that
+    /// would write it, holds a key that signs exchanges, and the wallet's seed
+    /// derives none of them: they were registered from another source. Raised
+    /// before anything is sealed or sent. `IdentityWallet::key_exchange_key_slot`
+    /// gives no slot for such an identity, since it holds a signing key. Not
+    /// retryable as it is: sign from the wallet that holds the key, or disable
+    /// it with an identity update, after which a slot is given for one this
+    /// wallet derives.
+    #[error(
+        "Identity {identity} holds a key that signs a key exchange, and this wallet's seed does \
+         not derive it; nothing was signed or sent"
+    )]
+    KeyExchangeSigningKeyNotHeld { identity: Identifier },
+
+    /// A key exchange was not written: the shielded account that would pay
+    /// for it (`account`) shows no spendable notes, and no shielded scan has
+    /// completed since this process started, so the wallet cannot say the
+    /// account is empty. Its notes may not be read yet (a wallet restored
+    /// from its seed), or may have arrived while the wallet was closed.
+    /// Raised before anything is sealed, signed or sent. Retryable: run the
+    /// shielded sync, then call again. Once a scan has completed the same
+    /// account gives [`Self::KeyExchangeNoShieldedFunds`] when it is empty.
+    #[error(
+        "Shielded account {account} shows no notes and has not been scanned since the wallet \
+         started; run the shielded sync and try again; nothing was signed or sent"
+    )]
+    KeyExchangeShieldedBalanceNotKnown { account: u32 },
+
+    /// A key exchange was not written: key `key_id` of `identity`, the key
+    /// the entry was signed with (the writer's) or written to (the
+    /// recipient's), stopped being in force while the entry was signed. It
+    /// expired, at a time its proof already named: an entry with it would be
+    /// refused by its readers. Raised once the entry is sealed and before
+    /// anything is paid or sent. Retryable: the next send reads the keys
+    /// again and uses those in force.
+    #[error(
+        "Key {key_id} of identity {identity} stopped being in force while the key exchange was \
+         signed; nothing was sent"
+    )]
+    KeyExchangeKeyNoLongerInForce { identity: Identifier, key_id: KeyID },
+}
+
+/// Which read of a lost key exchange copy was behind its block: the owner's identity proof, at
+/// `proved_at_height`, or the page of its entry.
+fn not_yet_reopened_reason(block_height: u64, proved_at_height: Option<u64>) -> String {
+    match proved_at_height {
+        Some(height) => format!(
+            "the identity is proved only at height {height}, below the exchange's block \
+             {block_height}"
+        ),
+        None => format!("the node serving its entry is behind its block {block_height}"),
+    }
 }
 
 impl From<InvitationError> for PlatformWalletError {
@@ -1613,6 +1973,15 @@ impl PlatformWalletError {
             | Self::InputSumOverflow
             | Self::AssetLockNotTracked(_)
             | Self::AssetLockFundingMismatch { .. }
+            // An unbound top-up lock that records no recipient: no resume
+            // pays it until one is assigned, and nothing was submitted.
+            | Self::AssetLockRecipientUnknown(_)
+            // The assignment of a recipient to such a lock, refused without
+            // the caller's acknowledgement: an assignment sends nothing.
+            | Self::AssetLockConsumptionUnknown(_)
+            // A build whose row could not be made durable: removed, inputs
+            // released, never sent.
+            | Self::AssetLockAbandonedBeforeSend { .. }
             | Self::AssetLockInsufficientFunds { .. }
             | Self::AssetLockFeeAboveCeiling { .. }
             | Self::AssetLockFundsAwaitingFinality { .. }
@@ -1624,18 +1993,38 @@ impl PlatformWalletError {
             | Self::WithdrawalAmountOutOfRange { .. }
             | Self::NetworkProtocolVersionUnsupported { .. }
             | Self::IdentityKeysNeedNewerSdkVersion { .. }
+            | Self::NewIdentityClassicalDashPayKeys { .. }
             | Self::IdentityFundingBelowMinimum { .. }
             | Self::WalletRemovedBeforeKeysStored(_)
+            | Self::P2pqkhAddressStorageUnsupported
             | Self::PlatformShieldCapacityExceeded { .. }
             | Self::ShieldedMerkleWitnessUnavailable(_)
             | Self::ShieldedNoRecordedAnchor(_)
             | Self::ShieldedKeyDerivation(_)
-            | Self::ShieldedNotBound => NotSent,
+            | Self::ShieldedNotBound
+            | Self::IdentityUpdateKeysAlreadyHeld { .. } => NotSent,
             Self::ShieldedSyncFailed(_) | Self::ShieldedTreeUpdateFailed(_) => NotSent,
             Self::PrivateContactRequestNeedsPrivateReply(_)
             | Self::PrivateContactStoreNotRead(_)
             | Self::PrivateContactPaymentsNotRestored
             | Self::PrivateContactRecoveryUnsupported => NotSent,
+            Self::KeyExchangeNoShieldedFunds { .. }
+            | Self::KeyExchangeSigningKeyMissing { .. }
+            | Self::KeyExchangeRecipientKeyMissing { .. }
+            | Self::KeyExchangeRecipientNotFound { .. }
+            | Self::KeyExchangeRecipientKeysUnsettled { .. }
+            | Self::KeyExchangeProofStale { .. }
+            | Self::KeyExchangeSameIdentity
+            | Self::KeyExchangePending { .. }
+            | Self::KeyExchangeAlreadyEstablished { .. }
+            | Self::KeyExchangeScanBehind { .. }
+            | Self::KeyExchangeNotSealed(_)
+            | Self::KeyExchangeSigningKeyNotHeld { .. }
+            | Self::KeyExchangeShieldedBalanceNotKnown { .. }
+            | Self::KeyExchangeKeyNoLongerInForce { .. } => NotSent,
+            Self::KeyExchangeSecretNotReopened { .. }
+            | Self::KeyExchangeSecretNotYetReopened { .. }
+            | Self::KeyExchangeNotKept { .. } => NotSent,
             Self::ContractNotFound { .. }
             | Self::DocumentNotFound { .. }
             | Self::BalanceHistoryInconsistentHeights { .. }
@@ -1669,7 +2058,11 @@ impl PlatformWalletError {
             | Self::ShieldedRecoveryKeysRequired { .. } => NotSent,
             Self::FinalityTimeout(out_point)
             | Self::AssetLockInputContested { out_point, .. }
-            | Self::AssetLockRecipientMismatch { out_point, .. } => LockHeld(*out_point),
+            | Self::AssetLockRecipientMismatch { out_point, .. }
+            | Self::AssetLockIdentityRecipientMismatch { out_point, .. }
+            // A bound top-up whose identity the wallet has not loaded yet:
+            // nothing was submitted, and the resume goes on once it is.
+            | Self::AssetLockIdentityNotLoaded { out_point, .. } => LockHeld(*out_point),
             Self::AssetLockTooManyInputs { resumed: false, .. } => NotSent,
             Self::AssetLockProofWait(_)
             | Self::AssetLockAlreadyConsumed(_)
@@ -1822,7 +2215,19 @@ impl PlatformWalletError {
                 | Self::PlatformAddressStateBusy
                 | Self::ShieldedOperationInProgress
                 | Self::TokenConfigurationUnavailable { .. } => true,
+                Self::KeyExchangeProofStale { .. }
+                | Self::KeyExchangeScanBehind { .. }
+                | Self::KeyExchangeShieldedBalanceNotKnown { .. }
+                | Self::KeyExchangeKeyNoLongerInForce { .. } => true,
+                Self::KeyExchangeRecipientKeysUnsettled { more_keys, .. } => !more_keys,
+                Self::KeyExchangeSecretNotYetReopened { .. } | Self::KeyExchangeNotKept { .. } => {
+                    true
+                }
                 Self::ShieldedSpendNotExecuted { .. } => true,
+                // A lock removed with its inputs released, never sent: a new
+                // call builds another and cannot pay twice, but gets past the
+                // store's refusal only when that was transient.
+                Self::AssetLockAbandonedBeforeSend { retryable, .. } => *retryable,
                 Self::PersisterLoad(source) | Self::PersisterStore(source) => source.is_transient(),
                 Self::PersisterFlush(_) => false,
                 Self::RefusedBeforeDispatch { .. } => false,
@@ -1832,6 +2237,7 @@ impl PlatformWalletError {
                 | Self::ShieldedRecoveryCorrupted { .. }
                 | Self::ShieldedRecoveryKeysRequired { .. }
                 | Self::ShieldedTipPending
+                | Self::KeyExchangePending { .. }
                 | Self::TokenShieldedPoolSpendPending { .. } => false,
                 Self::DocumentEraseBusy
                 | Self::WalletCreation(_)
@@ -1891,6 +2297,10 @@ impl PlatformWalletError {
                 | Self::InputSumOverflow
                 | Self::AssetLockNotTracked(_)
                 | Self::AssetLockFundingMismatch { .. }
+                | Self::AssetLockRecipientUnknown(_)
+                // The same assignment meets the same refusal; the one made
+                // with the acknowledgement is another request.
+                | Self::AssetLockConsumptionUnknown(_)
                 | Self::AssetLockInsufficientFunds { .. }
                 | Self::AssetLockFeeAboveCeiling { .. }
                 | Self::AssetLockFundsAwaitingFinality { .. }
@@ -1904,16 +2314,32 @@ impl PlatformWalletError {
                 | Self::WithdrawalAmountOutOfRange { .. }
                 | Self::NetworkProtocolVersionUnsupported { .. }
                 | Self::IdentityKeysNeedNewerSdkVersion { .. }
+                | Self::NewIdentityClassicalDashPayKeys { .. }
                 | Self::IdentityFundingBelowMinimum { .. }
                 | Self::WalletRemovedBeforeKeysStored(_)
+                // A storage backend to change.
+                | Self::P2pqkhAddressStorageUnsupported
                 | Self::PlatformShieldCapacityExceeded { .. }
                 | Self::ShieldedKeyDerivation(_)
                 | Self::ShieldedNotBound
+                // An addition to plan again from the identity as it is now
+                | Self::IdentityUpdateKeysAlreadyHeld { .. }
                 | Self::ShieldedSyncFailed(_)
                 | Self::ShieldedTreeUpdateFailed(_)
                 | Self::PrivateContactRequestNeedsPrivateReply(_)
                 | Self::PrivateContactPaymentsNotRestored
                 | Self::PrivateContactRecoveryUnsupported
+                | Self::KeyExchangeNoShieldedFunds { .. }
+                // A key to add, an identity that does not exist, an exchange
+                // to use, a wallet fault.
+                | Self::KeyExchangeSigningKeyMissing { .. }
+                | Self::KeyExchangeRecipientKeyMissing { .. }
+                | Self::KeyExchangeRecipientNotFound { .. }
+                | Self::KeyExchangeSameIdentity
+                | Self::KeyExchangeAlreadyEstablished { .. }
+                | Self::KeyExchangeNotSealed(_)
+                | Self::KeyExchangeSigningKeyNotHeld { .. }
+                | Self::KeyExchangeSecretNotReopened { .. }
                 | Self::TransactionBroadcast(_)
                 | Self::Sdk(_)
                 | Self::TokenOperationFailed { .. } => false,
@@ -1927,6 +2353,8 @@ impl PlatformWalletError {
                 | Self::FinalityTimeout(_)
                 | Self::AssetLockInputContested { .. }
                 | Self::AssetLockRecipientMismatch { .. }
+                | Self::AssetLockIdentityRecipientMismatch { .. }
+                | Self::AssetLockIdentityNotLoaded { .. }
                 | Self::AssetLockProofWait(_)
                 | Self::AssetLockAlreadyConsumed(_)
                 | Self::AssetLockExpired(_)

@@ -1,7 +1,9 @@
 //! Identity registration and top-up flows.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 
+use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dashcore::OutPoint;
 use dpp::balances::credits::CREDITS_PER_DUFF;
 use dpp::identity::accessors::IdentityGettersV0;
@@ -17,12 +19,15 @@ use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundin
 use dash_sdk::platform::transition::put_identity::PutIdentity;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::transition::top_up_identity::TopUpIdentityWithMetadata;
+use dash_sdk::platform::Fetch;
 
+use crate::changeset::AssetLockRecipient;
 use crate::error::PlatformWalletError;
 use crate::wallet::asset_lock::orchestration::{
     out_point_from_proof, FundingResolution, ResolvedFunding,
 };
-use crate::wallet::asset_lock::AssetLockFunding;
+use crate::wallet::asset_lock::sync::tracking::not_an_unbound_top_up;
+use crate::wallet::asset_lock::{min_top_up_duffs, AssetLockBuiltObserver, AssetLockFunding};
 use crate::wallet::identity::network::key_admission::refuse_keys_the_network_refuses_now;
 use crate::wallet::identity::network::new_identity_keys::{
     identity_funding_minimum, IdentityKeySeedResolver,
@@ -421,24 +426,441 @@ impl IdentityWallet {
     where
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
-        let (identity, identity_index) = {
+        let (_proved, recorded) = self
+            .top_up_managed_identity_with_funding(identity_id, funding, asset_lock_signer, settings)
+            .await?;
+        Ok(recorded)
+    }
+
+    /// [`Self::top_up_identity_with_funding`], returning both the balance
+    /// Platform proved for this top-up and the one recorded on the identity
+    /// (which keeps a newer balance sync already stored). The managed API
+    /// reports the recorded one; a resume reports the proved one.
+    async fn top_up_managed_identity_with_funding<AS>(
+        &self,
+        identity_id: &Identifier,
+        funding: AssetLockFunding,
+        asset_lock_signer: &AS,
+        settings: Option<PutSettings>,
+    ) -> Result<(u64, u64), PlatformWalletError>
+    where
+        AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
+    {
+        let funding = apply_top_up_minimum(funding)?;
+        let looked_up = {
             let wm = self.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
-                PlatformWalletError::WalletNotFound(
-                    "Wallet info not found in wallet manager".to_string(),
-                )
-            })?;
-            let manager = &info.identity_manager;
-            let identity = manager
-                .identity(identity_id)
-                .map(|m| m.identity.clone())
-                .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
-            let index = manager
-                .identity_index(identity_id)
-                .ok_or(PlatformWalletError::IdentityIndexNotSet(*identity_id))?;
-            (identity, index)
+            wm.get_wallet_info(&self.wallet_id)
+                .ok_or_else(|| {
+                    PlatformWalletError::WalletNotFound(
+                        "Wallet info not found in wallet manager".to_string(),
+                    )
+                })
+                .and_then(|info| {
+                    let manager = &info.identity_manager;
+                    let identity = manager
+                        .identity(identity_id)
+                        .map(|m| m.identity.clone())
+                        .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
+                    let index = manager
+                        .identity_index(identity_id)
+                        .ok_or(PlatformWalletError::IdentityIndexNotSet(*identity_id))?;
+                    Ok((identity, index))
+                })
+        };
+        let (identity, identity_index) = match looked_up {
+            Ok(found) => found,
+            Err(error) => return Err(self.pre_submit_top_up_error(error, &funding).await),
         };
 
+        // Steps 2–3. A resumed unbound top-up lock pays this identity only if
+        // its row recorded it; a new lock is bound and records nothing.
+        let (proved, metadata) = self
+            .submit_top_up_with_funding(
+                &identity,
+                funding,
+                AssetLockFundingType::IdentityTopUp,
+                identity_index,
+                asset_lock_signer,
+                settings,
+                None,
+            )
+            .await?;
+
+        // Step 4 (best-effort): persist the new balance. The tracked lock was
+        // already consumed in step 3.
+        let recorded = self
+            .record_core_top_up_balance(identity_id, proved, metadata)
+            .await;
+        Ok((proved, recorded))
+    }
+
+    /// Top up someone else's identity — one this wallet does not manage —
+    /// from the wallet's Core balance.
+    ///
+    /// 1. Fetch the identity from Platform (proved) instead of the local
+    ///    `IdentityManager`. An identity Platform does not know is
+    ///    [`PlatformWalletError::IdentityNotFound`], and a lookup that
+    ///    fails (transport or proof) is
+    ///    [`PlatformWalletError::IdentityLookupFailed`]; nothing is built.
+    /// 2. Fund the lock from the wallet's unbound top-up account
+    ///    (`IdentityTopUpNotBound`, DIP-9), which needs no registration
+    ///    index. The lock's row records `identity_id` and is stored before
+    ///    the lock is broadcast, so an interrupted top-up resumes to this
+    ///    identity and to no other (see
+    ///    [`Self::resume_identity_top_up_to_recorded_recipient`]). Requires a
+    ///    persister declaring `IDENTITY_RECIPIENT_TOP_UP` (atomic changesets,
+    ///    funding indices and identity recipients).
+    /// 3. Submit the `IdentityTopUp` with the same IS→CL fallbacks as the
+    ///    managed top-up, and return the identity's proved new balance.
+    /// 4. Consume the tracked lock. Nothing is added to the identity
+    ///    manager; if the wallet does hold this identity, its local balance
+    ///    is updated as on the managed route.
+    ///
+    /// `funding` may also be an existing unbound lock that recorded this
+    /// identity; a lock recording another identity is refused.
+    ///
+    /// `on_built` receives the outpoint of a newly built lock before its row
+    /// is stored or the lock is broadcast (see [`AssetLockBuiltObserver`]).
+    /// Once it ran, a failed call may have left that lock tracked and
+    /// resumable to `identity_id`: resume it by that outpoint rather than
+    /// building another, or the identity may be paid twice. It does not run
+    /// when the call fails before anything is built (an unknown identity, a
+    /// failed lookup, a persister that cannot record the recipient) or for an
+    /// existing lock.
+    pub async fn top_up_external_identity_with_funding<AS>(
+        &self,
+        identity_id: &Identifier,
+        funding: AssetLockFunding,
+        asset_lock_signer: &AS,
+        settings: Option<PutSettings>,
+        on_built: Option<&AssetLockBuiltObserver<'_>>,
+    ) -> Result<u64, PlatformWalletError>
+    where
+        AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
+    {
+        let funding = apply_top_up_minimum(funding)?;
+        // A failed lookup is classed by `pre_submit_top_up_error`.
+        let identity = match self.fetch_identity_to_pay(identity_id).await {
+            Ok(identity) => identity,
+            Err(error) => return Err(self.pre_submit_top_up_error(error, &funding).await),
+        };
+
+        // A new unbound lock reports its outpoint before its row is stored or
+        // anything is sent, so a failure before the report sent nothing: it
+        // is `NotSent` even when its variant alone would read as maybe sent
+        // (a missing persister capability, a wallet gone during the build).
+        let new_lock = !matches!(funding, AssetLockFunding::FromExistingAssetLock { .. });
+        let built = AtomicBool::new(false);
+        let observe_built = |out_point| {
+            built.store(true, Ordering::Relaxed);
+            if let Some(on_built) = on_built {
+                on_built(out_point);
+            }
+        };
+        let (new_balance, metadata) = self
+            .submit_top_up_with_funding(
+                &identity,
+                funding,
+                AssetLockFundingType::IdentityTopUpNotBound,
+                0,
+                asset_lock_signer,
+                settings,
+                Some(&observe_built),
+            )
+            .await
+            .map_err(|error| {
+                if new_lock && !built.load(Ordering::Relaxed) {
+                    error.before_dispatch()
+                } else {
+                    error
+                }
+            })?;
+        // The caller may name an identity this wallet holds after all; its
+        // local balance then follows Platform's, as on the managed route. The
+        // proved balance is what this route reports, not the local one: on
+        // metadata no newer than the cached balance's, the local record keeps
+        // the cached value, which can predate this top-up.
+        self.record_core_top_up_balance(identity_id, new_balance, metadata)
+            .await;
+        Ok(new_balance)
+    }
+
+    /// Assign the identity an unassigned unbound top-up lock pays
+    /// ([`TrackedAssetLock::is_unassigned_identity_top_up`]), after checking
+    /// that Platform knows it: an assignment is permanent, so a mistyped id
+    /// would otherwise strand the lock. An unknown identity is
+    /// [`PlatformWalletError::IdentityNotFound`], a failed lookup
+    /// [`PlatformWalletError::IdentityLookupFailed`], and nothing is assigned.
+    /// Afterwards a resume pays this identity and refuses any other.
+    ///
+    /// Also refused on a backend that cannot keep the assignment
+    /// (`PersistenceCapabilities::IDENTITY_RECIPIENT_TOP_UP`), for a lock
+    /// that is not an unbound top-up, for a consumed lock
+    /// ([`PlatformWalletError::AssetLockAlreadyConsumed`]), and for a lock
+    /// recording another identity
+    /// ([`PlatformWalletError::AssetLockIdentityRecipientMismatch`]). A lock
+    /// that records no recipient was not built with one (it was rebuilt from
+    /// the chain or recovered from a host's record), so Platform may already
+    /// have used it: it is assigned only with `acknowledge_unknown_consumption`,
+    /// and is
+    /// [`PlatformWalletError::AssetLockConsumptionUnknown`] otherwise: Platform
+    /// uses an outpoint once, so if it already used this one the resume is
+    /// refused there and reports the lock consumed, and nothing is paid twice.
+    ///
+    /// The backend records the recipient alone, and only once that is
+    /// committed does a resume see it. A refused backend write
+    /// ([`PlatformWalletError::Persistence`]) stores nothing of this call, but
+    /// the backend may already record another recipient (it refuses to
+    /// overwrite one). Another error does not establish that the lock is still
+    /// unassigned either: the backend may have committed before a sweep, a
+    /// consumption or another recipient on the row was found. After any error,
+    /// read the tracked lock before offering another identity. A lock the backend no
+    /// longer stores, or one swept meanwhile, is refused. A wallet removed or
+    /// re-created under its id while the identity was looked up is
+    /// [`PlatformWalletError::WalletRemovedBeforeSend`], with nothing
+    /// assigned.
+    ///
+    /// [`TrackedAssetLock::is_unassigned_identity_top_up`]: crate::wallet::asset_lock::tracked::TrackedAssetLock::is_unassigned_identity_top_up
+    pub async fn assign_identity_top_up_recipient(
+        &self,
+        out_point: &dashcore::OutPoint,
+        identity_id: &Identifier,
+        acknowledge_unknown_consumption: bool,
+    ) -> Result<(), PlatformWalletError> {
+        self.fetch_identity_to_pay(identity_id).await?;
+        self.asset_locks
+            .assign_identity_top_up_recipient(
+                out_point,
+                *identity_id,
+                acknowledge_unknown_consumption,
+                &self.generation,
+            )
+            .await
+    }
+
+    /// The class of a top-up's failure before its funding is resolved (the
+    /// identity lookup). For a tracked existing lock it is a funded lock's:
+    /// the lock went out before this call, so it is named as held while a
+    /// resume can take it on, and otherwise (recovered from the chain,
+    /// consumed) the error is `MaybeSent`, never a `NotSent` that invites
+    /// funding another lock. A new lock, or an outpoint the wallet does not
+    /// track, has sent nothing yet.
+    async fn pre_submit_top_up_error(
+        &self,
+        error: PlatformWalletError,
+        funding: &AssetLockFunding,
+    ) -> PlatformWalletError {
+        match funding {
+            AssetLockFunding::FromExistingAssetLock { out_point, .. }
+                if self
+                    .asset_locks
+                    .tracked_resume_metadata(out_point)
+                    .await
+                    .is_some() =>
+            {
+                self.asset_locks
+                    .funded_lock_error(error, Some(*out_point))
+                    .await
+            }
+            _ => error,
+        }
+    }
+
+    /// Fetch an identity this wallet may not manage, before anything pays it.
+    async fn fetch_identity_to_pay(
+        &self,
+        identity_id: &Identifier,
+    ) -> Result<Identity, PlatformWalletError> {
+        Identity::fetch(&self.sdk, *identity_id)
+            .await
+            .map_err(|source| PlatformWalletError::IdentityLookupFailed {
+                identity_id: *identity_id,
+                source,
+            })?
+            .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))
+    }
+
+    /// Resume an interrupted identity top-up to the identity its lock pays.
+    /// The caller names no identity, so a host's recovery cannot redirect
+    /// someone else's top-up into one of its own identities, and needs no
+    /// classifier of its own: this one call resumes any top-up lock.
+    ///
+    /// - A bound top-up lock (`IdentityTopUp`) pays the wallet's identity at
+    ///   its registration index, read from the lock's derivation path. If
+    ///   the wallet does not hold that identity yet, the result is
+    ///   [`PlatformWalletError::AssetLockIdentityNotLoaded`].
+    /// - An unbound top-up lock (`IdentityTopUpNotBound`) pays the identity
+    ///   its row recorded. One that records none (rebuilt from the chain) is
+    ///   [`PlatformWalletError::AssetLockRecipientUnknown`] until the user
+    ///   assigns one.
+    ///
+    /// An identity this wallet holds is topped up through
+    /// [`Self::top_up_identity_with_funding`] (which also updates its local
+    /// balance); any other through
+    /// [`Self::top_up_external_identity_with_funding`]. Returns the identity
+    /// paid and its proved new balance. Any other lock is
+    /// [`PlatformWalletError::AssetLockFundingMismatch`].
+    pub async fn resume_identity_top_up_to_recorded_recipient<AS>(
+        &self,
+        out_point: dashcore::OutPoint,
+        asset_lock_signer: &AS,
+        settings: Option<PutSettings>,
+    ) -> Result<(Identifier, u64), PlatformWalletError>
+    where
+        AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
+    {
+        let lock = self
+            .asset_locks
+            .tracked_resume_metadata(&out_point)
+            .await
+            .ok_or(PlatformWalletError::AssetLockNotTracked(out_point))?;
+        // A consumed lock pays no one, whatever identity it is for; say so
+        // first, as the unassigned listing and assignment do.
+        if lock.status.is_consumed()
+            && matches!(
+                lock.funding_type,
+                AssetLockFundingType::IdentityTopUp | AssetLockFundingType::IdentityTopUpNotBound
+            )
+        {
+            return Err(PlatformWalletError::AssetLockAlreadyConsumed(out_point));
+        }
+        let (identity_id, managed) = {
+            let wm = self.wallet_manager.read().await;
+            let identities = wm
+                .get_wallet_info(&self.wallet_id)
+                .map(|info| &info.identity_manager);
+            match lock.funding_type {
+                AssetLockFundingType::IdentityTopUp => {
+                    let identity_id = identities
+                        .and_then(|manager| manager.wallet_identities.get(&self.wallet_id))
+                        .and_then(|by_index| by_index.get(&lock.identity_index))
+                        .map(|managed| managed.identity.id())
+                        .ok_or_else(|| {
+                            let error = PlatformWalletError::AssetLockIdentityNotLoaded {
+                                out_point,
+                                identity_index: lock.identity_index,
+                            };
+                            // Held only while a resume can take the lock on:
+                            // one recovered from the chain may already have
+                            // paid, so it names no lock to resume.
+                            if lock.status.is_resumable() {
+                                error
+                            } else {
+                                error.without_held_lock()
+                            }
+                        })?;
+                    (identity_id, true)
+                }
+                AssetLockFundingType::IdentityTopUpNotBound => {
+                    let identity_id = lock
+                        .identity_recipient
+                        .ok_or(PlatformWalletError::AssetLockRecipientUnknown(out_point))?;
+                    // Only a signing-capable identity of this wallet takes
+                    // the managed route: an observed one has no index.
+                    let managed = identities.is_some_and(|manager| {
+                        manager
+                            .wallet_identity(&self.wallet_id, &identity_id)
+                            .is_some()
+                    });
+                    (identity_id, managed)
+                }
+                _ => {
+                    return Err(not_an_unbound_top_up(
+                        out_point,
+                        lock.funding_type,
+                        lock.identity_index,
+                    ))
+                }
+            }
+        };
+        let funding = AssetLockFunding::FromExistingAssetLock {
+            out_point,
+            consume_invitation_voucher: false,
+        };
+        let new_balance = if managed {
+            // The balance proved for this top-up, which this API promises,
+            // not a newer one sync may already have recorded.
+            self.top_up_managed_identity_with_funding(
+                &identity_id,
+                funding,
+                asset_lock_signer,
+                settings,
+            )
+            .await?
+            .0
+        } else {
+            // An existing lock: nothing is built, so nothing to observe.
+            self.top_up_external_identity_with_funding(
+                &identity_id,
+                funding,
+                asset_lock_signer,
+                settings,
+                None,
+            )
+            .await?
+        };
+        Ok((identity_id, new_balance))
+    }
+
+    /// Record a top-up's proved new balance on the identity, if this wallet
+    /// holds it, and return the balance to report. Best-effort: Platform has
+    /// ALREADY accepted the top-up, so a missing local wallet must NOT
+    /// propagate as `Err` (the caller would report failure for credits that
+    /// exist on chain). The stale local balance self-heals on the next
+    /// identity re-sync. Same posture as register's step 4.
+    async fn record_core_top_up_balance(
+        &self,
+        identity_id: &Identifier,
+        new_balance: u64,
+        metadata: ResponseMetadata,
+    ) -> u64 {
+        let mut wm = self.wallet_manager.write().await;
+        match wm.get_wallet_info_mut(&self.wallet_id) {
+            Some(info) => info
+                .identity_manager
+                .managed_identity_mut(identity_id)
+                .map_or(new_balance, |managed| {
+                    managed.persist_confirmed_balance(
+                        new_balance,
+                        BlockTime::from(metadata),
+                        &self.persister,
+                    )
+                }),
+            None => {
+                tracing::warn!(
+                    identity = %identity_id,
+                    "identity top-up accepted on Platform but wallet info was not found \
+                     locally; skipping balance persistence"
+                );
+                new_balance
+            }
+        }
+    }
+
+    /// Steps 2–3 of a Core-funded top-up, shared by the managed
+    /// ([`Self::top_up_identity_with_funding`]) and external
+    /// ([`Self::top_up_external_identity_with_funding`]) routes: resolve the
+    /// funding to a proof (with the IS→CL fallback), submit the
+    /// `IdentityTopUp` for `identity`, and reconcile the result. The lock pays
+    /// `identity`: a new unbound lock records it, and an existing unbound
+    /// lock must have recorded it. Once Platform has accepted the top-up the
+    /// tracked lock is consumed (best-effort: a cleanup failure is logged, not
+    /// reported). Returns the proved new balance and the response metadata.
+    /// `on_built` receives the outpoint of a newly built lock.
+    #[allow(clippy::too_many_arguments)]
+    async fn submit_top_up_with_funding<AS>(
+        &self,
+        identity: &Identity,
+        funding: AssetLockFunding,
+        funding_type: AssetLockFundingType,
+        identity_index: u32,
+        asset_lock_signer: &AS,
+        settings: Option<PutSettings>,
+        on_built: Option<&AssetLockBuiltObserver<'_>>,
+    ) -> Result<(u64, ResponseMetadata), PlatformWalletError>
+    where
+        AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
+    {
         let ResolvedFunding {
             proof,
             path,
@@ -447,11 +869,11 @@ impl IdentityWallet {
             .asset_locks
             .resolve_funding_with_is_timeout_fallback(
                 funding,
-                AssetLockFundingType::IdentityTopUp,
+                funding_type,
                 identity_index,
-                None,
+                Some(AssetLockRecipient::Identity(identity.id())),
                 asset_lock_signer,
-                None,
+                on_built,
             )
             .await?
         {
@@ -464,7 +886,7 @@ impl IdentityWallet {
                 );
                 let (chain_proof, path) = self
                     .asset_locks
-                    .resolve_chain_proof_after_is_timeout(&out_point, None)
+                    .resolve_top_up_chain_proof_after_is_timeout(&out_point, None, identity.id())
                     .await?;
                 ResolvedFunding {
                     proof: chain_proof,
@@ -475,7 +897,7 @@ impl IdentityWallet {
         };
 
         let proof_out_point = out_point_from_proof(&proof);
-        let (mut new_balance, metadata) = self
+        let (new_balance, metadata) = self
             .asset_locks
             .with_funded_lock(tracked_out_point, async {
                 let (submit_result, effective_proof) = self
@@ -506,41 +928,10 @@ impl IdentityWallet {
                     .await
             })
             .await?;
-
-        // Step 4 (best-effort): persist the new balance + clean up the
-        // tracked lock.
-        //
-        // Platform has ALREADY accepted the top-up, so a missing local
-        // wallet must NOT propagate as `Err` — the caller would report
-        // failure for credits that exist on chain, and the early return
-        // would skip the `consume_asset_lock` below, leaving the spent
-        // lock in the Resumable Funding list where a Resume gets
-        // Platform's deterministic "lock already consumed" rejection.
-        // The stale local balance self-heals on the next identity
-        // re-sync. Same posture as register's Step 4.
-        {
-            let mut wm = self.wallet_manager.write().await;
-            match wm.get_wallet_info_mut(&self.wallet_id) {
-                Some(info) => {
-                    if let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) {
-                        new_balance = managed.persist_confirmed_balance(
-                            new_balance,
-                            BlockTime::from(metadata),
-                            &self.persister,
-                        );
-                    }
-                }
-                None => {
-                    tracing::warn!(
-                        identity = %identity_id,
-                        "top_up_identity_with_funding: top-up accepted on Platform \
-                         but wallet info was not found locally; skipping balance \
-                         persistence"
-                    );
-                }
-            }
-        }
         if let Some(out_point) = tracked_out_point {
+            // Cleanup failure here can only mean WalletNotFound (the wallet
+            // handle that just topped up the identity vanished). Platform has
+            // accepted the top-up, so reporting it as an error would mislead.
             if let Err(e) = self.asset_locks.consume_asset_lock(&out_point).await {
                 tracing::warn!(
                     outpoint = %out_point,
@@ -549,8 +940,46 @@ impl IdentityWallet {
                 );
             }
         }
+        Ok((new_balance, metadata))
+    }
+}
 
-        Ok(new_balance)
+/// Hold a new top-up lock to [`min_top_up_duffs`] before anything is looked
+/// up, built or broadcast. An amount below it is refused; an account drain
+/// (`DrainAccountBalance`) gets it as its floor, which the builder enforces on
+/// the built lock before tracking or broadcasting it. A pooled wallet drain
+/// (`DrainWalletBalance`) gets the floor too, but the funding resolver refuses
+/// that form for every funding type but shielded funding, so a top-up never
+/// builds one. An existing lock's amount is already fixed.
+fn apply_top_up_minimum(
+    funding: AssetLockFunding,
+) -> Result<AssetLockFunding, PlatformWalletError> {
+    let min_duffs = min_top_up_duffs()?;
+    let floor = |minimum: Option<u64>| Some(minimum.unwrap_or(0).max(min_duffs));
+    match funding {
+        AssetLockFunding::FromWalletBalance { amount_duffs, .. } if amount_duffs < min_duffs => {
+            Err(PlatformWalletError::InvalidParameter(format!(
+                "a top-up of {amount_duffs} duffs is below the minimum top-up asset-lock \
+                 balance of {min_duffs} duffs"
+            )))
+        }
+        AssetLockFunding::DrainAccountBalance {
+            account,
+            minimum_lock_duffs,
+        } => Ok(AssetLockFunding::DrainAccountBalance {
+            account,
+            minimum_lock_duffs: floor(minimum_lock_duffs),
+        }),
+        AssetLockFunding::DrainWalletBalance {
+            account_index,
+            minimum_lock_duffs,
+            operation,
+        } => Ok(AssetLockFunding::DrainWalletBalance {
+            account_index,
+            minimum_lock_duffs: floor(minimum_lock_duffs),
+            operation,
+        }),
+        funding => Ok(funding),
     }
 }
 

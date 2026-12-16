@@ -147,14 +147,11 @@ pub(crate) trait StateTransitionShieldedProofValidationV0 {
 
 impl StateTransitionHasShieldedProofValidationV0 for StateTransition {
     fn has_shielded_proof_validation(&self) -> bool {
-        // Note: ShieldFromAssetLock is intentionally excluded. Its proof verification
-        // is done inside transform_into_action because a failed proof must penalize
-        // the asset lock (via PartiallyUseAssetLockAction). Moving it here would let
-        // attackers spam bad proofs without burning their asset lock.
-        // ShieldFromIdentity is excluded from the shared processor step for the same
-        // reason: block processing verifies it in its transform and turns a failure
-        // into a paid, nonce-consuming penalty. CheckTx invokes
-        // `validate_shielded_proof` explicitly after full fee admission.
+        // ShieldFromAssetLock verifies the bundle after funding checks in the transform.
+        // Only legacy failures consume the lock. Legacy ShieldFromIdentity also verifies
+        // in the transform, with a nonce bump and penalty on failure. The processor
+        // explicitly includes split ShieldFromIdentity here so a failed bundle is unpaid
+        // before any nullifier refusal. CheckTx checks the legacy proof after fee admission.
         matches!(
             self,
             StateTransition::Shield(_)
@@ -2159,8 +2156,9 @@ fn verify_token_bundle_bound_to_its_fee_bundle(
 ///
 /// Execution refuses, in generation 2's order and with its errors, an identity create from the
 /// shielded pool adding a key bound to a contract group or carrying limits, and one whose keys
-/// do not have a valid structure. The batch state validator requests each bundle after
-/// resolving its public inputs. Where generation 2 verified the proofs of possession
+/// do not have a valid structure. Split batches verify all bundles here before any paid
+/// outcome. Legacy batches verify each bundle during state validation after resolving
+/// its public inputs. Where generation 2 verified the proofs of possession
 /// of an identity create from the shielded pool and the bundles a transition carries of its
 /// own, it asks the authorization step, whose refusal is returned as it is, without a fee. A
 /// shield from asset lock verifies its bundle in its transform, so it is not asked here.
@@ -2202,7 +2200,10 @@ fn validate_shielded_proof_v3(
         | StateTransition::IdentityCreateFromShieldedPool(_) => {
             authorization.authorize_shielded_bundles(state_transition, platform_version)
         }
-        // Batch members verify during state validation, and a shield from asset lock
+        StateTransition::Batch(_) if execution_input.has_split_batch_bundles() => {
+            authorization.authorize_shielded_bundles(state_transition, platform_version)
+        }
+        // Legacy batch members verify during state validation, and a shield from asset lock
         // verifies in its transform. The remaining kinds carry no bundle.
         StateTransition::ShieldFromAssetLock(_)
         | StateTransition::DataContractCreate(_)

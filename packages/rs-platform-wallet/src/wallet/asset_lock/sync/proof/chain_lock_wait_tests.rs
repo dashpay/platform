@@ -1,7 +1,9 @@
 use crate::test_support::prelude::*;
+
 use dpp::consensus::{
     basic::identity::InvalidAssetLockProofTransactionHeightError, ConsensusError,
 };
+
 use std::{
     collections::HashMap,
     sync::{
@@ -11,21 +13,27 @@ use std::{
 };
 
 use async_trait::async_trait;
+
+use dpp::prelude::Identifier;
+
 use dashcore::{
     bls_sig_utils::BLSSignature, ephemerealdata::chain_lock::ChainLock, BlockHash, InstantLock,
     OutPoint, TxIn, Txid,
 };
+
 use dpp::{
     identity::state_transition::asset_lock_proof::{
         chain::ChainAssetLockProof, InstantAssetLockProof,
     },
     prelude::AssetLockProof,
 };
+
 use key_wallet::{
     managed_account::transaction_record::{TransactionDirection, TransactionRecord},
     transaction_checking::TransactionType,
     wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType,
 };
+
 use tokio::sync::{Notify, RwLock};
 
 use crate::{
@@ -265,6 +273,7 @@ async fn ctx_with_persister(
         Arc::clone(&notify),
         Arc::new(AlwaysRejectedBroadcaster),
         WalletPersister::new(wallet_id, persister(&record)),
+        crate::test_support::wallet_generation(&wallet_manager, &wallet_id),
     );
     if let Some(locator) = locator {
         manager = manager.with_mined_height_locator(locator);
@@ -277,6 +286,7 @@ async fn ctx_with_persister(
             TrackedAssetLock {
                 operation_id: None,
                 shielded_recipient: None,
+                identity_recipient: None,
                 out_point,
                 transaction,
                 account_index: 0,
@@ -323,7 +333,7 @@ async fn ok_ctx(
     proof: Option<AssetLockProof>,
     locator: Option<Arc<dyn MinedHeightLocator>>,
 ) -> OkCtx {
-    let (wallet_manager, wallet_id, _generation, signer) = fixtures::funded_bip44().await;
+    let (wallet_manager, wallet_id, generation, signer) = fixtures::funded_bip44().await;
     let sdk = Arc::new(mock_testnet());
     let mut manager = AssetLockManager::new(
         sdk,
@@ -332,6 +342,7 @@ async fn ok_ctx(
         Arc::new(Notify::new()),
         Arc::new(AlwaysOkBroadcaster),
         WalletPersister::new(wallet_id, Arc::new(NoopTestPersister)),
+        Arc::clone(&generation),
     );
     if let Some(locator) = locator {
         manager = manager.with_mined_height_locator(locator);
@@ -366,6 +377,7 @@ async fn ok_ctx(
             TrackedAssetLock {
                 operation_id: None,
                 shielded_recipient: None,
+                identity_recipient: None,
                 out_point,
                 transaction,
                 account_index: 0,
@@ -1583,6 +1595,105 @@ async fn should_hand_a_cleared_row_to_the_chain_lock_fallback_while_the_chain_lo
     let row = ok_tracked_row(&ctx).await;
     assert_eq!(row.status, AssetLockStatus::ChainLocked);
     assert_eq!(chain_proof_height(row.proof.unwrap()), 140);
+}
+
+/// The top-up ChainLock fallback runs after the lock was broadcast, so a
+/// refusal it meets (here an unbound top-up row that records no
+/// recipient) is never `NotSent`: the host must not fund a second lock.
+#[tokio::test(start_paused = true)]
+async fn should_never_report_a_top_up_chain_lock_fallback_failure_as_not_sent() {
+    let locator = ScriptedLocator::new(vec![mined(140)]);
+    let ctx = ok_ctx(
+        TransactionContext::Mempool,
+        AssetLockStatus::Broadcast,
+        None,
+        Some(Arc::clone(&locator) as Arc<dyn MinedHeightLocator>),
+    )
+    .await;
+    set_ok_wallet_chain_lock(&ctx, 150).await;
+    {
+        let mut wm = ctx.wallet_manager.write().await;
+        let row = wm
+            .get_wallet_info_mut(&ctx.wallet_id)
+            .expect("wallet must remain registered")
+            .tracked_asset_locks
+            .get_mut(&ctx.out_point)
+            .expect("row");
+        row.funding_type = AssetLockFundingType::IdentityTopUpNotBound;
+        row.identity_recipient = None;
+    }
+
+    let error = tokio::time::timeout(
+        Duration::from_secs(30),
+        ctx.manager.resolve_top_up_chain_proof_after_is_timeout(
+            &ctx.out_point,
+            None,
+            Identifier::from([0x42; 32]),
+        ),
+    )
+    .await
+    .expect("the persisted proof short-circuits the resume's proof wait")
+    .expect_err("a lock that records no recipient is not resumed");
+
+    assert!(
+        matches!(
+            error.dispatched_source(),
+            PlatformWalletError::AssetLockRecipientUnknown(out_point)
+                if *out_point == ctx.out_point
+        ),
+        "{error:?}"
+    );
+    assert_eq!(error.payment_delivery(), crate::PaymentDelivery::MaybeSent);
+}
+
+/// A refused top-up fallback leaves a `RecoveredFromChain` row in that
+/// status: the ChainLock proof it attaches says nothing about Platform's
+/// use of the lock, so the row is not listed as an unassigned top-up.
+#[tokio::test(start_paused = true)]
+async fn should_keep_a_recovered_row_recovered_when_the_top_up_fallback_is_refused() {
+    let locator = ScriptedLocator::new(vec![mined(140)]);
+    let ctx = ok_ctx(
+        TransactionContext::Mempool,
+        AssetLockStatus::RecoveredFromChain,
+        None,
+        Some(Arc::clone(&locator) as Arc<dyn MinedHeightLocator>),
+    )
+    .await;
+    set_ok_wallet_chain_lock(&ctx, 150).await;
+    {
+        let mut wm = ctx.wallet_manager.write().await;
+        let row = wm
+            .get_wallet_info_mut(&ctx.wallet_id)
+            .expect("wallet must remain registered")
+            .tracked_asset_locks
+            .get_mut(&ctx.out_point)
+            .expect("row");
+        row.funding_type = AssetLockFundingType::IdentityTopUpNotBound;
+        row.identity_recipient = None;
+    }
+
+    let error = tokio::time::timeout(
+        Duration::from_secs(900),
+        ctx.manager.resolve_top_up_chain_proof_after_is_timeout(
+            &ctx.out_point,
+            None,
+            Identifier::from([0x43; 32]),
+        ),
+    )
+    .await
+    .expect("the ChainLock covers the block")
+    .expect_err("a lock that records no recipient is not resumed");
+    assert!(
+        matches!(
+            error.dispatched_source(),
+            PlatformWalletError::AssetLockRecipientUnknown(_)
+        ),
+        "{error:?}"
+    );
+
+    let row = ok_tracked_row(&ctx).await;
+    assert_eq!(row.status, AssetLockStatus::RecoveredFromChain);
+    assert!(!row.is_unassigned_identity_top_up());
 }
 
 async fn drop_funding_record(ctx: &OkCtx) {

@@ -3,6 +3,7 @@ use crate::block::BlockInfoWasm;
 #[cfg(feature = "validation")]
 use crate::consensus_error::ConsensusErrorWasm;
 use crate::data_contract::DocumentWasm;
+use crate::data_contract::document_type_access::{DocumentTypeAccessJs, access_to_js};
 use crate::data_contract::document_type_distinct_from::{
     DocumentPropertyDistinctFromArrayJs, DocumentPropertyDistinctFromMapJs,
     distinct_from_for_document_type,
@@ -51,6 +52,7 @@ use dpp::data_contract::config::DataContractConfig;
 use dpp::data_contract::conversion::json::DataContractJsonConversionMethodsV0;
 use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
 use dpp::data_contract::document_type::DocumentTypeRef;
+use dpp::data_contract::document_type::access::DocumentTypeAccess;
 use dpp::data_contract::document_type::accessors::DocumentTypeV2Getters;
 use dpp::data_contract::document_type::property_constraints::StoredVersion;
 use dpp::data_contract::errors::DataContractError;
@@ -1308,6 +1310,45 @@ impl DataContractWasm {
         }
 
         Ok(JsValue::from(map).into())
+    }
+
+    /// Who may do what on one document type, read-only: its rules, the roles they
+    /// name, the shortcut keywords no rule says, the data keywords that read the
+    /// writer, and its moderator abilities.
+    ///
+    /// On a type with `permissions` (protocol version 16) the rules are the
+    /// declared ones and `source` is `'permissions'`. On a type without them
+    /// `source` is `'shortcuts'` and the rules are what its keywords mean: the
+    /// owner replaces, deletes, erases, transfers and reprices and anyone buys,
+    /// where the type can; `creationRestrictionMode` gives the create rule; an
+    /// `ownerRefersTo` or `creatorRefersTo` in membership form becomes a role
+    /// named for the keyword, which the create rule names and, for
+    /// `ownerRefersTo`, a replace rule with the owner check. A keyword no rule
+    /// says is listed in `withoutRuleEquivalent` with why, and keeps deciding.
+    ///
+    /// `platformVersion` selects the role grammar a shortcut type's roles are
+    /// derived with; left out, the version this build prefers. A version without
+    /// document permissions derives no role. Throws when the contract has no
+    /// document type by that name.
+    ///
+    /// Discovery only: whether an identity holds a role, and whether a `when`
+    /// reading a total holds, is read from state, so only the platform decides an
+    /// action.
+    #[wasm_bindgen(js_name = "documentTypeAccess")]
+    pub fn document_type_access(
+        &self,
+        #[wasm_bindgen(js_name = "documentTypeName")] document_type_name: String,
+        #[wasm_bindgen(js_name = "platformVersion")] platform_version: Option<
+            PlatformVersionLikeJs,
+        >,
+    ) -> WasmDppResult<DocumentTypeAccessJs> {
+        let platform_version: PlatformVersion = platform_version
+            .map(PlatformVersionWasm::try_from)
+            .transpose()?
+            .unwrap_or_default()
+            .into();
+        let access = DocumentTypeAccess::of(&self.0, &document_type_name, &platform_version)?;
+        Ok(JsValue::from(access_to_js(&access)?).into())
     }
 
     /// The first `propertyConstraints` rule `document` breaks, in name order,

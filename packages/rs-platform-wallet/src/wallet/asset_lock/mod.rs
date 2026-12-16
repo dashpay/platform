@@ -7,9 +7,6 @@ use dpp::consensus::ConsensusError;
 use dpp::fee::Credits;
 use dpp::identity::state_transition::asset_lock_proof::validate_asset_lock_transaction_inputs::validate_asset_lock_transaction_inputs;
 use dpp::shielded::{compute_minimum_shielded_fee, max_shielded_actions_per_transition};
-use dpp::state_transition::identity_topup_transition::v0::IdentityTopUpTransitionV0;
-use dpp::state_transition::identity_topup_transition::IdentityTopUpTransition;
-use dpp::state_transition::StateTransitionEstimatedFeeValidation;
 use dpp::version::PlatformVersion;
 
 use crate::error::PlatformWalletError;
@@ -28,12 +25,15 @@ pub mod manager;
 pub mod orchestration;
 pub mod restored_record;
 pub(crate) mod sync;
+mod top_up_floor;
 pub mod tracked;
 
+pub(crate) use build::HeldLifecycleGate;
 pub use build::{AssetLockBuildAmount, AssetLockBuiltObserver};
 pub use lock_notify_handler::LockNotifyHandler;
 pub use orchestration::AssetLockFunding;
 pub use sync::recovery::AssetLockCatchUpReport;
+pub use top_up_floor::min_top_up_duffs;
 
 #[cfg(feature = "shielded")]
 pub(crate) fn max_asset_lock_inputs(version: &dpp::version::PlatformVersion) -> usize {
@@ -130,22 +130,6 @@ pub(crate) fn drain_lock_floor(caller_minimum: Option<u64>, pool_fee_credits: u6
     caller_minimum.map_or(pool_floor, |minimum| minimum.max(pool_floor))
 }
 
-/// Minimum L1 asset-lock value (in duffs) that passes DPP's versioned
-/// [`IdentityTopUpTransition::calculate_min_required_fee`] admission check.
-/// Delegates directly to DPP so fee-version dispatch lives once.
-pub(crate) fn minimum_identity_top_up_asset_lock_duffs(
-    platform_version: &PlatformVersion,
-) -> Result<u64, PlatformWalletError> {
-    let min_credits = IdentityTopUpTransition::V0(IdentityTopUpTransitionV0::default())
-        .calculate_min_required_fee(platform_version)
-        .map_err(|e| {
-            PlatformWalletError::AssetLockTransaction(format!(
-                "failed to calculate IdentityTopUpTransition minimum fee: {e}"
-            ))
-        })?;
-    Ok(min_credits.div_ceil(CREDITS_PER_DUFF))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,19 +154,5 @@ mod tests {
             other => panic!("expected AssetLockTooManyInputs, got {other:?}"),
         }
         assert!(input_cap_violation(&at_cap, PlatformVersion::latest(), false).is_none());
-    }
-
-    #[test]
-    fn should_delegate_identity_top_up_drain_floor_to_dpp_min_required_fee() {
-        let version = PlatformVersion::latest();
-        let top_up = IdentityTopUpTransition::V0(IdentityTopUpTransitionV0::default());
-        let expected_top_up = top_up
-            .calculate_min_required_fee(version)
-            .expect("top-up min fee")
-            .div_ceil(CREDITS_PER_DUFF);
-        assert_eq!(
-            minimum_identity_top_up_asset_lock_duffs(version).expect("wallet top-up floor"),
-            expected_top_up
-        );
     }
 }

@@ -1,11 +1,11 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
-use crate::execution::validation::state_transition::batch::validate_batch_state;
+use crate::execution::validation::state_transition::batch::{validate_batch_basic_structure, validate_batch_state};
 use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
 use crate::execution::validation::state_transition::address_funding_from_asset_lock::StateTransitionAddressFundingFromAssetLockTransitionActionTransformer;
 use crate::execution::validation::state_transition::authorization::{
-    ExecutionInput, StateTransitionAuthorization,
+    ExecutionInput, ProofOfPossessionMessage, StateTransitionAuthorization, TransitionForm,
 };
 use crate::execution::validation::state_transition::common::validate_state_transition_identity_signed::ValidateStateTransitionIdentitySignature;
 use crate::execution::validation::state_transition::identity_create::StateTransitionActionTransformerForIdentityCreateTransitionV0;
@@ -54,6 +54,7 @@ use dpp::fee::Credits;
 use dpp::identity::PartialIdentity;
 use dpp::prelude::{AddressNonce, ConsensusValidationResult};
 use dpp::serialization::Signable;
+use dpp::state_transition::split_form::split_signed_part;
 use dpp::state_transition::StateTransition;
 use dpp::version::{DefaultForPlatformVersion, PlatformVersion};
 use dpp::ProtocolError;
@@ -102,12 +103,13 @@ pub(super) fn process_state_transition_v1<'a, C: CoreRPCLike>(
 /// witnesses of the address inputs, charged by their declarations (generation 2 of the address
 /// witness check), the proofs of possession of the keys an identity create, an identity
 /// update and an identity create from addresses adds (generations 3, 2 and 2 of their advanced
-/// structure validation), and the shielded bundles a transition carries of its own with the
-/// proofs of possession of the keys an identity create from the shielded pool adds (generation
-/// 3 of the shielded proof check, and generations 2 and 1 of the transforms of a shield from
-/// asset lock and a shield from identity, which verify the asset lock signature of the former
-/// too and keep the paid failure of a bundle that does not verify). A batch verifies each
-/// bundle at the end of its member's state validation, preserving the paid refusal there.
+/// structure validation), and the shielded bundles and proofs of possession of an identity
+/// created from the shielded pool. Legacy shields from asset locks and identities pay a
+/// penalty for a failed bundle in the transform. Split forms refuse a failed bundle without
+/// a fee, in the asset lock transform after the funding checks or here before the identity
+/// transform can charge for a nullifier. A legacy batch verifies each bundle at the end of
+/// its member's state validation. A split batch verifies them together after the unpaid
+/// pre-checks, before any paid outcome can be produced.
 pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
     platform: &'a PlatformRef<C>,
     block_info: &BlockInfo,
@@ -225,10 +227,9 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
 
     if state_transition.has_basic_structure_validation(platform_version) {
         let consensus_result = match state_transition {
-            StateTransition::Batch(batch) => batch.validate_base_structure_with_group_digests(
-                Some(execution_input.group_actions_digests()),
-                platform_version,
-            )?,
+            StateTransition::Batch(batch) => {
+                validate_batch_basic_structure(batch, Some(execution_input), platform_version)?
+            }
             _ => state_transition
                 .validate_basic_structure(platform.config.network, platform_version)?,
         };
@@ -297,7 +298,13 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
         }
     }
 
-    if state_transition.has_shielded_proof_validation() {
+    // A split identity signature commits to the proof hash but not the bundle
+    // signatures. Authorize the bundle before the transform can charge for a spent nullifier.
+    if state_transition.has_shielded_proof_validation()
+        || execution_input.has_split_batch_bundles()
+        || (execution_input.form() == TransitionForm::Split
+            && matches!(state_transition, StateTransition::ShieldFromIdentity(_)))
+    {
         let result = validate_shielded_proof(
             ShieldedProofToCheck::ExecutionInput {
                 execution_input,
@@ -319,7 +326,7 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
                 "the identity should always be known on advanced structure validation".to_string(),
             ))?;
         let consensus_result = validate_advanced_structure(
-            state_transition,
+            execution_input,
             authorization,
             identity,
             &mut state_transition_execution_context,
@@ -364,7 +371,7 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
         let action = state_transition_action_result.into_data()?;
 
         let result = validate_advanced_structure_from_state(
-            state_transition,
+            execution_input,
             authorization,
             block_info,
             platform.config.network,
@@ -508,20 +515,39 @@ fn validate_identity_signed_state_transition(
     Ok(result)
 }
 
+/// Bind proofs to the transition execution reads. Address inputs need the original
+/// signed part because a joined P2SH witness cannot express a reduced check bound.
+fn possession_message(
+    execution_input: &ExecutionInput,
+    platform_version: &PlatformVersion,
+) -> Result<ProofOfPossessionMessage, Error> {
+    let transition = execution_input.state_transition();
+    let form = execution_input.form();
+    let bytes = match form {
+        TransitionForm::Legacy => transition.signable_bytes()?,
+        TransitionForm::Split if transition.inputs().is_some() => {
+            execution_input.split_signed_part()?.to_vec()
+        }
+        TransitionForm::Split => split_signed_part(transition, platform_version)?,
+    };
+    Ok(ProofOfPossessionMessage { form, bytes })
+}
+
 /// The advanced structure validation of `state_transition` without state, with the proofs of
 /// possession of the keys an identity update adds verified by `authorization`. Every other kind
 /// is validated as generation 0 validates it.
 fn validate_advanced_structure(
-    state_transition: &StateTransition,
+    execution_input: &ExecutionInput,
     authorization: &dyn StateTransitionAuthorization,
     identity: &PartialIdentity,
     execution_context: &mut StateTransitionExecutionContext,
     platform_version: &PlatformVersion,
 ) -> Result<ConsensusValidationResult<StateTransitionAction>, Error> {
+    let state_transition = execution_input.state_transition();
     match state_transition {
         StateTransition::IdentityUpdate(transition) => transition
             .validate_advanced_structure_for_identity_update_transition(
-                state_transition.signable_bytes()?,
+                possession_message(execution_input, platform_version)?,
                 identity,
                 authorization,
                 execution_context,
@@ -541,7 +567,7 @@ fn validate_advanced_structure(
 /// validates it.
 #[allow(clippy::too_many_arguments)]
 fn validate_advanced_structure_from_state(
-    state_transition: &StateTransition,
+    execution_input: &ExecutionInput,
     authorization: &dyn StateTransitionAuthorization,
     block_info: &BlockInfo,
     network: Network,
@@ -550,13 +576,14 @@ fn validate_advanced_structure_from_state(
     execution_context: &mut StateTransitionExecutionContext,
     platform_version: &PlatformVersion,
 ) -> Result<ConsensusValidationResult<StateTransitionAction>, Error> {
+    let state_transition = execution_input.state_transition();
     match (state_transition, action) {
         (
             StateTransition::IdentityCreate(transition),
             StateTransitionAction::IdentityCreateAction(identity_create_action),
         ) => transition.validate_advanced_structure_from_state_for_identity_create_transition(
             identity_create_action,
-            state_transition.signable_bytes()?,
+            possession_message(execution_input, platform_version)?,
             authorization,
             execution_context,
             platform_version,
@@ -569,7 +596,7 @@ fn validate_advanced_structure_from_state(
         ) => transition
             .validate_advanced_structure_from_state_for_identity_create_from_addresses_transition(
                 identity_create_from_addresses_action,
-                state_transition.signable_bytes()?,
+                possession_message(execution_input, platform_version)?,
                 authorization,
                 execution_context,
                 platform_version,
@@ -587,10 +614,9 @@ fn validate_advanced_structure_from_state(
     }
 }
 
-/// Transforms the transition of `execution_input` into its action, with the asset lock
-/// signature of a transition funded by an asset lock and the shielded bundle of a shield from
-/// asset lock or a shield from identity verified by `authorization`. Every other kind is
-/// transformed as generation 0 transforms it.
+/// Transforms the execution input into an action. The transforms use `authorization` for
+/// asset lock signatures, bundles funded by asset locks and legacy identity-funded bundles.
+/// The caller must authorize split identity-funded bundles before this step.
 #[allow(clippy::too_many_arguments)]
 fn transform_into_action<C: CoreRPCLike>(
     execution_input: &ExecutionInput,
@@ -607,7 +633,7 @@ fn transform_into_action<C: CoreRPCLike>(
         StateTransition::IdentityCreate(transition) => transition
             .transform_into_action_for_identity_create_transition(
                 platform,
-                state_transition.signable_bytes()?,
+                execution_input.asset_lock_signing_message()?,
                 authorization,
                 ValidationMode::Validator,
                 execution_context,
@@ -616,7 +642,7 @@ fn transform_into_action<C: CoreRPCLike>(
         StateTransition::IdentityTopUp(transition) => transition
             .transform_into_action_for_identity_top_up_transition(
                 platform,
-                state_transition.signable_bytes()?,
+                execution_input.asset_lock_signing_message()?,
                 authorization,
                 ValidationMode::Validator,
                 execution_context,
@@ -630,7 +656,7 @@ fn transform_into_action<C: CoreRPCLike>(
             };
             transition.transform_into_action_for_address_funding_from_asset_lock_transition(
                 platform,
-                state_transition.signable_bytes()?,
+                execution_input.asset_lock_signing_message()?,
                 remaining_address_balances.clone(),
                 authorization,
                 ValidationMode::Validator,

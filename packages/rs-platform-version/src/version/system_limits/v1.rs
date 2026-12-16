@@ -64,6 +64,8 @@ pub const SYSTEM_LIMITS_V1: SystemLimits = SystemLimits {
     // nonce semantics fixed. Pulling the cap higher today would expose
     // those bugs to mainnet traffic.
     max_transitions_in_documents_batch: 1,
+    max_batch_proof_keys: 0,
+    max_batch_proof_bytes: 0,
     withdrawal_transactions_per_block_limit: 4,
     withdrawal_pooling_candidates_per_block_limit: None,
     retry_signing_expired_withdrawal_documents_per_block_limit: 1,

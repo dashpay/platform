@@ -1,5 +1,4 @@
 use super::shielded_bundle::take_out_shielded_bundle_witnesses;
-use super::shielded_bundle_tests::transitions_with_a_bundle;
 use super::tests::WitnessOmitted;
 use super::{
     ExecutionInput, ShieldedBundleAuthorization, SplitAuthorizationOutcome,
@@ -21,6 +20,7 @@ use crate::rpc::core::MockCoreRPCLike;
 use crate::test::helpers::setup::TempPlatform;
 use assert_matches::assert_matches;
 use dpp::block::block_info::BlockInfo;
+use dpp::consensus::basic::BasicError;
 use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
 use dpp::dashcore::signer;
@@ -49,7 +49,6 @@ use dpp::state_transition::identity_create_from_shielded_pool_transition::{
 use dpp::state_transition::public_key_in_creation::accessors::{
     IdentityPublicKeyInCreationV0Getters, IdentityPublicKeyInCreationV0Setters,
 };
-use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
 use dpp::state_transition::shielded_transfer_transition::{v0::ShieldedTransferTransitionV0, ShieldedTransferTransition};
 use dpp::state_transition::split_form::{
     split_signed_part, DecodedStateTransition, RawStateTransition, SplitStateTransition, SplitStateTransitionV0,
@@ -61,6 +60,7 @@ use dpp::state_transition::{StateTransition, StateTransitionStructureValidation}
 use dpp::util::{hash::hash_single, ml_dsa_65};
 use dpp::version::PlatformVersion;
 use dpp::withdrawal::Pooling;
+use dpp::ProtocolError;
 use grovedb_commitment_tree::{
     Anchor, Builder, BundleType, DashMemo, ExtractedNoteCommitment, FullViewingKey, Hashable,
     MerkleHashOrchard, MerklePath, Note, NoteValue, RandomSeed, Rho, Scope, SpendAuthorizingKey,
@@ -893,23 +893,10 @@ fn should_refuse_a_legacy_signature_under_the_split_sighash() {
 }
 
 #[test]
-fn should_exclude_other_authorization_kinds_and_inactive_versions() {
-    let mut split = decode(&TRANSFER);
-    assert!(ExecutionInput::from_split_form(&split, PlatformVersion::latest()).is_err());
-    let batch = StateTransition::Batch(BatchTransition::V1(BatchTransitionV1::default()));
-    for transition in transitions_with_a_bundle()
-        .into_iter()
-        .filter(|st| {
-            matches!(
-                st,
-                StateTransition::Shield(_)
-                    | StateTransition::ShieldFromAssetLock(_)
-                    | StateTransition::ShieldFromIdentity(_)
-            )
-        })
-        .chain([batch])
-    {
-        split.transition = transition;
-        assert!(ExecutionInput::from_split_form(&split, VERSION).is_err());
-    }
+fn should_refuse_split_spends_at_inactive_versions() {
+    let split = decode(&TRANSFER);
+    assert_matches!(
+        ExecutionInput::from_split_form(&split, PlatformVersion::latest()),
+        Err(ProtocolError::ConsensusError(error)) if matches!(*error, ConsensusError::BasicError(BasicError::UnsupportedFeatureError(_)))
+    );
 }

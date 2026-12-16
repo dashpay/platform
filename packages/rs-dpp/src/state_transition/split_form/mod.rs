@@ -10,6 +10,7 @@ mod slots;
 mod types;
 mod verify;
 mod wire;
+mod witness_bytes;
 
 pub use address::AddressSlot;
 #[cfg(feature = "shielded-client")]
@@ -26,6 +27,7 @@ pub use verify::{
     verify_proof_of_possession_entry,
 };
 pub use wire::{ENVELOPE_MARKER, ENVELOPE_VERSION, SPLIT_FORM_VERSION};
+pub use witness_bytes::DeclaredWitnessBytes;
 
 #[cfg(all(
     test,

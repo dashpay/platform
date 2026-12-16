@@ -29,9 +29,9 @@ use crate::platform_types::platform::PlatformRef;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::CoreRPCLike;
 
-/// Transform a `ShieldFromIdentity` transition into its action, verifying the Orchard proof
-/// inside the transform (like `ShieldFromAssetLock`) so a failed proof becomes a paid,
-/// nonce-consuming penalty on the funding identity instead of a free rejection.
+/// Transform a legacy `ShieldFromIdentity` into its action. Block processing charges the
+/// identity a penalty and bumps its nonce if the bundle fails in this transform. Split
+/// execution checks the bundle before the transform and refuses failures without a fee.
 ///
 /// `check_tx_proof_verifier` is the node-local CheckTx admission budget: CheckTx passes
 /// `Some` so the expensive verification runs only after the cheap current-state checks
@@ -75,7 +75,9 @@ pub(in crate::execution) enum ShieldFromIdentityToTransform<'a> {
     /// A transition in the legacy form, which carries the witness of its bundle and authorizes
     /// itself: what check tx admits and generation 0 of the processing executes
     LegacyForm(&'a ShieldFromIdentityTransition),
-    /// The execution input of a shield from identity, whose bundle `authorization` verifies
+    /// Legacy inputs use `authorization` in the transform. For split inputs the caller must
+    /// first authorize the bundle and refuse failures without a fee. The transform can
+    /// charge the identity and bump its nonce as soon as it checks the nullifiers.
     ExecutionInput {
         execution_input: &'a ExecutionInput,
         authorization: &'a dyn StateTransitionAuthorization,
