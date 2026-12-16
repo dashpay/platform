@@ -1,28 +1,24 @@
 use super::*;
-use crate::broadcaster::SpvBroadcaster;
-use crate::changeset::PendingContactCryptoOp;
-use crate::events::{EventHandler, PlatformEventHandler};
-use crate::test_support::RecordingPersister;
+use crate::{
+    broadcaster::SpvBroadcaster, changeset::PendingContactCryptoOp, test_support::prelude::*,
+};
 
-use crate::PlatformWalletManager;
-use dash_sdk::drive::query::{OrderClause, WhereClause, WhereOperator};
-use dash_sdk::error::ContextProviderError;
-use dash_sdk::platform::{ContextProvider, DocumentQuery};
-use dash_sdk::query_types::Documents;
-use dpp::data_contract::accessors::v0::DataContractV0Getters;
-use dpp::data_contract::{DataContract, TokenConfiguration};
-use dpp::document::{Document, DocumentV0};
-use dpp::identity::v0::IdentityV0;
-use dpp::version::PlatformVersion;
-use key_wallet::account::account_collection::DashpayAccountKey;
-use key_wallet::account::AccountType;
-use key_wallet::bip32::{ExtendedPrivKey, ExtendedPubKey};
-use key_wallet::managed_account::ManagedCoreFundsAccount;
-use key_wallet::mnemonic::Mnemonic;
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
-use key_wallet::Network;
-use std::sync::Arc;
+use crate::test_support::{NoopTestEventHandler as NoopEventHandler, RecordingPersister};
+use dash_sdk::{
+    drive::query::{OrderClause, WhereClause, WhereOperator},
+    error::ContextProviderError,
+    platform::{ContextProvider, DocumentQuery},
+    query_types::Documents,
+};
+use dpp::{
+    data_contract::{accessors::v0::DataContractV0Getters, DataContract, TokenConfiguration},
+    document::{Document, DocumentV0},
+};
+use key_wallet::{
+    account::account_collection::DashpayAccountKey,
+    bip32::{ExtendedPrivKey, ExtendedPubKey},
+    managed_account::ManagedCoreFundsAccount,
+};
 
 enum RestoreState {
     SentOnly,
@@ -31,10 +27,6 @@ enum RestoreState {
         payment_channel_broken: bool,
     },
 }
-
-struct NoopEventHandler;
-impl EventHandler for NoopEventHandler {}
-impl PlatformEventHandler for NoopEventHandler {}
 
 struct DashpayContractProvider(Arc<DataContract>);
 
@@ -110,14 +102,14 @@ async fn assert_receiving_recovery(state: RestoreState) {
         dpp::data_contracts::SystemDataContract::Dashpay,
         PlatformVersion::latest(),
     )
-    .expect("bundled DashPay contract");
+    .unwrap();
     let contract = Arc::new(contract);
     let mut sdk = dash_sdk::SdkBuilder::new_mock()
         .with_network(Network::Testnet)
         .with_version(PlatformVersion::latest())
         .with_context_provider(DashpayContractProvider(Arc::clone(&contract)))
         .build()
-        .expect("mock sdk");
+        .unwrap();
     let document = Document::V0(DocumentV0 {
         id: document_id,
         owner_id: owner,
@@ -133,8 +125,7 @@ async fn assert_receiving_recovery(state: RestoreState) {
         ..Default::default()
     });
     for field in ["toUserId", "$ownerId"] {
-        let mut query =
-            DocumentQuery::new(Arc::clone(&contract), "contactRequest").expect("contact query");
+        let mut query = DocumentQuery::new(Arc::clone(&contract), "contactRequest").unwrap();
         query.where_clauses = vec![WhereClause {
             field: field.into(),
             operator: WhereOperator::Equal,
@@ -152,7 +143,7 @@ async fn assert_receiving_recovery(state: RestoreState) {
         sdk.mock()
             .expect_fetch_many::<Identifier, Document, _, Documents>(query, Some(documents))
             .await
-            .expect("contact query expectation");
+            .unwrap();
     }
 
     let persister = Arc::new(RecordingPersister::default());
@@ -164,17 +155,9 @@ async fn assert_receiving_recovery(state: RestoreState) {
     let seed = Mnemonic::from_phrase(
         "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
     )
-    .expect("test mnemonic")
+    .unwrap()
     .to_seed("");
-    let wallet = manager
-        .create_wallet_from_seed_bytes(
-            Network::Testnet,
-            &seed,
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .expect("wallet");
+    let wallet = manager.seeded_wallet(Network::Testnet, &seed).await;
     let wallet_id = wallet.wallet_id();
     let iw = wallet.identity();
     let has_external = matches!(
@@ -193,27 +176,17 @@ async fn assert_receiving_recovery(state: RestoreState) {
     );
     {
         let mut wm = iw.wallet_manager.write().await;
-        let (core_wallet, info) = wm
-            .get_wallet_mut_and_info_mut(&wallet_id)
-            .expect("wallet and info");
+        let (core_wallet, info) = wm.get_wallet_mut_and_info_mut(&wallet_id).unwrap();
         info.identity_manager
             .add_identity(
-                Identity::V0(IdentityV0 {
-                    id: owner,
-                    public_keys: BTreeMap::new(),
-                    balance: 0,
-                    revision: 0,
-                }),
+                fixtures::identity(owner, BTreeMap::new()),
                 0,
                 wallet_id,
                 &iw.persister,
             )
-            .expect("owner");
+            .unwrap();
         if let RestoreState::Established { .. } = state {
-            let managed = info
-                .identity_manager
-                .managed_identity_mut(&owner)
-                .expect("owner");
+            let managed = info.managed_mut(&owner);
             let outgoing = ContactRequest::new(owner, contact, 0, 0, 0, vec![1; 96], 200, 100);
             let incoming = ContactRequest::new(contact, owner, 0, 0, 0, vec![2; 96], 300, 100);
             let mut established = EstablishedContact::new(contact, outgoing, incoming);
@@ -228,11 +201,11 @@ async fn assert_receiving_recovery(state: RestoreState) {
                 friend_identity_id: contact.to_buffer(),
             };
             let account_xpub = ExtendedPubKey::from_priv(
-                &ExtendedPrivKey::new_master(Network::Testnet, &*seed).expect("master key"),
+                &ExtendedPrivKey::new_master(Network::Testnet, &*seed).unwrap(),
             );
             core_wallet
                 .add_account(account_type, Some(account_xpub))
-                .expect("external account");
+                .unwrap();
             let account = key_wallet::Account {
                 parent_wallet_id: Some(wallet_id),
                 account_type,
@@ -243,10 +216,9 @@ async fn assert_receiving_recovery(state: RestoreState) {
             info.core_wallet
                 .accounts
                 .insert_funds_bearing_account(
-                    ManagedCoreFundsAccount::from_account(&account)
-                        .expect("build managed external account"),
+                    ManagedCoreFundsAccount::from_account(&account).unwrap(),
                 )
-                .expect("managed external account");
+                .unwrap();
         }
         info.core_wallet.update_synced_height(1000);
     }
@@ -254,18 +226,15 @@ async fn assert_receiving_recovery(state: RestoreState) {
         .dashpay()
         .sync_contact_requests_reporting()
         .await
-        .expect("sync");
+        .unwrap();
     assert!(
         report.is_complete(),
         "mock must answer both query directions: {report:?}"
     );
     {
         let wm = iw.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&wallet_id).expect("info");
-        let managed = info
-            .identity_manager
-            .managed_identity(&owner)
-            .expect("owner");
+        let info = wm.get_wallet_info(&wallet_id).unwrap();
+        let managed = info.managed(&owner);
         assert_eq!(
             managed.dashpay().established_contacts().len(),
             usize::from(!matches!(state, RestoreState::SentOnly))
@@ -275,11 +244,8 @@ async fn assert_receiving_recovery(state: RestoreState) {
             usize::from(matches!(state, RestoreState::SentOnly))
         );
         let queue = &managed.dashpay().pending_contact_crypto;
-        assert_eq!(queue.len(), 1, "recovery must queue receiving only");
-        assert!(matches!(
-            queue[0].op,
-            PendingContactCryptoOp::RegisterReceiving
-        ));
+        assert_eq!(queue.len(), 1);
+        assert_matches!(queue[0].op, PendingContactCryptoOp::RegisterReceiving);
         assert!(info
             .core_wallet
             .accounts
@@ -292,35 +258,23 @@ async fn assert_receiving_recovery(state: RestoreState) {
             .iter()
             .flat_map(|cs| &cs.pending_contact_crypto_added)
             .collect();
-        assert_eq!(
-            queued.len(),
-            1,
-            "the receiving operation must reach persistence"
-        );
-        assert!(matches!(
-            queued[0].op,
-            PendingContactCryptoOp::RegisterReceiving
-        ));
+        assert_eq!(queued.len(), 1);
+        assert_matches!(queued[0].op, PendingContactCryptoOp::RegisterReceiving);
     }
     let provider = SeedCryptoProvider::from_seed(*seed, Network::Testnet);
     assert_eq!(
         iw.dashpay()
             .drain_pending_contact_crypto_verified(&provider, None)
             .await
-            .expect("verified drain"),
-        1,
-        "the signer-backed drain must build the discovered receiving account"
+            .unwrap(),
+        1
     );
     assert_eq!(
-        iw.dashpay()
-            .reconcile_dashpay_rescan()
-            .await
-            .expect("rescan"),
-        Some(200),
-        "backfill must start at the outgoing request's publication height"
+        iw.dashpay().reconcile_dashpay_rescan().await.unwrap(),
+        Some(200)
     );
     let wm = iw.wallet_manager.read().await;
-    let info = wm.get_wallet_info(&wallet_id).expect("info");
+    let info = wm.get_wallet_info(&wallet_id).unwrap();
     assert_eq!(info.core_wallet.synced_height(), 200);
     assert!(info
         .core_wallet
@@ -335,10 +289,7 @@ async fn assert_receiving_recovery(state: RestoreState) {
         info.core_wallet.accounts.dashpay_external_accounts.len(),
         usize::from(has_external)
     );
-    let managed = info
-        .identity_manager
-        .managed_identity(&owner)
-        .expect("owner");
+    let managed = info.managed(&owner);
     assert!(managed.dashpay().pending_contact_crypto.is_empty());
     if let Some(contact) = managed.dashpay().established_contacts().get(&contact) {
         assert_eq!(contact.payment_channel_broken, channel_broken);
@@ -349,11 +300,9 @@ async fn assert_receiving_recovery(state: RestoreState) {
             .iter()
             .flat_map(|cs| &cs.pending_contact_crypto_cleared)
             .count(),
-        1,
-        "the completed operation must be durably dequeued"
+        1
     );
     assert!(
-        DashPayView::<SpvBroadcaster>::collect_account_build_candidates(info, &owner).is_empty(),
-        "a later sweep must not rebuild the receiving account"
+        DashPayView::<SpvBroadcaster>::collect_account_build_candidates(info, &owner).is_empty()
     );
 }

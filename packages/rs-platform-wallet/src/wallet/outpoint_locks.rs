@@ -1,63 +1,4 @@
 //! Outpoints a wallet keeps out of coin selection, and their persistence.
-//!
-//! The lock set lives on `key_wallet`'s `ManagedWalletInfo` (see
-//! [`ManagedWalletInfo::locked_outpoints`]): a masternode registration
-//! (ProRegTx) the wallet processes locks its collateral, because spending the
-//! collateral would end the registration, and coin selection, the asset-lock
-//! builder and special-transaction funding all skip a locked coin. A
-//! collateral the ProRegTx names is locked once the ProRegTx is in a block; a
-//! collateral it creates, as its own output, from any sighting. This module
-//! carries that set to the persister and exposes explicit lock and unlock.
-//!
-//! Locks reach the persister through [`CoreChangeSet::outpoint_locks`] on
-//! three paths:
-//!
-//! - A transaction check. The `BlockProcessed` or `TransactionDetected` event
-//!   of the check names the outpoints it locked, and the wallet-event adapter
-//!   stores them in that event's changeset, so a lock is stored with the
-//!   block or transaction that made it.
-//! - [`PlatformWallet::lock_outpoint`] and [`PlatformWallet::unlock_outpoint`],
-//!   which store the change themselves.
-//! - The pass over the masternodes a wallet already knows (below), run on
-//!   each wallet before it is published, whose caller stores what it locked
-//!   with [`persist_outpoint_locks`].
-//!
-//! An event still waiting in the adapter's channel when an outpoint is
-//! unlocked by hand is stored after the unlock, so the store keeps that
-//! outpoint locked and the next load locks it again.
-//!
-//! On load each backend hands every stored lock back through
-//! [`ManagedWalletInfo::lock_outpoint`].
-//!
-//! # Masternodes the wallet already knows
-//!
-//! A ProRegTx locks its collateral only when a transaction check sees it (in a
-//! block, for a collateral it names). Two kinds of registration escape that:
-//!
-//! - One restored into the transaction history without a check: the mobile
-//!   restore stages provider transactions directly, and a wallet from before
-//!   locks were kept has no stored locks. On load,
-//!   [`PlatformWalletInfo::lock_registered_collaterals`] locks the collateral
-//!   of every registration in the wallet's history.
-//! - One the wallet never processed, such as a registration funded and signed
-//!   elsewhere for a collateral this wallet holds. Key-wallet locks such a
-//!   collateral only when it is handed the registration's block while holding
-//!   the coin, and a compact-filter client is not handed that block. The
-//!   registration is known only when the user tracks the masternode and a
-//!   refresh has fetched it.
-//!
-//! For the second kind each wallet keeps the collaterals of the tracked
-//! masternodes ([`PlatformWalletInfo::tracked_collaterals`]) and locks one
-//! only when it holds the coin: when the collateral becomes tracked (on load,
-//! when the wallet is registered, when a refresh learns the registration),
-//! and when a transaction check brings the coin in. A wallet that never holds
-//! the coin never lists it. A collateral already tracked is not locked again
-//! by a later refresh, so an unlock by hand lasts until the next load. When
-//! the masternode stops being tracked its collateral stops being watched; a
-//! lock already made stays.
-//!
-//! [`ManagedWalletInfo::locked_outpoints`]: key_wallet::wallet::ManagedWalletInfo::locked_outpoints
-//! [`ManagedWalletInfo::lock_outpoint`]: key_wallet::wallet::ManagedWalletInfo::lock_outpoint
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -73,10 +14,6 @@ use crate::changeset::{CoreChangeSet, PlatformWalletChangeSet, PlatformWalletPer
 use crate::error::PlatformWalletError;
 use crate::wallet::platform_wallet::{PlatformWallet, PlatformWalletInfo, WalletId};
 
-/// The collateral `tx` registers when it is a ProRegTx: the outpoint its
-/// payload names, or, when that names a null txid, the ProRegTx's own output
-/// at that index. `None` for any other transaction, and for an own-output
-/// index past the outputs (such a registration names no coin).
 pub(crate) fn registration_collateral(tx: &Transaction) -> Option<OutPoint> {
     let Some(TransactionPayload::ProviderRegistrationPayloadType(registration)) =
         &tx.special_transaction_payload
@@ -92,11 +29,6 @@ pub(crate) fn registration_collateral(tx: &Transaction) -> Option<OutPoint> {
 
 /// The collaterals that the masternode registrations among `records` keep
 /// out of coin selection.
-///
-/// The same rule as a transaction check: a collateral a registration names
-/// counts only when its record is in a block, since an unconfirmed ProRegTx
-/// is not a registration yet; a collateral it creates, as its own output,
-/// from any record.
 pub fn registered_collaterals<'a>(
     records: impl IntoIterator<Item = &'a TransactionRecord>,
 ) -> BTreeSet<OutPoint> {
@@ -110,10 +42,6 @@ pub fn registered_collaterals<'a>(
         .collect()
 }
 
-/// The collateral of a registration known by its proTxHash and the outpoint
-/// its payload names, both as wire-order bytes, the way the tracked registry
-/// keeps them. A null txid names the ProRegTx's own output, and the ProRegTx's
-/// txid is the proTxHash.
 pub(crate) fn named_collateral(pro_tx_hash: &[u8; 32], (txid, vout): ([u8; 32], u32)) -> OutPoint {
     let txid = if txid == [0u8; 32] {
         *pro_tx_hash
@@ -123,10 +51,6 @@ pub(crate) fn named_collateral(pro_tx_hash: &[u8; 32], (txid, vout): ([u8; 32], 
     OutPoint::new(Txid::from_byte_array(txid), vout)
 }
 
-/// Start tracking the collaterals in `tracked` in every wallet
-/// `wallet_manager` holds (see [`PlatformWalletInfo::track_collaterals`]).
-/// Returns the locks it added, by wallet, for the caller to store with
-/// [`persist_outpoint_locks`].
 pub(crate) async fn track_masternode_collaterals(
     wallet_manager: &RwLock<WalletManager<PlatformWalletInfo>>,
     tracked: &BTreeSet<OutPoint>,
@@ -145,11 +69,6 @@ pub(crate) async fn track_masternode_collaterals(
     added
 }
 
-/// Stop watching `collateral` in every wallet `wallet_manager` holds: its
-/// masternode is no longer tracked, so a coin that arrives at it later is an
-/// ordinary coin. A lock already made stays until it is unlocked by hand.
-///
-/// Blocking: call it from a thread that is not running async tasks.
 pub(crate) fn untrack_masternode_collateral_blocking(
     wallet_manager: &RwLock<WalletManager<PlatformWalletInfo>>,
     collateral: &OutPoint,
@@ -163,12 +82,6 @@ pub(crate) fn untrack_masternode_collateral_blocking(
     }
 }
 
-/// Store `locks`, the outpoints locked in each wallet outside a transaction
-/// check, so they survive a restart.
-///
-/// A store that fails is logged and nothing else: the wallet holds the lock
-/// in memory either way, and the next load makes it again from the same
-/// registration.
 pub(crate) fn persist_outpoint_locks(
     persister: &dyn PlatformWalletPersistence,
     locks: BTreeMap<WalletId, Vec<OutPoint>>,
@@ -198,9 +111,6 @@ pub(crate) fn persist_outpoint_locks(
 }
 
 impl PlatformWalletInfo {
-    /// Lock the collateral of the masternode registrations in this wallet's
-    /// transaction history and start tracking the collaterals in `tracked`.
-    /// Returns the locks it added, for the caller to store.
     pub(crate) fn lock_known_masternode_collaterals(
         &mut self,
         tracked: &BTreeSet<OutPoint>,
@@ -210,12 +120,6 @@ impl PlatformWalletInfo {
         added
     }
 
-    /// Lock the collateral of the masternode registrations in this wallet's
-    /// transaction history (see [`registered_collaterals`] for which).
-    /// Returns the locks it added.
-    ///
-    /// The check that confirms an unconfirmed registration locks the
-    /// collateral it names.
     pub(crate) fn lock_registered_collaterals(&mut self) -> Vec<OutPoint> {
         let collaterals = registered_collaterals(
             self.core_wallet
@@ -227,14 +131,6 @@ impl PlatformWalletInfo {
         self.lock_and_publish(collaterals)
     }
 
-    /// Start tracking `collaterals`, the collateral of tracked masternodes
-    /// (see [`Self::tracked_collaterals`]), and lock the newly tracked ones
-    /// this wallet holds. Returns the locks it added.
-    ///
-    /// A collateral the wallet does not hold is only remembered:
-    /// [`Self::lock_arrived_tracked_collaterals`] locks it when its coin
-    /// arrives. One that was already tracked is left as it is, so a refresh
-    /// does not lock again what the user unlocked.
     pub(crate) fn track_collaterals(&mut self, collaterals: &BTreeSet<OutPoint>) -> Vec<OutPoint> {
         let mut held = Vec::new();
         for outpoint in collaterals {
@@ -245,14 +141,6 @@ impl PlatformWalletInfo {
         self.lock_and_publish(held)
     }
 
-    /// Lock each tracked masternode's collateral that `tx` creates and this
-    /// wallet now holds, and report it in `result` like a lock the check
-    /// made: the wallet event of the check then names it, and the
-    /// wallet-event adapter stores it.
-    ///
-    /// Call it once the accounts recorded `tx`. Checking the transaction
-    /// again locks the collateral again after an unlock, as checking a
-    /// registration again does.
     pub(crate) fn lock_arrived_tracked_collaterals(
         &mut self,
         tx: &Transaction,
@@ -275,8 +163,6 @@ impl PlatformWalletInfo {
         }
     }
 
-    /// Whether a funds account of this wallet holds `outpoint` as an unspent
-    /// coin.
     fn holds_coin(&self, outpoint: &OutPoint) -> bool {
         self.core_wallet
             .accounts
@@ -285,8 +171,6 @@ impl PlatformWalletInfo {
             .any(|account| account.utxos.contains_key(outpoint))
     }
 
-    /// Lock `outpoints`, mirror the balance to the UI when any lock was
-    /// added, and return the ones that were not locked before.
     fn lock_and_publish(&mut self, outpoints: impl IntoIterator<Item = OutPoint>) -> Vec<OutPoint> {
         let added: Vec<OutPoint> = outpoints
             .into_iter()
@@ -298,7 +182,6 @@ impl PlatformWalletInfo {
         added
     }
 
-    /// Mirror the core balance into the lock-free snapshot the UI reads.
     fn publish_core_balance(&self) {
         let balance = &self.core_wallet.balance;
         self.generation.set(
@@ -321,8 +204,6 @@ impl PlatformWallet {
     /// the coin arrives locked.
     pub async fn locked_outpoints(&self) -> Result<Vec<OutPoint>, PlatformWalletError> {
         let wm = self.wallet_manager.read().await;
-        // A wallet removed and created again under the same id is another
-        // wallet: this handle neither reads nor changes its locks.
         let info = wm
             .get_wallet_info(&self.wallet_id())
             .filter(|info| Arc::ptr_eq(&info.generation, &self.generation))
@@ -407,8 +288,6 @@ impl PlatformWallet {
             }),
             ..PlatformWalletChangeSet::default()
         };
-        // Durable only once no other flush of the wallet's records can have
-        // dropped the lock (`WalletPersister::store_durably`).
         persister
             .store_durably(changeset)
             .map_err(|not_durable| persister.classify_not_durable(not_durable))?;

@@ -1,8 +1,9 @@
 use super::test_support::{evonode, evonode_entry, ip, masternode, masternode_entry};
 use super::*;
-use dashcore::bls_sig_utils::BLSPublicKey;
-use dashcore::sml::masternode_list_entry::MasternodeNetInfo;
-use dashcore::{BlockHash, PlatformNodeId, ProTxHash, PubkeyHash};
+use dashcore::{
+    bls_sig_utils::BLSPublicKey, sml::masternode_list_entry::MasternodeNetInfo, BlockHash,
+    PlatformNodeId, ProTxHash, PubkeyHash,
+};
 use std::net::{Ipv4Addr, SocketAddrV4};
 
 #[test]
@@ -44,14 +45,13 @@ fn summary_lifts_every_field_from_a_list_entry() {
     );
     assert_eq!(
         s.service_addresses,
-        vec!["1.2.3.4:19999".parse::<SocketAddr>().unwrap()],
-        "a legacy entry's endpoint list is its single address"
+        vec!["1.2.3.4:19999".parse::<SocketAddr>().unwrap()]
     );
     assert_eq!(s.platform_http_port, Some(1443));
     assert_eq!(s.operator_public_key, [9u8; 48]);
     assert_eq!(s.voting_key_id, [5u8; 20]);
     assert_eq!(s.platform_node_id, Some([3u8; 20]));
-    assert!(!s.is_valid, "PoSe-banned entry stays invalid");
+    assert!(!s.is_valid);
     assert!(s.is_evonode);
     let mut display = [7u8; 32];
     display.reverse();
@@ -75,12 +75,6 @@ fn finds_by_pro_tx_hash() {
     assert!(find_in_summaries(&list, &MasternodeListQuery::ProTxHash([9u8; 32])).is_empty());
 }
 
-/// The extended-map conversion is what feeds the service-uniqueness
-/// preflight its secondary endpoints: every socket entry under every
-/// purpose must be lifted (Core's unique-property index registers each
-/// one individually), while domain / invalid entries — which have no
-/// socket form — are skipped. The lifted secondary endpoint must then
-/// actually collide in the values validator.
 #[test]
 fn summary_lifts_every_extended_endpoint() {
     use super::super::update_service::validate_update_service_values;
@@ -146,14 +140,9 @@ fn summary_lifts_every_extended_endpoint() {
             "34.214.48.68:19999".parse::<SocketAddr>().unwrap(),
             "34.214.48.69:29999".parse::<SocketAddr>().unwrap(),
             "[2001::1]:443".parse::<SocketAddr>().unwrap(),
-        ],
-        "every socket endpoint under every purpose is lifted; \
-             domain and invalid entries are skipped"
+        ]
     );
 
-    // A caller-supplied value equal to the extended entry's SECONDARY
-    // endpoint is refused by the uniqueness preflight — the join this
-    // converter exists to feed.
     let target = masternode(0x60);
     let summaries = vec![target.clone(), summary];
     let values = super::super::update_service::UpdateServiceValues {
@@ -162,13 +151,9 @@ fn summary_lifts_every_extended_endpoint() {
         platform_p2p_port: None,
         platform_http_port: None,
     };
-    validate_update_service_values(Network::Testnet, &target, &values, &summaries)
-        .expect_err("another entry's secondary extended endpoint must collide");
+    validate_update_service_values(Network::Testnet, &target, &values, &summaries).unwrap_err();
 }
 
-/// An entry has a socket form only as an IPv4 or IPv6 service whose
-/// address has that network's length; rust-dashcore's decoder holds wire
-/// entries to it, but an entry built in code is not checked.
 #[test]
 fn should_read_a_socket_address_only_from_a_well_formed_ip_service_entry() {
     use dashcore::sml::masternode_list_entry::net_info::{Bip155Network, NetInfoEntry};
@@ -202,12 +187,10 @@ fn should_read_a_socket_address_only_from_a_well_formed_ip_service_entry() {
         },
         NetInfoEntry::Invalid,
     ] {
-        assert_eq!(socket_address(&entry), None, "{entry:?}");
+        assert_eq!(socket_address(&entry), None);
     }
 }
 
-/// A list entry holds one serialization of its operator key, so a wallet
-/// key is looked up under both.
 #[test]
 fn should_find_the_holder_of_an_operator_key_under_either_serialization() {
     let mut basic = masternode(1);
@@ -225,8 +208,7 @@ fn should_find_the_holder_of_an_operator_key_under_either_serialization() {
     assert_eq!(holder([0xCC; 48], Some([0xDD; 48])), None);
     assert_eq!(
         operator_key_holder(list.iter().skip(1), &[0xAA; 48], None),
-        None,
-        "only the entries given are searched"
+        None
     );
 }
 
@@ -247,10 +229,7 @@ fn finds_by_ip_with_or_without_port() {
         ip: ip(2),
         port: Some(19999),
     };
-    assert!(
-        find_in_summaries(&list, &wrong_port).is_empty(),
-        "a pinned port must match exactly"
-    );
+    assert!(find_in_summaries(&list, &wrong_port).is_empty());
     let unknown_ip = MasternodeListQuery::ServiceAddress {
         ip: ip(200),
         port: None,
@@ -278,7 +257,7 @@ fn finds_every_masternode_sharing_a_voting_key() {
     shared_b.voting_key_id = [0xAA; 20];
     let list = vec![shared_a, shared_b, masternode(3)];
     let hits = find_in_summaries(&list, &MasternodeListQuery::VotingKeyId([0xAA; 20]));
-    assert_eq!(hits.len(), 2, "shared voting keys return every node");
+    assert_eq!(hits.len(), 2);
 }
 
 #[test]
@@ -293,11 +272,9 @@ fn finds_by_operator_key_and_platform_node_id() {
     );
     assert_eq!(by_node.len(), 1);
     assert_eq!(by_node[0].pro_tx_hash, [3u8; 32]);
-    // A regular masternode never matches a node-id query.
     assert!(find_in_summaries(&list, &MasternodeListQuery::PlatformNodeId([1u8; 20])).is_empty());
 }
 
-/// Height and entries come from the same list.
 #[test]
 fn should_carry_the_list_height_with_its_summaries() {
     let empty = MasternodeList::empty(BlockHash::from_byte_array([1u8; 32]), 2_345_678);
@@ -328,7 +305,6 @@ fn should_carry_the_list_height_with_its_summaries() {
     );
 }
 
-/// A listed node gets the keys the list knows; any other node, nothing.
 #[test]
 fn should_give_a_key_reference_only_for_a_listed_node() {
     let current = CurrentMasternodeList {
@@ -348,8 +324,6 @@ fn should_give_a_key_reference_only_for_a_listed_node() {
     assert_eq!(current.key_reference(&[3u8; 32]), None);
 }
 
-/// The list keys entries by the reversed proTxHash; `key_reference`
-/// takes the wire order the entry carries, never the display order.
 #[test]
 fn should_find_a_key_reference_by_the_wire_order_pro_tx_hash() {
     let mut wire = [0u8; 32];

@@ -2,35 +2,36 @@ use super::*;
 use crate::wallet::platform_addresses::p2pqkh::derivation::{
     P2pqkhAddressBranch, DEFAULT_P2PQKH_KEY_TYPE,
 };
-use dpp::address_funds::AddressFundsFeeStrategyStep;
-use dpp::serialization::Signable;
-use dpp::state_transition::address_funds_transfer_transition::methods::AddressFundsTransferTransitionMethodsV0;
-use dpp::state_transition::address_funds_transfer_transition::AddressFundsTransferTransition;
-use dpp::state_transition::{StateTransition, StateTransitionWitnessSigned};
-use dpp::version::PlatformVersion;
+use dpp::{
+    address_funds::AddressFundsFeeStrategyStep,
+    serialization::Signable,
+    state_transition::{
+        address_funds_transfer_transition::{
+            methods::AddressFundsTransferTransitionMethodsV0, AddressFundsTransferTransition,
+        },
+        StateTransition, StateTransitionWitnessSigned,
+    },
+    version::PlatformVersion,
+};
 use key_wallet::Mnemonic;
 
-// key-wallet's `derivation_hardened` test mnemonic
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
 fn seed() -> Zeroizing<[u8; 64]> {
-    Mnemonic::from_phrase(MNEMONIC)
-        .expect("valid mnemonic")
-        .to_seed("")
+    Mnemonic::from_phrase(MNEMONIC).unwrap().to_seed("")
 }
 
-/// A book of the first two addresses of the test mnemonic, as the seed derives them.
 fn book() -> P2pqkhAddressBook {
     let branch = P2pqkhAddressBranch::new(0, DEFAULT_P2PQKH_KEY_TYPE);
     let mut book = P2pqkhAddressBook::default();
     for (slot, hash) in book
         .derive_missing(&seed(), Network::Testnet, &[branch])
-        .expect("derives")
+        .unwrap()
         .into_iter()
         .take(2)
     {
-        book.insert_derived(slot, hash).expect("a new address");
+        book.insert_derived(slot, hash).unwrap();
     }
     book
 }
@@ -48,11 +49,7 @@ async fn should_sign_a_witness_platform_verifies_for_the_address() {
 
     for address in addresses(&book) {
         assert!(signer.can_sign_with(&address));
-        let witness = signer
-            .sign_create_witness(&address, data)
-            .await
-            .expect("signs");
-        // The full witness: it carries the key and does not ask to have it stored.
+        let witness = signer.sign_create_witness(&address, data).await.unwrap();
         assert_eq!(
             witness.p2pqkh_form(),
             Some(P2pqkhWitnessForm::CarriesPublicKey)
@@ -60,14 +57,12 @@ async fn should_sign_a_witness_platform_verifies_for_the_address() {
         assert_eq!(witness.public_key_to_store(), None);
         address
             .verify_bytes_against_witness(&witness, None, data, platform_version)
-            .expect("the witness verifies for its address");
-        // And for no other data.
+            .unwrap();
         assert!(address
             .verify_bytes_against_witness(&witness, None, b"other bytes", platform_version)
             .is_err());
 
-        // `sign` gives the signature of that witness.
-        let signature = signer.sign(&address, data).await.expect("signs");
+        let signature = signer.sign(&address, data).await.unwrap();
         let AddressWitness::P2pqkh {
             signature: witness_signature,
             ..
@@ -79,9 +74,6 @@ async fn should_sign_a_witness_platform_verifies_for_the_address() {
     }
 }
 
-/// The signer as a transfer uses it: dpp builds the transition, asks the signer for the
-/// witness of its one input, and that witness verifies for the input's address over the
-/// transition's signable bytes.
 #[tokio::test]
 async fn should_sign_a_transfer_that_spends_from_an_address_of_the_wallet() {
     let book = book();
@@ -100,9 +92,9 @@ async fn should_sign_a_transfer_that_spends_from_an_address_of_the_wallet() {
         platform_version,
     )
     .await
-    .expect("the transition is built and signed");
+    .unwrap();
 
-    let signable_bytes = transition.signable_bytes().expect("signable bytes");
+    let signable_bytes = transition.signable_bytes().unwrap();
     let StateTransition::AddressFundsTransfer(transfer) = &transition else {
         panic!("an address funds transfer");
     };
@@ -111,7 +103,7 @@ async fn should_sign_a_transfer_that_spends_from_an_address_of_the_wallet() {
     };
     assert!(witness.is_p2pqkh());
     from.verify_bytes_against_witness(witness, None, &signable_bytes, platform_version)
-        .expect("the witness spends from the input address");
+        .unwrap();
     assert!(to
         .verify_bytes_against_witness(witness, None, &signable_bytes, platform_version)
         .is_err());
@@ -126,16 +118,14 @@ async fn should_not_sign_for_an_address_it_holds_no_key_for() {
         PlatformAddress::P2pqsh([9; 32]),
     ] {
         assert!(!signer.can_sign_with(&address));
-        assert!(matches!(
+        std::assert_matches!(
             signer.sign_create_witness(&address, b"data").await,
             Err(ProtocolError::AddressWitnessError(_))
-        ));
+        );
         assert!(signer.sign(&address, b"data").await.is_err());
     }
 }
 
-/// A signer handed another seed than the one the addresses were derived from makes no
-/// witness: the key it derives does not hash to the address.
 #[tokio::test]
 async fn should_refuse_to_sign_with_a_key_that_is_not_the_addresss() {
     let book = book();
@@ -143,13 +133,11 @@ async fn should_refuse_to_sign_with_a_key_that_is_not_the_addresss() {
     other[0] ^= 1;
     let signer = P2pqkhSeedSigner::new(&other, Network::Testnet, &book);
     let address = addresses(&book)[0];
-    // It lists the address, as it cannot tell before deriving.
     assert!(signer.can_sign_with(&address));
-    assert!(matches!(
+    std::assert_matches!(
         signer.sign_create_witness(&address, b"data").await,
         Err(ProtocolError::AddressWitnessError(_))
-    ));
-    // The same seed on another network derives other keys too.
+    );
     let signer = P2pqkhSeedSigner::new(&seed(), Network::Mainnet, &book);
     assert!(signer.sign_create_witness(&address, b"data").await.is_err());
 }
@@ -162,7 +150,6 @@ fn should_not_print_the_seed() {
     assert!(!printed.to_lowercase().contains("ab, ab"));
     assert!(!printed.contains("171"));
 
-    // Nor does the combined signer, which prints nothing of the other signer either.
     let other = OtherSigner;
     let combined = format!(
         "{:?}",
@@ -223,15 +210,15 @@ async fn should_hand_every_other_address_to_the_other_signer() {
     assert!(signer
         .sign_create_witness(&owned, b"data")
         .await
-        .expect("signs")
+        .unwrap()
         .is_p2pqkh());
     assert!(signer
         .sign_create_witness(&p2pkh, b"data")
         .await
-        .expect("signs")
+        .unwrap()
         .is_p2pkh());
     assert_eq!(
-        signer.sign(&p2pkh, b"data").await.expect("signs"),
+        signer.sign(&p2pkh, b"data").await.unwrap(),
         BinaryData::new(vec![1])
     );
 }

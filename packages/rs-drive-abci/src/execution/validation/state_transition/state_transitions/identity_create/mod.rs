@@ -26,7 +26,8 @@ use dpp::version::PlatformVersion;
 
 use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
 use crate::execution::validation::state_transition::authorization::{
-    AssetLockSignatureAuthorization, StateTransitionAuthorization,
+    AssetLockSignatureAuthorization, AssetLockSigningMessage, ProofOfPossessionMessage,
+    StateTransitionAuthorization,
 };
 use crate::execution::validation::state_transition::identity_create::advanced_structure::v0::IdentityCreateStateTransitionAdvancedStructureValidationV0;
 use crate::execution::validation::state_transition::identity_create::advanced_structure::v1::IdentityCreateStateTransitionAdvancedStructureValidationV1;
@@ -46,7 +47,7 @@ pub trait StateTransitionActionTransformerForIdentityCreateTransitionV0 {
     fn transform_into_action_for_identity_create_transition<C: CoreRPCLike>(
         &self,
         platform: &PlatformRef<C>,
-        signable_bytes: Vec<u8>,
+        signable_bytes: impl Into<AssetLockSigningMessage>,
         authorization: &dyn AssetLockSignatureAuthorization,
         validation_mode: ValidationMode,
         execution_context: &mut StateTransitionExecutionContext,
@@ -58,7 +59,7 @@ impl StateTransitionActionTransformerForIdentityCreateTransitionV0 for IdentityC
     fn transform_into_action_for_identity_create_transition<C: CoreRPCLike>(
         &self,
         platform: &PlatformRef<C>,
-        signable_bytes: Vec<u8>,
+        signable_bytes: impl Into<AssetLockSigningMessage>,
         authorization: &dyn AssetLockSignatureAuthorization,
         validation_mode: ValidationMode,
         execution_context: &mut StateTransitionExecutionContext,
@@ -72,9 +73,11 @@ impl StateTransitionActionTransformerForIdentityCreateTransitionV0 for IdentityC
             .identity_create_state_transition
             .transform_into_action
         {
+            // Generation 0 receives only legacy messages. Into wraps the original
+            // Vec and legacy_bytes returns it unchanged, without re-encoding.
             0 => self.transform_into_action_v0(
                 platform,
-                signable_bytes,
+                signable_bytes.into().legacy_bytes()?,
                 validation_mode,
                 execution_context,
                 tx,
@@ -82,7 +85,7 @@ impl StateTransitionActionTransformerForIdentityCreateTransitionV0 for IdentityC
             ),
             1 => self.transform_into_action_v1(
                 platform,
-                signable_bytes,
+                signable_bytes.into(),
                 authorization,
                 validation_mode,
                 execution_context,
@@ -136,7 +139,7 @@ pub trait StateTransitionStructureKnownInStateValidationForIdentityCreateTransit
     fn validate_advanced_structure_from_state_for_identity_create_transition(
         &self,
         action: &IdentityCreateTransitionAction,
-        signable_bytes: Vec<u8>,
+        message: impl Into<ProofOfPossessionMessage>,
         authorization: &dyn StateTransitionAuthorization,
         execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
@@ -149,11 +152,15 @@ impl StateTransitionStructureKnownInStateValidationForIdentityCreateTransitionV0
     fn validate_advanced_structure_from_state_for_identity_create_transition(
         &self,
         action: &IdentityCreateTransitionAction,
-        signable_bytes: Vec<u8>,
+        message: impl Into<ProofOfPossessionMessage>,
         authorization: &dyn StateTransitionAuthorization,
         execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
     ) -> Result<ConsensusValidationResult<StateTransitionAction>, Error> {
+        let ProofOfPossessionMessage {
+            form,
+            bytes: signable_bytes,
+        } = message.into();
         match platform_version
             .drive_abci
             .validation_and_processing
@@ -182,6 +189,7 @@ impl StateTransitionStructureKnownInStateValidationForIdentityCreateTransitionV0
             Some(3) => self.validate_advanced_structure_from_state_v3(
                 action,
                 signable_bytes,
+                form,
                 authorization,
                 execution_context,
                 platform_version,
