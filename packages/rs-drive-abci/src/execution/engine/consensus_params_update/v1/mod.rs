@@ -11,6 +11,8 @@ pub(super) fn consensus_params_update_v1(
     new_platform_version: &PlatformVersion,
     epoch_info: &EpochInfo,
 ) -> Option<ConsensusParams> {
+    // Legacy hashes exclude the application version. Tenderdash takes it from
+    // PrepareProposal, so only the consensus version belongs in the version group.
     // These are emergency consensus updates
     match network {
         Network::Mainnet => {
@@ -20,7 +22,6 @@ pub(super) fn consensus_params_update_v1(
                     evidence: None,
                     validator: None,
                     version: Some(VersionParams {
-                        app_version: new_platform_version.protocol_version as u64,
                         consensus_version: 1,
                     }),
                     synchrony: None,
@@ -35,7 +36,6 @@ pub(super) fn consensus_params_update_v1(
                 evidence: None,
                 validator: None,
                 version: Some(VersionParams {
-                    app_version: new_platform_version.protocol_version as u64,
                     consensus_version: 1,
                 }),
                 synchrony: None,
@@ -60,7 +60,6 @@ pub(super) fn consensus_params_update_v1(
             evidence: None,
             validator: None,
             version: Some(VersionParams {
-                app_version: new_platform_version.protocol_version as u64,
                 consensus_version: new_platform_version.consensus.tenderdash_consensus_version
                     as i32,
             }),

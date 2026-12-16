@@ -1,4 +1,9 @@
 import getBaseConfigFactory from '../../../configs/defaults/getBaseConfigFactory.js';
+import getLocalConfigFactory from '../../../configs/defaults/getLocalConfigFactory.js';
+import getMainnetConfigFactory from '../../../configs/defaults/getMainnetConfigFactory.js';
+import getTestnetConfigFactory from '../../../configs/defaults/getTestnetConfigFactory.js';
+import getConfigFileMigrationsFactory from '../../../configs/getConfigFileMigrationsFactory.js';
+import migrateConfigFileFactory from '../../../src/config/configFile/migrateConfigFileFactory.js';
 import renderServiceTemplatesFactory from '../../../src/templates/renderServiceTemplatesFactory.js';
 import renderTemplateFactory from '../../../src/templates/renderTemplateFactory.js';
 import deriveTenderdashNodeId from '../../../src/tenderdash/deriveTenderdashNodeId.js';
@@ -7,6 +12,72 @@ import generateTenderdashNodeKey from '../../../src/tenderdash/generateTenderdas
 describe('Tenderdash config template', () => {
   const render = renderServiceTemplatesFactory(renderTemplateFactory());
   const configPath = 'platform/drive/tenderdash/config.toml';
+
+  const genesisPath = 'platform/drive/tenderdash/genesis.json';
+  const getBaseConfig = getBaseConfigFactory();
+
+  for (const network of ['local', 'devnet']) {
+    it(`should encode the configured initial protocol version in ${network} genesis`, () => {
+      const config = getLocalConfigFactory(getBaseConfig)();
+      config.set('network', network);
+      config.set('platform.drive.tenderdash.initialProtocolVersion', 12);
+
+      const genesis = JSON.parse(render(config)[genesisPath]);
+      expect(Buffer.from(genesis.app_state, 'base64').toString('utf8'))
+        .to.equal('{"version":1,"initial_protocol_version":12}');
+      expect(config.get('platform.drive.tenderdash.genesis')).not.to.have.property('app_state');
+    });
+  }
+
+  it('should render a numeric protocol version even for older local configs', () => {
+    const config = getLocalConfigFactory(getBaseConfig)();
+    const options = config.getStoredOptions();
+    const { initialProtocolVersion } = options.platform.drive.tenderdash;
+    expect(initialProtocolVersion).to.be.a('number');
+    delete options.platform.drive.tenderdash.initialProtocolVersion;
+    config.setOptions(options);
+
+    const genesis = JSON.parse(render(config)[genesisPath]);
+    expect(JSON.parse(Buffer.from(genesis.app_state, 'base64').toString('utf8')))
+      .to.deep.equal({ version: 1, initial_protocol_version: initialProtocolVersion });
+  });
+
+  it('should pin the private genesis version on migration without replacing a custom value', () => {
+    const local = getLocalConfigFactory(getBaseConfig)();
+    const defaults = new Map([
+      ['base', getBaseConfig()],
+      ['local', local],
+      ['testnet', getTestnetConfigFactory(null, getBaseConfig)()],
+      ['mainnet', getMainnetConfigFactory(null, getBaseConfig)()],
+    ]);
+    const migrate = migrateConfigFileFactory(getConfigFileMigrationsFactory(null, defaults));
+    const configs = Object.fromEntries(
+      [...defaults].map(([name, config]) => [name, config.getStoredOptions()]),
+    );
+    delete configs.local.platform.drive.tenderdash.initialProtocolVersion;
+    configs.devnet = { ...getBaseConfig().getStoredOptions(), network: 'devnet' };
+    configs.custom = local.getStoredOptions();
+    configs.custom.platform.drive.tenderdash.initialProtocolVersion = 12;
+
+    const { configs: migrated } = migrate({ configs }, '5.2.0-dev.3', '5.2.0-dev.4');
+    for (const name of ['local', 'devnet']) {
+      expect(migrated[name].platform.drive.tenderdash.initialProtocolVersion)
+        .to.equal(local.get('platform.drive.tenderdash.initialProtocolVersion'));
+    }
+    expect(migrated.custom.platform.drive.tenderdash.initialProtocolVersion).to.equal(12);
+    for (const name of ['mainnet', 'testnet']) {
+      expect(migrated[name].platform.drive.tenderdash).not.to.have.property('initialProtocolVersion');
+    }
+  });
+
+  for (const factory of [getMainnetConfigFactory, getTestnetConfigFactory]) {
+    const config = factory(null, getBaseConfig)();
+    it(`should preserve the published ${config.get('network')} genesis`, () => {
+      const genesis = JSON.parse(render(config)[genesisPath]);
+      expect(genesis).to.deep.equal(config.get('platform.drive.tenderdash.genesis'));
+      expect(genesis).not.to.have.property('app_state');
+    });
+  }
 
   it('should omit the first and last bootstrap peers when they match the local node ID', () => {
     const config = getBaseConfigFactory()();
