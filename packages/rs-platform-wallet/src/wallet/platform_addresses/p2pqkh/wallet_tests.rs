@@ -628,10 +628,23 @@ async fn should_say_which_transfers_need_the_seed() {
         .await
         .unwrap_err();
     assert_eq!(withdrawal_only.payment_delivery(), PaymentDelivery::NotSent);
-    assert_matches!(
-        withdrawal_only.dispatched_source(),
-        PlatformWalletError::InvalidParameter(_)
-    );
+    assert_matches!(withdrawal_only, PlatformWalletError::InvalidParameter(_));
+}
+
+#[tokio::test]
+async fn should_not_need_the_seed_on_a_network_below_the_address_type() {
+    let since = PlatformAddress::P2pqkh([0; 32]).initial_protocol_version();
+    let sdk = pinned_mock_sdk_on_network_at(since - 1);
+    let (wallet, _persister) = registered_wallet_with(sdk, RecordingPersister::default()).await;
+    let platform = wallet.platform();
+    let own = platform.p2pqkh_addresses()[0].address();
+    for selection in [
+        InputSelection::Auto,
+        InputSelection::Explicit([(own, 1)].into()),
+    ] {
+        let needed = platform.transfer_needs_p2pqkh_seed(0, &selection).await;
+        assert!(!matches!(needed, Ok(true)), "{needed:?}");
+    }
 }
 
 #[tokio::test]

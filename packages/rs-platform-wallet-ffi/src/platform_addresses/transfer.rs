@@ -182,10 +182,11 @@ pub unsafe extern "C" fn platform_address_wallet_transfer_typed(
 /// network does not have the address type for, when the mnemonic is not this
 /// wallet's, and when the wallet was removed before the call or while the
 /// mnemonic was read. A mnemonic that cannot be read stops the transfer as
-/// well, with `Unknown`, as every failure at this boundary. Where the
-/// address type is missing the code says why: `ErrorProtocolVersionNotActive`
-/// (70) when the network does not have it yet, and
-/// `ErrorSdkPinnedBelowProtocolVersion` (75) when this SDK is pinned below it.
+/// well, with `Unknown`, as every failure at this boundary. For a P2PQKH
+/// input where the address type is missing the code says why:
+/// `ErrorProtocolVersionNotActive` (70) when the network does not have it
+/// yet, and `ErrorSdkPinnedBelowProtocolVersion` (75) when this SDK is pinned
+/// below it.
 ///
 /// Both input handles stay the caller's: this function destroys neither.
 /// Free `out_changeset` with `platform_address_wallet_free_changeset` and

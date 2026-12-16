@@ -494,8 +494,10 @@ impl PlatformAddressWallet {
     /// - [`dash_sdk::Error::ProtocolVersionNotActive`] when a named input is a `P2pqkh` address
     ///   and the network does not have the address type yet, or this SDK is pinned below it.
     /// - [`PlatformWalletError::RefusedBeforeDispatch`] when a named input is a `P2pqkh` address
-    ///   the wallet does not hold, as it has no key for it, when the network's version could not
-    ///   be asked, and for [`InputSelection::AutoForAmount`], which a transfer does not take.
+    ///   the wallet does not hold, as it has no key for it, and when the network's version could
+    ///   not be asked.
+    /// - [`PlatformWalletError::InvalidParameter`] for [`InputSelection::AutoForAmount`], which a
+    ///   transfer does not take.
     pub async fn transfer_needs_p2pqkh_seed(
         &self,
         account_index: u32,
@@ -507,7 +509,7 @@ impl PlatformAddressWallet {
             InputSelection::ExplicitWithNonces(inputs) => inputs.keys().copied().collect(),
             InputSelection::Auto => Vec::new(),
             InputSelection::AutoForAmount(_) => {
-                return Err(amount_selection_is_withdrawal_only().before_dispatch());
+                return Err(amount_selection_is_withdrawal_only());
             }
         };
         let named = named
@@ -547,7 +549,11 @@ impl PlatformAddressWallet {
                 })
                 .await
                 .map_err(|e| PlatformWalletError::from(e).before_dispatch())?;
-            usable = true;
+            // Not refused: the network reached the version since it was asked.
+            usable = self
+                .p2pqkh_addresses_active()
+                .await
+                .map_err(PlatformWalletError::before_dispatch)?;
         }
         // The wallet may have been removed while the network was asked.
         self.require_registered_before_send().await?;
