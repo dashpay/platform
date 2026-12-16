@@ -94,6 +94,7 @@ pub const TEST_PLATFORM_V7: PlatformVersion = PlatformVersion {
             validate_shielded_proof: 3,
             state_transitions: DriveAbciStateTransitionValidationVersions {
                 batch_state_transition: DriveAbciDocumentsStateTransitionValidationVersions {
+                    basic_structure: 1,
                     state: 1,
                     token_shield_transition_state_validation: 1,
                     token_unshield_transition_state_validation: 1,
@@ -322,6 +323,7 @@ mod tests {
         ops.token_mint_to_pool_transition = 1;
         ops.token_burn_from_pool_transition = 1;
         let batch = &mut validation.state_transitions.batch_state_transition;
+        batch.basic_structure = 1;
         batch.state = 1;
         batch.token_shield_transition_state_validation = 1;
         batch.token_unshield_transition_state_validation = 1;

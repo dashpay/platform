@@ -666,6 +666,10 @@ fn parsed_under_debug_field(platform_version: &PlatformVersion) -> String {
     )
 }
 
+/// A zero archive fee is incidental FeeResult Debug output while archive fees are disabled.
+/// Any nonzero fee still changes the characterization hash.
+const ZERO_ARCHIVE_FEE_DEBUG_FIELD: &str = ", archive_fee: 0";
+
 #[tokio::test]
 async fn should_preserve_single_entry_full_processor_fees_and_result() {
     let pool = FundedPool::new().await;
@@ -696,7 +700,8 @@ async fn should_preserve_single_entry_full_processor_fees_and_result() {
             context.operations_slice(),
             operations
         )
-        .replace(&parsed_under_debug_field(PlatformVersion::latest()), "");
+        .replace(&parsed_under_debug_field(PlatformVersion::latest()), "")
+        .replace(ZERO_ARCHIVE_FEE_DEBUG_FIELD, "");
         println!(
             "SINGLE ENTRY VALIDATION {mode:?}/{dry_run}: {}",
             hex::encode(hash_single(snapshot.as_bytes()))
@@ -2229,6 +2234,7 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         // A document type built from a schema holds no typed definition
         .replace(", definition: None", "")
         .replace(&parsed_under_debug_field(version), "")
+        .replace(ZERO_ARCHIVE_FEE_DEBUG_FIELD, "")
         // A document type prints the name of its validator alone, whatever it has built. The
         // pin was taken when it printed the validator it held, here one not yet built: that
         // text is put back, so the pin holds every action, charge and operation as before.
@@ -2259,7 +2265,8 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         let settled = format!(
             "{root_before:?}/{:?}/{root_after:?}/{nonce:?}",
             result.execution_results()
-        );
+        )
+        .replace(ZERO_ARCHIVE_FEE_DEBUG_FIELD, "");
         println!(
             "SINGLE ENTRY PARITY {case}: validation={}, settled={}, result={:?}",
             hex::encode(hash_single(validation.as_bytes())),

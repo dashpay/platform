@@ -54,7 +54,7 @@ use drive::state_transition_action::batch::batched_transition::document_transiti
 use crate::platform_types::platform::{PlatformStateRef};
 
 use crate::execution::validation::state_transition::authorization::{
-    BatchMemberAuthorization, ExecutionInput, StateTransitionAuthorization,
+    BatchMemberAuthorization, ExecutionInput, StateTransitionAuthorization, TransitionForm,
 };
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::batched_transition::{
@@ -62,8 +62,9 @@ use dpp::state_transition::batch_transition::batched_transition::{
     BatchedTransitionRef,
 };
 
-/// The same state reads and refusal order as generation zero. Only the authorization
-/// step sees the original proof and signatures.
+/// Legacy batches keep generation zero's state reads and paid witness checks.
+/// Split batches have already authorized every bundle. Compare the resolved public
+/// inputs with the execution input even when replaying without witnesses.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::execution::validation::state_transition::state_transitions::batch) fn validate_state_v1(
     batch: &BatchTransition,
@@ -144,9 +145,14 @@ pub(in crate::execution::validation::state_transition::state_transitions::batch)
         .into_iter()
         .zip(state_transition_action.transitions_take())
     {
+        // Pruned replay skips witness authorization but must still check the applied
+        // public inputs against the same original member as a complete pair.
         let member = BatchMemberAuthorization {
             index,
-            authorization,
+            authorization: match input.form() {
+                TransitionForm::Legacy => authorization,
+                TransitionForm::Split => batch,
+            },
         };
         let mut transition = match (
             transition,

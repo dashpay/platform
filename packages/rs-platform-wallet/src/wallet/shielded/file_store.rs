@@ -1296,6 +1296,15 @@ impl ShieldedStore for FileBackedShieldedStore {
             .map_err(|e| FileShieldedStoreError::Storage(e.to_string()))
     }
 
+    fn spend_scan_height(&self) -> Result<u64, Self::Error> {
+        let conn = self
+            .pending_conn
+            .lock()
+            .map_err(|e| FileShieldedStoreError::Storage(format!("pending_conn mutex: {e}")))?;
+        super::token_pool::sweep_height(&conn)
+            .map_err(|e| FileShieldedStoreError::Storage(e.to_string()))
+    }
+
     fn is_note_spent(&self, id: SubwalletId, nullifier: &[u8; 32]) -> Result<bool, Self::Error> {
         Ok(self
             .subwallets

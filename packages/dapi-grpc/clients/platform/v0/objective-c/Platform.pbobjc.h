@@ -462,6 +462,7 @@ CF_EXTERN_C_BEGIN
 @class WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0;
 @class WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1;
 @class WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_Error;
+@class WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_TransactionReceipt;
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -8752,6 +8753,7 @@ typedef GPB_ENUM(WaitForStateTransitionResultResponse_WaitForStateTransitionResu
   WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_FieldNumber_Metadata = 3,
   WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_FieldNumber_SuccessWithOwnerBalance = 4,
   WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_FieldNumber_StateBeforeBlock = 5,
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_FieldNumber_TransactionReceipt = 6,
 };
 
 typedef GPB_ENUM(WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_Result_OneOfCase) {
@@ -8768,7 +8770,11 @@ GPB_FINAL @interface WaitForStateTransitionResultResponse_WaitForStateTransition
 /** Any error that occurred during the state transition broadcast or wait */
 @property(nonatomic, readwrite, strong, null_resettable) WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_Error *error;
 
-/** Cryptographic proof for the state transition (single-item or merged multi-item batch), if requested */
+/**
+ * Requested state proof. For a multi-item batch this is a merged proof
+ * of the affected keys' final state at the proof's block. Only
+ * transaction_receipt proves inclusion and execution of this batch.
+ **/
 @property(nonatomic, readwrite, strong, null_resettable) Proof *proof;
 
 /**
@@ -8789,6 +8795,17 @@ GPB_FINAL @interface WaitForStateTransitionResultResponse_WaitForStateTransition
 @property(nonatomic, readwrite, strong, null_resettable) WaitForStateTransitionResultResponse_StateBeforeBlock *stateBeforeBlock;
 /** Test to see if @c stateBeforeBlock has been set. */
 @property(nonatomic, readwrite) BOOL hasStateBeforeBlock;
+
+/**
+ * On committed success or paid refusal, even when prove is false.
+ * Absence leaves inclusion and execution unresolved. A receipt may be
+ * missing on older nodes, without a block, when local state-proof generation
+ * fails, when block data is unavailable or when the receipt budget expires.
+ * Callers needing only execution evidence can wait with prove = false.
+ **/
+@property(nonatomic, readwrite, strong, null_resettable) WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_TransactionReceipt *transactionReceipt;
+/** Test to see if @c transactionReceipt has been set. */
+@property(nonatomic, readwrite) BOOL hasTransactionReceipt;
 
 @end
 
@@ -8826,6 +8843,43 @@ GPB_FINAL @interface WaitForStateTransitionResultResponse_WaitForStateTransition
 @property(nonatomic, readwrite) uint32_t itemIndex;
 
 @property(nonatomic, readwrite) BOOL hasItemIndex;
+@end
+
+#pragma mark - WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_TransactionReceipt
+
+typedef GPB_ENUM(WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_TransactionReceipt_FieldNumber) {
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_TransactionReceipt_FieldNumber_Code = 1,
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_TransactionReceipt_FieldNumber_ResultData = 2,
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_TransactionReceipt_FieldNumber_GasUsed = 3,
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_TransactionReceipt_FieldNumber_BlockProof = 4,
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_TransactionReceipt_FieldNumber_TransactionProof = 5,
+};
+
+/**
+ * The signed block and the paths proving inclusion and the ABCI result.
+ * The error details and item_index remain unproved hints.
+ **/
+GPB_FINAL @interface WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_TransactionReceipt : GPBMessage
+
+/** 0 if executed, otherwise the ABCI code of the error the signer paid for */
+@property(nonatomic, readwrite) uint32_t code;
+
+/** The data of the transaction's execution result (covered by results_hash) */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *resultData;
+
+/** The gas of the transaction's execution result (covered by results_hash) */
+@property(nonatomic, readwrite) int64_t gasUsed;
+
+/** The block, signed by the quorum that committed it */
+@property(nonatomic, readwrite, strong, null_resettable) TenderdashBlockProof *blockProof;
+/** Test to see if @c blockProof has been set. */
+@property(nonatomic, readwrite) BOOL hasBlockProof;
+
+/** Merkle paths of the transaction and its result to `block_proof.header` */
+@property(nonatomic, readwrite, strong, null_resettable) TenderdashTransactionProof *transactionProof;
+/** Test to see if @c transactionProof has been set. */
+@property(nonatomic, readwrite) BOOL hasTransactionProof;
+
 @end
 
 #pragma mark - WaitForStateTransitionResultResponse_StateBeforeBlock

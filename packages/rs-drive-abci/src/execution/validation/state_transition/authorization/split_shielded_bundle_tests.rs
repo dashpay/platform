@@ -1,5 +1,4 @@
 use super::shielded_bundle::take_out_shielded_bundle_witnesses;
-use super::shielded_bundle_tests::transitions_with_a_bundle;
 use super::tests::WitnessOmitted;
 use super::{
     ExecutionInput, ShieldedBundleAuthorization, SplitAuthorizationOutcome,
@@ -61,6 +60,7 @@ use dpp::state_transition::{StateTransition, StateTransitionStructureValidation}
 use dpp::util::{hash::hash_single, ml_dsa_65};
 use dpp::version::PlatformVersion;
 use dpp::withdrawal::Pooling;
+use dpp::ProtocolError;
 use grovedb_commitment_tree::{
     Anchor, Builder, BundleType, DashMemo, ExtractedNoteCommitment, FullViewingKey, Hashable,
     MerkleHashOrchard, MerklePath, Note, NoteValue, RandomSeed, Rho, Scope, SpendAuthorizingKey,
@@ -893,22 +893,10 @@ fn should_refuse_a_legacy_signature_under_the_split_sighash() {
 }
 
 #[test]
-fn should_exclude_other_authorization_kinds_and_inactive_versions() {
-    let mut split = decode(&TRANSFER);
-    assert!(ExecutionInput::from_split_form(&split, PlatformVersion::latest()).is_err());
-    for transition in transitions_with_a_bundle().into_iter().filter(|st| {
-        matches!(
-            st,
-            StateTransition::Shield(_)
-                | StateTransition::ShieldFromAssetLock(_)
-                | StateTransition::ShieldFromIdentity(_)
-        )
-    }) {
-        split.transition = transition;
-        let refusal = ExecutionInput::from_split_form(&split, VERSION).unwrap_err();
-        assert_matches!(
-            refusal,
-            ConsensusError::BasicError(BasicError::UnsupportedFeatureError(_))
-        );
-    }
+fn should_refuse_split_spends_at_inactive_versions() {
+    let split = decode(&TRANSFER);
+    assert_matches!(
+        ExecutionInput::from_split_form(&split, PlatformVersion::latest()),
+        Err(ProtocolError::ConsensusError(error)) if matches!(*error, ConsensusError::BasicError(BasicError::UnsupportedFeatureError(_)))
+    );
 }

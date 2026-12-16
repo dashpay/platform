@@ -69,7 +69,11 @@ fn decoded_pair(mut raw: RawStateTransition) -> (SplitStateTransitionV0, SplitSt
     (complete, pruned)
 }
 
-fn script_input(addresses: &Addresses, address: PlatformAddress, checks: u8) -> AddressInput<()> {
+pub(super) fn script_input(
+    addresses: &Addresses,
+    address: PlatformAddress,
+    checks: u8,
+) -> AddressInput<()> {
     let PlatformAddress::P2sh(hash) = address else {
         panic!()
     };
@@ -607,13 +611,13 @@ async fn should_bind_the_split_address_message_and_declarations_and_keep_legacy_
     changed.slots.clear();
     assert_matches!(
         ExecutionInput::from_split_form(&changed, VERSION),
-        Err(ConsensusError::SignatureError(_))
+        Err(ProtocolError::ConsensusError(error)) if matches!(*error, ConsensusError::SignatureError(_))
     );
     let mut changed = decode(&raw);
     changed.transition = with_witnesses(changed.transition, vec![]);
     assert_matches!(
         ExecutionInput::from_split_form(&changed, VERSION),
-        Err(ConsensusError::SignatureError(_))
+        Err(ProtocolError::ConsensusError(error)) if matches!(*error, ConsensusError::SignatureError(_))
     );
 }
 

@@ -623,6 +623,41 @@ mod derivation {
         Ok(found)
     }
 
+    /// `data` signed with the private key of `public_key`, a key of the identity at
+    /// `identity_index` of a wallet, when the wallet's seed reproduces that key and a signer
+    /// signs with it: [`derive_identity_signing_keys`]'s rule, for one key. `None` for any
+    /// other key (one added from elsewhere, a key type the seed does not derive or that does
+    /// not sign, a key id of 2^31 or more, a disabled key), so a caller with several
+    /// candidate keys goes on to its next.
+    ///
+    /// The signature is the one Platform checks for a key of the type, made by dpp once the
+    /// derived private key is checked to be the key's
+    /// (`IdentityPublicKey::sign_with_private_key`). The private key is wiped before this
+    /// returns. An identity index of 2^31 or more is refused as [`Error::InvalidRequest`], and a
+    /// signature that fails is the error: neither is "not held".
+    ///
+    /// The one place a seed-holding signer's rule for a single identity key lives: a binding
+    /// resolves the seed, calls this and translates the answer.
+    pub fn sign_with_seed_identity_key(
+        seed: &[u8; 64],
+        network: Network,
+        identity_index: u32,
+        public_key: &IdentityPublicKey,
+        data: &[u8],
+    ) -> Result<Option<Vec<u8>>, Error> {
+        let Some(held) = derive_identity_signing_keys(seed, network, identity_index, [public_key])?
+            .into_iter()
+            .next()
+        else {
+            return Ok(None);
+        };
+        Ok(Some(
+            held.public_key
+                .sign_with_private_key(held.private_key.as_slice(), data, network)?
+                .to_vec(),
+        ))
+    }
+
     /// What [`decapsulate_with_seed_identity_key`] gives for a ciphertext.
     pub enum SeedIdentityKeyDecapsulation {
         /// The secret the ciphertext carries for the key.
@@ -1553,6 +1588,64 @@ mod tests {
             ));
             assert!(matches!(
                 derive_identity_key(&seed(), Network::Testnet, KeyType::ML_DSA_65, 0, 1 << 31),
+                Err(crate::Error::InvalidRequest(_))
+            ));
+        }
+
+        /// One key signs when the seed reproduces it, with the signature Platform checks for
+        /// its type. A key the seed does not reproduce (another identity's, one at a key id the
+        /// tree cannot reach, a disabled one) and a key that signs nothing give `None`, for a
+        /// caller to try its next key. An identity index no seed derives at is a refusal.
+        #[test]
+        fn should_sign_with_one_key_the_seed_reproduces_and_give_none_for_any_other() {
+            let keys =
+                derive_new_identity_keys(&seed(), Network::Testnet, 0, PlatformVersion::latest())
+                    .expect("derives");
+            let data = [0x4D; 32];
+            let sign = |identity_index: u32, public_key: &IdentityPublicKey| {
+                sign_with_seed_identity_key(
+                    &seed(),
+                    Network::Testnet,
+                    identity_index,
+                    public_key,
+                    &data,
+                )
+            };
+            let mut signed = 0;
+            for key in &keys {
+                let signature = sign(0, &key.public_key).expect("no failure");
+                if !key.public_key.key_type().signs_with_private_key() {
+                    assert_eq!(
+                        signature,
+                        None,
+                        "{} signs nothing",
+                        key.public_key.key_type()
+                    );
+                    continue;
+                }
+                let signature = signature.expect("the seed reproduces its own key");
+                assert_eq!(
+                    signature,
+                    key.public_key
+                        .key_type()
+                        .sign_with_private_key(key.private_key.as_slice(), &data)
+                        .expect("dpp signs")
+                );
+                signed += 1;
+                // The same key of another identity of the wallet is not this seed slot's
+                assert_eq!(sign(1, &key.public_key).expect("no failure"), None);
+            }
+            assert!(signed >= 4, "a new identity's signing keys");
+
+            let signing = &keys[0].public_key;
+            let mut out_of_reach = signing.clone();
+            out_of_reach.set_id(1 << 31);
+            assert_eq!(sign(0, &out_of_reach).expect("no failure"), None);
+            let mut disabled = signing.clone();
+            disabled.set_disabled_at(1);
+            assert_eq!(sign(0, &disabled).expect("no failure"), None);
+            assert!(matches!(
+                sign(1 << 31, signing),
                 Err(crate::Error::InvalidRequest(_))
             ));
         }

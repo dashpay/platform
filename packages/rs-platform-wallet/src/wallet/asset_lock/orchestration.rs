@@ -604,7 +604,19 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::ShieldedOperationInProgress
         | E::MasternodeVotingKeyNotInWallet { .. }
         | E::KeyExchangeNoShieldedFunds { .. }
-        | E::KeyExchangeSendUnsupported
+        | E::KeyExchangeSigningKeyMissing { .. }
+        | E::KeyExchangeRecipientKeyMissing { .. }
+        | E::KeyExchangeRecipientNotFound { .. }
+        | E::KeyExchangeRecipientKeysUnsettled { .. }
+        | E::KeyExchangeProofStale { .. }
+        | E::KeyExchangeSameIdentity
+        | E::KeyExchangePending { .. }
+        | E::KeyExchangeAlreadyEstablished { .. }
+        | E::KeyExchangeScanBehind { .. }
+        | E::KeyExchangeSigningKeyNotHeld { .. }
+        | E::KeyExchangeShieldedBalanceNotKnown { .. }
+        | E::KeyExchangeKeyNoLongerInForce { .. }
+        | E::KeyExchangeNotSealed(..)
         | E::KeyExchangeSecretNotReopened { .. }
         | E::KeyExchangeSecretNotYetReopened { .. }
         | E::KeyExchangeNotKept { .. }

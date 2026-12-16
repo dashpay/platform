@@ -484,6 +484,15 @@ pub trait ShieldedStore: Send + Sync + 'static {
         Ok(())
     }
 
+    /// The highest height [`Self::note_spend_scan_height`] was given, kept
+    /// across restarts: 0 when it was given none, and for a store that keeps
+    /// nothing. Every saved record a scan dropped was dropped by a scan proved
+    /// at or below this height, so whatever the spend of such a record wrote
+    /// is in the chain's state as proved at this height or after it.
+    fn spend_scan_height(&self) -> Result<u64, Self::Error> {
+        Ok(0)
+    }
+
     /// Reserve `id`'s note with `nullifier` against an in-flight spend so concurrent callers can't
     /// pick the same note. Returns `true` if the nullifier was newly added to the pending set,
     /// `false` if it was already pending.

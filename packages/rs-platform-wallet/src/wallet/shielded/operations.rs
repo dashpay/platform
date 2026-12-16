@@ -69,6 +69,7 @@ use dpp::shielded::builder::{
     build_identity_create_from_shielded_pool_transition,
     build_identity_top_up_from_shielded_pool_transition,
     build_private_document_create_from_shielded_pool_transition,
+    build_private_document_create_from_shielded_pool_transition_in_bucket,
     build_shield_from_identity_transition, build_shield_transition,
     build_shielded_transfer_transition, build_shielded_withdrawal_transition,
     build_token_purchase_from_shielded_pool_transition,
@@ -2539,8 +2540,28 @@ where
     }
 }
 
-/// Unshield funds from `account`'s shielded notes to a
-/// transparent platform address.
+/// Append `entries` to the store of the private document type
+/// `document_type_name` of `data_contract_id` (`PrivateDocumentCreateFromShieldedPool`,
+/// type 29), paying the fee from `account`'s notes, the change going back to
+/// the account. Nothing but the fee leaves the pool. Every entry must take the
+/// type's `entrySize`, as `platform_encryption::seal_private_document_entry`
+/// builds them.
+///
+/// Waits for the spent nullifiers to be proven before marking the notes
+/// spent, and returns the metadata of that proof. `payment_started` is
+/// marked right before the transition is broadcast.
+///
+/// `purpose` says what the entries are for: it names the spend's activity row
+/// ([`record_pending_private_document_create`]) and, for a private contact
+/// request, the payment its journal records are kept for
+/// ([`PrivateDocumentPurpose::journaled_payment`]).
+///
+/// The entries go to bucket `bucket` of the type when one is named: version 1
+/// of the transition, which names the bucket and binds it into the bundle's
+/// sighash, from protocol version 16 (the builder refuses it before). `None`
+/// builds version 0, which appends to bucket 0, the one store a type without
+/// buckets has. The fee, the notes reserved, the saved record and the
+/// settlement are the same for both.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::wallet) async fn private_document_create_from_pool_with_metadata<
     S: ShieldedStore,
@@ -2554,6 +2575,7 @@ pub(in crate::wallet) async fn private_document_create_from_pool_with_metadata<
     account: u32,
     data_contract_id: Identifier,
     document_type_name: &str,
+    bucket: Option<u16>,
     entries: Vec<BinaryData>,
     purpose: PrivateDocumentPurpose,
     payment_started: &PaymentStarted,
@@ -2599,8 +2621,8 @@ pub(in crate::wallet) async fn private_document_create_from_pool_with_metadata<
     let built = async {
         let (spends, anchor, anchor_height) =
             extract_spends_and_recorded_anchor(sdk, store, &selected_notes).await?;
-        let (state_transition, fee_used) =
-            build_private_document_create_from_shielded_pool_transition(
+        let (state_transition, fee_used) = match bucket {
+            None => build_private_document_create_from_shielded_pool_transition(
                 spends,
                 data_contract_id,
                 document_type_name.to_string(),
@@ -2611,8 +2633,22 @@ pub(in crate::wallet) async fn private_document_create_from_pool_with_metadata<
                 anchor,
                 prover,
                 sdk.version(),
-            )
-            .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
+            ),
+            Some(bucket) => build_private_document_create_from_shielded_pool_transition_in_bucket(
+                spends,
+                data_contract_id,
+                document_type_name.to_string(),
+                bucket,
+                entries,
+                &change_addr,
+                &keys.full_viewing_key,
+                &keys.spend_auth_key,
+                anchor,
+                prover,
+                sdk.version(),
+            ),
+        }
+        .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
         debug_assert_eq!(
             fee_used, exact_fee,
             "builder fee must match the reserved private document create fee"
