@@ -208,7 +208,7 @@ mod tests {
                 .state_transitions
                 .shield_from_asset_lock_state_transition
                 .transform_into_action,
-            1
+            3
         );
         assert_eq!(
             v16_validation

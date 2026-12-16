@@ -116,10 +116,6 @@ pub(in crate::execution) enum ExecutionEvent<'a> {
     /// not threaded through here.
     PaidFromShieldedPool {
         /// Non-refundable fee for the bytes stored in the block. Zero when disabled.
-        #[cfg_attr(
-            not(test),
-            expect(dead_code, reason = "Flat pool fees are priced by their transforms")
-        )]
         archive_fee: Credits,
         /// the operations that should be performed
         operations: Vec<DriveOperation<'a>>,
@@ -175,10 +171,6 @@ pub(in crate::execution) enum ExecutionEvent<'a> {
     /// A drive event paid from an asset lock with funds going to the shielded pool (with fee validation)
     PaidFromAssetLockToPool {
         /// Non-refundable fee for the bytes stored in the block. Zero when disabled.
-        #[cfg_attr(
-            not(test),
-            expect(dead_code, reason = "Flat pool fees are priced by their transforms")
-        )]
         archive_fee: Credits,
         /// Fee (asset_lock_value - shield_amount) to add to the fee pool
         fees_to_add_to_pool: Credits,

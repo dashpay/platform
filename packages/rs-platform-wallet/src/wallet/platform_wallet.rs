@@ -35,9 +35,12 @@ use super::persister::WalletPersister;
 use super::platform_addresses::merge_platform_payment_candidate_addresses;
 use super::platform_addresses::PlatformAddressWallet;
 #[cfg(feature = "shielded")]
-use super::shielded::note_selection::ensure_positive_amount;
-#[cfg(feature = "shielded")]
 use super::shielded::operations::shield_fee_reserve_credits;
+#[cfg(feature = "shielded")]
+use super::shielded::{
+    note_selection::{ensure_positive_amount, ShieldedSpendAmount, ShieldedSpendPlan},
+    operations, SubwalletId,
+};
 use crate::broadcaster::SpvBroadcaster;
 use crate::changeset::{
     ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
@@ -51,6 +54,8 @@ use crate::{DashPayProfile, PaymentAddressUpdate, ProfileUpdate};
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::query_types::AddressInfos;
+#[cfg(feature = "shielded")]
+use dashcore::address::NetworkUnchecked;
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
@@ -2326,6 +2331,9 @@ impl PlatformWallet {
     /// to run exactly that selection, or have it refused with
     /// [`PlatformWalletError::ShieldedPlanChanged`] when the notes moved.
     ///
+    /// A withdrawal estimate assumes P2PKH. Use [`Self::shielded_plan_withdrawal`]
+    /// for a confirmed plan to a P2SH destination.
+    ///
     /// Planning only reads the notes: it reserves, signs and sends nothing, so
     /// every failure is `NotSent`. One whose variant is otherwise classed
     /// possibly sent (a zero amount, a spend kind not active at this protocol
@@ -2353,6 +2361,48 @@ impl PlatformWallet {
         kind: super::shielded::note_selection::ShieldedSpendKind,
         amount: super::shielded::note_selection::ShieldedSpendAmount,
     ) -> Result<super::shielded::note_selection::ShieldedSpendPlan, PlatformWalletError> {
+        self.ensure_planning_account(account).await?;
+        super::shielded::operations::plan_spend(
+            &self.sdk,
+            coordinator.store(),
+            self.wallet_id,
+            account,
+            kind,
+            amount,
+        )
+        .await
+    }
+
+    /// Plan a withdrawal to the specified Core address, including its exact
+    /// script length in the fee and sweep amount. No notes are reserved.
+    #[cfg(feature = "shielded")]
+    pub async fn shielded_plan_withdrawal(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        account: u32,
+        to_core_address: &str,
+        amount: ShieldedSpendAmount,
+        core_fee_per_byte: u32,
+    ) -> Result<ShieldedSpendPlan, PlatformWalletError> {
+        async {
+            self.ensure_planning_account(account).await?;
+            let address = self.withdrawal_address(to_core_address)?;
+            operations::plan_withdrawal(
+                &self.sdk,
+                coordinator.store(),
+                SubwalletId::new(self.wallet_id, account),
+                &address,
+                amount,
+                core_fee_per_byte,
+            )
+            .await
+        }
+        .await
+        .map_err(PlatformWalletError::before_dispatch)
+    }
+
+    #[cfg(feature = "shielded")]
+    async fn ensure_planning_account(&self, account: u32) -> Result<(), PlatformWalletError> {
         let bound = self
             .shielded_keys
             .read()
@@ -2365,15 +2415,26 @@ impl PlatformWallet {
                 "shielded account {account} not bound"
             )));
         }
-        super::shielded::operations::plan_spend(
-            &self.sdk,
-            coordinator.store(),
-            self.wallet_id,
-            account,
-            kind,
-            amount,
-        )
-        .await
+        Ok(())
+    }
+
+    #[cfg(feature = "shielded")]
+    fn withdrawal_address(
+        &self,
+        to_core_address: &str,
+    ) -> Result<dashcore::Address, PlatformWalletError> {
+        let network = self.sdk.network;
+        to_core_address
+            .parse::<dashcore::Address<NetworkUnchecked>>()
+            .map_err(|e| {
+                PlatformWalletError::ShieldedBuildError(format!("invalid core address: {e}"))
+            })?
+            .require_network(network)
+            .map_err(|e| {
+                PlatformWalletError::ShieldedBuildError(format!(
+                    "core address network mismatch: {e}"
+                ))
+            })
     }
 
     /// [`shielded_transfer_to`](Self::shielded_transfer_to) against a plan
@@ -2469,7 +2530,9 @@ impl PlatformWallet {
     }
 
     /// Unshield from `account`'s notes to a transparent platform
-    /// address (`"dash1…"` / `"tdash1…"`). Parsed via
+    /// address (`"dash1…"` / `"tdash1…"`). V0 signs `amount` plus the quoted
+    /// fee. The address receives that total less the execution block's fee,
+    /// which can change while queued. Parsed via
     /// `PlatformAddress::from_bech32m_string`; the recipient's HRP is
     /// verified against the wallet's network HRP class here, since the
     /// network-agnostic decoder does not enforce it. `seed` supplies
@@ -2553,8 +2616,9 @@ impl PlatformWallet {
     /// Top up an existing Platform identity's balance from `account`'s
     /// shielded notes (`IdentityTopUpFromShieldedPool`, type 22). The identity
     /// need not belong to this wallet: it only has to exist on Platform. The
-    /// identity receives `amount`; the flat pool-paid fee comes out of the
-    /// spent notes on top. `seed` supplies the transient spend authority (see
+    /// signed V0 debit includes `amount` plus the quoted fee. The identity
+    /// receives that total less the execution block's fee, which can change
+    /// while queued. `seed` supplies the transient spend authority (see
     /// [`shielded_transfer_to`](Self::shielded_transfer_to)).
     ///
     /// Admitted for its whole run: a handle to a wallet removed, or
@@ -4406,18 +4470,7 @@ impl PlatformWallet {
         // Held until the withdrawal has settled, as the transfer holds it.
         let _admission = self.admit_shielded_spend(coordinator).await?;
         let keyset = self.derive_spend_keyset(seed, account).await?;
-        let network = self.sdk.network;
-        let parsed = to_core_address
-            .parse::<dashcore::Address<dashcore::address::NetworkUnchecked>>()
-            .map_err(|e| {
-                PlatformWalletError::ShieldedBuildError(format!("invalid core address: {e}"))
-            })?
-            .require_network(network)
-            .map_err(|e| {
-                PlatformWalletError::ShieldedBuildError(format!(
-                    "core address network mismatch: {e}"
-                ))
-            })?;
+        let parsed = self.withdrawal_address(to_core_address)?;
         super::shielded::operations::withdraw_with_plan(
             &self.sdk,
             coordinator.store(),

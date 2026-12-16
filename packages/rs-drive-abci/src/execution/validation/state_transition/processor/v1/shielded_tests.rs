@@ -293,14 +293,19 @@ async fn should_process_shields_and_shields_from_asset_locks_alike_under_both_ge
 
 /// A spending key, notes of `NOTE_VALUE` it can spend, committed in one client tree, and the
 /// tree's anchor.
-pub(super) struct Notes {
-    full_viewing_key: FullViewingKey,
-    spend_authorizing_key: SpendAuthorizingKey,
+pub(in crate::execution::validation::state_transition) struct Notes {
+    pub(in crate::execution::validation::state_transition) full_viewing_key: FullViewingKey,
+    pub(in crate::execution::validation::state_transition) spend_authorizing_key:
+        SpendAuthorizingKey,
     notes: Vec<SpendableNote>,
-    anchor: Anchor,
+    pub(in crate::execution::validation::state_transition) anchor: Anchor,
 }
 
-pub(super) fn notes(count: u8) -> Notes {
+pub(in crate::execution::validation::state_transition) fn notes(count: u8) -> Notes {
+    notes_of_value(count, NOTE_VALUE)
+}
+
+pub(super) fn notes_of_value(count: u8, value: u64) -> Notes {
     let spending_key = SpendingKey::from_bytes([7; 32]).expect("expected a spending key");
     let full_viewing_key = FullViewingKey::from(&spending_key);
     let recipient = full_viewing_key.address_at(0u32, Scope::External);
@@ -311,7 +316,7 @@ pub(super) fn notes(count: u8) -> Notes {
             let rho = Rho::from_bytes(&rho_bytes).expect("expected a rho");
             let random_seed =
                 RandomSeed::from_bytes([42; 32], &rho).expect("expected a random seed");
-            Note::from_parts(recipient, NoteValue::from_raw(NOTE_VALUE), rho, random_seed)
+            Note::from_parts(recipient, NoteValue::from_raw(value), rho, random_seed)
                 .expect("expected a note")
         })
         .collect();
@@ -347,13 +352,18 @@ pub(super) fn notes(count: u8) -> Notes {
 impl Notes {
     /// Records the anchor of the notes, enough notes in the pool for a spend, and a pool total
     /// that covers every note
-    pub(super) fn record_in(&self, platform: &TempPlatform<MockCoreRPCLike>) {
+    pub(in crate::execution::validation::state_transition) fn record_in(
+        &self,
+        platform: &TempPlatform<MockCoreRPCLike>,
+    ) {
         insert_dummy_encrypted_notes(platform, 250);
         insert_anchor_into_state(platform, &self.anchor.to_bytes());
         set_pool_total_balance(platform, NOTE_VALUE * self.notes.len() as u64);
     }
 
-    fn change_address(&self) -> OrchardAddress {
+    pub(in crate::execution::validation::state_transition) fn change_address(
+        &self,
+    ) -> OrchardAddress {
         OrchardAddress::from_raw_bytes(
             &self
                 .full_viewing_key
@@ -364,14 +374,17 @@ impl Notes {
     }
 
     /// The note at `note`, to spend
-    fn note(&self, note: usize) -> SpendableNote {
+    pub(in crate::execution::validation::state_transition) fn note(
+        &self,
+        note: usize,
+    ) -> SpendableNote {
         SpendableNote {
             note: self.notes[note].note,
             merkle_path: self.notes[note].merkle_path.clone(),
         }
     }
 
-    fn transfer(&self, note: usize) -> StateTransition {
+    pub(super) fn transfer(&self, note: usize) -> StateTransition {
         build_shielded_transfer_transition(
             vec![self.note(note)],
             &test_orchard_recipient(),
@@ -416,7 +429,16 @@ impl Notes {
         note: usize,
         seed: u64,
     ) -> (StateTransition, Vec<IdentityPublicKey>, SimpleSigner) {
-        let platform_version = PlatformVersion::latest();
+        self.create_with_inputs(note..note + 1, seed, PlatformVersion::latest())
+            .await
+    }
+
+    pub(super) async fn create_with_inputs(
+        &self,
+        inputs: std::ops::Range<usize>,
+        seed: u64,
+        platform_version: &PlatformVersion,
+    ) -> (StateTransition, Vec<IdentityPublicKey>, SimpleSigner) {
         let denomination = platform_version
             .drive_abci
             .validation_and_processing
@@ -452,7 +474,7 @@ impl Notes {
             public_keys,
             denomination,
             fallback_address,
-            vec![self.note(note)],
+            inputs.map(|i| self.note(i)).collect(),
             &self.change_address(),
             &self.full_viewing_key,
             &self.spend_authorizing_key,

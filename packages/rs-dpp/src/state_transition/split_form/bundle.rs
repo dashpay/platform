@@ -226,6 +226,13 @@ pub(super) fn bundles_mut(transition: &mut StateTransition) -> Vec<BundleMut<'_>
     bundles!(transition, BundleMut, base_mut, as_mut, mut)
 }
 
+/// Fill the proof fields for a pre-proving size measurement.
+pub(crate) fn fill_proof_lengths(transition: &mut StateTransition) {
+    for bundle in bundles_mut(transition) {
+        *bundle.proof = vec![0; proof_len(bundle.actions)];
+    }
+}
+
 // Orchard's Halo 2 circuit fixes the proof size. The action count is bounded
 // by the protocol's u16 limit before the codec reads any entry.
 fn proof_len(actions: &[SerializedAction]) -> usize {

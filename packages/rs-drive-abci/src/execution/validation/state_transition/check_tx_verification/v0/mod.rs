@@ -353,7 +353,11 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
             // Only applies to ShieldedTransfer/Unshield/ShieldedWithdrawal — Shield pays from
             // address inputs and ShieldFromAssetLock pays from the asset lock.
             if state_transition.has_shielded_minimum_fee_validation() {
-                let result = state_transition.validate_minimum_shielded_fee(platform_version)?;
+                // Shipped generations discard the byte charge, which is zero there.
+                let result = state_transition.validate_minimum_shielded_fee(
+                    state_transition_execution_context.archive_fee(platform_version)?,
+                    platform_version,
+                )?;
                 if !result.is_valid() {
                     return Ok(ConsensusValidationResult::new_with_errors(result.errors));
                 }
@@ -819,6 +823,18 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
             )))
         }
         CheckTxLevel::Recheck => {
+            // A proof admitted under the previous schedule still binds its old value balance.
+            if platform_version.dpp.methods.archive_fee.is_some()
+                && state_transition.has_shielded_minimum_fee_validation()
+            {
+                let result = state_transition.validate_minimum_shielded_fee(
+                    state_transition_execution_context.archive_fee(platform_version)?,
+                    platform_version,
+                )?;
+                if !result.is_valid() {
+                    return Ok(ConsensusValidationResult::new_with_errors(result.errors));
+                }
+            }
             // A transition admitted before an emergency switch was flipped leaves the mempool
             // once the switch gates it. A recheck verifies no signature and loads no signing
             // key, so while the switch of a key type refuses the signing key is read for it:
