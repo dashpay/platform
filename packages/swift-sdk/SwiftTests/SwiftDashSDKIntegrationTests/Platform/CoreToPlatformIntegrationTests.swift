@@ -226,7 +226,7 @@ final class CoreToPlatformIntegrationTests: IntegrationTestCase {
         // come back numbered from 0 in key id order.
         let pubkeys = try await wallet.prePersistIdentityKeysForRegistration(
             identityIndex: identityIndex
-        )
+        ).keys
         XCTAssertFalse(pubkeys.isEmpty)
         XCTAssertEqual(pubkeys.map(\.keyId), Array(0..<UInt32(pubkeys.count)))
 

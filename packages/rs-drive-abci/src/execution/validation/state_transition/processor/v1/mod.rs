@@ -509,8 +509,8 @@ fn validate_identity_signed_state_transition(
     Ok(result)
 }
 
-/// Ordinary proofs cover the same content as the primary signature, including its
-/// declaration. Neither an identity create nor an update carries a bundle.
+/// Bind proofs to the transition execution reads. Address inputs need the original
+/// signed part because a joined P2SH witness cannot express a reduced check bound.
 fn possession_message(
     execution_input: &ExecutionInput,
     platform_version: &PlatformVersion,
@@ -519,6 +519,9 @@ fn possession_message(
     let form = execution_input.form();
     let bytes = match form {
         TransitionForm::Legacy => transition.signable_bytes()?,
+        TransitionForm::Split if transition.inputs().is_some() => {
+            execution_input.split_signed_part()?.to_vec()
+        }
         TransitionForm::Split => split_signed_part(transition, platform_version)?,
     };
     Ok(ProofOfPossessionMessage { form, bytes })
@@ -587,7 +590,7 @@ fn validate_advanced_structure_from_state(
         ) => transition
             .validate_advanced_structure_from_state_for_identity_create_from_addresses_transition(
                 identity_create_from_addresses_action,
-                state_transition.signable_bytes()?,
+                possession_message(execution_input, platform_version)?,
                 authorization,
                 execution_context,
                 platform_version,
@@ -648,7 +651,7 @@ fn transform_into_action<C: CoreRPCLike>(
             };
             transition.transform_into_action_for_address_funding_from_asset_lock_transition(
                 platform,
-                state_transition.signable_bytes()?,
+                execution_input.asset_lock_signing_message()?,
                 remaining_address_balances.clone(),
                 authorization,
                 ValidationMode::Validator,

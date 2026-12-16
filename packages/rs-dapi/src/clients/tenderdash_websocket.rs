@@ -271,15 +271,24 @@ impl TenderdashWebSocketClient {
         for hash in hashes {
             let height = tx_event.height;
 
-            // Decode transaction if present
-            let tx: Option<Vec<u8>> = if let Some(tx_base64) = &tx_event.tx {
-                Some(base64::prelude::Engine::decode(
-                    &base64::prelude::BASE64_STANDARD,
-                    tx_base64,
-                )?)
-            } else {
-                None
-            };
+            // Decode transaction if present; keep None if base64 decoding fails so
+            // waiters still receive the event and surface a transaction-data failure
+            // instead of hanging until timeout.
+            let tx: Option<Vec<u8>> = tx_event.tx.as_deref().and_then(|tx_base64| {
+                match base64::prelude::Engine::decode(&base64::prelude::BASE64_STANDARD, tx_base64)
+                {
+                    Ok(bytes) if !bytes.is_empty() => Some(bytes),
+                    Ok(_) => None,
+                    Err(error) => {
+                        warn!(
+                            hash = %hash,
+                            %error,
+                            "Failed to base64-decode transaction bytes from Tenderdash event"
+                        );
+                        None
+                    }
+                }
+            });
 
             // Determine transaction result
             let result = if let Some(tx_result) = &tx_event.result {
@@ -745,5 +754,42 @@ mod tests {
 
         let event_attr: EventAttribute = serde_json::from_value(json_data).unwrap();
         assert_eq!(event_attr.value, "abc123");
+    }
+
+    #[tokio::test]
+    async fn should_dispatch_tx_event_with_none_tx_when_base64_is_invalid() {
+        let outer_result = json!({
+            "query": "tm.event = 'Tx'",
+            "data": {
+                "type": "tendermint/event/Tx",
+                "value": {
+                    "height": "42",
+                    "tx": "!!!not-valid-base64!!!",
+                    "result": { "code": 0 }
+                }
+            },
+            "events": [
+                {
+                    "type": "tx",
+                    "attributes": [
+                        { "key": "hash", "value": "DEAD0001", "index": false }
+                    ]
+                }
+            ]
+        });
+        let event_data = outer_result["data"]["value"].clone();
+        let client = TenderdashWebSocketClient::new("ws://test".to_string(), 100);
+        let (sender, mut receiver) = broadcast::channel(4);
+
+        client
+            .handle_tx_event(&event_data, &sender, &outer_result)
+            .await
+            .expect("invalid base64 tx must still dispatch event");
+
+        let event = receiver.recv().await.expect("dispatched event");
+        assert_eq!(event.hash, "DEAD0001");
+        assert_eq!(event.height, 42);
+        assert!(matches!(event.result, TransactionResult::Success));
+        assert_eq!(event.tx, None);
     }
 }

@@ -440,7 +440,7 @@ mod tests {
             assert_eq!(size == 0, !key_type.is_unique_key_type(), "{key_type}");
             if key_type.is_unique_key_type() && key_type.signs_with_private_key() {
                 let signature = key_type
-                    .sign_with_private_key(&[5; 32], b"signable bytes")
+                    .sign_with_private_key(&vec![5; key_type.private_key_size()], b"signable bytes")
                     .unwrap();
                 assert_eq!(size, signature.len(), "{key_type}");
             }

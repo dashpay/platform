@@ -8,8 +8,9 @@ use dpp::identity::accessors::IdentitySettersV0;
 use dpp::identity::identity_public_key::accessors::v0::{
     IdentityPublicKeyGettersV0, IdentityPublicKeySettersV0,
 };
+use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
 use dpp::identity::Identity;
-use dpp::identity::{IdentityPublicKey, Purpose};
+use dpp::identity::{IdentityPublicKey, KeyID, Purpose};
 use dpp::prelude::Identifier;
 use std::future::ready;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -63,6 +64,14 @@ impl IdentityWallet {
             let index = manager.identity_index(identity_id);
             (identity, index)
         };
+
+        // The added keys are checked against the identity as the network holds it now,
+        // refreshed above: a plan made from an older view (another device added a key since,
+        // or an earlier update that landed without its confirmation already added this one)
+        // is refused before anything is signed, and nothing is sent. check_tx does not read
+        // the identity's keys, so Platform would find it only in a block, in validation or
+        // when the write fails, depending on the keys and the protocol version.
+        refuse_keys_the_identity_already_holds(&identity, &add_public_keys)?;
 
         let transition_revision = update_revision(identity_id, identity.revision())?;
         identity.set_revision(transition_revision);
@@ -278,6 +287,11 @@ impl IdentityWallet {
     }
 
     /// Update an identity using an externally-provided identity and signer.
+    ///
+    /// Builds and sends the update from `identity` as the caller gives it: it neither refreshes
+    /// the identity nor refuses a key the identity already holds, so such an update is refused
+    /// only by Platform, in a block. [`Self::update_identity_with_external_signer`] (the one the
+    /// FFI and the hosts use) does both before anything is signed.
     pub async fn update_identity_with_signer<S: Signer<IdentityPublicKey>>(
         &self,
         identity: &Identity,
@@ -322,6 +336,42 @@ impl IdentityWallet {
 
         Ok(result)
     }
+}
+
+/// Refuses an update that adds a key `identity` cannot take: a key id it already holds, or a
+/// key it already holds under another id: the same type and data, or the same hash in
+/// another representation (Drive indexes an identity's keys by that hash, so an
+/// `ECDSA_HASH160` key carrying the hash of a held `ECDSA_SECP256K1` key is the same key), as
+/// [`PlatformWalletError::IdentityUpdateKeysAlreadyHeld`], made before anything was sent.
+fn refuse_keys_the_identity_already_holds(
+    identity: &Identity,
+    add_public_keys: &[IdentityPublicKey],
+) -> WalletResult<()> {
+    let held = identity.public_keys();
+    let held_hashes: Vec<[u8; 20]> = held
+        .values()
+        .filter_map(|key| key.public_key_hash().ok())
+        .collect();
+    let key_ids: Vec<KeyID> = add_public_keys
+        .iter()
+        .filter(|added| {
+            held.contains_key(&added.id())
+                || held
+                    .values()
+                    .any(|key| key.key_type() == added.key_type() && key.data() == added.data())
+                || added
+                    .public_key_hash()
+                    .is_ok_and(|hash| held_hashes.contains(&hash))
+        })
+        .map(|added| added.id())
+        .collect();
+    if key_ids.is_empty() {
+        return Ok(());
+    }
+    Err(PlatformWalletError::IdentityUpdateKeysAlreadyHeld {
+        identity_id: identity.id(),
+        key_ids,
+    })
 }
 
 fn update_revision(identity_id: &Identifier, cached: u64) -> WalletResult<u64> {

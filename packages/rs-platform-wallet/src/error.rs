@@ -10,7 +10,7 @@ use dpp::consensus::state::identity::invalid_identity_revision_error::InvalidIde
 use dpp::consensus::ConsensusError;
 use dpp::fee::Credits;
 use dpp::identifier::Identifier;
-use dpp::identity::{KeyType, Purpose, SecurityLevel};
+use dpp::identity::{KeyID, KeyType, Purpose, SecurityLevel};
 use dpp::prelude::{AddressNonce, CoreBlockHeight};
 use key_wallet::account::{AccountType, StandardAccountType};
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
@@ -856,6 +856,23 @@ pub enum PlatformWalletError {
     #[error("Key derivation failed: {0}")]
     KeyDerivation(String),
 
+    /// An identity update would add a key the identity, as the network holds it, cannot
+    /// take: a key id it already holds, or a key whose hash one of its keys already has.
+    /// check_tx does not catch it, so Platform finds it only in a block, in validation or when
+    /// the write fails, depending on the keys and the protocol version. The managed wallet
+    /// refuses it here, before anything is signed, and sends nothing. A retry of the same update meets the
+    /// same refusal: the host plans the addition again from the identity as it is now, which
+    /// for the key a key exchange is written to is
+    /// `IdentityWallet::key_exchange_key_slot` again.
+    #[error(
+        "identity {identity_id} already holds key ids {key_ids:?} or the same keys this update \
+         adds; nothing was sent: plan the addition again from the identity as it is now"
+    )]
+    IdentityUpdateKeysAlreadyHeld {
+        identity_id: Identifier,
+        key_ids: Vec<KeyID>,
+    },
+
     #[error("Wallet is locked — unlock it before performing this operation")]
     WalletLocked,
 
@@ -1026,6 +1043,25 @@ pub enum PlatformWalletError {
         active_from: u32,
     },
 
+    /// The keys of a new identity include the classical DashPay pair (`key_ids`): an
+    /// `ECDSA_SECP256K1` ENCRYPTION or DECRYPTION key bound to DashPay's `contactRequest`
+    /// documents, which a new identity no longer registers where the network has the key
+    /// exchange contract (from protocol version 16). There its DashPay contacts are key
+    /// exchanges. Platform still admits the pair; the wallet refuses it, before anything is
+    /// funded or sent, on every way it creates an identity. A retry of the same keys meets the
+    /// same refusal: the host registers the identity without them. An identity that already
+    /// holds the pair keeps it, and an identity update is not checked.
+    #[error(
+        "A new identity no longer registers the classical DashPay keys {key_ids:?} (secp256k1 \
+         ENCRYPTION or DECRYPTION keys bound to DashPay's contactRequest) on a network with key \
+         exchanges (protocol version {network_version}); nothing was sent: register the \
+         identity without them"
+    )]
+    NewIdentityClassicalDashPayKeys {
+        key_ids: Vec<KeyID>,
+        network_version: u32,
+    },
+
     /// An asset-lock-funded identity registration would lock less than its keys need: the
     /// wallet's estimate of the credits the identity create, submitted with its user fee
     /// increase, takes from the lock (`IdentityCreateTransition::estimated_funding_for_keys` at
@@ -1037,6 +1073,11 @@ pub enum PlatformWalletError {
     /// refused before that relay: the call withheld it, the lock stays tracked and is named as
     /// held, an earlier send of it may still confirm, and the host registers keys it covers, or
     /// leaves it. A lock with its proof is never refused for its amount.
+    ///
+    /// A new DashPay invitation voucher below the wallet's estimate of what a new identity's
+    /// keys need at the network's protocol version is refused the same way, before it is funded
+    /// (`IdentityWallet::create_invitation`): a claim pays the registration from the voucher
+    /// alone.
     #[error(
         "An identity registering these keys needs a lock of at least {minimum_duffs} duffs; a \
          lock of {funding_duffs} duffs was refused, and nothing was sent"
@@ -1747,6 +1788,7 @@ impl PlatformWalletError {
             | Self::WithdrawalAmountOutOfRange { .. }
             | Self::NetworkProtocolVersionUnsupported { .. }
             | Self::IdentityKeysNeedNewerSdkVersion { .. }
+            | Self::NewIdentityClassicalDashPayKeys { .. }
             | Self::IdentityFundingBelowMinimum { .. }
             | Self::WalletRemovedBeforeKeysStored(_)
             | Self::P2pqkhAddressStorageUnsupported
@@ -1754,7 +1796,8 @@ impl PlatformWalletError {
             | Self::ShieldedMerkleWitnessUnavailable(_)
             | Self::ShieldedNoRecordedAnchor(_)
             | Self::ShieldedKeyDerivation(_)
-            | Self::ShieldedNotBound => NotSent,
+            | Self::ShieldedNotBound
+            | Self::IdentityUpdateKeysAlreadyHeld { .. } => NotSent,
             Self::ShieldedSyncFailed(_) | Self::ShieldedTreeUpdateFailed(_) => NotSent,
             Self::PrivateContactRequestNeedsPrivateReply(_)
             | Self::PrivateContactStoreNotRead(_)
@@ -2035,6 +2078,7 @@ impl PlatformWalletError {
                 | Self::WithdrawalAmountOutOfRange { .. }
                 | Self::NetworkProtocolVersionUnsupported { .. }
                 | Self::IdentityKeysNeedNewerSdkVersion { .. }
+                | Self::NewIdentityClassicalDashPayKeys { .. }
                 | Self::IdentityFundingBelowMinimum { .. }
                 | Self::WalletRemovedBeforeKeysStored(_)
                 // A storage backend to change.
@@ -2042,6 +2086,8 @@ impl PlatformWalletError {
                 | Self::PlatformShieldCapacityExceeded { .. }
                 | Self::ShieldedKeyDerivation(_)
                 | Self::ShieldedNotBound
+                // An addition to plan again from the identity as it is now
+                | Self::IdentityUpdateKeysAlreadyHeld { .. }
                 | Self::ShieldedSyncFailed(_)
                 | Self::ShieldedTreeUpdateFailed(_)
                 | Self::PrivateContactRequestNeedsPrivateReply(_)

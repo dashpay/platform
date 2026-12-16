@@ -25,6 +25,12 @@ use drive_proof_verifier::types::AddressInfos;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Trait for creating identities on the platform.
+///
+/// These puts do not check the new identity's keys at the network's protocol version, and
+/// Platform charges a refused key set to the asset lock or to the input addresses. Register
+/// through [`CheckedIdentityCreate`](super::checked_identity_create::CheckedIdentityCreate),
+/// which checks the keys once before any of these puts, unless the keys were checked already
+/// (`identity_keys::check_identity_create_keys_now`).
 #[async_trait::async_trait]
 pub trait PutIdentity<IS: Signer<IdentityPublicKey>>: Waitable {
     /// Creates an identity using an asset lock proof whose private key
