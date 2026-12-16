@@ -18,7 +18,7 @@ fn sdk_generic() -> dash_sdk::Error {
     dash_sdk::Error::Generic("transport".into())
 }
 
-const VARIANT_COUNT: usize = 144;
+const VARIANT_COUNT: usize = 149;
 
 fn ordinal(error: &PlatformWalletError) -> usize {
     use PlatformWalletError as E;
@@ -166,7 +166,12 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::CoreFundsAwaitingFinality { .. } => 140,
         E::TokenBurnFromPoolNotPermitted { .. } => 141,
         E::P2pqkhAddressStorageUnsupported => 142,
-        E::ShieldedClearIncomplete => 143,
+        E::KeyExchangeNoShieldedFunds { .. } => 143,
+        E::KeyExchangeSendUnsupported => 144,
+        E::KeyExchangeSecretNotReopened { .. } => 145,
+        E::KeyExchangeSecretNotYetReopened { .. } => 146,
+        E::KeyExchangeNotKept { .. } => 147,
+        E::ShieldedClearIncomplete => 148,
     }
 }
 
@@ -787,6 +792,38 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             },
             NotSent,
         ),
+        // The key exchange send refuses before anything is signed.
+        (E::KeyExchangeNoShieldedFunds { account: 0 }, NotSent),
+        (E::KeyExchangeSendUnsupported, NotSent),
+        // A kept exchange's secret that did not open, before anything is sealed.
+        (
+            E::KeyExchangeSecretNotReopened {
+                owner_id: Identifier::new([1; 32]),
+                bucket: 2,
+                position: 3,
+            },
+            NotSent,
+        ),
+        // A kept exchange's entry that cannot be read again yet, before anything is sealed.
+        (
+            E::KeyExchangeSecretNotYetReopened {
+                owner_id: Identifier::new([1; 32]),
+                bucket: 2,
+                position: 3,
+                block_height: 4,
+                proved_at_height: None,
+            },
+            NotSent,
+        ),
+        // A key exchange the owner's book does not keep, before the store or the network is asked.
+        (
+            E::KeyExchangeNotKept {
+                owner_id: Identifier::new([1; 32]),
+                bucket: 2,
+                position: 3,
+            },
+            NotSent,
+        ),
     ]
 }
 
@@ -836,6 +873,8 @@ fn retryable_when_not_sent(error: &PlatformWalletError) -> bool {
             | PlatformWalletError::ShieldedOperationInProgress
             | PlatformWalletError::TokenConfigurationUnavailable { .. }
             | PlatformWalletError::ShieldedSpendNotExecuted { .. }
+            | PlatformWalletError::KeyExchangeSecretNotYetReopened { .. }
+            | PlatformWalletError::KeyExchangeNotKept { .. }
     )
 }
 

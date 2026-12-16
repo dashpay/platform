@@ -600,8 +600,13 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::TokenShieldedInsufficientBalance { .. }
         | E::TokenShieldedPoolSpendPending { .. }
         | E::ShieldedOperationInProgress
-        | E::ShieldedClearIncomplete
-        | E::MasternodeVotingKeyNotInWallet { .. } => false,
+        | E::MasternodeVotingKeyNotInWallet { .. }
+        | E::KeyExchangeNoShieldedFunds { .. }
+        | E::KeyExchangeSendUnsupported
+        | E::KeyExchangeSecretNotReopened { .. }
+        | E::KeyExchangeSecretNotYetReopened { .. }
+        | E::KeyExchangeNotKept { .. }
+        | E::ShieldedClearIncomplete => false,
     }
 }
 

@@ -16,6 +16,8 @@ secp256k1 = { workspace = true }
 dash-sdk = { path = "../rs-sdk", features = [
     "dpns-contract",
     "dashpay-contract",
+    # the sender recovery path (`platform::identity_keys::sender_recovery_path`)
+    "core_key_wallet",
 ] }
 drive-proof-verifier = { path = "../rs-drive-proof-verifier" }
 dash-context-provider = { path = "../rs-context-provider" }

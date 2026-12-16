@@ -211,8 +211,13 @@ impl AssetLockCatchUpReport {
             | PlatformWalletError::TokenShieldedInsufficientBalance { .. }
             | PlatformWalletError::TokenShieldedPoolSpendPending { .. }
             | PlatformWalletError::ShieldedOperationInProgress
-            | PlatformWalletError::ShieldedClearIncomplete
-            | PlatformWalletError::MasternodeVotingKeyNotInWallet { .. } => Self::NotReported,
+            | PlatformWalletError::MasternodeVotingKeyNotInWallet { .. }
+            | PlatformWalletError::KeyExchangeNoShieldedFunds { .. }
+            | PlatformWalletError::KeyExchangeSendUnsupported
+            | PlatformWalletError::KeyExchangeSecretNotReopened { .. }
+            | PlatformWalletError::KeyExchangeSecretNotYetReopened { .. }
+            | PlatformWalletError::KeyExchangeNotKept { .. }
+            | PlatformWalletError::ShieldedClearIncomplete => Self::NotReported,
         }
     }
 }

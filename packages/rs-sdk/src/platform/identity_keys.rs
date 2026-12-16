@@ -182,6 +182,7 @@ mod derivation {
         KeyDerivationType,
     };
     use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
+    use dpp::util::ml_kem_768_ecdh_p384;
     use dpp::version::PlatformVersion;
     use dpp::ProtocolError;
     use futures::future::join_all;
@@ -192,6 +193,34 @@ mod derivation {
     use crate::platform::types::identity::PublicKeyHash;
     use crate::platform::Fetch;
     use crate::{Error, Sdk};
+
+    /// The path of the sender recovery secret of the identity at `identity_index` on `network`:
+    /// `m/9'/coin_type'/5'/8'/identity_index'`, every level hardened, the coin type 5 on
+    /// mainnet and 1 on every other network, as DIP-9 gives it. The secret is the 32-byte
+    /// private key at that path. It opens every key exchange the identity wrote, so it is as
+    /// sensitive as the seed, and no public key of the path is published.
+    ///
+    /// key-wallet defines the path (`DerivationPath::key_exchange_sender_recovery_path`, under
+    /// the identities feature's sub-feature
+    /// `dip9::FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_KEY_EXCHANGE_SENDER_RECOVERY`, 8): a
+    /// sub-feature of its own, so the secret is no identity key and no child of one, which a
+    /// wallet's export of an identity key slot would hand out. The wallet derives the secret
+    /// here, and a signer that holds the mnemonic answers for this path and no other.
+    /// [`Error::InvalidRequest`] for an identity index a hardened level cannot hold (2^31 or
+    /// more).
+    pub fn sender_recovery_path(
+        network: Network,
+        identity_index: u32,
+    ) -> Result<DerivationPath, Error> {
+        let index = ChildIndex::new(identity_index).map_err(|e| {
+            Error::InvalidRequest(format!(
+                "identity index {identity_index} has no sender recovery path: {e}"
+            ))
+        })?;
+        Ok(DerivationPath::key_exchange_sender_recovery_path(
+            network, index,
+        ))
+    }
 
     /// A private key derived from a wallet's seed and the data an identity holds for its key.
     pub struct DerivedIdentityKey {
@@ -437,6 +466,78 @@ mod derivation {
             }
         }
         Ok(found)
+    }
+
+    /// What [`decapsulate_with_seed_identity_key`] gives for a ciphertext.
+    pub enum SeedIdentityKeyDecapsulation {
+        /// The secret the ciphertext carries for the key.
+        Secret(Zeroizing<[u8; ml_kem_768_ecdh_p384::SHARED_SECRET_SIZE]>),
+        /// The seed does not derive the key: it is not an `ML_KEM_768_ECDH_P384` key, its key
+        /// id is 2^31 or more, or the identity registered it from another source. Not a fault
+        /// of the ciphertext.
+        NotHeld,
+        /// The ciphertext is not one, which no key changes.
+        InvalidCiphertext,
+    }
+
+    // The secret is not printed
+    impl std::fmt::Debug for SeedIdentityKeyDecapsulation {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(match self {
+                Self::Secret(_) => "Secret(..)",
+                Self::NotHeld => "NotHeld",
+                Self::InvalidCiphertext => "InvalidCiphertext",
+            })
+        }
+    }
+
+    /// `kem_ciphertext` decapsulated with the private key a wallet's seed derives for `key`, an
+    /// `ML_KEM_768_ECDH_P384` key of the identity at `identity_index`: the 112-byte private key
+    /// at the key's id in the hardened tree ([`derive_identity_key`]), checked to be `key`'s
+    /// (its public key data is the registered data, the rule
+    /// [`derive_identity_signing_keys`] holds keys to) before anything is decapsulated, since a
+    /// ciphertext made for another key decapsulates too, to a secret nobody holds.
+    ///
+    /// [`SeedIdentityKeyDecapsulation::NotHeld`] for a key the seed does not derive, and
+    /// [`SeedIdentityKeyDecapsulation::InvalidCiphertext`] for a ciphertext that is not one.
+    /// An identity index of 2^31 or more is refused as [`Error::InvalidRequest`]. The private
+    /// key is wiped before this returns.
+    pub fn decapsulate_with_seed_identity_key(
+        seed: &[u8; 64],
+        network: Network,
+        identity_index: u32,
+        key: &IdentityPublicKey,
+        kem_ciphertext: &[u8; ml_kem_768_ecdh_p384::CIPHERTEXT_SIZE],
+    ) -> Result<SeedIdentityKeyDecapsulation, Error> {
+        identity_key_path(
+            network,
+            KeyType::ML_KEM_768_ECDH_P384,
+            identity_index,
+            MASTER_KEY_ID,
+        )?;
+        if key.key_type() != KeyType::ML_KEM_768_ECDH_P384
+            || identity_key_path(network, key.key_type(), identity_index, key.id()).is_err()
+        {
+            return Ok(SeedIdentityKeyDecapsulation::NotHeld);
+        }
+        let derived = derive_identity_key(seed, network, key.key_type(), identity_index, key.id())?;
+        if derived.public_key_data != key.data().as_slice() {
+            return Ok(SeedIdentityKeyDecapsulation::NotHeld);
+        }
+        let private_key: &[u8; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE] =
+            derived.private_key.as_slice().try_into().map_err(|_| {
+                Error::Protocol(ProtocolError::Generic(format!(
+                    "an ML_KEM_768_ECDH_P384 private key is {} bytes, not {}",
+                    ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE,
+                    derived.private_key.len()
+                )))
+            })?;
+        Ok(
+            match ml_kem_768_ecdh_p384::decapsulate(kem_ciphertext, private_key) {
+                Ok(secret) => SeedIdentityKeyDecapsulation::Secret(secret),
+                Err(_) => SeedIdentityKeyDecapsulation::InvalidCiphertext,
+            },
+        )
     }
 
     /// The key types of the MASTER keys an identity a wallet's seed registered is looked up
@@ -887,6 +988,94 @@ mod tests {
                 .to_seed("")
         }
 
+        /// The seed's `ML_KEM_768_ECDH_P384` key opens what was encapsulated to it. A key the
+        /// seed does not derive there (registered at another key id, of another type, at a key
+        /// id of 2^31, or of an identity at another index) is not held; a ciphertext that is not
+        /// one is said to be; an identity index of 2^31 is refused.
+        #[test]
+        fn should_decapsulate_only_with_a_key_the_seed_derives() {
+            use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+            use dpp::identity::{IdentityPublicKey, KeyID, Purpose};
+            use dpp::util::ml_kem_768_ecdh_p384;
+
+            use crate::Error as SdkError;
+
+            let network = Network::Testnet;
+            let derived =
+                derive_identity_key(&seed(), network, KeyType::ML_KEM_768_ECDH_P384, 2, 4)
+                    .expect("derives");
+            let key = |key_type: KeyType, id: KeyID| -> IdentityPublicKey {
+                IdentityPublicKeyV0 {
+                    id,
+                    key_type,
+                    purpose: Purpose::DECRYPTION,
+                    security_level: SecurityLevel::MEDIUM,
+                    contract_bounds: None,
+                    read_only: false,
+                    data: derived.public_key_data.clone().into(),
+                    disabled_at: None,
+                }
+                .into()
+            };
+            let registered = key(KeyType::ML_KEM_768_ECDH_P384, 4);
+            let (ciphertext, secret) = ml_kem_768_ecdh_p384::encapsulate_deterministic(
+                &derived.public_key_data,
+                &[7; ml_kem_768_ecdh_p384::ENCAPSULATION_RANDOMNESS_SIZE],
+            )
+            .expect("encapsulates");
+            let ciphertext: [u8; ml_kem_768_ecdh_p384::CIPHERTEXT_SIZE] =
+                ciphertext.try_into().expect("a ciphertext");
+
+            match decapsulate_with_seed_identity_key(&seed(), network, 2, &registered, &ciphertext)
+                .expect("answered")
+            {
+                SeedIdentityKeyDecapsulation::Secret(opened) => assert_eq!(*opened, *secret),
+                other => panic!("the seed's key opens it: {other:?}"),
+            }
+            for (identity_index, not_held) in [
+                (2, key(KeyType::ML_KEM_768_ECDH_P384, 5)),
+                (2, key(KeyType::ML_DSA_65, 4)),
+                (2, key(KeyType::ML_KEM_768_ECDH_P384, 1 << 31)),
+                (3, registered.clone()),
+            ] {
+                assert!(
+                    matches!(
+                        decapsulate_with_seed_identity_key(
+                            &seed(),
+                            network,
+                            identity_index,
+                            &not_held,
+                            &ciphertext
+                        ),
+                        Ok(SeedIdentityKeyDecapsulation::NotHeld)
+                    ),
+                    "{:?} key {} of identity {identity_index}",
+                    not_held.key_type(),
+                    not_held.id()
+                );
+            }
+            assert!(matches!(
+                decapsulate_with_seed_identity_key(
+                    &seed(),
+                    network,
+                    2,
+                    &registered,
+                    &[0xFF; ml_kem_768_ecdh_p384::CIPHERTEXT_SIZE]
+                ),
+                Ok(SeedIdentityKeyDecapsulation::InvalidCiphertext)
+            ));
+            assert!(matches!(
+                decapsulate_with_seed_identity_key(
+                    &seed(),
+                    network,
+                    1 << 31,
+                    &registered,
+                    &ciphertext
+                ),
+                Err(SdkError::InvalidRequest(_))
+            ));
+        }
+
         /// The key key-wallet, dpp and the Rust wallet pin: testnet ML_DSA_65 at identity 1,
         /// key 2.
         #[test]
@@ -971,6 +1160,53 @@ mod tests {
             assert!(
                 derive_identity_key(&seed(), Network::Testnet, KeyType::ECDSA_SECP256K1, 0, 0)
                     .is_err()
+            );
+        }
+
+        /// The sender recovery secrets take the identities feature's sub-feature 8, which
+        /// key-wallet gives nothing (its identities sub-features are 0 to 7), at the identity's
+        /// index under it, every level hardened.
+        #[test]
+        fn should_put_the_sender_recovery_path_at_the_identities_sub_feature_8() {
+            use dpp::key_wallet::dip9::{
+                FEATURE_PURPOSE_ASSET_LOCK_SUBFEATURE_ADDRESS_TOPUP,
+                FEATURE_PURPOSE_ASSET_LOCK_SUBFEATURE_SHIELDED_ADDRESS_TOPUP,
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_APPLICATION_ENCRYPTION,
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_APPLICATION_SESSION_AUTHENTICATION,
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_AUTHENTICATION,
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_INVITATIONS,
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_KEY_EXCHANGE_SENDER_RECOVERY,
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_REGISTRATION,
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_TOPUP,
+            };
+            assert_eq!(
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_KEY_EXCHANGE_SENDER_RECOVERY,
+                8
+            );
+            let taken = [
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_AUTHENTICATION,
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_REGISTRATION,
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_TOPUP,
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_INVITATIONS,
+                FEATURE_PURPOSE_ASSET_LOCK_SUBFEATURE_ADDRESS_TOPUP,
+                FEATURE_PURPOSE_ASSET_LOCK_SUBFEATURE_SHIELDED_ADDRESS_TOPUP,
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_APPLICATION_SESSION_AUTHENTICATION,
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_APPLICATION_ENCRYPTION,
+            ];
+            assert_eq!(taken, [0, 1, 2, 3, 4, 5, 6, 7]);
+            assert!(!taken
+                .contains(&FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_KEY_EXCHANGE_SENDER_RECOVERY));
+            assert_eq!(
+                sender_recovery_path(Network::Testnet, 2)
+                    .expect("a path")
+                    .to_string(),
+                "m/9'/1'/5'/8'/2'"
+            );
+            assert_eq!(
+                sender_recovery_path(Network::Mainnet, 2)
+                    .expect("a path")
+                    .to_string(),
+                "m/9'/5'/5'/8'/2'"
             );
         }
 
