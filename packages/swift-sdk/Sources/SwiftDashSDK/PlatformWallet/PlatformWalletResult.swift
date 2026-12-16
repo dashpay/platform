@@ -1691,16 +1691,18 @@ public enum PlatformWalletError: LocalizedError {
         // Refused before anything is funded on a fresh create, but reported
         // under a resumed or already funded lock with that lock's class: say
         // nothing was sent only when the error's own class says so.
-        case .newIdentityClassicalDashPayKeys(_, _, let payment):
+        case .newIdentityClassicalDashPayKeys(let keyIds, let networkVersion, let payment):
+            let keys = keyIds.map { String($0) }.joined(separator: ", ")
+            let refusal = "A new identity no longer registers the classical DashPay keys \(keys) "
+                + "on a network with key exchanges (protocol version \(networkVersion))."
             guard case .notSent? = payment?.delivery else {
-                return "The network no longer takes the classical DashPay keys for a new identity."
+                return refusal
             }
-            return "The network no longer takes the classical DashPay keys for a new identity. "
-                + "Nothing was sent; create the identity again."
+            return refusal + " Nothing was sent; create the identity again."
         case .identityUpdateKeysAlreadyHeld(let identityId, let keyIds, _):
             let keys = keyIds.map { String($0) }.joined(separator: ", ")
-            return "Identity \(identityId) already holds the keys \(keys). "
-                + "Nothing was sent; plan the keys again."
+            return "The proposed keys \(keys) conflict with keys identity \(identityId) "
+                + "already holds. Nothing was sent; plan the keys again."
         case .insufficientIdentityCredits(let identityId, let required, let available, _):
             return "Identity \(identityId) has \(available) credits but \(required) are required."
         case .invitationKeysAlreadyRegistered(let identityId, _, _):

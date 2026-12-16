@@ -1207,7 +1207,8 @@ final class ErrorHandlingTests: XCTestCase {
         XCTAssertFalse(error.isRetryable)
         XCTAssertEqual(
             error.errorDescription,
-            "The network no longer takes the classical DashPay keys for a new identity. "
+            "A new identity no longer registers the classical DashPay keys 4, 5 "
+                + "on a network with key exchanges (protocol version 16). "
                 + "Nothing was sent; create the identity again."
         )
         guard case .unknown = PlatformWalletError(code: code, message: "not json") else {
@@ -1240,13 +1241,15 @@ final class ErrorHandlingTests: XCTestCase {
         XCTAssertFalse(description.contains("Nothing was sent"), description)
         XCTAssertEqual(
             description,
-            "The network no longer takes the classical DashPay keys for a new identity."
+            "A new identity no longer registers the classical DashPay keys 4, 5 "
+                + "on a network with key exchanges (protocol version 16)."
         )
     }
 
-    /// An identity update adding keys the identity already holds keeps its
-    /// own code (106), and the typed case carries the identity's base58 id
-    /// and the held key ids from the JSON detail, with Rust's class.
+    /// An identity update adding keys that conflict with keys the identity
+    /// already holds keeps its own code (106), and the typed case carries the
+    /// identity's base58 id and the conflicting proposed key ids from the
+    /// JSON detail, with Rust's class.
     func testShouldReportIdentityUpdateKeysAlreadyHeldWithTheIdentityAndKeyIds() {
         let code = PlatformWalletResultCode(
             ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_IDENTITY_UPDATE_KEYS_ALREADY_HELD
@@ -1269,7 +1272,8 @@ final class ErrorHandlingTests: XCTestCase {
         XCTAssertFalse(error.isRetryable)
         XCTAssertEqual(
             error.errorDescription,
-            "Identity \(identityId) already holds the keys 3, 4. Nothing was sent; plan the keys again."
+            "The proposed keys 3, 4 conflict with keys identity \(identityId) already holds. "
+                + "Nothing was sent; plan the keys again."
         )
         guard case .unknown = PlatformWalletError(code: code, message: "not json") else {
             return XCTFail("a malformed detail must degrade to unknown")
