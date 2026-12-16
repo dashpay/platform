@@ -852,8 +852,8 @@ mod tests {
                                     .and_then(Value::as_str)
                                     .unwrap_or_default()
                                     .to_string();
-                                // Answer background status probes triggered by active_version()
-                                // without consuming scripted broadcast/check_tx replies.
+                                // Answer the status/net_info calls active_version() makes before an
+                                // uncached broadcast without consuming scripted replies.
                                 if matches!(method.as_str(), "status" | "net_info") {
                                     return Json(json!({
                                         "jsonrpc": "2.0",

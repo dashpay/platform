@@ -8,7 +8,7 @@ mod tests {
     use crate::execution::validation::state_transition::state_transitions::shielded_common::compute_platform_sighash;
     use crate::execution::validation::state_transition::state_transitions::test_helpers::{
         create_dummy_serialized_action, get_proving_key, process_transition,
-        serialize_authorized_bundle_with_flags, setup_platform,
+        serialize_authorized_bundle_with_flags, setup_platform, setup_platform_at_protocol_version,
     };
     use crate::execution::validation::state_transition::state_transitions::tests::process_state_transitions;
     use crate::platform_types::platform::PlatformRef;
@@ -99,8 +99,14 @@ mod tests {
     /// Adds the identity and books its balance into system credits so the fixture
     /// starts balanced (the block-end sum-tree check then asserts conservation).
     fn add_identity_to_drive(platform: &mut TempPlatform<MockCoreRPCLike>, identity: &Identity) {
-        let platform_version = PlatformVersion::latest();
+        add_identity_to_drive_at_version(platform, identity, PlatformVersion::latest());
+    }
 
+    fn add_identity_to_drive_at_version(
+        platform: &mut TempPlatform<MockCoreRPCLike>,
+        identity: &Identity,
+        platform_version: &PlatformVersion,
+    ) {
         platform
             .drive
             .add_to_system_credits(identity.balance(), None, platform_version)
@@ -545,18 +551,19 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn should_admit_a_valid_shield_from_identity_after_a_failed_one_at_the_same_nonce() {
-        let platform_version = PlatformVersion::latest();
-        let mut platform = setup_platform();
-        let mut rng = StdRng::seed_from_u64(34);
+    async fn assert_admits_valid_shield_from_identity_after_failed_attempt(
+        mut platform: TempPlatform<MockCoreRPCLike>,
+        platform_version: &PlatformVersion,
+        seed: u8,
+    ) {
+        let mut rng = StdRng::seed_from_u64(u64::from(seed));
         let (identity, signer) = create_identity_with_transfer_key(
-            [34u8; 32],
+            [seed; 32],
             dash_to_credits!(1.0),
             &mut rng,
             platform_version,
         );
-        add_identity_to_drive(&mut platform, &identity);
+        add_identity_to_drive_at_version(&mut platform, &identity, platform_version);
 
         let invalid = create_signed_transition(
             &identity,
@@ -643,6 +650,28 @@ mod tests {
             "expected code 0 after cooldown, got errors: {:?}",
             after_cooldown.errors
         );
+    }
+
+    #[tokio::test]
+    async fn should_admit_a_valid_shield_from_identity_after_a_failed_one_at_the_same_nonce() {
+        assert_admits_valid_shield_from_identity_after_failed_attempt(
+            setup_platform(),
+            PlatformVersion::latest(),
+            34,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn should_admit_a_valid_shield_from_identity_after_a_failed_one_at_the_same_nonce_on_pv15(
+    ) {
+        let platform_version = PlatformVersion::get(15).expect("protocol version 15");
+        assert_admits_valid_shield_from_identity_after_failed_attempt(
+            setup_platform_at_protocol_version(15),
+            platform_version,
+            35,
+        )
+        .await;
     }
 
     #[tokio::test]
