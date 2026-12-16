@@ -23,6 +23,7 @@ use super::{
 use crate::{
     changeset::{PlatformAddressChangeSet, PlatformAddressSyncStartState},
     events::EventHandler,
+    wallet::platform_addresses::InputSelection,
 };
 
 const MNEMONIC: &str =
@@ -553,6 +554,40 @@ async fn should_build_a_signer_for_its_addresses_from_its_own_seed_only() {
             .unwrap();
     }
     assert!(!signer.can_sign_with(&PlatformAddress::P2pqkh([9; 32])));
+}
+
+/// A spend needs the seed only when it may take from a `P2pqkh` address the wallet holds: a
+/// named one, or any of the account when the wallet chooses the inputs.
+#[tokio::test]
+async fn should_say_which_spends_may_take_from_its_addresses() {
+    let (wallet, _persister) = registered_wallet().await;
+    let platform = wallet.platform();
+    let own = platform.p2pqkh_addresses()[3].address();
+    let foreign = PlatformAddress::P2pqkh([9; 32]);
+    let classical = PlatformAddress::P2pkh([9; 20]);
+
+    for (inputs, may_spend) in [
+        (vec![own], true),
+        (vec![classical, own], true),
+        (vec![classical], false),
+        (vec![foreign], false),
+        (vec![], false),
+    ] {
+        let explicit = InputSelection::Explicit(inputs.iter().map(|a| (*a, 1)).collect());
+        let with_nonces =
+            InputSelection::ExplicitWithNonces(inputs.iter().map(|a| (*a, (1, 1))).collect());
+        for selection in [explicit, with_nonces] {
+            assert_eq!(
+                platform.may_spend_p2pqkh(0, &selection),
+                may_spend,
+                "{inputs:?}"
+            );
+        }
+    }
+    for chosen in [InputSelection::Auto, InputSelection::AutoForAmount(1)] {
+        assert!(platform.may_spend_p2pqkh(0, &chosen));
+        assert!(!platform.may_spend_p2pqkh(1, &chosen), "another account");
+    }
 }
 
 #[tokio::test]

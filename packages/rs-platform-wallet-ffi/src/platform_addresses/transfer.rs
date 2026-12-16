@@ -4,13 +4,15 @@ use std::collections::BTreeMap;
 
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
+use platform_wallet::wallet::platform_addresses::{InputSelection, WithP2pqkhSigner};
 
 use crate::check_ptr;
 use crate::error::*;
 use crate::handle::*;
+use crate::identity_keys_from_mnemonic::resolve_seed_from_resolver;
 use crate::platform_address_types::*;
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
-use rs_sdk_ffi::{SignerHandle, VTableSigner};
+use rs_sdk_ffi::{MnemonicResolverHandle, SignerHandle, VTableSigner};
 
 use super::parse_input_selection;
 use crate::runtime::{block_on_worker, ensure_not_on_runtime};
@@ -52,15 +54,20 @@ pub unsafe extern "C" fn platform_address_wallet_transfer(
     transfer(
         handle,
         account_index,
-        input_type,
-        explicit_inputs,
-        explicit_inputs_count,
-        nonce_inputs,
-        nonce_inputs_count,
+        || {
+            parse_input_selection(
+                input_type,
+                explicit_inputs,
+                explicit_inputs_count,
+                nonce_inputs,
+                nonce_inputs_count,
+            )
+        },
         || parse_outputs(outputs, outputs_count).map_err(PlatformWalletFFIResult::from),
         fee_strategy,
         fee_strategy_count,
         signer_address_handle,
+        None,
         out_changeset,
     )
 }
@@ -77,8 +84,9 @@ pub unsafe extern "C" fn platform_address_wallet_transfer(
 /// credited is the wallet's and the protocol's decision: from protocol
 /// version 16 a P2PKH or P2SH output is refused with consensus error 10830.
 ///
-/// The inputs are spent as on [`platform_address_wallet_transfer`]:
-/// signing for a P2PQKH input is not supported yet.
+/// The inputs are spent as on [`platform_address_wallet_transfer`]: from
+/// P2PKH addresses only. To spend from the wallet's own P2PQKH addresses use
+/// [`platform_address_wallet_transfer_typed_with_mnemonic_resolver`].
 ///
 /// Free result with `platform_address_wallet_free_changeset`.
 ///
@@ -109,37 +117,135 @@ pub unsafe extern "C" fn platform_address_wallet_transfer_typed(
     transfer(
         handle,
         account_index,
-        input_type,
-        explicit_inputs,
-        explicit_inputs_count,
-        nonce_inputs,
-        nonce_inputs_count,
+        || {
+            parse_input_selection(
+                input_type,
+                explicit_inputs,
+                explicit_inputs_count,
+                nonce_inputs,
+                nonce_inputs_count,
+            )
+        },
         || parse_destination_credits(outputs, outputs_count).map_err(PlatformWalletFFIResult::from),
         fee_strategy,
         fee_strategy_count,
         signer_address_handle,
+        None,
         out_changeset,
     )
 }
 
-/// Body of the transfer exports; `decode_outputs` marshals the export's
-/// outputs into the map the wallet takes.
+/// Transfer credits between platform addresses, spending from the wallet's
+/// own P2PQKH addresses as well as its P2PKH ones.
+///
+/// Identical to [`platform_address_wallet_transfer_typed`] except for the
+/// inputs: they are typed as the outputs are, and it signs for both kinds.
+/// `signer_address_handle` signs for P2PKH addresses as there. The P2PQKH addresses the wallet holds are signed for
+/// in Rust, with keys derived from the wallet's seed, which is read through
+/// `mnemonic_resolver_handle` for this call and wiped after it.
+///
+/// `input_type` says where the credits come from:
+/// - `Auto`: the wallet chooses among the account's addresses of both kinds.
+///   It asks Platform for the balance of each of them by name, the unused
+///   ones included. While the network is below protocol version 16, which
+///   has no P2PQKH addresses, it chooses among the P2PKH ones alone.
+/// - `Explicit`: from the `explicit_inputs_count` addresses in
+///   `explicit_inputs`, taking `credits` from each; the nonces are fetched.
+///   The credits taken must add up to the credits of the outputs. No
+///   network below protocol version 16 accepts a P2PQKH input.
+/// - `ExplicitWithNonces` is refused with `ErrorInvalidParameter`.
+///
+/// The mnemonic is read only when the transfer may spend from a P2PQKH
+/// address the wallet holds: one is named in `explicit_inputs`, or under
+/// `Auto` the account has any. Otherwise the resolver is not asked, and the
+/// call behaves as [`platform_address_wallet_transfer_typed`]. That is so for
+/// every transfer on a host that does not store P2PQKH addresses, where the
+/// wallet holds none.
+///
+/// Fails with nothing sent:
+/// - before the network is asked anything, when the mnemonic cannot be read
+///   (`payment_delivery` is then `Unknown`, as for every failure at this
+///   boundary) or is not this wallet's (`NotSent`);
+/// - once the nonces are fetched, when `explicit_inputs` names an address
+///   that neither the wallet's seed nor `signer_address_handle` signs for.
+///   `payment_delivery` is then `MaybeSent`, the class the wallet gives a
+///   signing error it cannot tell from a later one. Name only addresses the
+///   wallet lists.
+///
+/// Both handles stay the caller's: this function destroys neither. Free
+/// result with `platform_address_wallet_free_changeset`.
 ///
 /// # Safety
-/// As [`platform_address_wallet_transfer`].
+/// - `explicit_inputs` must point to `explicit_inputs_count` valid
+///   [`PlatformAddressDestinationCreditFFI`] values (or be null when the
+///   count is 0), each address's bytes readable for its length for the
+///   duration of the call.
+/// - `mnemonic_resolver_handle` must come from
+///   `dash_sdk_mnemonic_resolver_create` and stay valid for the duration of
+///   the call.
+/// - The outputs, fee strategy, signer and `out_changeset` follow
+///   [`platform_address_wallet_transfer_typed`].
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_address_wallet_transfer_typed_with_mnemonic_resolver(
+    handle: Handle,
+    account_index: u32,
+    input_type: InputSelectionType,
+    explicit_inputs: *const PlatformAddressDestinationCreditFFI,
+    explicit_inputs_count: usize,
+    outputs: *const PlatformAddressDestinationCreditFFI,
+    outputs_count: usize,
+    fee_strategy: *const FeeStrategyStepFFI,
+    fee_strategy_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out_changeset);
+    *out_changeset = PlatformAddressChangeSetFFI::empty();
+    check_ptr!(mnemonic_resolver_handle);
+    transfer(
+        handle,
+        account_index,
+        || match input_type {
+            InputSelectionType::Auto => Ok(InputSelection::Auto),
+            InputSelectionType::Explicit => {
+                parse_typed_explicit_inputs(explicit_inputs, explicit_inputs_count)
+                    .map(InputSelection::Explicit)
+                    .map_err(PlatformWalletFFIResult::from)
+            }
+            InputSelectionType::ExplicitWithNonces => Err(PlatformWalletFFIResult::err(
+                PlatformWalletFFIResultCode::ErrorInvalidParameter,
+                "this transfer fetches the nonces of its inputs: use Explicit or Auto",
+            )),
+        },
+        || parse_destination_credits(outputs, outputs_count).map_err(PlatformWalletFFIResult::from),
+        fee_strategy,
+        fee_strategy_count,
+        signer_address_handle,
+        Some(mnemonic_resolver_handle),
+        out_changeset,
+    )
+}
+
+/// Body of the transfer exports; `decode_inputs` and `decode_outputs` marshal
+/// the export's inputs and outputs into what the wallet takes. With a
+/// `mnemonic_resolver_handle` the transfer also signs for the `P2pqkh`
+/// addresses the wallet holds.
+///
+/// # Safety
+/// As [`platform_address_wallet_transfer`], and a `mnemonic_resolver_handle`
+/// as on [`platform_address_wallet_transfer_typed_with_mnemonic_resolver`].
 #[allow(clippy::too_many_arguments)]
 unsafe fn transfer(
     handle: Handle,
     account_index: u32,
-    input_type: InputSelectionType,
-    explicit_inputs: *const ExplicitInputFFI,
-    explicit_inputs_count: usize,
-    nonce_inputs: *const ExplicitInputWithNonceFFI,
-    nonce_inputs_count: usize,
+    decode_inputs: impl FnOnce() -> Result<InputSelection, PlatformWalletFFIResult>,
     decode_outputs: impl FnOnce() -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletFFIResult>,
     fee_strategy: *const FeeStrategyStepFFI,
     fee_strategy_count: usize,
     signer_address_handle: *mut SignerHandle,
+    mnemonic_resolver_handle: Option<*mut MnemonicResolverHandle>,
     out_changeset: *mut PlatformAddressChangeSetFFI,
 ) -> PlatformWalletFFIResult {
     check_ptr!(out_changeset);
@@ -158,13 +264,7 @@ unsafe fn transfer(
 
     let output_map = unwrap_result_or_return!(decode_outputs());
 
-    let input_selection = unwrap_result_or_return!(parse_input_selection(
-        input_type,
-        explicit_inputs,
-        explicit_inputs_count,
-        nonce_inputs,
-        nonce_inputs_count,
-    ));
+    let input_selection = unwrap_result_or_return!(decode_inputs());
 
     let fee = parse_fee_strategy(fee_strategy, fee_strategy_count);
 
@@ -179,9 +279,33 @@ unsafe fn transfer(
     // guarantees the handle outlives this synchronously-awaited call.
     let option = PLATFORM_ADDRESS_WALLET_STORAGE.with_item(handle, |wallet| wallet.clone());
     let wallet = unwrap_option_or_return!(option);
+
+    // A transfer that can spend no `P2pqkh` address of the wallet needs no
+    // seed: the host's keychain is left alone.
+    let seed = match mnemonic_resolver_handle {
+        Some(resolver) if wallet.may_spend_p2pqkh(account_index, &input_selection) => Some(
+            unwrap_result_or_return!(resolve_seed_from_resolver(resolver, &wallet.wallet_id())),
+        ),
+        _ => None,
+    };
     let signer_addr = signer_address_handle as usize;
     let result = block_on_worker(async move {
         let address_signer: &VTableSigner = unsafe { &*(signer_addr as *const VTableSigner) };
+        let Some(seed) = seed else {
+            return wallet
+                .transfer(
+                    account_index,
+                    input_selection,
+                    output_map,
+                    fee,
+                    None, // platform_version -> wallet SDK version
+                    address_signer,
+                )
+                .await;
+        };
+        let p2pqkh = wallet.p2pqkh_signer(&seed).await?;
+        // The signer holds its own copy, wiped when it is dropped.
+        drop(seed);
         wallet
             .transfer(
                 account_index,
@@ -189,7 +313,10 @@ unsafe fn transfer(
                 output_map,
                 fee,
                 None, // platform_version -> wallet SDK version
-                address_signer,
+                &WithP2pqkhSigner {
+                    p2pqkh: &p2pqkh,
+                    other: address_signer,
+                },
             )
             .await
     });
@@ -201,8 +328,17 @@ unsafe fn transfer(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::persistence::FFIPersister;
     use crate::runtime::runtime;
-    use std::ffi::CStr;
+    use crate::test_fixtures::{mock_manager_over, noop_persister, p2pqkh_storing_persister};
+    use dash_sdk::query_types::{AddressInfo, AddressInfos};
+    use platform_wallet::seed_for_mnemonic;
+    use platform_wallet::test_support::TEST_PLATFORM_WALLET_MNEMONIC;
+    use platform_wallet::wallet::platform_addresses::PlatformAddressWallet;
+    use std::collections::BTreeSet;
+    use std::ffi::{c_char, c_void, CStr};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
 
     fn message(result: &PlatformWalletFFIResult) -> String {
         assert!(!result.message.is_null(), "a failure carries a message");
@@ -360,6 +496,418 @@ mod tests {
             );
             assert!(changeset.updated.is_null());
             assert_eq!(changeset.updated_count, 0);
+        }
+    }
+
+    /// A wallet of the test mnemonic over `sdk`, on a host that stores its
+    /// `P2pqkh` addresses or on one that does not.
+    fn wallet_over(sdk: dash_sdk::Sdk, persister: FFIPersister) -> PlatformAddressWallet {
+        let manager = mock_manager_over(sdk, persister);
+        let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "").expect("the seed");
+        runtime()
+            .block_on(manager.create_wallet_from_seed_bytes(
+                dashcore::Network::Testnet,
+                &seed,
+                key_wallet::wallet::initialization::WalletAccountCreationOptions::Default,
+                Some(0),
+            ))
+            .expect("create wallet")
+            .platform()
+            .clone()
+    }
+
+    fn mock_sdk() -> dash_sdk::Sdk {
+        dash_sdk::SdkBuilder::new_mock()
+            .with_network(dashcore::Network::Testnet)
+            .build()
+            .expect("mock sdk")
+    }
+
+    const FUNDED: Credits = 50_000_000_000;
+
+    /// `sdk` answers a request for exactly the addresses in `balances` with
+    /// the balance of each.
+    fn expect_balances(sdk: &dash_sdk::Sdk, balances: &[(PlatformAddress, Credits)]) {
+        let answer: AddressInfos = balances
+            .iter()
+            .map(|(address, balance)| {
+                let info = AddressInfo {
+                    address: *address,
+                    nonce: 4,
+                    balance: *balance,
+                };
+                (*address, Some(info))
+            })
+            .collect();
+        let mut sdk = sdk.clone();
+        runtime().block_on(async {
+            sdk.mock()
+                .expect_fetch_many::<PlatformAddress, AddressInfo, _, AddressInfos>(
+                    balances
+                        .iter()
+                        .map(|(address, _)| *address)
+                        .collect::<BTreeSet<_>>(),
+                    Some(answer),
+                )
+                .await
+                .expect("the expectation is taken");
+        });
+    }
+
+    /// A host signer that records what it is asked to sign for, answers every
+    /// request with 65 bytes, and says it holds no key: a transfer whose
+    /// inputs the wallet chooses then leaves the `P2pkh` addresses out.
+    #[derive(Default)]
+    struct HostSigner {
+        asked: Mutex<Vec<Vec<u8>>>,
+    }
+
+    impl HostSigner {
+        fn handle(&self) -> *mut SignerHandle {
+            unsafe extern "C" fn sign(
+                signer: *const c_void,
+                pubkey: *const u8,
+                pubkey_len: usize,
+                _key_type: u8,
+                _data: *const u8,
+                _data_len: usize,
+                completion_ctx: *mut c_void,
+                completion: rs_sdk_ffi::SignCompletionCallback,
+            ) {
+                let asked = std::slice::from_raw_parts(pubkey, pubkey_len).to_vec();
+                (*(signer as *const HostSigner))
+                    .asked
+                    .lock()
+                    .expect("not poisoned")
+                    .push(asked);
+                let signature = [7u8; 65];
+                completion(
+                    completion_ctx,
+                    signature.as_ptr(),
+                    signature.len(),
+                    0,
+                    std::ptr::null(),
+                );
+            }
+            unsafe extern "C" fn can_sign(
+                _signer: *const c_void,
+                _pubkey: *const u8,
+                _pubkey_len: usize,
+                _key_type: u8,
+            ) -> bool {
+                false
+            }
+            unsafe {
+                rs_sdk_ffi::dash_sdk_signer_create_with_ctx(
+                    self as *const Self as *mut c_void,
+                    sign,
+                    can_sign,
+                    None,
+                )
+            }
+        }
+
+        fn asked(&self) -> Vec<Vec<u8>> {
+            self.asked.lock().expect("not poisoned").clone()
+        }
+    }
+
+    /// A resolver that counts its calls and answers with `phrase`, or with
+    /// `NOT_FOUND` when there is none.
+    struct CountingResolver {
+        asked: AtomicUsize,
+        phrase: Option<&'static str>,
+    }
+
+    impl CountingResolver {
+        fn new(phrase: Option<&'static str>) -> Self {
+            Self {
+                asked: AtomicUsize::new(0),
+                phrase,
+            }
+        }
+
+        fn handle(&self) -> *mut MnemonicResolverHandle {
+            unsafe extern "C" fn resolve(
+                ctx: *const c_void,
+                _wallet_id_bytes: *const u8,
+                out_buf: *mut c_char,
+                out_capacity: usize,
+                out_len: *mut usize,
+            ) -> i32 {
+                let resolver = &*(ctx as *const CountingResolver);
+                resolver.asked.fetch_add(1, Ordering::SeqCst);
+                let Some(phrase) = resolver.phrase else {
+                    return rs_sdk_ffi::mnemonic_resolver_result::NOT_FOUND;
+                };
+                assert!(phrase.len() < out_capacity);
+                std::ptr::copy_nonoverlapping(
+                    phrase.as_ptr() as *const c_char,
+                    out_buf,
+                    phrase.len(),
+                );
+                *out_buf.add(phrase.len()) = 0;
+                *out_len = phrase.len();
+                rs_sdk_ffi::mnemonic_resolver_result::SUCCESS
+            }
+            unsafe extern "C" fn destroy(_ctx: *mut c_void) {}
+            unsafe {
+                rs_sdk_ffi::dash_sdk_mnemonic_resolver_create(
+                    self as *const Self as *mut c_void,
+                    resolve,
+                    destroy,
+                )
+            }
+        }
+
+        fn asked(&self) -> usize {
+            self.asked.load(Ordering::SeqCst)
+        }
+    }
+
+    /// The call with the mnemonic resolver: `inputs` each give the credits of
+    /// one output, or the wallet chooses them when `inputs` is `None`.
+    fn transfer_with_resolver(
+        wallet: &PlatformAddressWallet,
+        inputs: Option<&[PlatformAddress]>,
+        signer: &HostSigner,
+        resolver: &CountingResolver,
+    ) -> PlatformWalletFFIResult {
+        let credits = 1_000_000;
+        let input_bytes: Vec<Vec<u8>> = inputs
+            .unwrap_or_default()
+            .iter()
+            .map(PlatformAddress::to_bytes)
+            .collect();
+        let typed_inputs: Vec<_> = input_bytes.iter().map(|bytes| output(bytes)).collect();
+        let destination = PlatformAddress::P2pqkh([0x33; 32]).to_bytes();
+        let mut paid = output(&destination);
+        paid.credits = credits * typed_inputs.len().max(1) as u64;
+
+        let handle = PLATFORM_ADDRESS_WALLET_STORAGE.insert(wallet.clone());
+        let signer_handle = signer.handle();
+        let resolver_handle = resolver.handle();
+        let mut changeset = PlatformAddressChangeSetFFI {
+            updated: std::ptr::NonNull::dangling().as_ptr(),
+            updated_count: 7,
+        };
+        let result = unsafe {
+            platform_address_wallet_transfer_typed_with_mnemonic_resolver(
+                handle,
+                0,
+                match inputs {
+                    Some(_) => InputSelectionType::Explicit,
+                    None => InputSelectionType::Auto,
+                },
+                typed_inputs.as_ptr(),
+                typed_inputs.len(),
+                &paid,
+                1,
+                std::ptr::null(),
+                0,
+                signer_handle,
+                resolver_handle,
+                &mut changeset,
+            )
+        };
+        PLATFORM_ADDRESS_WALLET_STORAGE.remove(handle);
+        unsafe {
+            rs_sdk_ffi::dash_sdk_signer_destroy(signer_handle);
+            rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver_handle);
+        }
+        assert!(changeset.updated.is_null());
+        assert_eq!(changeset.updated_count, 0);
+        result
+    }
+
+    /// The mock SDK answers the nonce lookup and no broadcast, so a transfer
+    /// that was signed for every input fails at the broadcast.
+    fn assert_signed_and_broadcast(result: &PlatformWalletFFIResult) {
+        let message = message(result);
+        assert!(
+            message.contains("BroadcastStateTransitionRequest"),
+            "{message}"
+        );
+    }
+
+    /// A transfer from addresses of both kinds: the seed behind the resolver
+    /// signs for the wallet's `P2pqkh` address, the host signer for the
+    /// `P2pkh` one and for nothing else.
+    #[test]
+    fn should_sign_for_its_p2pqkh_input_from_the_seed_and_for_the_other_through_the_host() {
+        let sdk = mock_sdk();
+        let wallet = wallet_over(sdk.clone(), p2pqkh_storing_persister());
+        let own = wallet.p2pqkh_addresses()[2].address();
+        let classical = PlatformAddress::P2pkh([0x11; 20]);
+        expect_balances(&sdk, &[(classical, FUNDED), (own, FUNDED)]);
+
+        let signer = HostSigner::default();
+        let resolver = CountingResolver::new(Some(TEST_PLATFORM_WALLET_MNEMONIC));
+        let result = transfer_with_resolver(&wallet, Some(&[own, classical]), &signer, &resolver);
+        assert_signed_and_broadcast(&result);
+        assert_eq!(resolver.asked(), 1);
+        assert_eq!(signer.asked(), vec![vec![0x11; 20]]);
+    }
+
+    /// With the inputs left to the wallet, its `P2pqkh` addresses are
+    /// candidates: the funded one is found, spent from and signed for.
+    #[test]
+    fn should_spend_a_funded_p2pqkh_address_when_the_wallet_chooses_the_inputs() {
+        let sdk = mock_sdk();
+        let wallet = wallet_over(sdk.clone(), p2pqkh_storing_persister());
+        let balances: Vec<(PlatformAddress, Credits)> = wallet
+            .p2pqkh_addresses()
+            .iter()
+            .enumerate()
+            .map(|(index, record)| (record.address(), if index == 5 { FUNDED } else { 0 }))
+            .collect();
+        expect_balances(&sdk, &balances);
+        expect_balances(&sdk, &balances[5..6]);
+
+        let signer = HostSigner::default();
+        let resolver = CountingResolver::new(Some(TEST_PLATFORM_WALLET_MNEMONIC));
+        let result = transfer_with_resolver(&wallet, None, &signer, &resolver);
+        assert_signed_and_broadcast(&result);
+        assert_eq!(resolver.asked(), 1);
+        assert!(signer.asked().is_empty());
+    }
+
+    /// The host's keychain is left alone when no `P2pqkh` address of the
+    /// wallet can be spent from: only a `P2pkh` address is named, or the host
+    /// stores no `P2pqkh` addresses and the wallet holds none. The transfer
+    /// then goes as without a resolver.
+    #[test]
+    fn should_read_no_mnemonic_for_a_transfer_that_spends_no_p2pqkh_address() {
+        let classical = PlatformAddress::P2pkh([0x11; 20]);
+        for persister in [p2pqkh_storing_persister(), noop_persister()] {
+            let sdk = mock_sdk();
+            let wallet = wallet_over(sdk.clone(), persister);
+            expect_balances(&sdk, &[(classical, FUNDED)]);
+            let signer = HostSigner::default();
+            let resolver = CountingResolver::new(None);
+            let result = transfer_with_resolver(&wallet, Some(&[classical]), &signer, &resolver);
+            assert_signed_and_broadcast(&result);
+            assert_eq!(resolver.asked(), 0);
+            assert_eq!(signer.asked(), vec![vec![0x11; 20]]);
+        }
+
+        let wallet = wallet_over(mock_sdk(), noop_persister());
+        let resolver = CountingResolver::new(None);
+        let result = transfer_with_resolver(&wallet, None, &HostSigner::default(), &resolver);
+        assert!(message(&result).contains("GetAddressesInfosRequest"));
+        assert_eq!(resolver.asked(), 0);
+    }
+
+    /// A `P2pqkh` input the wallet does not hold has no signer: no mnemonic
+    /// is read for it, the host is not asked to sign, and nothing is sent.
+    #[test]
+    fn should_not_spend_a_p2pqkh_address_the_wallet_does_not_hold() {
+        let foreign = PlatformAddress::P2pqkh([0x22; 32]);
+        let sdk = mock_sdk();
+        let wallet = wallet_over(sdk.clone(), p2pqkh_storing_persister());
+        expect_balances(&sdk, &[(foreign, FUNDED)]);
+
+        let signer = HostSigner::default();
+        let resolver = CountingResolver::new(Some(TEST_PLATFORM_WALLET_MNEMONIC));
+        let result = transfer_with_resolver(&wallet, Some(&[foreign]), &signer, &resolver);
+        assert_ne!(result.code, PlatformWalletFFIResultCode::Success);
+        assert!(!message(&result).contains("BroadcastStateTransitionRequest"));
+        assert_eq!(resolver.asked(), 0);
+        assert!(signer.asked().is_empty());
+    }
+
+    /// A mnemonic the host cannot give, and one of another wallet, stop the
+    /// transfer before the network is asked anything.
+    #[test]
+    fn should_refuse_a_missing_mnemonic_and_one_of_another_wallet() {
+        const OTHER: &str = "legal winner thank year wave sausage worth useful legal winner \
+                             thank yellow";
+        let wallet = wallet_over(mock_sdk(), p2pqkh_storing_persister());
+        let own = wallet.p2pqkh_addresses()[0].address();
+        for (phrase, delivery) in [
+            (None, PlatformWalletFFIPaymentDelivery::Unknown),
+            (Some(OTHER), PlatformWalletFFIPaymentDelivery::NotSent),
+        ] {
+            let signer = HostSigner::default();
+            let resolver = CountingResolver::new(phrase);
+            let result = transfer_with_resolver(&wallet, Some(&[own]), &signer, &resolver);
+            assert_ne!(result.code, PlatformWalletFFIResultCode::Success);
+            assert_eq!(result.payment_delivery, delivery);
+            assert!(!message(&result).contains("GetAddressesInfosRequest"));
+            assert_eq!(resolver.asked(), 1);
+            assert!(signer.asked().is_empty());
+        }
+    }
+
+    /// Malformed arguments are refused before the mnemonic is read.
+    #[test]
+    fn should_refuse_malformed_arguments_before_the_mnemonic_is_read() {
+        let wallet = wallet_over(mock_sdk(), p2pqkh_storing_persister());
+        let own = wallet.p2pqkh_addresses()[0].address().to_bytes();
+        let handle = PLATFORM_ADDRESS_WALLET_STORAGE.insert(wallet);
+        let host = HostSigner::default();
+        let signer = host.handle();
+        let counting = CountingResolver::new(Some(TEST_PLATFORM_WALLET_MNEMONIC));
+        let resolver = counting.handle();
+        let destination = PlatformAddress::P2pqkh([0x33; 32]).to_bytes();
+        let paid = output(&destination);
+        let call = |input_type,
+                    inputs: &[PlatformAddressDestinationCreditFFI],
+                    resolver: *mut MnemonicResolverHandle| {
+            let mut changeset = PlatformAddressChangeSetFFI::empty();
+            unsafe {
+                platform_address_wallet_transfer_typed_with_mnemonic_resolver(
+                    handle,
+                    0,
+                    input_type,
+                    inputs.as_ptr(),
+                    inputs.len(),
+                    &paid,
+                    1,
+                    std::ptr::null(),
+                    0,
+                    signer,
+                    resolver,
+                    &mut changeset,
+                )
+            }
+        };
+
+        for (inputs, refusal) in [
+            (
+                vec![output(&own[..own.len() - 1])],
+                "input 0: invalid platform address",
+            ),
+            (vec![output(&own), output(&own)], "Duplicate input address"),
+        ] {
+            let result = call(InputSelectionType::Explicit, &inputs, resolver);
+            assert_eq!(
+                result.code,
+                PlatformWalletFFIResultCode::ErrorInvalidParameter
+            );
+            assert!(
+                message(&result).starts_with(refusal),
+                "{}",
+                message(&result)
+            );
+        }
+        let result = call(
+            InputSelectionType::ExplicitWithNonces,
+            &[output(&own)],
+            resolver,
+        );
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorInvalidParameter
+        );
+        let result = call(InputSelectionType::Auto, &[], std::ptr::null_mut());
+        assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
+        assert_eq!(counting.asked(), 0);
+
+        PLATFORM_ADDRESS_WALLET_STORAGE.remove(handle);
+        unsafe {
+            rs_sdk_ffi::dash_sdk_signer_destroy(signer);
+            rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver);
         }
     }
 }

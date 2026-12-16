@@ -17,7 +17,9 @@ use super::derivation::{
 use super::signer::P2pqkhSeedSigner;
 use crate::changeset::{Merge, PlatformAddressChangeSet};
 use crate::error::PlatformWalletError;
-use crate::wallet::platform_addresses::{address_lookup_batches, PlatformAddressWallet};
+use crate::wallet::platform_addresses::{
+    address_lookup_batches, InputSelection, PlatformAddressWallet,
+};
 
 impl PlatformAddressWallet {
     /// Every `P2pqkh` address the wallet holds, by account, key type and index, with what
@@ -368,6 +370,25 @@ impl PlatformAddressWallet {
             }
         }
         Ok(())
+    }
+
+    /// Whether a spend from `account_index` with `inputs` may spend from a `P2pqkh` address the
+    /// wallet holds, and so needs the wallet's seed ([`Self::p2pqkh_signer`]): one of the named
+    /// inputs is such an address, or the wallet chooses the inputs and the account has one.
+    ///
+    /// Reads the wallet's memory. It does not say that such an address is funded, nor that the
+    /// network has the address type yet.
+    pub fn may_spend_p2pqkh(&self, account_index: u32, inputs: &InputSelection) -> bool {
+        let book = self.p2pqkh_book();
+        match inputs {
+            InputSelection::Explicit(inputs) => inputs.keys().any(|input| book.contains(input)),
+            InputSelection::ExplicitWithNonces(inputs) => {
+                inputs.keys().any(|input| book.contains(input))
+            }
+            InputSelection::Auto | InputSelection::AutoForAmount(_) => book
+                .records()
+                .any(|record| record.slot.branch.account_index == account_index),
+        }
     }
 
     /// A signer for the `P2pqkh` addresses the wallet holds now, with keys derived from its
