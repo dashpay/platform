@@ -143,7 +143,9 @@ impl StateTransitionSignerAwareActionTransformer for BatchTransition {
     }
 }
 
-/// A block uses the input's form. Legacy admission and replay keep their original charge points.
+/// A block passes its input's form. The split form charges each shielded document payment
+/// before contract resolution; the legacy form, CheckTx admission included, charges it on
+/// entry to per-document processing.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::execution::validation::state_transition) fn transform_batch_into_action<
     C: CoreRPCLike,

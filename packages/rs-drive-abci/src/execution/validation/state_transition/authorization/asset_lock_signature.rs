@@ -88,9 +88,10 @@ impl<'a> AssetLockTransitionRef<'a> {
 pub trait AssetLockSignatureAuthorization {
     /// Valid, or the refusal without a fee of a signature over `signable_bytes_hash` that does
     /// not verify with the key whose hash is `public_key_hash`: the key of the asset lock output
-    /// that execution read. `signable_bytes_hash` is the hash execution computed of the
-    /// signable bytes of the transition it reads, so the signature authorizes that transition
-    /// and nothing else.
+    /// that execution read. `executed` is the execution input's witness-free transition; a
+    /// difference against the bound transition returns `CorruptedCodeExecution`.
+    /// `signable_bytes_hash` is the hash execution computed of the signable bytes of the
+    /// transition it reads, so the signature authorizes that transition and nothing else.
     fn authorize_asset_lock_signature(
         &self,
         executed: AssetLockTransitionRef<'_>,

@@ -303,8 +303,9 @@ impl BatchTransitionTransformerV0 for BatchTransition {
         for transition in self.transitions_iter() {
             match transition {
                 BatchedTransitionRef::Document(document_transition) => {
-                    // Split authorization already verified every payment, including those
-                    // refused before a contract or document type can be resolved.
+                    // Authorization verified every payment. Charged before contract lookup so a
+                    // paid refusal decided before the action is built (the moderation gate)
+                    // pays for it; a refusal without an action discards it.
                     if form == TransitionForm::Split {
                         charge_document_payment(
                             document_transition,
@@ -763,7 +764,7 @@ impl BatchTransitionInternalTransformerV0 for BatchTransition {
             let document_transition_actions_validation_result = document_transitions
                 .iter()
                 .map(|transition| {
-                    // Legacy forms still charge only on entry to per-document processing.
+                    // The legacy form charges only on entry to per-document processing.
                     // Both generations run the same preamble before any metered work.
                     if form == TransitionForm::Legacy {
                         charge_document_payment(transition, execution_context, platform_version)?;
