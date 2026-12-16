@@ -22,7 +22,7 @@ use dpp::state_transition::identity_create_transition::accessors::IdentityCreate
 use dpp::state_transition::identity_update_transition::accessors::IdentityUpdateTransitionAccessorsV0;
 use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Setters;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
-use dpp::state_transition::split_form::SplitStateTransitionV0;
+use dpp::state_transition::split_form::{DeclaredWitnessBytes, SplitStateTransitionV0};
 use dpp::state_transition::StateTransition;
 use dpp::util::hash::hash_double;
 use dpp::version::PlatformVersion;
@@ -37,6 +37,8 @@ enum ExecutionForm {
     Split {
         signed_part: Vec<u8>,
         transaction_len: usize,
+        /// Lengths fixed by the declarations before resolving the signing key.
+        declared_witness_bytes: DeclaredWitnessBytes,
     },
 }
 
@@ -273,6 +275,7 @@ impl ExecutionInput {
             form: ExecutionForm::Split {
                 signed_part: split.signed_part.clone(),
                 transaction_len: split.transaction_len(),
+                declared_witness_bytes: split.declared_witness_bytes(platform_version)?,
             },
             state_transition,
             address_input_declarations,
@@ -329,6 +332,16 @@ impl ExecutionInput {
             ExecutionForm::Split {
                 transaction_len, ..
             } => transaction_len as u64,
+        }
+    }
+
+    pub(crate) fn declared_witness_bytes(&self) -> DeclaredWitnessBytes {
+        match self.form {
+            ExecutionForm::Legacy { .. } => DeclaredWitnessBytes::default(),
+            ExecutionForm::Split {
+                declared_witness_bytes,
+                ..
+            } => declared_witness_bytes,
         }
     }
 

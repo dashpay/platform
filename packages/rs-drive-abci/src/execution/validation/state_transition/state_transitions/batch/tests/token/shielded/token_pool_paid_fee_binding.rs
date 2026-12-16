@@ -22,7 +22,7 @@ use super::*;
 use crate::execution::validation::state_transition::processor::traits::shielded_proof::StateTransitionShieldedProofValidationV0;
 use crate::execution::validation::state_transition::processor::v1::shielded_tests::notes;
 use crate::execution::validation::state_transition::processor::v1::tests::archive_settlement::{
-    assert_pool_spend, balance as seller_balance,
+    assert_pool_spend, balance as seller_balance, split::assert_exact_spend,
 };
 use crate::execution::validation::state_transition::state_transitions::test_helpers::{
     set_pool_total_balance, setup_platform_at_protocol_version,
@@ -33,6 +33,9 @@ use crate::test::helpers::setup::TempPlatform;
 use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::shielded::builder::{
+    build_split_token_purchase_from_shielded_pool_transition,
+    build_split_token_shielded_transfer_with_shielded_fee_transition,
+    build_split_token_unshield_with_shielded_fee_transition,
     build_token_purchase_from_shielded_pool_transition,
     build_token_shielded_transfer_with_shielded_fee_transition,
     build_token_unshield_with_shielded_fee_transition, ShieldedFeePayer, TokenPoolSpender,
@@ -52,6 +55,7 @@ use dpp::state_transition::token_shielded_transfer_with_shielded_fee_transition:
 use dpp::state_transition::token_unshield_with_shielded_fee_transition::TokenUnshieldWithShieldedFeeTransition;
 use dpp::state_transition::StateTransition;
 use grovedb_commitment_tree::{Anchor, MerklePath, Note};
+use platform_version::version::mocks::v11_test::TEST_PLATFORM_V11;
 use platform_version::version::mocks::v9_test::TEST_PLATFORM_V9;
 use platform_version::version::PlatformVersion;
 
@@ -896,4 +900,92 @@ async fn should_accept_both_shielded_purchase_encodings_at_the_credit_boundary()
     let (wide, _) = build_purchase(&p, token, contract, 1, price, 24, &wide_quote);
     assert_eq!(parts(&wide).credit_amount, boundary - 1 + 4 * 6750);
     assert_pool_spend(&p, wide, flat, price, true, pv);
+}
+
+#[tokio::test]
+async fn should_verify_split_archive_settlement_for_both_token_bundles() {
+    let pv = &TEST_PLATFORM_V11;
+    let (fvk, ask, _) = spend_keys();
+    let address = wallet_address();
+    let payer = |(note, anchor, path)| ShieldedFeePayer {
+        spends: vec![spendable(note, path)],
+        change_address: &address,
+        fvk: &fvk,
+        ask: &ask,
+        anchor,
+    };
+    for unshield in [false, true] {
+        let mut p = platform_with_latest_version();
+        let payment = token_payment(&mut p, 9721, 12, PlatformVersion::latest()).await;
+        let (note, anchor, path) = payment.token_note;
+        let spender = TokenPoolSpender {
+            spends: vec![spendable(note, path)],
+            change_address: &address,
+            fvk: &fvk,
+            ask: &ask,
+            anchor,
+        };
+        let fee = payer(payment.credit_note);
+        let (built, flat) = if unshield {
+            (
+                build_split_token_unshield_with_shielded_fee_transition(
+                    payment.token_id,
+                    payment.contract_id,
+                    0,
+                    spender,
+                    payment.recipient_id,
+                    PAYMENT,
+                    [0; 36],
+                    fee,
+                    &Prover,
+                    pv,
+                ),
+                compute_token_unshield_with_shielded_fee_fee(2, 2, pv),
+            )
+        } else {
+            (
+                build_split_token_shielded_transfer_with_shielded_fee_transition(
+                    payment.token_id,
+                    payment.contract_id,
+                    0,
+                    spender,
+                    &address,
+                    PAYMENT,
+                    [0; 36],
+                    fee,
+                    &Prover,
+                    pv,
+                ),
+                compute_token_shielded_transfer_with_shielded_fee_fee(2, 2, pv),
+            )
+        };
+        assert_exact_spend(&p, built.unwrap().0, flat.unwrap(), 0);
+    }
+    let mut p = platform_with_latest_version();
+    let (seller, contract, token) =
+        token_for_sale(&mut p, 9722, PRICE_PER_TOKEN, PlatformVersion::latest()).await;
+    let price = PRICE_PER_TOKEN * TOKEN_COUNT;
+    let before = seller_balance(&p, seller);
+    let (raw, _) = build_split_token_purchase_from_shielded_pool_transition(
+        token,
+        contract,
+        0,
+        &address,
+        &fvk,
+        TOKEN_COUNT,
+        price,
+        [0; 36],
+        payer(fund_credit_pool(&p, 15)),
+        &Prover,
+        pv,
+    )
+    .unwrap();
+    assert_exact_spend(
+        &p,
+        raw,
+        compute_token_purchase_from_shielded_pool_fee(2, 2, pv).unwrap(),
+        price,
+    );
+    assert_eq!(seller_balance(&p, seller), before + price);
+    assert_eq!(pool_balance(&p, token), TOKEN_COUNT);
 }
