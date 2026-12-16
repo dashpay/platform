@@ -66659,6 +66659,7 @@ $root.org = (function() {
                              * @property {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.ISuccessWithOwnerBalance|null} [successWithOwnerBalance] WaitForStateTransitionResultResponseV1 successWithOwnerBalance
                              * @property {org.dash.platform.dapi.v0.IResponseMetadata|null} [metadata] WaitForStateTransitionResultResponseV1 metadata
                              * @property {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.IStateBeforeBlock|null} [stateBeforeBlock] WaitForStateTransitionResultResponseV1 stateBeforeBlock
+                             * @property {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.ITransactionReceipt|null} [transactionReceipt] WaitForStateTransitionResultResponseV1 transactionReceipt
                              */
 
                             /**
@@ -66716,6 +66717,14 @@ $root.org = (function() {
                              */
                             WaitForStateTransitionResultResponseV1.prototype.stateBeforeBlock = null;
 
+                            /**
+                             * WaitForStateTransitionResultResponseV1 transactionReceipt.
+                             * @member {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.ITransactionReceipt|null|undefined} transactionReceipt
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1
+                             * @instance
+                             */
+                            WaitForStateTransitionResultResponseV1.prototype.transactionReceipt = null;
+
                             // OneOf field names bound to virtual getters and setters
                             var $oneOfFields;
 
@@ -66764,6 +66773,8 @@ $root.org = (function() {
                                     $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.SuccessWithOwnerBalance.encode(message.successWithOwnerBalance, writer.uint32(/* id 4, wireType 2 =*/34).fork()).ldelim();
                                 if (message.stateBeforeBlock != null && Object.hasOwnProperty.call(message, "stateBeforeBlock"))
                                     $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock.encode(message.stateBeforeBlock, writer.uint32(/* id 5, wireType 2 =*/42).fork()).ldelim();
+                                if (message.transactionReceipt != null && Object.hasOwnProperty.call(message, "transactionReceipt"))
+                                    $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt.encode(message.transactionReceipt, writer.uint32(/* id 6, wireType 2 =*/50).fork()).ldelim();
                                 return writer;
                             };
 
@@ -66812,6 +66823,9 @@ $root.org = (function() {
                                         break;
                                     case 5:
                                         message.stateBeforeBlock = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock.decode(reader, reader.uint32());
+                                        break;
+                                    case 6:
+                                        message.transactionReceipt = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt.decode(reader, reader.uint32());
                                         break;
                                     default:
                                         reader.skipType(tag & 7);
@@ -66887,6 +66901,11 @@ $root.org = (function() {
                                     if (error)
                                         return "stateBeforeBlock." + error;
                                 }
+                                if (message.transactionReceipt != null && message.hasOwnProperty("transactionReceipt")) {
+                                    var error = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt.verify(message.transactionReceipt);
+                                    if (error)
+                                        return "transactionReceipt." + error;
+                                }
                                 return null;
                             };
 
@@ -66927,6 +66946,11 @@ $root.org = (function() {
                                         throw TypeError(".org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.stateBeforeBlock: object expected");
                                     message.stateBeforeBlock = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock.fromObject(object.stateBeforeBlock);
                                 }
+                                if (object.transactionReceipt != null) {
+                                    if (typeof object.transactionReceipt !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.transactionReceipt: object expected");
+                                    message.transactionReceipt = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt.fromObject(object.transactionReceipt);
+                                }
                                 return message;
                             };
 
@@ -66946,6 +66970,7 @@ $root.org = (function() {
                                 if (options.defaults) {
                                     object.metadata = null;
                                     object.stateBeforeBlock = null;
+                                    object.transactionReceipt = null;
                                 }
                                 if (message.error != null && message.hasOwnProperty("error")) {
                                     object.error = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.Error.toObject(message.error, options);
@@ -66966,6 +66991,8 @@ $root.org = (function() {
                                 }
                                 if (message.stateBeforeBlock != null && message.hasOwnProperty("stateBeforeBlock"))
                                     object.stateBeforeBlock = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock.toObject(message.stateBeforeBlock, options);
+                                if (message.transactionReceipt != null && message.hasOwnProperty("transactionReceipt"))
+                                    object.transactionReceipt = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt.toObject(message.transactionReceipt, options);
                                 return object;
                             };
 
@@ -67241,6 +67268,315 @@ $root.org = (function() {
                                 };
 
                                 return Error;
+                            })();
+
+                            WaitForStateTransitionResultResponseV1.TransactionReceipt = (function() {
+
+                                /**
+                                 * Properties of a TransactionReceipt.
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1
+                                 * @interface ITransactionReceipt
+                                 * @property {number|null} [code] TransactionReceipt code
+                                 * @property {Uint8Array|null} [resultData] TransactionReceipt resultData
+                                 * @property {number|Long|null} [gasUsed] TransactionReceipt gasUsed
+                                 * @property {org.dash.platform.dapi.v0.ITenderdashBlockProof|null} [blockProof] TransactionReceipt blockProof
+                                 * @property {org.dash.platform.dapi.v0.ITenderdashTransactionProof|null} [transactionProof] TransactionReceipt transactionProof
+                                 */
+
+                                /**
+                                 * Constructs a new TransactionReceipt.
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1
+                                 * @classdesc Represents a TransactionReceipt.
+                                 * @implements ITransactionReceipt
+                                 * @constructor
+                                 * @param {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.ITransactionReceipt=} [properties] Properties to set
+                                 */
+                                function TransactionReceipt(properties) {
+                                    if (properties)
+                                        for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                            if (properties[keys[i]] != null)
+                                                this[keys[i]] = properties[keys[i]];
+                                }
+
+                                /**
+                                 * TransactionReceipt code.
+                                 * @member {number} code
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt
+                                 * @instance
+                                 */
+                                TransactionReceipt.prototype.code = 0;
+
+                                /**
+                                 * TransactionReceipt resultData.
+                                 * @member {Uint8Array} resultData
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt
+                                 * @instance
+                                 */
+                                TransactionReceipt.prototype.resultData = $util.newBuffer([]);
+
+                                /**
+                                 * TransactionReceipt gasUsed.
+                                 * @member {number|Long} gasUsed
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt
+                                 * @instance
+                                 */
+                                TransactionReceipt.prototype.gasUsed = $util.Long ? $util.Long.fromBits(0,0,false) : 0;
+
+                                /**
+                                 * TransactionReceipt blockProof.
+                                 * @member {org.dash.platform.dapi.v0.ITenderdashBlockProof|null|undefined} blockProof
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt
+                                 * @instance
+                                 */
+                                TransactionReceipt.prototype.blockProof = null;
+
+                                /**
+                                 * TransactionReceipt transactionProof.
+                                 * @member {org.dash.platform.dapi.v0.ITenderdashTransactionProof|null|undefined} transactionProof
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt
+                                 * @instance
+                                 */
+                                TransactionReceipt.prototype.transactionProof = null;
+
+                                /**
+                                 * Creates a new TransactionReceipt instance using the specified properties.
+                                 * @function create
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.ITransactionReceipt=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt} TransactionReceipt instance
+                                 */
+                                TransactionReceipt.create = function create(properties) {
+                                    return new TransactionReceipt(properties);
+                                };
+
+                                /**
+                                 * Encodes the specified TransactionReceipt message. Does not implicitly {@link org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt.verify|verify} messages.
+                                 * @function encode
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.ITransactionReceipt} message TransactionReceipt message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                TransactionReceipt.encode = function encode(message, writer) {
+                                    if (!writer)
+                                        writer = $Writer.create();
+                                    if (message.code != null && Object.hasOwnProperty.call(message, "code"))
+                                        writer.uint32(/* id 1, wireType 0 =*/8).uint32(message.code);
+                                    if (message.resultData != null && Object.hasOwnProperty.call(message, "resultData"))
+                                        writer.uint32(/* id 2, wireType 2 =*/18).bytes(message.resultData);
+                                    if (message.gasUsed != null && Object.hasOwnProperty.call(message, "gasUsed"))
+                                        writer.uint32(/* id 3, wireType 0 =*/24).int64(message.gasUsed);
+                                    if (message.blockProof != null && Object.hasOwnProperty.call(message, "blockProof"))
+                                        $root.org.dash.platform.dapi.v0.TenderdashBlockProof.encode(message.blockProof, writer.uint32(/* id 4, wireType 2 =*/34).fork()).ldelim();
+                                    if (message.transactionProof != null && Object.hasOwnProperty.call(message, "transactionProof"))
+                                        $root.org.dash.platform.dapi.v0.TenderdashTransactionProof.encode(message.transactionProof, writer.uint32(/* id 5, wireType 2 =*/42).fork()).ldelim();
+                                    return writer;
+                                };
+
+                                /**
+                                 * Encodes the specified TransactionReceipt message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt.verify|verify} messages.
+                                 * @function encodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.ITransactionReceipt} message TransactionReceipt message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                TransactionReceipt.encodeDelimited = function encodeDelimited(message, writer) {
+                                    return this.encode(message, writer).ldelim();
+                                };
+
+                                /**
+                                 * Decodes a TransactionReceipt message from the specified reader or buffer.
+                                 * @function decode
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @param {number} [length] Message length if known beforehand
+                                 * @returns {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt} TransactionReceipt
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                TransactionReceipt.decode = function decode(reader, length) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = $Reader.create(reader);
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            message.code = reader.uint32();
+                                            break;
+                                        case 2:
+                                            message.resultData = reader.bytes();
+                                            break;
+                                        case 3:
+                                            message.gasUsed = reader.int64();
+                                            break;
+                                        case 4:
+                                            message.blockProof = $root.org.dash.platform.dapi.v0.TenderdashBlockProof.decode(reader, reader.uint32());
+                                            break;
+                                        case 5:
+                                            message.transactionProof = $root.org.dash.platform.dapi.v0.TenderdashTransactionProof.decode(reader, reader.uint32());
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Decodes a TransactionReceipt message from the specified reader or buffer, length delimited.
+                                 * @function decodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @returns {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt} TransactionReceipt
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                TransactionReceipt.decodeDelimited = function decodeDelimited(reader) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = new $Reader(reader);
+                                    return this.decode(reader, reader.uint32());
+                                };
+
+                                /**
+                                 * Verifies a TransactionReceipt message.
+                                 * @function verify
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt
+                                 * @static
+                                 * @param {Object.<string,*>} message Plain object to verify
+                                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                 */
+                                TransactionReceipt.verify = function verify(message) {
+                                    if (typeof message !== "object" || message === null)
+                                        return "object expected";
+                                    if (message.code != null && message.hasOwnProperty("code"))
+                                        if (!$util.isInteger(message.code))
+                                            return "code: integer expected";
+                                    if (message.resultData != null && message.hasOwnProperty("resultData"))
+                                        if (!(message.resultData && typeof message.resultData.length === "number" || $util.isString(message.resultData)))
+                                            return "resultData: buffer expected";
+                                    if (message.gasUsed != null && message.hasOwnProperty("gasUsed"))
+                                        if (!$util.isInteger(message.gasUsed) && !(message.gasUsed && $util.isInteger(message.gasUsed.low) && $util.isInteger(message.gasUsed.high)))
+                                            return "gasUsed: integer|Long expected";
+                                    if (message.blockProof != null && message.hasOwnProperty("blockProof")) {
+                                        var error = $root.org.dash.platform.dapi.v0.TenderdashBlockProof.verify(message.blockProof);
+                                        if (error)
+                                            return "blockProof." + error;
+                                    }
+                                    if (message.transactionProof != null && message.hasOwnProperty("transactionProof")) {
+                                        var error = $root.org.dash.platform.dapi.v0.TenderdashTransactionProof.verify(message.transactionProof);
+                                        if (error)
+                                            return "transactionProof." + error;
+                                    }
+                                    return null;
+                                };
+
+                                /**
+                                 * Creates a TransactionReceipt message from a plain object. Also converts values to their respective internal types.
+                                 * @function fromObject
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt
+                                 * @static
+                                 * @param {Object.<string,*>} object Plain object
+                                 * @returns {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt} TransactionReceipt
+                                 */
+                                TransactionReceipt.fromObject = function fromObject(object) {
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt)
+                                        return object;
+                                    var message = new $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt();
+                                    if (object.code != null)
+                                        message.code = object.code >>> 0;
+                                    if (object.resultData != null)
+                                        if (typeof object.resultData === "string")
+                                            $util.base64.decode(object.resultData, message.resultData = $util.newBuffer($util.base64.length(object.resultData)), 0);
+                                        else if (object.resultData.length >= 0)
+                                            message.resultData = object.resultData;
+                                    if (object.gasUsed != null)
+                                        if ($util.Long)
+                                            (message.gasUsed = $util.Long.fromValue(object.gasUsed)).unsigned = false;
+                                        else if (typeof object.gasUsed === "string")
+                                            message.gasUsed = parseInt(object.gasUsed, 10);
+                                        else if (typeof object.gasUsed === "number")
+                                            message.gasUsed = object.gasUsed;
+                                        else if (typeof object.gasUsed === "object")
+                                            message.gasUsed = new $util.LongBits(object.gasUsed.low >>> 0, object.gasUsed.high >>> 0).toNumber();
+                                    if (object.blockProof != null) {
+                                        if (typeof object.blockProof !== "object")
+                                            throw TypeError(".org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt.blockProof: object expected");
+                                        message.blockProof = $root.org.dash.platform.dapi.v0.TenderdashBlockProof.fromObject(object.blockProof);
+                                    }
+                                    if (object.transactionProof != null) {
+                                        if (typeof object.transactionProof !== "object")
+                                            throw TypeError(".org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt.transactionProof: object expected");
+                                        message.transactionProof = $root.org.dash.platform.dapi.v0.TenderdashTransactionProof.fromObject(object.transactionProof);
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Creates a plain object from a TransactionReceipt message. Also converts values to other types if specified.
+                                 * @function toObject
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt} message TransactionReceipt
+                                 * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                 * @returns {Object.<string,*>} Plain object
+                                 */
+                                TransactionReceipt.toObject = function toObject(message, options) {
+                                    if (!options)
+                                        options = {};
+                                    var object = {};
+                                    if (options.defaults) {
+                                        object.code = 0;
+                                        if (options.bytes === String)
+                                            object.resultData = "";
+                                        else {
+                                            object.resultData = [];
+                                            if (options.bytes !== Array)
+                                                object.resultData = $util.newBuffer(object.resultData);
+                                        }
+                                        if ($util.Long) {
+                                            var long = new $util.Long(0, 0, false);
+                                            object.gasUsed = options.longs === String ? long.toString() : options.longs === Number ? long.toNumber() : long;
+                                        } else
+                                            object.gasUsed = options.longs === String ? "0" : 0;
+                                        object.blockProof = null;
+                                        object.transactionProof = null;
+                                    }
+                                    if (message.code != null && message.hasOwnProperty("code"))
+                                        object.code = message.code;
+                                    if (message.resultData != null && message.hasOwnProperty("resultData"))
+                                        object.resultData = options.bytes === String ? $util.base64.encode(message.resultData, 0, message.resultData.length) : options.bytes === Array ? Array.prototype.slice.call(message.resultData) : message.resultData;
+                                    if (message.gasUsed != null && message.hasOwnProperty("gasUsed"))
+                                        if (typeof message.gasUsed === "number")
+                                            object.gasUsed = options.longs === String ? String(message.gasUsed) : message.gasUsed;
+                                        else
+                                            object.gasUsed = options.longs === String ? $util.Long.prototype.toString.call(message.gasUsed) : options.longs === Number ? new $util.LongBits(message.gasUsed.low >>> 0, message.gasUsed.high >>> 0).toNumber() : message.gasUsed;
+                                    if (message.blockProof != null && message.hasOwnProperty("blockProof"))
+                                        object.blockProof = $root.org.dash.platform.dapi.v0.TenderdashBlockProof.toObject(message.blockProof, options);
+                                    if (message.transactionProof != null && message.hasOwnProperty("transactionProof"))
+                                        object.transactionProof = $root.org.dash.platform.dapi.v0.TenderdashTransactionProof.toObject(message.transactionProof, options);
+                                    return object;
+                                };
+
+                                /**
+                                 * Converts this TransactionReceipt to JSON.
+                                 * @function toJSON
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt
+                                 * @instance
+                                 * @returns {Object.<string,*>} JSON object
+                                 */
+                                TransactionReceipt.prototype.toJSON = function toJSON() {
+                                    return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                };
+
+                                return TransactionReceipt;
                             })();
 
                             return WaitForStateTransitionResultResponseV1;

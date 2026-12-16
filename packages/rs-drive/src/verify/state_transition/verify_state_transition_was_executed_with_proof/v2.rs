@@ -192,12 +192,7 @@ impl Drive {
         }
         let result = StateTransitionProofResult::VerifiedBatchFinalState(VerifiedBatchFinalState {
             items,
-            batch_cells: vec![StateCell {
-                key: StateKey::IdentityCreditBalance {
-                    identity_id: signer,
-                },
-                state: CellState::Value(StateValue::Credits(balance)),
-            }],
+            batch_cells: Vec::new(),
         });
         Ok((
             root,

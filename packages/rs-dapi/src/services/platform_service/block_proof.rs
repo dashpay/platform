@@ -82,8 +82,12 @@ pub(super) fn transaction_proofs(
     results: &[BlockTxResult],
     indexes: &[usize],
 ) -> DAPIResult<Vec<TenderdashTransactionProof>> {
-    let (header, _) = proof_parts(proof).map_err(unsatisfied)?;
-    let hashes = block_txs
+    transaction_proofs_with_hashes(proof, &transaction_hashes(block_txs)?, results, indexes)
+}
+
+/// Hash the exact transaction bytes committed by Tenderdash, in block order.
+pub(super) fn transaction_hashes(block_txs: &[String]) -> DAPIResult<Vec<[u8; 32]>> {
+    block_txs
         .iter()
         .enumerate()
         .map(|(index, tx)| {
@@ -93,16 +97,26 @@ pub(super) fn transaction_proofs(
                     DapiError::Internal(format!("transaction {index} of the block is not base64"))
                 })
         })
-        .collect::<DAPIResult<Vec<_>>>()?;
+        .collect()
+}
+
+/// Reuse the hashes when a wait has already searched the block for a transaction.
+pub(super) fn transaction_proofs_with_hashes(
+    proof: &TenderdashBlockProof,
+    hashes: &[[u8; 32]],
+    results: &[BlockTxResult],
+    indexes: &[usize],
+) -> DAPIResult<Vec<TenderdashTransactionProof>> {
+    let (header, _) = proof_parts(proof).map_err(unsatisfied)?;
     if indexes.is_empty() {
-        check_root("transactions", &merkle_root(&hashes), &header.data_hash)?;
+        check_root("transactions", &merkle_root(hashes), &header.data_hash)?;
         return Ok(Vec::new());
     }
-    let transactions = MerkleTree::new(&hashes, indexes);
+    let transactions = MerkleTree::new(hashes, indexes);
     check_root("transactions", &transactions.root, &header.data_hash)?;
     let results = MerkleTree::new(&result_leaves(results)?, indexes);
     check_root("results", &results.root, &header.results_hash)?;
-    let total = u32::try_from(block_txs.len())
+    let total = u32::try_from(hashes.len())
         .map_err(|_| DapiError::Internal("the block holds too many transactions".to_string()))?;
 
     indexes

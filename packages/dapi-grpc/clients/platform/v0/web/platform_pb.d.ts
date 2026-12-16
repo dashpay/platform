@@ -8291,6 +8291,11 @@ export namespace WaitForStateTransitionResultResponse {
     getStateBeforeBlock(): WaitForStateTransitionResultResponse.StateBeforeBlock | undefined;
     setStateBeforeBlock(value?: WaitForStateTransitionResultResponse.StateBeforeBlock): void;
 
+    hasTransactionReceipt(): boolean;
+    clearTransactionReceipt(): void;
+    getTransactionReceipt(): WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt | undefined;
+    setTransactionReceipt(value?: WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt): void;
+
     getResultCase(): WaitForStateTransitionResultResponseV1.ResultCase;
     serializeBinary(): Uint8Array;
     toObject(includeInstance?: boolean): WaitForStateTransitionResultResponseV1.AsObject;
@@ -8309,6 +8314,7 @@ export namespace WaitForStateTransitionResultResponse {
       successWithOwnerBalance?: WaitForStateTransitionResultResponse.SuccessWithOwnerBalance.AsObject,
       metadata?: ResponseMetadata.AsObject,
       stateBeforeBlock?: WaitForStateTransitionResultResponse.StateBeforeBlock.AsObject,
+      transactionReceipt?: WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt.AsObject,
     }
 
     export class Error extends jspb.Message {
@@ -8344,6 +8350,48 @@ export namespace WaitForStateTransitionResultResponse {
         message: string,
         data: Uint8Array | string,
         itemIndex: number,
+      }
+    }
+
+    export class TransactionReceipt extends jspb.Message {
+      getCode(): number;
+      setCode(value: number): void;
+
+      getResultData(): Uint8Array | string;
+      getResultData_asU8(): Uint8Array;
+      getResultData_asB64(): string;
+      setResultData(value: Uint8Array | string): void;
+
+      getGasUsed(): string;
+      setGasUsed(value: string): void;
+
+      hasBlockProof(): boolean;
+      clearBlockProof(): void;
+      getBlockProof(): TenderdashBlockProof | undefined;
+      setBlockProof(value?: TenderdashBlockProof): void;
+
+      hasTransactionProof(): boolean;
+      clearTransactionProof(): void;
+      getTransactionProof(): TenderdashTransactionProof | undefined;
+      setTransactionProof(value?: TenderdashTransactionProof): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): TransactionReceipt.AsObject;
+      static toObject(includeInstance: boolean, msg: TransactionReceipt): TransactionReceipt.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: TransactionReceipt, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): TransactionReceipt;
+      static deserializeBinaryFromReader(message: TransactionReceipt, reader: jspb.BinaryReader): TransactionReceipt;
+    }
+
+    export namespace TransactionReceipt {
+      export type AsObject = {
+        code: number,
+        resultData: Uint8Array | string,
+        gasUsed: string,
+        blockProof?: TenderdashBlockProof.AsObject,
+        transactionProof?: TenderdashTransactionProof.AsObject,
       }
     }
 
