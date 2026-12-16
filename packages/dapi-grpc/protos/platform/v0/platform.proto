@@ -2968,11 +2968,27 @@ message WaitForStateTransitionResultResponse {
       // for the refusal of one item of a multi-item batch.
       optional uint32 item_index = 4;
     }
+    // The signed block and the paths proving inclusion and the ABCI result.
+    // The error details and item_index remain unproved hints.
+    message TransactionReceipt {
+      // 0 if executed, otherwise the ABCI code of the error the signer paid for
+      uint32 code = 1;
+      // The data of the transaction's execution result (covered by results_hash)
+      bytes result_data = 2;
+      // The gas of the transaction's execution result (covered by results_hash)
+      int64 gas_used = 3 [ jstype = JS_STRING ];
+      // The block, signed by the quorum that committed it
+      TenderdashBlockProof block_proof = 4;
+      // Merkle paths of the transaction and its result to `block_proof.header`
+      TenderdashTransactionProof transaction_proof = 5;
+    }
     oneof result {
       Error error =
           1; // Any error that occurred during the state transition broadcast or wait
-      Proof proof =
-          2; // Cryptographic proof for the state transition (single-item or merged multi-item batch), if requested
+      // Requested state proof. For a multi-item batch this is a merged proof
+      // of the affected keys' final state at the proof's block. Only
+      // transaction_receipt proves inclusion and execution of this batch.
+      Proof proof = 2;
       // Success with the owner's balance, unproved, when the request asked
       // for it and for no proof
       SuccessWithOwnerBalance success_with_owner_balance = 4;
@@ -2981,6 +2997,10 @@ message WaitForStateTransitionResultResponse {
     // Same semantics as V0 for single-item transitions. Always absent for
     // multi-item batches.
     StateBeforeBlock state_before_block = 5;
+    // On committed success or paid refusal, even when prove is false.
+    // Absent without a block, on older nodes or if block data is unavailable.
+    // Absence leaves inclusion and execution unresolved.
+    TransactionReceipt transaction_receipt = 6;
   }
   // A proof of a state transition's keys at the block before the one that
   // executed it, with that block's metadata

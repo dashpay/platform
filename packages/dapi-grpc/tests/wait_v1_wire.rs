@@ -8,12 +8,14 @@ use dapi_grpc::platform::v0::wait_for_state_transition_result_request::{
     Version as RequestVersion, WaitForStateTransitionResultRequestV1,
 };
 use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
-    wait_for_state_transition_result_response_v1::{Error as V1Error, Result as V1Result},
+    wait_for_state_transition_result_response_v1::{
+        Error as V1Error, Result as V1Result, TransactionReceipt,
+    },
     SuccessWithOwnerBalance, Version as ResponseVersion, WaitForStateTransitionResultResponseV1,
 };
 use dapi_grpc::platform::v0::{
-    Proof, ResponseMetadata, WaitForStateTransitionResultRequest,
-    WaitForStateTransitionResultResponse,
+    Proof, ResponseMetadata, TenderdashBlockProof, TenderdashTransactionProof,
+    WaitForStateTransitionResultRequest, WaitForStateTransitionResultResponse,
 };
 use dapi_grpc::platform::VersionedGrpcResponse;
 use dapi_grpc::Message;
@@ -43,8 +45,20 @@ fn should_round_trip_wait_v1_request_and_response_variants() {
         ..Default::default()
     };
 
+    let receipt = TransactionReceipt {
+        code: 0,
+        result_data: vec![4, 5],
+        gas_used: i64::MAX,
+        block_proof: Some(TenderdashBlockProof::default()),
+        transaction_proof: Some(TenderdashTransactionProof {
+            total: 1,
+            ..Default::default()
+        }),
+    };
+
     // Proof variant implements VersionedGrpcResponse::proof / proof_owned / metadata
     let proof_resp: WaitForStateTransitionResultResponse = WaitForStateTransitionResultResponseV1 {
+        transaction_receipt: Some(receipt.clone()),
         result: Some(V1Result::Proof(proof.clone())),
         metadata: Some(metadata.clone()),
         state_before_block: None,
@@ -53,6 +67,7 @@ fn should_round_trip_wait_v1_request_and_response_variants() {
     let decoded_proof =
         WaitForStateTransitionResultResponse::decode(proof_resp.encode_to_vec().as_slice())
             .expect("decode proof response");
+    assert_eq!(decoded_proof, proof_resp);
     assert_eq!(decoded_proof.proof().expect("proof ref"), &proof);
     assert_eq!(decoded_proof.metadata().expect("metadata ref"), &metadata);
     assert_eq!(
@@ -72,6 +87,10 @@ fn should_round_trip_wait_v1_request_and_response_variants() {
     // Item-level refusal preserves optional item_index and raw consensus bytes
     let item_err_resp: WaitForStateTransitionResultResponse =
         WaitForStateTransitionResultResponseV1 {
+            transaction_receipt: Some(TransactionReceipt {
+                code: 40001,
+                ..receipt
+            }),
             result: Some(V1Result::Error(V1Error {
                 code: 40001,
                 message: "item refused".to_string(),
@@ -91,6 +110,7 @@ fn should_round_trip_wait_v1_request_and_response_variants() {
     // Batch-level refusal omits item_index
     let batch_err_resp: WaitForStateTransitionResultResponse =
         WaitForStateTransitionResultResponseV1 {
+            transaction_receipt: None,
             result: Some(V1Result::Error(V1Error {
                 code: 10002,
                 message: "batch refused".to_string(),
@@ -109,6 +129,7 @@ fn should_round_trip_wait_v1_request_and_response_variants() {
     // Unproved owner balance variant round-trips cleanly
     let balance_resp: WaitForStateTransitionResultResponse =
         WaitForStateTransitionResultResponseV1 {
+            transaction_receipt: None,
             result: Some(V1Result::SuccessWithOwnerBalance(SuccessWithOwnerBalance {
                 owner_balance: 42_000,
             })),

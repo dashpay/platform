@@ -824,6 +824,7 @@ fn proof_wait_response(
         WaitResponseVersion::V1 => WaitForStateTransitionResultResponse {
             version: Some(wait_for_state_transition_result_response::Version::V1(
                 wait_for_state_transition_result_response::WaitForStateTransitionResultResponseV1 {
+                    transaction_receipt: None,
                     result: Some(wait_for_state_transition_result_response_v1::Result::Proof(
                         proof,
                     )),
@@ -858,6 +859,7 @@ fn owner_balance_wait_response(
         WaitResponseVersion::V1 => WaitForStateTransitionResultResponse {
             version: Some(wait_for_state_transition_result_response::Version::V1(
                 wait_for_state_transition_result_response::WaitForStateTransitionResultResponseV1 {
+                    transaction_receipt: None,
                     result: Some(
                         wait_for_state_transition_result_response_v1::Result::SuccessWithOwnerBalance(
                             SuccessWithOwnerBalance { owner_balance },
@@ -889,6 +891,7 @@ fn metadata_only_wait_response(
         WaitResponseVersion::V1 => WaitForStateTransitionResultResponse {
             version: Some(wait_for_state_transition_result_response::Version::V1(
                 wait_for_state_transition_result_response::WaitForStateTransitionResultResponseV1 {
+                    transaction_receipt: None,
                     result: None,
                     metadata: Some(metadata),
                     state_before_block: None,
@@ -915,6 +918,7 @@ fn empty_unproved_wait_response(
         WaitResponseVersion::V1 => WaitForStateTransitionResultResponse {
             version: Some(wait_for_state_transition_result_response::Version::V1(
                 wait_for_state_transition_result_response::WaitForStateTransitionResultResponseV1 {
+                    transaction_receipt: None,
                     result: None,
                     metadata: None,
                     state_before_block: None,
