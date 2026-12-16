@@ -18,7 +18,7 @@ secp256k1 = { workspace = true }
 # both gated behind those features in `platform-wallet`.
 platform-wallet = { path = "../rs-platform-wallet", features = ["bls", "eddsa", "spv-context"] }
 dpp = { path = "../rs-dpp" }
-dash-sdk = { path = "../rs-sdk", features = ["wallet"] }
+dash-sdk = { path = "../rs-sdk", features = ["wallet", "key-exchange-contract"] }
 # Needed for `SignerHandle` + `VTableSigner` so the `*_with_signer`
 # entry points can accept iOS-side keychain-backed signers without
 # duplicating the vtable plumbing. See `signer.rs` in rs-sdk-ffi.

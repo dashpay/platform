@@ -1622,6 +1622,10 @@ fn map_identity_create_result(
         // Proven unable to execute: every nullifier it publishes is spent and its identity is absent.
         // No id is returned, as the identity does not exist.
         Err(e @ PlatformWalletError::ShieldedIdentityCreateInputsConsumed { .. }) => e.into(),
+        // The wallet refused the new identity's keys before building anything: the classical
+        // DashPay pair on a network with key exchanges. It keeps its own code (105) and its
+        // key ids and protocol version, as on every other identity create.
+        Err(e @ PlatformWalletError::NewIdentityClassicalDashPayKeys { .. }) => e.into(),
         // Everything else is a note spend's outcome like any other, so it
         // takes the spend contract's codes and messages.
         Err(e) => map_spend_result(Err(e), IDENTITY_CREATE_FROM_POOL_OPERATION),
@@ -6305,6 +6309,30 @@ mod tests {
             PlatformWalletFFIResultCode::ErrorShieldedBroadcastFailed
         );
         assert_eq!(written, None);
+    }
+
+    /// The wallet's refusal of the classical DashPay pair keeps its own code and detail on an
+    /// identity create from the pool, as on the other creates, and says nothing was sent.
+    #[test]
+    fn should_keep_the_classical_dashpay_pair_refusal_on_an_identity_create_from_the_pool() {
+        let (refused, written) =
+            map_identity_create_result(Err(PlatformWalletError::NewIdentityClassicalDashPayKeys {
+                key_ids: vec![4, 5],
+                network_version: 16,
+            }));
+        assert_eq!(
+            refused.code,
+            PlatformWalletFFIResultCode::ErrorNewIdentityClassicalDashPayKeys
+        );
+        assert_eq!(
+            refused.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        assert_eq!(written, None);
+        assert_eq!(
+            message_of(&refused),
+            r#"{"keyIds":[4,5],"networkVersion":16}"#
+        );
     }
 
     /// A key-unavailable signer completion preserved under `Sdk` by the wallet

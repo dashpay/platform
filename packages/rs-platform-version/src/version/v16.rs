@@ -918,7 +918,11 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       and a purchase there leave at that revision, unlisted after a transfer or a purchase and
 ///       its `$editorId` included, and reports every write there but a create as the affected
 ///       state: the proof does not say which identity signed it. Generations 0 and 1 apply the
-///       same rules to a proof whose producer writes in the owner's name.
+///       same rules to a proof whose producer writes in the owner's name. On every document
+///       type generation 2 compares the document a create or a replace describes with the
+///       proved one as the type stores each property, so an integer sent for a `number` is the
+///       float it is stored as, and a negative zero is not zero; generations 0 and 1 compare by
+///       value.
 ///     - The batch `transform_into_action` 3, `contract_moderation_gate` `Some(1)`, create and
 ///       replace structure validations 3 and 1, and create, replace, delete, erase, transfer,
 ///       price update and purchase state validations 4, 3, 2, `Some(1)`, 1, 1 and 1

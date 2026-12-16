@@ -41,12 +41,21 @@ fn invalid(reason: &str) -> ProofError {
     ProofError::InvalidTransition(reason.to_owned())
 }
 
+/// Whether `batch` is a V1 batch carrying at least two items, the only batch
+/// wire shape eligible for Drive's merged multi-item proof layout.
+pub(crate) fn is_v1_multi_item_batch(batch: &BatchTransition) -> bool {
+    matches!(batch, BatchTransition::V1(v1) if v1.transitions.len() >= 2)
+}
+
 /// Only protocol versions enabling multi-item proofs set this slot. An out-of-range
 /// count stays on the singleton path, which retains its version-specific refusal.
 pub(crate) fn merged_batch<'a>(
     batch: &'a BatchTransition,
     platform_version: &PlatformVersion,
 ) -> Result<Option<&'a BatchTransitionV1>, Error> {
+    if !is_v1_multi_item_batch(batch) {
+        return Ok(None);
+    }
     let BatchTransition::V1(batch) = batch else {
         return Ok(None);
     };

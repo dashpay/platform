@@ -440,17 +440,28 @@ impl Platform for PlatformServiceImpl {
         request: Request<WaitForStateTransitionResultRequest>,
     ) -> Result<Response<WaitForStateTransitionResultResponse>, Status> {
         let method = type_name_of_val(request.get_ref());
+        let response_version =
+            wait_for_state_transition_result::wait_response_version(request.get_ref());
         trace!(method, "Received wait_for_state_transition_result request");
         match self.wait_for_state_transition_result_impl(request).await {
             Ok(response) => {
                 info!(method, "request succeeded");
                 Ok(response)
             }
+            Err(DapiError::Status(status)) => {
+                warn!(
+                    method,
+                    %status,
+                    "wait for state transition result request failed with transport status"
+                );
+                Err(status)
+            }
             Err(error) => {
                 warn!(method, error = %error, "wait for state transition result request failed");
                 let response =
                     wait_for_state_transition_result::build_wait_for_state_transition_error_response(
                         &error,
+                        response_version,
                     );
 
                 Ok(response)

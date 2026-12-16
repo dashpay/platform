@@ -12,6 +12,7 @@ use dpp::identity::v0::IdentityV0;
 use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::Identifier;
+use dpp::version::PlatformVersion;
 use key_wallet::bip32::ExtendedPrivKey;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::Network;
@@ -61,7 +62,8 @@ pub(crate) fn post_quantum_identity(
     identity_index: u32,
     id: u8,
 ) -> Identity {
-    let keys = derive_new_identity_keys(seed, network, identity_index).expect("derives");
+    let keys = derive_new_identity_keys(seed, network, identity_index, PlatformVersion::latest())
+        .expect("derives");
     Identity::V0(IdentityV0 {
         id: Identifier::from([id; 32]),
         public_keys: keys

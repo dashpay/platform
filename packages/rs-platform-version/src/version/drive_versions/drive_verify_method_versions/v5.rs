@@ -16,7 +16,9 @@ use crate::version::drive_versions::drive_verify_method_versions::{
 /// `state_transition.verify_state_transition_was_executed_with_proof` is 2, which on a document
 /// type with permissions takes the owner and the price of a replaced document from the proof
 /// and reports a replace or a price update as the affected state. Generation 2 also
-/// verifies a merged V1 batch as affected state when the producer admits multiple items.
+/// verifies a merged V1 batch as affected state when the producer admits multiple items, and
+/// on every document type compares the document any other create or replace describes with
+/// the proved one as the type stores each property.
 /// Everything else matches `DRIVE_VERIFY_METHOD_VERSIONS_V4`.
 pub const DRIVE_VERIFY_METHOD_VERSIONS_V5: DriveVerifyMethodVersions = DriveVerifyMethodVersions {
     identity: DriveVerifyIdentityMethodVersions {

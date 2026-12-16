@@ -5,6 +5,7 @@
 use crate::platform::transition::broadcast::wait_after_broadcast;
 use crate::platform::transition::broadcast_request::TransitionSubmission;
 use crate::platform::transition::put_document::prepare_document_state_transition;
+use crate::platform::transition::waitable::DocumentProofRequirement;
 use crate::platform::Document;
 use crate::{Error, Sdk};
 use dash_context_provider::ContextProviderError;
@@ -821,8 +822,11 @@ impl Sdk {
         // same signed transition.
         let (submission, broadcast) =
             TransitionSubmission::submit(&state_transition, self, None).await?;
-        let platform_document =
-            wait_after_broadcast(broadcast, submission.wait_for_document(self, None, true)).await?;
+        let platform_document = wait_after_broadcast(
+            broadcast,
+            submission.wait_for_document(self, None, DocumentProofRequirement::Execution),
+        )
+        .await?;
 
         // Return the result with recipient ID and account reference we saved earlier
         Ok(SendContactRequestResult {

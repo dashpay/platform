@@ -696,6 +696,7 @@ final class IdentityResolverSignIntegrationTests: XCTestCase {
             (KeyType.slhDsaSha2128s, 7_856),
             (KeyType.mlDsa65Hash256, 5_261),
             (KeyType.mlDsa44, 2_420),
+            (KeyType.mlDsa65EcdsaP384, 3_405),
         ] {
             let container = try DashModelContainer.createInMemory()
             let walletId = Data(repeating: 0x7C, count: 32)
@@ -737,14 +738,13 @@ final class IdentityResolverSignIntegrationTests: XCTestCase {
     }
 
     /// The keys the wallet derives but does not sign with (ML-KEM-768 and
-    /// 1024, ECDSA P-384, ML-DSA-65 ECDSA P-384, ML-KEM-768 ECDH P-384): a
-    /// breadcrumb row whose data
+    /// 1024, ECDSA P-384, ML-KEM-768 ECDH P-384): a breadcrumb row whose data
     /// and path are the ones Rust derives and formats for its type, with the
     /// wallet's mnemonic stored, is neither preflighted nor signed, through
     /// the resolver or the stored-key path. Rust's predicates decide; Swift
     /// routes nothing by key type.
     func testNoKeyTheWalletDerivesButDoesNotSignWithIsSigned() throws {
-        for keyType in [KeyType.mlKem768, .mlKem1024, .ecdsaP384, .mlDsa65EcdsaP384, .mlKem768EcdhP384] {
+        for keyType in [KeyType.mlKem768, .mlKem1024, .ecdsaP384, .mlKem768EcdhP384] {
             let container = try DashModelContainer.createInMemory()
             let walletId = Data(repeating: 0x7D, count: 32)
             let storage = InMemoryWalletStorage()
@@ -789,6 +789,78 @@ final class IdentityResolverSignIntegrationTests: XCTestCase {
                 continue
             }
             XCTAssertEqual(refused, keyType.rawValue, keyType.name)
+        }
+    }
+
+    /// An ML-DSA-65 ECDSA P-384 key the wallet derives signs through the
+    /// resolver at its breadcrumb (the data and path Rust derives and formats
+    /// for it, with the wallet's mnemonic stored) with no private key stored:
+    /// a 3,405-byte signature. A request of another key type for the same
+    /// data is never signed: the row's breadcrumb serves only its own type,
+    /// and no stored private key is there to fall back to.
+    func testAnMlDsa65EcdsaP384KeyTheWalletDerivesSignsAtItsBreadcrumbOnlyAsItsOwnType() throws {
+        let keyType = KeyType.mlDsa65EcdsaP384
+        let container = try DashModelContainer.createInMemory()
+        let walletId = Data(repeating: 0x7E, count: 32)
+        let storage = InMemoryWalletStorage()
+        try storage.storeMnemonic(mnemonic, for: walletId)
+        let keychain = KeychainManager(serviceName: "org.dashfoundation.tests.\(UUID().uuidString)")
+
+        let key = try deriveKey(
+            keyType: keyType, identityIndex: 1, keyIndex: 2, walletId: walletId, storage: storage)
+        XCTAssertEqual(key.publicKeyData.count, 2001)
+        XCTAssertEqual(
+            key.path,
+            try KeyDerivation.identityKeyDerivationPath(
+                network: .testnet, keyType: keyType.rawValue, identityIndex: 1, keyIndex: 2)
+        )
+
+        let ctx = ModelContext(container)
+        let row = PersistentPublicKey(
+            keyId: 2, purpose: .authentication, securityLevel: .high,
+            keyType: keyType, publicKeyData: key.publicKeyData, identityId: "id1")
+        row.walletId = walletId
+        row.identityDerivationPath = key.path
+        ctx.insert(row)
+        try ctx.save()
+
+        let signer = KeychainSigner(modelContainer: container, network: .testnet, keychain: keychain, storage: storage)
+        let message = Data("identity state transition".utf8)
+
+        // The row's own type: the resolver signs at the breadcrumb.
+        XCTAssertTrue(KeychainSigner.resolverCanDeriveSign(keyType: keyType.rawValue))
+        XCTAssertEqual(
+            signer.resolveIdentityKeyContext(publicKey: key.publicKeyData, keyType: keyType.rawValue),
+            .breadcrumb(walletId: walletId, derivationPath: key.path)
+        )
+        XCTAssertTrue(signer.canSign(publicKey: key.publicKeyData, keyType: keyType.rawValue))
+        guard case .success(let signature)? =
+            signer.signIdentityKeyOnDemand(publicKey: key.publicKeyData, keyType: keyType.rawValue, data: message)
+        else {
+            return XCTFail("expected the resolver to sign the ML-DSA-65 ECDSA P-384 request")
+        }
+        XCTAssertEqual(signature.count, 3_405)
+        XCTAssertEqual(
+            try signer.signOnDemand(publicKey: key.publicKeyData, keyType: keyType.rawValue, data: message)
+                .get().count,
+            3_405
+        )
+
+        // Another type's request for the same data: nothing signs.
+        let ecdsa = KeyType.ecdsaSecp256k1.rawValue
+        XCTAssertEqual(
+            signer.resolveIdentityKeyContext(publicKey: key.publicKeyData, keyType: ecdsa),
+            .keyTypeDiffers(storedKeyType: keyType.rawValue)
+        )
+        XCTAssertFalse(signer.canSign(publicKey: key.publicKeyData, keyType: ecdsa))
+        let resolverResult = signer.signIdentityKeyOnDemand(publicKey: key.publicKeyData, keyType: ecdsa, data: message)
+        guard case .failure(.breadcrumbKeyTypeDiffers(let requestedKeyType, let storedKeyType))? = resolverResult else {
+            return XCTFail("expected breadcrumbKeyTypeDiffers, got \(String(describing: resolverResult))")
+        }
+        XCTAssertEqual(requestedKeyType, ecdsa)
+        XCTAssertEqual(storedKeyType, keyType.rawValue)
+        if case .success(let other) = signer.signOnDemand(publicKey: key.publicKeyData, keyType: ecdsa, data: message) {
+            XCTFail("signed \(other.count) bytes for another key type's request")
         }
     }
 

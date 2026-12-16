@@ -427,7 +427,18 @@ async fn should_take_the_post_quantum_keys_of_a_new_identity_to_the_identity_sig
     assert_holds(&error, out_point);
     let asked = identity_signer.asked();
     assert!(!asked.is_empty());
-    assert!(asked.iter().all(|key_type| *key_type == KeyType::ML_DSA_65));
+    assert_eq!(
+        asked[0],
+        KeyType::ML_DSA_65_ECDSA_P384,
+        "the MASTER key first"
+    );
+    assert!(
+        asked.iter().all(
+            |key_type| keys.iter().any(|key| key.key.key_type() == *key_type)
+                && *key_type != KeyType::ECDSA_SECP256K1
+        ),
+        "only the new identity's post-quantum keys: {asked:?}"
+    );
 
     let classical =
         classical_new_identity_keys(&seed, network, 0, CLASSICAL_NEW_IDENTITY_KEY_COUNT).unwrap();

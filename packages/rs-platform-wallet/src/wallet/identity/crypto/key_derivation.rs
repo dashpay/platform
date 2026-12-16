@@ -77,6 +77,7 @@ mod tests {
                         | KeyType::SLH_DSA_SHA2_128S
                         | KeyType::ML_DSA_65_HASH256
                         | KeyType::ML_DSA_44
+                        | KeyType::ML_DSA_65_ECDSA_P384
                 ),
                 "{key_type}"
             );

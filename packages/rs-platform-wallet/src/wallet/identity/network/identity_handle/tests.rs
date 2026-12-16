@@ -415,6 +415,7 @@ fn should_sign_at_an_identity_key_path_only_for_the_key_derived_there() {
         KeyType::SLH_DSA_SHA2_128S,
         KeyType::ML_DSA_65_HASH256,
         KeyType::ML_DSA_44,
+        KeyType::ML_DSA_65_ECDSA_P384,
     ] {
         let derived = derive_identity_key_from_seed(&seed, network, key_type, 1, 2).unwrap();
         let path = identity_key_derivation_path(network, key_type, 1, 2).unwrap();
@@ -503,7 +504,6 @@ fn should_sign_at_an_identity_key_path_only_for_the_key_derived_there() {
         KeyType::ML_KEM_768,
         KeyType::ML_KEM_1024,
         KeyType::ECDSA_P384,
-        KeyType::ML_DSA_65_ECDSA_P384,
     ] {
         let derived = derive_identity_key_from_seed(&seed, network, key_type, 1, 2).unwrap();
         let own_path = identity_key_derivation_path(network, key_type, 1, 2).unwrap();
