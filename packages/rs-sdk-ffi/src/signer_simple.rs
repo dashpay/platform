@@ -221,10 +221,13 @@ pub unsafe extern "C" fn dash_sdk_sign_with_identity_private_key(
             DashSDKError::new(DashSDKErrorCode::InvalidParameter, e.to_string()),
         ),
         // The private key handed in is not this key's, or not of its size: no private key of
-        // this key was found, which a host reports as the key being unavailable.
+        // this key was found, which a host reports as the key being unavailable. A 32-byte key's
+        // size is refused as `PrivateKeySizeError`, an `ML_DSA_65_ECDSA_P384` key's (80 bytes)
+        // as `PrivateKeyWrongSizeError`.
         Err(
             e @ (ProtocolError::InvalidSignaturePublicKeyError(_)
-            | ProtocolError::PrivateKeySizeError { .. }),
+            | ProtocolError::PrivateKeySizeError { .. }
+            | ProtocolError::PrivateKeyWrongSizeError { .. }),
         ) => DashSDKResult::error(DashSDKError::new(
             DashSDKErrorCode::NotFound,
             format!("No private key of the {key_type} key: {e}"),
@@ -724,7 +727,8 @@ mod tests {
             .expect("expected the SLH-DSA-SHA2-128s signature to verify");
     }
 
-    /// A private key stored under another key's public key, or of the wrong size, gives
+    /// A private key stored under another key's public key, or of the wrong size for its type
+    /// (32 bytes, or 80 for an `ML_DSA_65_ECDSA_P384` key), gives
     /// `NotFound` (the key is unavailable) and no signature, not `CryptoError`, which is kept
     /// for a failed signature.
     #[test]
@@ -741,6 +745,22 @@ mod tests {
         assert!(
             matches!(wrong_size, Err((DashSDKErrorCode::NotFound, _))),
             "{wrong_size:?}"
+        );
+
+        // An ML_DSA_65_ECDSA_P384 key takes an 80-byte private key; a 32-byte one stored for it
+        // is not its private key either.
+        let composite_data = KeyType::ML_DSA_65_ECDSA_P384
+            .public_key_data_from_private_key_slice(&[0x21u8; 80], Network::Testnet)
+            .expect("expected the key data of the private key");
+        let composite_wrong_size = sign_through_ffi(
+            KeyType::ML_DSA_65_ECDSA_P384,
+            &composite_data,
+            &[0x21u8; 32],
+            b"data",
+        );
+        assert!(
+            matches!(composite_wrong_size, Err((DashSDKErrorCode::NotFound, _))),
+            "{composite_wrong_size:?}"
         );
     }
 
