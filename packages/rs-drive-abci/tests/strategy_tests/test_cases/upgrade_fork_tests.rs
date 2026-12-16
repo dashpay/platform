@@ -42,6 +42,7 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Arc, Mutex};
     use strategy_tests::{IdentityInsertInfo, StartAddresses, StartIdentities, Strategy};
+    use tenderdash_abci::proto::types::{BlockParams, ConsensusParams};
 
     #[stack_size(4 * 1024 * 1024)]
     #[test]
@@ -3381,7 +3382,7 @@ mod tests {
 
     #[stack_size(4 * 1024 * 1024)]
     #[test]
-    async fn should_set_consensus_params_update_evidence_policy_at_init_chain() {
+    async fn should_set_consensus_params_update_block_and_evidence_policies_at_init_chain() {
         for version in [PlatformVersion::get(14).unwrap(), PlatformVersion::latest()] {
             let config = PlatformConfig {
                 testing_configs: PlatformTestConfig::default_minimal_verifications(),
@@ -3409,7 +3410,19 @@ mod tests {
                     params.evidence.is_none(),
                     "historical InitChain must preserve genesis evidence"
                 );
+                assert!(
+                    params.block.is_none(),
+                    "historical InitChain must preserve genesis block limits"
+                );
             } else {
+                assert_eq!(
+                    params.block,
+                    Some(BlockParams {
+                        max_bytes: 1_048_576,
+                        max_gas: 57_631_392_000,
+                    }),
+                    "new-chain block policy before first block"
+                );
                 let evidence = params
                     .evidence
                     .expect("new-chain evidence policy before first block");
@@ -3424,13 +3437,15 @@ mod tests {
         }
     }
 
-    #[stack_size(4 * 1024 * 1024)]
-    #[test]
-    async fn should_emit_consensus_params_update_evidence_policy_once_across_activation_and_restart(
-    ) {
+    /// Runs a chain at `previous` until `latest` is voted in, then across the activation block
+    /// and a restart after it, with a restart before the activation too. Asserts that no
+    /// consensus parameter update is emitted before the activation or after it, and returns the
+    /// one emitted at the activation block.
+    async fn consensus_params_update_across_activation_and_restart(
+        previous: &PlatformVersion,
+        latest: &PlatformVersion,
+    ) -> ConsensusParams {
         const BLOCKS_PER_EPOCH: u64 = 60;
-        let previous = PlatformVersion::get(14).unwrap();
-        let latest = PlatformVersion::latest();
         let strategy = NetworkStrategy {
             total_hpmns: 50,
             upgrading_info: Some(UpgradingInfo {
@@ -3479,7 +3494,7 @@ mod tests {
                 .state
                 .load()
                 .current_protocol_version_in_consensus(),
-            14
+            previous.protocol_version
         );
         assert_eq!(
             before
@@ -3492,7 +3507,7 @@ mod tests {
         );
         assert!(
             before.consensus_param_updates.is_empty(),
-            "no evidence update before activation"
+            "no consensus parameter update before activation"
         );
         let activation_parameters = continuation_parameters(&before, 1);
         drop(before);
@@ -3526,15 +3541,8 @@ mod tests {
         let params = activated
             .consensus_param_updates
             .get(&(2 * BLOCKS_PER_EPOCH + 1))
-            .expect("activation height");
-        assert_eq!(
-            params
-                .evidence
-                .as_ref()
-                .expect("explicit zero evidence budget")
-                .max_bytes,
-            0
-        );
+            .expect("activation height")
+            .clone();
         assert_eq!(
             params.version.as_ref().unwrap().app_version,
             latest.protocol_version as u64
@@ -3572,6 +3580,58 @@ mod tests {
         assert!(
             after.consensus_param_updates.is_empty(),
             "committed activation must not repeat after restart"
+        );
+        params
+    }
+
+    #[stack_size(4 * 1024 * 1024)]
+    #[test]
+    async fn should_emit_consensus_params_update_evidence_policy_once_across_activation_and_restart(
+    ) {
+        let params = consensus_params_update_across_activation_and_restart(
+            PlatformVersion::get(14).unwrap(),
+            PlatformVersion::latest(),
+        )
+        .await;
+        assert_eq!(
+            params
+                .evidence
+                .as_ref()
+                .expect("explicit zero evidence budget")
+                .max_bytes,
+            0
+        );
+        assert_eq!(
+            params.block,
+            Some(BlockParams {
+                max_bytes: 1_048_576,
+                max_gas: 57_631_392_000,
+            }),
+            "an upgrade skipping protocol version 15 also carries the block policy"
+        );
+    }
+
+    /// The upgrade into protocol version 16 installs 1 MiB blocks with the gas limit every
+    /// network's genesis has set, once, and leaves the evidence policy of protocol version 15.
+    #[stack_size(4 * 1024 * 1024)]
+    #[test]
+    async fn should_emit_consensus_params_update_block_policy_once_across_activation_and_restart_into_protocol_version_16(
+    ) {
+        let params = consensus_params_update_across_activation_and_restart(
+            PlatformVersion::get(15).unwrap(),
+            PlatformVersion::get(16).unwrap(),
+        )
+        .await;
+        assert_eq!(
+            params.block,
+            Some(BlockParams {
+                max_bytes: 1_048_576,
+                max_gas: 57_631_392_000,
+            })
+        );
+        assert!(
+            params.evidence.is_none(),
+            "protocol version 15's evidence policy is not repeated"
         );
     }
 }

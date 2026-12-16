@@ -1,7 +1,8 @@
 use super::v11::DRIVE_ABCI_METHOD_VERSIONS_V11;
 use super::{
-    DriveAbciIdentityCreditWithdrawalMethodVersions, DriveAbciMethodVersions,
-    DriveAbciStateTransitionProcessingMethodVersions, DriveAbciVotingMethodVersions,
+    DriveAbciEngineMethodVersions, DriveAbciIdentityCreditWithdrawalMethodVersions,
+    DriveAbciMethodVersions, DriveAbciStateTransitionProcessingMethodVersions,
+    DriveAbciVotingMethodVersions,
 };
 
 /// Drive ABCI method versions 12, introduced in protocol version 16 with the emergency
@@ -24,7 +25,14 @@ use super::{
 ///   behind it, among the first `withdrawal_pooling_candidates_per_block_limit` it reads,
 ///   where version 2 stops at the first that does not fit: protocol version 16 lets a
 ///   withdrawal be larger than the Core-anchored limit of a small credit pool ever gets.
+/// - `engine.consensus_params_update` 3 rather than 2: besides the evidence policy, installs the
+///   full block policy (`block.max_bytes` with `block.max_gas`) when it differs from the
+///   previous protocol version's.
 pub const DRIVE_ABCI_METHOD_VERSIONS_V12: DriveAbciMethodVersions = DriveAbciMethodVersions {
+    engine: DriveAbciEngineMethodVersions {
+        consensus_params_update: 3,
+        ..DRIVE_ABCI_METHOD_VERSIONS_V11.engine
+    },
     state_transition_processing: DriveAbciStateTransitionProcessingMethodVersions {
         decode_raw_state_transitions: 2,
         ..DRIVE_ABCI_METHOD_VERSIONS_V11.state_transition_processing

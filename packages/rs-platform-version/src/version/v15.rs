@@ -1253,6 +1253,7 @@ pub const PLATFORM_V15: PlatformVersion = PlatformVersion {
     system_limits: SYSTEM_LIMITS_V5, // changed: max_compiled_contract_size caps a contract stored compiled at 1 MiB (note 8); max_private_document_entry_size caps a private type's entries at 4096 bytes, and the private document store limits size its store (note 13); max_private_document_entries_per_transition caps a private document create at 16 entries (note 25); max_document_revisions_erased_per_transition caps an erase at 100 revisions (note 41); max_enum_violation_listed_values and max_enum_violation_listed_bytes list at most 16 of a document enum violation's allowed values, in at most 256 bytes (note 6); max_summed_value_magnitude_without_type_total holds a summed property past ±2^27 to values that are never negative on a type keeping its total (note 46); max_history_migration_batch_operations batches the move of retained document histories
     consensus: ConsensusVersions {
         tenderdash_consensus_version: 2, // changed: Tenderdash proposer liveness and round skipping (note 44)
+        block: None,
         evidence: Some(ConsensusEvidenceParams {
             max_bytes: 0,
             max_age_num_blocks: 100_000,
