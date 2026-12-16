@@ -124,7 +124,7 @@ pub const DRIVE_ABCI_METHOD_VERSIONS_V8: DriveAbciMethodVersions = DriveAbciMeth
         evaluate_emergency_switches: None,
     },
     state_transition_processing: DriveAbciStateTransitionProcessingMethodVersions {
-        process_multi_item_batch: None,
+        process_batch: None,
         execute_event: 0,
         process_raw_state_transitions: 0,
         process_validation_result: 0,

@@ -74,7 +74,7 @@ use crate::version::drive_versions::{
 ///   by the owner is written as before. `estimated_contract_fetch_cost` `Some(0)` (`None` in
 ///   every earlier table) prices, without reading state, the fetch of a stored contract of the
 ///   most it can take, which check tx reserves for each other contract a permission role reads.
-/// * **Batch final state**: `prove_multi_item_batch_state_transition` is `Some(0)`.
+/// * **Batch final state**: `prove_batch_state_transition` is `Some(0)`.
 ///   It and verifier generation 2 require a batch limit above one. The singleton
 ///   layout still follows `prove_state_transition` 1.
 ///
@@ -83,7 +83,7 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
     methods: DriveMethodVersions {
         credit_pools: CREDIT_POOL_METHOD_VERSIONS_V2, // changed in v11: include archive credits and skip root items in epoch queries
         prove: DriveProveMethodVersions {
-            prove_multi_item_batch_state_transition: Some(0), // changed in v11: one final-state proof when the batch limit exceeds one
+            prove_batch_state_transition: Some(0), // changed in v11: one final-state proof when the batch limit exceeds one
             ..DRIVE_VERSION_V10.methods.prove
         },
         initialization: DriveInitializationMethodVersions {

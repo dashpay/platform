@@ -430,10 +430,10 @@ impl DocumentPermissionErrorCodeWasm {
     }
 }
 
-/// Structural failures specific to multi-item batches.
-#[wasm_bindgen(js_name = "MultiItemBatchErrorCode")]
+/// Structural errors in document and token batches.
+#[wasm_bindgen(js_name = "BatchErrorCode")]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum MultiItemBatchErrorCodeWasm {
+pub enum BatchErrorCodeWasm {
     /// Contract nonces must increase in wire order across documents and tokens.
     NonIncreasingNonce = 10429,
     /// At most one item can carry a shielded bundle.
@@ -529,14 +529,14 @@ impl ConsensusErrorWasm {
     }
 
     /// The batch structure error, or undefined for an unrelated consensus error.
-    #[wasm_bindgen(getter = "multiItemBatchErrorCode")]
-    pub fn multi_item_batch_error_code(&self) -> Option<MultiItemBatchErrorCodeWasm> {
+    #[wasm_bindgen(getter = "batchErrorCode")]
+    pub fn batch_error_code(&self) -> Option<BatchErrorCodeWasm> {
         let code = self.0.code();
         [
-            MultiItemBatchErrorCodeWasm::NonIncreasingNonce,
-            MultiItemBatchErrorCodeWasm::MultipleShieldedBundles,
-            MultiItemBatchErrorCodeWasm::DocumentErase,
-            MultiItemBatchErrorCodeWasm::MintMissingRecipient,
+            BatchErrorCodeWasm::NonIncreasingNonce,
+            BatchErrorCodeWasm::MultipleShieldedBundles,
+            BatchErrorCodeWasm::DocumentErase,
+            BatchErrorCodeWasm::MintMissingRecipient,
         ]
         .into_iter()
         .find(|kind| *kind as u32 == code)
@@ -649,36 +649,36 @@ mod tests {
     }
 
     #[test]
-    fn should_mirror_multi_item_batch_codes_and_item_indices() {
-        let errors: [(ConsensusError, MultiItemBatchErrorCodeWasm, u16); 4] = [
+    fn should_mirror_batch_error_codes_and_item_indices() {
+        let errors: [(ConsensusError, BatchErrorCodeWasm, u16); 4] = [
             (
                 NonIncreasingBatchNonceError::new(2).into(),
-                MultiItemBatchErrorCodeWasm::NonIncreasingNonce,
+                BatchErrorCodeWasm::NonIncreasingNonce,
                 2,
             ),
             (
                 MultipleBatchShieldedBundlesError::new(1).into(),
-                MultiItemBatchErrorCodeWasm::MultipleShieldedBundles,
+                BatchErrorCodeWasm::MultipleShieldedBundles,
                 1,
             ),
             (
                 BatchDocumentEraseError::new(0).into(),
-                MultiItemBatchErrorCodeWasm::DocumentErase,
+                BatchErrorCodeWasm::DocumentErase,
                 0,
             ),
             (
                 BatchMintMissingRecipientError::new(3).into(),
-                MultiItemBatchErrorCodeWasm::MintMissingRecipient,
+                BatchErrorCodeWasm::MintMissingRecipient,
                 3,
             ),
         ];
         for (error, expected, index) in errors {
             let error = ConsensusErrorWasm(error);
-            assert_eq!(error.multi_item_batch_error_code(), Some(expected));
+            assert_eq!(error.batch_error_code(), Some(expected));
             assert_eq!(error.batch_item_index(), Some(index));
         }
         let other = ConsensusErrorWasm(ConsensusError::DefaultError);
-        assert_eq!(other.multi_item_batch_error_code(), None);
+        assert_eq!(other.batch_error_code(), None);
         assert_eq!(other.batch_item_index(), None);
     }
 

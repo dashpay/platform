@@ -10,11 +10,12 @@ use crate::{NonConsensusError, ProtocolError};
 use platform_version::version::PlatformVersion;
 
 impl BatchTransition {
-    /// Sign a V1 batch in legacy form, preserving wire order. For documents alone,
-    /// resolve the required security level from the contracts. A token requires a critical
-    /// authentication key. Supply completed legacy bundles. Signing does not imply admission
-    /// under the network cap.
-    pub async fn new_multi_item_batch_transition<S: Signer<IdentityPublicKey>>(
+    /// Sign one or more transitions in wire order as a legacy V1 batch.
+    /// For documents alone, resolve the required security level from the contracts.
+    /// A batch containing tokens requires a critical authentication key, except that
+    /// a lone transfer or claim also accepts a critical transfer key.
+    /// Supply completed legacy bundles. Signing does not imply admission under the network cap.
+    pub async fn new_from_transitions<S: Signer<IdentityPublicKey>>(
         transitions: Vec<BatchedTransition>,
         owner_id: Identifier,
         user_fee_increase: UserFeeIncrease,
@@ -25,7 +26,8 @@ impl BatchTransition {
         >,
         platform_version: &PlatformVersion,
     ) -> Result<StateTransition, ProtocolError> {
-        let mut transition = Self::unsigned_multi_item_batch(
+        let mut transition = Self::unsigned_batch_from_transitions(
+            "BatchTransition::new_from_transitions",
             transitions,
             owner_id,
             user_fee_increase,
@@ -38,13 +40,14 @@ impl BatchTransition {
         Ok(transition)
     }
 
-    /// Sign a V1 batch in split form and retain its transaction bytes and witness.
+    /// Sign one or more transitions as a split V1 batch and retain its transaction bytes
+    /// and witness. The same key requirements apply as in [`Self::new_from_transitions`].
     ///
     /// Supply completed bundles for the chosen form. For split form, use `split_bundle_sighashes`
     /// with this key ID and the complete batch. Group pool mints and burns bind their group
     /// action instead of the individual signer's batch. Signing does not imply admission under
     /// the network cap.
-    pub async fn new_multi_item_batch_transition_split<S: Signer<IdentityPublicKey>>(
+    pub async fn new_from_transitions_split<S: Signer<IdentityPublicKey>>(
         transitions: Vec<BatchedTransition>,
         owner_id: Identifier,
         user_fee_increase: UserFeeIncrease,
@@ -55,7 +58,8 @@ impl BatchTransition {
         >,
         platform_version: &PlatformVersion,
     ) -> Result<RawStateTransition, ProtocolError> {
-        let mut transition = Self::unsigned_multi_item_batch(
+        let mut transition = Self::unsigned_batch_from_transitions(
+            "BatchTransition::new_from_transitions_split",
             transitions,
             owner_id,
             user_fee_increase,
@@ -78,7 +82,8 @@ impl BatchTransition {
         )
     }
 
-    fn unsigned_multi_item_batch(
+    fn unsigned_batch_from_transitions(
+        method: &'static str,
         transitions: Vec<BatchedTransition>,
         owner_id: Identifier,
         user_fee_increase: UserFeeIncrease,
@@ -91,14 +96,14 @@ impl BatchTransition {
             .batch_state_transition;
         if versions.max_version < 1 {
             return Err(ProtocolError::UnknownVersionMismatch {
-                method: "BatchTransition::new_multi_item_batch_transition".to_owned(),
+                method: method.to_owned(),
                 known_versions: vec![1],
                 received: versions.default_current_version,
             });
         }
-        if transitions.len() < 2 {
+        if transitions.is_empty() {
             return Err(NonConsensusError::StateTransitionCreationError(
-                "a multi-item batch requires at least two items".to_owned(),
+                "a batch requires at least one transition".to_owned(),
             )
             .into());
         }

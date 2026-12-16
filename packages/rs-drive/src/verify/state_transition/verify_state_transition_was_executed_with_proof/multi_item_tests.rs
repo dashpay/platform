@@ -1185,11 +1185,7 @@ fn should_refuse_multi_item_proof_and_verify_when_cap_is_one() {
     assert_eq!(version.system_limits.max_transitions_in_documents_batch, 1);
     refused(&f, &st, version);
     let mut disabled = f.version.clone();
-    disabled
-        .drive
-        .methods
-        .prove
-        .prove_multi_item_batch_state_transition = None;
+    disabled.drive.methods.prove.prove_batch_state_transition = None;
     refused(&f, &st, &disabled);
     let shipped = PlatformVersion::get(15).unwrap();
     assert!(f
