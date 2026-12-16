@@ -178,10 +178,11 @@ pub unsafe extern "C" fn platform_address_wallet_transfer_typed(
 /// after every transfer through this export.
 ///
 /// Refused with nothing sent, and `payment_delivery` `NotSent`, when
-/// `explicit_inputs` names a P2PQKH address the wallet does not hold, when
-/// the mnemonic is not this wallet's, and when the wallet was removed before
-/// the call. A mnemonic that cannot be read stops the transfer as well, with
-/// `Unknown`, as every failure at this boundary.
+/// `explicit_inputs` names a P2PQKH address the wallet does not hold or the
+/// network does not have the address type for, when the mnemonic is not this
+/// wallet's, and when the wallet was removed before the call or while the
+/// mnemonic was read. A mnemonic that cannot be read stops the transfer as
+/// well, with `Unknown`, as every failure at this boundary.
 ///
 /// Both input handles stay the caller's: this function destroys neither.
 /// Free `out_changeset` with `platform_address_wallet_free_changeset` and
@@ -867,11 +868,11 @@ mod tests {
         }
     }
 
-    /// Below the protocol version that has `P2pqkh` addresses the wallet
-    /// chooses among its `P2pkh` ones alone, so a mnemonic the host cannot
-    /// give does not stop the transfer.
+    /// Below the protocol version that has `P2pqkh` addresses no mnemonic is
+    /// read. The wallet chooses among its `P2pkh` addresses alone, and refuses
+    /// a `P2pqkh` one named to it, also when it holds it.
     #[test]
-    fn should_read_no_mnemonic_for_chosen_inputs_where_the_address_type_does_not_exist() {
+    fn should_read_no_mnemonic_where_the_address_type_does_not_exist() {
         let since = PlatformAddress::P2pqkh([0; 32]).initial_protocol_version();
         let sdk = dash_sdk::SdkBuilder::new_mock()
             .with_network(dashcore::Network::Testnet)
@@ -885,6 +886,14 @@ mod tests {
         let result = transfer_with_resolver(&wallet, None, &HostSigner::default(), &resolver);
         let message = message(&result);
         assert!(message.contains("GetAddressesInfosRequest"), "{message}");
+
+        let own = wallet.p2pqkh_addresses()[0].address();
+        let refused =
+            transfer_with_resolver(&wallet, Some(&[own]), &HostSigner::default(), &resolver);
+        assert_eq!(
+            refused.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
         assert_eq!(resolver.asked(), 0);
     }
 

@@ -524,6 +524,10 @@ async fn should_offer_no_receive_address_once_the_wallet_is_removed() {
         kept.transfer_needs_p2pqkh_seed(0, &spend).await,
         Err(PlatformWalletError::WalletRemovedBeforeSend(_))
     );
+    assert_matches!(
+        kept.p2pqkh_signer(&seed()).await,
+        Err(PlatformWalletError::WalletRemovedBeforeSend(_))
+    );
     assert!(again
         .platform()
         .transfer_needs_p2pqkh_seed(0, &spend)
