@@ -113,7 +113,7 @@ internal object TransactionsNative {
     /**
      * Create + broadcast a new document on [contractId]'s [documentType],
      * owned by [ownerId], signed via [signerHandle]. Bridges
-     * `platform_wallet_create_document_with_signer` (Swift
+     * `platform_wallet_create_document_with_signer_and_entropy` (Swift
      * `ManagedPlatformWallet.createDocument`). Like every document write
      * here there is no key id — the Rust side selects an AUTHENTICATION +
      * ECDSA key satisfying the document type's security level from the
@@ -125,6 +125,8 @@ internal object TransactionsNative {
      * @param maxContestFund the most, in credits, the owner pays into the
      *   contest a contested document joins; `0` states the current fund to
      *   join, read just before signing. Must be non-negative.
+     * @param entropy the 32 bytes the document id is derived from; `null`
+     *   has the SDK generate them. Any other length throws code 1.
      * @return the confirmed document's canonical JSON (its 32-byte id is the
      *   base58 `$id` field).
      */
@@ -135,6 +137,7 @@ internal object TransactionsNative {
         documentType: String,
         propertiesJson: String,
         maxContestFund: Long,
+        entropy: ByteArray?,
         signerHandle: Long,
     ): String
 

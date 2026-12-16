@@ -65,6 +65,10 @@ use crate::{unwrap_option_or_return, unwrap_result_or_return};
 /// holds 250 contenders and again for every 50 more). `0` states the
 /// fund to join read just before the document is submitted. A document
 /// that joins no contest ignores it.
+///
+/// The SDK generates the entropy the document id is derived from;
+/// [`platform_wallet_create_document_with_signer_and_entropy`] takes it
+/// from the caller.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn platform_wallet_create_document_with_signer(
@@ -74,6 +78,50 @@ pub unsafe extern "C" fn platform_wallet_create_document_with_signer(
     document_type_name: *const c_char,
     properties_json: *const c_char,
     contest_fund: u64,
+    signer_handle: *mut SignerHandle,
+    out_document_id: *mut u8,
+    out_document_json: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    platform_wallet_create_document_with_signer_and_entropy(
+        wallet_handle,
+        owner_identity_id,
+        contract_id,
+        document_type_name,
+        properties_json,
+        contest_fund,
+        ptr::null(),
+        signer_handle,
+        out_document_id,
+        out_document_json,
+    )
+}
+
+/// [`platform_wallet_create_document_with_signer`] with the entropy the
+/// document id is derived from supplied by the caller.
+///
+/// `entropy` points to exactly 32 bytes, or is null to have the SDK
+/// generate them. Through protocol version 13 the id is derived from the
+/// contract, owner, type and entropy alone. From protocol version 14 the
+/// identity-contract nonce the create is signed with is part of it too,
+/// and every call reserves a new nonce, so calling again with the same
+/// entropy creates a second document with a different id instead of
+/// being refused as a duplicate. Supplied entropy does not make calling
+/// again after an unknown outcome safe.
+///
+/// # Safety
+///
+/// Same as [`platform_wallet_create_document_with_signer`]; a non-null
+/// `entropy` must be valid for reads of 32 bytes.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_create_document_with_signer_and_entropy(
+    wallet_handle: Handle,
+    owner_identity_id: *const u8,
+    contract_id: *const u8,
+    document_type_name: *const c_char,
+    properties_json: *const c_char,
+    contest_fund: u64,
+    entropy: *const u8,
     signer_handle: *mut SignerHandle,
     out_document_id: *mut u8,
     out_document_json: *mut *mut c_char,
@@ -99,6 +147,13 @@ pub unsafe extern "C" fn platform_wallet_create_document_with_signer(
     } else {
         Some(contest_fund)
     };
+    let entropy: Option<[u8; 32]> = if entropy.is_null() {
+        None
+    } else {
+        let mut bytes = [0u8; 32];
+        bytes.copy_from_slice(slice::from_raw_parts(entropy, 32));
+        Some(bytes)
+    };
 
     let signer_addr = signer_handle as usize;
     let owner_id_for_async = owner_id;
@@ -116,6 +171,7 @@ pub unsafe extern "C" fn platform_wallet_create_document_with_signer(
                         &document_type_str,
                         properties_str,
                         contest_fund,
+                        entropy,
                         signer,
                     )
                     .await?;

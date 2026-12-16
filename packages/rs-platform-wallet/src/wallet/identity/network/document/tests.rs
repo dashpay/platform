@@ -438,6 +438,7 @@ async fn should_send_each_document_write_once_signed_with_the_next_key() {
             "note",
             r#"{"message":"hi"}"#,
             None,
+            None,
             signer
         ));
     assert_next_key_signs!("replace", Some(own_note()), |wallet, signer| wallet
@@ -478,6 +479,65 @@ async fn should_send_each_document_write_once_signed_with_the_next_key() {
             1_000,
             signer
         ));
+}
+
+/// Records the bytes each signature covers, signing with a fixed signature.
+#[derive(Debug, Default)]
+struct SignedBytesRecorder(std::sync::Mutex<Vec<Vec<u8>>>);
+
+#[async_trait]
+impl Signer<IdentityPublicKey> for SignedBytesRecorder {
+    async fn sign(&self, _: &IdentityPublicKey, data: &[u8]) -> Result<BinaryData, ProtocolError> {
+        self.0.lock().unwrap().push(data.to_vec());
+        Ok(BinaryData::new(vec![7; 65]))
+    }
+
+    async fn sign_create_witness(
+        &self,
+        _: &IdentityPublicKey,
+        _: &[u8],
+    ) -> Result<AddressWitness, ProtocolError> {
+        Err(ProtocolError::Generic(
+            "a document transition has no witness".to_string(),
+        ))
+    }
+
+    fn can_sign_with(&self, _: &IdentityPublicKey) -> bool {
+        true
+    }
+}
+
+#[tokio::test]
+async fn should_sign_a_create_with_the_entropy_the_caller_supplies() {
+    let contract = contract_requiring(SecurityLevel::HIGH);
+    let entropy: [u8; 32] = std::array::from_fn(|i| 0xA0 ^ i as u8);
+    let contains_entropy = |signed: &[u8]| signed.windows(32).any(|w| w == entropy);
+
+    for (supplied, expect_entropy) in [(Some(entropy), true), (None, false)] {
+        let wallet = wallet_reading(&contract, "note", None).await;
+        let signer = SignedBytesRecorder::default();
+        let error = wallet
+            .identity()
+            .create_document_with_signer(
+                &owner(),
+                &contract.id(),
+                "note",
+                r#"{"message":"hi"}"#,
+                None,
+                supplied,
+                &signer,
+            )
+            .await
+            .expect_err("the mock answers no broadcast");
+        assert!(
+            format!("{error:?}").contains("BroadcastStateTransitionRequest"),
+            "{error:?}"
+        );
+
+        let signed = signer.0.lock().unwrap();
+        assert_eq!(signed.len(), 1, "the create is signed once");
+        assert_eq!(contains_entropy(&signed[0]), expect_entropy);
+    }
 }
 
 #[tokio::test]
