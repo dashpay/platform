@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use zeroize::Zeroize;
 
+use dpp::balances::credits::CREDITS_PER_DUFF;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey};
@@ -118,6 +119,12 @@ impl IdentityWallet {
 
     /// Create a DashPay invitation: fund a one-time asset-lock voucher at the
     /// DIP-13 invitation path and return a shareable `dashpay://invite` link.
+    ///
+    /// Before anything is funded, a voucher below what a new identity's keys need at the
+    /// network's protocol version ([`Self::new_identity_funding_minimum_now`], with the
+    /// classical DashPay pair where the network still takes it) is refused as
+    /// [`PlatformWalletError::IdentityFundingBelowMinimum`], not sent: the invitee could not
+    /// claim it.
     #[allow(clippy::too_many_arguments)]
     pub async fn create_invitation<AS, CP>(
         &self,
@@ -162,6 +169,20 @@ impl IdentityWallet {
                 missing.names(),
                 missing.bits(),
             )));
+        }
+
+        // A claim registers a new identity's keys at the network's protocol version, paid from
+        // the voucher alone: a voucher below what those keys need could never be claimed.
+        let claim_minimum_duffs = self
+            .new_identity_funding_minimum_now(true)
+            .await?
+            .div_ceil(CREDITS_PER_DUFF);
+        if amount_duffs < claim_minimum_duffs {
+            return Err(PlatformWalletError::IdentityFundingBelowMinimum {
+                funding_duffs: amount_duffs,
+                minimum_duffs: claim_minimum_duffs,
+            }
+            .before_dispatch());
         }
 
         let (path, out_point) = self

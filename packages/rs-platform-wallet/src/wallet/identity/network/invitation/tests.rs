@@ -317,10 +317,17 @@ mod durability_gate {
     use crate::test_support::NoopTestEventHandler as NoopEventHandler;
     use std::sync::Arc;
 
+    use crate::changeset::PersistenceCapabilities;
     use crate::events::PlatformEventHandler;
+    use crate::test_support::{
+        pinned_mock_sdk_on_network_at, test_platform_wallet_manager_on, RecordingPersister,
+    };
     use crate::wallet::identity::network::contact_requests::SeedCryptoProvider;
     use crate::wallet::persister::NoPlatformPersistence;
-    use crate::PlatformWalletError;
+    use crate::{new_identity_funding_minimum, PaymentDelivery, PlatformWalletError};
+    use dash_sdk::platform::dashpay::MIN_INVITATION_DUFFS;
+    use dpp::balances::credits::CREDITS_PER_DUFF;
+    use dpp::version::PlatformVersion;
     use key_wallet::mnemonic::Mnemonic;
     use key_wallet::signer::{Signer, SignerMethod};
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
@@ -415,6 +422,61 @@ mod durability_gate {
             format!("{err}").contains("persistence capabilities"),
             "the error must explain the missing capability contract, got: {err}"
         );
+    }
+
+    /// A voucher is sized by what a claim registers: a new identity's keys at the network's
+    /// protocol version, paid from the voucher alone. Where the network has key exchanges that
+    /// is the six keys, 514,611 duffs, above the 434,954 duffs the four `ML_DSA_65` keys and the
+    /// classical pair needed; before it, the classical four keys and the pair, which the
+    /// 300,000-duff floor already covers.
+    #[test]
+    fn should_size_the_voucher_minimum_by_the_keys_a_claim_registers() {
+        let minimum_duffs = |version| {
+            new_identity_funding_minimum(Network::Testnet, true, version)
+                .expect("a minimum")
+                .div_ceil(CREDITS_PER_DUFF)
+        };
+        assert_eq!(
+            minimum_duffs(PlatformVersion::latest().protocol_version),
+            514_611
+        );
+        assert!(
+            minimum_duffs(15) <= MIN_INVITATION_DUFFS,
+            "{}",
+            minimum_duffs(15)
+        );
+    }
+
+    /// Where the network has key exchanges, a voucher between the old four-key quote and what
+    /// the six keys need is refused before anything is funded, naming the minimum, as not sent.
+    #[tokio::test]
+    async fn should_refuse_a_voucher_a_claim_could_not_spend_before_funding_it() {
+        let latest = PlatformVersion::latest().protocol_version;
+        let (manager, wallet_id) = test_platform_wallet_manager_on(
+            pinned_mock_sdk_on_network_at(latest),
+            Arc::new(
+                RecordingPersister::new().attesting(PersistenceCapabilities::INVITATION_CREATION),
+            ),
+        )
+        .await;
+        let wallet = manager.get_wallet(&wallet_id).await.expect("the wallet");
+        let seed = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap().to_seed("");
+        let crypto_provider = SeedCryptoProvider::from_seed(*seed, Network::Testnet);
+
+        let error = wallet
+            .identity()
+            .create_invitation(450_000, 0, None, 1, 1, &UnreachableSigner, &crypto_provider)
+            .await
+            .expect_err("refused");
+
+        std::assert_matches!(
+            error.dispatched_source(),
+            PlatformWalletError::IdentityFundingBelowMinimum {
+                funding_duffs: 450_000,
+                minimum_duffs: 514_611,
+            }
+        );
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     }
 }
 

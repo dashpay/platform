@@ -1071,6 +1071,11 @@ pub enum PlatformWalletError {
     /// refused before that relay: the call withheld it, the lock stays tracked and is named as
     /// held, an earlier send of it may still confirm, and the host registers keys it covers, or
     /// leaves it. A lock with its proof is never refused for its amount.
+    ///
+    /// A DashPay invitation voucher below what a new identity's keys need at the network's
+    /// protocol version is refused the same way, before it is funded
+    /// (`IdentityWallet::create_invitation`): a claim pays the registration from the voucher
+    /// alone.
     #[error(
         "An identity registering these keys needs a lock of at least {minimum_duffs} duffs; a \
          lock of {funding_duffs} duffs was refused, and nothing was sent"
