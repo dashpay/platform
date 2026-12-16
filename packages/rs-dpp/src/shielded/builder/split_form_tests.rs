@@ -3,6 +3,7 @@
 //! bundle is rebuilt from the decoded fields and its proof and every RedPallas signature are
 //! checked over the split sighash of its slot.
 
+use super::split_form_batch_tests::batch_bundle;
 use super::test_helpers::{test_orchard_address, test_spendable_note, TestProver};
 use super::*;
 use crate::address_funds::PlatformAddress;
@@ -561,6 +562,41 @@ fn built() -> &'static [Built] {
 }
 
 #[test]
+fn should_verify_every_shielded_wire_vector() {
+    #[derive(serde::Deserialize)]
+    struct Vector {
+        name: String,
+        transaction: String,
+        witness: String,
+    }
+    let vectors: Vec<Vector> = serde_json::from_str(include_str!(
+        "../../state_transition/split_form/vectors.json"
+    ))
+    .unwrap();
+    let mut verified = 0;
+    for vector in vectors {
+        let decoded = decode(&RawStateTransition {
+            transaction: hex::decode(vector.transaction).unwrap(),
+            witness: Some(hex::decode(vector.witness).unwrap()),
+        });
+        let hashes = decoded.bundle_sighashes().unwrap();
+        if hashes.is_empty() {
+            continue;
+        }
+        let fields = match &decoded.transition {
+            StateTransition::Batch(_) => vec![batch_bundle(&decoded.transition)],
+            other => bundle_fields(other),
+        };
+        assert_eq!(fields.len(), hashes.len());
+        for (bundle, hash) in fields.iter().zip(hashes) {
+            assert_verifies(&reconstruct(bundle), &hash, &vector.name);
+            verified += 1;
+        }
+    }
+    assert_eq!(verified, 4);
+}
+
+#[test]
 fn should_build_every_bundle_only_kind_in_the_split_form_and_verify_over_the_split_sighash() {
     let mut labels = Vec::new();
     for built in built() {
@@ -613,7 +649,7 @@ fn should_build_every_bundle_only_kind_in_the_split_form_and_verify_over_the_spl
         for (bundle_index, (fields, sighash)) in fields.iter().zip(&sighashes).enumerate() {
             let label = format!("{label}, bundle {bundle_index}");
             // The digest spelled out, independently of the implementation.
-            let mut preimage = b"DashPlatformSplitSighash".to_vec();
+            let mut preimage = b"DashPlatformSplitSighashV0".to_vec();
             preimage.push(bundle_index as u8);
             preimage.extend_from_slice(&signed_part_hash);
             assert_eq!(
