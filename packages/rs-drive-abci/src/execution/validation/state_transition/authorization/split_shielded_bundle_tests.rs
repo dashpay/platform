@@ -61,6 +61,7 @@ use dpp::state_transition::{StateTransition, StateTransitionStructureValidation}
 use dpp::util::{hash::hash_single, ml_dsa_65};
 use dpp::version::PlatformVersion;
 use dpp::withdrawal::Pooling;
+use dpp::ProtocolError;
 use grovedb_commitment_tree::{
     Anchor, Builder, BundleType, DashMemo, ExtractedNoteCommitment, FullViewingKey, Hashable,
     MerkleHashOrchard, MerklePath, Note, NoteValue, RandomSeed, Rho, Scope, SpendAuthorizingKey,
@@ -908,7 +909,9 @@ fn should_exclude_other_authorization_kinds_and_inactive_versions() {
         let refusal = ExecutionInput::from_split_form(&split, VERSION).unwrap_err();
         assert_matches!(
             refusal,
-            ConsensusError::BasicError(BasicError::UnsupportedFeatureError(_))
+            ProtocolError::ConsensusError(error) if matches!(
+                *error, ConsensusError::BasicError(BasicError::UnsupportedFeatureError(_))
+            )
         );
     }
 }

@@ -83,6 +83,7 @@ use dpp::state_transition::StateTransition;
 use dpp::util::{ecdsa_p384, hash::hash_double, ml_dsa_65_ecdsa_p384};
 use dpp::version::PlatformVersion;
 use dpp::withdrawal::Pooling;
+use dpp::ProtocolError;
 use drive::util::batch::{DriveOperation, SystemOperationType};
 use grovedb_commitment_tree::Proof;
 use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
@@ -935,9 +936,9 @@ async fn should_refuse_unwired_transactions_with_a_consensus_code_even_when_prun
             let split = decode(&raw);
             assert_matches!(
                 ExecutionInput::from_split_form(&split, VERSION),
-                Err(ConsensusError::BasicError(
-                    BasicError::UnsupportedFeatureError(_)
-                ))
+                Err(ProtocolError::ConsensusError(error)) if matches!(
+                    *error, ConsensusError::BasicError(BasicError::UnsupportedFeatureError(_))
+                )
             );
             raw.witness = None;
         }
@@ -970,16 +971,15 @@ fn should_keep_split_batch_proof_shape_without_witnesses() {
     witness.binding_signature.fill(8);
     witness.proof.fill(9);
     let (complete, pruned) = pair(&st);
-    let full = input(&complete);
-    let StateTransition::Batch(batch) = full.state_transition() else {
-        unreachable!()
-    };
-    let shape = batch_bundles(batch).remove(0);
-    assert_eq!(shape.proof, vec![0; Proof::expected_proof_size(1)]);
-    assert_eq!(shape.binding_signature, &[0; 64]);
-    assert_eq!(shape.actions[0].spend_auth_sig, [0; 64]);
     for mut split in [complete, pruned] {
-        let auth = SplitStateTransitionAuthorization(&split);
+        let execution = input(&split);
+        let StateTransition::Batch(batch) = execution.state_transition() else {
+            unreachable!()
+        };
+        let shape = batch_bundles(batch).remove(0);
+        assert_eq!(shape.proof, vec![0; Proof::expected_proof_size(1)]);
+        assert_eq!(shape.binding_signature, &[0; 64]);
+        assert_eq!(shape.actions[0].spend_auth_sig, [0; 64]);
         let valid = || BatchBundleToCheck {
             index: 1,
             actions: shape.actions,
@@ -989,7 +989,11 @@ fn should_keep_split_batch_proof_shape_without_witnesses() {
             proof_len: shape.proof.len(),
             extra_sighash_data: &[],
         };
-        assert!(auth
+        assert_matches!(
+            SplitStateTransitionAuthorization(&split).authorize_batch_shielded_bundle(valid()),
+            Err(Error::Execution(ExecutionError::CorruptedCodeExecution(_)))
+        );
+        assert!(batch
             .authorize_batch_shielded_bundle(valid())
             .unwrap()
             .is_valid());
@@ -1024,7 +1028,7 @@ fn should_keep_split_batch_proof_shape_without_witnesses() {
             },
         ] {
             assert_matches!(
-                auth.authorize_batch_shielded_bundle(bad),
+                batch.authorize_batch_shielded_bundle(bad),
                 Err(Error::Execution(ExecutionError::CorruptedCodeExecution(_)))
             );
         }
@@ -1040,7 +1044,7 @@ fn should_keep_split_batch_proof_shape_without_witnesses() {
                 _ => a.spend_auth_sig[0] ^= 1,
             }
             assert_matches!(
-                auth.authorize_batch_shielded_bundle(BatchBundleToCheck {
+                batch.authorize_batch_shielded_bundle(BatchBundleToCheck {
                     actions: &actions,
                     ..valid()
                 }),
@@ -1057,9 +1061,9 @@ fn should_keep_split_batch_proof_shape_without_witnesses() {
         ));
         assert_matches!(
             ExecutionInput::from_split_form(&split, VERSION),
-            Err(ConsensusError::BasicError(
-                BasicError::UnsupportedFeatureError(_)
-            ))
+            Err(ProtocolError::ConsensusError(error)) if matches!(
+                *error, ConsensusError::BasicError(BasicError::UnsupportedFeatureError(_))
+            )
         );
     }
 }

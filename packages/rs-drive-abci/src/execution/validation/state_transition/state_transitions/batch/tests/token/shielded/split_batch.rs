@@ -2,10 +2,11 @@
 use super::document_shielded_token_payment_tests::{
     card_game_contract, random_card, CARD_COST, SHIELDED,
 };
+use super::token_pool_outputs_only_copy_tests::token_for_sale;
 use super::token_pool_paid_transitions_tests::{spendable, wallet_address, Prover};
 use super::token_shielded_pool_tests::{
-    enable_shielded_pool, insert_token_pool_anchor, platform_with_latest_version, pool_balance,
-    spend_keys, spendable_note,
+    bundle_params, enable_shielded_pool, insert_token_pool_anchor, platform_with_latest_version,
+    pool_balance, process, spend_keys, spendable_note,
 };
 use super::*;
 use crate::execution::validation::state_transition::authorization::{
@@ -47,6 +48,7 @@ use dpp::state_transition::StateTransition;
 use dpp::tokens::token_payment_info::v0::TokenPaymentInfoV0;
 use dpp::util::hash::hash_single;
 use dpp::version::PlatformVersion;
+use dpp::ProtocolError;
 use grovedb_commitment_tree::{Anchor, Builder, BundleType, DashMemo, Flags, NoteValue};
 use platform_version::version::mocks::{v7_test::TEST_PLATFORM_V7, v8_test::TEST_PLATFORM_V8};
 use platform_version::version::v16::PLATFORM_V16;
@@ -364,20 +366,9 @@ async fn should_commit_split_batch_purchase() {
     ];
     let [a, _] = platforms.each_mut().map(|p| Wallet::new(p, 241));
     let price = dash_to_credits!(0.01);
-    let (_, contract, id) = super::token_pool_outputs_only_copy_tests::token_for_sale(
-        &mut platforms[0],
-        242,
-        price,
-        PlatformVersion::latest(),
-    )
-    .await;
-    super::token_pool_outputs_only_copy_tests::token_for_sale(
-        &mut platforms[1],
-        242,
-        price,
-        PlatformVersion::latest(),
-    )
-    .await;
+    let (_, contract, id) =
+        token_for_sale(&mut platforms[0], 242, price, PlatformVersion::latest()).await;
+    token_for_sale(&mut platforms[1], 242, price, PlatformVersion::latest()).await;
     let raw = build_split_token_direct_purchase_to_pool_transition(
         id,
         a.id,
@@ -478,7 +469,7 @@ fn replacement_mints(amount: u64, action_id: Identifier) -> [OrchardBundleParams
         .create_proof(get_proving_key(), &mut rng)
         .unwrap();
     let mut sign = |hash| {
-        super::token_shielded_pool_tests::bundle_params(
+        bundle_params(
             &proved
                 .clone()
                 .apply_signatures(&mut rng, hash, &[])
@@ -506,7 +497,7 @@ fn replacement_mints(amount: u64, action_id: Identifier) -> [OrchardBundleParams
 
 // Group witnesses can be reused in another batch. This exercises the verifier's
 // slot order independently of the current one-member structure limit.
-async fn check_all_slots(mint: &RawStateTransition, owner: &Wallet) {
+async fn check_all_slots(mint: &RawStateTransition, burn: &RawStateTransition, owner: &Wallet) {
     let mut st = decode(mint).transition;
     let StateTransition::Batch(BatchTransition::V1(batch)) = &mut st else {
         unreachable!()
@@ -516,9 +507,14 @@ async fn check_all_slots(mint: &RawStateTransition, owner: &Wallet) {
         .push(BatchedTransition::Token(TokenTransition::Mint(
             TokenMintTransition::default(),
         )));
-    batch.transitions.push(batch.transitions[0].clone());
+    let StateTransition::Batch(BatchTransition::V1(burn)) = decode(burn).transition else {
+        unreachable!()
+    };
+    batch.transitions.extend(burn.transitions);
     let st = sign(st, &owner.signer, &owner.key).await;
     let mut pair = decode(&RawStateTransition::split(&st, None, VERSION).unwrap());
+    let hashes = pair.bundle_sighashes().unwrap();
+    assert_ne!(hashes[0], hashes[1]);
     let input = ExecutionInput::from_split_form(&pair, VERSION).unwrap();
     assert_eq!(
         input
@@ -537,8 +533,9 @@ async fn check_all_slots(mint: &RawStateTransition, owner: &Wallet) {
     let StateTransition::Batch(BatchTransition::V1(batch)) = &mut pair.transition else {
         unreachable!()
     };
-    let BatchedTransition::Token(TokenTransition::MintToPool(TokenMintToPoolTransition::V0(last))) =
-        &mut batch.transitions[2]
+    let BatchedTransition::Token(TokenTransition::BurnFromPool(TokenBurnFromPoolTransition::V0(
+        last,
+    ))) = &mut batch.transitions[2]
     else {
         unreachable!()
     };
@@ -575,8 +572,8 @@ async fn should_commit_split_batch_mint_and_burn_solo_and_with_group_confirmatio
         )
         .await
         .unwrap();
+        let group_mint = group.then(|| mint.clone());
         if group {
-            check_all_slots(&mint, &a).await;
             let mut split = decode(&mint);
             let input = ExecutionInput::from_split_form(&split, VERSION).unwrap();
             let TokenTransition::MintToPool(proposal) = token(&mut split.transition) else {
@@ -597,6 +594,13 @@ async fn should_commit_split_batch_mint_and_burn_solo_and_with_group_confirmatio
             };
             let mut pruned = mint.clone();
             pruned.witness = None;
+            let mut unknown = VERSION.clone();
+            unknown
+                .drive_abci
+                .validation_and_processing
+                .state_transitions
+                .batch_state_transition
+                .token_mint_to_pool_transition_structure_validation = 99;
             for (raw, malformed) in [(&mint, 0), (&pruned, 0), (&mint, 1), (&pruned, 1)] {
                 let mut invalid = decode(raw);
                 let TokenTransition::MintToPool(TokenMintToPoolTransition::V0(t)) =
@@ -609,9 +613,17 @@ async fn should_commit_split_batch_mint_and_burn_solo_and_with_group_confirmatio
                 } else {
                     t.actions[0].encrypted_note.pop();
                 }
-                let err = ExecutionInput::from_split_form(&invalid, VERSION).unwrap_err();
                 assert_matches!(
-                    err,
+                    ExecutionInput::from_split_form(&invalid, &unknown),
+                    Err(ProtocolError::UnknownVersionMismatch { received: 99, .. })
+                );
+                let ProtocolError::ConsensusError(err) =
+                    ExecutionInput::from_split_form(&invalid, VERSION).unwrap_err()
+                else {
+                    panic!("expected an unpaid consensus refusal");
+                };
+                assert_matches!(
+                    *err,
                     ConsensusError::BasicError(
                         BasicError::InvalidTokenAmountError(_)
                             | BasicError::ShieldedEncryptedNoteSizeMismatchError(_)
@@ -691,7 +703,8 @@ async fn should_commit_split_batch_mint_and_burn_solo_and_with_group_confirmatio
         )
         .await
         .unwrap();
-        if group {
+        if let Some(mint) = group_mint {
+            check_all_slots(&mint, &burn, &a).await;
             let mut split = decode(&burn);
             let input = ExecutionInput::from_split_form(&split, VERSION).unwrap();
             let TokenTransition::BurnFromPool(proposal) = token(&mut split.transition) else {
@@ -752,9 +765,7 @@ async fn should_refuse_a_split_batch_confirmation_of_a_legacy_proposal() {
     .unwrap();
     for p in &platforms {
         assert_matches!(
-            super::token_shielded_pool_tests::process(p, &legacy)
-                .execution_results()
-                .as_slice(),
+            process(p, &legacy).execution_results().as_slice(),
             [StateTransitionExecutionResult::SuccessfulExecution { .. }]
         );
     }

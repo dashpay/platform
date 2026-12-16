@@ -24,6 +24,7 @@ use dpp::state_transition::split_form::{
 use dpp::state_transition::StateTransition;
 use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersion;
+use dpp::ProtocolError;
 use std::collections::BTreeMap;
 
 /// Authorization of the ordinary slots and shielded bundles of a decoded split transaction.
@@ -35,14 +36,22 @@ impl StateTransitionAuthorization for SplitStateTransitionAuthorization<'_> {}
 impl SplitStateTransitionAuthorization<'_> {
     /// Rebuild the signed part because a caller can change decoded fields, including
     /// proofs, after decoding. Each slot also checks the input supplied by execution.
-    pub(super) fn bound_input(&self, platform_version: &PlatformVersion) -> Option<ExecutionInput> {
+    pub(super) fn bound_input(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Result<Option<ExecutionInput>, ProtocolError> {
         let split = self.0;
         if !split.witness_present
-            || split_signed_part(&split.transition, platform_version).ok()? != split.signed_part
+            || !split_signed_part(&split.transition, platform_version)
+                .is_ok_and(|bytes| bytes == split.signed_part)
         {
-            return None;
+            return Ok(None);
         }
-        ExecutionInput::from_split_form(split, platform_version).ok()
+        match ExecutionInput::from_split_form(split, platform_version) {
+            Ok(input) => Ok(Some(input)),
+            Err(ProtocolError::ConsensusError(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// A stripped batch cannot reproduce the proof hashes in the signed part. Compare
@@ -51,22 +60,25 @@ impl SplitStateTransitionAuthorization<'_> {
         &self,
         transition: &StateTransition,
         platform_version: &PlatformVersion,
-    ) -> bool {
-        self.bound_input(platform_version).is_some_and(|input| {
-            let expected = input.state_transition();
-            if input.has_split_batch_bundles() {
-                return matches!(transition, StateTransition::Batch(_))
-                    && expected.serialize_to_bytes().is_ok_and(|bytes| {
-                        transition
-                            .serialize_to_bytes()
-                            .is_ok_and(|actual| actual == bytes)
-                    });
-            }
+    ) -> Result<bool, ProtocolError> {
+        let Some(input) = self.bound_input(platform_version)? else {
+            return Ok(false);
+        };
+        let expected = input.state_transition();
+        if input.has_split_batch_bundles() {
+            return Ok(matches!(transition, StateTransition::Batch(_))
+                && expected.serialize_to_bytes().is_ok_and(|bytes| {
+                    transition
+                        .serialize_to_bytes()
+                        .is_ok_and(|actual| actual == bytes)
+                }));
+        }
+        Ok(
             expected.state_transition_type() == transition.state_transition_type()
                 && expected.signature_public_key_id() == transition.signature_public_key_id()
                 && split_signed_part(transition, platform_version)
-                    .is_ok_and(|bytes| bytes == self.0.signed_part)
-        })
+                    .is_ok_and(|bytes| bytes == self.0.signed_part),
+        )
     }
 
     pub(super) fn invalid_possession(&self) -> Option<&IdentityPublicKeyInCreation> {
@@ -105,7 +117,7 @@ impl IdentitySignatureAuthorization for SplitStateTransitionAuthorization<'_> {
     ) -> Result<SimpleConsensusValidationResult, Error> {
         let split = self.0;
         if transition.signature_public_key_id() == Some(signing_key.id())
-            && self.binds_transition(transition, platform_version)
+            && self.binds_transition(transition, platform_version)?
             && split.transition.signature().is_some_and(|signature| {
                 verify_identity_key_entry(
                     &split.signed_part,
@@ -133,7 +145,7 @@ impl AssetLockSignatureAuthorization for SplitStateTransitionAuthorization<'_> {
         let split = self.0;
         // Only an asset-lock-funded input has this tag, computed from the signed part.
         let bound = self
-            .bound_input(platform_version)
+            .bound_input(platform_version)?
             .and_then(|input| input.signable_bytes_hash())
             .is_some_and(|hash| hash.as_slice() == signable_bytes_hash);
         if let (true, Ok(hash), Some(signature)) = (
@@ -205,7 +217,7 @@ impl ProofOfPossessionAuthorization for SplitStateTransitionAuthorization<'_> {
             ));
         }
         if signable_bytes != self.0.signed_part
-            || !self.bound_input(platform_version).is_some_and(|input| {
+            || !self.bound_input(platform_version)?.is_some_and(|input| {
                 input.state_transition().public_keys_in_creation_field() == Some(added_keys)
             })
         {
@@ -223,14 +235,11 @@ impl ProofOfPossessionAuthorization for SplitStateTransitionAuthorization<'_> {
 impl BatchShieldedBundleAuthorization for SplitStateTransitionAuthorization<'_> {
     fn authorize_batch_shielded_bundle(
         &self,
-        bundle: BatchBundleToCheck<'_>,
+        _: BatchBundleToCheck<'_>,
     ) -> Result<SimpleConsensusValidationResult, Error> {
-        let StateTransition::Batch(batch) = &self.0.transition else {
-            return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
-                "expected a split batch for member validation",
-            )));
-        };
-        batch.authorize_batch_shielded_bundle(bundle)
+        Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
+            "a split batch compares its members against its execution input",
+        )))
     }
 }
 

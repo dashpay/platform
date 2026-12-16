@@ -42,12 +42,13 @@ use dpp::tokens::token_payment_info::v1::v1_accessors::TokenPaymentInfoAccessors
 use dpp::tokens::token_payment_info::TokenPaymentInfo;
 use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersion;
+use dpp::ProtocolError;
 use grovedb_commitment_tree::Proof;
 use std::collections::BTreeMap;
 
-/// The public inputs to one bundle verification. The member index counts every transition,
-/// including those without a bundle. The extra data binds the proposer of a group action or
-/// the document being paid for, and a claim's balance uses the resolved distribution amount.
+/// Public inputs for legacy witness verification or comparison with a split batch member.
+/// The index counts every transition, including those without a bundle. A claim's balance
+/// uses the resolved distribution amount in both forms.
 pub struct BatchBundleToCheck<'a> {
     /// Position in the signed batch.
     pub index: usize,
@@ -121,12 +122,15 @@ impl BatchShieldedBundleAuthorization for StateTransition {
 pub(super) fn split_group_actions_digests(
     batch: &BatchTransition,
     platform_version: &PlatformVersion,
-) -> Result<BTreeMap<usize, [u8; 32]>, ConsensusError> {
+) -> Result<BTreeMap<usize, [u8; 32]>, ProtocolError> {
     let unsupported = || {
         ConsensusError::from(UnsupportedFeatureError::new(
             "split batch bundle".to_owned(),
             platform_version.protocol_version,
         ))
+    };
+    let refusal = |result: SimpleConsensusValidationResult| {
+        ProtocolError::from(result.errors.into_iter().next().unwrap_or_else(unsupported))
     };
     let mut digests = BTreeMap::new();
     for (index, member) in batch.transitions_iter().enumerate() {
@@ -137,24 +141,20 @@ pub(super) fn split_group_actions_digests(
             token,
             TokenTransition::ClaimToPool(TokenClaimToPoolTransition::V0(_))
         ) {
-            return Err(unsupported());
+            return Err(unsupported().into());
         }
         if token.base().using_group_info().is_none() {
             continue;
         }
         let digest = match token {
-            TokenTransition::MintToPool(mint) => mint.split_bundle_digest().map_err(|_| {
-                mint.validate_structure(platform_version)
-                    .ok()
-                    .and_then(|r| r.errors.into_iter().next())
-                    .unwrap_or_else(unsupported)
-            })?,
-            TokenTransition::BurnFromPool(burn) => burn.split_bundle_digest().map_err(|_| {
-                burn.validate_structure(platform_version)
-                    .ok()
-                    .and_then(|r| r.errors.into_iter().next())
-                    .unwrap_or_else(unsupported)
-            })?,
+            TokenTransition::MintToPool(mint) => match mint.split_bundle_digest() {
+                Ok(digest) => digest,
+                Err(_) => return Err(refusal(mint.validate_structure(platform_version)?)),
+            },
+            TokenTransition::BurnFromPool(burn) => match burn.split_bundle_digest() {
+                Ok(digest) => digest,
+                Err(_) => return Err(refusal(burn.validate_structure(platform_version)?)),
+            },
             _ => continue,
         };
         digests.insert(index, digest);
@@ -365,7 +365,18 @@ fn split_bundle(member: BatchedTransitionRef<'_>) -> Option<SplitBundle<'_>> {
             TokenTransition::ShieldedTransfer(TokenShieldedTransferTransition::V0(t)) => {
                 view!(t, FLAGS_SPENDS_AND_OUTPUTS, 0)
             }
-            _ => None,
+            TokenTransition::ClaimToPool(TokenClaimToPoolTransition::V0(_))
+            | TokenTransition::Burn(_)
+            | TokenTransition::Mint(_)
+            | TokenTransition::Transfer(_)
+            | TokenTransition::Freeze(_)
+            | TokenTransition::Unfreeze(_)
+            | TokenTransition::DestroyFrozenFunds(_)
+            | TokenTransition::Claim(_)
+            | TokenTransition::EmergencyAction(_)
+            | TokenTransition::ConfigUpdate(_)
+            | TokenTransition::DirectPurchase(_)
+            | TokenTransition::SetPriceForDirectPurchase(_) => None,
         },
     }
 }

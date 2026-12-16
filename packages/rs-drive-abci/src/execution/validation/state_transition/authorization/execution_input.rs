@@ -25,6 +25,7 @@ use dpp::state_transition::split_form::SplitStateTransitionV0;
 use dpp::state_transition::StateTransition;
 use dpp::util::hash::hash_double;
 use dpp::version::PlatformVersion;
+use dpp::ProtocolError;
 use std::collections::BTreeMap;
 
 /// A state transition as the execution step reads it: without the bytes that only authorize
@@ -155,21 +156,20 @@ impl ExecutionInput {
     }
 
     /// Build the same execution input from a complete or pruned decoded transaction.
-    /// An inactive form or a kind without split execution is a coded, unpaid consensus
-    /// refusal. Return it without an execution event, never as an internal error.
+    /// Return coded refusals in `ProtocolError::ConsensusError` without an execution
+    /// event. Other protocol errors indicate an internal failure.
     pub(crate) fn from_split_form(
         split: &SplitStateTransitionV0,
         platform_version: &PlatformVersion,
-    ) -> Result<Self, ConsensusError> {
+    ) -> Result<Self, ProtocolError> {
         let unsupported = || {
-            UnsupportedFeatureError::new(
+            ConsensusError::from(UnsupportedFeatureError::new(
                 format!(
                     "split execution of {:?}",
                     split.transition.state_transition_type()
                 ),
                 platform_version.protocol_version,
-            )
-            .into()
+            ))
         };
         if platform_version
             .dpp
@@ -177,7 +177,7 @@ impl ExecutionInput {
             .split_form
             .is_none()
         {
-            return Err(unsupported());
+            return Err(unsupported().into());
         }
         let mut state_transition = split.transition.clone();
         let mut signable_bytes_hash = None;
@@ -223,7 +223,7 @@ impl ExecutionInput {
             | StateTransition::AddressCreditWithdrawal(_)
             | StateTransition::Shield(_)
             | StateTransition::ShieldFromAssetLock(_)
-            | StateTransition::ShieldFromIdentity(_) => return Err(unsupported()),
+            | StateTransition::ShieldFromIdentity(_) => return Err(unsupported().into()),
         }
         clear_split_bundle_witnesses(&mut state_transition);
         let group_actions_digests = match &state_transition {
