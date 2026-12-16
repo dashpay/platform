@@ -162,6 +162,14 @@ pub unsafe extern "C" fn platform_address_wallet_transfer_typed(
 /// every transfer on a host that does not store P2PQKH addresses, where the
 /// wallet holds none.
 ///
+/// On success `out_changeset` lists the wallet's P2PKH addresses the
+/// transfer changed, as on the other transfer exports, and is empty when it
+/// changed none. It never lists a P2PQKH address, which does not fit its
+/// rows. The wallet has recorded the new balances and nonces of its P2PQKH
+/// addresses by then: read them with
+/// `platform_address_wallet_p2pqkh_addresses` (no network call, no seed)
+/// after every transfer through this export.
+///
 /// Fails with nothing sent:
 /// - before the network is asked anything, when the mnemonic cannot be read
 ///   (`payment_delivery` is then `Unknown`, as for every failure at this
