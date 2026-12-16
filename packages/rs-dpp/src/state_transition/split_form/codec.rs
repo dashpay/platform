@@ -61,8 +61,9 @@ fn derived_identity_id(create: &IdentityCreateTransition) -> Result<Identifier, 
     }
 }
 
-enum EncodeMode {
+enum EncodeMode<'a> {
     Signing,
+    Bind(&'a [SlotDeclaration]),
     Complete { signing_key_type: Option<KeyType> },
 }
 
@@ -71,7 +72,7 @@ enum EncodeMode {
 /// cannot hold; every address it names must be a P2SH input.
 fn encode_parts(
     transition: &StateTransition,
-    mode: EncodeMode,
+    mode: EncodeMode<'_>,
     p2sh_checks: Option<&BTreeMap<PlatformAddress, u8>>,
     platform_version: &PlatformVersion,
 ) -> Result<(Vec<u8>, Vec<u8>), ProtocolError> {
@@ -99,6 +100,14 @@ fn encode_parts(
     body.extend_from_slice(&content);
     put_varint(&mut body, slots.len() as u64)?;
     let mut witness = Vec::new();
+    let mut decoded = if let EncodeMode::Bind(declared) = mode {
+        if declared.len() != slots.len() || !declared.starts_with(&slots.ordinary) {
+            return Err(invalid("slot declarations differ from content"));
+        }
+        Some(declared.iter().skip(slots.ordinary.len()))
+    } else {
+        None
+    };
     for slot in slots.ordinary {
         slot.encode(&mut body)?;
         if let EncodeMode::Complete { signing_key_type } = mode {
@@ -113,18 +122,25 @@ fn encode_parts(
     let mut bounds_used = 0usize;
     for (address, input) in slots.addresses.into_iter().zip(witnesses) {
         let entry = matches!(mode, EncodeMode::Complete { .. }).then_some(&mut witness);
-        let checks = p2sh_checks.and_then(|bounds| bounds.get(address)).copied();
-        bounds_used += usize::from(checks.is_some());
+        let declared = decoded.as_mut().and_then(Iterator::next);
+        // The joined script does not retain a reduced check bound.
+        let checks = match declared {
+            Some(SlotDeclaration::Address(AddressSlot::P2sh { checks })) => Some(*checks),
+            _ => p2sh_checks.and_then(|bounds| bounds.get(address)).copied(),
+        };
+        bounds_used += usize::from(p2sh_checks.is_some() && checks.is_some());
         let (slot, entry_len) = AddressSlot::split(address, input, checks, entry, platform_version)
             .map_err(write_error)?;
-        if matches!(mode, EncodeMode::Signing) {
+        let declaration = SlotDeclaration::Address(slot);
+        if declared.is_some_and(|expected| *expected != declaration) {
+            return Err(invalid("address witness differs from its declaration"));
+        }
+        if !matches!(mode, EncodeMode::Complete { .. }) {
             pending_address_bytes = pending_address_bytes
                 .checked_add(entry_len)
                 .ok_or_else(|| invalid_write("witness size overflow"))?;
         }
-        SlotDeclaration::Address(slot)
-            .encode(&mut body)
-            .map_err(write_error)?;
+        declaration.encode(&mut body).map_err(write_error)?;
     }
     if bounds_used != p2sh_checks.map_or(0, BTreeMap::len) {
         return Err(invalid_write(
@@ -158,11 +174,18 @@ fn encode_parts(
         if matches!(mode, EncodeMode::Complete { .. }) {
             bundle.write_entry(&mut witness)?;
         }
-        SlotDeclaration::ShieldedBundle {
+        let declaration = SlotDeclaration::ShieldedBundle {
             bundle_index,
             proof_hash: hash_single(bundle.proof),
+        };
+        if decoded
+            .as_mut()
+            .and_then(Iterator::next)
+            .is_some_and(|expected| *expected != declaration)
+        {
+            return Err(invalid("bundle differs from its declaration"));
         }
-        .encode(&mut body)?;
+        declaration.encode(&mut body)?;
     }
     Ok((body, witness))
 }
@@ -210,6 +233,41 @@ pub(crate) fn split_signed_part_with_p2sh_checks(
         platform_version,
     )?;
     Ok(signed_part(&body))
+}
+
+impl SplitStateTransitionV0 {
+    /// Rebuild the signed part from the joined transition and check every decoded
+    /// declaration, including P2SH bounds. This does not verify signatures.
+    pub fn matches_signed_part(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Result<bool, ProtocolError> {
+        if !self.witness_present {
+            return Ok(false);
+        }
+        match encode_parts(
+            &self.transition,
+            EncodeMode::Bind(&self.slots),
+            None,
+            platform_version,
+        ) {
+            Ok((body, _)) => Ok(signed_part(&body) == self.signed_part),
+            // A changed declaration or joined witness can no longer encode its slot.
+            Err(
+                ProtocolError::PlatformDeserializationError(_)
+                | ProtocolError::PlatformSerializationError(_),
+            ) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Address declarations in input order, excluding other authorization slots.
+    pub fn address_slots(&self) -> impl Iterator<Item = &AddressSlot> {
+        self.slots.iter().filter_map(|slot| match slot {
+            SlotDeclaration::Address(address) => Some(address),
+            _ => None,
+        })
+    }
 }
 
 impl RawStateTransition {

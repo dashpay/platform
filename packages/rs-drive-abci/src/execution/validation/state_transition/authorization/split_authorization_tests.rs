@@ -1,3 +1,5 @@
+mod addresses;
+
 use super::shielded_bundle::clear_split_bundle_witnesses;
 use super::shielded_bundle_tests::transitions_with_a_bundle;
 use super::tests::{transitions_with_a_moved_signature, WitnessOmitted};
@@ -13,13 +15,12 @@ use crate::execution::types::execution_operation::{
 };
 use crate::execution::validation::state_transition::processor::v1::{
     address_witness_and_proof_tests::{
-        identity_create_from_address, identity_create_with_keys, identity_with_keys,
-        transfer as address_transfer, update_adding, with_tampered_proof, Addresses,
+        identity_create_with_keys, identity_with_keys, update_adding, with_tampered_proof,
     },
     execute_state_transition,
     tests::{
-        address_funding, asset_lock, contract_create, note_contract, note_create, platform, sender,
-        state_at, top_up, transfer,
+        asset_lock, contract_create, note_contract, note_create, platform, sender, state_at,
+        top_up, transfer,
     },
 };
 use crate::execution::validation::state_transition::test_helpers::create_dummy_serialized_action;
@@ -28,7 +29,6 @@ use crate::platform_types::platform::PlatformRef;
 use crate::rpc::core::MockCoreRPCLike;
 use crate::test::helpers::setup::TempPlatform;
 use assert_matches::assert_matches;
-use dpp::address_funds::{AddressFundsFeeStrategy, AddressFundsFeeStrategyStep};
 use dpp::asset_lock::reduced_asset_lock_value::{AssetLockValue, AssetLockValueGettersV0};
 use dpp::asset_lock::StoredAssetLockInfo;
 use dpp::block::block_info::BlockInfo;
@@ -40,7 +40,6 @@ use dpp::dashcore::signer;
 use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
 use dpp::fee::fee_result::FeeResult;
 use dpp::identity::accessors::IdentityGettersV0;
-use dpp::identity::core_script::CoreScript;
 use dpp::identity::identity_public_key::accessors::v0::{
     IdentityPublicKeyGettersV0, IdentityPublicKeySettersV0,
 };
@@ -49,9 +48,6 @@ use dpp::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel};
 use dpp::platform_value::{Bytes32, Bytes36, Identifier, Value};
 use dpp::prelude::AssetLockProof;
 use dpp::serialization::Signable;
-use dpp::state_transition::address_credit_withdrawal_transition::{
-    methods::AddressCreditWithdrawalTransitionMethodsV0, AddressCreditWithdrawalTransition,
-};
 use dpp::state_transition::batch_transition::{
     accessors::DocumentsBatchTransitionAccessorsV0,
     batched_transition::{
@@ -65,9 +61,6 @@ use dpp::state_transition::data_contract_update_transition::methods::DataContrac
 use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
 use dpp::state_transition::identity_create_transition::accessors::IdentityCreateTransitionAccessorsV0;
 use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
-use dpp::state_transition::identity_topup_from_addresses_transition::{
-    methods::IdentityTopUpFromAddressesTransitionMethodsV0, IdentityTopUpFromAddressesTransition,
-};
 use dpp::state_transition::identity_update_transition::accessors::IdentityUpdateTransitionAccessorsV0;
 use dpp::state_transition::public_key_in_creation::accessors::{
     IdentityPublicKeyInCreationV0Getters, IdentityPublicKeyInCreationV0Setters,
@@ -80,12 +73,10 @@ use dpp::state_transition::split_form::{
 use dpp::state_transition::StateTransition;
 use dpp::util::{ecdsa_p384, hash::hash_double, ml_dsa_65_ecdsa_p384};
 use dpp::version::PlatformVersion;
-use dpp::withdrawal::Pooling;
 use drive::util::batch::{DriveOperation, SystemOperationType};
 use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
 use rand::{rngs::StdRng, SeedableRng};
 use simple_signer::signer::SimpleSigner;
-use std::collections::BTreeMap;
 
 const VERSION: &PlatformVersion = &TEST_PLATFORM_V8;
 type Platform = TempPlatform<MockCoreRPCLike>;
@@ -620,6 +611,25 @@ fn sign_lock(mut st: StateTransition, seed: u64) -> StateTransition {
 }
 
 #[tokio::test]
+async fn should_reject_a_changed_identity_create_fee_before_charging_for_possession() {
+    let (complete, mut pruned) = pair(&create(904, KeyType::ML_DSA_65).await);
+    // Supply the original witness separately from the altered execution input.
+    pruned.transition.set_user_fee_increase(1);
+    assert_matches!(
+        apply(
+            &platform(),
+            &pruned,
+            &SplitStateTransitionAuthorization(&complete),
+            true,
+            VERSION,
+        ),
+        Err(ConsensusError::SignatureError(
+            SignatureError::InvalidStateTransitionSignatureError(_)
+        ))
+    );
+}
+
+#[tokio::test]
 async fn should_commit_identity_create_and_top_up_and_check_only_the_split_replay_tag() {
     let mut platforms = [platform(), platform()];
     let [owner, _] = platforms
@@ -873,41 +883,10 @@ async fn should_reject_an_extra_possession_on_a_hash_key() {
     );
 }
 
-#[tokio::test]
-async fn should_refuse_unwired_transactions_with_a_consensus_code_even_when_pruned() {
-    let mut p = platform();
-    let owner = sender(&mut p, 1100, dash_to_credits!(1.0));
-    let addresses = Addresses::funded(&mut p);
-    let signer = &addresses.signer;
-    let inputs = BTreeMap::from([(addresses.p2pkh, (1, dash_to_credits!(0.1)))]);
-    let mut transitions = vec![
-        identity_create_from_address(1101, KeyType::ML_DSA_65, signer, addresses.p2pkh, 1).await,
-        IdentityTopUpFromAddressesTransition::try_from_inputs_with_signer(
-            &owner.identity,
-            inputs.clone(),
-            signer,
-            0,
-            VERSION,
-            None,
-        )
-        .await
-        .unwrap(),
-        address_transfer(signer, addresses.p2pkh, 1).await,
-        address_funding(1102).await,
-        AddressCreditWithdrawalTransition::try_from_inputs_with_signer(
-            inputs,
-            None,
-            AddressFundsFeeStrategy::from(vec![AddressFundsFeeStrategyStep::DeductFromInput(0)]),
-            1,
-            Pooling::Never,
-            CoreScript::new_p2pkh([9; 20]),
-            signer,
-            0,
-            VERSION,
-        )
-        .await
-        .unwrap(),
-        StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
+#[test]
+fn should_refuse_unwired_transactions_with_a_consensus_code_even_when_pruned() {
+    let mut transitions = vec![StateTransition::Batch(BatchTransition::V1(
+        BatchTransitionV1 {
             transitions: vec![BatchedTransition::Token(TokenTransition::Shield(
                 TokenShieldTransition::V0(TokenShieldTransitionV0 {
                     amount: 123,
@@ -917,16 +896,17 @@ async fn should_refuse_unwired_transactions_with_a_consensus_code_even_when_prun
             ))],
             signature: vec![1; 65].into(),
             ..Default::default()
-        })),
-    ];
+        },
+    ))];
     transitions.extend(transitions_with_a_bundle().into_iter().filter(|st| {
         matches!(
             st,
             StateTransition::ShieldFromAssetLock(ShieldFromAssetLockTransition::V1(_))
+                | StateTransition::Shield(_)
                 | StateTransition::ShieldFromIdentity(_)
         )
     }));
-    assert_eq!(transitions.len(), 8);
+    assert_eq!(transitions.len(), 4);
     for mut st in transitions {
         clear_split_bundle_witnesses(&mut st);
         let mut raw = RawStateTransition::split(&st, None, VERSION).unwrap();

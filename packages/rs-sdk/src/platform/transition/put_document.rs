@@ -2,8 +2,8 @@ use super::broadcast::{wait_after_broadcast, BroadcastStateTransition};
 use super::broadcast_request::TransitionSubmission;
 use super::validation::ensure_valid_state_transition_structure;
 use super::waitable::{
-    proof_binds_document_write, wait_for_document_and_owner_balance,
-    wait_for_document_and_owner_balance_with_metadata, Waitable,
+    wait_for_document_and_owner_balance, wait_for_document_and_owner_balance_with_metadata,
+    DocumentProofRequirement, Waitable,
 };
 use crate::platform::documents::contest_fund::with_contest_fund_to_join;
 use crate::platform::transition::put_settings::PutSettings;
@@ -19,9 +19,6 @@ use dpp::fee::Credits;
 use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
 use dpp::prelude::Identifier;
-use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
-use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransition;
-use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
 use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
 use dpp::state_transition::batch_transition::methods::DocumentWriteKind;
 use dpp::state_transition::batch_transition::BatchTransition;
@@ -49,10 +46,13 @@ pub trait PutDocument<S: Signer<IdentityPublicKey>>: Waitable {
         settings: Option<PutSettings>,
     ) -> Result<StateTransition, Error>;
 
-    /// Puts a document on platform and waits for the confirmation proof. For an
-    /// indexOnly document type, and for a replace on a document type with
-    /// permissions, the proof shows the document at the proof's block, not that
-    /// this put wrote it: no stronger proof exists for such a write.
+    /// Puts a document on platform and waits for the confirmation proof. The
+    /// proof gives this write the guarantee Drive's proof classification gives it
+    /// (see `TransitionSubmission::wait_for_document`): for an indexOnly document
+    /// type, for a write whose token cost is paid from a shielded pool, and for a
+    /// replace on a document type with permissions, it shows the document at the
+    /// proof's block, not that this put wrote it, since no stronger proof exists
+    /// for such a write. Every other put is proved executed.
     #[allow(clippy::too_many_arguments)]
     async fn put_to_platform_and_wait_for_response(
         &self,
@@ -106,12 +106,9 @@ pub trait PutDocument<S: Signer<IdentityPublicKey>>: Waitable {
     /// version 14) and the verified metadata of the response, whose height is
     /// the block the balance is a snapshot at.
     ///
-    /// The proof is checked as strictly as
+    /// The proof is taken with the guarantee it gives this write, as
     /// [`put_to_platform_and_wait_for_response`](Self::put_to_platform_and_wait_for_response)
-    /// checks it: it must prove this write executed, unless the document type
-    /// is indexOnly or the write is a replace on a document type with
-    /// permissions. [`put_to_platform_and_wait_for_response_with_owner_balance`](Self::put_to_platform_and_wait_for_response_with_owner_balance)
-    /// accepts an affected-state snapshot for any document type.
+    /// takes it.
     ///
     /// The default implementation expects a legacy-form broadcast from
     /// [`put_to_platform`](Self::put_to_platform).
@@ -126,7 +123,6 @@ pub trait PutDocument<S: Signer<IdentityPublicKey>>: Waitable {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<(Document, Option<Credits>, ResponseMetadata), Error> {
-        let checked_type = document_type.clone();
         let state_transition = self
             .put_to_platform(
                 sdk,
@@ -138,21 +134,8 @@ pub trait PutDocument<S: Signer<IdentityPublicKey>>: Waitable {
                 settings,
             )
             .await?;
-        // What the built transition writes decides what its proof can bind: an indexOnly
-        // document keeps no row, and on a type with permissions a replace may be another
-        // identity's, so either proof shows the state the write leaves, not that it executed
-        let execution_proof_required = proof_binds_document_write(
-            checked_type.as_ref(),
-            !creates_a_document(&state_transition),
-        );
 
-        wait_for_document_and_owner_balance_with_metadata(
-            sdk,
-            state_transition,
-            settings,
-            execution_proof_required,
-        )
-        .await
+        wait_for_document_and_owner_balance_with_metadata(sdk, state_transition, settings).await
     }
 }
 
@@ -194,8 +177,6 @@ impl<S: Signer<IdentityPublicKey>> PutDocument<S> for Document {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<Document, Error> {
-        let proves_execution =
-            proof_binds_document_write(document_type.as_ref(), is_replacement(self));
         let state_transition = prepare_document_state_transition(
             self,
             sdk,
@@ -212,7 +193,7 @@ impl<S: Signer<IdentityPublicKey>> PutDocument<S> for Document {
             TransitionSubmission::submit(&state_transition, sdk, settings).await?;
         wait_after_broadcast(
             broadcast,
-            submission.wait_for_document(sdk, settings, proves_execution),
+            submission.wait_for_document(sdk, settings, DocumentProofRequirement::AsVerified),
         )
         .await
     }
@@ -243,7 +224,11 @@ impl<S: Signer<IdentityPublicKey>> PutDocument<S> for Document {
             TransitionSubmission::submit(&state_transition, sdk, settings).await?;
         wait_after_broadcast(
             broadcast,
-            submission.wait_for_document_with_metadata(sdk, settings, false),
+            submission.wait_for_document_with_metadata(
+                sdk,
+                settings,
+                DocumentProofRequirement::AsVerified,
+            ),
         )
         .await
         .map(|(document, owner_balance, _)| (document, owner_balance))
@@ -259,10 +244,6 @@ impl<S: Signer<IdentityPublicKey>> PutDocument<S> for Document {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<(Document, Option<Credits>, ResponseMetadata), Error> {
-        // The proof of a write to an indexOnly document, or of a replace on a type with
-        // permissions, shows the state the write leaves, not that this write executed
-        let execution_proof_required =
-            proof_binds_document_write(document_type.as_ref(), is_replacement(self));
         let state_transition = prepare_document_state_transition(
             self,
             sdk,
@@ -279,21 +260,14 @@ impl<S: Signer<IdentityPublicKey>> PutDocument<S> for Document {
             TransitionSubmission::submit(&state_transition, sdk, settings).await?;
         wait_after_broadcast(
             broadcast,
-            submission.wait_for_document_with_metadata(sdk, settings, execution_proof_required),
+            submission.wait_for_document_with_metadata(
+                sdk,
+                settings,
+                DocumentProofRequirement::AsVerified,
+            ),
         )
         .await
     }
-}
-
-/// Whether `state_transition` is a batch whose document transition creates a document.
-fn creates_a_document(state_transition: &StateTransition) -> bool {
-    matches!(
-        state_transition,
-        StateTransition::Batch(batch) if matches!(
-            batch.first_transition(),
-            Some(BatchedTransitionRef::Document(DocumentTransition::Create(_)))
-        )
-    )
 }
 
 /// Whether a put of `document` is a replace: it carries a revision other than the initial

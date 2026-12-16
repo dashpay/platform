@@ -1,4 +1,5 @@
 use base64::{engine, prelude::Engine as _};
+use dapi_grpc::platform::v0::wait_for_state_transition_result_response::wait_for_state_transition_result_response_v1;
 use dapi_grpc::platform::v0::{
     StateTransitionBroadcastError, WaitForStateTransitionResultResponse,
 };
@@ -8,6 +9,23 @@ use tonic::{Code, metadata::MetadataValue};
 
 use crate::DapiError;
 
+/// Canonical CBOR key inside ABCI response info `data` holding the zero-based
+/// position of a refused item in a multi-item batch (alongside `serializedError`).
+pub const ABCI_RESPONSE_INFO_ITEM_INDEX_KEY: &str = "itemIndex";
+
+/// gRPC response metadata key carrying the zero-based index of a refused item in
+/// a multi-item batch on immediate CheckTx refusals.
+pub const GRPC_METADATA_BATCH_ITEM_INDEX_KEY: &str = "dash-batch-item-index";
+
+/// Decoded fields from a Tenderdash/Drive ABCI response `info` payload.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct AbciErrorInfo {
+    /// Raw serialized `ConsensusError` bytes from `data.serializedError`.
+    pub consensus_error: Option<Vec<u8>>,
+    /// Zero-based refused item index from `data.itemIndex`, if present.
+    pub item_index: Option<u32>,
+}
+
 #[derive(Clone, serde::Serialize)]
 pub struct TenderdashStatus {
     pub code: i64,
@@ -16,11 +34,24 @@ pub struct TenderdashStatus {
     pub message: Option<String>,
     /// CBOR-encoded dpp ConsensusError
     pub consensus_error: Option<Vec<u8>>,
+    /// Zero-based index of the refused item in a multi-item batch, if present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item_index: Option<u32>,
 }
 
 impl TenderdashStatus {
     /// Construct a Tenderdash status wrapper, validating consensus error payloads upfront.
     pub fn new(code: i64, message: Option<String>, consensus_error: Option<Vec<u8>>) -> Self {
+        Self::with_item_index(code, message, consensus_error, None)
+    }
+
+    /// Construct a Tenderdash status wrapper with an optional refused batch item index.
+    pub fn with_item_index(
+        code: i64,
+        message: Option<String>,
+        consensus_error: Option<Vec<u8>>,
+        item_index: Option<u32>,
+    ) -> Self {
         // sanity check: consensus_error must deserialize to ConsensusError if present
         if let Some(ref bytes) = consensus_error
             && ConsensusError::deserialize_from_bytes_untrusted(bytes).is_err()
@@ -34,6 +65,7 @@ impl TenderdashStatus {
             code,
             message,
             consensus_error,
+            item_index,
         }
     }
 
@@ -93,6 +125,13 @@ impl TenderdashStatus {
                 MetadataValue::from_bytes(consensus_error),
             );
         }
+
+        if let Some(item_index) = self.item_index {
+            metadata.insert(
+                GRPC_METADATA_BATCH_ITEM_INDEX_KEY,
+                MetadataValue::from(item_index),
+            );
+        }
     }
 
     /// Derive an end-user message, preferring explicit message over consensus error details.
@@ -135,10 +174,13 @@ impl TenderdashStatus {
     }
 }
 
-impl From<TenderdashStatus> for tonic::Response<WaitForStateTransitionResultResponse> {
-    fn from(err: TenderdashStatus) -> Self {
+impl TenderdashStatus {
+    /// Wrap this error in a version 0 `WaitForStateTransitionResultResponse`.
+    pub(super) fn into_wait_response_v0(
+        self,
+    ) -> tonic::Response<WaitForStateTransitionResultResponse> {
         use dapi_grpc::platform::v0::wait_for_state_transition_result_response::*;
-        let st_error = StateTransitionBroadcastError::from(err.clone());
+        let st_error = StateTransitionBroadcastError::from(self.clone());
 
         let message = WaitForStateTransitionResultResponse {
             version: Some(Version::V0(WaitForStateTransitionResultResponseV0 {
@@ -150,11 +192,42 @@ impl From<TenderdashStatus> for tonic::Response<WaitForStateTransitionResultResp
             })),
         };
 
-        let mut response = Self::new(message);
+        let mut response = tonic::Response::new(message);
 
-        err.write_grpc_metadata(response.metadata_mut());
+        self.write_grpc_metadata(response.metadata_mut());
 
         response
+    }
+
+    /// Wrap this error in a version 1 `WaitForStateTransitionResultResponse`,
+    /// preserving any refused batch `item_index`.
+    pub(super) fn into_wait_response_v1(
+        self,
+    ) -> tonic::Response<WaitForStateTransitionResultResponse> {
+        use dapi_grpc::platform::v0::wait_for_state_transition_result_response::*;
+        let st_error = wait_for_state_transition_result_response_v1::Error::from(self.clone());
+
+        let message = WaitForStateTransitionResultResponse {
+            version: Some(Version::V1(WaitForStateTransitionResultResponseV1 {
+                metadata: None,
+                result: Some(wait_for_state_transition_result_response_v1::Result::Error(
+                    st_error,
+                )),
+                state_before_block: None,
+            })),
+        };
+
+        let mut response = tonic::Response::new(message);
+
+        self.write_grpc_metadata(response.metadata_mut());
+
+        response
+    }
+}
+
+impl From<TenderdashStatus> for tonic::Response<WaitForStateTransitionResultResponse> {
+    fn from(err: TenderdashStatus) -> Self {
+        err.into_wait_response_v0()
     }
 }
 
@@ -164,6 +237,17 @@ impl From<TenderdashStatus> for StateTransitionBroadcastError {
             code: err.code.clamp(0, u32::MAX as i64) as u32,
             message: err.grpc_message(),
             data: err.consensus_error.clone().unwrap_or_default(),
+        }
+    }
+}
+
+impl From<TenderdashStatus> for wait_for_state_transition_result_response_v1::Error {
+    fn from(err: TenderdashStatus) -> Self {
+        Self {
+            code: err.code.clamp(0, u32::MAX as i64) as u32,
+            message: err.grpc_message(),
+            data: err.consensus_error.clone().unwrap_or_default(),
+            item_index: err.item_index,
         }
     }
 }
@@ -181,6 +265,7 @@ impl Debug for TenderdashStatus {
                     .map(hex::encode)
                     .unwrap_or_else(|| "None".to_string()),
             )
+            .field("item_index", &self.item_index)
             .finish()
     }
 }
@@ -248,8 +333,10 @@ fn walk_cbor_for_key<'a>(data: &'a ciborium::Value, keys: &[&str]) -> Option<&'a
     None
 }
 
-/// Decode Tenderdash consensus error metadata from base64 CBOR into raw consensus bytes.
-pub(super) fn decode_consensus_error(info_base64: String) -> Option<Vec<u8>> {
+/// Decode Tenderdash/Drive ABCI error `info` metadata from base64 CBOR into
+/// raw `ConsensusError` bytes (`data.serializedError`) and an optional refused
+/// batch item index (`data.itemIndex`) without altering `serializedError`.
+pub(super) fn decode_abci_error_info(info_base64: &str) -> AbciErrorInfo {
     use ciborium::value::Value;
 
     let len = base64::decoded_len_estimate(info_base64.len());
@@ -259,57 +346,83 @@ pub(super) fn decode_consensus_error(info_base64: String) -> Option<Vec<u8>> {
             max = MAX_CBOR_INPUT_SIZE,
             "consensus error info exceeds CBOR size cap; refusing to decode"
         );
-        return None;
+        return AbciErrorInfo::default();
     }
 
-    tracing::trace!(?info_base64, "decode_consensus_error: received info");
-    let decoded_bytes = base64_decode(&info_base64).or_else(|| {
+    tracing::trace!(?info_base64, "decode_abci_error_info: received info");
+    let Some(decoded_bytes) = base64_decode(info_base64) else {
         tracing::debug!("Failed to base64-decode consensus error info");
-        None
-    })?;
+        return AbciErrorInfo::default();
+    };
 
-    tracing::trace!(hex = %hex::encode(&decoded_bytes), len = decoded_bytes.len(), "decode_consensus_error: base64 decoded bytes");
-    let raw_value: Value = decode_cbor_value(&decoded_bytes).or_else(|| {
+    tracing::trace!(hex = %hex::encode(&decoded_bytes), len = decoded_bytes.len(), "decode_abci_error_info: base64 decoded bytes");
+    let Some(raw_value): Option<Value> = decode_cbor_value(&decoded_bytes) else {
         tracing::debug!("Failed to decode drive error info from CBOR");
-        None
-    })?;
+        return AbciErrorInfo::default();
+    };
 
     tracing::trace!("Drive error info CBOR value: {:?}", raw_value);
 
-    let serialized_error = walk_cbor_for_key(&raw_value, &["data", "serializedError"])?
-        .as_array()?
-        .iter()
-        .map(|v| {
-            v.as_integer().and_then(|n| {
-                u8::try_from(n)
-                    .inspect_err(|e| {
-                        tracing::debug!("Non-u8 value in serializedError array: {}", e);
+    let consensus_error = walk_cbor_for_key(&raw_value, &["data", "serializedError"])
+        .and_then(|v| v.as_array())
+        .and_then(|arr| {
+            arr.iter()
+                .map(|v| {
+                    v.as_integer().and_then(|n| {
+                        u8::try_from(n)
+                            .inspect_err(|e| {
+                                tracing::debug!("Non-u8 value in serializedError array: {}", e);
+                            })
+                            .ok()
                     })
-                    .ok()
-            })
+                })
+                .collect::<Option<Vec<u8>>>()
+                .or_else(|| {
+                    tracing::debug!("serializedError is not an array of integers");
+                    None
+                })
         })
-        .collect::<Option<Vec<u8>>>()
-        .or_else(|| {
-            tracing::debug!("serializedError is not an array of integers");
-            None
-        })?;
+        .filter(|serialized_error| {
+            // sanity check: serialized error must deserialize to ConsensusError
+            if ConsensusError::deserialize_from_bytes_untrusted(serialized_error).is_err() {
+                tracing::debug!(
+                    data = hex::encode(serialized_error),
+                    "Drive error info 'serializedError' failed to deserialize to ConsensusError"
+                );
+                false
+            } else {
+                tracing::trace!(
+                    serialized_error_hex = %hex::encode(serialized_error),
+                    len = serialized_error.len(),
+                    "decode_abci_error_info: extracted consensus error bytes",
+                );
+                true
+            }
+        });
 
-    // sanity check: serialized error must deserialize to ConsensusError
-    if ConsensusError::deserialize_from_bytes_untrusted(&serialized_error).is_err() {
-        tracing::debug!(
-            data = hex::encode(&serialized_error),
-            "Drive error info 'serializedError' failed to deserialize to ConsensusError"
-        );
-        return None;
+    let item_index = walk_cbor_for_key(&raw_value, &["data", ABCI_RESPONSE_INFO_ITEM_INDEX_KEY])
+        .and_then(|v| v.as_integer())
+        .and_then(|n| {
+            u32::try_from(n)
+                .inspect_err(|e| {
+                    tracing::debug!(
+                        "Out-of-range value in {} field: {}",
+                        ABCI_RESPONSE_INFO_ITEM_INDEX_KEY,
+                        e
+                    );
+                })
+                .ok()
+        });
+
+    AbciErrorInfo {
+        consensus_error,
+        item_index,
     }
+}
 
-    tracing::trace!(
-        serialized_error_hex = %hex::encode(&serialized_error),
-        len = serialized_error.len(),
-        "decode_consensus_error: extracted consensus error bytes",
-    );
-
-    Some(serialized_error)
+/// Decode Tenderdash consensus error metadata from base64 CBOR into raw consensus bytes.
+pub(super) fn decode_consensus_error(info_base64: String) -> Option<Vec<u8>> {
+    decode_abci_error_info(&info_base64).consensus_error
 }
 
 /// Best-effort decode of a Tenderdash `data` field: base64 → CBOR map →
@@ -366,16 +479,18 @@ impl From<serde_json::Value> for TenderdashStatus {
                 raw_message.map(|s| s.to_string())
             };
 
-            // info contains additional error details, possibly including consensus error
-            let consensus_error = object
+            // info contains additional error details, possibly including consensus error and batch item index
+            let abci_info = object
                 .get("info")
-                .and_then(|v| v.as_str().map(|s| s.to_string()))
-                .and_then(decode_consensus_error);
+                .and_then(|v| v.as_str())
+                .map(decode_abci_error_info)
+                .unwrap_or_default();
 
             Self {
                 code,
                 message,
-                consensus_error,
+                consensus_error: abci_info.consensus_error,
+                item_index: abci_info.item_index,
             }
         } else {
             tracing::debug!("Tenderdash error is not an object: {:?}", value);
@@ -383,6 +498,7 @@ impl From<serde_json::Value> for TenderdashStatus {
                 code: u32::MAX as i64,
                 message: Some("Invalid error object from Tenderdash".to_string()),
                 consensus_error: None,
+                item_index: None,
             }
         }
     }
