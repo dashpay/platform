@@ -56,9 +56,11 @@ export type NewIdentityKeysOptions = WalletSeedSource & {
   /** The identity's index in the wallet, an integer below 2^31. */
   identityIndex: number;
   /**
-   * The protocol version the identity is created at. Where it has the key exchange contract (16
-   * on), the identity registers its two key exchange keys too. Defaults to the latest version
-   * this SDK knows; a version it does not know is refused.
+   * The protocol version the identity is created at. It decides only whether the two key
+   * exchange keys follow the four (where the version has the key exchange contract, 16 on): the
+   * four are post-quantum keys at every version, which a network before protocol version 16
+   * refuses. There is no classical set for such a network here, unlike the Rust wallet. Defaults
+   * to the latest version this SDK knows; a version it does not know is refused.
    */
   protocolVersion?: number;
 };
@@ -248,7 +250,8 @@ impl WasmSdk {
     /// Derives the keys the identity at an identity index of a wallet registers when it is
     /// created at a protocol version (`protocolVersion`, the latest this SDK knows by default),
     /// and a signer holding the private keys of those that sign: the SDK's set
-    /// (`derive_new_identity_keys`, the set the Rust wallet registers too). AUTHENTICATION
+    /// (`derive_new_identity_keys`, the set the Rust wallet registers from protocol version 16;
+    /// before it the Rust wallet registers classical keys, which this does not). AUTHENTICATION
     /// MASTER (key id 0, `ML_DSA_65_ECDSA_P384`), AUTHENTICATION HIGH (1, `ML_DSA_44`),
     /// AUTHENTICATION CRITICAL (2, `ML_DSA_65`) and TRANSFER CRITICAL (3, `ML_DSA_65`), then,
     /// where the version has the key exchange contract, the two key exchange keys at 4 and 5,

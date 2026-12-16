@@ -450,6 +450,11 @@ mod derivation {
     /// [`NEW_IDENTITY_KEY_EXCHANGE_SIGNING_KEY_ID`]. Sign the identity create with the private
     /// keys of the keys that sign, which prove possession of each.
     ///
+    /// The four keys are the post-quantum set at every version: `platform_version` only decides
+    /// whether the two key exchange keys follow. A network before protocol version 16 refuses
+    /// these keys, and this function has no classical fallback for it; the Rust wallet's
+    /// `new_identity_keys` registers classical keys there instead.
+    ///
     /// A build without the `key-exchange-contract` feature refuses a version that has the
     /// contract as [`Error::InvalidRequest`], rather than give a set without the two keys.
     pub fn derive_new_identity_keys(
