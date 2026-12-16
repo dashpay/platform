@@ -59,6 +59,16 @@ pub fn encode_epoch_index_key(index: u16) -> Result<[u8; 2], Error> {
     Ok(index_with_offset.to_be_bytes())
 }
 
+/// A range with a subquery also returns non-tree items at the Pools root.
+/// Only a row directly under a two-byte epoch key belongs to an epoch.
+#[cfg(feature = "server")]
+pub(in crate::drive::credit_pools) fn epoch_key_from_path(path: &[Vec<u8>]) -> Option<&[u8; 2]> {
+    match path {
+        [root, key] if root.as_slice() == [RootTree::Pools as u8] => key.as_slice().try_into().ok(),
+        _ => None,
+    }
+}
+
 /// Decodes an epoch index key
 pub fn decode_epoch_index_key(epoch_key: &[u8]) -> Result<u16, Error> {
     let index_with_offset = u16::from_be_bytes(epoch_key.try_into().map_err(|_| {

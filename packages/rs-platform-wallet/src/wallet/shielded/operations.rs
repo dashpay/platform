@@ -24,6 +24,7 @@ use crate::broadcast_outcome::{
 };
 use crate::changeset::{PlatformWalletChangeSet, ShieldedChangeSet};
 use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
+use crate::wallet::asset_lock::orchestration::refuse_uncreditable_addresses;
 use crate::wallet::identity::network::{refuse_keys_the_network_refuses_now, PaymentStarted};
 use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::WalletId;
@@ -81,7 +82,7 @@ use dpp::shielded::builder::{
 use dpp::shielded::{compute_minimum_shielded_fee, compute_shielded_identity_balance_write_fee};
 use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
-use dpp::state_transition::StateTransition;
+use dpp::state_transition::{StateTransition, StateTransitionType};
 use dpp::tokens::calculate_token_id;
 use dpp::version::PlatformVersion;
 use dpp::withdrawal::Pooling;
@@ -3204,6 +3205,24 @@ pub(crate) async fn pay_private_document_with_outcome<S: ShieldedStore>(
 // (orchestrated entry point lives in `wallet/shielded/fund_from_asset_lock.rs`)
 // -------------------------------------------------------------------------
 
+/// Refuse a pool spend that credits `address` when dpp's credited-address rule refuses it at the
+/// SDK's version or at `network_version`, the one the caller already knows the network to run:
+/// before the proof, and as made before anything was dispatched. Platform would refuse it only
+/// after the proof, and a refusal from a node leaves the notes reserved
+/// ([`classify_spend_wait_failure`]).
+async fn refuse_uncreditable_address(
+    address: &PlatformAddress,
+    transition_type: StateTransitionType,
+    sdk_version: &PlatformVersion,
+    network_version: u32,
+) -> Result<(), PlatformWalletError> {
+    refuse_uncreditable_addresses(&[address], transition_type, sdk_version, true, || {
+        std::future::ready(Ok(network_version))
+    })
+    .await
+    .map_err(PlatformWalletError::before_dispatch)
+}
+
 // -------------------------------------------------------------------------
 // Unshield: shielded pool -> platform address (Type 17)
 // -------------------------------------------------------------------------
@@ -3264,6 +3283,16 @@ pub async fn unshield_with_plan<S: ShieldedStore, P: OrchardProver>(
     // version does not have is not built (dpp says why), so say that rather than a later error.
     check_unshield_output_address(to_address, platform_version)
         .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
+    // Nor is one to an address type that may no longer receive credits. No query for the
+    // network's version: `ensure_version_unchanged` refuses before the proof when the anchor
+    // fetch shows another one.
+    refuse_uncreditable_address(
+        to_address,
+        StateTransitionType::Unshield,
+        platform_version,
+        platform_version.protocol_version,
+    )
+    .await?;
     // Reserve against the 2-action floor: Orchard's BundleType::DEFAULT pads single-spend
     // bundles to 2 actions, and the builder prices the fee at spends.len().max(2). Reserving
     // for 1 would under-fee a single-note transition and the builder would reject it locally.
@@ -4012,7 +4041,15 @@ where
     let mut pending_entry = None;
     let mut derived_identity_id = None;
     let result = async {
-        refuse_keys_the_network_refuses_now(sdk, submitted_public_keys.values()).await?;
+        let network_version =
+            refuse_keys_the_network_refuses_now(sdk, submitted_public_keys.values()).await?;
+        refuse_uncreditable_address(
+            &send_to_address_on_creation_failure,
+            StateTransitionType::IdentityCreateFromShieldedPool,
+            sdk.version(),
+            network_version,
+        )
+        .await?;
         let (spends, anchor, anchor_height) =
             extract_spends_and_cached_anchor(sdk, store, anchor_cache, &selected_notes, None)
                 .await?;

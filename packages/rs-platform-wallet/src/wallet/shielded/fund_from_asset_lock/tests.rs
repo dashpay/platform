@@ -1,4 +1,5 @@
 use crate::test_support::prelude::*;
+
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Mutex,
@@ -13,13 +14,16 @@ fn should_keep_the_higher_of_the_caller_minimum_and_the_pool_floor() {
 }
 
 use dashcore::OutPoint;
+
 use dpp::{
     consensus::basic::identity::IdentityAssetLockTransactionOutPointAlreadyConsumedError,
     identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof,
 };
+
 use tokio::sync::{Notify, RwLock};
 
 use super::*;
+
 use crate::{
     error::PaymentDelivery,
     test_support::AlwaysRejectedBroadcaster,
@@ -309,7 +313,7 @@ async fn consumption_report_context() -> ConsumptionReportContext {
 async fn consumption_report_context_for(
     funding_type: AssetLockFundingType,
 ) -> ConsumptionReportContext {
-    let (wallet_manager, wallet_id, _generation, signer) = fixtures::funded_bip44().await;
+    let (wallet_manager, wallet_id, generation, signer) = fixtures::funded_bip44().await;
     let persistence = Arc::new(RecordingPersistence::default());
     let sdk = Arc::new(mock_testnet());
     let manager = AssetLockManager::new(
@@ -319,6 +323,7 @@ async fn consumption_report_context_for(
         Arc::new(Notify::new()),
         Arc::new(AlwaysRejectedBroadcaster),
         WalletPersister::new(wallet_id, Arc::<RecordingPersistence>::clone(&persistence)),
+        Arc::clone(&generation),
     );
     let (transaction, _path) = manager
         .build_asset_lock_transaction(
@@ -343,6 +348,7 @@ async fn consumption_report_context_for(
             TrackedAssetLock {
                 operation_id: None,
                 shielded_recipient: None,
+                identity_recipient: None,
                 out_point,
                 transaction,
                 account_index: 0,
