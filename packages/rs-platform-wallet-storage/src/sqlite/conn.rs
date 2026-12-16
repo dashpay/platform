@@ -146,6 +146,12 @@ pub(crate) fn open_conn(path: &Path, access: Access) -> Result<Connection, Walle
         // operation that was synced through to the drive when it committed.
         // `F_FULLFSYNC` for checkpoints alone costs ordinary commits nothing.
         conn.pragma_update(None, "checkpoint_fullfsync", "ON")?;
+        let on: i64 = conn.pragma_query_value(None, "checkpoint_fullfsync", |r| r.get(0))?;
+        if on != 1 {
+            // Not refused: a wallet that cannot be opened is worse off than
+            // one whose checkpoints a power loss may undo.
+            tracing::warn!("checkpoint_fullfsync did not take; a power loss may undo a checkpoint");
+        }
     }
     Ok(conn)
 }

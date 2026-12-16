@@ -185,8 +185,9 @@ pub enum OperationState {
         /// Why.
         reason: CannotLandReason,
     },
-    /// Its inputs are consumed, so it can no longer execute, and its handler
-    /// could not tell whether it was the one that consumed them.
+    /// Its inputs are consumed, so it can no longer execute, and for as long
+    /// as the wallet kept asking nothing showed whether it was the one that
+    /// consumed them.
     Unattributed {
         /// The height by which its inputs were consumed.
         consumed_by_height: u64,
@@ -368,13 +369,19 @@ impl PendingOperation {
     ///
     /// Its hash must be the hash of its bytes
     /// ([`hash_single`]): the network knows the transition by it, and a
-    /// record that names another one would be resolved as that one.
+    /// record that names another one would be resolved as that one. It is
+    /// marked [`DispatchState::NotYet`]: a store drops, when it is opened,
+    /// what was never claimed, so an attempt that is already out cannot be
+    /// recorded as one that is not.
     pub fn record_attempt(&mut self, attempt: Attempt) -> Result<(), NotAllowed> {
         if self.state != OperationState::Recorded || !self.is_open() {
             return Err(self.refuse("recording an attempt"));
         }
         if hash_single(&attempt.bytes) != attempt.hash {
             return Err(self.refuse("recording an attempt whose hash is not its bytes'"));
+        }
+        if attempt.dispatch != DispatchState::NotYet {
+            return Err(self.refuse("recording an attempt that is already dispatched"));
         }
         self.attempts.push(attempt);
         Ok(())
@@ -394,23 +401,40 @@ impl PendingOperation {
         Ok(())
     }
 
-    /// Note what the dispatches of the latest attempt proved.
+    /// Note what the dispatches of the latest attempt proved. What is known
+    /// only grows: a claimed dispatch is never noted as not sent, and an
+    /// admission is never taken back.
     pub fn note_delivery(&mut self, dispatch: DispatchState) -> Result<(), NotAllowed> {
         if self.state != OperationState::Dispatched {
             return Err(self.refuse("noting a delivery"));
         }
         let refusal = self.refuse("noting a delivery with no attempt recorded");
-        self.attempts.last_mut().ok_or(refusal)?.dispatch = dispatch;
+        let backwards = self.refuse("noting less of a delivery than is known");
+        let attempt = self.attempts.last_mut().ok_or(refusal)?;
+        match (attempt.dispatch, dispatch) {
+            (_, DispatchState::NotYet) | (DispatchState::Admitted, DispatchState::MaybeSent) => {
+                return Err(backwards)
+            }
+            (DispatchState::NotYet | DispatchState::MaybeSent, DispatchState::MaybeSent)
+            | (_, DispatchState::Admitted) => attempt.dispatch = dispatch,
+        }
         Ok(())
     }
 
     /// Whether the record may be withdrawn: nothing final is known of it,
-    /// and it was never rebroadcast. Withdrawing a dispatched record is the
-    /// first send's claim that none of its dispatches was sent, which says
-    /// nothing of a rebroadcast's.
+    /// no node admitted it, and it was never rebroadcast. Withdrawing a
+    /// dispatched record is the first send's claim that none of its
+    /// dispatches was sent, which says nothing of a rebroadcast's.
     pub fn check_withdraw(&self) -> Result<(), NotAllowed> {
         if self.state.is_final() {
             return Err(self.refuse("withdrawing"));
+        }
+        if self
+            .attempts
+            .iter()
+            .any(|attempt| attempt.dispatch == DispatchState::Admitted)
+        {
+            return Err(self.refuse("withdrawing after a node admitted it"));
         }
         if self.rebroadcasts > 0 {
             return Err(self.refuse("withdrawing after a rebroadcast"));

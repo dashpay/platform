@@ -93,9 +93,10 @@ fn now() -> u64 {
 /// the connection back at `steady`.
 ///
 /// `fullfsync` makes the sync an `F_FULLFSYNC` on Apple platforms, where a
-/// plain `fsync` does not flush the drive's own cache. Neither setting can
-/// change inside a transaction, so `synchronous` is read back before `work`
-/// runs: a write that would commit at less than `EXTRA` is refused.
+/// plain `fsync` does not flush the drive's own cache. A setting that does
+/// not take is not always an error, so both are read back before `work`
+/// runs: a write that would commit at less than `EXTRA`, or without
+/// `fullfsync`, is refused.
 ///
 /// `EXTRA` and not `FULL`: with a rollback journal (the persister accepts
 /// `JournalMode::Delete`) `FULL` does not sync the directory after the
@@ -122,13 +123,19 @@ fn with_power_loss_durability<T>(
             conn.pragma_update(None, "synchronous", "EXTRA")
                 .map_err(storage("set synchronous"))?;
         }
-        conn.pragma_query_value(None, "synchronous", |row| row.get::<_, i64>(0))
-            .map_err(storage("read synchronous"))
+        let synchronous = conn
+            .pragma_query_value(None, "synchronous", |row| row.get::<_, i64>(0))
+            .map_err(storage("read synchronous"))?;
+        let fullfsync = conn
+            .pragma_query_value(None, "fullfsync", |row| row.get::<_, i64>(0))
+            .map_err(storage("read fullfsync"))?;
+        Ok((synchronous, fullfsync))
     })();
     let result = match raised {
-        Ok(synchronous) if synchronous >= SYNCHRONOUS_EXTRA => work(conn),
-        Ok(synchronous) => Err(OutboxStoreError::Storage(format!(
-            "synchronous is {synchronous}, so a commit would not be synced to disk"
+        Ok((synchronous, 1)) if synchronous >= SYNCHRONOUS_EXTRA => work(conn),
+        Ok((synchronous, fullfsync)) => Err(OutboxStoreError::Storage(format!(
+            "synchronous is {synchronous} and fullfsync is {fullfsync}, so a commit would not be \
+             synced to disk"
         ))),
         Err(error) => Err(error),
     };
@@ -735,6 +742,8 @@ pub(crate) fn purge_wallet_rows(conn: &Connection, wallet_id: WalletId) -> rusql
 mod tests {
     use std::sync::Arc;
 
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+
     use super::*;
 
     fn settings(conn: &Connection) -> (i64, i64) {
@@ -795,6 +804,36 @@ mod tests {
 
         assert!(failed.is_err());
         assert_eq!(settings(&conn), (1, 0));
+    }
+
+    /// SQLite skips a pragma its authorizer ignores without an error, which
+    /// is what a setting that silently does not take looks like.
+    #[test]
+    fn should_refuse_the_write_when_a_setting_silently_does_not_take() {
+        for ignored in ["fullfsync", "synchronous"] {
+            let mut conn = connection_at(Synchronous::Normal);
+            conn.authorizer(Some(move |context: AuthContext<'_>| match context.action {
+                AuthAction::Pragma {
+                    pragma_name,
+                    pragma_value: Some(_),
+                } if pragma_name == ignored => Authorization::Ignore,
+                _ => Authorization::Allow,
+            }))
+            .expect("set the authorizer");
+            let mut ran = false;
+
+            let refused = with_power_loss_durability(&mut conn, Synchronous::Normal, |_| {
+                ran = true;
+                Ok(())
+            });
+
+            assert!(
+                matches!(&refused, Err(OutboxStoreError::Storage(why)) if why.contains("not be synced")),
+                "{ignored}: {refused:?}"
+            );
+            assert!(!ran, "{ignored}");
+            assert_eq!(settings(&conn), (1, 0), "{ignored}");
+        }
     }
 
     #[test]

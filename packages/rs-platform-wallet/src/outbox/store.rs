@@ -169,7 +169,8 @@ pub trait OutboxStore: Send + Sync + 'static {
         dispatch: DispatchState,
     ) -> Result<(), OutboxStoreError>;
 
-    /// Remove an operation of which nothing final is known, with its gates.
+    /// Remove an operation of which nothing final is known and which no node
+    /// admitted, with its gates.
     fn withdraw(&self, id: OperationId) -> Result<(), OutboxStoreError>;
 
     /// Set the outcome of a dispatched operation.

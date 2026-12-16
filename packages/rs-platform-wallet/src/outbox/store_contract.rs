@@ -293,6 +293,51 @@ pub fn should_refuse_an_attempt_whose_hash_is_not_the_hash_of_its_bytes(store: &
     store.record_attempt(id, attempt()).expect("attempt");
 }
 
+pub fn should_refuse_an_attempt_that_is_already_dispatched(store: &dyn OutboxStore) {
+    let id = inserted(store, operation(WALLET, "intent", &[]));
+
+    for dispatch in [DispatchState::MaybeSent, DispatchState::Admitted] {
+        assert!(matches!(
+            store.record_attempt(
+                id,
+                Attempt {
+                    dispatch,
+                    ..attempt()
+                }
+            ),
+            Err(OutboxStoreError::NotAllowed { .. })
+        ));
+    }
+
+    assert!(stored(store, id).attempts.is_empty());
+}
+
+pub fn should_keep_an_operation_a_node_admitted(store: &dyn OutboxStore) {
+    let not_allowed = |result: Result<(), OutboxStoreError>| {
+        matches!(result, Err(OutboxStoreError::NotAllowed { .. }))
+    };
+    let id = dispatched(store, WALLET, probe(Attribution::Unknown));
+    // Claimed, so it is not known to be unsent.
+    assert!(not_allowed(store.note_delivery(id, DispatchState::NotYet)));
+    store
+        .note_delivery(id, DispatchState::Admitted)
+        .expect("note delivery");
+
+    // The admission is not taken back, so the record cannot be withdrawn
+    // around it either.
+    assert!(not_allowed(
+        store.note_delivery(id, DispatchState::MaybeSent)
+    ));
+    assert!(not_allowed(store.withdraw(id)));
+
+    let record = stored(store, id);
+    assert_eq!(record.attempts[0].dispatch, DispatchState::Admitted);
+    assert_eq!(
+        store.gate_holder(WALLET, &[gate(1)]).expect("holder"),
+        Some((gate(1), id))
+    );
+}
+
 pub fn should_refuse_a_change_the_state_of_an_operation_does_not_allow(store: &dyn OutboxStore) {
     let not_allowed = |result: Result<(), OutboxStoreError>| {
         matches!(result, Err(OutboxStoreError::NotAllowed { .. }))
@@ -405,6 +450,8 @@ macro_rules! outbox_store_contract_tests {
             should_withdraw_a_recorded_operation_with_its_gates,
             should_keep_the_bytes_and_the_delivery_of_an_attempt,
             should_refuse_an_attempt_whose_hash_is_not_the_hash_of_its_bytes,
+            should_refuse_an_attempt_that_is_already_dispatched,
+            should_keep_an_operation_a_node_admitted,
             should_refuse_a_change_the_state_of_an_operation_does_not_allow,
             should_answer_not_found_for_a_write_to_a_purged_operation,
             should_purge_one_wallets_operations_and_leave_another_wallets,

@@ -7,6 +7,8 @@
 //! the bytes it already executed answers the same as one that refuses bytes
 //! that never ran.
 
+use std::time::Duration;
+
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::platform::transition::outcome::{
     CannotExecuteReason, OutcomeEvidence, TransitionOutcome,
@@ -23,6 +25,16 @@ use super::{now, Outbox};
 use crate::broadcast_outcome::{broadcast_tracking_delivery, BroadcastDelivery};
 use crate::error::PlatformWalletError;
 use crate::wallet::PlatformWallet;
+
+/// How long after it was recorded an operation whose inputs are consumed, and
+/// whose handler cannot tell by what, is asked about again before it is closed
+/// as [`OperationState::Unattributed`].
+///
+/// Until then it keeps its intent key: it may have executed, and closing it
+/// would let the same payment be made twice and stop the reads that could
+/// still prove it. The wait ends, because a network that does not serve the
+/// lookup by hash would otherwise hold the key forever.
+pub(super) const ATTRIBUTION_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The proved reads the resolver decides from. The production source is the
 /// SDK; the engine's tests script one.
@@ -75,6 +87,15 @@ pub(crate) enum Resolution {
     Closed(OperationState),
     /// It has not executed and still may. The record stays dispatched.
     StillPossible,
+    /// Its inputs are consumed, so it can no longer execute, and nothing
+    /// shows yet whether it did. The record stays dispatched and keeps its
+    /// intent key and gates, so a later resolution can still prove it; past
+    /// [`ATTRIBUTION_WINDOW`] it is closed as
+    /// [`OperationState::Unattributed`].
+    NotYetAttributed {
+        /// The height by which its inputs were consumed.
+        consumed_by_height: u64,
+    },
     /// Its outcome is known and recorded, and is not in the wallet's state
     /// yet. The record stays open, and resolving it again applies it again.
     NotApplied {
@@ -121,6 +142,8 @@ enum Finding {
     Outcome(OperationState),
     /// It may still execute.
     StillPossible,
+    /// Its inputs are consumed, and a later read may still show by what.
+    NotYetAttributed { consumed_by_height: u64 },
 }
 
 impl Outbox {
@@ -132,9 +155,8 @@ impl Outbox {
     /// state.
     ///
     /// It takes the wallet's generation payment guard itself. The caller
-    /// must not hold it, the one it passed to [`Self::send_recorded`]
-    /// included: a teardown queued between the two would wait for the
-    /// caller's, and this one for the teardown.
+    /// must not hold it: a teardown queued between the two would wait for
+    /// the caller's, and this one for the teardown.
     pub(crate) async fn resolve(
         &self,
         source: &impl OutcomeSource,
@@ -152,6 +174,9 @@ impl Outbox {
             OperationState::Recorded => return Err(ResolveError::NotDispatched(id)),
             OperationState::Dispatched => match self.find(source, context, &record, wait).await? {
                 Finding::StillPossible => return Ok(Resolution::StillPossible),
+                Finding::NotYetAttributed { consumed_by_height } => {
+                    return Ok(Resolution::NotYetAttributed { consumed_by_height })
+                }
                 Finding::Outcome(outcome) => {
                     self.store()
                         .set_outcome(id, outcome)
@@ -324,7 +349,12 @@ impl Outbox {
                     Attribution::NotLanded => OperationState::CannotLand {
                         reason: CannotLandReason::EffectAbsent,
                     },
-                    Attribution::Unknown => OperationState::Unattributed { consumed_by_height },
+                    Attribution::Unknown => {
+                        if now().saturating_sub(record.created_at) < ATTRIBUTION_WINDOW.as_secs() {
+                            return Ok(Finding::NotYetAttributed { consumed_by_height });
+                        }
+                        OperationState::Unattributed { consumed_by_height }
+                    }
                 }
             }
             // No generic read judges this transition (an asset lock funds
