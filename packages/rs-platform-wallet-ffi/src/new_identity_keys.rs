@@ -301,6 +301,27 @@ unsafe fn hand_over(
     };
 }
 
+/// Told to a host when a key query or key exchange key export panicked: nothing was paid.
+const KEY_QUERY_PANIC_GUIDANCE: &str = "Nothing was paid; ask again. Keys a persister stored \
+     before the panic stay in the host's store.";
+
+/// [`catch_panic_to_code`] for the key queries and the key exchange key exports: a panic, a
+/// worker's included, becomes `ErrorWalletOperation` instead of crossing the C boundary (where
+/// unwinding builds such as Android's would abort). Each export writes its outputs' empty form
+/// first and hands rows over last, so a panic leaves them empty.
+fn catch_key_query_panic(
+    operation: &str,
+    body: impl FnOnce() -> PlatformWalletFFIResult,
+) -> PlatformWalletFFIResult {
+    catch_panic_to_code(
+        operation,
+        PlatformWalletFFIResultCode::ErrorWalletOperation,
+        None,
+        KEY_QUERY_PANIC_GUIDANCE,
+        body,
+    )
+}
+
 /// The identity wallet behind `wallet_handle` and the wallet's id, refused as `NotFound` for an
 /// unknown handle.
 fn identity_wallet_of(
@@ -651,15 +672,31 @@ pub unsafe extern "C" fn platform_wallet_new_identity_funding_minimum(
 /// hand. A host never infers it from the keys or the funding minimum. Written to `out_takes` on
 /// success.
 ///
-/// Errors: `ErrorNullPointer` for a null pointer; `NotFound` for an unknown wallet handle;
-/// `ErrorWalletOperation` inside a Tokio runtime; `ErrorNetworkProtocolVersionUnsupported` for a
-/// network version this build does not know; and the SDK's error when the network's version
-/// cannot be proved. All are marked as not sent.
+/// Errors: `ErrorNullPointer` for a null pointer, `NotFound` for an unknown wallet handle and
+/// `ErrorWalletOperation` inside a Tokio runtime, each refused by the FFI itself and so marked
+/// `Unknown`, as every such refusal is; the wallet's errors otherwise, each marked as not sent:
+/// `ErrorNetworkProtocolVersionUnsupported` for a network version this build does not know, and
+/// the SDK's error when the network's version cannot be proved. The query pays for nothing.
 ///
 /// # Safety
 /// `out_takes` must be valid for writes.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_new_identity_takes_classical_dashpay_keys(
+    wallet_handle: Handle,
+    out_takes: *mut bool,
+) -> PlatformWalletFFIResult {
+    catch_key_query_panic(
+        "platform_wallet_new_identity_takes_classical_dashpay_keys",
+        || {
+            platform_wallet_new_identity_takes_classical_dashpay_keys_unguarded(
+                wallet_handle,
+                out_takes,
+            )
+        },
+    )
+}
+
+unsafe fn platform_wallet_new_identity_takes_classical_dashpay_keys_unguarded(
     wallet_handle: Handle,
     out_takes: *mut bool,
 ) -> PlatformWalletFFIResult {
@@ -728,6 +765,24 @@ pub unsafe extern "C" fn platform_wallet_new_identity_takes_classical_dashpay_ke
 /// - `out_keys` must be valid for writes.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_key_exchange_keys(
+    wallet_handle: Handle,
+    identity_id: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    persister_handle: *mut IdentityKeyPersisterHandle,
+    out_keys: *mut NewIdentityKeysFFI,
+) -> PlatformWalletFFIResult {
+    catch_key_query_panic("platform_wallet_key_exchange_keys", || {
+        platform_wallet_key_exchange_keys_unguarded(
+            wallet_handle,
+            identity_id,
+            mnemonic_resolver_handle,
+            persister_handle,
+            out_keys,
+        )
+    })
+}
+
+unsafe fn platform_wallet_key_exchange_keys_unguarded(
     wallet_handle: Handle,
     identity_id: *const u8,
     mnemonic_resolver_handle: *mut MnemonicResolverHandle,
@@ -836,6 +891,25 @@ pub unsafe extern "C" fn platform_wallet_key_exchange_keys_with_private_keys(
     mnemonic_resolver_handle: *mut MnemonicResolverHandle,
     out_keys: *mut NewIdentityKeysFFI,
 ) -> PlatformWalletFFIResult {
+    catch_key_query_panic(
+        "platform_wallet_key_exchange_keys_with_private_keys",
+        || {
+            platform_wallet_key_exchange_keys_with_private_keys_unguarded(
+                wallet_handle,
+                identity_id,
+                mnemonic_resolver_handle,
+                out_keys,
+            )
+        },
+    )
+}
+
+unsafe fn platform_wallet_key_exchange_keys_with_private_keys_unguarded(
+    wallet_handle: Handle,
+    identity_id: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    out_keys: *mut NewIdentityKeysFFI,
+) -> PlatformWalletFFIResult {
     check_ptr!(out_keys);
     *out_keys = NewIdentityKeysFFI::empty();
     check_ptr!(identity_id);
@@ -846,6 +920,13 @@ pub unsafe extern "C" fn platform_wallet_key_exchange_keys_with_private_keys(
             Ok(None) => return PlatformWalletFFIResult::ok(),
             Err(result) => return result,
         };
+    // Checked before any row holds a copy of a private key, so a refusal, or a panic of the
+    // worker, leaves none behind: the wallet's copies are wiped as `keys` drops.
+    if let Err(error) =
+        block_on_worker(async move { identity_wallet.refuse_if_wallet_replaced().await })
+    {
+        return error.into();
+    }
     let mut rows = Vec::with_capacity(keys.len());
     for key in keys {
         let row = new_identity_key_row(&key.key, &key.derivation_path, Some(&key.private_key));
@@ -858,12 +939,6 @@ pub unsafe extern "C" fn platform_wallet_key_exchange_keys_with_private_keys(
                 return result;
             }
         }
-    }
-    if let Err(error) =
-        block_on_worker(async move { identity_wallet.refuse_if_wallet_replaced().await })
-    {
-        release_rows(rows);
-        return error.into();
     }
     hand_over(rows, 0, false, out_keys);
     PlatformWalletFFIResult::ok()
@@ -887,6 +962,20 @@ pub unsafe extern "C" fn platform_wallet_key_exchange_keys_with_private_keys(
 /// - `out_needs` must be valid for writes.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_identity_needs_key_exchange_keys(
+    wallet_handle: Handle,
+    identity_id: *const u8,
+    out_needs: *mut bool,
+) -> PlatformWalletFFIResult {
+    catch_key_query_panic("platform_wallet_identity_needs_key_exchange_keys", || {
+        platform_wallet_identity_needs_key_exchange_keys_unguarded(
+            wallet_handle,
+            identity_id,
+            out_needs,
+        )
+    })
+}
+
+unsafe fn platform_wallet_identity_needs_key_exchange_keys_unguarded(
     wallet_handle: Handle,
     identity_id: *const u8,
     out_needs: *mut bool,
@@ -984,26 +1073,30 @@ mod tests {
         IdentityPublicKeyInCreation::identity_create_active_version_range(&keys).start() - 1
     }
 
+    /// The manager that keeps a test's wallet, and the mock SDK's dump directory, removed after
+    /// the manager is dropped (fields drop in order).
+    struct WalletFixture {
+        manager: PlatformWalletManager<FFIPersister>,
+        _dump_dir: tempfile::TempDir,
+    }
+
     /// A wallet of the test resolver's mnemonic, on a mock SDK that builds at the latest
     /// version, whose network runs `network_version` (none proved when `None`), in the handle
-    /// storage. Returns the manager, which keeps the wallet, and the handle.
-    fn wallet_at(network_version: Option<u32>) -> (PlatformWalletManager<FFIPersister>, Handle) {
+    /// storage. Returns the fixture, which keeps the wallet, and the handle.
+    fn wallet_at(network_version: Option<u32>) -> (WalletFixture, Handle) {
         let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "").expect("the seed");
         wallet_of_seed_at(&seed, network_version)
     }
 
     /// [`wallet_at`] for the wallet of `seed`.
-    fn wallet_of_seed_at(
-        seed: &[u8; 64],
-        network_version: Option<u32>,
-    ) -> (PlatformWalletManager<FFIPersister>, Handle) {
-        // The mock keeps the contract it is asked for under its dump directory, which is left
-        // on disk for the life of the test process.
-        let dump_dir = tempfile::tempdir().expect("a mock dump directory").keep();
+    fn wallet_of_seed_at(seed: &[u8; 64], network_version: Option<u32>) -> (WalletFixture, Handle) {
+        // The mock keeps the contract it is asked for under its dump directory, which the
+        // fixture removes once its manager is gone.
+        let dump_dir = tempfile::tempdir().expect("a mock dump directory");
         let mut sdk = dash_sdk::SdkBuilder::new_mock()
             .with_network(dashcore::Network::Testnet)
             .with_initial_version(PlatformVersion::latest())
-            .with_dump_dir(&dump_dir)
+            .with_dump_dir(dump_dir.path())
             .build()
             .expect("a mock SDK");
         if let Some(version) = network_version {
@@ -1032,7 +1125,13 @@ mod tests {
             ))
             .expect("a wallet");
         let handle = PLATFORM_WALLET_STORAGE.insert(wallet);
-        (manager, handle)
+        (
+            WalletFixture {
+                manager,
+                _dump_dir: dump_dir,
+            },
+            handle,
+        )
     }
 
     /// The keys the wallet registers at `network_version`, from the test resolver's mnemonic.
@@ -1561,12 +1660,12 @@ mod tests {
     /// wallet, and nothing reaches the persister.
     #[test]
     fn should_store_no_key_of_a_removed_wallet() {
-        let (manager, handle) = wallet_at(Some(PlatformVersion::latest().protocol_version));
+        let (fixture, handle) = wallet_at(Some(PlatformVersion::latest().protocol_version));
         let wallet_id = PLATFORM_WALLET_STORAGE
             .with_item(handle, |wallet| wallet.wallet_id())
             .expect("the wallet");
         runtime()
-            .block_on(manager.remove_wallet(&wallet_id))
+            .block_on(fixture.manager.remove_wallet(&wallet_id))
             .expect("removed");
         let resolver = test_mnemonic_resolver();
         let captured = Box::into_raw(Box::new(Capture(Mutex::new(Vec::new()))));
@@ -1945,6 +2044,29 @@ mod tests {
         };
         assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
         unsafe { dash_sdk_mnemonic_resolver_destroy(resolver) };
+    }
+
+    /// A panic inside a key query or a key exchange key export, a worker's included, comes back
+    /// as `ErrorWalletOperation` naming the export, instead of crossing the C boundary.
+    #[test]
+    fn should_turn_a_key_query_panic_into_an_error() {
+        let result =
+            catch_key_query_panic("platform_wallet_identity_needs_key_exchange_keys", || {
+                panic!("worker gone")
+            });
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorWalletOperation
+        );
+        let message = unsafe { CStr::from_ptr(result.message) }
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            message.starts_with(
+                "platform_wallet_identity_needs_key_exchange_keys panicked: worker gone"
+            ),
+            "{message}"
+        );
     }
 
     /// An identity the wallet does not hold is `ErrorIdentityNotFound`, on a network with key
