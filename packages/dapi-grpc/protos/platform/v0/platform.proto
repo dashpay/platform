@@ -2998,8 +2998,10 @@ message WaitForStateTransitionResultResponse {
     // multi-item batches.
     StateBeforeBlock state_before_block = 5;
     // On committed success or paid refusal, even when prove is false.
-    // Absent without a block, on older nodes or if block data is unavailable.
-    // Absence leaves inclusion and execution unresolved.
+    // Absence leaves inclusion and execution unresolved. A receipt may be
+    // missing on older nodes, without a block, when local state-proof generation
+    // fails, when block data is unavailable or when the receipt budget expires.
+    // Callers needing only execution evidence can wait with prove = false.
     TransactionReceipt transaction_receipt = 6;
   }
   // A proof of a state transition's keys at the block before the one that

@@ -8798,8 +8798,10 @@ GPB_FINAL @interface WaitForStateTransitionResultResponse_WaitForStateTransition
 
 /**
  * On committed success or paid refusal, even when prove is false.
- * Absent without a block, on older nodes or if block data is unavailable.
- * Absence leaves inclusion and execution unresolved.
+ * Absence leaves inclusion and execution unresolved. A receipt may be
+ * missing on older nodes, without a block, when local state-proof generation
+ * fails, when block data is unavailable or when the receipt budget expires.
+ * Callers needing only execution evidence can wait with prove = false.
  **/
 @property(nonatomic, readwrite, strong, null_resettable) WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_TransactionReceipt *transactionReceipt;
 /** Test to see if @c transactionReceipt has been set. */

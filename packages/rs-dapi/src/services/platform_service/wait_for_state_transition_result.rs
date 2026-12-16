@@ -1,4 +1,4 @@
-use super::block_proof::{build_block_proof, transaction_proofs};
+use super::block_proof::{build_block_proof, transaction_hashes, transaction_proofs_with_hashes};
 use super::get_blocks::held_block_results;
 use super::run_holding_permit;
 use crate::clients::drive_client::DriveChannel;
@@ -37,7 +37,6 @@ use dpp::prelude::Identifier;
 use dpp::serialization::PlatformDeserializableUntrusted;
 use dpp::state_transition::StateTransition;
 use dpp::util::hash::hash_single;
-use drive_proof_verifier::block_proof::transaction_hash;
 use drive_proof_verifier::state_transition_may_have_merged_proof;
 use std::collections::hash_map::RandomState;
 use std::fmt::Display;
@@ -371,8 +370,13 @@ impl PlatformServiceImpl {
                 .acquire_owned()
                 .await
                 .map_err(|_| DapiError::Unavailable("block reads closed".into()))?;
-            let quorum_type = client.validator_quorum_type().await?;
             run_holding_permit(permit, async move {
+                // Let a cold lookup initialize the shared cache even if the wait
+                // expires, but only start the block read while it can still help.
+                let quorum_type = client.validator_quorum_type().await?;
+                if Instant::now() >= receipt_deadline {
+                    return Err(DapiError::Timeout("receipt deadline passed".into()));
+                }
                 let entry = client
                     .block_batch(height..=height, true)
                     .await?
@@ -992,23 +996,23 @@ fn build_wait_receipt(
             "transaction/result count mismatch at height {height}"
         )));
     }
-    let index = txs
+    let hashes = transaction_hashes(&txs)?;
+    // Identical bytes can occur more than once with different results.
+    let index = hashes
         .iter()
-        .position(|tx| {
-            base64_decode(tx).is_some_and(|bytes| transaction_hash(&bytes) == requested_hash)
-        })
-        .ok_or_else(|| DapiError::NotFound(format!("transaction absent at height {height}")))?;
+        .zip(&results)
+        .position(|(hash, result)| hash == requested_hash && result.code == code)
+        .ok_or_else(|| {
+            DapiError::NotFound(format!(
+                "no matching transaction and result at height {height}"
+            ))
+        })?;
     let execution = &results[index];
-    if execution.code != code {
-        return Err(DapiError::Internal(format!(
-            "transaction result disagrees with block {height}"
-        )));
-    }
     let commit = entry
         .commit
         .ok_or_else(|| DapiError::NotFound(format!("no commit at height {height}")))??;
     let proof = build_block_proof(height, &result.block_id, commit, quorum_type)?;
-    let paths = transaction_proofs(&proof, &txs, &results, &[index])?
+    let paths = transaction_proofs_with_hashes(&proof, &hashes, &results, &[index])?
         .pop()
         .ok_or_else(|| DapiError::Internal("missing transaction paths".into()))?;
     Ok(TransactionReceipt {
@@ -3011,7 +3015,11 @@ mod tests {
         /// Tenderdash's batch of three RPC results, with the requested transaction
         /// second in the block and a real threshold signature over the header.
         fn receipt_block(tx: &[u8], code: u32) -> Value {
-            let hashes = [hash_single([1]).to_vec(), hash_single(tx).to_vec()];
+            receipt_block_with_first(&[1], tx, code)
+        }
+
+        fn receipt_block_with_first(first: &[u8], tx: &[u8], code: u32) -> Value {
+            let hashes = [hash_single(first).to_vec(), hash_single(tx).to_vec()];
             let results = [
                 BlockTxResult::default(),
                 BlockTxResult {
@@ -3035,7 +3043,7 @@ mod tests {
             json!({
                 "block": {
                     "block_id": signed["commit"]["block_id"],
-                    "block": { "header": signed["header"], "data": { "txs": [STANDARD.encode([1]), STANDARD.encode(tx)] } },
+                    "block": { "header": signed["header"], "data": { "txs": [STANDARD.encode(first), STANDARD.encode(tx)] } },
                 },
                 "block_results": {
                     "height": EXECUTED_HEIGHT.to_string(),
@@ -3157,6 +3165,79 @@ mod tests {
                     assert_eq!(verified.result_data, [2, 3]);
                 }
             }
+        }
+
+        #[tokio::test]
+        async fn should_select_the_receipt_matching_both_hash_and_result_code() {
+            let tx = single_item_batch_bytes();
+            let code = 40001;
+            let mut fixture = Fixture::new(Registration::Take);
+            // The first copy executed, but the wait reports the later paid refusal.
+            let _tenderdash = serve_receipt(
+                &mut fixture,
+                indexed(&tx, EXECUTED_HEIGHT, code, ""),
+                Lookup::Batch(receipt_block_with_first(&tx, &tx, code)),
+            )
+            .await;
+            let response = fixture
+                .service
+                .wait_for_state_transition_result_impl(wait_v1_request(
+                    hash_single(&tx),
+                    true,
+                    false,
+                ))
+                .await
+                .unwrap()
+                .into_inner();
+            let verified = verify_wait_transaction_receipt(&tx, &response, &TestQuorum::new())
+                .unwrap()
+                .expect("the second occurrence has a matching signed result");
+            assert_eq!(verified.code, code);
+            assert_eq!(verified.gas_used, 456);
+        }
+
+        #[tokio::test]
+        async fn should_finish_a_cold_quorum_lookup_without_reading_a_block_after_receipt_timeout()
+        {
+            let gate = Arc::new(Notify::new());
+            let tenderdash =
+                LookupTenderdash::holding_once(gate.clone(), json!({"quorum_type": QUORUM_TYPE}))
+                    .await;
+            let mut fixture = Fixture::new(Registration::Take);
+            tenderdash.serve(&mut fixture.service, Duration::from_secs(5));
+            let service = &fixture.service;
+            let receipt = service
+                .wait_receipt(
+                    EXECUTED_HEIGHT,
+                    &[8; 32],
+                    0,
+                    Instant::now() + Duration::from_secs(1),
+                )
+                .await;
+            assert!(receipt.is_none());
+            assert_eq!(tenderdash.lookups(), 1);
+            let permits = &service.wait_receipt_permits;
+            assert_eq!(
+                permits.available_permits(),
+                MAX_CONCURRENT_WAIT_RECEIPTS - 1
+            );
+            gate.notify_one();
+            let _all = tokio::time::timeout(
+                Duration::from_secs(5),
+                permits.acquire_many(MAX_CONCURRENT_WAIT_RECEIPTS as u32),
+            )
+            .await
+            .expect("expired receipt should skip the block batch")
+            .unwrap();
+            let quorum_type = tokio::time::timeout(
+                Duration::from_secs(1),
+                service.tenderdash_client.validator_quorum_type(),
+            )
+            .await
+            .expect("the quorum type should be cached")
+            .unwrap();
+            assert_eq!(quorum_type, QUORUM_TYPE);
+            assert_eq!(tenderdash.lookups(), 1);
         }
 
         #[tokio::test]

@@ -1,16 +1,21 @@
 use super::verify_state_transition_proof_outcome_for_query_version;
+use crate::block_proof::fixtures::{
+    header_of, owner_answer_of, quorum_public_key, signed_proof, QUORUM_HASH,
+};
+use crate::block_proof::{header_time_ms, proof_parts};
 use crate::proof::state_before_block::{
     verify_state_transition_result_around_block, StateBeforeBlockVerification,
 };
 use crate::{ContextProvider, ContextProviderError, Error, FromProof};
 use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
     wait_for_state_transition_result_response_v0::Result as V0Result,
-    wait_for_state_transition_result_response_v1::Result as V1Result,
+    wait_for_state_transition_result_response_v1::{Result as V1Result, TransactionReceipt},
     StateBeforeBlock as StateBeforeBlockProto, Version, WaitForStateTransitionResultResponseV0,
     WaitForStateTransitionResultResponseV1,
 };
 use dapi_grpc::platform::v0::{
-    BroadcastStateTransitionRequest, Proof, ResponseMetadata, WaitForStateTransitionResultResponse,
+    BroadcastStateTransitionRequest, Proof, ResponseMetadata, TenderdashBlockProof,
+    WaitForStateTransitionResultResponse,
 };
 use dpp::bls;
 use dpp::dashcore::Network;
@@ -50,7 +55,9 @@ use platform_serialization::PLATFORM_BINCODE_CONFIG;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use tenderdash_abci::proto::types::{CanonicalVote, SignedMsgType, StateId};
+use tenderdash_abci::proto::types::{
+    BlockId, CanonicalVote, PartSetHeader, SignedMsgType, StateId,
+};
 use tenderdash_abci::signatures::{Hashable, Signable};
 
 const OWNER: Identifier = Identifier::new([11; 32]);
@@ -632,11 +639,7 @@ fn should_verify_a_signed_multi_item_batch_proof_round_trip() {
     assert!(final_state.batch_cells.is_empty());
 }
 
-#[test]
-fn should_verify_a_signed_single_item_batch_proof_in_v1_proof() {
-    let (contract, token_id) = token_contract();
-    let version = PlatformVersion::latest();
-    let single = single_item_batch(token_id);
+fn single_item_proof(token_id: Identifier, version: &PlatformVersion) -> (Vec<u8>, [u8; 32]) {
     let grovedb_proof = build_grovedb_proof(token_id, SecondRecipient::Absent, version);
 
     let (root_hash, balance) = Drive::verify_token_balance_for_identity_id(
@@ -648,6 +651,118 @@ fn should_verify_a_signed_single_item_batch_proof_in_v1_proof() {
     )
     .expect("single-item token balance proof must verify");
     assert_eq!(balance, Some(RECIPIENT_A_BALANCE));
+
+    (grovedb_proof, root_hash)
+}
+
+/// Drive returns the same precommit signature as the block proof, with the
+/// canonical block ID hash and the metadata needed to reconstruct the state ID.
+fn signed_snapshot(
+    block: &TenderdashBlockProof,
+    grovedb_proof: Vec<u8>,
+) -> (Proof, ResponseMetadata) {
+    let (header, id) = proof_parts(block).unwrap();
+    let metadata = ResponseMetadata {
+        height: header.height,
+        time_ms: header_time_ms(header).unwrap(),
+        core_chain_locked_height: header.core_chain_locked_height,
+        chain_id: header.chain_id.clone(),
+        protocol_version: header.app_version as u32,
+        epoch: 0,
+    };
+    let block_id_hash = BlockId {
+        hash: id.hash.clone(),
+        part_set_header: Some(PartSetHeader {
+            total: id.part_set_total,
+            hash: id.part_set_hash.clone(),
+        }),
+        state_id: id.state_id.clone(),
+    }
+    .calculate_msg_hash(&header.chain_id, header.height as i64, block.round as i32)
+    .unwrap();
+    let proof = Proof {
+        grovedb_proof,
+        block_id_hash,
+        quorum_hash: block.quorum_hash.clone(),
+        quorum_type: block.quorum_type,
+        round: block.round,
+        signature: block.signature.clone(),
+    };
+    (proof, metadata)
+}
+
+#[test]
+fn should_verify_a_receipt_with_state_at_execution_or_a_later_height() {
+    let version = PlatformVersion::latest();
+    let (contract, token_id) = token_contract();
+    let provider = TestProvider::new(contract, quorum_public_key(QUORUM_HASH));
+    let request = BroadcastStateTransitionRequest {
+        state_transition: single_item_batch(token_id).serialize_to_bytes().unwrap(),
+    };
+    let (grovedb_proof, root) = single_item_proof(token_id, version);
+    let transactions = [(request.state_transition.clone(), 0, vec![], 456)];
+    let mut header = header_of(42, &transactions);
+    header.app_hash = root.to_vec();
+    let mut answer = owner_answer_of(header, &transactions, &[0]);
+    let execution = answer.proof.unwrap();
+    let tx = answer.transactions.pop().unwrap();
+    let receipt = TransactionReceipt {
+        code: tx.code,
+        result_data: tx.result_data,
+        gas_used: tx.gas_used,
+        transaction_proof: tx.proof,
+        block_proof: Some(execution.clone()),
+    };
+
+    // A later block leaves both proved balances unchanged.
+    let mut later = header_of(43, &[]);
+    later.last_block_id = execution.block_id.clone();
+    later.app_hash = root.to_vec();
+    for snapshot in [execution, signed_proof(later)] {
+        let (proof, metadata) = signed_snapshot(&snapshot, grovedb_proof.clone());
+        let response: WaitForStateTransitionResultResponse =
+            WaitForStateTransitionResultResponseV1 {
+                transaction_receipt: Some(receipt.clone()),
+                result: Some(V1Result::Proof(proof)),
+                metadata: Some(metadata.clone()),
+                state_before_block: None,
+            }
+            .into();
+
+        let (outcome, returned_metadata, _) =
+            StateTransitionProofOutcome::maybe_from_proof_with_metadata(
+                request.clone(),
+                response.clone(),
+                Network::Testnet,
+                version,
+                &provider,
+            )
+            .unwrap();
+        let around = verify_state_transition_result_around_block(
+            request.clone(),
+            response,
+            &provider,
+            version,
+        )
+        .unwrap();
+        assert_eq!(returned_metadata.height, metadata.height);
+        assert_eq!(around.metadata.height, metadata.height);
+        for verified in [outcome.unwrap(), around.outcome] {
+            assert_eq!(
+                verified.result(),
+                &StateTransitionProofResult::VerifiedTokenBalance(RECIPIENT_A, RECIPIENT_A_BALANCE)
+            );
+            assert_eq!(verified.owner_balance(), Some(OWNER_BALANCE));
+        }
+    }
+}
+
+#[test]
+fn should_verify_a_signed_single_item_batch_proof_in_v1_proof() {
+    let (contract, token_id) = token_contract();
+    let version = PlatformVersion::latest();
+    let single = single_item_batch(token_id);
+    let (grovedb_proof, root_hash) = single_item_proof(token_id, version);
 
     let (secret_key, pubkey) = test_quorum_key();
     let metadata = test_metadata(version.protocol_version);
