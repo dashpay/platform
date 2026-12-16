@@ -60,7 +60,7 @@ final class P2pqkhAddressWalletTests: XCTestCase {
         _ = await manager.shutdown()
     }
 
-    private func assertThrows<T>(
+    private func assertThrows<T: Sendable>(
         _ call: () async throws -> T,
         _ expected: (PlatformWalletError) -> Bool,
         line: UInt = #line
