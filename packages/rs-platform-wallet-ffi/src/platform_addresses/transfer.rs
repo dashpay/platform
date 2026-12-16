@@ -182,7 +182,10 @@ pub unsafe extern "C" fn platform_address_wallet_transfer_typed(
 /// network does not have the address type for, when the mnemonic is not this
 /// wallet's, and when the wallet was removed before the call or while the
 /// mnemonic was read. A mnemonic that cannot be read stops the transfer as
-/// well, with `Unknown`, as every failure at this boundary.
+/// well, with `Unknown`, as every failure at this boundary. Where the
+/// address type is missing the code says why: `ErrorProtocolVersionNotActive`
+/// (70) when the network does not have it yet, and
+/// `ErrorSdkPinnedBelowProtocolVersion` (75) when this SDK is pinned below it.
 ///
 /// Both input handles stay the caller's: this function destroys neither.
 /// Free `out_changeset` with `platform_address_wallet_free_changeset` and
@@ -891,6 +894,40 @@ mod tests {
         let refused =
             transfer_with_resolver(&wallet, Some(&[own]), &HostSigner::default(), &resolver);
         assert_eq!(
+            refused.code,
+            PlatformWalletFFIResultCode::ErrorSdkPinnedBelowProtocolVersion
+        );
+        assert_eq!(
+            refused.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        assert_eq!(resolver.asked(), 0);
+    }
+
+    /// A network proven below the address type is told apart from a pinned SDK:
+    /// the host can wait for the one and has to change the other.
+    #[test]
+    fn should_say_when_the_network_does_not_have_the_address_type_yet() {
+        let since = PlatformAddress::P2pqkh([0; 32]).initial_protocol_version();
+        // Without proofs the mock does not ask for the version it was given.
+        let sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_network(dashcore::Network::Testnet)
+            .with_proofs(false)
+            .build()
+            .expect("mock sdk");
+        sdk.mock_verified_protocol_version(since - 1)
+            .expect("a mock SDK takes a verified version");
+        let wallet = wallet_over(sdk, p2pqkh_storing_persister());
+
+        let resolver = CountingResolver::new(None);
+        let own = wallet.p2pqkh_addresses()[0].address();
+        let refused =
+            transfer_with_resolver(&wallet, Some(&[own]), &HostSigner::default(), &resolver);
+        assert_eq!(
+            refused.code,
+            PlatformWalletFFIResultCode::ErrorProtocolVersionNotActive
+        );
+        assert_eq!(
             refused.payment_delivery,
             PlatformWalletFFIPaymentDelivery::NotSent
         );
@@ -898,7 +935,8 @@ mod tests {
     }
 
     /// A mnemonic the host cannot give, and one of another wallet, stop the
-    /// transfer before the network is asked anything.
+    /// transfer before the input balances and nonces are fetched or anything
+    /// is sent.
     #[test]
     fn should_refuse_a_missing_mnemonic_and_one_of_another_wallet() {
         const OTHER: &str = "legal winner thank year wave sausage worth useful legal winner \

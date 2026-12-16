@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 
+use dash_sdk::platform::query::ProtocolRequirement;
 use dash_sdk::platform::FetchMany;
 use dash_sdk::query_types::AddressInfo;
 use dpp::address_funds::{AddressPublicKey, PlatformAddress};
@@ -17,6 +18,7 @@ use super::derivation::{
 use super::signer::P2pqkhSeedSigner;
 use crate::changeset::{Merge, PlatformAddressChangeSet};
 use crate::error::PlatformWalletError;
+use crate::wallet::platform_addresses::transfer::amount_selection_is_withdrawal_only;
 use crate::wallet::platform_addresses::{
     address_lookup_batches, InputSelection, PlatformAddressWallet,
 };
@@ -385,9 +387,11 @@ impl PlatformAddressWallet {
     /// All of them are refusals before anything was sent:
     /// - [`PlatformWalletError::WalletRemovedBeforeSend`] when the wallet is no longer the one
     ///   registered under its id.
+    /// - [`dash_sdk::Error::ProtocolVersionNotActive`] when a named input is a `P2pqkh` address
+    ///   and the network does not have the address type yet, or this SDK is pinned below it.
     /// - [`PlatformWalletError::RefusedBeforeDispatch`] when a named input is a `P2pqkh` address
-    ///   the wallet does not hold, as it has no key for it, or one the network or this SDK does
-    ///   not have the address type for, and when the network's version could not be asked.
+    ///   the wallet does not hold, as it has no key for it, when the network's version could not
+    ///   be asked, and for [`InputSelection::AutoForAmount`], which a transfer does not take.
     pub async fn transfer_needs_p2pqkh_seed(
         &self,
         account_index: u32,
@@ -397,7 +401,10 @@ impl PlatformAddressWallet {
         let named: Vec<PlatformAddress> = match inputs {
             InputSelection::Explicit(inputs) => inputs.keys().copied().collect(),
             InputSelection::ExplicitWithNonces(inputs) => inputs.keys().copied().collect(),
-            InputSelection::Auto | InputSelection::AutoForAmount(_) => Vec::new(),
+            InputSelection::Auto => Vec::new(),
+            InputSelection::AutoForAmount(_) => {
+                return Err(amount_selection_is_withdrawal_only().before_dispatch());
+            }
         };
         let named = named
             .into_iter()
@@ -412,10 +419,7 @@ impl PlatformAddressWallet {
             ))
             .before_dispatch());
         }
-        let chosen_by_the_wallet = matches!(
-            inputs,
-            InputSelection::Auto | InputSelection::AutoForAmount(_)
-        );
+        let chosen_by_the_wallet = matches!(inputs, InputSelection::Auto);
         let candidate = if chosen_by_the_wallet {
             self.p2pqkh_book()
                 .records()
@@ -428,19 +432,24 @@ impl PlatformAddressWallet {
             return Ok(false);
         };
         let since = candidate.initial_protocol_version();
-        let usable = self
+        let mut usable = self
             .sdk
             .can_use_protocol_version(since)
             .await
             .map_err(|e| PlatformWalletError::from(e).before_dispatch())?;
         if !usable && !chosen_by_the_wallet {
-            return Err(PlatformWalletError::AddressOperation(format!(
-                "{candidate} cannot be spent from: P2PQKH addresses exist from protocol version \
-                 {since}, which the network does not run yet or this SDK is pinned below; \
-                 nothing was sent"
-            ))
-            .before_dispatch());
+            self.sdk
+                .ensure_protocol_requirement(ProtocolRequirement {
+                    protocol_version: since,
+                    method: "broadcast_state_transition",
+                    feature: Some("spending from a P2PQKH address"),
+                })
+                .await
+                .map_err(|e| PlatformWalletError::from(e).before_dispatch())?;
+            usable = true;
         }
+        // The wallet may have been removed while the network was asked.
+        self.require_registered_before_send().await?;
         Ok(usable)
     }
 

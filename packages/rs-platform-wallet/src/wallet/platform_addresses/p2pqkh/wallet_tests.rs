@@ -22,6 +22,7 @@ use super::{
 };
 use crate::{
     changeset::{PlatformAddressChangeSet, PlatformAddressSyncStartState},
+    error::PaymentDelivery,
     events::EventHandler,
     wallet::platform_addresses::InputSelection,
 };
@@ -611,17 +612,24 @@ async fn should_say_which_transfers_need_the_seed() {
             Err(PlatformWalletError::RefusedBeforeDispatch { .. })
         );
     }
-    for chosen in [InputSelection::Auto, InputSelection::AutoForAmount(1)] {
-        for (account_index, needed) in [(0, true), (1, false)] {
-            assert_eq!(
-                platform
-                    .transfer_needs_p2pqkh_seed(account_index, &chosen)
-                    .await
-                    .unwrap(),
-                needed
-            );
-        }
+    for (account_index, needed) in [(0, true), (1, false)] {
+        assert_eq!(
+            platform
+                .transfer_needs_p2pqkh_seed(account_index, &InputSelection::Auto)
+                .await
+                .unwrap(),
+            needed
+        );
     }
+    let withdrawal_only = platform
+        .transfer_needs_p2pqkh_seed(0, &InputSelection::AutoForAmount(1))
+        .await
+        .unwrap_err();
+    assert_eq!(withdrawal_only.payment_delivery(), PaymentDelivery::NotSent);
+    assert_matches!(
+        withdrawal_only.dispatched_source(),
+        PlatformWalletError::InvalidParameter(_)
+    );
 }
 
 #[tokio::test]
