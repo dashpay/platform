@@ -52,7 +52,7 @@ pub struct AssetLockManager<B: TransactionBroadcaster + ?Sized> {
     /// which stores it through this handle.
     pub(super) persister: WalletPersister,
     /// Serializes the funding-index-critical section of
-    /// [`broadcast_funded_asset_lock`](Self::broadcast_funded_asset_lock) —
+    /// [`broadcast_funded_asset_lock_tracked`](Self::broadcast_funded_asset_lock_tracked) —
     /// build (index allocation + in-memory mark-used) through the address-pool
     /// persist/flush. Without it, two concurrent builds can interleave so that
     /// the FIRST build's pool snapshot (collected before the second build
