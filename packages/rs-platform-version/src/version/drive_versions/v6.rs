@@ -47,6 +47,7 @@ pub const DRIVE_VERSION_V6: DriveVersion = DriveVersion {
             prove_elements: 0,
             prove_multiple_state_transition_results: 0,
             prove_state_transition: 0,
+            prove_multi_item_batch_state_transition: None,
         },
         balances: DriveBalancesMethodVersions {
             add_to_system_credits: 0,

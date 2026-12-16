@@ -1071,6 +1071,11 @@ pub enum PlatformWalletError {
     /// refused before that relay: the call withheld it, the lock stays tracked and is named as
     /// held, an earlier send of it may still confirm, and the host registers keys it covers, or
     /// leaves it. A lock with its proof is never refused for its amount.
+    ///
+    /// A new DashPay invitation voucher below the wallet's estimate of what a new identity's
+    /// keys need at the network's protocol version is refused the same way, before it is funded
+    /// (`IdentityWallet::create_invitation`): a claim pays the registration from the voucher
+    /// alone.
     #[error(
         "An identity registering these keys needs a lock of at least {minimum_duffs} duffs; a \
          lock of {funding_duffs} duffs was refused, and nothing was sent"
@@ -1087,6 +1092,17 @@ pub enum PlatformWalletError {
          no further key was stored"
     )]
     WalletRemovedBeforeKeysStored(String),
+
+    /// The wallet's storage backend does not store and restore `P2pqkh` platform addresses
+    /// (`PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES`), so the wallet holds none and
+    /// takes no seed to derive any: an address the backend does not store is one a restarted
+    /// wallet no longer watches. A retry does not lift it: only a backend that stores them
+    /// does.
+    #[error(
+        "this wallet's storage does not keep post-quantum (P2PQKH) platform addresses, so none \
+         was derived"
+    )]
+    P2pqkhAddressStorageUnsupported,
 
     /// A Platform Payment-account shield cannot be represented from the
     /// wallet's deterministic address-input set at the requested amount.
@@ -1885,6 +1901,7 @@ impl PlatformWalletError {
             | Self::NewIdentityClassicalDashPayKeys { .. }
             | Self::IdentityFundingBelowMinimum { .. }
             | Self::WalletRemovedBeforeKeysStored(_)
+            | Self::P2pqkhAddressStorageUnsupported
             | Self::PlatformShieldCapacityExceeded { .. }
             | Self::ShieldedMerkleWitnessUnavailable(_)
             | Self::ShieldedNoRecordedAnchor(_)
@@ -2191,6 +2208,8 @@ impl PlatformWalletError {
                 | Self::NewIdentityClassicalDashPayKeys { .. }
                 | Self::IdentityFundingBelowMinimum { .. }
                 | Self::WalletRemovedBeforeKeysStored(_)
+                // A storage backend to change.
+                | Self::P2pqkhAddressStorageUnsupported
                 | Self::PlatformShieldCapacityExceeded { .. }
                 | Self::ShieldedKeyDerivation(_)
                 | Self::ShieldedNotBound

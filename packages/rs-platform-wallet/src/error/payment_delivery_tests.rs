@@ -18,7 +18,7 @@ fn sdk_generic() -> dash_sdk::Error {
     dash_sdk::Error::Generic("transport".into())
 }
 
-const VARIANT_COUNT: usize = 160;
+const VARIANT_COUNT: usize = 161;
 
 fn ordinal(error: &PlatformWalletError) -> usize {
     use PlatformWalletError as E;
@@ -165,24 +165,25 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::WalletRemovedBeforeKeysStored(_) => 139,
         E::CoreFundsAwaitingFinality { .. } => 140,
         E::TokenBurnFromPoolNotPermitted { .. } => 141,
-        E::KeyExchangeNoShieldedFunds { .. } => 142,
-        E::KeyExchangeSigningKeyMissing { .. } => 143,
-        E::IdentityUpdateKeysAlreadyHeld { .. } => 144,
-        E::NewIdentityClassicalDashPayKeys { .. } => 145,
-        E::KeyExchangeSecretNotReopened { .. } => 146,
-        E::KeyExchangeSecretNotYetReopened { .. } => 147,
-        E::KeyExchangeNotKept { .. } => 148,
-        E::KeyExchangeRecipientKeyMissing { .. } => 149,
-        E::KeyExchangeRecipientNotFound { .. } => 150,
-        E::KeyExchangeRecipientKeysUnsettled { .. } => 151,
-        E::KeyExchangeProofStale { .. } => 152,
-        E::KeyExchangeSameIdentity => 153,
-        E::KeyExchangePending { .. } => 154,
-        E::KeyExchangeAlreadyEstablished { .. } => 155,
-        E::KeyExchangeScanBehind { .. } => 156,
-        E::KeyExchangeNotSealed(_) => 157,
-        E::KeyExchangeSigningKeyNotHeld { .. } => 158,
-        E::KeyExchangeShieldedBalanceNotKnown { .. } => 159,
+        E::P2pqkhAddressStorageUnsupported => 142,
+        E::KeyExchangeNoShieldedFunds { .. } => 143,
+        E::KeyExchangeSigningKeyMissing { .. } => 144,
+        E::IdentityUpdateKeysAlreadyHeld { .. } => 145,
+        E::NewIdentityClassicalDashPayKeys { .. } => 146,
+        E::KeyExchangeSecretNotReopened { .. } => 147,
+        E::KeyExchangeSecretNotYetReopened { .. } => 148,
+        E::KeyExchangeNotKept { .. } => 149,
+        E::KeyExchangeRecipientKeyMissing { .. } => 150,
+        E::KeyExchangeRecipientNotFound { .. } => 151,
+        E::KeyExchangeRecipientKeysUnsettled { .. } => 152,
+        E::KeyExchangeProofStale { .. } => 153,
+        E::KeyExchangeSameIdentity => 154,
+        E::KeyExchangePending { .. } => 155,
+        E::KeyExchangeAlreadyEstablished { .. } => 156,
+        E::KeyExchangeScanBehind { .. } => 157,
+        E::KeyExchangeNotSealed(_) => 158,
+        E::KeyExchangeSigningKeyNotHeld { .. } => 159,
+        E::KeyExchangeShieldedBalanceNotKnown { .. } => 160,
     }
 }
 
@@ -210,6 +211,7 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
         ),
         (E::WalletRemovedBeforeSend(s()), NotSent),
         (E::WalletRemovedBeforeKeysStored(s()), NotSent),
+        (E::P2pqkhAddressStorageUnsupported, NotSent),
         (
             E::IdentityUpdateKeysAlreadyHeld {
                 identity_id: Identifier::default(),

@@ -589,7 +589,7 @@ fn funding_minimum_with_dashpay_keys(
 
 /// The protocol version the network runs as of this call (`Sdk::network_protocol_version_now`),
 /// refused as made before anything was dispatched when it cannot be proved.
-async fn network_protocol_version_now(sdk: &Sdk) -> Result<u32, PlatformWalletError> {
+pub(crate) async fn network_protocol_version_now(sdk: &Sdk) -> Result<u32, PlatformWalletError> {
     sdk.network_protocol_version_now()
         .await
         .map_err(|e| PlatformWalletError::Sdk(e).before_dispatch())
@@ -875,6 +875,23 @@ impl IdentityWallet {
             });
         }
         Ok(persisted)
+    }
+
+    /// Hands `keys`, with their private keys, to `hand_over` (the host's copy of them, returned
+    /// to it rather than stored key by key as [`Self::persist_new_identity_keys`] does) while
+    /// this handle's wallet is still the one the wallet manager holds: under the generation's
+    /// payment guard, so a teardown waits for the handoff, and after
+    /// [`Self::refuse_if_wallet_replaced`]. Refused, the keys are wiped and `hand_over` never
+    /// runs. `hand_over` runs on the thread that polls this future and must return in bounded
+    /// time.
+    pub async fn hand_over_new_identity_keys<R>(
+        &self,
+        keys: Vec<NewIdentityKey>,
+        hand_over: impl FnOnce(Vec<NewIdentityKey>) -> R,
+    ) -> Result<R, PlatformWalletError> {
+        let _gate = self.generation.payment_guard().await;
+        self.refuse_if_wallet_replaced().await?;
+        Ok(hand_over(keys))
     }
 
     /// Refuses, as [`PlatformWalletError::WalletRemovedBeforeKeysStored`], once this handle's

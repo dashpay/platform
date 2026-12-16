@@ -318,6 +318,11 @@ impl IdentityWallet {
     }
 
     /// Update an identity using an externally-provided identity and signer.
+    ///
+    /// Builds and sends the update from `identity` as the caller gives it: it neither refreshes
+    /// the identity nor refuses a key the identity already holds, so such an update is refused
+    /// only by Platform, in a block. [`Self::update_identity_with_external_signer`] (the one the
+    /// FFI and the hosts use) does both before anything is signed.
     pub async fn update_identity_with_signer<S: Signer<IdentityPublicKey>>(
         &self,
         identity: &Identity,

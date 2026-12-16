@@ -924,6 +924,43 @@ async fn should_hand_the_keys_to_the_store_only_while_the_wallet_is_the_managers
     assert!(identity.refuse_if_wallet_replaced().await.is_err());
 }
 
+/// Keys handed back to the host go only from the wallet that is still current: a removed or
+/// re-created wallet is refused before `hand_over` runs, and the current one hands every key.
+#[tokio::test]
+async fn should_hand_over_new_identity_keys_only_from_the_current_wallet() {
+    let seed =
+        crate::seed_for_mnemonic(crate::test_support::TEST_PLATFORM_WALLET_MNEMONIC, "").unwrap();
+    let (manager, wallet) = wallet_at_the_latest_version().await;
+    let identity = wallet.identity().clone();
+    let keys = identity.new_identity_keys_now(&seed, 0).await.unwrap();
+    let count = keys.keys.len();
+    let handed = identity
+        .hand_over_new_identity_keys(keys.keys, |keys| keys.len())
+        .await
+        .expect("handed over");
+    assert_eq!(handed, count);
+
+    let keys = identity.new_identity_keys_now(&seed, 0).await.unwrap();
+    manager.remove_wallet(&wallet.wallet_id()).await.unwrap();
+    manager
+        .create_wallet_from_seed_bytes(
+            NETWORK,
+            &seed,
+            key_wallet::wallet::initialization::WalletAccountCreationOptions::Default,
+            Some(0),
+        )
+        .await
+        .unwrap();
+    let mut calls = 0;
+    let error = identity
+        .hand_over_new_identity_keys(keys.keys, |_| calls += 1)
+        .await
+        .unwrap_err();
+    assert_matches!(error, PlatformWalletError::WalletRemovedBeforeKeysStored(_));
+    assert_refused_before_dispatch(&error);
+    assert_eq!(calls, 0);
+}
+
 #[tokio::test]
 async fn should_stop_at_the_first_key_the_store_refuses() {
     let seed =

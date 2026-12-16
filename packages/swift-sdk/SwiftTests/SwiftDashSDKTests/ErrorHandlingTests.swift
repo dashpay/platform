@@ -395,7 +395,7 @@ final class ErrorHandlingTests: XCTestCase {
         // Swift mapping: one that starts folding into `errorUnknown` fails.
         // Built in separate statements: one chained `+` expression is too
         // slow for the type checker on CI.
-        var known: Set<Int> = [29, 31, 91, 92, 94, 98, 99, 100, 105, 106]
+        var known: Set<Int> = [29, 31, 91, 92, 94, 98, 99, 100, 105, 106, 107]
         known.formUnion(1...27)
         known.formUnion(34...42)
         known.formUnion(46...61)
@@ -1131,6 +1131,25 @@ final class ErrorHandlingTests: XCTestCase {
         }
     }
 
+    /// Code 107: the manager does not store post-quantum Platform addresses.
+    /// It reads as its own case, with Rust's class and message.
+    func testShouldReportMissingP2pqkhAddressStorageByItsOwnCase() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_P2PQKH_ADDRESS_STORAGE_UNSUPPORTED
+        )
+        XCTAssertEqual(code, .errorP2pqkhAddressStorageUnsupported)
+        XCTAssertEqual(code.rawValue, 107)
+        let notSent = PlatformPaymentClass(delivery: .notSent, isRetryable: false)
+        let error = PlatformWalletError(code: code, message: "not stored", payment: notSent)
+        guard case .p2pqkhAddressStorageUnsupported(let detail, _) = error else {
+            return XCTFail("lost typed missing-storage error, got \(error)")
+        }
+        XCTAssertEqual(detail, "not stored")
+        XCTAssertEqual(error.errorDescription, "not stored")
+        XCTAssertEqual(error.payment, notSent)
+        XCTAssertFalse(error.isRetryable)
+    }
+
     /// An asset-lock identity registration below its keys' minimum keeps its
     /// own code (100), and the typed case carries the amount asked for and the
     /// minimum from the JSON detail, with Rust's class, and shows the minimum.
@@ -1188,7 +1207,8 @@ final class ErrorHandlingTests: XCTestCase {
         XCTAssertFalse(error.isRetryable)
         XCTAssertEqual(
             error.errorDescription,
-            "The network no longer takes the classical DashPay keys for a new identity. "
+            "A new identity no longer registers the classical DashPay keys 4, 5 "
+                + "on a network with key exchanges (protocol version 16). "
                 + "Nothing was sent; create the identity again."
         )
         guard case .unknown = PlatformWalletError(code: code, message: "not json") else {
@@ -1221,13 +1241,15 @@ final class ErrorHandlingTests: XCTestCase {
         XCTAssertFalse(description.contains("Nothing was sent"), description)
         XCTAssertEqual(
             description,
-            "The network no longer takes the classical DashPay keys for a new identity."
+            "A new identity no longer registers the classical DashPay keys 4, 5 "
+                + "on a network with key exchanges (protocol version 16)."
         )
     }
 
-    /// An identity update adding keys the identity already holds keeps its
-    /// own code (106), and the typed case carries the identity's base58 id
-    /// and the held key ids from the JSON detail, with Rust's class.
+    /// An identity update adding keys that conflict with keys the identity
+    /// already holds keeps its own code (106), and the typed case carries the
+    /// identity's base58 id and the conflicting proposed key ids from the
+    /// JSON detail, with Rust's class.
     func testShouldReportIdentityUpdateKeysAlreadyHeldWithTheIdentityAndKeyIds() {
         let code = PlatformWalletResultCode(
             ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_IDENTITY_UPDATE_KEYS_ALREADY_HELD
@@ -1250,7 +1272,8 @@ final class ErrorHandlingTests: XCTestCase {
         XCTAssertFalse(error.isRetryable)
         XCTAssertEqual(
             error.errorDescription,
-            "Identity \(identityId) already holds the keys 3, 4. Nothing was sent; plan the keys again."
+            "The proposed keys 3, 4 conflict with keys identity \(identityId) already holds. "
+                + "Nothing was sent; plan the keys again."
         )
         guard case .unknown = PlatformWalletError(code: code, message: "not json") else {
             return XCTFail("a malformed detail must degrade to unknown")

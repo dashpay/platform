@@ -178,6 +178,7 @@ impl AssetLockCatchUpReport {
             | PlatformWalletError::NewIdentityClassicalDashPayKeys { .. }
             | PlatformWalletError::IdentityFundingBelowMinimum { .. }
             | PlatformWalletError::WalletRemovedBeforeKeysStored(..)
+            | PlatformWalletError::P2pqkhAddressStorageUnsupported
             | PlatformWalletError::PlatformShieldCapacityExceeded { .. }
             | PlatformWalletError::ShieldedBuildError(..)
             | PlatformWalletError::ShieldedBroadcastFailed(..)

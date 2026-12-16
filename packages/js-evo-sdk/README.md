@@ -772,6 +772,28 @@ Whether an identity holds a role, or a `when` reading a total holds, is read fro
 await sdk.documents.replace({ document: edited, identityKey: editorKey, signer: editorSigner, signerIdentityId: editorIdentityId });
 ```
 
+### Who may do what on any document type
+
+`contract.documentTypeAccess(name, platformVersion?)` gives one read-only view for a type with or without `permissions`. On a type with them, `source` is `'permissions'` and the rules are the declared ones. On a type without them, `source` is `'shortcuts'` and the rules are what its keywords and the owner's implicit rights mean. An `ownerRefersTo` or `creatorRefersTo` in membership form becomes a role named for the keyword:
+
+```ts
+contract.documentTypeAccess('post');
+// { source: 'shortcuts',
+//   rules: [
+//     { name: 'memberOwnerEdits', roles: ['@ownerRefersTo'], actions: ['replace'], fields: ['*'],
+//       when: { equal: ['$actorId', '$old.$ownerId'] } },
+//     { name: 'membersCreate', roles: ['@ownerRefersTo'], actions: ['create'], fields: ['*'] },
+//     { name: 'ownerDeletes', roles: ['$owner'], actions: ['delete'] }],
+//   roles: [{ name: 'ownerRefersTo', standsFor: 'ownerRefersTo',
+//             declaration: { $formatVersion: '0', documentType: 'profile', findBy: { $ownerId: '$actorId' } } }],
+//   withoutRuleEquivalent: [],
+//   writerReads: [],
+//   moderatorAbilities: { delete: false, deleteKeepsRecord: false, deleteRefundsOwner: false,
+//                         deleteKeepsFields: [], changeFields: [] } }
+```
+
+`withoutRuleEquivalent` lists a keyword no rule says, with why: a role that would read a property of the document that can change, an expression mixing membership and commitment leaves, or a role registration would refuse. Such a keyword keeps deciding beside the rules shown. `writerReads` lists the data keywords that read the writer (`refersTo`, `consume`, `identityProperty`, `distinctFrom`, `encryptedFor.recipient`, `propertyConstraints`, and `ownerRefersTo` or `creatorRefersTo` in commitment form), which narrow creation but never widen it. `platformVersion` selects the role grammar; a version without document permissions derives no role. Like `documentTypePermissions`, this is discovery only.
+
 ## How a document type is stored (`documentTypeLayout`)
 
 `documentTypeLayout(contract, documentTypeName, platformVersion)` returns the GroveDB layout of a document type as Drive writes it: the document type tree, the documents by id and, for each index, the property and value trees down to where the index ends. Each layer carries the tree or element type Drive writes there (a count or sum tree, a ranked indexed tree, a reference, an indexOnly item), the wrapper a continuation tree gets under an aggregating value tree, the indexes that use it, and conditions such as the tree a unique index falls back to when a value is null. It runs locally with Drive's own rules, those of protocol version 14 on (an earlier version is refused), so it needs no connection:

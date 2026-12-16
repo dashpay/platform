@@ -1,5 +1,6 @@
 use super::*;
 use crate::test_support::prelude::*;
+use dashcore::Txid;
 
 #[test]
 fn should_read_a_resume_refusal_through_the_payment_class_wrappers() {
@@ -17,6 +18,30 @@ fn should_read_a_resume_refusal_through_the_payment_class_wrappers() {
         }
     ));
     assert!(!refuses_resume(&PlatformWalletError::WalletLocked));
+}
+
+/// A new identity's keys refused by the check made again before submitting (the classical
+/// DashPay pair, once the network has key exchanges) after its lock was funded: the lock still
+/// funds a registration with other keys, so the refusal names it as held.
+#[test]
+fn should_hold_the_lock_of_a_funded_create_whose_keys_the_wallet_refuses() {
+    let out_point = OutPoint::new(Txid::from_byte_array([5; 32]), 0);
+    let refused = PlatformWalletError::NewIdentityClassicalDashPayKeys {
+        key_ids: vec![4, 5],
+        network_version: 16,
+    }
+    .before_dispatch();
+    assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+
+    let held = hold_resumable_lock(refused, Some(out_point));
+    assert_eq!(
+        held.payment_delivery(),
+        PaymentDelivery::LockHeld(out_point)
+    );
+    assert!(matches!(
+        held.dispatched_source(),
+        PlatformWalletError::NewIdentityClassicalDashPayKeys { .. }
+    ));
 }
 
 fn every_address_type() -> [PlatformAddress; 4] {

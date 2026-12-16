@@ -53,7 +53,9 @@ pub(crate) use flush_ledger::FlushLedger;
 pub use identity_manager_start_state::IdentityManagerStartState;
 pub use identity_scan_state::IdentityScanStateEntry;
 pub use key_exchange::{
-    KeyExchangeChangeSet, KeyExchangeCursorEntry, KeyExchangeRecord, KeyExchangeRewrap,
+    ExchangeDocumentCursorEntry, KeyExchangeChangeSet, KeyExchangeChannelCounterEntry,
+    KeyExchangeCursorEntry, KeyExchangeReadToEntry, KeyExchangeRecord, KeyExchangeRewrap,
+    KeyExchangeTagKeyEntry, PrivateContactRequestV2Record,
 };
 pub use merge::Merge;
 pub use persistence_capabilities::{PersistenceCapabilities, PERSISTENCE_CAPABILITIES_VERSION};

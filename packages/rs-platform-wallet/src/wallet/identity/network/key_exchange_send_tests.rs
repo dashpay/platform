@@ -1183,7 +1183,7 @@ struct WhileKeysAreRead<'a> {
 
 #[async_trait::async_trait]
 impl KeyExchangeSource for WhileKeysAreRead<'_> {
-    async fn counts(&self) -> Result<[u64; KEY_EXCHANGE_BUCKETS], PlatformWalletError> {
+    async fn counts(&self) -> Result<KeyExchangeCounts, PlatformWalletError> {
         self.inner.counts().await
     }
 
@@ -1628,7 +1628,7 @@ mod whole_send {
 
     #[async_trait::async_trait]
     impl KeyExchangeSource for SharedSource {
-        async fn counts(&self) -> Result<[u64; KEY_EXCHANGE_BUCKETS], PlatformWalletError> {
+        async fn counts(&self) -> Result<KeyExchangeCounts, PlatformWalletError> {
             self.0.lock().await.counts().await
         }
 

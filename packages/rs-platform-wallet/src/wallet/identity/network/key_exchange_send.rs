@@ -238,7 +238,8 @@ pub(crate) trait KeyExchangeWriteSource: Send + Sync {
     ) -> Result<KeyExchangeRecipientKeyRead, PlatformWalletError>;
 
     /// The number of entries in every key exchange bucket, proved, with the earliest block the
-    /// reads are of (`Sdk::fetch_key_exchange_counts_proved`).
+    /// reads are of: the reader's own count read (`Sdk::fetch_key_exchange_counts`), its lowest
+    /// height and its earliest block time.
     async fn bucket_counts(
         &self,
     ) -> Result<([u64; KEY_EXCHANGE_BUCKETS], KeyExchangeProvedAt), PlatformWalletError>;
@@ -265,7 +266,14 @@ impl KeyExchangeWriteSource for dash_sdk::Sdk {
     async fn bucket_counts(
         &self,
     ) -> Result<([u64; KEY_EXCHANGE_BUCKETS], KeyExchangeProvedAt), PlatformWalletError> {
-        Ok(self.fetch_key_exchange_counts_proved().await?)
+        let counted = self.fetch_key_exchange_counts().await?;
+        Ok((
+            counted.counts,
+            KeyExchangeProvedAt {
+                height: counted.proved_at_height,
+                time_ms: counted.proved_at_time_ms,
+            },
+        ))
     }
 }
 
@@ -607,10 +615,13 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             kept_to_writer_at_height,
         ) = {
             let wm = self.wallet_manager.read().await;
-            let book = self
+            let identities = &self
                 .current_wallet_info(&wm)
                 .map_err(PlatformWalletError::before_dispatch)?
-                .identity_manager
+                .identity_manager;
+            let same_book =
+                identities.holds_key_exchange_book(&self.wallet_id, initiator_id, &book_read);
+            let book = identities
                 .managed_identity(initiator_id)
                 .ok_or(PlatformWalletError::IdentityNotFound(*initiator_id))?
                 .key_exchanges();
@@ -629,7 +640,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                     .filter(|exchange| exchange.recipient_id == *recipient_id)
             };
             (
-                book.incarnation().is(&book_read),
+                same_book,
                 entries_left,
                 !with_recipient.is_empty(),
                 to_recipient()
@@ -706,18 +717,23 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         // "None" is the word of the writer's book as it is now, and the recipient's keys were
         // read from the network since the book was read above. Another book's "none" says
         // nothing of the exchange the first one kept
-        if !self
-            .key_exchange_book_of(initiator_id)
-            .await?
-            .is_some_and(|book| book.is(&book_read))
-        {
+        let still_held = {
+            let wm = self.wallet_manager.read().await;
+            self.current_wallet_info(&wm)
+                .map_err(PlatformWalletError::before_dispatch)?
+                .identity_manager
+                .holds_key_exchange_book(&self.wallet_id, initiator_id, &book_read)
+        };
+        if !still_held {
             return Err(PlatformWalletError::KeyExchangeScanBehind { entries_left: 0 });
         }
         Ok(())
     }
 
-    /// Which book `owner_id` reads the key exchanges into now, or `None` when the wallet does
-    /// not hold the identity. An identity removed and loaded again has another book.
+    /// Which book `owner_id`, an identity of this wallet, reads the key exchanges into now, or
+    /// `None` when the wallet does not hold the identity. An identity removed and loaded again
+    /// has another book; whether the wallet still holds one is the reader's rule
+    /// (`IdentityManager::holds_key_exchange_book`).
     async fn key_exchange_book_of(
         &self,
         owner_id: &Identifier,
@@ -727,7 +743,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .current_wallet_info(&wm)
             .map_err(PlatformWalletError::before_dispatch)?
             .identity_manager
-            .managed_identity(owner_id)
+            .wallet_identity(&self.wallet_id, owner_id)
             .map(|managed| managed.key_exchanges().incarnation().clone()))
     }
 

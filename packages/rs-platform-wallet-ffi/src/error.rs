@@ -1068,8 +1068,14 @@ pub enum PlatformWalletFFIResultCode {
     /// version 16 on), where a new identity no longer registers it. Refused
     /// on every way the wallet creates an identity (asset lock, Platform
     /// addresses, shielded pool, invitation claim), before anything was funded
-    /// or sent: not sent, not retryable as it is. The host registers the
-    /// identity without the pair. It asks before adding the pair
+    /// or sent: not sent, not retryable as it is. A create whose asset lock was
+    /// already funded (a resumed lock whose keys are otherwise admissible but
+    /// carry the pair) is refused by the check made again before submitting,
+    /// and reports the lock's class instead: `LockHeld` with the lock while it
+    /// can still fund a registration. The host registers the identity without
+    /// the pair. (A protocol version 15 key set that crosses the activation of
+    /// 16 while its lock waits is refused first for its secp256k1 master key,
+    /// not with this code: that host derives the whole key set again.) It asks before adding the pair
     /// (`platform_wallet_new_identity_takes_classical_dashpay_keys`, or
     /// `NewIdentityKeysFFI::takes_classical_dashpay_keys`) and never infers
     /// it.
@@ -1091,8 +1097,22 @@ pub enum PlatformWalletFFIResultCode {
     ///
     /// Message: a STABLE JSON detail object,
     /// `{"identityId":"<base58>","keyIds":[<u32>,...]}` (the identity, and
-    /// the key ids of the update's keys it already holds).
+    /// the key ids of the update's proposed keys that conflict with keys it
+    /// holds, not necessarily ids it holds).
     ErrorIdentityUpdateKeysAlreadyHeld = 106,
+
+    /// Maps `PlatformWalletError::P2pqkhAddressStorageUnsupported`: the call
+    /// derives the wallet's own `P2pqkh` platform addresses, and the host does
+    /// not store them
+    /// (`PLATFORM_WALLET_PERSISTENCE_CAPABILITY_PLATFORM_P2PQKH_ADDRESSES` is
+    /// not attested). From `platform_address_wallet_p2pqkh_addresses_to_derive`
+    /// and `platform_address_wallet_derive_p2pqkh_addresses`, refused before
+    /// the mnemonic resolver is asked for a seed; nothing was sent. Not
+    /// retryable: only a manager created with such storage lifts it.
+    ///
+    /// Numbered 107 because 101 to 106 are held by proposed codes
+    /// (`ERROR_CODE_REGISTRY.md`).
+    ErrorP2pqkhAddressStorageUnsupported = 107,
 }
 
 /// Whether a failed payment may have left the wallet, carried on every
@@ -1811,6 +1831,9 @@ impl PlatformWalletFFIResult {
             // refusal.
             PlatformWalletError::IdentityKeysNeedNewerSdkVersion { .. } => {
                 PlatformWalletFFIResultCode::ErrorSdkPinnedBelowProtocolVersion
+            }
+            PlatformWalletError::P2pqkhAddressStorageUnsupported => {
+                PlatformWalletFFIResultCode::ErrorP2pqkhAddressStorageUnsupported
             }
             // A coin selection that picked an input still held by an in-flight
             // broadcast dispatch. Typed on the Rust side (it carries the
@@ -3076,6 +3099,27 @@ mod tests {
             detail,
             serde_json::json!({"feeDuffs": 37_400, "maxFeeDuffs": 22_600})
         );
+    }
+
+    /// A host that does not store `P2pqkh` addresses reads its own code, as not sent and not
+    /// retryable. Code 107 is ABI, mirrored by hand in the Swift result enum.
+    #[test]
+    fn should_report_missing_p2pqkh_address_storage_by_its_own_code() {
+        let result: PlatformWalletFFIResult =
+            PlatformWalletError::P2pqkhAddressStorageUnsupported.into();
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorP2pqkhAddressStorageUnsupported
+        );
+        assert_eq!(
+            PlatformWalletFFIResultCode::ErrorP2pqkhAddressStorageUnsupported as i32,
+            107
+        );
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        assert!(!result.retryable);
     }
 
     /// A funding amount below what a new identity's keys need crosses with its own code, the

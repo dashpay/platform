@@ -280,13 +280,13 @@ async fn should_hold_no_address_on_a_backend_that_does_not_store_them() {
         platform
             .derive_p2pqkh_addresses(&seed(), DEFAULT_P2PQKH_KEY_TYPE)
             .await,
-        Err(PlatformWalletError::Persistence(_))
+        Err(PlatformWalletError::P2pqkhAddressStorageUnsupported)
     );
     assert_matches!(
         platform
             .p2pqkh_addresses_to_derive(DEFAULT_P2PQKH_KEY_TYPE)
             .await,
-        Err(PlatformWalletError::Persistence(_))
+        Err(PlatformWalletError::P2pqkhAddressStorageUnsupported)
     );
     assert!(platform.p2pqkh_addresses().is_empty());
     assert!(persister.take().is_empty());
