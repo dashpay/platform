@@ -1288,29 +1288,41 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
         if take_pwffi_error(env, result) {
             return ptr::null_mut();
         }
-        let Ok(digest) = env.byte_array_from_slice(&plan.digest) else {
-            return ptr::null_mut();
-        };
-        let digest = JObject::from(digest);
-        match env.new_object(
-            "org/dashfoundation/dashsdk/ffi/ShieldedSpendPlanData",
-            "(IIJJJJJI[B)V",
-            &[
-                JValue::Int(jint::from(plan.kind)),
-                JValue::Int(plan.core_fee_per_byte as jint),
-                JValue::Long(plan.amount as jlong),
-                JValue::Long(plan.recipient_amount as jlong),
-                JValue::Long(plan.fee as jlong),
-                JValue::Long(plan.total_input as jlong),
-                JValue::Long(plan.total_debited as jlong),
-                JValue::Int(plan.note_count as jint),
-                JValue::Object(&digest),
-            ],
-        ) {
-            Ok(obj) => obj.into_raw(),
-            Err(_) => ptr::null_mut(),
-        }
+        shielded_spend_plan_to_java(env, &plan)
     })
+}
+
+/// Build the Kotlin `ShieldedSpendPlanData` for `plan`: the one place its
+/// constructor descriptor and field order live, shared with the test-only
+/// `shielded_plan_test_hook` so the instrumented suite checks the same
+/// construction a real quote takes. Null, with a Java exception pending,
+/// when the JVM cannot allocate it.
+pub(crate) fn shielded_spend_plan_to_java(
+    env: &mut JNIEnv,
+    plan: &platform_wallet_ffi::ShieldedSpendPlanFFI,
+) -> jni::sys::jobject {
+    let Ok(digest) = env.byte_array_from_slice(&plan.digest) else {
+        return ptr::null_mut();
+    };
+    let digest = JObject::from(digest);
+    match env.new_object(
+        "org/dashfoundation/dashsdk/ffi/ShieldedSpendPlanData",
+        "(IIJJJJJI[B)V",
+        &[
+            JValue::Int(jint::from(plan.kind)),
+            JValue::Int(plan.core_fee_per_byte as jint),
+            JValue::Long(plan.amount as jlong),
+            JValue::Long(plan.recipient_amount as jlong),
+            JValue::Long(plan.fee as jlong),
+            JValue::Long(plan.total_input as jlong),
+            JValue::Long(plan.total_debited as jlong),
+            JValue::Int(plan.note_count as jint),
+            JValue::Object(&digest),
+        ],
+    ) {
+        Ok(obj) => obj.into_raw(),
+        Err(_) => ptr::null_mut(),
+    }
 }
 
 /// Shielded → shielded transfer (Type 16) — bridges

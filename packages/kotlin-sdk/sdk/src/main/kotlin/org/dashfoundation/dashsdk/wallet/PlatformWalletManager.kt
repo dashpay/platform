@@ -3405,6 +3405,13 @@ class PlatformWalletManager(
         plan: ShieldedSpendPlan,
     ): Unit = spendShieldedTransfer(walletId, recipientRaw43, amount, account, memo, plan)
 
+    /**
+     * Runs under [opReturningCompletedResult]: native code cannot see a
+     * cancellation, so the spend can complete after the caller was cancelled,
+     * and a completed spend must never read as a cancelled one (replanning
+     * and spending again could pay twice). Handle the result before
+     * suspending again.
+     */
     private suspend fun spendShieldedTransfer(
         walletId: ByteArray,
         recipientRaw43: ByteArray,
@@ -3412,7 +3419,7 @@ class PlatformWalletManager(
         account: Int,
         memo: String?,
         plan: ShieldedSpendPlan?,
-    ): Unit = teardownGate.op {
+    ): Unit = teardownGate.opReturningCompletedResult {
         require(amount > 0) { "amount must be positive, got $amount" }
         require(account >= 0) { "account must be non-negative, got $account" }
         require(recipientRaw43.size == 43) {
@@ -3482,13 +3489,20 @@ class PlatformWalletManager(
         plan: ShieldedSpendPlan,
     ): Unit = spendShieldedUnshield(walletId, toPlatformAddress, amount, account, plan)
 
+    /**
+     * Runs under [opReturningCompletedResult]: native code cannot see a
+     * cancellation, so the spend can complete after the caller was cancelled,
+     * and a completed spend must never read as a cancelled one (replanning
+     * and spending again could pay twice). Handle the result before
+     * suspending again.
+     */
     private suspend fun spendShieldedUnshield(
         walletId: ByteArray,
         toPlatformAddress: String,
         amount: Long,
         account: Int,
         plan: ShieldedSpendPlan?,
-    ): Unit = teardownGate.op {
+    ): Unit = teardownGate.opReturningCompletedResult {
         require(amount > 0) { "amount must be positive, got $amount" }
         require(account >= 0) { "account must be non-negative, got $account" }
         require(toPlatformAddress.isNotBlank()) { "toPlatformAddress is empty" }
@@ -3559,13 +3573,20 @@ class PlatformWalletManager(
         plan: ShieldedSpendPlan,
     ): Unit = spendShieldedIdentityTopUpFromPool(walletId, identityId, amount, account, plan)
 
+    /**
+     * Runs under [opReturningCompletedResult]: native code cannot see a
+     * cancellation, so the spend can complete after the caller was cancelled,
+     * and a completed spend must never read as a cancelled one (replanning
+     * and spending again could pay twice). Handle the result before
+     * suspending again.
+     */
     private suspend fun spendShieldedIdentityTopUpFromPool(
         walletId: ByteArray,
         identityId: ByteArray,
         amount: Long,
         account: Int,
         plan: ShieldedSpendPlan?,
-    ): Unit = teardownGate.op {
+    ): Unit = teardownGate.opReturningCompletedResult {
         require(amount > 0) { "amount must be positive, got $amount" }
         require(account >= 0) { "account must be non-negative, got $account" }
         require(identityId.size == 32) {
@@ -4106,6 +4127,13 @@ class PlatformWalletManager(
         plan: ShieldedSpendPlan,
     ): Unit = spendShieldedWithdraw(walletId, toCoreAddress, amount, coreFeePerByte, account, plan)
 
+    /**
+     * Runs under [opReturningCompletedResult]: native code cannot see a
+     * cancellation, so the spend can complete after the caller was cancelled,
+     * and a completed spend must never read as a cancelled one (replanning
+     * and spending again could pay twice). Handle the result before
+     * suspending again.
+     */
     private suspend fun spendShieldedWithdraw(
         walletId: ByteArray,
         toCoreAddress: String,
@@ -4113,7 +4141,7 @@ class PlatformWalletManager(
         coreFeePerByte: Int,
         account: Int,
         plan: ShieldedSpendPlan?,
-    ): Unit = teardownGate.op {
+    ): Unit = teardownGate.opReturningCompletedResult {
         require(amount > 0) { "amount must be positive, got $amount" }
         require(account >= 0) { "account must be non-negative, got $account" }
         require(coreFeePerByte > 0) {
