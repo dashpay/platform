@@ -920,28 +920,35 @@ unsafe fn platform_wallet_key_exchange_keys_with_private_keys_unguarded(
             Ok(None) => return PlatformWalletFFIResult::ok(),
             Err(result) => return result,
         };
-    // Checked before any row holds a copy of a private key, so a refusal, or a panic of the
-    // worker, leaves none behind: the wallet's copies are wiped as `keys` drops.
-    if let Err(error) =
-        block_on_worker(async move { identity_wallet.refuse_if_wallet_replaced().await })
-    {
-        return error.into();
-    }
-    let mut rows = Vec::with_capacity(keys.len());
-    for key in keys {
-        let row = new_identity_key_row(&key.key, &key.derivation_path, Some(&key.private_key));
-        // The wallet's copy of the private key is wiped here, its row built or not.
-        drop(key);
-        match row {
-            Ok(row) => rows.push(row),
-            Err(result) => {
-                release_rows(rows);
-                return result;
+    // The rows are built and handed over under the wallet's own guarded handoff: a teardown of
+    // the wallet waits for it, and a wallet already removed or re-created gets no row (its keys
+    // are wiped). Polled on this thread, as the handoff writes to `out_keys`.
+    let handed_over = runtime().block_on(identity_wallet.hand_over_new_identity_keys(
+        keys,
+        |keys| -> Result<(), PlatformWalletFFIResult> {
+            let mut rows = Vec::with_capacity(keys.len());
+            for key in keys {
+                let row =
+                    new_identity_key_row(&key.key, &key.derivation_path, Some(&key.private_key));
+                // The wallet's copy of the private key is wiped here, its row built or not.
+                drop(key);
+                match row {
+                    Ok(row) => rows.push(row),
+                    Err(result) => {
+                        release_rows(rows);
+                        return Err(result);
+                    }
+                }
             }
-        }
+            hand_over(rows, 0, false, out_keys);
+            Ok(())
+        },
+    ));
+    match handed_over {
+        Ok(Ok(())) => PlatformWalletFFIResult::ok(),
+        Ok(Err(result)) => result,
+        Err(error) => error.into(),
     }
-    hand_over(rows, 0, false, out_keys);
-    PlatformWalletFFIResult::ok()
 }
 
 /// Whether the identity `identity_id` (32 bytes) of the wallet behind `wallet_handle` has yet
