@@ -532,7 +532,32 @@ fn surviving_stored_input_claims(
         // mined transaction is never read here.
         let verified = match record.block_info() {
             Some(_) => None,
-            None => verified_instant_lock(tx, wallet_id, &key_txid)?,
+            None => match verified_instant_lock(tx, wallet_id, &key_txid) {
+                Ok(verified) => verified,
+                // A verified row that no longer decodes still keeps the
+                // coins its transaction claims, without failing the batch.
+                Err(
+                    error @ (WalletStorageError::BlobDecode { .. }
+                    | WalletStorageError::BlobTooLarge { .. }
+                    | WalletStorageError::BincodeDecode { .. }),
+                ) => {
+                    tracing::warn!(
+                        txid = %key_txid,
+                        %error,
+                        "sweep: a lock row stored as verified does not decode; its \
+                         transaction keeps the coins it claims"
+                    );
+                    claims.extend(
+                        record
+                            .transaction
+                            .input
+                            .iter()
+                            .map(|input| input.previous_output),
+                    );
+                    continue;
+                }
+                Err(error) => return Err(error),
+            },
         };
         if matches!(
             effective_context(&record.context, verified.as_ref()),
@@ -2502,6 +2527,51 @@ mod tests {
                 .any(|row| row.outpoint == coin.outpoint);
             assert_eq!(released, !reverified);
         }
+    }
+
+    #[test]
+    fn should_keep_an_input_claimed_by_an_unreadable_verified_lock_and_commit_the_sweep() {
+        let w = [0xB8; 32];
+        let mut conn = wallet_db(&w);
+        let coin = sample_utxo(Txid::from_byte_array([0x0F; 32]), 1, true);
+        let record = spend(&[coin.outpoint], TransactionContext::Mempool);
+        let mut cs = round(vec![record.clone()], vec![]);
+        cs.spent_utxos.push(coin.clone());
+        cs.instant_locks_for_non_final_records
+            .insert(record.txid, lock_of(&record));
+        store(&mut conn, &w, &cs);
+        conn.execute(
+            "UPDATE core_instant_locks SET islock_blob = x'FF' WHERE wallet_id = ?1 AND txid = ?2",
+            params![&w[..], record.txid.as_byte_array().as_slice()],
+        )
+        .unwrap();
+
+        let height = Some(7);
+        let sweep = CoreChangeSet {
+            sweeps: vec![SweepBatch {
+                txids: vec![Txid::from_byte_array([0x10; 32])],
+                superseded_by: Txid::from_byte_array([0x11; 32]),
+                released_outpoints: vec![coin.outpoint],
+                winner_mined_height: Some(100),
+            }],
+            last_processed_height: height,
+            ..Default::default()
+        };
+        store(&mut conn, &w, &sweep);
+
+        assert!(!list_unspent_utxos(&conn, &w)
+            .unwrap()
+            .into_values()
+            .flatten()
+            .any(|row| row.outpoint == coin.outpoint));
+        let processed: Option<i64> = conn
+            .query_row(
+                "SELECT last_processed_height FROM core_sync_state WHERE wallet_id = ?1",
+                params![&w[..]],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(processed, Some(7), "the rest of the batch commits");
     }
 
     /// A row stored over an older build's unverified one is verified.
