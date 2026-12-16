@@ -14,8 +14,8 @@ use dash_sdk::dpp::fee::Credits;
 use dash_sdk::dpp::identity::accessors::IdentityGettersV0;
 use dash_sdk::dpp::identity::core_script::CoreScript;
 use dash_sdk::dpp::prelude::AddressNonce;
-use dash_sdk::platform::identity_keys::check_identity_create_keys_now;
 use dash_sdk::platform::transition::address_credit_withdrawal::WithdrawAddressFunds;
+use dash_sdk::platform::transition::checked_identity_create::CheckedIdentityCreate;
 use dash_sdk::platform::transition::top_up_address::remainder_output_fee_strategy;
 use dash_sdk::platform::transition::top_up_identity_from_addresses::TopUpIdentityFromAddresses;
 use dash_sdk::platform::transition::transfer_address_funds::TransferAddressFunds;
@@ -951,8 +951,6 @@ impl WasmSdk {
         &self,
         options: IdentityCreateFromAddressesOptionsJs,
     ) -> Result<IdentityCreateFromAddressesResultWasm, WasmSdkError> {
-        use dash_sdk::platform::transition::put_identity::PutIdentity;
-
         // Extract complex types first (borrows &options)
         let identity: Identity =
             wasm_dpp2::IdentityWasm::try_from_options(&options, "identity")?.into();
@@ -966,7 +964,7 @@ impl WasmSdk {
         let parsed = deserialize_identity_create_options(&options.into())?;
 
         // Platform charges a refused key set to the input addresses, so refuse it unsent.
-        check_identity_create_keys_now(self.inner_sdk(), identity.public_keys().values()).await?;
+        let checked = CheckedIdentityCreate::check_now(self.inner_sdk(), &identity).await?;
 
         // Convert inputs to map (address -> amount)
         let inputs_map = outputs_to_btree_map(parsed.inputs)?;
@@ -979,9 +977,8 @@ impl WasmSdk {
             .transpose()?;
 
         // Use the SDK's put_with_address_funding method
-        let (created_identity, address_infos, _proof_height) = identity
+        let (created_identity, address_infos, _proof_height) = checked
             .put_with_address_funding(
-                self.inner_sdk(),
                 inputs,
                 change_output,
                 &identity_signer,
