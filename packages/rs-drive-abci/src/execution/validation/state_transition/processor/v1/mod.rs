@@ -1,6 +1,6 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
-use crate::execution::validation::state_transition::batch::{validate_batch_basic_structure, validate_batch_state};
+use crate::execution::validation::state_transition::batch::{transform_batch_into_action, validate_batch_basic_structure, validate_batch_state};
 use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::state_transition_execution_context::{StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0};
 use crate::execution::validation::state_transition::address_funding_from_asset_lock::StateTransitionAddressFundingFromAssetLockTransitionActionTransformer;
@@ -695,6 +695,16 @@ fn transform_into_action<C: CoreRPCLike>(
             block_info,
             execution_context,
             None,
+            transaction,
+        ),
+        StateTransition::Batch(batch) => transform_batch_into_action(
+            batch,
+            execution_input.form(),
+            platform,
+            block_info,
+            signer_identity,
+            ValidationMode::Validator,
+            execution_context,
             transaction,
         ),
         _ => state_transition.transform_into_action_for_signer(

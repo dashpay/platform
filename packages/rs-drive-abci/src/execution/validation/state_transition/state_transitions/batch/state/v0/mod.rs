@@ -12,6 +12,7 @@ use drive::state_transition_action::batch::batched_transition::document_transiti
 use drive::state_transition_action::batch::batched_transition::token_transition::TokenTransitionAction;
 use drive::state_transition_action::batch::BatchTransitionAction;
 use drive::state_transition_action::system::bump_identity_data_contract_nonce_action::BumpIdentityDataContractNonceAction;
+use crate::execution::validation::state_transition::authorization::TransitionForm;
 use crate::error::Error;
 use crate::error::execution::ExecutionError;
 use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
@@ -680,6 +681,7 @@ impl DocumentsBatchStateTransitionStateValidationV0 for BatchTransition {
         let validation_result = self.try_into_action_v0(
             platform,
             block_info,
+            TransitionForm::Legacy,
             validation_mode.should_validate_batch_valid_against_state(),
             tx,
             &mut execution_context,

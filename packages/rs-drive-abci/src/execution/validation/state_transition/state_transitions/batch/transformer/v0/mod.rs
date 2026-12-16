@@ -38,6 +38,7 @@ use std::sync::Arc;
 
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::execution::validation::state_transition::authorization::TransitionForm;
 use crate::platform_types::platform::PlatformStateRef;
 use dpp::consensus::basic::document::{
     DataContractNotPresentError, DocumentTypePrivateError, InvalidDocumentTypeError,
@@ -129,12 +130,43 @@ use crate::execution::types::execution_operation::ValidationOperation;
 use crate::execution::types::state_transition_execution_context::{StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0};
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 
+fn charge_bundle(
+    action_count: usize,
+    execution_context: &mut StateTransitionExecutionContext,
+    platform_version: &PlatformVersion,
+) -> Result<(), Error> {
+    execution_context.add_operation(ValidationOperation::PrecalculatedOperation(FeeResult {
+        processing_fee: compute_shielded_verification_fee(action_count, platform_version)?,
+        ..Default::default()
+    }));
+    Ok(())
+}
+
+// Only TokenPaymentInfo::V1 carries a shielded payment. Versions that do not
+// allow it reject it at the batch admission gate before reaching the transformer.
+fn charge_document_payment(
+    transition: &DocumentTransition,
+    execution_context: &mut StateTransitionExecutionContext,
+    platform_version: &PlatformVersion,
+) -> Result<(), Error> {
+    if let Some(payment) = transition
+        .base()
+        .token_payment_info_ref()
+        .as_ref()
+        .and_then(|info| info.shielded_payment())
+    {
+        charge_bundle(payment.actions.len(), execution_context, platform_version)?;
+    }
+    Ok(())
+}
+
 pub(in crate::execution::validation::state_transition::state_transitions::batch) trait BatchTransitionTransformerV0
 {
     fn try_into_action_v0(
         &self,
         platform: &PlatformStateRef,
         block_info: &BlockInfo,
+        form: TransitionForm,
         full_validation: bool,
         transaction: TransactionArg,
         execution_context: &mut StateTransitionExecutionContext,
@@ -146,6 +178,7 @@ pub(in crate::execution::validation::state_transition::state_transitions::batch:
     #[allow(clippy::too_many_arguments)]
     fn transform_document_transitions_within_contract_v0(
         platform: &PlatformStateRef,
+        form: TransitionForm,
         block_info: &BlockInfo,
         full_validation: bool,
         data_contract_id: &Identifier,
@@ -160,6 +193,7 @@ pub(in crate::execution::validation::state_transition::state_transitions::batch:
     #[allow(clippy::too_many_arguments)]
     fn transform_document_transitions_within_document_type_v0(
         platform: &PlatformStateRef,
+        form: TransitionForm,
         block_info: &BlockInfo,
         full_validation: bool,
         data_contract_fetch_info: Arc<DataContractFetchInfo>,
@@ -175,6 +209,7 @@ pub(in crate::execution::validation::state_transition::state_transitions::batch:
     #[allow(clippy::too_many_arguments)]
     fn transform_token_transitions_within_contract_v0(
         platform: &PlatformStateRef,
+        form: TransitionForm,
         data_contract_id: &Identifier,
         block_info: &BlockInfo,
         validate_against_state: bool,
@@ -215,13 +250,10 @@ pub(in crate::execution::validation::state_transition::state_transitions::batch:
         execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
     ) -> Result<ConsensusValidationResult<BatchedTransitionAction>, Error>;
-    /// What every document transition pays and is refused for before its action is built:
-    /// the verification of a token cost paid out of a shielded pool, and a value nested deeper
-    /// than the system allows. `Some` with the refusal, `None` to build the action.
+    /// Refuse a value nested deeper than the system allows before building the action.
     fn document_transition_preamble_v0(
         transition: &DocumentTransition,
         owner_id: Identifier,
-        execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
     ) -> Result<Option<ConsensusValidationResult<BatchedTransitionAction>>, Error>;
     fn find_replaced_document_v0<'a>(
@@ -251,6 +283,7 @@ impl BatchTransitionTransformerV0 for BatchTransition {
         &self,
         platform: &PlatformStateRef,
         block_info: &BlockInfo,
+        form: TransitionForm,
         validate_against_state: bool,
         transaction: TransactionArg,
         execution_context: &mut StateTransitionExecutionContext,
@@ -270,6 +303,15 @@ impl BatchTransitionTransformerV0 for BatchTransition {
         for transition in self.transitions_iter() {
             match transition {
                 BatchedTransitionRef::Document(document_transition) => {
+                    // Split authorization already verified every payment, including those
+                    // refused before a contract or document type can be resolved.
+                    if form == TransitionForm::Split {
+                        charge_document_payment(
+                            document_transition,
+                            execution_context,
+                            platform_version,
+                        )?;
+                    }
                     let document_type = document_transition.base().document_type_name();
                     let data_contract_id = document_transition.base().data_contract_id_ref();
 
@@ -315,6 +357,7 @@ impl BatchTransitionTransformerV0 for BatchTransition {
                 |(data_contract_id, document_transitions_by_document_type)| {
                     Self::transform_document_transitions_within_contract_v0(
                         platform,
+                        form,
                         block_info,
                         validate_against_state,
                         data_contract_id,
@@ -336,6 +379,7 @@ impl BatchTransitionTransformerV0 for BatchTransition {
             .map(|(data_contract_id, token_transitions)| {
                 Self::transform_token_transitions_within_contract_v0(
                     platform,
+                    form,
                     data_contract_id,
                     block_info,
                     validate_against_state,
@@ -403,6 +447,7 @@ impl BatchTransitionInternalTransformerV0 for BatchTransition {
     /// and its `_protocol_version_11` sibling for the regression pin.
     fn transform_token_transitions_within_contract_v0(
         platform: &PlatformStateRef,
+        form: TransitionForm,
         data_contract_id: &Identifier,
         block_info: &BlockInfo,
         validate_against_state: bool,
@@ -425,6 +470,15 @@ impl BatchTransitionInternalTransformerV0 for BatchTransition {
             )?
             .1
         else {
+            // With a contract, each token transformer includes verification even on
+            // failure. Only this exit skips the transformer. No fee settles without an action.
+            if form == TransitionForm::Split {
+                for token in token_transitions {
+                    if let Some(actions) = token.shielded_pool_actions() {
+                        charge_bundle(actions.len(), execution_context, platform_version)?;
+                    }
+                }
+            }
             return Ok(ConsensusValidationResult::new_with_error(
                 BasicError::DataContractNotPresentError(DataContractNotPresentError::new(
                     *data_contract_id,
@@ -456,6 +510,7 @@ impl BatchTransitionInternalTransformerV0 for BatchTransition {
     }
     fn transform_document_transitions_within_contract_v0(
         platform: &PlatformStateRef,
+        form: TransitionForm,
         block_info: &BlockInfo,
         validate_against_state: bool,
         data_contract_id: &Identifier,
@@ -547,6 +602,7 @@ impl BatchTransitionInternalTransformerV0 for BatchTransition {
             .map(|(document_type_name, document_transitions)| {
                 Self::transform_document_transitions_within_document_type_v0(
                     platform,
+                    form,
                     block_info,
                     validate_against_state,
                     data_contract_fetch_info.clone(),
@@ -571,6 +627,7 @@ impl BatchTransitionInternalTransformerV0 for BatchTransition {
 
     fn transform_document_transitions_within_document_type_v0(
         platform: &PlatformStateRef,
+        form: TransitionForm,
         block_info: &BlockInfo,
         validate_against_state: bool,
         data_contract_fetch_info: Arc<DataContractFetchInfo>,
@@ -706,6 +763,11 @@ impl BatchTransitionInternalTransformerV0 for BatchTransition {
             let document_transition_actions_validation_result = document_transitions
                 .iter()
                 .map(|transition| {
+                    // Legacy forms still charge only on entry to per-document processing.
+                    // Both generations run the same preamble before any metered work.
+                    if form == TransitionForm::Legacy {
+                        charge_document_payment(transition, execution_context, platform_version)?;
+                    }
                     // we validate every transition in this document type, by the per-document
                     // generation `transform_into_action` selects
                     match per_document_generation {
@@ -1013,12 +1075,9 @@ impl BatchTransitionInternalTransformerV0 for BatchTransition {
         execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
     ) -> Result<ConsensusValidationResult<BatchedTransitionAction>, Error> {
-        if let Some(refusal) = Self::document_transition_preamble_v0(
-            transition,
-            owner_id,
-            execution_context,
-            platform_version,
-        )? {
+        if let Some(refusal) =
+            Self::document_transition_preamble_v0(transition, owner_id, platform_version)?
+        {
             return Ok(refusal);
         }
 
@@ -1554,36 +1613,8 @@ impl BatchTransitionInternalTransformerV0 for BatchTransition {
     fn document_transition_preamble_v0(
         transition: &DocumentTransition,
         owner_id: Identifier,
-        execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
     ) -> Result<Option<ConsensusValidationResult<BatchedTransitionAction>>, Error> {
-        // A token cost paid out of the token's shielded pool carries an Orchard bundle whose
-        // Halo 2 verification and per-action work GroveDB cannot meter: charged here, before
-        // anything can fail, so CheckTx admission and block execution price it identically and
-        // a rejected document still pays for the proof it made the validators check.
-        //
-        // Inert on protocol versions 1 through 13, which select this shared transformer body
-        // through `transform_into_action` 0 and 1: only a `TokenPaymentInfo::V1` carries a
-        // shielded payment at all, and a batch holding a document whose payment info carries one
-        // is refused unpaid at the batch's `is_allowed` gate, which runs before the transformer,
-        // so this charge is never reached and no fee moves there.
-        if let Some(payment) = transition
-            .base()
-            .token_payment_info_ref()
-            .as_ref()
-            .and_then(|token_payment_info| token_payment_info.shielded_payment())
-        {
-            execution_context.add_operation(ValidationOperation::PrecalculatedOperation(
-                FeeResult {
-                    processing_fee: compute_shielded_verification_fee(
-                        payment.actions.len(),
-                        platform_version,
-                    )?,
-                    ..Default::default()
-                },
-            ));
-        }
-
         if let Some(max_depth) = platform_version.system_limits.max_document_value_depth {
             if let Some(actual_depth) = transition.first_data_depth_exceeding(max_depth as usize) {
                 return Self::failed_per_transition_action(

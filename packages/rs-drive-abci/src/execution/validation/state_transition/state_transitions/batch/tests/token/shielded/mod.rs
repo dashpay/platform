@@ -4273,13 +4273,13 @@ mod document_shielded_token_payment_tests {
         assert_tokens_conserved(&platform);
     }
 
-    #[tokio::test]
-    async fn should_charge_only_the_moderation_refusal_before_batch_bundle_authorization() {
+    pub(super) async fn banned_card_writer(
+        platform: &mut TempPlatform<MockCoreRPCLike>,
+    ) -> (DataContract, Identity, SimpleSigner, IdentityPublicKey) {
         let version = PlatformVersion::latest();
-        let mut platform = platform_with_latest_version();
         let (owner, owner_signer, owner_key) =
-            setup_identity(&mut platform, 9381, dash_to_credits!(1.0));
-        let (writer, signer, key) = setup_identity(&mut platform, 9382, dash_to_credits!(1.0));
+            setup_identity(platform, 9381, dash_to_credits!(1.0));
+        let (writer, signer, key) = setup_identity(platform, 9382, dash_to_credits!(1.0));
         let contract_id = DataContract::generate_data_contract_id_v0(owner.id(), 1);
         let contract = setup_contract(
             &platform.drive,
@@ -4312,9 +4312,17 @@ mod document_shielded_token_payment_tests {
         .await
         .unwrap();
         assert_matches!(
-            process(&platform, &ban).execution_results().as_slice(),
+            process(platform, &ban).execution_results().as_slice(),
             [StateTransitionExecutionResult::SuccessfulExecution { .. }]
         );
+        (contract, writer, signer, key)
+    }
+
+    #[tokio::test]
+    async fn should_charge_only_the_moderation_refusal_before_batch_bundle_authorization() {
+        let version = PlatformVersion::latest();
+        let mut platform = platform_with_latest_version();
+        let (contract, writer, signer, key) = banned_card_writer(&mut platform).await;
         let card = contract.document_type_for_name("card").unwrap();
         let (document, entropy) = random_card(
             &mut StdRng::seed_from_u64(9383),
