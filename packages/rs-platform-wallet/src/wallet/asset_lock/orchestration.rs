@@ -476,6 +476,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::P2pqkhAddressStorageUnsupported
         | E::PendingOperationStore(..)
         | E::IdentityKeysNeedNewerSdkVersion { .. }
+        | E::NewIdentityClassicalDashPayKeys { .. }
         | E::IdentityFundingBelowMinimum { .. }
         | E::PreparedPaymentAddressTaken(..)
         | E::WalletAlreadyExists(..)
@@ -547,6 +548,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::InputSumOverflow
         | E::AddressNotFound(..)
         | E::KeyDerivation(..)
+        | E::IdentityUpdateKeysAlreadyHeld { .. }
         | E::WalletLocked
         | E::SeedMismatch { .. }
         | E::SeedBindingUnanswered { .. }

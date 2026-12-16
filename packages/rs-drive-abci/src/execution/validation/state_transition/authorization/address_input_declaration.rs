@@ -1,16 +1,16 @@
 use crate::error::Error;
-use dpp::address_funds::{
-    AddressWitness, AddressWitnessVerificationOperations, P2pqshKeyWitness, PlatformAddress,
-};
+use dpp::address_funds::{AddressWitness, AddressWitnessVerificationOperations, PlatformAddress};
 use dpp::identity::KeyType;
-use dpp::platform_value::{BinaryData, Bytes32};
+use dpp::platform_value::BinaryData;
 use dpp::serialization::Signable;
+use dpp::state_transition::split_form::AddressSlot;
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
+use std::collections::BTreeMap;
 
 /// What an address input states about the witness that spends it, without the witness: the
-/// form of the witness, the key types it is signed with, which keys of a key set sign, how
+/// form of the witness, the number of signers of each key type, how
 /// many keys of a script a verifier tries, and the public key it asks to have stored.
 ///
 /// Execution reads these, and never a signature, a redeem script, a key hash or a public key
@@ -43,13 +43,43 @@ pub enum AddressInputDeclaration {
     P2pqsh {
         /// The number of keys of the set that sign
         threshold: u8,
-        /// Each key of the set, in the order the address commits to them: its key type and
-        /// whether it signs
-        keys: Vec<(KeyType, bool)>,
+        /// The key types in the order committed to by the address
+        key_types: Vec<KeyType>,
+        /// One count per type present, including zero when no key of that type signs
+        signer_counts: BTreeMap<KeyType, u8>,
     },
 }
 
 impl AddressInputDeclaration {
+    /// The declaration carried by a decoded split address slot.
+    pub(crate) fn of_split_slot(slot: &AddressSlot) -> Self {
+        match slot {
+            AddressSlot::P2pkh => Self::P2pkh,
+            AddressSlot::P2sh { checks } => Self::P2sh {
+                checks: u16::from(*checks),
+            },
+            AddressSlot::P2pqkh {
+                key_type,
+                public_key_to_store,
+            } => Self::P2pqkh {
+                key_type: *key_type,
+                public_key_to_store: public_key_to_store.clone(),
+            },
+            AddressSlot::P2pqkhStoredKey { key_type } => Self::P2pqkhStoredKey {
+                key_type: *key_type,
+            },
+            AddressSlot::P2pqsh {
+                threshold,
+                key_types,
+                signer_counts,
+            } => Self::P2pqsh {
+                threshold: *threshold,
+                key_types: key_types.clone(),
+                signer_counts: signer_counts.clone(),
+            },
+        }
+    }
+
     /// The declaration of `witness`, a witness of the legacy form, with `p2sh_checks` the
     /// number of keys of its script a verifier tries when it is a `P2sh` witness.
     pub(crate) fn of_legacy_witness(witness: &AddressWitness, p2sh_checks: u16) -> Self {
@@ -72,13 +102,21 @@ impl AddressInputDeclaration {
                     key_type: *key_type,
                 }
             }
-            AddressWitness::P2pqsh { threshold, keys } => AddressInputDeclaration::P2pqsh {
-                threshold: *threshold,
-                keys: keys
-                    .iter()
-                    .map(|key| (key.key_type(), key.signs()))
-                    .collect(),
-            },
+            AddressWitness::P2pqsh { threshold, keys } => {
+                let mut key_types = Vec::with_capacity(keys.len());
+                let mut signer_counts = BTreeMap::<KeyType, u8>::new();
+                for key in keys {
+                    key_types.push(key.key_type());
+                    let count = signer_counts.entry(key.key_type()).or_default();
+                    // Legacy witnesses are reduced before verification rejects oversized sets.
+                    *count = count.saturating_add(u8::from(key.signs()));
+                }
+                Self::P2pqsh {
+                    threshold: *threshold,
+                    key_types,
+                    signer_counts,
+                }
+            }
         }
     }
 
@@ -98,7 +136,7 @@ impl AddressInputDeclaration {
         matches!(self, AddressInputDeclaration::P2pqkhStoredKey { .. })
     }
 
-    /// The witness as the execution input holds it: the form, the key types, which keys sign
+    /// The witness as the execution input holds it: the form, the key types, signer counts
     /// and the public key to store, with every signature, redeem script, key hash and checked
     /// public key left empty. Whatever reads a transition's witnesses for something other than
     /// verifying them (the emergency switches of the key types that sign, the protocol version
@@ -128,26 +166,11 @@ impl AddressInputDeclaration {
                     signature: BinaryData::default(),
                 }
             }
-            AddressInputDeclaration::P2pqsh { threshold, keys } => AddressWitness::P2pqsh {
-                threshold: *threshold,
-                keys: keys
-                    .iter()
-                    .map(|(key_type, signs)| {
-                        if *signs {
-                            P2pqshKeyWitness::Signature {
-                                key_type: *key_type,
-                                public_key: BinaryData::default(),
-                                signature: BinaryData::default(),
-                            }
-                        } else {
-                            P2pqshKeyWitness::Hash {
-                                key_type: *key_type,
-                                key_hash: Bytes32::default(),
-                            }
-                        }
-                    })
-                    .collect(),
-            },
+            AddressInputDeclaration::P2pqsh {
+                threshold,
+                key_types,
+                signer_counts,
+            } => AddressSlot::pruned_p2pqsh_witness(*threshold, key_types, signer_counts),
         }
     }
 
@@ -174,8 +197,12 @@ impl AddressInputDeclaration {
             AddressInputDeclaration::P2pqkhStoredKey { key_type } => Some(
                 AddressWitnessVerificationOperations::for_p2pqkh_stored_key_of_key_type(*key_type),
             ),
-            AddressInputDeclaration::P2pqsh { keys, .. } => {
-                AddressWitnessVerificationOperations::for_p2pqsh_of_keys(keys)
+            AddressInputDeclaration::P2pqsh {
+                key_types,
+                signer_counts,
+                ..
+            } => {
+                AddressWitnessVerificationOperations::for_p2pqsh_of_counts(key_types, signer_counts)
             }
         }
     }

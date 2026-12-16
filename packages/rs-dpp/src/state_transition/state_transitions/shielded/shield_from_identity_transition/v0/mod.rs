@@ -5,6 +5,9 @@ mod types;
 pub(super) mod v0_methods;
 mod version;
 
+#[cfg(feature = "shielded-client")]
+pub(crate) use v0_methods::shield_from_identity_signing_key;
+
 use crate::fee::Credits;
 use crate::identity::KeyID;
 use crate::prelude::{Identifier, IdentityNonce, UserFeeIncrease};

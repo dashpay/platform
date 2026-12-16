@@ -175,6 +175,7 @@ impl AssetLockCatchUpReport {
             | PlatformWalletError::ShieldedWithdrawalAmountOutOfRange { .. }
             | PlatformWalletError::NetworkProtocolVersionUnsupported { .. }
             | PlatformWalletError::IdentityKeysNeedNewerSdkVersion { .. }
+            | PlatformWalletError::NewIdentityClassicalDashPayKeys { .. }
             | PlatformWalletError::IdentityFundingBelowMinimum { .. }
             | PlatformWalletError::WalletRemovedBeforeKeysStored(..)
             | PlatformWalletError::P2pqkhAddressStorageUnsupported
@@ -215,6 +216,7 @@ impl AssetLockCatchUpReport {
             | PlatformWalletError::MasternodeVotingKeyNotInWallet { .. }
             | PlatformWalletError::KeyExchangeNoShieldedFunds { .. }
             | PlatformWalletError::KeyExchangeSendUnsupported
+            | PlatformWalletError::IdentityUpdateKeysAlreadyHeld { .. }
             | PlatformWalletError::KeyExchangeSecretNotReopened { .. }
             | PlatformWalletError::KeyExchangeSecretNotYetReopened { .. }
             | PlatformWalletError::KeyExchangeNotKept { .. } => Self::NotReported,

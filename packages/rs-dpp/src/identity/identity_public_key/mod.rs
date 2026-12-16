@@ -958,13 +958,18 @@ mod sign_with_private_key_tests {
         .into()
     }
 
-    fn key_with_private_key(key_type: KeyType, private_key: &[u8; 32]) -> IdentityPublicKey {
+    fn key_with_private_key(key_type: KeyType, private_key: &[u8]) -> IdentityPublicKey {
         key_of(
             key_type,
             key_type
-                .public_key_data_from_private_key_data(private_key, Network::Testnet)
+                .public_key_data_from_private_key_slice(private_key, Network::Testnet)
                 .expect("expected the key data of the private key"),
         )
+    }
+
+    /// A private key of `key_type`'s size, every byte `byte`.
+    fn private_key_of(key_type: KeyType, byte: u8) -> Vec<u8> {
+        vec![byte; key_type.private_key_size()]
     }
 
     /// A key signs with its own private key in the scheme of its type, and the signature is
@@ -977,6 +982,7 @@ mod sign_with_private_key_tests {
             .into_iter()
             .filter(KeyType::signs_with_private_key)
         {
+            let private_key = private_key_of(key_type, 9);
             let key = key_with_private_key(key_type, &private_key);
             let signature = key
                 .sign_with_private_key(&private_key, data, Network::Testnet)
@@ -1015,10 +1021,14 @@ mod sign_with_private_key_tests {
             .into_iter()
             .filter(KeyType::signs_with_private_key)
         {
-            let key = key_with_private_key(key_type, &[9u8; 32]);
+            let key = key_with_private_key(key_type, &private_key_of(key_type, 9));
             assert!(
                 matches!(
-                    key.sign_with_private_key(&[10u8; 32], b"data", Network::Testnet),
+                    key.sign_with_private_key(
+                        &private_key_of(key_type, 10),
+                        b"data",
+                        Network::Testnet
+                    ),
                     Err(ProtocolError::InvalidSignaturePublicKeyError(_))
                 ),
                 "{key_type}"

@@ -1061,6 +1061,46 @@ pub enum PlatformWalletFFIResultCode {
     /// held by merged or proposed codes (`ERROR_CODE_REGISTRY.md`).
     ErrorIdentityFundingBelowMinimum = 100,
 
+    /// Maps `PlatformWalletError::NewIdentityClassicalDashPayKeys`: a new
+    /// identity's keys carry the classical DashPay pair (an ENCRYPTION or a
+    /// DECRYPTION secp256k1 key bound to DashPay's `contactRequest`
+    /// documents) on a network with the key exchange contract (protocol
+    /// version 16 on), where a new identity no longer registers it. Refused
+    /// on every way the wallet creates an identity (asset lock, Platform
+    /// addresses, shielded pool, invitation claim), before anything was funded
+    /// or sent: not sent, not retryable as it is. A create whose asset lock was
+    /// already funded (a resumed lock whose keys are otherwise admissible but
+    /// carry the pair) is refused by the check made again before submitting,
+    /// and reports the lock's class instead: `LockHeld` with the lock while it
+    /// can still fund a registration. The host registers the identity without
+    /// the pair. (A protocol version 15 key set that crosses the activation of
+    /// 16 while its lock waits is refused first for its secp256k1 master key,
+    /// not with this code: that host derives the whole key set again.) It asks before adding the pair
+    /// (`platform_wallet_new_identity_takes_classical_dashpay_keys`, or
+    /// `NewIdentityKeysFFI::takes_classical_dashpay_keys`) and never infers
+    /// it.
+    ///
+    /// Message: a STABLE JSON detail object,
+    /// `{"keyIds":[<u32>,...],"networkVersion":<u32>}` (the key ids of the
+    /// pair's keys it found, the network's protocol version).
+    ///
+    /// Numbered 105: 101 to 104 are held by open branches
+    /// (`ERROR_CODE_REGISTRY.md`).
+    ErrorNewIdentityClassicalDashPayKeys = 105,
+
+    /// Maps `PlatformWalletError::IdentityUpdateKeysAlreadyHeld`: an identity
+    /// update would add a key the identity already holds, by its key id or
+    /// as the same key (its type and data, or its hash). Refused before
+    /// anything was signed: not sent, not retryable as it is. The host plans
+    /// the addition again from the identity as the network holds it now (for
+    /// the key exchange keys, `platform_wallet_key_exchange_keys` again).
+    ///
+    /// Message: a STABLE JSON detail object,
+    /// `{"identityId":"<base58>","keyIds":[<u32>,...]}` (the identity, and
+    /// the key ids of the update's proposed keys that conflict with keys it
+    /// holds, not necessarily ids it holds).
+    ErrorIdentityUpdateKeysAlreadyHeld = 106,
+
     /// Maps `PlatformWalletError::P2pqkhAddressStorageUnsupported`: the call
     /// derives the wallet's own `P2pqkh` platform addresses, and the host does
     /// not store them
@@ -1541,6 +1581,28 @@ fn error_json_detail(error: &PlatformWalletError) -> Option<(PlatformWalletFFIRe
             serde_json::json!({
                 "fundingDuffs": funding_duffs,
                 "minimumDuffs": minimum_duffs,
+            })
+            .to_string(),
+        )),
+        PlatformWalletError::NewIdentityClassicalDashPayKeys {
+            key_ids,
+            network_version,
+        } => Some((
+            PlatformWalletFFIResultCode::ErrorNewIdentityClassicalDashPayKeys,
+            serde_json::json!({
+                "keyIds": key_ids,
+                "networkVersion": network_version,
+            })
+            .to_string(),
+        )),
+        PlatformWalletError::IdentityUpdateKeysAlreadyHeld {
+            identity_id,
+            key_ids,
+        } => Some((
+            PlatformWalletFFIResultCode::ErrorIdentityUpdateKeysAlreadyHeld,
+            serde_json::json!({
+                "identityId": identity_id.to_string(Encoding::Base58),
+                "keyIds": key_ids,
             })
             .to_string(),
         )),
@@ -2196,7 +2258,9 @@ impl PlatformWalletFFIResult {
             | PlatformWalletError::ContestedNameNotTradable { .. }
             | PlatformWalletError::InvitationKeysAlreadyRegistered { .. }
             | PlatformWalletError::InvitationClaimedByThisWallet { .. }
-            | PlatformWalletError::IdentityFundingBelowMinimum { .. } => {
+            | PlatformWalletError::IdentityFundingBelowMinimum { .. }
+            | PlatformWalletError::NewIdentityClassicalDashPayKeys { .. }
+            | PlatformWalletError::IdentityUpdateKeysAlreadyHeld { .. } => {
                 PlatformWalletFFIResultCode::ErrorUnknown
             }
         };
@@ -3082,10 +3146,26 @@ mod tests {
 
     /// Keys the network admits that the SDK's pinned version cannot build cross as the SDK's
     /// own pinned refusal (75); a wallet removed while a new identity's keys were stored as the
-    /// lifecycle refusal (`NotFound`). Both as not sent.
+    /// lifecycle refusal (`NotFound`); the classical DashPay pair a new identity no longer
+    /// registers as its own code (105), and an update adding a key the identity holds as its
+    /// own (106), each with its JSON detail. All as not sent.
     #[test]
     fn should_map_the_new_identity_key_refusals_to_their_codes() {
         for (error, code) in [
+            (
+                PlatformWalletError::NewIdentityClassicalDashPayKeys {
+                    key_ids: vec![4, 5],
+                    network_version: 16,
+                },
+                PlatformWalletFFIResultCode::ErrorNewIdentityClassicalDashPayKeys,
+            ),
+            (
+                PlatformWalletError::IdentityUpdateKeysAlreadyHeld {
+                    identity_id: dpp::prelude::Identifier::from([7; 32]),
+                    key_ids: vec![3],
+                },
+                PlatformWalletFFIResultCode::ErrorIdentityUpdateKeysAlreadyHeld,
+            ),
             (
                 PlatformWalletError::IdentityKeysNeedNewerSdkVersion {
                     sdk_version: 15,
@@ -3106,6 +3186,62 @@ mod tests {
                 PlatformWalletFFIPaymentDelivery::NotSent
             );
         }
+    }
+
+    /// The classical DashPay pair a new identity no longer registers (105) and an update
+    /// adding a key the identity holds (106) cross with their own codes, pinned as the hosts
+    /// mirror the numbers, each with its stable JSON detail, not sent and not retryable as is.
+    #[test]
+    fn should_carry_the_new_identity_key_refusals_as_json_under_their_codes() {
+        let detail = |result: &PlatformWalletFFIResult| -> serde_json::Value {
+            let message = unsafe { std::ffi::CStr::from_ptr(result.message) }
+                .to_string_lossy()
+                .into_owned();
+            serde_json::from_str(&message).expect("JSON detail")
+        };
+        assert_eq!(
+            PlatformWalletFFIResultCode::ErrorNewIdentityClassicalDashPayKeys as i32,
+            105
+        );
+        assert_eq!(
+            PlatformWalletFFIResultCode::ErrorIdentityUpdateKeysAlreadyHeld as i32,
+            106
+        );
+
+        let result: PlatformWalletFFIResult =
+            PlatformWalletError::NewIdentityClassicalDashPayKeys {
+                key_ids: vec![4, 5],
+                network_version: 16,
+            }
+            .into();
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorNewIdentityClassicalDashPayKeys
+        );
+        assert!(!result.retryable);
+        assert_eq!(
+            detail(&result),
+            serde_json::json!({"keyIds": [4, 5], "networkVersion": 16})
+        );
+
+        let identity_id = dpp::prelude::Identifier::from([7; 32]);
+        let result: PlatformWalletFFIResult = PlatformWalletError::IdentityUpdateKeysAlreadyHeld {
+            identity_id,
+            key_ids: vec![3],
+        }
+        .into();
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorIdentityUpdateKeysAlreadyHeld
+        );
+        assert!(!result.retryable);
+        assert_eq!(
+            detail(&result),
+            serde_json::json!({
+                "identityId": identity_id.to_string(Encoding::Base58),
+                "keyIds": [3],
+            })
+        );
     }
 
     /// The numeric value of `ErrorAssetLockInsufficientFunds` is ABI, mirrored

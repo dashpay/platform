@@ -1,4 +1,4 @@
-use super::batch_shielded_bundle::group_actions_digests;
+use super::batch_shielded_bundle::{batch_bundles, group_actions_digests};
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::validation::state_transition::authorization::address_input_declaration::address_input_declarations_of_legacy_form;
@@ -7,8 +7,11 @@ use crate::execution::validation::state_transition::authorization::shielded_bund
     clear_split_bundle_witnesses, take_out_shielded_bundle_witnesses,
 };
 use crate::execution::validation::state_transition::authorization::{
-    AddressInputDeclaration, TransitionForm,
+    AddressInputDeclaration, AssetLockSigningMessage, TransitionForm,
 };
+use dpp::consensus::basic::UnsupportedFeatureError;
+use dpp::consensus::signature::InvalidStateTransitionSignatureError;
+use dpp::consensus::ConsensusError;
 use dpp::platform_value::{BinaryData, Bytes32};
 use dpp::serialization::Signable;
 use dpp::state_transition::identity_create_from_addresses_transition::accessors::IdentityCreateFromAddressesTransitionAccessorsV0;
@@ -44,14 +47,17 @@ use std::collections::BTreeMap;
 /// For a shield from asset lock it also holds the hash of the signable bytes of the transition
 /// as they are signed. They hold the witness of the transition's bundle, so execution cannot
 /// compute it from the transition it reads; it is what the asset lock records as used by the
-/// transition, as a transaction id commits to the transaction. No other transition is asked
-/// for it, so no other transition pays for serializing and hashing its signable bytes.
+/// transition. Split asset locks use the hash of the signed part for the same purpose
+/// and the transaction length for charging the hash. The exact signed part preserves
+/// declarations such as P2SH check bounds that the joined transition cannot express.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ExecutionInput {
     form: TransitionForm,
     state_transition: StateTransition,
     address_input_declarations: Vec<AddressInputDeclaration>,
     signable_bytes_hash: Option<Bytes32>,
+    split_transaction_len: Option<usize>,
+    split_signed_part: Option<Vec<u8>>,
     group_actions_digests: BTreeMap<usize, [u8; 32]>,
 }
 
@@ -144,29 +150,68 @@ impl ExecutionInput {
             state_transition,
             address_input_declarations,
             signable_bytes_hash,
+            split_transaction_len: None,
+            split_signed_part: None,
             group_actions_digests,
         })
     }
 
-    /// The decoder bounds each action count and derives the identity id even when the
-    /// witness is pruned. Only the content determines the shape execution sees.
+    /// Build the same execution input from a complete or pruned decoded transaction.
+    /// An inactive form or a kind without split execution is a coded, unpaid consensus
+    /// refusal. Return it without an execution event, never as an internal error.
     pub(crate) fn from_split_form(
         split: &SplitStateTransitionV0,
         platform_version: &PlatformVersion,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, ConsensusError> {
+        let unsupported = || {
+            UnsupportedFeatureError::new(
+                format!(
+                    "split execution of {:?}",
+                    split.transition.state_transition_type()
+                ),
+                platform_version.protocol_version,
+            )
+            .into()
+        };
         if platform_version
             .dpp
             .state_transition_serialization_versions
             .split_form
             .is_none()
         {
-            return Err(Error::Execution(ExecutionError::VersionNotActive {
-                method: "ExecutionInput::from_split_form".to_string(),
-                known_versions: vec![0],
-            }));
+            return Err(unsupported());
         }
         let mut state_transition = split.transition.clone();
+        let mut signable_bytes_hash = None;
         match &mut state_transition {
+            StateTransition::Batch(batch) if !batch_bundles(batch).is_empty() => {
+                return Err(unsupported())
+            }
+            StateTransition::IdentityCreate(_)
+            | StateTransition::IdentityTopUp(_)
+            | StateTransition::AddressFundingFromAssetLock(_) => {
+                signable_bytes_hash = Some(Bytes32::new(hash_double(&split.signed_part)));
+                if let StateTransition::IdentityCreate(create) = &mut state_transition {
+                    remove_proofs_of_possession(create.public_keys_mut());
+                }
+                state_transition.set_signature(BinaryData::default());
+            }
+            StateTransition::IdentityUpdate(update) => {
+                remove_proofs_of_possession(update.public_keys_to_add_mut());
+                state_transition.set_signature(BinaryData::default());
+            }
+            StateTransition::DataContractCreate(_)
+            | StateTransition::DataContractUpdate(_)
+            | StateTransition::Batch(_)
+            | StateTransition::IdentityCreditWithdrawal(_)
+            | StateTransition::IdentityCreditTransfer(_)
+            | StateTransition::MasternodeVote(_)
+            | StateTransition::IdentityCreditTransferToAddresses(_)
+            | StateTransition::IdentityKeyLimitsUpdate(_)
+            | StateTransition::ContractUserModeration(_)
+            | StateTransition::ContractFeeClaim(_) => {
+                state_transition.set_signature(BinaryData::default());
+            }
             StateTransition::IdentityCreateFromShieldedPool(
                 IdentityCreateFromShieldedPoolTransition::V0(create),
             ) => remove_proofs_of_possession(&mut create.public_keys),
@@ -178,29 +223,79 @@ impl ExecutionInput {
             | StateTransition::TokenUnshieldWithShieldedFee(_)
             | StateTransition::TokenPurchaseFromShieldedPool(_)
             | StateTransition::PrivateDocumentCreateFromShieldedPool(_) => {}
-            _ => {
-                return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
-                    "unsupported transition kind for split shielded execution",
-                )))
+            StateTransition::IdentityCreateFromAddresses(create) => {
+                remove_proofs_of_possession(create.public_keys_mut());
             }
+            StateTransition::IdentityTopUpFromAddresses(_)
+            | StateTransition::AddressFundsTransfer(_)
+            | StateTransition::AddressCreditWithdrawal(_) => {}
+            StateTransition::Shield(_)
+            | StateTransition::ShieldFromAssetLock(_)
+            | StateTransition::ShieldFromIdentity(_) => return Err(unsupported()),
+        }
+        let address_input_declarations: Vec<_> = split
+            .address_slots()
+            .map(AddressInputDeclaration::of_split_slot)
+            .collect();
+        let mismatch = || {
+            InvalidStateTransitionSignatureError::new(
+                "split address declarations do not match inputs".to_string(),
+            )
+        };
+        if address_input_declarations.len() != state_transition.inputs().map_or(0, BTreeMap::len)
+            || address_input_declarations.len() != state_transition.address_witnesses().len()
+        {
+            return Err(mismatch().into());
+        }
+        if !address_input_declarations.is_empty() {
+            set_address_witnesses(
+                &mut state_transition,
+                address_input_declarations
+                    .iter()
+                    .map(AddressInputDeclaration::witness_without_signatures)
+                    .collect(),
+            )
+            .map_err(|_| mismatch())?;
         }
         clear_split_bundle_witnesses(&mut state_transition);
         Ok(Self {
             form: TransitionForm::Split,
             state_transition,
-            address_input_declarations: Vec::new(),
-            signable_bytes_hash: None,
+            address_input_declarations,
+            split_signed_part: Some(split.signed_part.clone()),
+            signable_bytes_hash,
+            split_transaction_len: Some(split.transaction_len()),
             group_actions_digests: BTreeMap::new(),
         })
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "no network version dispatches split execution yet"
-        )
-    )]
+    pub(crate) fn split_signed_part(&self) -> Result<&[u8], Error> {
+        self.split_signed_part.as_deref().ok_or(Error::Execution(
+            ExecutionError::CorruptedCodeExecution("missing signed part of split execution input"),
+        ))
+    }
+
+    /// Hashing fees include the witness commitment, which signatures omit.
+    pub(crate) fn split_transaction_len(&self) -> Result<usize, Error> {
+        self.split_transaction_len
+            .ok_or(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                "missing transaction length of split execution input",
+            )))
+    }
+
+    /// Split asset locks use one tag for replay checks and authorization.
+    pub(crate) fn asset_lock_signing_message(&self) -> Result<AssetLockSigningMessage, Error> {
+        match self.form() {
+            TransitionForm::Legacy => Ok(self.state_transition.signable_bytes()?.into()),
+            TransitionForm::Split => Ok(AssetLockSigningMessage::Split {
+                hash: self.signable_bytes_hash.ok_or(Error::Execution(
+                    ExecutionError::CorruptedCodeExecution("missing split asset lock replay tag"),
+                ))?,
+                transaction_len: self.split_transaction_len()?,
+            }),
+        }
+    }
+
     pub(crate) fn form(&self) -> TransitionForm {
         self.form
     }
@@ -222,8 +317,7 @@ impl ExecutionInput {
         &self.address_input_declarations
     }
 
-    /// The double SHA-256 hash of the signable bytes of a shield from asset lock as they are
-    /// signed, which the asset lock records as used by it. `None` for every other transition.
+    /// The replay tag for a legacy shield from asset lock or a split asset lock.
     pub(crate) fn signable_bytes_hash(&self) -> Option<Bytes32> {
         self.signable_bytes_hash
     }
