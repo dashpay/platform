@@ -55,6 +55,7 @@ dapi-grpc = { path = "../dapi-grpc", default-features = false, features = [
 drive = { path = "../rs-drive", default-features = false, features = [
   "verify",
 ] }
+grovedb-merk = { workspace = true, features = ["verify"] }
 hex = { version = "0.4.3" }
 indexmap = { version = "2.6.0" }
 serde = { version = "1.0.219", features = ["derive"] }

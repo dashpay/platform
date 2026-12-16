@@ -11,6 +11,7 @@ pub use dash_platform_queries::documents::{
     document_split_averages, document_split_counts, document_split_sums, document_sum, requirement,
 };
 
+pub mod access;
 pub mod chained_document_query_sdk;
 pub mod contest_fund;
 pub mod contest_vote_state;

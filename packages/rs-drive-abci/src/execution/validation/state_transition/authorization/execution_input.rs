@@ -12,6 +12,7 @@ use crate::execution::validation::state_transition::authorization::{
     AddressInputDeclaration, AssetLockSigningMessage, TransitionForm,
 };
 use dpp::consensus::basic::UnsupportedFeatureError;
+use dpp::consensus::signature::InvalidStateTransitionSignatureError;
 use dpp::consensus::ConsensusError;
 use dpp::platform_value::{BinaryData, Bytes32};
 use dpp::serialization::Signable;
@@ -49,15 +50,17 @@ use std::collections::BTreeMap;
 /// For a shield from asset lock it also holds the hash of the signable bytes of the transition
 /// as they are signed. They hold the witness of the transition's bundle, so execution cannot
 /// compute it from the transition it reads; it is what the asset lock records as used by the
-/// transition. Split identity creates and top ups keep the hash of their signed part
-/// for the same purpose, and the transaction length for charging the hash.
+/// transition. Split asset locks use the hash of the signed part for the same purpose
+/// and the transaction length for charging the hash. The exact signed part preserves
+/// declarations such as P2SH check bounds that the joined transition cannot express.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ExecutionInput {
     form: TransitionForm,
     state_transition: StateTransition,
     address_input_declarations: Vec<AddressInputDeclaration>,
     signable_bytes_hash: Option<Bytes32>,
-    split_transaction_len: usize,
+    split_transaction_len: Option<usize>,
+    split_signed_part: Option<Vec<u8>>,
     group_actions_digests: BTreeMap<usize, [u8; 32]>,
 }
 
@@ -150,7 +153,8 @@ impl ExecutionInput {
             state_transition,
             address_input_declarations,
             signable_bytes_hash,
-            split_transaction_len: 0,
+            split_transaction_len: None,
+            split_signed_part: None,
             group_actions_digests,
         })
     }
@@ -182,7 +186,9 @@ impl ExecutionInput {
         let mut state_transition = split.transition.clone();
         let mut signable_bytes_hash = None;
         match &mut state_transition {
-            StateTransition::IdentityCreate(_) | StateTransition::IdentityTopUp(_) => {
+            StateTransition::IdentityCreate(_)
+            | StateTransition::IdentityTopUp(_)
+            | StateTransition::AddressFundingFromAssetLock(_) => {
                 signable_bytes_hash = Some(Bytes32::new(hash_double(&split.signed_part)));
                 if let StateTransition::IdentityCreate(create) = &mut state_transition {
                     remove_proofs_of_possession(create.public_keys_mut());
@@ -216,14 +222,39 @@ impl ExecutionInput {
             | StateTransition::TokenUnshieldWithShieldedFee(_)
             | StateTransition::TokenPurchaseFromShieldedPool(_)
             | StateTransition::PrivateDocumentCreateFromShieldedPool(_) => {}
-            StateTransition::IdentityCreateFromAddresses(_)
-            | StateTransition::IdentityTopUpFromAddresses(_)
+            StateTransition::IdentityCreateFromAddresses(create) => {
+                remove_proofs_of_possession(create.public_keys_mut());
+            }
+            StateTransition::IdentityTopUpFromAddresses(_)
             | StateTransition::AddressFundsTransfer(_)
-            | StateTransition::AddressFundingFromAssetLock(_)
-            | StateTransition::AddressCreditWithdrawal(_)
-            | StateTransition::Shield(_)
+            | StateTransition::AddressCreditWithdrawal(_) => {}
+            StateTransition::Shield(_)
             | StateTransition::ShieldFromAssetLock(_)
             | StateTransition::ShieldFromIdentity(_) => return Err(unsupported().into()),
+        }
+        let address_input_declarations: Vec<_> = split
+            .address_slots()
+            .map(AddressInputDeclaration::of_split_slot)
+            .collect();
+        let mismatch = || {
+            ConsensusError::from(InvalidStateTransitionSignatureError::new(
+                "split address declarations do not match inputs".to_string(),
+            ))
+        };
+        if address_input_declarations.len() != state_transition.inputs().map_or(0, BTreeMap::len)
+            || address_input_declarations.len() != state_transition.address_witnesses().len()
+        {
+            return Err(mismatch().into());
+        }
+        if !address_input_declarations.is_empty() {
+            set_address_witnesses(
+                &mut state_transition,
+                address_input_declarations
+                    .iter()
+                    .map(AddressInputDeclaration::witness_without_signatures)
+                    .collect(),
+            )
+            .map_err(|_| mismatch())?;
         }
         clear_split_bundle_witnesses(&mut state_transition);
         let group_actions_digests = match &state_transition {
@@ -233,14 +264,29 @@ impl ExecutionInput {
         Ok(Self {
             form: TransitionForm::Split,
             state_transition,
-            address_input_declarations: Vec::new(),
+            address_input_declarations,
+            split_signed_part: Some(split.signed_part.clone()),
             signable_bytes_hash,
-            split_transaction_len: split.transaction_len(),
+            split_transaction_len: Some(split.transaction_len()),
             group_actions_digests,
         })
     }
 
-    /// Identity creates and top ups use one tag for replay checks and authorization.
+    pub(crate) fn split_signed_part(&self) -> Result<&[u8], Error> {
+        self.split_signed_part.as_deref().ok_or(Error::Execution(
+            ExecutionError::CorruptedCodeExecution("missing signed part of split execution input"),
+        ))
+    }
+
+    /// Hashing fees include the witness commitment, which signatures omit.
+    pub(crate) fn split_transaction_len(&self) -> Result<usize, Error> {
+        self.split_transaction_len
+            .ok_or(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                "missing transaction length of split execution input",
+            )))
+    }
+
+    /// Split asset locks use one tag for replay checks and authorization.
     pub(crate) fn asset_lock_signing_message(&self) -> Result<AssetLockSigningMessage, Error> {
         match self.form() {
             TransitionForm::Legacy => Ok(self.state_transition.signable_bytes()?.into()),
@@ -248,7 +294,7 @@ impl ExecutionInput {
                 hash: self.signable_bytes_hash.ok_or(Error::Execution(
                     ExecutionError::CorruptedCodeExecution("missing split asset lock replay tag"),
                 ))?,
-                transaction_len: self.split_transaction_len,
+                transaction_len: self.split_transaction_len()?,
             }),
         }
     }
@@ -279,7 +325,7 @@ impl ExecutionInput {
         &self.address_input_declarations
     }
 
-    /// The replay tag for a legacy shield from asset lock or a split identity create or top up.
+    /// The replay tag for a legacy shield from asset lock or a split asset lock.
     pub(crate) fn signable_bytes_hash(&self) -> Option<Bytes32> {
         self.signable_bytes_hash
     }

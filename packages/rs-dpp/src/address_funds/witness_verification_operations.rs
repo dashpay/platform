@@ -153,46 +153,43 @@ impl AddressWitnessVerificationOperations {
     /// verification of a witness of such a set counts, from the key types alone. `None` when a
     /// key that signs is of a type a set may not hold, for which no witness verifies.
     pub fn for_p2pqsh_of_keys(keys: &[(KeyType, bool)]) -> Option<Self> {
-        let mut operations = Self::default();
-        let mut public_key_hash_blocks = 0u16;
-        for (key_type, signs) in keys {
-            if !signs {
-                continue;
-            }
-            let (public_key_size, _) = scheme_sizes(*key_type)?;
-            public_key_hash_blocks = public_key_hash_blocks.saturating_add(sha256_blocks(
-                AddressKeySet::key_hashed_size(public_key_size),
-            ));
-            operations.count_key_set_signature(*key_type);
-        }
-        // The threshold and the number of keys, then the key type and the key hash of each
-        // key, as `AddressKeySet::hashed_size` hashes them
-        let set_hashed_size = 2 + keys.len().saturating_mul(1 + P2PQSH_HASH_SIZE);
-        operations.public_key_hash_blocks =
-            public_key_hash_blocks.saturating_add(sha256_blocks(set_hashed_size));
-        Some(operations)
+        Self::for_p2pqsh_signers(
+            keys.len(),
+            keys.iter().filter_map(|&(ty, signs)| signs.then_some(ty)),
+        )
     }
 
-    /// Counts the same operations as [`Self::for_p2pqsh_of_keys`] from the key types and
-    /// signer counts of a declaration. Only signing types need a supported scheme.
+    /// Counts the same operations as [`Self::for_p2pqsh_of_keys`] from a declaration.
+    /// `signer_counts` must be well formed for `key_types`: one count per type,
+    /// bounded by its occurrences, with the counts summing to the threshold.
     pub fn for_p2pqsh_of_counts(
         key_types: &[KeyType],
         signer_counts: &BTreeMap<KeyType, u8>,
     ) -> Option<Self> {
-        let mut operations = Self::default();
-        let set_hashed_size = 2 + key_types.len().saturating_mul(1 + P2PQSH_HASH_SIZE);
-        operations.public_key_hash_blocks = sha256_blocks(set_hashed_size);
-        for (&key_type, &count) in signer_counts {
-            if count == 0 {
-                continue;
-            }
+        Self::for_p2pqsh_signers(
+            key_types.len(),
+            signer_counts
+                .iter()
+                .flat_map(|(&ty, &count)| std::iter::repeat_n(ty, usize::from(count))),
+        )
+    }
+
+    fn for_p2pqsh_signers(
+        key_count: usize,
+        signers: impl Iterator<Item = KeyType>,
+    ) -> Option<Self> {
+        // The threshold, key count and each key's type and hash.
+        let set_size = 2usize.saturating_add(key_count.saturating_mul(1 + P2PQSH_HASH_SIZE));
+        let mut operations = Self {
+            public_key_hash_blocks: sha256_blocks(set_size),
+            ..Default::default()
+        };
+        for key_type in signers {
             let (public_key_size, _) = scheme_sizes(key_type)?;
             let blocks = sha256_blocks(AddressKeySet::key_hashed_size(public_key_size));
-            for _ in 0..count {
-                operations.public_key_hash_blocks =
-                    operations.public_key_hash_blocks.saturating_add(blocks);
-                operations.count_key_set_signature(key_type);
-            }
+            operations.public_key_hash_blocks =
+                operations.public_key_hash_blocks.saturating_add(blocks);
+            operations.count_key_set_signature(key_type);
         }
         Some(operations)
     }

@@ -2910,7 +2910,23 @@ message WaitForStateTransitionResultRequest {
     // asked for it before the block was finalized, though not by whom.
     bool prove_state_before_block = 4;
   }
-  oneof version { WaitForStateTransitionResultRequestV0 v0 = 1; }
+  // Version 1 wait request. Accepts single-item transitions and multi-item
+  // batches; `state_transition_hash` is the transition id (in split form, the
+  // SHA-256 hash of the transaction).
+  message WaitForStateTransitionResultRequestV1 {
+    bytes state_transition_hash =
+        1;          // The hash of the state transition to wait for
+    bool prove = 2; // Flag to request a proof as the response
+    // Same semantics as V0: unproved owner balance when `prove` is false.
+    bool request_user_balance = 3;
+    // Same semantics as V0 for single-item transitions; ignored for multi-item
+    // batches, which never carry `state_before_block`.
+    bool prove_state_before_block = 4;
+  }
+  oneof version {
+    WaitForStateTransitionResultRequestV0 v0 = 1;
+    WaitForStateTransitionResultRequestV1 v1 = 2;
+  }
 }
 
 message WaitForStateTransitionResultResponse {
@@ -2940,13 +2956,42 @@ message WaitForStateTransitionResultResponse {
     // then of whatever block the node had reached when it answered.
     StateBeforeBlock state_before_block = 5;
   }
+  message WaitForStateTransitionResultResponseV1 {
+    // State transition refusal reported by a version 1 wait. Keeps the exact
+    // serialized `ConsensusError` bytes in `data` unchanged from V0 and adds
+    // `item_index` for refusals of one item in a multi-item batch.
+    message Error {
+      uint32 code = 1;
+      string message = 2;
+      bytes data = 3;
+      // Zero-based index of the refused item in the batch as signed. Set only
+      // for the refusal of one item of a multi-item batch.
+      optional uint32 item_index = 4;
+    }
+    oneof result {
+      Error error =
+          1; // Any error that occurred during the state transition broadcast or wait
+      Proof proof =
+          2; // Cryptographic proof for the state transition (single-item or merged multi-item batch), if requested
+      // Success with the owner's balance, unproved, when the request asked
+      // for it and for no proof
+      SuccessWithOwnerBalance success_with_owner_balance = 4;
+    }
+    ResponseMetadata metadata = 3; // Metadata about the blockchain state
+    // Same semantics as V0 for single-item transitions. Always absent for
+    // multi-item batches.
+    StateBeforeBlock state_before_block = 5;
+  }
   // A proof of a state transition's keys at the block before the one that
   // executed it, with that block's metadata
   message StateBeforeBlock {
     Proof proof = 1;
     ResponseMetadata metadata = 2;
   }
-  oneof version { WaitForStateTransitionResultResponseV0 v0 = 1; }
+  oneof version {
+    WaitForStateTransitionResultResponseV0 v0 = 1;
+    WaitForStateTransitionResultResponseV1 v1 = 2;
+  }
 }
 
 // The answering node's own view of a state transition, read from its Tenderdash

@@ -1,12 +1,12 @@
 use super::{
-    AddressInputDeclaration, AddressWitnessAuthorization, AssetLockSignatureAuthorization,
-    BatchBundleToCheck, BatchShieldedBundleAuthorization, ExecutionInput,
-    IdentitySignatureAuthorization, ProofOfPossessionAuthorization, StateTransitionAuthorization,
+    declared_verification_operations, AddressInputDeclaration, AddressWitnessAuthorization,
+    AssetLockSignatureAuthorization, BatchBundleToCheck, BatchShieldedBundleAuthorization,
+    ExecutionInput, IdentitySignatureAuthorization, ProofOfPossessionAuthorization,
+    StateTransitionAuthorization,
 };
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use dpp::address_funds::{AddressPublicKey, PlatformAddress};
-use dpp::consensus::basic::UnsupportedFeatureError;
 use dpp::consensus::signature::{
     BasicBLSError, BasicECDSAError, BasicECDSAP384Error, BasicMLDSA44Error,
     BasicMLDSAECDSAP384Error, BasicMLDSAError, BasicSLHDSAError,
@@ -18,8 +18,8 @@ use dpp::serialization::PlatformSerializable;
 use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Getters;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::state_transition::split_form::{
-    split_signed_part, verify_asset_lock_key_entry, verify_identity_key_entry,
-    verify_proof_of_possession_entry, SplitStateTransitionV0,
+    split_signed_part, verify_address_entry, verify_asset_lock_key_entry,
+    verify_identity_key_entry, verify_proof_of_possession_entry, SplitStateTransitionV0,
 };
 use dpp::state_transition::StateTransition;
 use dpp::validation::SimpleConsensusValidationResult;
@@ -27,7 +27,7 @@ use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use std::collections::BTreeMap;
 
-/// Authorization of the ordinary slots and shielded bundles of a decoded split transaction.
+/// Authorization of ordinary slots, address slots and shielded bundles of a decoded split transaction.
 /// A pruned transaction supplies an execution input but cannot authorize it.
 pub struct SplitStateTransitionAuthorization<'a>(pub &'a SplitStateTransitionV0);
 
@@ -36,15 +36,12 @@ impl StateTransitionAuthorization for SplitStateTransitionAuthorization<'_> {}
 impl SplitStateTransitionAuthorization<'_> {
     /// Rebuild the signed part because a caller can change decoded fields, including
     /// proofs, after decoding. Each slot also checks the input supplied by execution.
-    pub(super) fn bound_input(
+    fn try_bound_input(
         &self,
         platform_version: &PlatformVersion,
     ) -> Result<Option<ExecutionInput>, ProtocolError> {
         let split = self.0;
-        if !split.witness_present
-            || !split_signed_part(&split.transition, platform_version)
-                .is_ok_and(|bytes| bytes == split.signed_part)
-        {
+        if !split.matches_signed_part(platform_version)? {
             return Ok(None);
         }
         match ExecutionInput::from_split_form(split, platform_version) {
@@ -54,6 +51,11 @@ impl SplitStateTransitionAuthorization<'_> {
         }
     }
 
+    /// Standalone bundle authorization treats any binding failure as an invalid bundle.
+    pub(super) fn bound_input(&self, platform_version: &PlatformVersion) -> Option<ExecutionInput> {
+        self.try_bound_input(platform_version).ok().flatten()
+    }
+
     /// A stripped batch cannot reproduce the proof hashes in the signed part. Compare
     /// the normalized bytes instead, including document values such as NaN.
     pub(super) fn binds_transition(
@@ -61,7 +63,7 @@ impl SplitStateTransitionAuthorization<'_> {
         transition: &StateTransition,
         platform_version: &PlatformVersion,
     ) -> Result<bool, ProtocolError> {
-        let Some(input) = self.bound_input(platform_version)? else {
+        let Some(input) = self.try_bound_input(platform_version)? else {
             return Ok(false);
         };
         let expected = input.state_transition();
@@ -145,7 +147,7 @@ impl AssetLockSignatureAuthorization for SplitStateTransitionAuthorization<'_> {
         let split = self.0;
         // Only an asset-lock-funded input has this tag, computed from the signed part.
         let bound = self
-            .bound_input(platform_version)?
+            .try_bound_input(platform_version)?
             .and_then(|input| input.signable_bytes_hash())
             .is_some_and(|hash| hash.as_slice() == signable_bytes_hash);
         if let (true, Ok(hash), Some(signature)) = (
@@ -217,9 +219,11 @@ impl ProofOfPossessionAuthorization for SplitStateTransitionAuthorization<'_> {
             ));
         }
         if signable_bytes != self.0.signed_part
-            || !self.bound_input(platform_version)?.is_some_and(|input| {
-                input.state_transition().public_keys_in_creation_field() == Some(added_keys)
-            })
+            || !self
+                .try_bound_input(platform_version)?
+                .is_some_and(|input| {
+                    input.state_transition().public_keys_in_creation_field() == Some(added_keys)
+                })
         {
             return Ok(invalid_signature());
         }
@@ -246,18 +250,48 @@ impl BatchShieldedBundleAuthorization for SplitStateTransitionAuthorization<'_> 
 impl AddressWitnessAuthorization for SplitStateTransitionAuthorization<'_> {
     fn authorize_address_witnesses(
         &self,
-        _: &StateTransition,
-        _: &[AddressInputDeclaration],
-        _: usize,
-        _: &BTreeMap<PlatformAddress, AddressPublicKey>,
+        transition: &StateTransition,
+        declarations: &[AddressInputDeclaration],
+        signable_bytes_len: usize,
+        stored_public_keys: &BTreeMap<PlatformAddress, AddressPublicKey>,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error> {
-        Ok(SimpleConsensusValidationResult::new_with_error(
-            UnsupportedFeatureError::new(
-                "split address inputs".to_string(),
-                platform_version.protocol_version,
+        let split = self.0;
+        let Some(inputs) = transition.inputs() else {
+            return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                "only a transition that spends from addresses is asked for its address witnesses",
+            )));
+        };
+        // The bound input checks the input, slot and witness counts before the zip.
+        if signable_bytes_len != split.transaction_len()
+            || !self
+                .try_bound_input(platform_version)?
+                .is_some_and(|input| {
+                    input.state_transition() == transition
+                        && input.address_input_declarations() == declarations
+                })
+            || declared_verification_operations(declarations, signable_bytes_len).is_none()
+        {
+            return Ok(invalid_signature());
+        }
+        for ((address, slot), witness) in inputs
+            .keys()
+            .zip(split.address_slots())
+            .zip(split.transition.address_witnesses())
+        {
+            if verify_address_entry(
+                &split.signed_part,
+                address,
+                slot,
+                witness,
+                stored_public_keys.get(address),
+                platform_version,
             )
-            .into(),
-        ))
+            .is_err()
+            {
+                return Ok(invalid_signature());
+            }
+        }
+        Ok(SimpleConsensusValidationResult::new())
     }
 }

@@ -369,7 +369,10 @@ fn validate_roles_and_rules(
 /// references' check, on a role's own expressions, which may hold the by-id leaves the shipped
 /// grammar has no place for. The depth and the length of each list are judged before the role
 /// is compiled ([`declared_expression_error`]).
-fn repeated_operand_error(target: &RoleTarget, contract_id: Identifier) -> Option<String> {
+pub(in crate::data_contract::document_type::class_methods::validate_permissions) fn repeated_operand_error(
+    target: &RoleTarget,
+    contract_id: Identifier,
+) -> Option<String> {
     for (list_path, operands) in target.operand_lists() {
         let normalized: Vec<RoleTarget> = operands
             .iter()

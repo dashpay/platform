@@ -1,9 +1,7 @@
 use crate::error::Error;
-use dpp::address_funds::{
-    AddressWitness, AddressWitnessVerificationOperations, P2pqshKeyWitness, PlatformAddress,
-};
+use dpp::address_funds::{AddressWitness, AddressWitnessVerificationOperations, PlatformAddress};
 use dpp::identity::KeyType;
-use dpp::platform_value::{BinaryData, Bytes32};
+use dpp::platform_value::BinaryData;
 use dpp::serialization::Signable;
 use dpp::state_transition::split_form::AddressSlot;
 use dpp::state_transition::StateTransition;
@@ -54,10 +52,6 @@ pub enum AddressInputDeclaration {
 
 impl AddressInputDeclaration {
     /// The declaration carried by a decoded split address slot.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Split address execution is not enabled")
-    )]
     pub(crate) fn of_split_slot(slot: &AddressSlot) -> Self {
         match slot {
             AddressSlot::P2pkh => Self::P2pkh,
@@ -176,33 +170,7 @@ impl AddressInputDeclaration {
                 threshold,
                 key_types,
                 signer_counts,
-            } => {
-                // Pruned decoding assigns the first positions of each type to its signers.
-                let mut remaining = signer_counts.clone();
-                let keys = key_types
-                    .iter()
-                    .map(|&key_type| {
-                        let count = remaining.entry(key_type).or_default();
-                        if *count > 0 {
-                            *count -= 1;
-                            P2pqshKeyWitness::Signature {
-                                key_type,
-                                public_key: BinaryData::default(),
-                                signature: BinaryData::default(),
-                            }
-                        } else {
-                            P2pqshKeyWitness::Hash {
-                                key_type,
-                                key_hash: Bytes32::default(),
-                            }
-                        }
-                    })
-                    .collect();
-                AddressWitness::P2pqsh {
-                    threshold: *threshold,
-                    keys,
-                }
-            }
+            } => AddressSlot::pruned_p2pqsh_witness(*threshold, key_types, signer_counts),
         }
     }
 

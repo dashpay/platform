@@ -2,6 +2,7 @@
 use super::document_shielded_token_payment_tests::{
     card_game_contract, random_card, CARD_COST, SHIELDED,
 };
+use super::gas_sponsored_bundle::sponsoring_card_game_contract;
 use super::token_pool_outputs_only_copy_tests::token_for_sale;
 use super::token_pool_paid_transitions_tests::{spendable, wallet_address, Prover};
 use super::token_shielded_pool_tests::{
@@ -25,6 +26,7 @@ use dpp::data_contract::associated_token::token_distribution_rules::accessors::v
 use dpp::data_contract::associated_token::token_once_per_identity_distribution::{
     v0::TokenOncePerIdentityDistributionV0, TokenOncePerIdentityDistribution,
 };
+use dpp::data_contract::DataContract;
 use dpp::identity::identity_nonce::IDENTITY_NONCE_VALUE_FILTER;
 use dpp::identity::IdentityPublicKey;
 use dpp::shielded::builder::{
@@ -36,7 +38,9 @@ use dpp::shielded::builder::{
     build_split_token_shield_transition, build_split_token_shielded_transfer_transition,
     build_split_token_unshield_transition, build_token_mint_to_pool_transition,
 };
-use dpp::shielded::{split_group_bundle_sighash, OrchardBundleParams};
+use dpp::shielded::{
+    compute_shielded_verification_fee, split_group_bundle_sighash, OrchardBundleParams,
+};
 use dpp::state_transition::batch_transition::{
     batched_transition::{BatchedTransition, DocumentTransition, TokenTransition},
     document_create_transition::DocumentCreateTransition,
@@ -45,6 +49,7 @@ use dpp::state_transition::batch_transition::{
 };
 use dpp::state_transition::split_form::RawStateTransition;
 use dpp::state_transition::StateTransition;
+use dpp::tokens::gas_fees_paid_by::GasFeesPaidBy;
 use dpp::tokens::token_payment_info::v0::TokenPaymentInfoV0;
 use dpp::util::hash::hash_single;
 use dpp::version::PlatformVersion;
@@ -392,6 +397,54 @@ async fn should_commit_split_batch_purchase() {
     assert_eq!(pool_balance(&platforms[0], id), 3);
 }
 
+async fn split_card_payment(
+    platforms: &[Platform; 2],
+    buyer: &Wallet,
+    contract: &DataContract,
+    id: Identifier,
+    gas_fees_paid_by: GasFeesPaidBy,
+) -> RawStateTransition {
+    commit(
+        platforms,
+        buyer.shield(id, contract.id(), SHIELDED, 1).await,
+        None,
+    );
+    let ty = contract.document_type_for_name("card").unwrap();
+    let (doc, entropy) = random_card(&mut StdRng::seed_from_u64(252), ty, buyer.id, 2, VERSION);
+    let doc =
+        DocumentCreateTransition::from_document(doc, ty, entropy.0, None, 2, VERSION, None, None)
+            .unwrap();
+    let (note, anchor, path) = spendable_note(SHIELDED, 6);
+    for p in platforms {
+        insert_token_pool_anchor(p, id, &anchor);
+    }
+    let (fvk, ask, _) = spend_keys();
+    build_split_document_shielded_token_payment_transition(
+        buyer.id,
+        DocumentTransition::Create(doc),
+        TokenPaymentInfoV0 {
+            maximum_token_cost: Some(CARD_COST),
+            gas_fees_paid_by,
+            ..Default::default()
+        },
+        vec![spendable(note, path)],
+        CARD_COST,
+        &wallet_address(),
+        &fvk,
+        &ask,
+        anchor,
+        [6; 36],
+        ty.security_level_requirement(),
+        &buyer.key,
+        0,
+        &buyer.signer,
+        &Prover,
+        VERSION,
+    )
+    .await
+    .unwrap()
+}
+
 #[tokio::test]
 async fn should_commit_split_batch_document_payment() {
     let mut platforms = [
@@ -405,46 +458,63 @@ async fn should_commit_split_batch_document_payment() {
         add_tokens_to_identity(p, id, a.id, SHIELDED);
         (a, contract, id)
     });
-    commit(
-        &platforms,
-        a.shield(id, contract.id(), SHIELDED, 1).await,
-        None,
-    );
-    let ty = contract.document_type_for_name("card").unwrap();
-    let (doc, entropy) = random_card(&mut StdRng::seed_from_u64(252), ty, a.id, 2, VERSION);
-    let doc =
-        DocumentCreateTransition::from_document(doc, ty, entropy.0, None, 2, VERSION, None, None)
-            .unwrap();
-    let (note, anchor, path) = spendable_note(SHIELDED, 6);
-    for p in &platforms {
-        insert_token_pool_anchor(p, id, &anchor);
-    }
-    let (fvk, ask, _) = spend_keys();
-    let raw = build_split_document_shielded_token_payment_transition(
-        a.id,
-        DocumentTransition::Create(doc),
-        TokenPaymentInfoV0 {
-            maximum_token_cost: Some(CARD_COST),
-            ..Default::default()
-        },
-        vec![spendable(note, path)],
-        CARD_COST,
-        &wallet_address(),
-        &fvk,
-        &ask,
-        anchor,
-        [6; 36],
-        ty.security_level_requirement(),
-        &a.key,
-        0,
-        &a.signer,
-        &Prover,
-        VERSION,
-    )
-    .await
-    .unwrap();
+    let raw = split_card_payment(&platforms, &a, &contract, id, GasFeesPaidBy::DocumentOwner).await;
     commit(&platforms, raw, None);
     assert_eq!(pool_balance(&platforms[0], id), SHIELDED - CARD_COST);
+}
+
+#[tokio::test]
+async fn should_refuse_a_split_batch_unpaid_when_the_strict_sponsor_is_one_credit_short() {
+    let compute_fee = compute_shielded_verification_fee(2, VERSION).unwrap();
+    let balance = compute_fee - 1;
+    let mut platforms = [
+        platform_with_latest_version(),
+        platform_with_latest_version(),
+    ];
+    let [(buyer, contract, id), _] = platforms.each_mut().map(|p| {
+        let (owner, _, _) = setup_identity(p, 251, balance);
+        let buyer = Wallet::new(p, 252);
+        let (contract, id) = sponsoring_card_game_contract(p, owner.id(), VERSION);
+        add_tokens_to_identity(p, id, buyer.id, SHIELDED);
+        (buyer, contract, id)
+    });
+    let mut raw = split_card_payment(
+        &platforms,
+        &buyer,
+        &contract,
+        id,
+        GasFeesPaidBy::ContractOwner,
+    )
+    .await;
+    let full = decode(&raw);
+    raw.witness = None;
+    let pruned = decode(&raw);
+    let StateTransition::Batch(batch) = &full.transition else {
+        panic!("expected a document batch");
+    };
+    assert_matches!(batch, BatchTransition::V1(batch) if batch.transitions.len() == 1);
+    assert_eq!(
+        batch.shielded_bundle_compute_fee(VERSION).unwrap(),
+        compute_fee
+    );
+    for p in &platforms {
+        assert_eq!(nonce(p, buyer.id, contract.id()), 1);
+    }
+
+    let refusal = assert_unpaid(&platforms[0], &full);
+    let replay = apply(&platforms[1], &pruned, &WitnessOmitted, true, VERSION).unwrap_err();
+    assert_eq!(refusal, replay);
+    assert_matches!(
+        refusal,
+        ConsensusError::StateError(StateError::GasSponsorInsufficientBalanceError(error))
+            if error.sponsor_id() == &contract.owner_id()
+                && error.balance() == balance
+                && error.required_balance() == compute_fee
+    );
+    for p in &platforms {
+        assert_eq!(nonce(p, buyer.id, contract.id()), 1);
+        assert_eq!(pool_balance(p, id), SHIELDED);
+    }
 }
 
 // Prove a different set of outputs and sign it for an existing action. The witness is
