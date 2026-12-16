@@ -149,10 +149,13 @@ impl IdentityWallet {
     ///      sanitizes it against the schema (hex/base64 byte arrays,
     ///      base58/hex identifiers — same as `rs-sdk-ffi`'s document
     ///      create), and builds a revision-1 `Document` via
-    ///      `DocumentType::create_document_from_data`. The SDK derives
-    ///      the canonical document id at broadcast time from `entropy`
-    ///      (generated there when `None`), so the placeholder id this
-    ///      build step assigns is overwritten.
+    ///      `DocumentType::create_document_from_data`, whose id is
+    ///      derived from `entropy` (all zeroes when `None`). With
+    ///      `None` the SDK generates entropy at broadcast time and
+    ///      overwrites that id. With `Some` the id must match the
+    ///      entropy through protocol version 13, where the SDK checks
+    ///      it; from protocol version 14 the SDK derives the id again
+    ///      with the identity-contract nonce.
     ///   3. Selects the signing `IdentityPublicKey` from the in-memory
     ///      wallet manager: an AUTHENTICATION-purpose key of a type in
     ///      `WALLET_SIGNING_KEY_TYPES` (ECDSA first, `ECDSA_SECP256K1`
@@ -235,7 +238,7 @@ impl IdentityWallet {
                 *owner_identity_id,
                 0, // block_height — set by Platform
                 0, // core_block_height — set by Platform
-                [0u8; 32],
+                entropy.unwrap_or([0u8; 32]),
                 platform_version,
             )
             .map_err(|e| {
