@@ -1,6 +1,7 @@
 //! The key check of an identity create from the shielded pool: the keys are checked at the
 //! protocol version the network proves now, after the notes are reserved and before anything is
-//! proved, saved or sent, and a refusal gives the notes back.
+//! proved, saved or sent, and a refusal gives the notes back. The fallback address is checked
+//! right after them, at the same version.
 
 use super::*;
 use crate::{
@@ -13,6 +14,7 @@ use dash_sdk::{
 };
 use dpp::{
     block::extended_epoch_info::{v0::ExtendedEpochInfoV0, ExtendedEpochInfo},
+    consensus::{basic::BasicError, ConsensusError},
     util::ml_dsa_65,
     version::LATEST_VERSION,
 };
@@ -121,6 +123,15 @@ async fn create_with_pairs(
     store: &Store,
     public_keys: Vec<(IdentityPublicKey, IdentityPublicKeyInCreation)>,
 ) -> WalletResult<(Identifier, Identity)> {
+    create_with_fallback(sdk, store, public_keys, PlatformAddress::P2pqkh([0x11; 32])).await
+}
+
+async fn create_with_fallback(
+    sdk: &Arc<dash_sdk::Sdk>,
+    store: &Store,
+    public_keys: Vec<(IdentityPublicKey, IdentityPublicKeyInCreation)>,
+    fallback: PlatformAddress,
+) -> WalletResult<(Identifier, Identity)> {
     let keys = fixtures::orchard_keys(&[0x42; 32], 0);
     identity_create_from_shielded_pool(
         sdk,
@@ -132,7 +143,7 @@ async fn create_with_pairs(
         0,
         public_keys,
         denomination(),
-        PlatformAddress::P2pkh([0x11; 20]),
+        fallback,
         &SimpleSigner::default(),
         &UnreachableProver,
         (),
@@ -140,6 +151,20 @@ async fn create_with_pairs(
     )
     .await
     .map(|(identity_id, identity, ())| (identity_id, identity))
+}
+
+/// The address dpp's credited-address rule (consensus error 10830) refused, when `error` is that
+/// refusal.
+pub(super) fn deprecated_address(error: &PlatformWalletError) -> Option<&PlatformAddress> {
+    let PlatformWalletError::Sdk(source) = error.dispatched_source() else {
+        return None;
+    };
+    match source.consensus_error()? {
+        ConsensusError::BasicError(BasicError::DeprecatedPlatformAddressTypeError(refusal)) => {
+            Some(refusal.address())
+        }
+        _ => None,
+    }
 }
 
 #[tokio::test]
@@ -184,7 +209,40 @@ async fn should_take_a_create_whose_keys_the_network_takes_on_to_the_spend() {
         ),
         "past the key check: {error:?}"
     );
+    assert_eq!(
+        deprecated_address(&error),
+        None,
+        "past the fallback address check: {error:?}"
+    );
     assert_eq!(store.read().await.get_unspent_notes(ID).unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn should_refuse_a_create_with_a_deprecated_fallback_address_before_proving() {
+    let sdk = sdk_at_the_latest_protocol_version().await;
+    let master = master_key(
+        KeyType::ML_DSA_65,
+        ml_dsa_65::public_key_from_seed(&[3; 32]),
+    );
+    for fallback in [
+        PlatformAddress::P2pkh([0x11; 20]),
+        PlatformAddress::P2sh([0x11; 20]),
+    ] {
+        let store = store_with_a_note();
+
+        let refused = create_with_fallback(
+            &sdk,
+            &store,
+            vec![(master.clone(), IdentityPublicKeyInCreation::from(&master))],
+            fallback,
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(deprecated_address(&refused), Some(&fallback), "{refused:?}");
+        assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+        assert_eq!(store.read().await.get_unspent_notes(ID).unwrap().len(), 1);
+    }
 }
 
 #[tokio::test]

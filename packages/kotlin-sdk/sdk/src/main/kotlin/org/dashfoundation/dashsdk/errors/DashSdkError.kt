@@ -1067,7 +1067,7 @@ sealed class DashSdkError(
             PlatformWallet(message, cause)
 
         /**
-         * `ErrorShieldedClearIncomplete` (native code 93). The last shielded
+         * `ErrorShieldedClearIncomplete` (native code 108). The last shielded
          * Clear reset native state but did not wipe the host's shielded rows,
          * so this shielded operation was refused before anything was read,
          * built or sent. The refusal holds across restarts until a Clear
@@ -1560,7 +1560,6 @@ sealed class DashSdkError(
             86 -> PlatformWallet.ShieldedTipRecipientMismatch(message, cause) // ErrorShieldedTipRecipientMismatch
             87 -> PlatformWallet.ShieldedBalanceBusy(message, cause) // ErrorShieldedBalanceBusy
             91 -> PlatformWallet.ShieldedIdentityCreateInputsConsumed(message, cause) // ErrorShieldedIdentityCreateInputsConsumed
-            93 -> PlatformWallet.ShieldedClearIncomplete(message, cause) // ErrorShieldedClearIncomplete
             // ErrorIdentityFundingBelowMinimum: numbered after the 98/99
             // sentinels (ERROR_CODE_REGISTRY.md).
             100 -> parseErrorDetail(message)?.let { detail ->
@@ -1593,6 +1592,7 @@ sealed class DashSdkError(
                     )
                 }.getOrNull()
             } ?: PlatformWallet.Generic(code, message, cause)
+            108 -> PlatformWallet.ShieldedClearIncomplete(message, cause) // ErrorShieldedClearIncomplete
             else ->
                 // @Deprecated fallback — see the code-6 arm; code 31 is the
                 // real discriminator.

@@ -162,6 +162,23 @@ pub enum PlatformWalletError {
     /// surface the failure and retry rather than reporting a success that didn't reach disk.
     Persistence(String),
 
+    /// An asset lock was built, and its outpoint handed to the caller, but its
+    /// row could not be made durable before the broadcast. The row's removal
+    /// then was, and its inputs were released: nothing was sent, nothing can
+    /// send it, and a new call is safe. Unlike [`Self::Persistence`], which
+    /// leaves the outcome of a write open, this one is settled.
+    ///
+    /// `retryable` is whether the store's failure was transient. A new call
+    /// cannot pay twice either way, but only a transient failure lets the
+    /// same call get past it; a permanent refusal (a key conflict, a backend
+    /// that cannot store the row) meets the same refusal again.
+    #[error("asset lock {out_point} was not sent and its row was removed: {reason}")]
+    AssetLockAbandonedBeforeSend {
+        out_point: dashcore::OutPoint,
+        reason: String,
+        retryable: bool,
+    },
+
     #[error("Contact request not found: {0}")]
     ContactRequestNotFound(Identifier),
 
@@ -413,6 +430,24 @@ pub enum PlatformWalletError {
     #[error("Asset lock {0} cannot be reused; Platform completion is unconfirmed")]
     AssetLockAlreadyConsumed(dashcore::OutPoint),
 
+    /// An unbound identity top-up lock that records no recipient was assigned
+    /// one without `acknowledge_unknown_consumption`. Every build of an
+    /// unbound lock records its recipient, so one without a recipient was
+    /// rebuilt from the chain (status
+    /// [`RecoveredFromChain`](crate::wallet::asset_lock::tracked::AssetLockStatus::RecoveredFromChain)
+    /// after a restore), recovered from a host's record, or built before
+    /// recipients were recorded: whether Platform already used it is unknown,
+    /// and no query tells the wallet. Assigning is permanent, so the caller
+    /// must acknowledge that the lock may be spent; assigning again with the
+    /// acknowledgement proceeds. Platform uses an outpoint once, so a spent
+    /// lock is refused there and nothing is paid twice. Nothing was assigned.
+    /// The FFI reports it as `ErrorAssetLockConsumptionUnknown` (90).
+    #[error(
+        "Asset lock {0} may already have been consumed on Platform; it records no identity \
+         and is assigned one only with the acknowledgement that it may be spent"
+    )]
+    AssetLockConsumptionUnknown(dashcore::OutPoint),
+
     /// A tracked outpoint belongs to another funding family or identity
     /// index.
     #[error(
@@ -544,6 +579,44 @@ pub enum PlatformWalletError {
         out_point: dashcore::OutPoint,
         recorded: crate::changeset::ShieldedRecipientRaw,
         requested: crate::changeset::ShieldedRecipientRaw,
+    },
+
+    /// An unbound identity top-up lock is being resumed (or assigned) to a
+    /// different identity than the one its tracked row recorded. The recorded
+    /// identity is the one the user confirmed; nothing was submitted or paid.
+    /// Resume with the recorded identity instead. The FFI reports it with the
+    /// same code as [`Self::AssetLockRecipientMismatch`].
+    #[error(
+        "Asset lock {out_point} was built to top up identity {recorded} and cannot be resumed to {requested}"
+    )]
+    AssetLockIdentityRecipientMismatch {
+        out_point: dashcore::OutPoint,
+        recorded: Identifier,
+        requested: Identifier,
+    },
+
+    /// An unbound identity top-up lock records no recipient (it was rebuilt
+    /// from the chain or recovered from a host's record, and its credit
+    /// output names no identity), so no resume pays it: it may have been
+    /// meant for someone else's identity. Nothing was submitted or paid. The
+    /// funds may be recoverable: assign the lock a recipient the user chooses,
+    /// acknowledging that Platform may already have used it
+    /// ([`Self::AssetLockConsumptionUnknown`] without the acknowledgement),
+    /// then resume it.
+    #[error("Asset lock {0} records no identity to top up; assign a recipient before resuming it")]
+    AssetLockRecipientUnknown(dashcore::OutPoint),
+
+    /// A bound identity top-up lock pays the wallet's identity at its
+    /// registration index, but the wallet holds no identity there yet (for
+    /// example, identities are still being discovered after a restore).
+    /// Nothing was submitted or paid; resume after the identity is loaded.
+    #[error(
+        "Asset lock {out_point} tops up the wallet's identity at index {identity_index}, \
+         which this wallet does not hold yet"
+    )]
+    AssetLockIdentityNotLoaded {
+        out_point: dashcore::OutPoint,
+        identity_index: u32,
     },
 
     /// `source` ended a payment that had already dispatched funds: a Core asset lock it broadcast
@@ -1916,6 +1989,15 @@ impl PlatformWalletError {
             | Self::InputSumOverflow
             | Self::AssetLockNotTracked(_)
             | Self::AssetLockFundingMismatch { .. }
+            // An unbound top-up lock that records no recipient: no resume
+            // pays it until one is assigned, and nothing was submitted.
+            | Self::AssetLockRecipientUnknown(_)
+            // The assignment of a recipient to such a lock, refused without
+            // the caller's acknowledgement: an assignment sends nothing.
+            | Self::AssetLockConsumptionUnknown(_)
+            // A build whose row could not be made durable: removed, inputs
+            // released, never sent.
+            | Self::AssetLockAbandonedBeforeSend { .. }
             | Self::AssetLockInsufficientFunds { .. }
             | Self::AssetLockFeeAboveCeiling { .. }
             | Self::AssetLockFundsAwaitingFinality { .. }
@@ -1993,7 +2075,11 @@ impl PlatformWalletError {
             | Self::ShieldedRecoveryKeysRequired { .. } => NotSent,
             Self::FinalityTimeout(out_point)
             | Self::AssetLockInputContested { out_point, .. }
-            | Self::AssetLockRecipientMismatch { out_point, .. } => LockHeld(*out_point),
+            | Self::AssetLockRecipientMismatch { out_point, .. }
+            | Self::AssetLockIdentityRecipientMismatch { out_point, .. }
+            // A bound top-up whose identity the wallet has not loaded yet:
+            // nothing was submitted, and the resume goes on once it is.
+            | Self::AssetLockIdentityNotLoaded { out_point, .. } => LockHeld(*out_point),
             Self::AssetLockTooManyInputs { resumed: false, .. } => NotSent,
             Self::AssetLockProofWait(_)
             | Self::AssetLockAlreadyConsumed(_)
@@ -2155,6 +2241,10 @@ impl PlatformWalletError {
                     true
                 }
                 Self::ShieldedSpendNotExecuted { .. } => true,
+                // A lock removed with its inputs released, never sent: a new
+                // call builds another and cannot pay twice, but gets past the
+                // store's refusal only when that was transient.
+                Self::AssetLockAbandonedBeforeSend { retryable, .. } => *retryable,
                 Self::PersisterLoad(source) | Self::PersisterStore(source) => source.is_transient(),
                 Self::PersisterFlush(_) => false,
                 Self::RefusedBeforeDispatch { .. } => false,
@@ -2226,6 +2316,10 @@ impl PlatformWalletError {
                 | Self::InputSumOverflow
                 | Self::AssetLockNotTracked(_)
                 | Self::AssetLockFundingMismatch { .. }
+                | Self::AssetLockRecipientUnknown(_)
+                // The same assignment meets the same refusal; the one made
+                // with the acknowledgement is another request.
+                | Self::AssetLockConsumptionUnknown(_)
                 | Self::AssetLockInsufficientFunds { .. }
                 | Self::AssetLockFeeAboveCeiling { .. }
                 | Self::AssetLockFundsAwaitingFinality { .. }
@@ -2278,6 +2372,8 @@ impl PlatformWalletError {
                 | Self::FinalityTimeout(_)
                 | Self::AssetLockInputContested { .. }
                 | Self::AssetLockRecipientMismatch { .. }
+                | Self::AssetLockIdentityRecipientMismatch { .. }
+                | Self::AssetLockIdentityNotLoaded { .. }
                 | Self::AssetLockProofWait(_)
                 | Self::AssetLockAlreadyConsumed(_)
                 | Self::AssetLockExpired(_)

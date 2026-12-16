@@ -143,7 +143,7 @@ public struct PlatformWalletPersistenceCapabilities: Equatable, Sendable {
     /// asks (`on_wipe_shielded_state_fn`), which `clearShielded()` requires.
     /// Mirrors `PersistenceCapabilities::SHIELDED_STATE_WIPE`; Rust only
     /// honours the declaration when the wipe callback is wired.
-    public static let shieldedStateWipe: UInt64 = 1 << 18
+    public static let shieldedStateWipe: UInt64 = 1 << 19
 
     public let version: UInt32
     public let bits: UInt64

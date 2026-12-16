@@ -1,5 +1,7 @@
 use super::*;
+
 use crate::test_support::prelude::*;
+
 use dashcore::sml::llmq_entry_verification::LLMQEntryVerificationSkipStatus;
 
 fn out_point() -> dashcore::OutPoint {
@@ -18,7 +20,7 @@ fn sdk_generic() -> dash_sdk::Error {
     dash_sdk::Error::Generic("transport".into())
 }
 
-const VARIANT_COUNT: usize = 163;
+const VARIANT_COUNT: usize = 168;
 
 fn ordinal(error: &PlatformWalletError) -> usize {
     use PlatformWalletError as E;
@@ -185,7 +187,12 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::KeyExchangeSigningKeyNotHeld { .. } => 159,
         E::KeyExchangeShieldedBalanceNotKnown { .. } => 160,
         E::KeyExchangeKeyNoLongerInForce { .. } => 161,
-        E::ShieldedClearIncomplete => 162,
+        E::AssetLockAbandonedBeforeSend { .. } => 162,
+        E::AssetLockIdentityRecipientMismatch { .. } => 163,
+        E::AssetLockRecipientUnknown(_) => 164,
+        E::AssetLockConsumptionUnknown(_) => 165,
+        E::AssetLockIdentityNotLoaded { .. } => 166,
+        E::ShieldedClearIncomplete => 167,
     }
 }
 
@@ -447,6 +454,31 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
                 out_point: out_point(),
                 recorded: [1; 43],
                 requested: [2; 43],
+            },
+            LockHeld(out_point()),
+        ),
+        (
+            E::AssetLockAbandonedBeforeSend {
+                out_point: out_point(),
+                reason: s(),
+                retryable: false,
+            },
+            NotSent,
+        ),
+        (
+            E::AssetLockIdentityRecipientMismatch {
+                out_point: out_point(),
+                recorded: Identifier::from([1; 32]),
+                requested: Identifier::from([2; 32]),
+            },
+            LockHeld(out_point()),
+        ),
+        (E::AssetLockRecipientUnknown(out_point()), NotSent),
+        (E::AssetLockConsumptionUnknown(out_point()), NotSent),
+        (
+            E::AssetLockIdentityNotLoaded {
+                out_point: out_point(),
+                identity_index: 0,
             },
             LockHeld(out_point()),
         ),
@@ -964,6 +996,10 @@ fn retryable_when_not_sent(error: &PlatformWalletError) -> bool {
             }
             | PlatformWalletError::KeyExchangeSecretNotYetReopened { .. }
             | PlatformWalletError::KeyExchangeNotKept { .. }
+            | PlatformWalletError::AssetLockAbandonedBeforeSend {
+                retryable: true,
+                ..
+            }
     )
 }
 
@@ -978,13 +1014,28 @@ fn should_allow_a_retry_only_where_nothing_left() {
     }
 }
 
+/// A lock abandoned before its send is retryable exactly when the store's
+/// failure was transient: a permanent refusal meets the same refusal.
+#[test]
+fn should_retry_an_abandoned_lock_only_after_a_transient_store_failure() {
+    for retryable in [false, true] {
+        let error = PlatformWalletError::AssetLockAbandonedBeforeSend {
+            out_point: out_point(),
+            reason: "row not durable".into(),
+            retryable,
+        };
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+        assert_eq!(error.is_retryable(), retryable);
+    }
+}
+
 #[test]
 fn should_not_allow_a_retry_for_a_held_asset_lock() {
     let held: Vec<_> = table()
         .into_iter()
         .filter(|(_, delivery)| matches!(delivery, PaymentDelivery::LockHeld(_)))
         .collect();
-    assert_eq!(held.len(), 4);
+    assert_eq!(held.len(), 6);
     for (error, _) in held {
         assert!(!error.is_retryable(), "{error:?}");
         assert_eq!(error.held_asset_lock(), Some(out_point()));

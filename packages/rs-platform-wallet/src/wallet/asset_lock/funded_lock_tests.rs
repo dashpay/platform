@@ -5,27 +5,34 @@
 //! while the lock is resumable.
 
 use crate::test_support::prelude::*;
+
 #[cfg(feature = "shielded")]
 use dpp::balances::credits::CREDITS_PER_DUFF;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use dash_spv::BroadcastResult;
+
 use dashcore::OutPoint;
+
 use dpp::{
     address_funds::AddressWitness,
     identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof,
     prelude::AssetLockProof, ProtocolError,
 };
+
 use key_wallet::{
     account::account_collection::PlatformPaymentAccountKey,
     wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType,
 };
+
 use tokio::sync::Notify;
 
 use dash_sdk::{
     platform::{types::epoch::EpochQuery, LimitQuery},
     query_types::ExtendedEpochInfos,
 };
+
 use dpp::{
     block::extended_epoch_info::{v0::ExtendedEpochInfoV0, ExtendedEpochInfo},
     version::LATEST_VERSION,
@@ -191,6 +198,7 @@ async fn track_lock_of(
         TrackedAssetLock {
             operation_id: None,
             shielded_recipient: None,
+            identity_recipient: None,
             out_point,
             transaction,
             account_index: 0,
@@ -691,6 +699,7 @@ async fn should_refuse_a_resumed_broadcast_lock_below_what_the_keys_need_before_
         Arc::new(Notify::new()),
         Arc::new(SpvBroadcaster::from_channel(channel.clone())),
         identity.persister.clone(),
+        Arc::clone(&identity.asset_locks.generation),
     ));
 
     let identity_signer = RecordingKeylessSigner::default();

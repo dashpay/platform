@@ -430,11 +430,6 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// the withdrawal was planned: nothing was signed or sent, and another
     /// amount fits. The amount preflight reports the range.
     case errorWithdrawalAmountOutOfRange = 92
-    /// The last shielded Clear reset native state but did not wipe the
-    /// host's shielded rows. Every shielded operation on the network is
-    /// refused before anything is read, built or sent until a Clear
-    /// completes: call `clearShielded()` again, then retry the operation.
-    case errorShieldedClearIncomplete = 93
     /// A fixed-amount asset lock built with a fee ceiling would pay a higher
     /// Core miner fee than the one the user approved. Abandoned before it was
     /// tracked or broadcast, with its inputs released: nothing was sent. The
@@ -492,6 +487,11 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// was read: nothing was derived or sent. Not retryable: only a manager
     /// configured to store them lifts it.
     case errorP2pqkhAddressStorageUnsupported = 107
+    /// The last shielded Clear reset native state but did not wipe the
+    /// host's shielded rows. Every shielded operation on the network is
+    /// refused before anything is read, built or sent until a Clear
+    /// completes: call `clearShielded()` again, then retry the operation.
+    case errorShieldedClearIncomplete = 108
 
     init(ffi: PlatformWalletFFIResultCode) {
         switch ffi {
@@ -1281,7 +1281,7 @@ public enum PlatformWalletError: LocalizedError {
     /// amountCredits:coreFeePerByte:)` reports it as numbers.
     case withdrawalAmountOutOfRange(String, payment: PlatformPaymentClass? = nil)
     /// The last `PlatformWalletManager.clearShielded()` reset native state
-    /// but did not wipe the host's shielded rows (code 93), so this shielded
+    /// but did not wipe the host's shielded rows (code 108), so this shielded
     /// operation was refused before anything was read, built or sent. The
     /// refusal holds across restarts until a Clear completes: call
     /// `clearShielded()` again. Clear restores shielded operations only; it

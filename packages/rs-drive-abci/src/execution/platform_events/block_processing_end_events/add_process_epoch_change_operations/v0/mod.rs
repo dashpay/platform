@@ -58,7 +58,7 @@ use crate::error::Error;
 use crate::execution::types::block_fees::v0::BlockFeesV0Getters;
 use crate::execution::types::block_fees::BlockFees;
 use crate::execution::types::block_state_info::v0::BlockStateInfoV0Getters;
-use crate::execution::types::storage_fee_distribution_outcome;
+use crate::execution::types::epoch_change_fee_distribution_outcome::EpochChangeFeeDistributionOutcome;
 
 use crate::execution::types::block_execution_context::v0::BlockExecutionContextV0Getters;
 use crate::execution::types::block_execution_context::BlockExecutionContext;
@@ -81,8 +81,7 @@ impl<CoreRPCLike> Platform<CoreRPCLike> {
         transaction: TransactionArg,
         batch: &mut Vec<DriveOperation>,
         platform_version: &PlatformVersion,
-    ) -> Result<Option<storage_fee_distribution_outcome::v0::StorageFeeDistributionOutcome>, Error>
-    {
+    ) -> Result<Option<EpochChangeFeeDistributionOutcome>, Error> {
         let mut inner_batch = GroveDbOpBatch::new();
 
         let epoch_info = block_execution_context.epoch_info();
@@ -161,7 +160,12 @@ impl<CoreRPCLike> Platform<CoreRPCLike> {
 
         batch.push(DriveOperation::GroveDBOpBatch(inner_batch));
 
-        Ok(Some(storage_fee_distribution_outcome))
+        // Only the return shape changes. The legacy inflow and payout generations
+        // receive the storage result alone, and the batch is unchanged.
+        Ok(Some(EpochChangeFeeDistributionOutcome {
+            storage: storage_fee_distribution_outcome,
+            archive: Default::default(),
+        }))
     }
 }
 
@@ -209,6 +213,7 @@ mod tests {
                     .add_distribute_block_fees_into_pools_operations(
                         &current_epoch,
                         &block_fees,
+                        None,
                         None,
                         Some(transaction),
                         &mut batch,
