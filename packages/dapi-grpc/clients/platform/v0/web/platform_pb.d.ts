@@ -9501,6 +9501,16 @@ export namespace GetFinalizedEpochInfosResponse {
       setBlockProposersList(value: Array<GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.BlockProposer>): void;
       addBlockProposers(value?: GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.BlockProposer, index?: number): GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.BlockProposer;
 
+      hasTotalDistributedArchiveFees(): boolean;
+      clearTotalDistributedArchiveFees(): void;
+      getTotalDistributedArchiveFees(): string;
+      setTotalDistributedArchiveFees(value: string): void;
+
+      hasTotalCreatedArchiveFees(): boolean;
+      clearTotalCreatedArchiveFees(): void;
+      getTotalCreatedArchiveFees(): string;
+      setTotalCreatedArchiveFees(value: string): void;
+
       serializeBinary(): Uint8Array;
       toObject(includeInstance?: boolean): FinalizedEpochInfo.AsObject;
       static toObject(includeInstance: boolean, msg: FinalizedEpochInfo): FinalizedEpochInfo.AsObject;
@@ -9526,6 +9536,8 @@ export namespace GetFinalizedEpochInfosResponse {
         totalCreatedStorageFees: string,
         coreBlockRewards: string,
         blockProposersList: Array<GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.BlockProposer.AsObject>,
+        totalDistributedArchiveFees: string,
+        totalCreatedArchiveFees: string,
       }
     }
 

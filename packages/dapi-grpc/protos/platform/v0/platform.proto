@@ -3254,6 +3254,11 @@ message GetFinalizedEpochInfosResponse {
           [ jstype = JS_STRING ]; // Rewards from core blocks
       repeated BlockProposer block_proposers =
           13; // List of block proposers and their counts
+      // V0 omits both archive totals. V1 includes both even when zero.
+      optional uint64 total_distributed_archive_fees = 14
+          [ jstype = JS_STRING ]; // Gross archive fees distributed from this epoch's pool
+      optional uint64 total_created_archive_fees = 15
+          [ jstype = JS_STRING ]; // Archive fees spread or retained at payout
     }
 
     // BlockProposer represents a block proposer and their block count

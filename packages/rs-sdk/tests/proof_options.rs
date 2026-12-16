@@ -686,20 +686,6 @@ proof_only!(
 );
 
 proof_only!(
-    finalized_epochs,
-    FinalizedEpochQuery::from((1, 2)),
-    proto::GetFinalizedEpochInfosRequest,
-    |request: proto::GetFinalizedEpochInfosRequest| {
-        let Some(proto::get_finalized_epoch_infos_request::Version::V0(v0)) = request.version
-        else {
-            panic!("expected V0 request")
-        };
-        assert!(v0.prove);
-        assert_eq!(v0.end_epoch_index, 2);
-    }
-);
-
-proof_only!(
     token_distributions,
     TokenPreProgrammedDistributionsQuery {
         token_id: id(),
@@ -891,12 +877,6 @@ fn should_reject_unsupported_modes_for_older_protocol_versions() {
         <Identifier as Query<IdentityRequest>>::query(&id(), &settings).unwrap_err(),
         UNPROVED_MESSAGE,
     );
-    assert_config(
-        FinalizedEpochQuery::from((1, 2))
-            .query(&settings)
-            .unwrap_err(),
-        UNPROVED_MESSAGE,
-    );
 }
 
 #[test]
@@ -923,11 +903,30 @@ fn should_reject_unproved_epoch_conveniences() {
         .unwrap_err(),
         UNPROVED_MESSAGE,
     );
-    assert_config(
-        <(u16, u16) as Query<proto::GetFinalizedEpochInfosRequest>>::query(&(1, 2), &settings)
-            .unwrap_err(),
-        UNPROVED_MESSAGE,
-    );
+}
+
+#[test]
+fn should_preserve_both_proof_modes_for_finalized_epochs() {
+    let request_settings = RequestSettings::default();
+    for protocol_version in [PlatformVersion::get(1).unwrap(), PlatformVersion::latest()] {
+        for prove in [true, false] {
+            let settings = QuerySettings {
+                request_settings: &request_settings,
+                protocol_version,
+                verified_protocol_version: 0,
+                prove,
+            };
+            let request = FinalizedEpochQuery::from((1, 2)).query(&settings).unwrap();
+            assert_eq!(request, (1u16, 2u16).query(&settings).unwrap());
+            let Some(proto::get_finalized_epoch_infos_request::Version::V0(v0)) = request.version
+            else {
+                panic!("expected V0 request")
+            };
+            assert_eq!(v0.prove, prove);
+            assert_eq!((v0.start_epoch_index, v0.end_epoch_index), (1, 2));
+            assert!(v0.start_epoch_index_included && v0.end_epoch_index_included);
+        }
+    }
 }
 
 #[test]
