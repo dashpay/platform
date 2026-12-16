@@ -4,10 +4,13 @@ use crate::error::StateTransitionBroadcastError;
 use crate::platform::ProtocolRequirement;
 use crate::sync::retry;
 use crate::{Error, Sdk};
-use dapi_grpc::platform::v0::wait_for_state_transition_result_response::wait_for_state_transition_result_response_v0;
-use dapi_grpc::platform::v0::BroadcastStateTransitionResponse;
+use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
+    wait_for_state_transition_result_response_v0, wait_for_state_transition_result_response_v1,
+};
 use dapi_grpc::platform::v0::{
-    wait_for_state_transition_result_response, BroadcastStateTransitionRequest, ResponseMetadata,
+    wait_for_state_transition_result_response, BroadcastStateTransitionRequest,
+    BroadcastStateTransitionResponse, ResponseMetadata,
+    StateTransitionBroadcastError as StateTransitionBroadcastErrorProto,
     WaitForStateTransitionResultResponse,
 };
 use dash_context_provider::ContextProviderError;
@@ -664,7 +667,19 @@ impl TransitionSubmission<'_> {
                 Some(wait_for_state_transition_result_response::Version::V0(result)) => {
                     match &result.result {
                         Some(wait_for_state_transition_result_response_v0::Result::Error(e)) => {
-                            Some(e)
+                            Some(e.clone())
+                        }
+                        _ => None,
+                    }
+                }
+                Some(wait_for_state_transition_result_response::Version::V1(result)) => {
+                    match &result.result {
+                        Some(wait_for_state_transition_result_response_v1::Result::Error(e)) => {
+                            Some(StateTransitionBroadcastErrorProto {
+                                code: e.code,
+                                message: e.message.clone(),
+                                data: e.data.clone(),
+                            })
                         }
                         _ => None,
                     }
@@ -675,7 +690,7 @@ impl TransitionSubmission<'_> {
             if let Some(e) = state_transition_broadcast_error {
                 warn!(error=?e, "wait: state transition broadcast error detected");
                 let state_transition_broadcast_error: StateTransitionBroadcastError =
-                    StateTransitionBroadcastError::try_from(e.clone())
+                    StateTransitionBroadcastError::try_from(e)
                         .wrap_to_execution_result(&response)?
                         .inner;
 

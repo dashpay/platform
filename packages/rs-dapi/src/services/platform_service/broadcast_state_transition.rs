@@ -9,7 +9,7 @@
 use crate::error::DapiError;
 use crate::services::PlatformServiceImpl;
 use crate::services::platform_service::TenderdashStatus;
-use crate::services::platform_service::error_mapping::decode_consensus_error;
+use crate::services::platform_service::error_mapping::decode_abci_error_info;
 use crate::services::platform_service::error_mapping::map_tenderdash_message;
 use crate::services::platform_service::shielded_proof_failure_budget::{
     INVALID_SHIELDED_PROOF_CODE, SourceKey, bundle_action_limit, orchard_action_count,
@@ -429,16 +429,17 @@ fn map_broadcast_error(code: u32, error_message: &str, info: Option<&str>) -> Da
         return mapped_error;
     }
 
-    let consensus_error = info.and_then(|x| decode_consensus_error(x.to_string()));
+    let abci_info = info.map(decode_abci_error_info).unwrap_or_default();
     let message = if error_message.is_empty() {
         None
     } else {
         Some(error_message.to_string())
     };
-    DapiError::TenderdashClientError(TenderdashStatus::new(
+    DapiError::TenderdashClientError(TenderdashStatus::with_item_index(
         i64::from(code),
         message,
-        consensus_error,
+        abci_info.consensus_error,
+        abci_info.item_index,
     ))
 }
 
@@ -602,5 +603,200 @@ mod tests {
                 .and_then(|value| value.to_str().ok()),
             Some("3")
         );
+    }
+
+    #[tokio::test]
+    async fn should_carry_the_item_index_of_a_check_tx_refusal_through_broadcast() {
+        use crate::clients::TenderdashClient;
+        use crate::services::platform_service::error_mapping::{
+            ABCI_RESPONSE_INFO_ITEM_INDEX_KEY, GRPC_METADATA_BATCH_ITEM_INDEX_KEY,
+        };
+        use axum::{Json, Router, routing::post};
+        use dpp::consensus::ConsensusError;
+        use dpp::platform_value::platform_value;
+        use dpp::serialization::PlatformSerializableWithPlatformVersion;
+        use serde::Deserialize;
+        use serde_json::{Value, json};
+        use std::sync::{Arc, Mutex};
+        use tokio::net::TcpListener;
+
+        let consensus_error = ConsensusError::DefaultError;
+        let consensus_error_bytes = consensus_error
+            .serialize_to_bytes_with_platform_version(PlatformVersion::latest())
+            .expect("serialize consensus error");
+
+        let info_with_index = {
+            let cbor = platform_value!({
+                "data": {
+                    "serializedError": consensus_error_bytes.clone(),
+                    ABCI_RESPONSE_INFO_ITEM_INDEX_KEY: 2u32,
+                }
+            })
+            .to_cbor_buffer()
+            .expect("encode cbor");
+            BASE64_STANDARD.encode(cbor)
+        };
+        let info_without_index = {
+            let cbor = platform_value!({
+                "data": {
+                    "serializedError": consensus_error_bytes.clone(),
+                }
+            })
+            .to_cbor_buffer()
+            .expect("encode cbor");
+            BASE64_STANDARD.encode(cbor)
+        };
+
+        let reply: Arc<Mutex<Value>> = Arc::new(Mutex::new(json!({})));
+        let reply_ref = Arc::clone(&reply);
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind test tenderdash");
+        let addr = listener.local_addr().expect("local addr");
+        let router = Router::new().route(
+            "/",
+            post(move |Json(call): Json<Value>| {
+                let reply_ref = Arc::clone(&reply_ref);
+                async move {
+                    let mut body = reply_ref.lock().unwrap().clone();
+                    body["id"] = call["id"].clone();
+                    Json(body)
+                }
+            }),
+        );
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router).await.expect("serve");
+        });
+
+        let mut service = PlatformServiceImpl::without_backends();
+        service.tenderdash_client = Arc::new(TenderdashClient::with_test_base_url(format!(
+            "http://{addr}"
+        )));
+
+        #[derive(Deserialize)]
+        struct DriveErrorDataBin {
+            code: i64,
+            item_index: Option<u32>,
+        }
+
+        // 1. Immediate CheckTx refusal carrying `itemIndex`: propagates
+        // `item_index` in gRPC metadata and `drive-error-data-bin` while
+        // preserving the exact serialized `ConsensusError` bytes untouched.
+        *reply.lock().unwrap() = json!({
+            "jsonrpc": "2.0",
+            "result": {
+                "code": 10001,
+                "data": "item refused at check_tx",
+                "info": info_with_index,
+                "hash": "00"
+            }
+        });
+        let err = service
+            .broadcast_state_transition_impl(Request::new(BroadcastStateTransitionRequest {
+                state_transition: vec![2u8; 32],
+            }))
+            .await
+            .expect_err("expected immediate CheckTx refusal");
+        let status = err.to_status();
+        assert_eq!(status.code(), tonic::Code::InvalidArgument);
+        assert_eq!(
+            status
+                .metadata()
+                .get(GRPC_METADATA_BATCH_ITEM_INDEX_KEY)
+                .and_then(|v| v.to_str().ok()),
+            Some("2")
+        );
+        assert_eq!(
+            status
+                .metadata()
+                .get_bin("dash-serialized-consensus-error-bin")
+                .expect("consensus error metadata")
+                .to_bytes()
+                .expect("consensus error bytes")
+                .as_ref(),
+            consensus_error_bytes.as_slice()
+        );
+        let drive_error_bytes = status
+            .metadata()
+            .get_bin("drive-error-data-bin")
+            .expect("drive error data metadata")
+            .to_bytes()
+            .expect("drive error bytes");
+        let parsed: DriveErrorDataBin =
+            ciborium::de::from_reader(drive_error_bytes.as_ref()).expect("parse cbor");
+        assert_eq!(parsed.code, 10001);
+        assert_eq!(parsed.item_index, Some(2));
+
+        // 2. Batch-level CheckTx refusal (without `itemIndex`): no
+        // `dash-batch-item-index` header, consensus error bytes still intact.
+        *reply.lock().unwrap() = json!({
+            "jsonrpc": "2.0",
+            "result": {
+                "code": 10001,
+                "data": "batch refused at check_tx",
+                "info": info_without_index,
+                "hash": "00"
+            }
+        });
+        let err = service
+            .broadcast_state_transition_impl(Request::new(BroadcastStateTransitionRequest {
+                state_transition: vec![2u8; 32],
+            }))
+            .await
+            .expect_err("expected batch-level CheckTx refusal");
+        let status = err.to_status();
+        assert!(
+            status
+                .metadata()
+                .get(GRPC_METADATA_BATCH_ITEM_INDEX_KEY)
+                .is_none()
+        );
+        assert_eq!(
+            status
+                .metadata()
+                .get_bin("dash-serialized-consensus-error-bin")
+                .expect("consensus error metadata")
+                .to_bytes()
+                .expect("consensus error bytes")
+                .as_ref(),
+            consensus_error_bytes.as_slice()
+        );
+
+        // 3. `WitnessesForbidden` (-32008) RPC error preserves its distinct
+        // code and reason without injecting item_index or consensus error bytes.
+        *reply.lock().unwrap() = json!({
+            "jsonrpc": "2.0",
+            "error": {
+                "code": -32008,
+                "message": "WitnessesForbidden",
+                "data": "witnesses are forbidden while block.max_witness_bytes is 0"
+            }
+        });
+        let err = service
+            .broadcast_state_transition_impl(Request::new(BroadcastStateTransitionRequest {
+                state_transition: vec![2u8; 32],
+            }))
+            .await
+            .expect_err("expected WitnessesForbidden refusal");
+        let status = err.to_status();
+        assert_eq!(
+            status.metadata().get("code").and_then(|v| v.to_str().ok()),
+            Some("-32008")
+        );
+        assert_eq!(status.message(), "WitnessesForbidden");
+        assert!(
+            status
+                .metadata()
+                .get(GRPC_METADATA_BATCH_ITEM_INDEX_KEY)
+                .is_none()
+        );
+        assert!(
+            status
+                .metadata()
+                .get_bin("dash-serialized-consensus-error-bin")
+                .is_none()
+        );
+
+        server.abort();
     }
 }
