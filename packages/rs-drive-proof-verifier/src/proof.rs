@@ -111,7 +111,6 @@ use dpp::identity::Purpose;
 use dpp::platform_value::{self};
 use dpp::prelude::{AddressNonce, DataContract, Identifier, Identity};
 use dpp::serialization::PlatformDeserializableUntrusted;
-use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use dpp::state_transition::proof_result::StateTransitionProofOutcome;
 use dpp::state_transition::StateTransition;
 use dpp::version::{PlatformVersion, LATEST_VERSION};
@@ -2016,14 +2015,6 @@ impl FromProof<platform::BroadcastStateTransitionRequest> for StateTransitionPro
     }
 }
 
-/// Whether `state_transition` is a batch carrying more than one item.
-pub(super) fn is_multi_item_batch(state_transition: &StateTransition) -> bool {
-    matches!(
-        state_transition,
-        StateTransition::Batch(batch) if batch.transitions_len() > 1
-    )
-}
-
 /// Extract the proof and response metadata from a V0 or V1 wait response.
 fn extract_wait_response_proof(
     response: &platform::WaitForStateTransitionResultResponse,
@@ -2058,33 +2049,18 @@ fn verify_state_transition_proof_outcome<'r>(
     provider: &dyn ContextProvider,
     platform_version: &PlatformVersion,
 ) -> Result<(StateTransitionProofOutcome, &'r ResponseMetadata, &'r Proof), Error> {
-    let (proof, mtd) = extract_wait_response_proof(response)?;
+    let (_proof, mtd) = extract_wait_response_proof(response)?;
 
-    let is_multi_item = is_multi_item_batch(state_transition);
-    let has_state_before_block = match &response.version {
-        Some(WaitResponseVersion::V0(v0)) => v0.state_before_block.is_some(),
-        Some(WaitResponseVersion::V1(v1)) => v1.state_before_block.is_some(),
-        None => false,
-    };
-    if is_multi_item && has_state_before_block {
-        return Err(Error::ResponseDecodeError {
-            error: "multi-item batch proof must not include state_before_block".to_owned(),
-        });
-    }
-
-    let query_platform_version = if is_multi_item {
+    let query_platform_version = if Drive::state_transition_may_have_merged_proof(state_transition)
+    {
         strict_proof_query_platform_version(mtd)?
     } else {
         proof_query_platform_version(mtd)?
     };
 
-    let is_v0_response = matches!(response.version, Some(WaitResponseVersion::V0(_)));
-
     verify_state_transition_proof_outcome_for_query_version(
         state_transition,
-        proof,
-        is_v0_response,
-        mtd,
+        response,
         provider,
         query_platform_version,
         platform_version,
@@ -2094,13 +2070,25 @@ fn verify_state_transition_proof_outcome<'r>(
 /// Verifies a wait response proof against an already-resolved producer version.
 fn verify_state_transition_proof_outcome_for_query_version<'r>(
     state_transition: &StateTransition,
-    proof: &'r Proof,
-    is_v0_response: bool,
-    mtd: &'r ResponseMetadata,
+    response: &'r platform::WaitForStateTransitionResultResponse,
     provider: &dyn ContextProvider,
     query_platform_version: &PlatformVersion,
     platform_version: &PlatformVersion,
 ) -> Result<(StateTransitionProofOutcome, &'r ResponseMetadata, &'r Proof), Error> {
+    let (proof, mtd) = extract_wait_response_proof(response)?;
+
+    let has_state_before_block = match &response.version {
+        Some(WaitResponseVersion::V0(v0)) => v0.state_before_block.is_some(),
+        Some(WaitResponseVersion::V1(v1)) => v1.state_before_block.is_some(),
+        None => false,
+    };
+    if Drive::state_transition_may_have_merged_proof(state_transition) && has_state_before_block {
+        return Err(Error::ResponseDecodeError {
+            error: "multi-item batch proof must not include state_before_block".to_owned(),
+        });
+    }
+
+    let is_v0_response = matches!(response.version, Some(WaitResponseVersion::V0(_)));
     let expected_merged = Drive::state_transition_expects_merged_proof(
         state_transition,
         query_platform_version,

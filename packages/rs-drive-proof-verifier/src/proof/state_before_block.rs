@@ -15,9 +15,7 @@
 //! The pair shows the change of the block, not of one transition: another transition of the
 //! same block that touched the same keys is part of it.
 
-use super::{
-    is_multi_item_batch, proof_query_platform_version, verify_state_transition_proof_outcome,
-};
+use super::{proof_query_platform_version, verify_state_transition_proof_outcome};
 use crate::error::MapGroveDbError;
 use crate::verify::{supported_grovedb_proof_bytes, verify_tenderdash_proof};
 use crate::{ContextProvider, Error};
@@ -122,7 +120,7 @@ where
         error: e.to_string(),
     })?;
 
-    if before.is_some() && is_multi_item_batch(&state_transition) {
+    if before.is_some() && Drive::state_transition_may_have_merged_proof(&state_transition) {
         return Err(Error::ResponseDecodeError {
             error: "multi-item batch proof must not include state_before_block".to_owned(),
         });

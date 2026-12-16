@@ -1,4 +1,4 @@
-use super::{extract_wait_response_proof, verify_state_transition_proof_outcome_for_query_version};
+use super::verify_state_transition_proof_outcome_for_query_version;
 use crate::proof::state_before_block::{
     verify_state_transition_result_around_block, StateBeforeBlockVerification,
 };
@@ -670,15 +670,11 @@ fn should_verify_a_signed_multi_item_batch_proof_round_trip() {
             state_before_block: None,
         })),
     };
-    let (extracted_proof, extracted_metadata) =
-        extract_wait_response_proof(&v1_response).expect("extract V1 Proof");
 
     let (outcome, returned_metadata, _returned_proof) =
         verify_state_transition_proof_outcome_for_query_version(
             &batch,
-            extracted_proof,
-            false,
-            extracted_metadata,
+            &v1_response,
             &provider,
             &version,
             &version,
@@ -822,12 +818,17 @@ fn should_reject_tampered_root_v0_multi_item_and_state_before_block() {
     let mut wrong_root = root_hash;
     wrong_root[0] ^= 0xff;
     let tampered_proof = sign_proof(&secret_key, &metadata, grovedb_proof.clone(), wrong_root);
+    let tampered_response = WaitForStateTransitionResultResponse {
+        version: Some(Version::V1(WaitForStateTransitionResultResponseV1 {
+            result: Some(V1Result::Proof(tampered_proof)),
+            metadata: Some(metadata.clone()),
+            state_before_block: None,
+        })),
+    };
     let provider = TestProvider::new(contract.clone(), pubkey);
     let err = verify_state_transition_proof_outcome_for_query_version(
         &batch,
-        &tampered_proof,
-        false,
-        &metadata,
+        &tampered_response,
         &provider,
         &version,
         &version,
@@ -844,7 +845,7 @@ fn should_reject_tampered_root_v0_multi_item_and_state_before_block() {
     );
 
     // 2. V0 `Proof` carrying an active multi-item batch is rejected cleanly
-    // before any root read or context provider lookup (V0 is single-item only).
+    // before the signature check or provider lookup (V0 is single-item only).
     let valid_proof = sign_proof(&secret_key, &metadata, grovedb_proof, root_hash);
     let v0_multi_response = WaitForStateTransitionResultResponse {
         version: Some(Version::V0(WaitForStateTransitionResultResponseV0 {
@@ -853,13 +854,9 @@ fn should_reject_tampered_root_v0_multi_item_and_state_before_block() {
             state_before_block: None,
         })),
     };
-    let (v0_proof, v0_mtd) =
-        extract_wait_response_proof(&v0_multi_response).expect("extract V0 Proof");
     let err = verify_state_transition_proof_outcome_for_query_version(
         &batch,
-        v0_proof,
-        true,
-        v0_mtd,
+        &v0_multi_response,
         &UnreachableProvider,
         &version,
         &version,
@@ -965,5 +962,221 @@ fn should_reject_tampered_root_v0_multi_item_and_state_before_block() {
     assert!(
         matches!(&err, Error::ResponseDecodeError { error } if error.contains("not the block before block")),
         "expected height mismatch ResponseDecodeError, got {err:?}"
+    );
+}
+
+/// Build a genuine single-item `GroveDBProof::V1` for `RECIPIENT_A` + `OWNER`
+/// where keys greater than `RECIPIENT_A` (such as `RECIPIENT_B`) live in a
+/// pruned right-child hash node, matching a real single-item proof when other
+/// token balances exist in the tree.
+fn build_single_item_pruned_right_grovedb_proof(
+    token_id: Identifier,
+    version: &PlatformVersion,
+) -> Vec<u8> {
+    let grove = &version.drive.grove_version;
+    let serialize = |el: Element| el.serialize(grove).expect("serialize element");
+
+    let balances_layer = LayerProof {
+        merk_proof: encode_ops(&[MerkProofOp::Push(MerkProofNode::KV(
+            OWNER.to_vec(),
+            serialize(Element::new_sum_item(OWNER_BALANCE as i64)),
+        ))]),
+        lower_layers: BTreeMap::new(),
+    };
+    let balances_tree_val = serialize(Element::SumTree(
+        Some(OWNER.to_vec()),
+        OWNER_BALANCE as i64,
+        None,
+    ));
+    let balances_commitment = parent_commitment_hash(
+        &balances_tree_val,
+        balances_layer.clone(),
+        vec![],
+        OWNER.to_vec(),
+        version,
+    );
+
+    let token_id_layer = LayerProof {
+        merk_proof: encode_ops(&[
+            MerkProofOp::Push(MerkProofNode::KV(
+                RECIPIENT_A.to_vec(),
+                serialize(Element::new_sum_item(RECIPIENT_A_BALANCE as i64)),
+            )),
+            MerkProofOp::Push(MerkProofNode::Hash([0xab; 32])),
+            MerkProofOp::Child,
+        ]),
+        lower_layers: BTreeMap::new(),
+    };
+    let token_id_tree_val = serialize(Element::SumTree(
+        Some(RECIPIENT_A.to_vec()),
+        (RECIPIENT_A_BALANCE + RECIPIENT_B_BALANCE) as i64,
+        None,
+    ));
+    let token_id_commitment = parent_commitment_hash(
+        &token_id_tree_val,
+        token_id_layer.clone(),
+        vec![],
+        RECIPIENT_A.to_vec(),
+        version,
+    );
+
+    let mut token_balances_lower = BTreeMap::new();
+    token_balances_lower.insert(token_id.to_vec(), token_id_layer);
+    let token_balances_layer = LayerProof {
+        merk_proof: encode_ops(&[MerkProofOp::Push(MerkProofNode::KVValueHashFeatureType(
+            token_id.to_vec(),
+            token_id_tree_val,
+            token_id_commitment,
+            drive::grovedb::TreeFeatureType::BasicMerkNode,
+        ))]),
+        lower_layers: token_balances_lower,
+    };
+    let token_balances_tree_val = serialize(Element::Tree(Some(token_id.to_vec()), None));
+    let token_balances_commitment = parent_commitment_hash(
+        &token_balances_tree_val,
+        token_balances_layer.clone(),
+        vec![token_id.to_vec()],
+        RECIPIENT_A.to_vec(),
+        version,
+    );
+
+    let mut tokens_lower = BTreeMap::new();
+    tokens_lower.insert(vec![TOKEN_BALANCES_KEY], token_balances_layer);
+    let tokens_layer = LayerProof {
+        merk_proof: encode_ops(&[MerkProofOp::Push(MerkProofNode::KVValueHashFeatureType(
+            vec![TOKEN_BALANCES_KEY],
+            token_balances_tree_val,
+            token_balances_commitment,
+            drive::grovedb::TreeFeatureType::BasicMerkNode,
+        ))]),
+        lower_layers: tokens_lower,
+    };
+    let tokens_tree_val = serialize(Element::Tree(Some(vec![TOKEN_BALANCES_KEY]), None));
+    let tokens_commitment = parent_commitment_hash(
+        &tokens_tree_val,
+        tokens_layer.clone(),
+        vec![vec![TOKEN_BALANCES_KEY], token_id.to_vec()],
+        RECIPIENT_A.to_vec(),
+        version,
+    );
+
+    let mut root_lower = BTreeMap::new();
+    root_lower.insert(vec![RootTree::Tokens as u8], tokens_layer);
+    root_lower.insert(vec![RootTree::Balances as u8], balances_layer);
+    let root_layer = LayerProof {
+        merk_proof: encode_ops(&[
+            MerkProofOp::Push(MerkProofNode::KVValueHashFeatureType(
+                vec![RootTree::Tokens as u8],
+                tokens_tree_val,
+                tokens_commitment,
+                drive::grovedb::TreeFeatureType::BasicMerkNode,
+            )),
+            MerkProofOp::Push(MerkProofNode::KVValueHashFeatureType(
+                vec![RootTree::Balances as u8],
+                balances_tree_val,
+                balances_commitment,
+                drive::grovedb::TreeFeatureType::BasicMerkNode,
+            )),
+            MerkProofOp::Parent,
+        ]),
+        lower_layers: root_lower,
+    };
+
+    let proof = GroveDBProof::V1(GroveDBProofV1 { root_layer });
+    bincode::encode_to_vec(proof, PLATFORM_BINCODE_CONFIG).expect("encode GroveDBProofV1")
+}
+
+#[test]
+fn should_fail_strictly_when_a_node_returns_the_other_layout() {
+    let (contract, token_id) = token_contract();
+    let active = active_multi_item_version();
+    let latest = PlatformVersion::latest();
+    let (secret_key, pubkey) = test_quorum_key();
+    let provider = TestProvider::new(contract, pubkey);
+
+    // 1. Active multi-item batch answered with a genuine signed single-item
+    // proof layout in V1 `Proof` (proves item 0 / RECIPIENT_A and prunes the
+    // right subtree containing item 1 / RECIPIENT_B): valid for single-item
+    // verification, but the merged verifier must fail strictly.
+    let batch = multi_item_batch(token_id);
+    let single_grovedb_proof = build_single_item_pruned_right_grovedb_proof(token_id, &active);
+    let (single_root, single_balance) = Drive::verify_token_balance_for_identity_id(
+        &single_grovedb_proof,
+        token_id.into_buffer(),
+        RECIPIENT_A.into_buffer(),
+        true,
+        &active,
+    )
+    .expect("pruned single-item proof must verify as a single-item proof");
+    assert_eq!(single_balance, Some(RECIPIENT_A_BALANCE));
+    let active_metadata = test_metadata(active.protocol_version);
+    let signed_single_proof = sign_proof(
+        &secret_key,
+        &active_metadata,
+        single_grovedb_proof,
+        single_root,
+    );
+    let multi_with_single_layout = WaitForStateTransitionResultResponse {
+        version: Some(Version::V1(WaitForStateTransitionResultResponseV1 {
+            result: Some(V1Result::Proof(signed_single_proof)),
+            metadata: Some(active_metadata),
+            state_before_block: None,
+        })),
+    };
+    let err = verify_state_transition_proof_outcome_for_query_version(
+        &batch,
+        &multi_with_single_layout,
+        &provider,
+        &active,
+        &active,
+    )
+    .expect_err("single-item proof layout for an active multi-item batch must fail strictly");
+    assert!(
+        matches!(&err, Error::GroveDBError { error, .. } if error.contains("missing data")),
+        "expected GroveDBError for mismatched single-item layout on multi-item batch, got {err:?}"
+    );
+
+    // 2. Single-item batch answered with a genuine signed merged multi-item
+    // proof layout (which proves additional keys / extra subtrees) at a
+    // non-subset producer version fails strictly in Drive's exact query check.
+    let single = single_item_batch(token_id);
+    let merged_grovedb_proof = build_multi_item_grovedb_proof(token_id, latest);
+    let merged_root = Drive::verify_state_transition_proof_root_before_contract_build(
+        &batch,
+        &merged_grovedb_proof,
+        &active,
+        &active,
+    )
+    .expect("preliminary root check")
+    .expect("merged batch returns a preliminary root");
+    let pre_owner_balance_version = PlatformVersion::get(13).expect("PV13 exists");
+    let pv13_metadata = test_metadata(pre_owner_balance_version.protocol_version);
+    let signed_merged_for_single = sign_proof(
+        &secret_key,
+        &pv13_metadata,
+        merged_grovedb_proof,
+        merged_root,
+    );
+    let single_with_merged_layout = WaitForStateTransitionResultResponse {
+        version: Some(Version::V1(WaitForStateTransitionResultResponseV1 {
+            result: Some(V1Result::Proof(signed_merged_for_single)),
+            metadata: Some(pv13_metadata),
+            state_before_block: None,
+        })),
+    };
+    let single_request = BroadcastStateTransitionRequest {
+        state_transition: single.serialize_to_bytes().expect("serialize single"),
+    };
+    let err = StateTransitionProofOutcome::maybe_from_proof_with_metadata(
+        single_request,
+        single_with_merged_layout,
+        Network::Testnet,
+        latest,
+        &provider,
+    )
+    .expect_err("merged multi-item proof layout for a single-item batch must fail strictly");
+    assert!(
+        matches!(err, Error::GroveDBError { .. } | Error::DriveError { .. }),
+        "expected GroveDBError or DriveError for mismatched merged layout on single-item batch, got {err:?}"
     );
 }

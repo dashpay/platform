@@ -26,8 +26,8 @@ use dapi_grpc::tonic::{Code, Request, Response, Status};
 use dpp::prelude::Identifier;
 use dpp::serialization::PlatformDeserializableUntrusted;
 use dpp::state_transition::StateTransition;
-use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use dpp::util::hash::hash_single;
+use drive_proof_verifier::state_transition_may_have_merged_proof;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::mem;
@@ -925,18 +925,15 @@ fn empty_unproved_wait_response(
     body.into()
 }
 
-/// Classify whether `state_transition_bytes` decodes to a batch carrying more
-/// than one item, failing when the bytes cannot be deserialized as a state
-/// transition.
+/// Classify whether `state_transition_bytes` decodes to a transition that Drive's
+/// merged multi-item batch proof path owns, failing when the bytes cannot be
+/// deserialized as a state transition.
 fn classify_multi_item_batch(
     state_transition_bytes: &[u8],
 ) -> Result<bool, Box<dpp::ProtocolError>> {
     let transition = StateTransition::deserialize_from_bytes_untrusted(state_transition_bytes)
         .map_err(Box::new)?;
-    Ok(matches!(
-        transition,
-        StateTransition::Batch(batch) if batch.transitions_len() > 1
-    ))
+    Ok(state_transition_may_have_merged_proof(&transition))
 }
 
 /// How long each optional call to Drive for an execution proof may take: the registration
@@ -1122,13 +1119,15 @@ mod tests {
     mod drive_calls {
         use super::super::{
             EXECUTION_PROOF_CALL_TIMEOUT, ExecutionProofRegistration, StateBeforeBlock,
-            WaitOptions, WaitResponseVersion,
+            WaitOptions, WaitResponseVersion, classify_multi_item_batch,
         };
         use super::event_wait::LookupTenderdash;
         use crate::clients::drive_client::{DriveChannel, DriveClient};
+        use crate::clients::{TransactionEvent, TransactionResult};
         use crate::error::DapiError;
         use crate::services::platform_service::PlatformServiceImpl;
         use crate::services::platform_service::protobuf_request_errors::channel;
+        use crate::services::streaming_service::StreamingEvent;
         use dapi_grpc::drive::v0::drive_internal_server::{DriveInternal, DriveInternalServer};
         use dapi_grpc::drive::v0::get_state_transition_execution_proof_response::StateAtBlock;
         use dapi_grpc::drive::v0::{
@@ -2749,6 +2748,110 @@ mod tests {
                     "single-item execution proof pair should avoid GetProofs: {calls:?}"
                 );
             }
+        }
+
+        #[test]
+        fn should_ask_drive_whether_a_batch_is_multi_item() {
+            use dpp::prelude::Identifier;
+            use dpp::serialization::PlatformSerializable;
+            use dpp::state_transition::StateTransition;
+            use dpp::state_transition::batch_transition::batched_transition::document_delete_transition::DocumentDeleteTransitionV0;
+            use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransition;
+            use dpp::state_transition::batch_transition::document_base_transition::DocumentBaseTransition;
+            use dpp::state_transition::batch_transition::document_base_transition::v0::DocumentBaseTransitionV0;
+            use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV0};
+
+            // A V0-wire batch with 2 items has `transitions_len() == 2`, yet Drive's
+            // merged multi-item proof predicate applies only to V1 batches.
+            let make_doc = |byte: u8| {
+                DocumentTransition::Delete(
+                    DocumentDeleteTransitionV0 {
+                        base: DocumentBaseTransition::V0(DocumentBaseTransitionV0 {
+                            id: Identifier::new([byte; 32]),
+                            identity_contract_nonce: u64::from(byte),
+                            document_type_name: "note".to_string(),
+                            data_contract_id: Identifier::new([4u8; 32]),
+                        }),
+                    }
+                    .into(),
+                )
+            };
+            let v0_two_item = StateTransition::Batch(BatchTransition::V0(BatchTransitionV0 {
+                owner_id: Identifier::new([1u8; 32]),
+                transitions: vec![make_doc(1), make_doc(2)],
+                ..Default::default()
+            }))
+            .serialize_to_bytes()
+            .expect("serialize V0 two-item batch");
+
+            assert!(
+                !classify_multi_item_batch(&v0_two_item).expect("classify V0 two-item batch"),
+                "V0 batch with 2 items must not be classified as a Drive merged multi-item batch"
+            );
+            assert!(
+                classify_multi_item_batch(&multi_item_batch_bytes())
+                    .expect("classify V1 two-item batch"),
+                "V1 batch with 2 items must be classified as multi-item"
+            );
+            assert!(
+                !classify_multi_item_batch(&single_item_batch_bytes())
+                    .expect("classify V1 single-item batch"),
+                "V1 batch with 1 item must not be classified as multi-item"
+            );
+        }
+
+        #[tokio::test]
+        async fn should_return_every_proof_in_the_one_proof_field() {
+            let multi_bytes = multi_item_batch_bytes();
+            let hash = [24u8; 32];
+
+            // Streamed path: V1 wait on a multi-item batch returns `WaitV1Result::Proof`
+            // without `state_before_block` and without querying `GetExecutionProof`,
+            // even when `prove_state_before_block` is true.
+            let tenderdash = LookupTenderdash::start(Duration::ZERO).await;
+            let mut fixture = Fixture::with_execution_proof(pair(9, 10));
+            tenderdash.serve(&mut fixture.service, Duration::from_secs(5));
+            let event = TransactionEvent {
+                hash: hex::encode_upper(hash),
+                height: 10,
+                result: TransactionResult::Success,
+                tx: Some(multi_bytes.clone()),
+            };
+            let deliver = async {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                fixture
+                    .service
+                    .subscriber_manager
+                    .notify(StreamingEvent::PlatformTx { event })
+                    .await;
+            };
+            let (answer, ()) = tokio::join!(
+                fixture
+                    .service
+                    .wait_for_state_transition_result_impl(wait_v1_request(hash, true, true)),
+                deliver
+            );
+            let Some(WaitResponseProtoVersion::V1(v1)) = answer
+                .expect("streamed V1 multi-item wait response")
+                .into_inner()
+                .version
+            else {
+                panic!("expected V1 response");
+            };
+            assert_eq!(
+                v1.result,
+                Some(WaitV1Result::Proof(proof_of(CURRENT_HEIGHT)))
+            );
+            assert_eq!(v1.metadata, Some(metadata_at(CURRENT_HEIGHT)));
+            assert_eq!(v1.state_before_block, None);
+            let calls = fixture.calls();
+            assert!(calls.contains(&Call::GetProofs(multi_bytes)));
+            assert!(
+                !calls
+                    .iter()
+                    .any(|call| matches!(call, Call::GetExecutionProof(_))),
+                "streamed multi-item batch must not query execution proof pair: {calls:?}"
+            );
         }
     }
 

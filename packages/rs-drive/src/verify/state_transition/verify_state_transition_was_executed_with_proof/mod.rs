@@ -4,7 +4,7 @@ use crate::drive::Drive;
 use crate::error::drive::DriveError;
 use crate::error::Error;
 use crate::query::ContractLookupFn;
-use crate::util::common::batch_proof::merged_batch;
+use crate::util::common::batch_proof::{is_v1_multi_item_batch, merged_batch};
 use crate::verify::RootHash;
 use dpp::block::block_info::BlockInfo;
 use dpp::state_transition::proof_result::StateTransitionProofOutcome;
@@ -185,6 +185,22 @@ impl Drive {
                 received: version,
             })),
         }
+    }
+
+    /// Whether `state_transition` has the wire shape that may produce Drive's
+    /// merged multi-item batch proof layout on a protocol version that enables
+    /// multi-item batches (a V1 batch carrying at least two items).
+    ///
+    /// Unlike [`Self::state_transition_expects_merged_proof`], this check needs
+    /// no `PlatformVersion`: callers use it before a producer version is
+    /// resolved (to refuse unknown producer versions or disallow
+    /// `state_before_block`) or where no version is in hand (such as DAPI
+    /// transport routing).
+    pub fn state_transition_may_have_merged_proof(state_transition: &StateTransition) -> bool {
+        matches!(
+            state_transition,
+            StateTransition::Batch(batch) if is_v1_multi_item_batch(batch)
+        )
     }
 
     /// Whether `state_transition` uses Drive's merged multi-item batch proof
@@ -643,7 +659,9 @@ mod tests {
         use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransition;
         use dpp::state_transition::batch_transition::batched_transition::BatchedTransition;
         use dpp::state_transition::batch_transition::document_create_transition::DocumentCreateTransitionV0;
-        use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
+        use dpp::state_transition::batch_transition::{
+            BatchTransition, BatchTransitionV0, BatchTransitionV1,
+        };
 
         let multi_item = StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
             transitions: vec![
@@ -656,6 +674,23 @@ mod tests {
             ],
             ..Default::default()
         }));
+        let single_item = StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
+            transitions: vec![BatchedTransition::Document(DocumentTransition::Create(
+                DocumentCreateTransitionV0::default().into(),
+            ))],
+            ..Default::default()
+        }));
+        let v0_two_item = StateTransition::Batch(BatchTransition::V0(BatchTransitionV0 {
+            transitions: vec![
+                DocumentTransition::Create(DocumentCreateTransitionV0::default().into()),
+                DocumentTransition::Create(DocumentCreateTransitionV0::default().into()),
+            ],
+            ..Default::default()
+        }));
+
+        assert!(Drive::state_transition_may_have_merged_proof(&multi_item));
+        assert!(!Drive::state_transition_may_have_merged_proof(&single_item));
+        assert!(!Drive::state_transition_may_have_merged_proof(&v0_two_item));
 
         let latest = PlatformVersion::latest();
         let mut active_producer = latest.clone();
