@@ -361,7 +361,7 @@ where
     })
 }
 
-async fn refuse_uncreditable_addresses<Fut>(
+pub(crate) async fn refuse_uncreditable_addresses<Fut>(
     credited: &[&PlatformAddress],
     transition_type: StateTransitionType,
     sdk_version: &PlatformVersion,
@@ -615,7 +615,19 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::ShieldedOperationInProgress
         | E::MasternodeVotingKeyNotInWallet { .. }
         | E::KeyExchangeNoShieldedFunds { .. }
-        | E::KeyExchangeSendUnsupported
+        | E::KeyExchangeSigningKeyMissing { .. }
+        | E::KeyExchangeRecipientKeyMissing { .. }
+        | E::KeyExchangeRecipientNotFound { .. }
+        | E::KeyExchangeRecipientKeysUnsettled { .. }
+        | E::KeyExchangeProofStale { .. }
+        | E::KeyExchangeSameIdentity
+        | E::KeyExchangePending { .. }
+        | E::KeyExchangeAlreadyEstablished { .. }
+        | E::KeyExchangeScanBehind { .. }
+        | E::KeyExchangeSigningKeyNotHeld { .. }
+        | E::KeyExchangeShieldedBalanceNotKnown { .. }
+        | E::KeyExchangeKeyNoLongerInForce { .. }
+        | E::KeyExchangeNotSealed(..)
         | E::KeyExchangeSecretNotReopened { .. }
         | E::KeyExchangeSecretNotYetReopened { .. }
         | E::KeyExchangeNotKept { .. } => false,

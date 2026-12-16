@@ -243,24 +243,38 @@ impl StateTransitionBasicStructureValidationV0 for BatchTransition {
         _network_type: Network,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error> {
-        match platform_version
-            .drive_abci
-            .validation_and_processing
-            .state_transitions
-            .batch_state_transition
-            .basic_structure
-        {
-            0 => {
-                // There is nothing expensive here
-                self.validate_base_structure(platform_version)
-                    .map_err(Error::Protocol)
-            }
-            version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
-                method: "documents batch transition: base structure".to_string(),
-                known_versions: vec![0],
-                received: version,
-            })),
-        }
+        validate_batch_basic_structure(self, None, platform_version)
+    }
+}
+
+/// Admission has the witnessed legacy batch. Execution supplies the original group
+/// digests because its copy of the batch no longer carries spend signatures.
+pub(in crate::execution::validation::state_transition) fn validate_batch_basic_structure(
+    batch: &BatchTransition,
+    input: Option<&ExecutionInput>,
+    platform_version: &PlatformVersion,
+) -> Result<SimpleConsensusValidationResult, Error> {
+    match platform_version
+        .drive_abci
+        .validation_and_processing
+        .state_transitions
+        .batch_state_transition
+        .basic_structure
+    {
+        0 => batch
+            .validate_base_structure(platform_version)
+            .map_err(Error::Protocol),
+        1 => batch
+            .validate_base_structure_with_group_digests(
+                input.map(ExecutionInput::group_actions_digests),
+                platform_version,
+            )
+            .map_err(Error::Protocol),
+        version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
+            method: "documents batch transition: base structure".to_string(),
+            known_versions: vec![0, 1],
+            received: version,
+        })),
     }
 }
 

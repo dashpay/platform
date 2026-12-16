@@ -48,6 +48,12 @@ use tokio::time::timeout;
 type KemPrivateKey = [u8; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE];
 type SigningPrivateKey = [u8; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE];
 
+// The write side's tests (`key_exchange_send`), which use the parties, the crypto and the
+// canned source below. The steps they test are built with the `shielded` feature only.
+#[cfg(feature = "shielded")]
+#[path = "key_exchange_send_tests.rs"]
+mod send;
+
 pub(crate) const APPENDED_AT: TimestampMillis = 1_800_000_000_000;
 
 /// The height [`TestSource`]'s counts are proved at unless a test changes it: past every entry.

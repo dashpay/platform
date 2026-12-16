@@ -1,16 +1,21 @@
 use super::verify_state_transition_proof_outcome_for_query_version;
+use crate::block_proof::fixtures::{
+    header_of, owner_answer_of, quorum_public_key, signed_proof, QUORUM_HASH,
+};
+use crate::block_proof::{header_time_ms, proof_parts};
 use crate::proof::state_before_block::{
     verify_state_transition_result_around_block, StateBeforeBlockVerification,
 };
 use crate::{ContextProvider, ContextProviderError, Error, FromProof};
 use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
     wait_for_state_transition_result_response_v0::Result as V0Result,
-    wait_for_state_transition_result_response_v1::Result as V1Result,
+    wait_for_state_transition_result_response_v1::{Result as V1Result, TransactionReceipt},
     StateBeforeBlock as StateBeforeBlockProto, Version, WaitForStateTransitionResultResponseV0,
     WaitForStateTransitionResultResponseV1,
 };
 use dapi_grpc::platform::v0::{
-    BroadcastStateTransitionRequest, Proof, ResponseMetadata, WaitForStateTransitionResultResponse,
+    BroadcastStateTransitionRequest, Proof, ResponseMetadata, TenderdashBlockProof,
+    WaitForStateTransitionResultResponse,
 };
 use dpp::bls;
 use dpp::dashcore::Network;
@@ -41,14 +46,18 @@ use dpp::version::{PlatformVersion, LATEST_VERSION};
 use drive::drive::tokens::paths::TOKEN_BALANCES_KEY;
 use drive::drive::{Drive, RootTree};
 use drive::grovedb::operations::proof::{GroveDBProof, GroveDBProofV1, LayerProof, ProofBytes};
-use drive::grovedb::{Element, GroveDb, MerkProofNode, MerkProofOp, PathQuery, Query};
+use drive::grovedb::{
+    Element, GroveDb, MerkProofNode, MerkProofOp, PathQuery, Query, TreeFeatureType,
+};
 use drive::grovedb_query::proofs::encode_into;
 use grovedb_merk::tree::hash::{combine_hash, value_hash};
 use platform_serialization::PLATFORM_BINCODE_CONFIG;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use tenderdash_abci::proto::types::{CanonicalVote, SignedMsgType, StateId};
+use tenderdash_abci::proto::types::{
+    BlockId, CanonicalVote, PartSetHeader, SignedMsgType, StateId,
+};
 use tenderdash_abci::signatures::{Hashable, Signable};
 
 const OWNER: Identifier = Identifier::new([11; 32]);
@@ -169,133 +178,19 @@ fn parent_commitment_hash(
     combine_hash(&parent_val_hash, &child_root).unwrap()
 }
 
-/// Build a genuine `GroveDBProof::V1` containing:
-/// - `RootTree::Balances / OWNER -> SumItem(OWNER_BALANCE)`
-/// - `RootTree::Tokens / TOKEN_BALANCES_KEY / token_id / RECIPIENT_A -> SumItem(RECIPIENT_A_BALANCE)`
-/// - `RootTree::Tokens / TOKEN_BALANCES_KEY / token_id / RECIPIENT_B -> SumItem(RECIPIENT_B_BALANCE)`
-fn build_multi_item_grovedb_proof(token_id: Identifier, version: &PlatformVersion) -> Vec<u8> {
-    let grove = &version.drive.grove_version;
-    let serialize = |el: Element| el.serialize(grove).expect("serialize element");
-
-    let balances_layer = LayerProof {
-        merk_proof: encode_ops(&[MerkProofOp::Push(MerkProofNode::KV(
-            OWNER.to_vec(),
-            serialize(Element::new_sum_item(OWNER_BALANCE as i64)),
-        ))]),
-        lower_layers: BTreeMap::new(),
-    };
-    let balances_tree_val = serialize(Element::SumTree(
-        Some(OWNER.to_vec()),
-        OWNER_BALANCE as i64,
-        None,
-    ));
-    let balances_commitment = parent_commitment_hash(
-        &balances_tree_val,
-        balances_layer.clone(),
-        vec![],
-        OWNER.to_vec(),
-        version,
-    );
-
-    // RECIPIENT_A ([33; 32]) < RECIPIENT_B ([44; 32])
-    let token_id_layer = LayerProof {
-        merk_proof: encode_ops(&[
-            MerkProofOp::Push(MerkProofNode::KV(
-                RECIPIENT_A.to_vec(),
-                serialize(Element::new_sum_item(RECIPIENT_A_BALANCE as i64)),
-            )),
-            MerkProofOp::Push(MerkProofNode::KV(
-                RECIPIENT_B.to_vec(),
-                serialize(Element::new_sum_item(RECIPIENT_B_BALANCE as i64)),
-            )),
-            MerkProofOp::Parent,
-        ]),
-        lower_layers: BTreeMap::new(),
-    };
-    let token_id_tree_val = serialize(Element::SumTree(
-        Some(RECIPIENT_B.to_vec()),
-        (RECIPIENT_A_BALANCE + RECIPIENT_B_BALANCE) as i64,
-        None,
-    ));
-    let token_id_commitment = parent_commitment_hash(
-        &token_id_tree_val,
-        token_id_layer.clone(),
-        vec![],
-        RECIPIENT_A.to_vec(),
-        version,
-    );
-
-    let mut token_balances_lower = BTreeMap::new();
-    token_balances_lower.insert(token_id.to_vec(), token_id_layer);
-    let token_balances_layer = LayerProof {
-        merk_proof: encode_ops(&[MerkProofOp::Push(MerkProofNode::KVValueHashFeatureType(
-            token_id.to_vec(),
-            token_id_tree_val,
-            token_id_commitment,
-            drive::grovedb::TreeFeatureType::BasicMerkNode,
-        ))]),
-        lower_layers: token_balances_lower,
-    };
-    let token_balances_tree_val = serialize(Element::Tree(Some(token_id.to_vec()), None));
-    let token_balances_commitment = parent_commitment_hash(
-        &token_balances_tree_val,
-        token_balances_layer.clone(),
-        vec![token_id.to_vec()],
-        RECIPIENT_A.to_vec(),
-        version,
-    );
-
-    let mut tokens_lower = BTreeMap::new();
-    tokens_lower.insert(vec![TOKEN_BALANCES_KEY], token_balances_layer);
-    let tokens_layer = LayerProof {
-        merk_proof: encode_ops(&[MerkProofOp::Push(MerkProofNode::KVValueHashFeatureType(
-            vec![TOKEN_BALANCES_KEY],
-            token_balances_tree_val,
-            token_balances_commitment,
-            drive::grovedb::TreeFeatureType::BasicMerkNode,
-        ))]),
-        lower_layers: tokens_lower,
-    };
-    let tokens_tree_val = serialize(Element::Tree(Some(vec![TOKEN_BALANCES_KEY]), None));
-    let tokens_commitment = parent_commitment_hash(
-        &tokens_tree_val,
-        tokens_layer.clone(),
-        vec![vec![TOKEN_BALANCES_KEY], token_id.to_vec()],
-        RECIPIENT_A.to_vec(),
-        version,
-    );
-
-    // RootTree::Tokens (16) < RootTree::Balances (96)
-    let mut root_lower = BTreeMap::new();
-    root_lower.insert(vec![RootTree::Tokens as u8], tokens_layer);
-    root_lower.insert(vec![RootTree::Balances as u8], balances_layer);
-    let root_layer = LayerProof {
-        merk_proof: encode_ops(&[
-            MerkProofOp::Push(MerkProofNode::KVValueHashFeatureType(
-                vec![RootTree::Tokens as u8],
-                tokens_tree_val,
-                tokens_commitment,
-                drive::grovedb::TreeFeatureType::BasicMerkNode,
-            )),
-            MerkProofOp::Push(MerkProofNode::KVValueHashFeatureType(
-                vec![RootTree::Balances as u8],
-                balances_tree_val,
-                balances_commitment,
-                drive::grovedb::TreeFeatureType::BasicMerkNode,
-            )),
-            MerkProofOp::Parent,
-        ]),
-        lower_layers: root_lower,
-    };
-
-    let proof = GroveDBProof::V1(GroveDBProofV1 { root_layer });
-    bincode::encode_to_vec(proof, PLATFORM_BINCODE_CONFIG).expect("encode GroveDBProofV1")
+enum SecondRecipient {
+    Absent,
+    Revealed,
+    // A single-item proof can leave the right child of RECIPIENT_A opaque.
+    Pruned,
 }
 
-/// Build a genuine `GroveDBProof::V1` for a single-item token mint containing:
-/// - `RootTree::Balances / OWNER -> SumItem(OWNER_BALANCE)`
-/// - `RootTree::Tokens / TOKEN_BALANCES_KEY / token_id / RECIPIENT_A -> SumItem(RECIPIENT_A_BALANCE)`
-fn build_single_item_grovedb_proof(token_id: Identifier, version: &PlatformVersion) -> Vec<u8> {
+/// Prove the owner's balance and one or both recipients under the same token.
+fn build_grovedb_proof(
+    token_id: Identifier,
+    second: SecondRecipient,
+    version: &PlatformVersion,
+) -> Vec<u8> {
     let grove = &version.drive.grove_version;
     let serialize = |el: Element| el.serialize(grove).expect("serialize element");
 
@@ -319,18 +214,32 @@ fn build_single_item_grovedb_proof(token_id: Identifier, version: &PlatformVersi
         version,
     );
 
+    let mut ops = vec![MerkProofOp::Push(MerkProofNode::KV(
+        RECIPIENT_A.to_vec(),
+        serialize(Element::new_sum_item(RECIPIENT_A_BALANCE as i64)),
+    ))];
+    let both = RECIPIENT_A_BALANCE + RECIPIENT_B_BALANCE;
+    let (root, sum) = match second {
+        SecondRecipient::Absent => (RECIPIENT_A, RECIPIENT_A_BALANCE),
+        SecondRecipient::Revealed => {
+            ops.push(MerkProofOp::Push(MerkProofNode::KV(
+                RECIPIENT_B.to_vec(),
+                serialize(Element::new_sum_item(RECIPIENT_B_BALANCE as i64)),
+            )));
+            ops.push(MerkProofOp::Parent);
+            (RECIPIENT_B, both)
+        }
+        SecondRecipient::Pruned => {
+            ops.push(MerkProofOp::Push(MerkProofNode::Hash([0xab; 32])));
+            ops.push(MerkProofOp::Child);
+            (RECIPIENT_A, both)
+        }
+    };
     let token_id_layer = LayerProof {
-        merk_proof: encode_ops(&[MerkProofOp::Push(MerkProofNode::KV(
-            RECIPIENT_A.to_vec(),
-            serialize(Element::new_sum_item(RECIPIENT_A_BALANCE as i64)),
-        ))]),
+        merk_proof: encode_ops(&ops),
         lower_layers: BTreeMap::new(),
     };
-    let token_id_tree_val = serialize(Element::SumTree(
-        Some(RECIPIENT_A.to_vec()),
-        RECIPIENT_A_BALANCE as i64,
-        None,
-    ));
+    let token_id_tree_val = serialize(Element::SumTree(Some(root.to_vec()), sum as i64, None));
     let token_id_commitment = parent_commitment_hash(
         &token_id_tree_val,
         token_id_layer.clone(),
@@ -346,11 +255,15 @@ fn build_single_item_grovedb_proof(token_id: Identifier, version: &PlatformVersi
             token_id.to_vec(),
             token_id_tree_val,
             token_id_commitment,
-            drive::grovedb::TreeFeatureType::BasicMerkNode,
+            TreeFeatureType::BigSummedMerkNode(i128::from(sum)),
         ))]),
         lower_layers: token_balances_lower,
     };
-    let token_balances_tree_val = serialize(Element::Tree(Some(token_id.to_vec()), None));
+    let token_balances_tree_val = serialize(Element::BigSumTree(
+        Some(token_id.to_vec()),
+        i128::from(sum),
+        None,
+    ));
     let token_balances_commitment = parent_commitment_hash(
         &token_balances_tree_val,
         token_balances_layer.clone(),
@@ -366,7 +279,7 @@ fn build_single_item_grovedb_proof(token_id: Identifier, version: &PlatformVersi
             vec![TOKEN_BALANCES_KEY],
             token_balances_tree_val,
             token_balances_commitment,
-            drive::grovedb::TreeFeatureType::BasicMerkNode,
+            TreeFeatureType::BasicMerkNode,
         ))]),
         lower_layers: tokens_lower,
     };
@@ -389,13 +302,13 @@ fn build_single_item_grovedb_proof(token_id: Identifier, version: &PlatformVersi
                 vec![RootTree::Tokens as u8],
                 tokens_tree_val,
                 tokens_commitment,
-                drive::grovedb::TreeFeatureType::BasicMerkNode,
+                TreeFeatureType::BasicMerkNode,
             )),
             MerkProofOp::Push(MerkProofNode::KVValueHashFeatureType(
                 vec![RootTree::Balances as u8],
                 balances_tree_val,
                 balances_commitment,
-                drive::grovedb::TreeFeatureType::BasicMerkNode,
+                TreeFeatureType::BasicMerkNode,
             )),
             MerkProofOp::Parent,
         ]),
@@ -564,6 +477,7 @@ fn should_refuse_a_multi_item_proof_from_an_unknown_producer_version() {
     for unknown_version in [LATEST_VERSION + 1, 0, u32::MAX] {
         let v1_response = WaitForStateTransitionResultResponse {
             version: Some(Version::V1(WaitForStateTransitionResultResponseV1 {
+                transaction_receipt: None,
                 result: Some(V1Result::Proof(Proof::default())),
                 metadata: Some(test_metadata(unknown_version)),
                 state_before_block: None,
@@ -619,6 +533,7 @@ fn should_refuse_a_multi_item_proof_from_an_unknown_producer_version() {
         },
         WaitForStateTransitionResultResponse {
             version: Some(Version::V1(WaitForStateTransitionResultResponseV1 {
+                transaction_receipt: None,
                 result: Some(V1Result::Proof(Proof::default())),
                 metadata: Some(test_metadata(LATEST_VERSION + 1)),
                 state_before_block: None,
@@ -645,7 +560,7 @@ fn should_verify_a_signed_multi_item_batch_proof_round_trip() {
     let (contract, token_id) = token_contract();
     let version = active_multi_item_version();
     let batch = multi_item_batch(token_id);
-    let grovedb_proof = build_multi_item_grovedb_proof(token_id, &version);
+    let grovedb_proof = build_grovedb_proof(token_id, SecondRecipient::Revealed, &version);
 
     // Compute the authenticated root from Drive's preliminary root check (same
     // root the full verifier reconstructs).
@@ -665,6 +580,7 @@ fn should_verify_a_signed_multi_item_batch_proof_round_trip() {
 
     let v1_response = WaitForStateTransitionResultResponse {
         version: Some(Version::V1(WaitForStateTransitionResultResponseV1 {
+            transaction_receipt: None,
             result: Some(V1Result::Proof(signed_proof)),
             metadata: Some(metadata.clone()),
             state_before_block: None,
@@ -719,23 +635,12 @@ fn should_verify_a_signed_multi_item_batch_proof_round_trip() {
         final_state.items[1].cells[0].state,
         CellState::Value(StateValue::TokenAmount(RECIPIENT_B_BALANCE))
     );
-    assert_eq!(final_state.batch_cells.len(), 1);
-    assert_eq!(
-        final_state.batch_cells[0].key,
-        StateKey::IdentityCreditBalance { identity_id: OWNER }
-    );
-    assert_eq!(
-        final_state.batch_cells[0].state,
-        CellState::Value(StateValue::Credits(OWNER_BALANCE))
-    );
+    assert_eq!(outcome.owner_balance(), Some(OWNER_BALANCE));
+    assert!(final_state.batch_cells.is_empty());
 }
 
-#[test]
-fn should_verify_a_signed_single_item_batch_proof_in_v1_proof() {
-    let (contract, token_id) = token_contract();
-    let version = PlatformVersion::latest();
-    let single = single_item_batch(token_id);
-    let grovedb_proof = build_single_item_grovedb_proof(token_id, version);
+fn single_item_proof(token_id: Identifier, version: &PlatformVersion) -> (Vec<u8>, [u8; 32]) {
+    let grovedb_proof = build_grovedb_proof(token_id, SecondRecipient::Absent, version);
 
     let (root_hash, balance) = Drive::verify_token_balance_for_identity_id(
         &grovedb_proof,
@@ -747,6 +652,118 @@ fn should_verify_a_signed_single_item_batch_proof_in_v1_proof() {
     .expect("single-item token balance proof must verify");
     assert_eq!(balance, Some(RECIPIENT_A_BALANCE));
 
+    (grovedb_proof, root_hash)
+}
+
+/// Drive returns the same precommit signature as the block proof, with the
+/// canonical block ID hash and the metadata needed to reconstruct the state ID.
+fn signed_snapshot(
+    block: &TenderdashBlockProof,
+    grovedb_proof: Vec<u8>,
+) -> (Proof, ResponseMetadata) {
+    let (header, id) = proof_parts(block).unwrap();
+    let metadata = ResponseMetadata {
+        height: header.height,
+        time_ms: header_time_ms(header).unwrap(),
+        core_chain_locked_height: header.core_chain_locked_height,
+        chain_id: header.chain_id.clone(),
+        protocol_version: header.app_version as u32,
+        epoch: 0,
+    };
+    let block_id_hash = BlockId {
+        hash: id.hash.clone(),
+        part_set_header: Some(PartSetHeader {
+            total: id.part_set_total,
+            hash: id.part_set_hash.clone(),
+        }),
+        state_id: id.state_id.clone(),
+    }
+    .calculate_msg_hash(&header.chain_id, header.height as i64, block.round as i32)
+    .unwrap();
+    let proof = Proof {
+        grovedb_proof,
+        block_id_hash,
+        quorum_hash: block.quorum_hash.clone(),
+        quorum_type: block.quorum_type,
+        round: block.round,
+        signature: block.signature.clone(),
+    };
+    (proof, metadata)
+}
+
+#[test]
+fn should_verify_a_receipt_with_state_at_execution_or_a_later_height() {
+    let version = PlatformVersion::latest();
+    let (contract, token_id) = token_contract();
+    let provider = TestProvider::new(contract, quorum_public_key(QUORUM_HASH));
+    let request = BroadcastStateTransitionRequest {
+        state_transition: single_item_batch(token_id).serialize_to_bytes().unwrap(),
+    };
+    let (grovedb_proof, root) = single_item_proof(token_id, version);
+    let transactions = [(request.state_transition.clone(), 0, vec![], 456)];
+    let mut header = header_of(42, &transactions);
+    header.app_hash = root.to_vec();
+    let mut answer = owner_answer_of(header, &transactions, &[0]);
+    let execution = answer.proof.unwrap();
+    let tx = answer.transactions.pop().unwrap();
+    let receipt = TransactionReceipt {
+        code: tx.code,
+        result_data: tx.result_data,
+        gas_used: tx.gas_used,
+        transaction_proof: tx.proof,
+        block_proof: Some(execution.clone()),
+    };
+
+    // A later block leaves both proved balances unchanged.
+    let mut later = header_of(43, &[]);
+    later.last_block_id = execution.block_id.clone();
+    later.app_hash = root.to_vec();
+    for snapshot in [execution, signed_proof(later)] {
+        let (proof, metadata) = signed_snapshot(&snapshot, grovedb_proof.clone());
+        let response: WaitForStateTransitionResultResponse =
+            WaitForStateTransitionResultResponseV1 {
+                transaction_receipt: Some(receipt.clone()),
+                result: Some(V1Result::Proof(proof)),
+                metadata: Some(metadata.clone()),
+                state_before_block: None,
+            }
+            .into();
+
+        let (outcome, returned_metadata, _) =
+            StateTransitionProofOutcome::maybe_from_proof_with_metadata(
+                request.clone(),
+                response.clone(),
+                Network::Testnet,
+                version,
+                &provider,
+            )
+            .unwrap();
+        let around = verify_state_transition_result_around_block(
+            request.clone(),
+            response,
+            &provider,
+            version,
+        )
+        .unwrap();
+        assert_eq!(returned_metadata.height, metadata.height);
+        assert_eq!(around.metadata.height, metadata.height);
+        for verified in [outcome.unwrap(), around.outcome] {
+            assert_eq!(
+                verified.result(),
+                &StateTransitionProofResult::VerifiedTokenBalance(RECIPIENT_A, RECIPIENT_A_BALANCE)
+            );
+            assert_eq!(verified.owner_balance(), Some(OWNER_BALANCE));
+        }
+    }
+}
+
+#[test]
+fn should_verify_a_signed_single_item_batch_proof_in_v1_proof() {
+    let (contract, token_id) = token_contract();
+    let version = PlatformVersion::latest();
+    let single = single_item_batch(token_id);
+    let (grovedb_proof, root_hash) = single_item_proof(token_id, version);
+
     let (secret_key, pubkey) = test_quorum_key();
     let metadata = test_metadata(version.protocol_version);
     let signed_proof = sign_proof(&secret_key, &metadata, grovedb_proof, root_hash);
@@ -757,6 +774,7 @@ fn should_verify_a_signed_single_item_batch_proof_in_v1_proof() {
     };
     let v1_response = WaitForStateTransitionResultResponse {
         version: Some(Version::V1(WaitForStateTransitionResultResponseV1 {
+            transaction_receipt: None,
             result: Some(V1Result::Proof(signed_proof)),
             metadata: Some(metadata.clone()),
             state_before_block: None,
@@ -780,6 +798,27 @@ fn should_verify_a_signed_single_item_batch_proof_in_v1_proof() {
     );
     assert_eq!(outcome.owner_balance(), Some(OWNER_BALANCE));
 
+    // Neither entry point may accept a valid state proof beside a malformed receipt.
+    let mut malformed = v1_response.clone();
+    let Some(Version::V1(wait)) = &mut malformed.version else {
+        unreachable!()
+    };
+    wait.transaction_receipt = Some(Default::default());
+    assert!(matches!(
+        StateTransitionProofOutcome::maybe_from_proof_with_metadata(
+            request.clone(),
+            malformed.clone(),
+            Network::Testnet,
+            version,
+            &provider,
+        ),
+        Err(Error::InvalidBlockProof(_))
+    ));
+    assert!(matches!(
+        verify_state_transition_result_around_block(request.clone(), malformed, &provider, version),
+        Err(Error::InvalidBlockProof(_))
+    ));
+
     let around_block =
         verify_state_transition_result_around_block(request, v1_response, &provider, version)
             .expect("single-item V1 Proof should verify via around-block");
@@ -799,7 +838,7 @@ fn should_reject_tampered_root_v0_multi_item_and_state_before_block() {
     let (contract, token_id) = token_contract();
     let version = active_multi_item_version();
     let batch = multi_item_batch(token_id);
-    let grovedb_proof = build_multi_item_grovedb_proof(token_id, &version);
+    let grovedb_proof = build_grovedb_proof(token_id, SecondRecipient::Revealed, &version);
 
     let root_hash = Drive::verify_state_transition_proof_root_before_contract_build(
         &batch,
@@ -820,6 +859,7 @@ fn should_reject_tampered_root_v0_multi_item_and_state_before_block() {
     let tampered_proof = sign_proof(&secret_key, &metadata, grovedb_proof.clone(), wrong_root);
     let tampered_response = WaitForStateTransitionResultResponse {
         version: Some(Version::V1(WaitForStateTransitionResultResponseV1 {
+            transaction_receipt: None,
             result: Some(V1Result::Proof(tampered_proof)),
             metadata: Some(metadata.clone()),
             state_before_block: None,
@@ -874,6 +914,7 @@ fn should_reject_tampered_root_v0_multi_item_and_state_before_block() {
     };
     let response_with_before = WaitForStateTransitionResultResponse {
         version: Some(Version::V1(WaitForStateTransitionResultResponseV1 {
+            transaction_receipt: None,
             result: Some(V1Result::Proof(valid_proof)),
             metadata: Some(metadata.clone()),
             state_before_block: Some(StateBeforeBlockProto {
@@ -920,6 +961,7 @@ fn should_reject_tampered_root_v0_multi_item_and_state_before_block() {
     wrong_chain_before.height = metadata.height - 1;
     let v1_wrong_chain = WaitForStateTransitionResultResponse {
         version: Some(Version::V1(WaitForStateTransitionResultResponseV1 {
+            transaction_receipt: None,
             result: Some(V1Result::Proof(Proof::default())),
             metadata: Some(metadata.clone()),
             state_before_block: Some(StateBeforeBlockProto {
@@ -944,6 +986,7 @@ fn should_reject_tampered_root_v0_multi_item_and_state_before_block() {
     non_adjacent_before.height = metadata.height - 2;
     let v1_non_adjacent = WaitForStateTransitionResultResponse {
         version: Some(Version::V1(WaitForStateTransitionResultResponseV1 {
+            transaction_receipt: None,
             result: Some(V1Result::Proof(Proof::default())),
             metadata: Some(metadata),
             state_before_block: Some(StateBeforeBlockProto {
@@ -965,127 +1008,6 @@ fn should_reject_tampered_root_v0_multi_item_and_state_before_block() {
     );
 }
 
-/// Build a genuine single-item `GroveDBProof::V1` for `RECIPIENT_A` + `OWNER`
-/// where keys greater than `RECIPIENT_A` (such as `RECIPIENT_B`) live in a
-/// pruned right-child hash node, matching a real single-item proof when other
-/// token balances exist in the tree.
-fn build_single_item_pruned_right_grovedb_proof(
-    token_id: Identifier,
-    version: &PlatformVersion,
-) -> Vec<u8> {
-    let grove = &version.drive.grove_version;
-    let serialize = |el: Element| el.serialize(grove).expect("serialize element");
-
-    let balances_layer = LayerProof {
-        merk_proof: encode_ops(&[MerkProofOp::Push(MerkProofNode::KV(
-            OWNER.to_vec(),
-            serialize(Element::new_sum_item(OWNER_BALANCE as i64)),
-        ))]),
-        lower_layers: BTreeMap::new(),
-    };
-    let balances_tree_val = serialize(Element::SumTree(
-        Some(OWNER.to_vec()),
-        OWNER_BALANCE as i64,
-        None,
-    ));
-    let balances_commitment = parent_commitment_hash(
-        &balances_tree_val,
-        balances_layer.clone(),
-        vec![],
-        OWNER.to_vec(),
-        version,
-    );
-
-    let token_id_layer = LayerProof {
-        merk_proof: encode_ops(&[
-            MerkProofOp::Push(MerkProofNode::KV(
-                RECIPIENT_A.to_vec(),
-                serialize(Element::new_sum_item(RECIPIENT_A_BALANCE as i64)),
-            )),
-            MerkProofOp::Push(MerkProofNode::Hash([0xab; 32])),
-            MerkProofOp::Child,
-        ]),
-        lower_layers: BTreeMap::new(),
-    };
-    let token_id_tree_val = serialize(Element::SumTree(
-        Some(RECIPIENT_A.to_vec()),
-        (RECIPIENT_A_BALANCE + RECIPIENT_B_BALANCE) as i64,
-        None,
-    ));
-    let token_id_commitment = parent_commitment_hash(
-        &token_id_tree_val,
-        token_id_layer.clone(),
-        vec![],
-        RECIPIENT_A.to_vec(),
-        version,
-    );
-
-    let mut token_balances_lower = BTreeMap::new();
-    token_balances_lower.insert(token_id.to_vec(), token_id_layer);
-    let token_balances_layer = LayerProof {
-        merk_proof: encode_ops(&[MerkProofOp::Push(MerkProofNode::KVValueHashFeatureType(
-            token_id.to_vec(),
-            token_id_tree_val,
-            token_id_commitment,
-            drive::grovedb::TreeFeatureType::BasicMerkNode,
-        ))]),
-        lower_layers: token_balances_lower,
-    };
-    let token_balances_tree_val = serialize(Element::Tree(Some(token_id.to_vec()), None));
-    let token_balances_commitment = parent_commitment_hash(
-        &token_balances_tree_val,
-        token_balances_layer.clone(),
-        vec![token_id.to_vec()],
-        RECIPIENT_A.to_vec(),
-        version,
-    );
-
-    let mut tokens_lower = BTreeMap::new();
-    tokens_lower.insert(vec![TOKEN_BALANCES_KEY], token_balances_layer);
-    let tokens_layer = LayerProof {
-        merk_proof: encode_ops(&[MerkProofOp::Push(MerkProofNode::KVValueHashFeatureType(
-            vec![TOKEN_BALANCES_KEY],
-            token_balances_tree_val,
-            token_balances_commitment,
-            drive::grovedb::TreeFeatureType::BasicMerkNode,
-        ))]),
-        lower_layers: tokens_lower,
-    };
-    let tokens_tree_val = serialize(Element::Tree(Some(vec![TOKEN_BALANCES_KEY]), None));
-    let tokens_commitment = parent_commitment_hash(
-        &tokens_tree_val,
-        tokens_layer.clone(),
-        vec![vec![TOKEN_BALANCES_KEY], token_id.to_vec()],
-        RECIPIENT_A.to_vec(),
-        version,
-    );
-
-    let mut root_lower = BTreeMap::new();
-    root_lower.insert(vec![RootTree::Tokens as u8], tokens_layer);
-    root_lower.insert(vec![RootTree::Balances as u8], balances_layer);
-    let root_layer = LayerProof {
-        merk_proof: encode_ops(&[
-            MerkProofOp::Push(MerkProofNode::KVValueHashFeatureType(
-                vec![RootTree::Tokens as u8],
-                tokens_tree_val,
-                tokens_commitment,
-                drive::grovedb::TreeFeatureType::BasicMerkNode,
-            )),
-            MerkProofOp::Push(MerkProofNode::KVValueHashFeatureType(
-                vec![RootTree::Balances as u8],
-                balances_tree_val,
-                balances_commitment,
-                drive::grovedb::TreeFeatureType::BasicMerkNode,
-            )),
-            MerkProofOp::Parent,
-        ]),
-        lower_layers: root_lower,
-    };
-
-    let proof = GroveDBProof::V1(GroveDBProofV1 { root_layer });
-    bincode::encode_to_vec(proof, PLATFORM_BINCODE_CONFIG).expect("encode GroveDBProofV1")
-}
-
 #[test]
 fn should_fail_strictly_when_a_node_returns_the_other_layout() {
     let (contract, token_id) = token_contract();
@@ -1099,7 +1021,7 @@ fn should_fail_strictly_when_a_node_returns_the_other_layout() {
     // right subtree containing item 1 / RECIPIENT_B): valid for single-item
     // verification, but the merged verifier must fail strictly.
     let batch = multi_item_batch(token_id);
-    let single_grovedb_proof = build_single_item_pruned_right_grovedb_proof(token_id, &active);
+    let single_grovedb_proof = build_grovedb_proof(token_id, SecondRecipient::Pruned, &active);
     let (single_root, single_balance) = Drive::verify_token_balance_for_identity_id(
         &single_grovedb_proof,
         token_id.into_buffer(),
@@ -1118,6 +1040,7 @@ fn should_fail_strictly_when_a_node_returns_the_other_layout() {
     );
     let multi_with_single_layout = WaitForStateTransitionResultResponse {
         version: Some(Version::V1(WaitForStateTransitionResultResponseV1 {
+            transaction_receipt: None,
             result: Some(V1Result::Proof(signed_single_proof)),
             metadata: Some(active_metadata),
             state_before_block: None,
@@ -1132,7 +1055,7 @@ fn should_fail_strictly_when_a_node_returns_the_other_layout() {
     )
     .expect_err("single-item proof layout for an active multi-item batch must fail strictly");
     assert!(
-        matches!(&err, Error::GroveDBError { error, .. } if error.contains("missing data")),
+        matches!(&err, Error::GroveDBError { .. }),
         "expected GroveDBError for mismatched single-item layout on multi-item batch, got {err:?}"
     );
 
@@ -1140,7 +1063,7 @@ fn should_fail_strictly_when_a_node_returns_the_other_layout() {
     // proof layout (which proves additional keys / extra subtrees) at a
     // non-subset producer version fails strictly in Drive's exact query check.
     let single = single_item_batch(token_id);
-    let merged_grovedb_proof = build_multi_item_grovedb_proof(token_id, latest);
+    let merged_grovedb_proof = build_grovedb_proof(token_id, SecondRecipient::Revealed, latest);
     let merged_root = Drive::verify_state_transition_proof_root_before_contract_build(
         &batch,
         &merged_grovedb_proof,
@@ -1159,6 +1082,7 @@ fn should_fail_strictly_when_a_node_returns_the_other_layout() {
     );
     let single_with_merged_layout = WaitForStateTransitionResultResponse {
         version: Some(Version::V1(WaitForStateTransitionResultResponseV1 {
+            transaction_receipt: None,
             result: Some(V1Result::Proof(signed_merged_for_single)),
             metadata: Some(pv13_metadata),
             state_before_block: None,

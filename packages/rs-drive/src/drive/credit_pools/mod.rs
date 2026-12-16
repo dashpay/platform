@@ -40,6 +40,10 @@ pub(crate) mod paths;
 pub mod pending_epoch_refunds;
 
 #[cfg(feature = "server")]
+pub mod archive_fee_distribution_pool;
+#[cfg(feature = "server")]
+mod decode_archive_fee_sum_item;
+#[cfg(feature = "server")]
 pub mod storage_fee_distribution_pool;
 #[cfg(feature = "server")]
 pub mod unpaid_epoch;
@@ -218,6 +222,9 @@ impl Drive {
             .collect()
     }
 }
+
+#[cfg(all(test, feature = "server"))]
+mod archive_tests;
 
 #[cfg(feature = "server")]
 #[cfg(test)]

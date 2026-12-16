@@ -1,18 +1,24 @@
 use crate::version::drive_versions::drive_credit_pool_method_versions::{
-    DriveCreditPoolEpochsMethodVersions, DriveCreditPoolMethodVersions,
-    DriveCreditPoolPendingEpochRefundsMethodVersions,
+    DriveCreditPoolArchiveFeeDistributionPoolMethodVersions, DriveCreditPoolEpochsMethodVersions,
+    DriveCreditPoolMethodVersions, DriveCreditPoolPendingEpochRefundsMethodVersions,
     DriveCreditPoolStorageFeeDistributionPoolMethodVersions,
     DriveCreditPoolUnpaidEpochMethodVersions,
 };
 
 pub const CREDIT_POOL_METHOD_VERSIONS_V1: DriveCreditPoolMethodVersions =
     DriveCreditPoolMethodVersions {
+        archive_fee_distribution_pool: DriveCreditPoolArchiveFeeDistributionPoolMethodVersions {
+            get_archive_fees_from_distribution_pool: None,
+        },
         epochs: DriveCreditPoolEpochsMethodVersions {
             get_epochs_infos: 0,
             get_epochs_protocol_versions: 0,
             prove_epochs_infos: 0,
             prove_finalized_epoch_infos: 0,
             get_epoch_fee_multiplier: 0,
+            get_epoch_archive_credits_for_distribution: None,
+            fetch_epoch_archive_fee_items: None,
+            add_update_epoch_archive_fee_pools_operations: None,
             get_epoch_processing_credits_for_distribution: 0,
             get_epoch_storage_credits_for_distribution: 0,
             get_epoch_total_credits_for_distribution: 0,

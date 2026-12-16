@@ -100,6 +100,16 @@ pub use key_exchanges::{
     KeyExchangeCryptoProvider, KeyExchangeDecapsulation, KeyExchangeSent, KeyExchangeSyncReport,
     KeyExchangeWrappingKey,
 };
+// Writing one: everything up to the sealed entry, which `PlatformWallet` pays for.
+mod key_exchange_send;
+pub use key_exchange_send::{
+    KeyExchangeSendOutcome, KeyExchangeSignature, KeyExchangeWriterCryptoProvider,
+    KEY_EXCHANGE_SEND_MAX_PROOF_AGE_MS,
+};
+#[cfg(feature = "shielded")]
+pub(crate) use key_exchange_send::{KeyExchangeToSend, KeyExchangeWriteSource};
+#[cfg(feature = "shielded")]
+pub(crate) use key_exchanges::KeyExchangeSource;
 // The wrap of a key exchange's secret the wallet keeps.
 mod key_exchange_wrap;
 // DashPay's private contact requests through a key exchange, read under the kept exchanges.

@@ -362,13 +362,7 @@ impl Fixture {
         else {
             panic!("expected batch")
         };
-        assert_eq!(
-            result.batch_cells,
-            vec![StateCell {
-                key: StateKey::IdentityCreditBalance { identity_id: OWNER },
-                state: CellState::Value(StateValue::Credits(1234))
-            }]
-        );
+        assert!(result.batch_cells.is_empty());
         let StateTransition::Batch(BatchTransition::V1(batch)) = st else {
             unreachable!()
         };
@@ -517,10 +511,7 @@ fn should_prove_the_final_state_of_every_item_in_wire_order() {
     let max = widest(&f, 16);
     assert!(batch(max.clone()).serialize_to_bytes().unwrap().len() <= 65535);
     let wide = f.snapshot(max);
-    assert_eq!(
-        wide.items.iter().map(|i| i.cells.len()).sum::<usize>() + wide.batch_cells.len(),
-        46
-    );
+    assert_eq!(wide.items.iter().map(|i| i.cells.len()).sum::<usize>(), 45);
     let frozen = f.snapshot(vec![f.item("freeze", 1), f.item("unfreeze", 1)]);
     assert_eq!(frozen.items[0].cells, frozen.items[1].cells);
     let token_id = f.contract.token_id(0).unwrap();
