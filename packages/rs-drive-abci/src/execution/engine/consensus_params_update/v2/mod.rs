@@ -12,8 +12,6 @@ pub(super) fn consensus_params_update_v2(
     new_platform_version: &PlatformVersion,
     epoch_info: &EpochInfo,
 ) -> Option<ConsensusParams> {
-    // Legacy hashes exclude the application version. Tenderdash takes it from
-    // PrepareProposal, so only the consensus version belongs in the version group.
     let evidence = if original_platform_version.consensus.evidence
         != new_platform_version.consensus.evidence
     {
@@ -62,6 +60,8 @@ pub(super) fn consensus_params_update_v2(
         block: None,
         evidence,
         validator: None,
+        // For PV15–16, Tenderdash reads app_version from PrepareProposal
+        // and excludes it from the consensus parameter hash.
         version: Some(VersionParams { consensus_version }),
         synchrony: None,
         timeout: None,

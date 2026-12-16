@@ -30,10 +30,13 @@ export default function renderServiceTemplatesFactory(renderTemplate) {
     const [nodeId = null] = getTenderdashSeedNodeIds(tenderdash?.node);
     const tenderdashBootstrapSeeds = filterTenderdashSeeds(tenderdash?.p2p?.seeds, nodeId);
     let tenderdashGenesis = tenderdash?.genesis;
-    if (options.network === NETWORK_LOCAL || options.network === NETWORK_DEVNET) {
-      // Configs created before the version option was introduced have no stored value.
+    if ((options.network === NETWORK_LOCAL || options.network === NETWORK_DEVNET)
+      && tenderdashGenesis?.app_state === undefined) {
+      // Local and devnet configs without an explicit version may pin it in legacy genesis.
+      const legacy = Number(tenderdashGenesis?.consensus_params?.version?.app_version);
+      const legacyVersion = Number.isSafeInteger(legacy) && legacy > 0 ? legacy : undefined;
       const initialProtocolVersion = tenderdash?.initialProtocolVersion
-        ?? DEFAULT_INITIAL_PROTOCOL_VERSION;
+        ?? legacyVersion ?? DEFAULT_INITIAL_PROTOCOL_VERSION;
       const appState = { version: 1, initial_protocol_version: initialProtocolVersion };
       tenderdashGenesis = {
         ...tenderdashGenesis,

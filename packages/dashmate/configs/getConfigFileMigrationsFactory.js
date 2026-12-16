@@ -2062,7 +2062,9 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
         for (const options of Object.values(configFile.configs)) {
           const tenderdash = options.platform?.drive?.tenderdash;
           if (tenderdash && [NETWORK_LOCAL, NETWORK_DEVNET].includes(options.network)) {
-            tenderdash.initialProtocolVersion ??= 16;
+            const legacy = Number(tenderdash.genesis?.consensus_params?.version?.app_version);
+            const legacyVersion = Number.isSafeInteger(legacy) && legacy > 0 ? legacy : undefined;
+            tenderdash.initialProtocolVersion ??= legacyVersion ?? 16;
           }
         }
 

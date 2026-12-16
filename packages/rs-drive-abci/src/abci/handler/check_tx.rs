@@ -33,7 +33,11 @@ where
 
     let platform_version = platform_state.current_platform_version()?;
 
-    let proto::RequestCheckTx { tx, r#type, .. } = request;
+    let proto::RequestCheckTx {
+        tx,
+        r#type,
+        witness: _,
+    } = request;
 
     let validation_result = platform.check_tx(
         tx.as_slice(),

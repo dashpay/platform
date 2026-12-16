@@ -4,6 +4,7 @@ import getMainnetConfigFactory from '../../../configs/defaults/getMainnetConfigF
 import getTestnetConfigFactory from '../../../configs/defaults/getTestnetConfigFactory.js';
 import getConfigFileMigrationsFactory from '../../../configs/getConfigFileMigrationsFactory.js';
 import migrateConfigFileFactory from '../../../src/config/configFile/migrateConfigFileFactory.js';
+import { DEFAULT_INITIAL_PROTOCOL_VERSION } from '../../../src/constants.js';
 import renderServiceTemplatesFactory from '../../../src/templates/renderServiceTemplatesFactory.js';
 import renderTemplateFactory from '../../../src/templates/renderTemplateFactory.js';
 import deriveTenderdashNodeId from '../../../src/tenderdash/deriveTenderdashNodeId.js';
@@ -15,11 +16,52 @@ describe('Tenderdash config template', () => {
 
   const genesisPath = 'platform/drive/tenderdash/genesis.json';
   const getBaseConfig = getBaseConfigFactory();
+  const legacyVersions = [
+    ['15', 15], ['0'], ['invalid'], ['-1'], ['1.5'], ['9007199254740992'],
+  ];
+
+  function devnetWithLegacyVersion(appVersion) {
+    const options = getBaseConfig().getStoredOptions();
+    options.network = 'devnet';
+    options.platform.drive.tenderdash.genesis.consensus_params.version = {
+      app_version: appVersion,
+    };
+    return options;
+  }
+
+  const version12 = Buffer.from('{"version":1,"initial_protocol_version":12}').toString('base64');
+  for (const [name, appState] of [['version 12', version12], ['empty', '']]) {
+    it(`should preserve the published devnet app_state (${name}) over node settings`, () => {
+      const config = getBaseConfig();
+      const options = devnetWithLegacyVersion('15');
+      options.platform.drive.tenderdash.initialProtocolVersion = 14;
+      options.platform.drive.tenderdash.genesis.app_state = appState;
+      config.setOptions(options);
+
+      expect(JSON.parse(render(config)[genesisPath])).to.deep.equal(
+        options.platform.drive.tenderdash.genesis,
+      );
+    });
+  }
+
+  for (const [legacy, expected = DEFAULT_INITIAL_PROTOCOL_VERSION] of legacyVersions) {
+    it(`should resolve legacy devnet app_version "${legacy}" when rendering genesis`, () => {
+      const config = getBaseConfig();
+      config.setOptions(devnetWithLegacyVersion(legacy));
+
+      const genesis = JSON.parse(render(config)[genesisPath]);
+      const state = JSON.parse(Buffer.from(genesis.app_state, 'base64').toString('utf8'));
+      expect(state.initial_protocol_version).to.equal(expected);
+    });
+  }
 
   for (const network of ['local', 'devnet']) {
     it(`should encode the configured initial protocol version in ${network} genesis`, () => {
       const config = getLocalConfigFactory(getBaseConfig)();
       config.set('network', network);
+      config.set('platform.drive.tenderdash.genesis', {
+        consensus_params: { version: { app_version: '15' } },
+      });
       config.set('platform.drive.tenderdash.initialProtocolVersion', 12);
 
       const genesis = JSON.parse(render(config)[genesisPath]);
@@ -56,15 +98,21 @@ describe('Tenderdash config template', () => {
     );
     delete configs.local.platform.drive.tenderdash.initialProtocolVersion;
     configs.devnet = { ...getBaseConfig().getStoredOptions(), network: 'devnet' };
-    configs.custom = local.getStoredOptions();
+    configs.custom = devnetWithLegacyVersion('15');
     configs.custom.platform.drive.tenderdash.initialProtocolVersion = 12;
+    for (const [legacy] of legacyVersions) {
+      configs[legacy] = devnetWithLegacyVersion(legacy);
+    }
 
     const { configs: migrated } = migrate({ configs }, '5.2.0-dev.3', '5.2.0-dev.4');
     for (const name of ['local', 'devnet']) {
-      expect(migrated[name].platform.drive.tenderdash.initialProtocolVersion)
-        .to.equal(local.get('platform.drive.tenderdash.initialProtocolVersion'));
+      expect(migrated[name].platform.drive.tenderdash.initialProtocolVersion).to.equal(16);
     }
     expect(migrated.custom.platform.drive.tenderdash.initialProtocolVersion).to.equal(12);
+    for (const [legacy, expected = 16] of legacyVersions) {
+      expect(migrated[legacy].platform.drive.tenderdash.initialProtocolVersion, legacy)
+        .to.equal(expected);
+    }
     for (const name of ['mainnet', 'testnet']) {
       expect(migrated[name].platform.drive.tenderdash).not.to.have.property('initialProtocolVersion');
     }
