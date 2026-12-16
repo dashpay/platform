@@ -1068,8 +1068,12 @@ pub enum PlatformWalletFFIResultCode {
     /// version 16 on), where a new identity no longer registers it. Refused
     /// on every way the wallet creates an identity (asset lock, Platform
     /// addresses, shielded pool, invitation claim), before anything was funded
-    /// or sent: not sent, not retryable as it is. The host registers the
-    /// identity without the pair. It asks before adding the pair
+    /// or sent: not sent, not retryable as it is. A create whose asset lock was
+    /// already funded (a resumed lock, or the network reached protocol version
+    /// 16 while the lock waited for its proof) is refused by the check made
+    /// again before submitting, and reports the lock's class instead:
+    /// `LockHeld` with the lock while it can still fund a registration. The
+    /// host registers the identity without the pair. It asks before adding the pair
     /// (`platform_wallet_new_identity_takes_classical_dashpay_keys`, or
     /// `NewIdentityKeysFFI::takes_classical_dashpay_keys`) and never infers
     /// it.
@@ -1091,7 +1095,8 @@ pub enum PlatformWalletFFIResultCode {
     ///
     /// Message: a STABLE JSON detail object,
     /// `{"identityId":"<base58>","keyIds":[<u32>,...]}` (the identity, and
-    /// the key ids of the update's keys it already holds).
+    /// the key ids of the update's proposed keys that conflict with keys it
+    /// holds, not necessarily ids it holds).
     ErrorIdentityUpdateKeysAlreadyHeld = 106,
 
     /// Maps `PlatformWalletError::P2pqkhAddressStorageUnsupported`: the call
