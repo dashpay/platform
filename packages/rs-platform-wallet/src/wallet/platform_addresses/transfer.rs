@@ -658,7 +658,7 @@ fn auto_select_candidate_addresses<S: Signer<PlatformAddress>>(
 
 /// Whether a transfer names a `P2pqkh` address before any input is selected for it: among the
 /// inputs the caller chose, or among `outputs`.
-fn names_a_p2pqkh_address(
+pub(super) fn names_a_p2pqkh_address(
     input_selection: &InputSelection,
     outputs: &BTreeMap<PlatformAddress, Credits>,
 ) -> bool {
