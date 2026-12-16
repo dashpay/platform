@@ -761,14 +761,14 @@ mod tests {
             .drive
             .methods
             .prove
-            .prove_multi_item_batch_state_transition = Some(1);
+            .prove_batch_state_transition = Some(1);
         assert!(matches!(
             Drive::state_transition_expects_merged_proof(&multi_item, &unknown_prover, latest),
             Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method,
                 received: 1,
                 ..
-            })) if method == "prove_multi_item_batch_state_transition"
+            })) if method == "prove_batch_state_transition"
         ));
     }
 }

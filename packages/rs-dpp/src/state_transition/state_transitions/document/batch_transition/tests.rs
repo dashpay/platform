@@ -59,7 +59,7 @@ mod batch_transition_tests {
     };
     use crate::state_transition::StateTransitionLike;
     use crate::state_transition::StateTransition;
-    use crate::ProtocolError;
+    use crate::{NonConsensusError, ProtocolError};
     use crate::data_contract::associated_token::token_distribution_key::TokenDistributionType;
     use async_trait::async_trait;
     use platform_value::{BinaryData, Identifier};
@@ -1520,7 +1520,7 @@ mod batch_transition_tests {
     }
 
     // -----------------------------------------------------------------------
-    // Multi-item signatures and wire checks
+    // Batch signatures and wire checks
     // -----------------------------------------------------------------------
 
     #[derive(Debug)]
@@ -1549,7 +1549,7 @@ mod batch_transition_tests {
         }
     }
 
-    async fn sign_multi_item_batch(
+    async fn sign_batch_from_transitions(
         items: Vec<BatchedTransition>,
         signer: &impl Signer<IdentityPublicKey>,
         key: &IdentityPublicKey,
@@ -1560,7 +1560,7 @@ mod batch_transition_tests {
         let requirement = None::<GetDataContractSecurityLevelRequirementFn>;
         match form {
             StateTransitionForm::Legacy => {
-                BatchTransition::new_multi_item_batch_transition(
+                let signed = BatchTransition::new_from_transitions(
                     items,
                     owner,
                     7,
@@ -1569,10 +1569,18 @@ mod batch_transition_tests {
                     requirement,
                     version,
                 )
-                .await
+                .await?;
+                assert_eq!(
+                    signed.signature().unwrap(),
+                    &signer
+                        .sign(key, &signed.signable_bytes().unwrap())
+                        .await
+                        .unwrap()
+                );
+                Ok(signed)
             }
             StateTransitionForm::Split => {
-                let raw = BatchTransition::new_multi_item_batch_transition_split(
+                let raw = BatchTransition::new_from_transitions_split(
                     items,
                     owner,
                     7,
@@ -1603,21 +1611,90 @@ mod batch_transition_tests {
     }
 
     #[tokio::test]
-    async fn should_reject_multi_item_batches_without_v1_serialization() {
+    async fn should_reject_batch_from_transitions_without_v1_serialization() {
         let version = PlatformVersion::get(1).unwrap();
         let key = critical_authentication_key(PlatformVersion::latest());
-        for form in [StateTransitionForm::Legacy, StateTransitionForm::Split] {
+        for (form, expected_method) in [
+            (
+                StateTransitionForm::Legacy,
+                "BatchTransition::new_from_transitions",
+            ),
+            (
+                StateTransitionForm::Split,
+                "BatchTransition::new_from_transitions_split",
+            ),
+        ] {
             let items = vec![
                 wire_token(make_token_transfer_transition(1), 0xaa),
                 wire_token(make_token_transfer_transition(2), 0xaa),
             ];
-            let error = sign_multi_item_batch(items, &TestSigner, &key, form, version)
+            let error = sign_batch_from_transitions(items, &TestSigner, &key, form, version)
                 .await
                 .unwrap_err();
             assert!(matches!(
                 error,
-                ProtocolError::UnknownVersionMismatch { received: 0, known_versions, .. }
-                    if known_versions == [1]
+                ProtocolError::UnknownVersionMismatch { received: 0, known_versions, method }
+                    if known_versions == [1] && method == expected_method
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn should_reject_an_empty_batch_from_transitions() {
+        let key = critical_authentication_key(PlatformVersion::latest());
+        for (form, version) in [
+            (StateTransitionForm::Legacy, PlatformVersion::latest()),
+            (StateTransitionForm::Split, &TEST_PLATFORM_V8),
+        ] {
+            let error = sign_batch_from_transitions(vec![], &TestSigner, &key, form, version)
+                .await
+                .unwrap_err();
+            assert!(matches!(
+                error,
+                ProtocolError::NonConsensusError(NonConsensusError::StateTransitionCreationError(message))
+                    if message == "a batch requires at least one transition"
+            ));
+        }
+    }
+
+    fn batch_signer(purpose: Purpose) -> (IdentityPublicKey, BatchSigner) {
+        let (key, secret) = IdentityPublicKey::random_key_with_known_attributes(
+            17,
+            &mut rand::rngs::StdRng::seed_from_u64(43),
+            purpose,
+            SecurityLevel::CRITICAL,
+            KeyType::ECDSA_SECP256K1,
+            None,
+            PlatformVersion::latest(),
+        )
+        .unwrap();
+        (key, BatchSigner(secret))
+    }
+
+    #[tokio::test]
+    async fn should_accept_a_transfer_key_for_one_token_transfer_but_reject_it_for_two() {
+        let (key, signer) = batch_signer(Purpose::TRANSFER);
+        for (form, version) in [
+            (StateTransitionForm::Legacy, PlatformVersion::latest()),
+            (StateTransitionForm::Split, &TEST_PLATFORM_V8),
+        ] {
+            let mut items = vec![wire_token(make_token_transfer_transition(1), 0xaa)];
+            let signed = sign_batch_from_transitions(items.clone(), &signer, &key, form, version)
+                .await
+                .unwrap();
+            let StateTransition::Batch(BatchTransition::V1(batch)) = &signed else {
+                panic!("expected a V1 batch")
+            };
+            assert_eq!(batch.transitions, items);
+            assert_eq!(batch.signature_public_key_id, key.id());
+
+            items.push(wire_token(make_token_transfer_transition(2), 0xaa));
+            let error = sign_batch_from_transitions(items, &signer, &key, form, version)
+                .await
+                .unwrap_err();
+            assert!(matches!(
+                error,
+                ProtocolError::WrongPublicKeyPurposeError(_)
             ));
         }
     }
@@ -1626,17 +1703,7 @@ mod batch_transition_tests {
     async fn should_sign_the_whole_batch_in_the_chosen_form_with_one_eligible_key() {
         let version = PlatformVersion::latest();
         let owner = Identifier::new([2; 32]);
-        let (key, secret) = IdentityPublicKey::random_key_with_known_attributes(
-            17,
-            &mut rand::rngs::StdRng::seed_from_u64(43),
-            Purpose::AUTHENTICATION,
-            SecurityLevel::CRITICAL,
-            KeyType::ECDSA_SECP256K1,
-            None,
-            version,
-        )
-        .unwrap();
-        let signer = BatchSigner(secret);
+        let (key, signer) = batch_signer(Purpose::AUTHENTICATION);
         let items = vec![
             make_delete_transition(1).into(),
             wire_token(make_token_transfer_transition(2), 0xaa),
@@ -1649,7 +1716,7 @@ mod batch_transition_tests {
                 critical_transfer_key(version),
                 high_authentication_key(version),
             ] {
-                let error = sign_multi_item_batch(items.clone(), &signer, &bad_key, form, pv)
+                let error = sign_batch_from_transitions(items.clone(), &signer, &bad_key, form, pv)
                     .await
                     .unwrap_err();
                 assert!(matches!(
@@ -1658,7 +1725,7 @@ mod batch_transition_tests {
                         | ProtocolError::InvalidSignaturePublicKeySecurityLevelError(_)
                 ));
             }
-            let signed = sign_multi_item_batch(items.clone(), &signer, &key, form, pv)
+            let signed = sign_batch_from_transitions(items.clone(), &signer, &key, form, pv)
                 .await
                 .unwrap();
             let StateTransition::Batch(BatchTransition::V1(batch)) = &signed else {
@@ -1668,15 +1735,6 @@ mod batch_transition_tests {
             assert_eq!(batch.signature_public_key_id, 17);
             assert_eq!(batch.user_fee_increase, 7);
             assert_eq!(batch.owner_id, owner);
-            if form == StateTransitionForm::Legacy {
-                assert_eq!(
-                    batch.signature,
-                    signer
-                        .sign(&key, &signed.signable_bytes().unwrap())
-                        .await
-                        .unwrap()
-                );
-            }
         }
     }
 
@@ -1693,7 +1751,7 @@ mod batch_transition_tests {
             (SecurityLevel::HIGH, true),
             (SecurityLevel::CRITICAL, false),
         ] {
-            let result = BatchTransition::new_multi_item_batch_transition(
+            let result = BatchTransition::new_from_transitions(
                 items.clone(),
                 Identifier::new([2; 32]),
                 0,

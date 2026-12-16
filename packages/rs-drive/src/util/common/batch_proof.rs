@@ -67,12 +67,12 @@ pub(crate) fn merged_batch<'a>(
         .drive
         .methods
         .prove
-        .prove_multi_item_batch_state_transition
+        .prove_batch_state_transition
     {
         None => Ok(None),
         Some(0) => Ok(Some(batch)),
         Some(received) => Err(Error::Drive(DriveError::UnknownVersionMismatch {
-            method: "prove_multi_item_batch_state_transition".into(),
+            method: "prove_batch_state_transition".into(),
             known_versions: vec![0],
             received,
         })),

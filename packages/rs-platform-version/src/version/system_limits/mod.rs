@@ -354,7 +354,7 @@ pub struct SystemLimits {
     /// first and make them pass.
     pub max_transitions_in_documents_batch: u16,
     /// Maximum paid multi-item batch rewinds per block, read by
-    /// `process_multi_item_batch` when set to `Some(0)`.
+    /// `process_batch` when set to `Some(0)`.
     pub max_paid_rewinds_per_block: Option<u16>,
     /// Maximum distinct terminal keys of a merged batch proof, including the signer.
     pub max_batch_proof_keys: u16,

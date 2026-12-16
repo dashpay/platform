@@ -994,7 +994,7 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       must increase in wire order per contract across documents and tokens. At most one
 ///       shielded bundle is allowed, including document payments. History erasure must
 ///       stand alone and a token mint must name its recipient.
-///     - The network cap remains one item and `process_multi_item_batch` is `None`.
+///     - The network cap remains one item and `process_batch` is `None`.
 ///       The limit of four paid rewinds per block is therefore unused.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,

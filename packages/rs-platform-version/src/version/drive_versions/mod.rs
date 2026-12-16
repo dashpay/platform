@@ -131,7 +131,7 @@ pub struct DriveProveMethodVersions {
     /// unmapped one with `UnknownVersionMismatch`.
     pub prove_state_transition: FeatureVersion,
     /// Merged final-state proof for a V1 batch when the item limit exceeds one.
-    pub prove_multi_item_batch_state_transition: OptionalFeatureVersion,
+    pub prove_batch_state_transition: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
