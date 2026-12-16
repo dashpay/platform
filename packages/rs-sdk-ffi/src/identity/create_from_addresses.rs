@@ -335,6 +335,7 @@ pub unsafe extern "C" fn dash_sdk_identity_create_from_addresses_result_free(
 mod tests {
     use super::*;
     use crate::error::dash_sdk_error_free;
+    use crate::signer::VTableSigner;
     use crate::test_utils::test_utils::{
         create_counting_signer, create_identity_with_classical_master_key,
         create_mock_sdk_handle_on_network, destroy_mock_sdk_handle,
@@ -366,7 +367,7 @@ mod tests {
                 &input,
                 1,
                 std::ptr::null(),
-                &*signer as *const crate::signer::VTableSigner as *const SignerHandle,
+                &*signer as *const VTableSigner as *const SignerHandle,
                 std::ptr::null(),
             )
         };

@@ -766,7 +766,7 @@ mod tests {
     /// consensus code of Platform's; a network version that could not be proved reads as the
     /// failure that stopped the proof.
     #[test]
-    fn identity_key_refusals_read_as_bad_input_before_sending() {
+    fn should_report_identity_key_refusals_as_bad_input_before_sending() {
         let status = identity_keys_refusal(IdentityCreateKeysError::NotActive {
             active_from: 16,
             network: 15,

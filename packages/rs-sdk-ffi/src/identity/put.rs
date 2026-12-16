@@ -371,6 +371,7 @@ pub unsafe extern "C" fn dash_sdk_identity_put_to_platform_with_chain_lock_and_w
 mod tests {
     use super::*;
     use crate::error::dash_sdk_error_free;
+    use crate::signer::VTableSigner;
     use crate::test_utils::test_utils::{
         create_counting_signer, create_identity_with_classical_master_key,
         create_mock_sdk_handle_on_network, destroy_mock_sdk_handle,
@@ -468,7 +469,7 @@ mod tests {
             put_with_each_proof(
                 sdk,
                 &*identity as *const Identity as *const IdentityHandle,
-                &*signer as *const crate::signer::VTableSigner as *const SignerHandle,
+                &*signer as *const VTableSigner as *const SignerHandle,
             )
         };
         for (code, consensus_code, message) in outcomes {
@@ -500,7 +501,7 @@ mod tests {
             put_with_each_proof(
                 sdk,
                 &*identity as *const Identity as *const IdentityHandle,
-                &*signer as *const crate::signer::VTableSigner as *const SignerHandle,
+                &*signer as *const VTableSigner as *const SignerHandle,
             )
         };
         for (code, _, message) in outcomes {
