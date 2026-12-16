@@ -46,7 +46,7 @@ pub(in crate::execution::validation::state_transition) mod batch_shielded_bundle
 #[cfg(test)]
 mod shielded_bundle_tests;
 #[cfg(test)]
-mod split_authorization_tests;
+pub(in crate::execution::validation::state_transition) mod split_authorization_tests;
 #[cfg(test)]
 mod split_shielded_bundle_tests;
 #[cfg(test)]
@@ -56,7 +56,7 @@ pub(crate) use address_input_declaration::declared_verification_operations;
 pub use address_input_declaration::AddressInputDeclaration;
 pub use address_witness::AddressWitnessAuthorization;
 pub use asset_lock_signature::{AssetLockSignatureAuthorization, AssetLockSigningMessage};
-pub(crate) use batch_shielded_bundle::BatchMemberAuthorization;
+pub(crate) use batch_shielded_bundle::{batch_value_balance, BatchMemberAuthorization};
 pub use batch_shielded_bundle::{BatchBundleToCheck, BatchShieldedBundleAuthorization};
 pub(crate) use dpp::state_transition::split_form::StateTransitionForm as TransitionForm;
 pub(crate) use execution_input::ExecutionInput;

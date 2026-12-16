@@ -1,4 +1,6 @@
-use super::batch_shielded_bundle::{batch_bundles, group_actions_digests};
+use super::batch_shielded_bundle::{
+    group_actions_digests, has_batch_bundles, split_group_actions_digests,
+};
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::validation::state_transition::authorization::address_input_declaration::address_input_declarations_of_legacy_form;
@@ -24,6 +26,7 @@ use dpp::state_transition::split_form::SplitStateTransitionV0;
 use dpp::state_transition::StateTransition;
 use dpp::util::hash::hash_double;
 use dpp::version::PlatformVersion;
+use dpp::ProtocolError;
 use std::collections::BTreeMap;
 
 /// A state transition as the execution step reads it: without the bytes that only authorize
@@ -42,7 +45,7 @@ use std::collections::BTreeMap;
 /// shape of its witness, a proof of zero bytes as long as its proof and zero signatures.
 /// Everything else the transition carries is here, including the id of the signing key, the
 /// public keys a witness asks to have stored, and every action, anchor and amount of a bundle.
-/// A group mint or burn also keeps the digest of its signed actions.
+/// A group mint or burn also keeps the digest its action id commits to.
 ///
 /// For a shield from asset lock it also holds the hash of the signable bytes of the transition
 /// as they are signed. They hold the witness of the transition's bundle, so execution cannot
@@ -157,21 +160,20 @@ impl ExecutionInput {
     }
 
     /// Build the same execution input from a complete or pruned decoded transaction.
-    /// An inactive form or a kind without split execution is a coded, unpaid consensus
-    /// refusal. Return it without an execution event, never as an internal error.
+    /// Return coded refusals in `ProtocolError::ConsensusError` without an execution
+    /// event. Other protocol errors indicate an internal failure.
     pub(crate) fn from_split_form(
         split: &SplitStateTransitionV0,
         platform_version: &PlatformVersion,
-    ) -> Result<Self, ConsensusError> {
+    ) -> Result<Self, ProtocolError> {
         let unsupported = || {
-            UnsupportedFeatureError::new(
+            ConsensusError::from(UnsupportedFeatureError::new(
                 format!(
                     "split execution of {:?}",
                     split.transition.state_transition_type()
                 ),
                 platform_version.protocol_version,
-            )
-            .into()
+            ))
         };
         if platform_version
             .dpp
@@ -179,17 +181,15 @@ impl ExecutionInput {
             .split_form
             .is_none()
         {
-            return Err(unsupported());
+            return Err(unsupported().into());
         }
         let mut state_transition = split.transition.clone();
         let mut signable_bytes_hash = None;
         match &mut state_transition {
-            StateTransition::Batch(batch) if !batch_bundles(batch).is_empty() => {
-                return Err(unsupported())
-            }
             StateTransition::IdentityCreate(_)
             | StateTransition::IdentityTopUp(_)
-            | StateTransition::AddressFundingFromAssetLock(_) => {
+            | StateTransition::AddressFundingFromAssetLock(_)
+            | StateTransition::ShieldFromAssetLock(_) => {
                 signable_bytes_hash = Some(Bytes32::new(hash_double(&split.signed_part)));
                 if let StateTransition::IdentityCreate(create) = &mut state_transition {
                     remove_proofs_of_possession(create.public_keys_mut());
@@ -207,6 +207,7 @@ impl ExecutionInput {
             | StateTransition::IdentityCreditTransfer(_)
             | StateTransition::MasternodeVote(_)
             | StateTransition::IdentityCreditTransferToAddresses(_)
+            | StateTransition::ShieldFromIdentity(_)
             | StateTransition::IdentityKeyLimitsUpdate(_)
             | StateTransition::ContractUserModeration(_)
             | StateTransition::ContractFeeClaim(_) => {
@@ -228,19 +229,17 @@ impl ExecutionInput {
             }
             StateTransition::IdentityTopUpFromAddresses(_)
             | StateTransition::AddressFundsTransfer(_)
-            | StateTransition::AddressCreditWithdrawal(_) => {}
-            StateTransition::Shield(_)
-            | StateTransition::ShieldFromAssetLock(_)
-            | StateTransition::ShieldFromIdentity(_) => return Err(unsupported()),
+            | StateTransition::AddressCreditWithdrawal(_)
+            | StateTransition::Shield(_) => {}
         }
         let address_input_declarations: Vec<_> = split
             .address_slots()
             .map(AddressInputDeclaration::of_split_slot)
             .collect();
         let mismatch = || {
-            InvalidStateTransitionSignatureError::new(
+            ConsensusError::from(InvalidStateTransitionSignatureError::new(
                 "split address declarations do not match inputs".to_string(),
-            )
+            ))
         };
         if address_input_declarations.len() != state_transition.inputs().map_or(0, BTreeMap::len)
             || address_input_declarations.len() != state_transition.address_witnesses().len()
@@ -258,6 +257,10 @@ impl ExecutionInput {
             .map_err(|_| mismatch())?;
         }
         clear_split_bundle_witnesses(&mut state_transition);
+        let group_actions_digests = match &state_transition {
+            StateTransition::Batch(batch) => split_group_actions_digests(batch, platform_version)?,
+            _ => BTreeMap::new(),
+        };
         Ok(Self {
             form: TransitionForm::Split,
             state_transition,
@@ -265,7 +268,7 @@ impl ExecutionInput {
             split_signed_part: Some(split.signed_part.clone()),
             signable_bytes_hash,
             split_transaction_len: Some(split.transaction_len()),
-            group_actions_digests: BTreeMap::new(),
+            group_actions_digests,
         })
     }
 
@@ -296,6 +299,11 @@ impl ExecutionInput {
         }
     }
 
+    pub(crate) fn has_split_batch_bundles(&self) -> bool {
+        self.form == TransitionForm::Split
+            && matches!(&self.state_transition, StateTransition::Batch(batch) if has_batch_bundles(batch))
+    }
+
     pub(crate) fn form(&self) -> TransitionForm {
         self.form
     }
@@ -305,8 +313,8 @@ impl ExecutionInput {
         &self.state_transition
     }
 
-    /// Legacy group mints and burns commit to the spend signatures in the action id and
-    /// stored event. Only those members have a digest, keyed by their position in the batch.
+    /// Group action ids and events use the signed actions in legacy batches and the
+    /// Orchard commitment in split batches. Keys are positions in the original batch.
     pub(crate) fn group_actions_digests(&self) -> &BTreeMap<usize, [u8; 32]> {
         &self.group_actions_digests
     }

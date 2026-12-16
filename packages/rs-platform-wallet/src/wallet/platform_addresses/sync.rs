@@ -2,7 +2,7 @@ use crate::changeset::Merge;
 use crate::wallet::{PlatformAddressTag, PlatformAddressWallet};
 use crate::WalletResult;
 
-use super::p2pqkh::book::P2pqkhPass;
+use super::p2pqkh::book::{P2pqkhAddressBook, P2pqkhPass};
 use super::p2pqkh::scan::{config_for, split, ScanProvider, ScanTag};
 use super::provider::PlatformPaymentAddressProvider;
 use crate::{PlatformAddressBalanceEntry, PlatformAddressChangeSet, PlatformWalletError};
@@ -81,8 +81,15 @@ impl PlatformAddressWallet {
     /// Sync platform address balances across every platform payment
     /// account on the wallet in a single trunk/branch/compact scan.
     ///
-    /// The pass covers the wallet's `P2pqkh` addresses too: the ones it holds when the pass begins.
-    /// What it learns of them is recorded in their address book when the pass ends
+    /// The pass covers the wallet's `P2pqkh` addresses too: the ones it holds when the pass begins,
+    /// on a network that has the address type. The network's protocol version alone decides that,
+    /// not [`p2pqkh_addresses_active`](Self::p2pqkh_addresses_active), which is `false` for an SDK
+    /// pinned below the version too. While the network does not have the type the pass is the one
+    /// of a wallet without such addresses, and the first pass after it does scans the tree for
+    /// them. A wallet that holds any asks the network's protocol version before a pass when
+    /// nothing shows it yet, and the pass fails when that question does.
+    ///
+    /// What the pass learns of them is recorded in their address book when the pass ends
     /// ([`p2pqkh_addresses`](Self::p2pqkh_addresses)), and stored in the same write as the `P2pkh`
     /// rows and the cursor. The result returned here lists `P2pkh` addresses only. Its cursor is
     /// the one cursor of the pass, so `new_sync_timestamp` can be zero (the next pass has to scan
@@ -139,6 +146,24 @@ impl PlatformAddressWallet {
         )
             -> Result<AddressSyncResult<ScanTag, PlatformAddress>, dash_sdk::Error>,
     ) -> WalletResult<AddressSyncResult<PlatformAddressTag, PlatformP2PKHAddress>> {
+        // The wallet's `P2pqkh` addresses join the pass only on a network that
+        // has the address type (`p2pqkh_addresses_on_network`). Until then
+        // they are dormant, and the pass is the one a wallet without them
+        // makes: a node of such a network refuses a query that names one.
+        // It is the network's version that decides, not what this SDK can
+        // build: an SDK pinned below the version still reads what the
+        // network holds at its addresses. Asked before the provider lock is
+        // taken, as it may ask the network, and only of a wallet that holds
+        // such an address, so a wallet without any asks nothing more than it
+        // did. A question that fails fails the pass: it is not taken as a
+        // network without the type.
+        //
+        // A book that was empty here stays out of the pass as well: an
+        // address derived between this and the copy below was not asked
+        // about, and the next pass asks.
+        let holds_p2pqkh_addresses = !self.p2pqkh_book().is_empty();
+        let p2pqkh_joins = holds_p2pqkh_addresses && self.p2pqkh_addresses_on_network().await?;
+
         let mut guard = self.provider.write().await;
         let provider = guard.as_mut().ok_or_else(|| {
             PlatformWalletError::AddressSync(
@@ -154,13 +179,30 @@ impl PlatformAddressWallet {
                 .map(|(tag, _p2pkh, funds)| (tag, funds))
                 .collect();
 
-        let p2pqkh = self.p2pqkh_book().clone();
-        let began_at = p2pqkh.brought_in();
+        // The generation is read under the guard the copy is made under, so a state that comes
+        // into the book after the copy is one the pass is known not to have covered.
+        let (p2pqkh, began_at) = {
+            let book = self.p2pqkh_book();
+            let began_at = book.brought_in();
+            let joining = if p2pqkh_joins {
+                book.clone()
+            } else {
+                P2pqkhAddressBook::default()
+            };
+            (joining, began_at)
+        };
         let config = config_for(config, &p2pqkh, provider.last_sync_height());
         let mut both = ScanProvider::new(provider, p2pqkh);
         let result = pass(&mut both, config, last_sync_timestamp).await?;
         let (result, mut p2pqkh) = split(result);
         p2pqkh.began_at = began_at;
+        // A pass that left the wallet's `P2pqkh` addresses out learned nothing
+        // of them, so it does not leave their states current up to its
+        // cursor (`P2pqkhAddressBook::is_current_up_to`): the first pass
+        // they join scans the tree for them.
+        if !p2pqkh_joins {
+            p2pqkh.complete = false;
+        }
 
         self.finish_pass(provider, &before, &result, &p2pqkh)
             .await?;
