@@ -715,7 +715,7 @@ mod tests {
         let cases = [
             (
                 serde_json::json!({
-                    "code": -32006,
+                    "code": -32010,
                     "message": "Tx from the same sender already exists in mempool",
                     "data": "tx from the same sender already exists in mempool: sender \"id:1\", pending tx DEADBEEF",
                 }),
