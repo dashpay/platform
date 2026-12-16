@@ -1,5 +1,8 @@
+use super::identity_create_key_admission_tests::deprecated_address;
 use super::*;
-use crate::{test_support::prelude::*, wallet::shielded::store::InMemoryShieldedStore};
+use crate::{
+    test_support::prelude::*, wallet::shielded::store::InMemoryShieldedStore, PaymentDelivery,
+};
 use dpp::shielded::compute_minimum_shielded_fee;
 use grovedb_commitment_tree::ProvingKey;
 
@@ -56,6 +59,72 @@ async fn should_refuse_an_unshield_to_an_address_type_its_version_lacks_before_s
     assert_matches!(&error, PlatformWalletError::ShieldedBuildError(message)
             if message.contains("protocol version 15 does not have"));
     assert_eq!(unspent(&store).await, 0);
+}
+
+async fn unshield_at(
+    version: u32,
+    store: &Arc<RwLock<InMemoryShieldedStore>>,
+    to_address: &PlatformAddress,
+) -> PlatformWalletError {
+    let sdk = Arc::new(
+        dash_sdk::SdkBuilder::new_mock()
+            .with_version(PlatformVersion::get(version).unwrap())
+            .build()
+            .unwrap(),
+    );
+    unshield_with_plan(
+        &sdk,
+        store,
+        &RecordedAnchorCache::new(),
+        None,
+        WALLET_ID,
+        &fixtures::orchard_keys(&[0x42; 32], 0),
+        0,
+        to_address,
+        NOTE,
+        &UnreachableProver,
+        None,
+    )
+    .await
+    .unwrap_err()
+}
+
+#[tokio::test]
+async fn should_refuse_an_unshield_to_a_deprecated_address_before_reserving_notes() {
+    let latest = PlatformVersion::latest().protocol_version;
+    for address in [
+        PlatformAddress::P2pkh([9; 20]),
+        PlatformAddress::P2sh([9; 20]),
+    ] {
+        // No note to select: a refusal made after the selection would name the missing funds.
+        let store = store_with(&[]).await;
+
+        let refused = unshield_at(latest, &store, &address).await;
+
+        assert_eq!(deprecated_address(&refused), Some(&address), "{refused:?}");
+        assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+    }
+}
+
+#[tokio::test]
+async fn should_let_an_unshield_past_the_address_check_to_a_type_its_version_credits() {
+    let latest = PlatformVersion::latest().protocol_version;
+    for (version, address) in [
+        (15, PlatformAddress::P2pkh([9; 20])),
+        (15, PlatformAddress::P2sh([9; 20])),
+        (latest, PlatformAddress::P2pqkh([9; 32])),
+    ] {
+        let store = store_with(&[]).await;
+
+        let error = unshield_at(version, &store, &address).await;
+
+        assert_matches!(
+            &error,
+            PlatformWalletError::ShieldedNoUnspentNotes
+                | PlatformWalletError::ShieldedInsufficientBalance { .. },
+            "{address} at {version} reaches the note selection"
+        );
+    }
 }
 
 async fn store_with(notes: &[ShieldedNote]) -> Arc<RwLock<InMemoryShieldedStore>> {

@@ -160,6 +160,15 @@ where
         if let Payout::Unshield(address) = &payout {
             check_unshield_output_address(address, platform_version)
                 .map_err(PlatformWalletError::shielded_build)?;
+            // If the anchor fetch reveals a different network version, ensure_version_unchanged
+            // rejects the spend before proving it, so this check needs no extra query.
+            refuse_uncreditable_address(
+                address,
+                StateTransitionType::Unshield,
+                platform_version,
+                platform_version.protocol_version,
+            )
+            .await?;
         }
         let (notes, total_input, exact_fee, reservation) = reserve_unspent_notes(
             sdk,

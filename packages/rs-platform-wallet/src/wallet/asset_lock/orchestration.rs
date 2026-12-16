@@ -360,7 +360,7 @@ where
     })
 }
 
-async fn refuse_uncreditable_addresses<Fut>(
+pub(crate) async fn refuse_uncreditable_addresses<Fut>(
     credited: &[&PlatformAddress],
     transition_type: StateTransitionType,
     sdk_version: &PlatformVersion,
