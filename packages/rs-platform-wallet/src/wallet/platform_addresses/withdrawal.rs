@@ -21,7 +21,7 @@ use dpp::withdrawal::{
 };
 
 use super::transfer::{
-    candidates_by_witness_kind, counts_per_kind, names_a_p2pqkh_address, AutoSelectCandidates,
+    candidates_by_witness_kind, counts_per_kind, names_a_p2pqkh_input, AutoSelectCandidates,
 };
 use super::{address_lookup_batches, checked_sum_credits, saturating_sum_credits, InputSelection};
 use crate::error::promote_address_nonce_error_or_sdk;
@@ -115,7 +115,7 @@ impl PlatformAddressWallet {
 
         // Refused before anything is asked, as in a transfer: a node of a network without the
         // address type refuses even the nonce lookup of such an input.
-        if names_a_p2pqkh_address(&input_selection, &BTreeMap::new()) {
+        if names_a_p2pqkh_input(&input_selection) {
             self.require_p2pqkh_addresses_active(
                 "the withdrawal names a P2PQKH address and was not built",
             )

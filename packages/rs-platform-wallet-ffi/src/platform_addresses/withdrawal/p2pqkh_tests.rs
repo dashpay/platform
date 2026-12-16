@@ -1,6 +1,7 @@
 //! Withdrawals that spend the wallet's own `P2pqkh` addresses, and their preflights.
 
 use super::*;
+use crate::runtime::PANIC_ON_NEXT_USE;
 use crate::test_fixtures::{
     expect_balances, message, noop_persister, p2pqkh_storing_persister, wallet_over,
     CountingResolver, HostSigner,
@@ -10,6 +11,7 @@ use dpp::fee::Credits;
 use dpp::state_transition::address_credit_withdrawal_transition::AddressCreditWithdrawalTransition;
 use dpp::version::PlatformVersion;
 use platform_wallet::test_support::TEST_PLATFORM_WALLET_MNEMONIC;
+use platform_wallet::wallet::platform_addresses::PlatformAddressWallet;
 use std::ffi::CString;
 
 const FUNDED: Credits = 50_000_000_000;
@@ -620,4 +622,80 @@ fn should_leave_the_preflight_untouched_when_the_call_cannot_be_made() {
         PlatformWalletFFIResultCode::ErrorWalletOperation
     );
     unsafe { rs_sdk_ffi::dash_sdk_signer_destroy(signer) };
+}
+
+/// A panic in the planner comes back as a failed read that leaves `out` as it was, instead of
+/// crossing the C ABI.
+#[test]
+fn should_report_a_panic_in_a_preflight_as_a_failed_read() {
+    let wallet = wallet_over(sdk_at(SINCE), p2pqkh_storing_persister());
+    let handle = PLATFORM_ADDRESS_WALLET_STORAGE.insert(wallet);
+    let host = HostSigner::default();
+    let signer = host.handle();
+    let mut everything = WithdrawalPreflightFFI {
+        can_withdraw: true,
+        net_withdrawable: 3,
+        estimated_fee: 4,
+    };
+    let mut amount = WithdrawalAmountPreflightFFI {
+        can_withdraw: true,
+        amount: 5,
+        estimated_fee: 6,
+        input_count: 7,
+        min_withdrawable: 8,
+        max_withdrawable: 9,
+    };
+    let results = unsafe {
+        PANIC_ON_NEXT_USE.with(|panic| panic.set(true));
+        let first = platform_address_wallet_preflight_withdrawal_with_p2pqkh(
+            handle,
+            0,
+            CORE_FEE_PER_BYTE,
+            signer,
+            &mut everything,
+        );
+        PANIC_ON_NEXT_USE.with(|panic| panic.set(true));
+        let second = platform_address_wallet_preflight_withdrawal_amount_with_p2pqkh(
+            handle,
+            0,
+            FUNDED,
+            CORE_FEE_PER_BYTE,
+            signer,
+            &mut amount,
+        );
+        [first, second]
+    };
+    PLATFORM_ADDRESS_WALLET_STORAGE.remove(handle);
+    unsafe { rs_sdk_ffi::dash_sdk_signer_destroy(signer) };
+    for result in &results {
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorWalletOperation
+        );
+        let message = message(result);
+        assert!(message.contains("Nothing was signed or sent"), "{message}");
+    }
+    assert!(everything.can_withdraw && amount.can_withdraw);
+    assert_eq!(
+        (everything.net_withdrawable, everything.estimated_fee),
+        (3, 4)
+    );
+    assert_eq!((amount.amount, amount.input_count), (5, 7));
+}
+
+/// A panic in a withdrawal may have come after the broadcast, and the code says so.
+#[test]
+fn should_report_a_panic_in_a_withdrawal_as_possibly_sent() {
+    let wallet = wallet_over(sdk_at(SINCE), p2pqkh_storing_persister());
+    let host = HostSigner::default();
+    let resolver = CountingResolver::new(Some(TEST_PLATFORM_WALLET_MNEMONIC));
+    for take in [Take::Everything, Take::Amount(FUNDED)] {
+        PANIC_ON_NEXT_USE.with(|panic| panic.set(true));
+        let result = withdraw(&wallet, take, &host, &resolver);
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed
+        );
+    }
+    assert!(host.asked().is_empty());
 }

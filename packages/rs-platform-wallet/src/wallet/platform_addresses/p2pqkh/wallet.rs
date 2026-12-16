@@ -813,6 +813,7 @@ impl PlatformAddressWallet {
             held: self
                 .p2pqkh_book()
                 .records()
+                .filter(|record| record.slot.branch.account_index == account_index)
                 .map(|record| record.address())
                 .collect(),
             other,
