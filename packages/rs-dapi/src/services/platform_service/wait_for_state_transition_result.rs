@@ -3,6 +3,7 @@ use super::get_blocks::held_block_results;
 use super::run_holding_permit;
 use crate::clients::drive_client::DriveChannel;
 use crate::clients::tenderdash_client::{BlockBatchEntry, TxResponse, is_missing_from_index};
+use crate::clients::tenderdash_websocket::TransactionBytes;
 use crate::clients::{TransactionEvent, TransactionResult};
 use crate::error::{DAPIResult, DapiError};
 use crate::server::grpc::IngressDeadline;
@@ -39,6 +40,7 @@ use dpp::util::hash::hash_single;
 use drive_proof_verifier::block_proof::transaction_hash;
 use drive_proof_verifier::state_transition_may_have_merged_proof;
 use std::collections::hash_map::RandomState;
+use std::fmt::Display;
 use std::hash::{BuildHasher, Hasher};
 use std::mem;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -312,12 +314,7 @@ impl PlatformServiceImpl {
         let (mut response, code) = match event.result {
             TransactionResult::Success => {
                 let answer = self
-                    .build_success_response(
-                        event.tx.filter(|bytes| !bytes.is_empty()),
-                        options,
-                        height,
-                        Some(deadline),
-                    )
+                    .build_success_response(event.tx, options, height, Some(deadline))
                     .await?;
                 (answer, 0)
             }
@@ -404,13 +401,10 @@ impl PlatformServiceImpl {
         }
     }
 
-    /// Complete a successful wait: with `prove`, the proof of the transition's
-    /// execution (which carries the owner's balance for an owned, fee-paying
-    /// transition from protocol version 14); else with `request_user_balance`,
-    /// the balance of the identity that owns the transition read from Drive
-    /// unverified, and only from a state at or past `executed_at_height`, the
-    /// block that executed the transition (a read behind it answers with its
-    /// metadata and no balance).
+    /// With `prove`, return the state proof. For a merged batch this shows
+    /// affected state, and the separate receipt establishes execution.
+    /// Otherwise an optional unverified balance comes from Drive at or after
+    /// `executed_at_height`. A lagging read returns only its metadata.
     ///
     /// When `prove` is set, this never returns an empty result:
     /// - On V1, missing or undecodable transaction bytes and prover refusals or
@@ -422,17 +416,23 @@ impl PlatformServiceImpl {
     ///   node instead of treating them as terminal consensus refusals.
     async fn build_success_response(
         &self,
-        tx_bytes: Option<Vec<u8>>,
+        tx_bytes: TransactionBytes,
         options: WaitOptions,
         executed_at_height: u64,
         deadline: Option<Instant>,
     ) -> Result<Response<WaitForStateTransitionResultResponse>, DapiError> {
         if options.prove {
-            let Some(tx_bytes) = tx_bytes else {
-                debug!(
-                    "Transaction executed, but Tenderdash returned no transaction bytes to build a proof"
-                );
-                return missing_tx_bytes_outcome(options.version);
+            let tx_bytes = match tx_bytes {
+                TransactionBytes::Present(bytes) if !bytes.is_empty() => bytes,
+                TransactionBytes::Present(_) | TransactionBytes::Missing => {
+                    debug!(
+                        "Transaction executed, but Tenderdash returned no transaction bytes to build a proof"
+                    );
+                    return missing_tx_bytes_outcome(options.version);
+                }
+                TransactionBytes::InvalidBase64(error) => {
+                    return undecodable_tx_bytes_outcome(&error, options.version);
+                }
             };
 
             let is_multi_item = match classify_multi_item_batch(&tx_bytes) {
@@ -486,7 +486,7 @@ impl PlatformServiceImpl {
         }
 
         if options.request_user_balance
-            && let Some(tx_bytes) = tx_bytes
+            && let TransactionBytes::Present(tx_bytes) = tx_bytes
             && let Some(owner_id) = transition_owner_id(&tx_bytes)
             && let Some((owner_balance, metadata)) =
                 self.fetch_identity_balance_unproved(owner_id).await
@@ -755,7 +755,7 @@ fn missing_tx_bytes_outcome(
 }
 
 fn undecodable_tx_bytes_outcome(
-    error: &dpp::ProtocolError,
+    error: &dyn Display,
     version: WaitResponseVersion,
 ) -> Result<Response<WaitForStateTransitionResultResponse>, DapiError> {
     let message = format!(
@@ -955,26 +955,20 @@ fn empty_unproved_wait_response(
 /// Convert a transaction lookup into the same input as a subscription event.
 fn indexed_event(tx: TxResponse) -> TransactionEvent {
     let result = tx.tx_result;
-    let (result, bytes) = if result.code == 0 {
-        (
-            TransactionResult::Success,
-            base64::prelude::BASE64_STANDARD.decode(tx.tx).ok(),
-        )
+    let result = if result.code == 0 {
+        TransactionResult::Success
     } else {
-        (
-            TransactionResult::Error {
-                code: result.code,
-                info: result.info,
-                data: (!result.data.is_empty()).then_some(result.data),
-            },
-            None,
-        )
+        TransactionResult::Error {
+            code: result.code,
+            info: result.info,
+            data: (!result.data.is_empty()).then_some(result.data),
+        }
     };
     TransactionEvent {
         hash: tx.hash,
         height: u64::try_from(tx.height).unwrap_or(0),
         result,
-        tx: bytes,
+        tx: TransactionBytes::decode(Some(&tx.tx)),
     }
 }
 
@@ -1225,6 +1219,7 @@ mod tests {
         use super::event_wait::{Lookup, LookupTenderdash};
         use crate::clients::drive_client::{DriveChannel, DriveClient};
         use crate::clients::tenderdash_client::BlockTxResult;
+        use crate::clients::tenderdash_websocket::TransactionBytes;
         use crate::clients::{TransactionEvent, TransactionResult};
         use crate::error::DapiError;
         use crate::server::grpc::IngressDeadline;
@@ -1540,7 +1535,7 @@ mod tests {
                 let response = self
                     .service
                     .build_success_response(
-                        Some(tx.to_vec()),
+                        TransactionBytes::Present(tx.to_vec()),
                         WaitOptions {
                             version: WaitResponseVersion::V0,
                             prove: true,
@@ -2167,6 +2162,95 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn should_distinguish_invalid_base64_from_missing_bytes_on_both_wait_paths() {
+            let hash = [8; 32];
+            let invalid = "!!!bad-base64";
+            let decode_error = STANDARD.decode(invalid).unwrap_err().to_string();
+            for streamed in [false, true] {
+                for version in [WaitResponseVersion::V0, WaitResponseVersion::V1] {
+                    for (prove, balance) in [(true, false), (false, false), (false, true)] {
+                        let mut fixture = Fixture::new(Registration::Take);
+                        let lookup = if streamed {
+                            Lookup::Missing
+                        } else {
+                            Lookup::Found(json!({
+                                "height": "10", "tx_result": { "code": 0 }, "tx": invalid,
+                            }))
+                        };
+                        let tenderdash = LookupTenderdash::answering_in_turn(vec![lookup]).await;
+                        tenderdash.serve(&mut fixture.service, Duration::from_secs(5));
+                        let mut request = match version {
+                            WaitResponseVersion::V0 => wait_v0_request(hash, prove),
+                            WaitResponseVersion::V1 => wait_v1_request(hash, prove, false),
+                        };
+                        match request.get_mut().version.as_mut().unwrap() {
+                            WaitRequestVersion::V0(v0) => v0.request_user_balance = balance,
+                            WaitRequestVersion::V1(v1) => v1.request_user_balance = balance,
+                        }
+                        let deliver = async {
+                            if streamed {
+                                tenderdash.await_first_lookup().await;
+                                let event = TransactionEvent {
+                                    hash: hex::encode_upper(hash),
+                                    height: 10,
+                                    result: TransactionResult::Success,
+                                    tx: TransactionBytes::decode(Some(invalid)),
+                                };
+                                fixture
+                                    .service
+                                    .subscriber_manager
+                                    .notify(StreamingEvent::PlatformTx { event })
+                                    .await;
+                            }
+                        };
+                        let (answer, ()) = tokio::join!(
+                            fixture
+                                .service
+                                .wait_for_state_transition_result_impl(request),
+                            deliver
+                        );
+                        assert!(fixture.calls().is_empty());
+                        if !prove {
+                            match answer.unwrap().into_inner().version.unwrap() {
+                                WaitResponseProtoVersion::V0(wait) => {
+                                    assert!(wait.result.is_none())
+                                }
+                                WaitResponseProtoVersion::V1(wait) => {
+                                    assert!(wait.result.is_none())
+                                }
+                            }
+                            continue;
+                        }
+                        let message = match version {
+                            WaitResponseVersion::V0 => {
+                                let DapiError::Status(status) = answer.unwrap_err() else {
+                                    unreachable!()
+                                };
+                                assert_eq!(status.code(), Code::DataLoss);
+                                status.message().to_owned()
+                            }
+                            WaitResponseVersion::V1 => {
+                                let Some(WaitResponseProtoVersion::V1(wait)) =
+                                    answer.unwrap().into_inner().version
+                                else {
+                                    unreachable!()
+                                };
+                                let Some(WaitV1Result::Error(error)) = wait.result else {
+                                    unreachable!()
+                                };
+                                assert!(wait.transaction_receipt.is_none());
+                                assert_eq!(error.code, Code::DataLoss as u32);
+                                error.message
+                            }
+                        };
+                        assert!(message.contains("could not be decoded"), "{message}");
+                        assert!(message.ends_with(&decode_error), "{message}");
+                    }
+                }
+            }
+        }
+
+        #[tokio::test]
         async fn should_answer_each_failure_distinctly_and_never_empty() {
             use crate::clients::{TransactionEvent, TransactionResult};
             use crate::services::streaming_service::StreamingEvent;
@@ -2419,7 +2503,7 @@ mod tests {
                         info: item_refusal_info,
                         data: Some("streamed item 1 refused".to_string()),
                     },
-                    tx: Some(batch_bytes.clone()),
+                    tx: TransactionBytes::Present(batch_bytes.clone()),
                 },
                 ProofsAnswer::Ok,
             )
@@ -2438,7 +2522,7 @@ mod tests {
                         info: batch_refusal_info,
                         data: Some("streamed batch refused".to_string()),
                     },
-                    tx: Some(batch_bytes.clone()),
+                    tx: TransactionBytes::Present(batch_bytes.clone()),
                 },
                 ProofsAnswer::Ok,
             )
@@ -2453,7 +2537,7 @@ mod tests {
                     hash: hex::encode_upper([13; 32]),
                     height: 11,
                     result: TransactionResult::Success,
-                    tx: None,
+                    tx: TransactionBytes::Missing,
                 },
                 ProofsAnswer::Ok,
             )
@@ -2468,7 +2552,7 @@ mod tests {
                     hash: hex::encode_upper([15; 32]),
                     height: 11,
                     result: TransactionResult::Success,
-                    tx: Some(b"corrupt-tx-bytes".to_vec()),
+                    tx: TransactionBytes::Present(b"corrupt-tx-bytes".to_vec()),
                 },
                 ProofsAnswer::Ok,
             )
@@ -2488,7 +2572,7 @@ mod tests {
                     hash: hex::encode_upper([14; 32]),
                     height: 11,
                     result: TransactionResult::Success,
-                    tx: Some(batch_bytes),
+                    tx: TransactionBytes::Present(batch_bytes),
                 },
                 ProofsAnswer::Refuse(Code::Unavailable, "prover unavailable".to_string()),
             )
@@ -3016,10 +3100,7 @@ mod tests {
                     let hash = hash_single(&tx);
                     let deliver = async {
                         if streamed {
-                            // The subscription is installed before the first lookup.
-                            while tenderdash.lookups() == 0 {
-                                tokio::task::yield_now().await;
-                            }
+                            tenderdash.await_first_lookup().await;
                             let event = TransactionEvent {
                                 hash: hex::encode_upper(hash),
                                 height: EXECUTED_HEIGHT,
@@ -3032,7 +3113,7 @@ mod tests {
                                         data: None,
                                     }
                                 },
-                                tx: Some(tx.clone()),
+                                tx: TransactionBytes::Present(tx.clone()),
                             };
                             fixture
                                 .service
@@ -3288,7 +3369,7 @@ mod tests {
                 hash: hex::encode_upper(hash),
                 height: 10,
                 result: TransactionResult::Success,
-                tx: Some(multi_bytes.clone()),
+                tx: TransactionBytes::Present(multi_bytes.clone()),
             };
             let deliver = async {
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -3330,6 +3411,7 @@ mod tests {
 
     mod event_wait {
         use super::super::TX_LOOKUP_RETRY_DELAY;
+        use crate::clients::tenderdash_websocket::TransactionBytes;
         use crate::clients::{TenderdashClient, TransactionEvent, TransactionResult};
         use crate::error::DapiError;
         use crate::server::grpc::TimeoutLayer;
@@ -3412,6 +3494,17 @@ mod tests {
             /// How many lookups it has received.
             pub(super) fn lookups(&self) -> usize {
                 self.lookups.load(Ordering::SeqCst)
+            }
+
+            /// Once the lookup arrives, the wait has installed its subscription.
+            pub(super) async fn await_first_lookup(&self) {
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while self.lookups() == 0 {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .expect("expected a transaction lookup before delivering the event");
             }
 
             async fn answering(
@@ -3572,7 +3665,7 @@ mod tests {
                             hash: hex::encode_upper(hash),
                             height: 5,
                             result: TransactionResult::Success,
-                            tx: None,
+                            tx: TransactionBytes::Missing,
                         },
                     })
                     .await;
@@ -3669,7 +3762,7 @@ mod tests {
                             hash: hex::encode_upper(hash),
                             height: 5,
                             result: TransactionResult::Success,
-                            tx: None,
+                            tx: TransactionBytes::Missing,
                         },
                     })
                     .await;
