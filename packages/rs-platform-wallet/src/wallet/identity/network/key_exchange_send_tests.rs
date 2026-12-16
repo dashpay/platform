@@ -552,6 +552,178 @@ async fn should_seal_an_exchange_its_own_reader_proves_appended_and_the_recipien
     assert_eq!(crypto.signatures(), 1);
 }
 
+/// The outcome is read from the book whatever the read back gave. The reader keeps each page
+/// before it reads the next, so a read back that fails on a later page has already kept the
+/// paid exchange: it is "proved", and the caller is not told to wait for an exchange the wallet
+/// holds. A read back that fails before the exchange's page keeps nothing: "not yet proved".
+#[tokio::test]
+async fn should_report_a_paid_exchange_proved_when_the_read_back_failed_after_keeping_it() {
+    let alice = Party::new(0xA0, &[(5, 0x45)]);
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let (wallet, _) = wallet_of(&[&alice]).await;
+    let identity = wallet.identity();
+    let crypto = WriterCrypto::of(&[&alice]);
+    let mut source = TestSource::new(&[&alice, &bob]);
+    let KeyExchangeToSend { entry, sent } = seal(
+        &wallet,
+        &WriteSource::new(&alice, &bob, 5),
+        &crypto,
+        &alice,
+        &bob,
+    )
+    .await
+    .expect("sealed");
+    // The exchange, then another entry of its bucket, each on a page of its own
+    source.page_size = 1;
+    source.append(sent.bucket, entry);
+    source.append_noise(sent.bucket);
+
+    // The node does not serve the exchange's page: nothing is kept
+    *source.failing_page.lock().unwrap() = Some((sent.bucket, 0));
+    assert_eq!(
+        identity
+            .key_exchange_send_outcome(&source, &crypto, &alice.id, sent.clone())
+            .await,
+        KeyExchangeSendOutcome::NotYetProved(sent.clone())
+    );
+    assert!(book_of(&wallet, &alice.id).await.exchanges().is_empty());
+
+    // It serves that page and not the next: the sync fails, and the exchange is kept
+    *source.failing_page.lock().unwrap() = Some((sent.bucket, 1));
+    assert_eq!(
+        identity
+            .key_exchange_send_outcome(&source, &crypto, &alice.id, sent.clone())
+            .await,
+        KeyExchangeSendOutcome::Proved(sent.clone())
+    );
+    assert!(book_of(&wallet, &alice.id)
+        .await
+        .exchange(&alice.id, &sent.exchange_id)
+        .is_some());
+}
+
+/// A key expires at a time its proof already names, and a signer may take minutes. Both keys
+/// are judged again once the entry is sealed, at the clock as it is then: an entry whose
+/// signing key or recipient key expired while it was signed is not handed over to be paid for,
+/// though both proofs are still recent. The refusal names the key and is to be retried: the
+/// next send reads the keys again. A key that expires after the entry is handed over is not
+/// seen here: the entry lands in a later block still.
+#[tokio::test]
+async fn should_not_hand_over_an_entry_whose_key_expired_while_it_was_signed() {
+    let alice = Party::new(0xA0, &[(5, 0x45)]);
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let (wallet, _) = wallet_of(&[&alice]).await;
+    let crypto = WriterCrypto::of(&[&alice]);
+    // Two minutes from now, and the signer returns a minute after that: both inside the
+    // bound the proofs are held to
+    let expires_at = NOW + 120_000;
+    let expiring = |identity: &Identity, key_id: KeyID| {
+        key_of(identity, key_id).with_limits(None, Some(expires_at))
+    };
+    let signed = std::sync::atomic::AtomicU64::new(0);
+    let expires_while_signing = || {
+        if crypto.signatures() as u64 > signed.load(std::sync::atomic::Ordering::SeqCst) {
+            expires_at + 60_000
+        } else {
+            NOW
+        }
+    };
+    let assert_refused = |refusal: PlatformWalletError, of: Identifier, key: KeyID| {
+        assert!(
+            matches!(
+                refusal,
+                PlatformWalletError::KeyExchangeKeyNoLongerInForce { identity, key_id }
+                    if identity == of && key_id == key
+            ),
+            "{refusal:?}"
+        );
+        assert_eq!(refusal.payment_delivery(), PaymentDelivery::NotSent);
+        assert!(refusal.is_retryable());
+    };
+
+    // The recipient's key expires while the writer signs
+    let to_expiring =
+        WriteSource::new(&alice, &bob, 5).with_recipient(KeyExchangeRecipientKeyRead::Key {
+            key: expiring(&bob.identity(), 5),
+            proved_at: PROVED_AT,
+        });
+    let refusal = seal_with(
+        &wallet,
+        &to_expiring,
+        &crypto,
+        &alice,
+        &bob,
+        &expires_while_signing,
+    )
+    .await
+    .map(|_| ())
+    .expect_err("bob's key expired while alice signed");
+    assert_refused(refusal, bob.id, 5);
+    assert_eq!(
+        crypto.signatures(),
+        1,
+        "the entry was signed before the key expired"
+    );
+
+    // The writer's own signing key does
+    signed.store(
+        crypto.signatures() as u64,
+        std::sync::atomic::Ordering::SeqCst,
+    );
+    let mut from_expiring = WriteSource::new(&alice, &bob, 5);
+    from_expiring.initiator = Some(identity_with_keys_of(
+        alice.id,
+        alice.identity().public_keys().values().map(|key| {
+            if key.id() == 1 {
+                expiring(&alice.identity(), 1)
+            } else {
+                key.clone()
+            }
+        }),
+    ));
+    let refusal = seal_with(
+        &wallet,
+        &from_expiring,
+        &crypto,
+        &alice,
+        &bob,
+        &expires_while_signing,
+    )
+    .await
+    .map(|_| ())
+    .expect_err("alice's signing key expired while she signed");
+    assert_refused(refusal, alice.id, 1);
+
+    // With the clock still, the same two reads seal: neither key has expired yet
+    signed.store(u64::MAX, std::sync::atomic::Ordering::SeqCst);
+    for source in [&to_expiring, &from_expiring] {
+        seal_with(
+            &wallet,
+            source,
+            &crypto,
+            &alice,
+            &bob,
+            &expires_while_signing,
+        )
+        .await
+        .map(|_| ())
+        .expect("both keys are in force until the entry is handed over");
+    }
+}
+
+/// The identity `id` holding `keys`, as a proved read gives one.
+fn identity_with_keys_of(
+    id: Identifier,
+    keys: impl IntoIterator<Item = IdentityPublicKey>,
+) -> Identity {
+    Identity::V0(IdentityV0 {
+        id,
+        public_keys: keys.into_iter().map(|key| (key.id(), key)).collect(),
+        balance: 0,
+        revision: 0,
+    })
+}
+
 /// "Already established" is the read side's rule (`find_key_exchange`): a kept exchange stands
 /// in the way of a new one only while its recipient holds the key it was written to as one an
 /// exchange can be written to. Once the recipient disabled that key, or is proved not to hold

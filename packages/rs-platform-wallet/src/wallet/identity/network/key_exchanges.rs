@@ -347,7 +347,7 @@ enum OpenedEntry {
     NotYetProvable,
 }
 
-/// A key exchange one of the wallet's identities wrote and paid for, as
+/// A key exchange one of the wallet's identities wrote and spent notes for, as
 /// `PlatformWallet::send_key_exchange` returns it, proved appended or not yet
 /// (`KeyExchangeSendOutcome`).
 #[derive(Clone, PartialEq, Eq)]

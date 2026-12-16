@@ -615,6 +615,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::KeyExchangeScanBehind { .. }
         | E::KeyExchangeSigningKeyNotHeld { .. }
         | E::KeyExchangeShieldedBalanceNotKnown { .. }
+        | E::KeyExchangeKeyNoLongerInForce { .. }
         | E::KeyExchangeNotSealed(..)
         | E::KeyExchangeSecretNotReopened { .. }
         | E::KeyExchangeSecretNotYetReopened { .. }

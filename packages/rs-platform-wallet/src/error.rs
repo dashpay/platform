@@ -1658,6 +1658,19 @@ pub enum PlatformWalletError {
          started; run the shielded sync and try again; nothing was signed or sent"
     )]
     KeyExchangeShieldedBalanceNotKnown { account: u32 },
+
+    /// A key exchange was not written: key `key_id` of `identity`, the key
+    /// the entry was signed with (the writer's) or written to (the
+    /// recipient's), stopped being in force while the entry was signed. It
+    /// expired, at a time its proof already named: an entry with it would be
+    /// refused by its readers. Raised once the entry is sealed and before
+    /// anything is paid or sent. Retryable: the next send reads the keys
+    /// again and uses those in force.
+    #[error(
+        "Key {key_id} of identity {identity} stopped being in force while the key exchange was \
+         signed; nothing was sent"
+    )]
+    KeyExchangeKeyNoLongerInForce { identity: Identifier, key_id: KeyID },
 }
 
 /// Which read of a lost key exchange copy was behind its block: the owner's identity proof, at
@@ -1925,7 +1938,8 @@ impl PlatformWalletError {
             | Self::KeyExchangeScanBehind { .. }
             | Self::KeyExchangeNotSealed(_)
             | Self::KeyExchangeSigningKeyNotHeld { .. }
-            | Self::KeyExchangeShieldedBalanceNotKnown { .. } => NotSent,
+            | Self::KeyExchangeShieldedBalanceNotKnown { .. }
+            | Self::KeyExchangeKeyNoLongerInForce { .. } => NotSent,
             Self::KeyExchangeSecretNotReopened { .. }
             | Self::KeyExchangeSecretNotYetReopened { .. }
             | Self::KeyExchangeNotKept { .. } => NotSent,
@@ -2117,7 +2131,8 @@ impl PlatformWalletError {
                 | Self::TokenConfigurationUnavailable { .. } => true,
                 Self::KeyExchangeProofStale { .. }
                 | Self::KeyExchangeScanBehind { .. }
-                | Self::KeyExchangeShieldedBalanceNotKnown { .. } => true,
+                | Self::KeyExchangeShieldedBalanceNotKnown { .. }
+                | Self::KeyExchangeKeyNoLongerInForce { .. } => true,
                 Self::KeyExchangeRecipientKeysUnsettled { more_keys, .. } => !more_keys,
                 Self::KeyExchangeSecretNotYetReopened { .. } | Self::KeyExchangeNotKept { .. } => {
                     true
