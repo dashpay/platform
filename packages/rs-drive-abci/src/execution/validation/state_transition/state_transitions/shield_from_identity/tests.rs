@@ -2,6 +2,8 @@
 #[allow(clippy::module_inception)]
 mod tests {
     use crate::config::{PlatformConfig, PlatformTestConfig};
+    use crate::error::execution::ExecutionError;
+    use crate::error::Error;
     use crate::execution::check_tx::CheckTxLevel;
     use crate::execution::validation::state_transition::state_transitions::shielded_common::compute_platform_sighash;
     use crate::execution::validation::state_transition::state_transitions::test_helpers::{
@@ -42,6 +44,7 @@ mod tests {
     use rand::SeedableRng;
     use simple_signer::signer::SimpleSigner;
     use std::collections::BTreeMap;
+    use std::time::Duration;
 
     // ==========================================
     // Helpers
@@ -536,9 +539,109 @@ mod tests {
         );
         assert_matches!(
             second,
-            Err(crate::error::Error::Execution(
-                crate::error::execution::ExecutionError::CheckTxProofVerificationBusy
+            Err(Error::Execution(
+                ExecutionError::CheckTxIdentityNonceCooldown { .. }
             ))
+        );
+    }
+
+    #[tokio::test]
+    async fn should_admit_a_valid_shield_from_identity_after_a_failed_one_at_the_same_nonce() {
+        let platform_version = PlatformVersion::latest();
+        let mut platform = setup_platform();
+        let mut rng = StdRng::seed_from_u64(34);
+        let (identity, signer) = create_identity_with_transfer_key(
+            [34u8; 32],
+            dash_to_credits!(1.0),
+            &mut rng,
+            platform_version,
+        );
+        add_identity_to_drive(&mut platform, &identity);
+
+        let invalid = create_signed_transition(
+            &identity,
+            &signer,
+            dummy_bundle(),
+            1_000,
+            1,
+            0,
+            platform_version,
+        )
+        .await
+        .serialize_to_bytes()
+        .expect("invalid transition should serialize");
+
+        let valid_bundle = build_valid_bundle(1_000, &identity, platform_version);
+        let valid_amount = valid_bundle.amount;
+        let valid = create_signed_transition(
+            &identity,
+            &signer,
+            valid_bundle,
+            valid_amount,
+            1,
+            0,
+            platform_version,
+        )
+        .await
+        .serialize_to_bytes()
+        .expect("valid transition should serialize");
+
+        let platform_state = platform.state.load();
+        let platform_ref = PlatformRef {
+            drive: &platform.drive,
+            state: &platform_state,
+            config: &platform.config,
+            core_rpc: &platform.core_rpc,
+        };
+
+        let first = platform
+            .check_tx(
+                &invalid,
+                CheckTxLevel::FirstTimeCheck,
+                &platform_ref,
+                platform_version,
+            )
+            .expect("first proof should be admitted");
+        assert_matches!(
+            first.errors.as_slice(),
+            [ConsensusError::StateError(
+                StateError::InvalidShieldedProofError(_)
+            )]
+        );
+
+        let during_cooldown = platform.check_tx(
+            &valid,
+            CheckTxLevel::FirstTimeCheck,
+            &platform_ref,
+            platform_version,
+        );
+        assert_matches!(
+            during_cooldown,
+            Err(Error::Execution(
+                ExecutionError::CheckTxIdentityNonceCooldown {
+                    started: 1,
+                    previously_verified: false,
+                    ..
+                }
+            ))
+        );
+
+        platform
+            .check_tx_proof_verifier
+            .age_identity_nonce_attempts(Duration::from_secs(60));
+
+        let after_cooldown = platform
+            .check_tx(
+                &valid,
+                CheckTxLevel::FirstTimeCheck,
+                &platform_ref,
+                platform_version,
+            )
+            .expect("valid transition must be admitted once cooldown passes");
+        assert!(
+            after_cooldown.errors.is_empty(),
+            "expected code 0 after cooldown, got errors: {:?}",
+            after_cooldown.errors
         );
     }
 
@@ -611,10 +714,10 @@ mod tests {
                 &platform_ref,
                 platform_version,
             ),
-            Err(crate::error::Error::Execution(
-                crate::error::execution::ExecutionError::CheckTxProofVerificationBusy
+            Err(Error::Execution(
+                ExecutionError::CheckTxIdentityNonceCooldown { .. }
             )),
-            "returning to an earlier still-valid nonce must not repeat proof work"
+            "returning to an earlier still-valid nonce within the cooldown must not repeat proof work"
         );
     }
 
