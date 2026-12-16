@@ -60,6 +60,7 @@ use crate::consensus::basic::decode::{
     ProtocolVersionParsingError, SerializedObjectParsingError, VersionError,
 };
 use crate::consensus::basic::document::{
+    BatchDocumentEraseError, BatchMintMissingRecipientError,
     ContestedDocumentsTemporarilyNotAllowedError, DataContractNotPresentError,
     DocumentCreationNotAllowedError, DocumentFieldMaxSizeExceededError,
     DocumentPropertyConstraintViolatedError, DocumentPropertyMaxBytesExceededError,
@@ -72,7 +73,8 @@ use crate::consensus::basic::document::{
     InvalidPrivateDocumentEntryCountError, InvalidPrivateDocumentEntrySizeError,
     MaxDocumentsTransitionsExceededError, MissingDataContractIdBasicError,
     MissingDocumentTransitionActionError, MissingDocumentTransitionTypeError,
-    MissingDocumentTypeError, MissingPositionsInDocumentTypePropertiesError, NonceOutOfBoundsError,
+    MissingDocumentTypeError, MissingPositionsInDocumentTypePropertiesError,
+    MultipleBatchShieldedBundlesError, NonIncreasingBatchNonceError, NonceOutOfBoundsError,
 };
 use crate::consensus::basic::identity::ClassicalIdentityPublicKeyNotAllowedError;
 use crate::consensus::basic::identity::ContractGroupBoundKeyNotAllowedInShieldedIdentityCreationError;
@@ -938,6 +940,18 @@ pub enum BasicError {
     // version 16).
     #[error(transparent)]
     ClassicalIdentityPublicKeyNotAllowedError(ClassicalIdentityPublicKeyNotAllowedError),
+
+    #[error(transparent)]
+    NonIncreasingBatchNonceError(NonIncreasingBatchNonceError),
+
+    #[error(transparent)]
+    MultipleBatchShieldedBundlesError(MultipleBatchShieldedBundlesError),
+
+    #[error(transparent)]
+    BatchDocumentEraseError(BatchDocumentEraseError),
+
+    #[error(transparent)]
+    BatchMintMissingRecipientError(BatchMintMissingRecipientError),
 }
 
 impl From<BasicError> for ConsensusError {
@@ -1254,7 +1268,7 @@ mod tests {
             218
         );
         // A key of a classical key type registered where its type is not allowed (protocol
-        // version 16): the tail of the enum.
+        // version 16).
         assert_eq!(
             discriminant_of(BasicError::ClassicalIdentityPublicKeyNotAllowedError(
                 ClassicalIdentityPublicKeyNotAllowedError::new(
@@ -1265,6 +1279,30 @@ mod tests {
                 )
             )),
             219
+        );
+        assert_eq!(
+            discriminant_of(BasicError::NonIncreasingBatchNonceError(
+                NonIncreasingBatchNonceError::new(1)
+            )),
+            220
+        );
+        assert_eq!(
+            discriminant_of(BasicError::MultipleBatchShieldedBundlesError(
+                MultipleBatchShieldedBundlesError::new(1)
+            )),
+            221
+        );
+        assert_eq!(
+            discriminant_of(BasicError::BatchDocumentEraseError(
+                BatchDocumentEraseError::new(1)
+            )),
+            222
+        );
+        assert_eq!(
+            discriminant_of(BasicError::BatchMintMissingRecipientError(
+                BatchMintMissingRecipientError::new(1)
+            )),
+            223
         );
     }
 

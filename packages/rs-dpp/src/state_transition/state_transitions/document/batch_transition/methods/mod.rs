@@ -51,6 +51,8 @@ use platform_value::Identifier;
 use platform_version::version::FeatureVersion;
 use platform_version::version::PlatformVersion;
 
+#[cfg(feature = "state-transition-signing")]
+mod multi_item;
 pub mod v0;
 pub mod v1;
 

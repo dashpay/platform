@@ -353,6 +353,8 @@ pub struct SystemLimits {
     /// reason; the rest of that suite runs. Anyone raising this cap should un-ignore those five
     /// first and make them pass.
     pub max_transitions_in_documents_batch: u16,
+    /// Maximum paid multi-item batch rewinds per block. Unused while batches hold one item.
+    pub max_paid_rewinds_per_block: Option<u16>,
     /// Maximum distinct terminal keys of a merged batch proof, including the signer.
     pub max_batch_proof_keys: u16,
     /// Maximum encoded GroveDB bytes of a merged batch proof.

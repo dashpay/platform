@@ -1,6 +1,18 @@
 #[cfg(test)]
 mod batch_transition_tests {
     use crate::address_funds::AddressWitness;
+    use crate::serialization::{PlatformDeserializableUntrusted, PlatformSerializableWithPlatformVersion, Signable};
+    use crate::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
+    use crate::consensus::basic::BasicError;
+    use crate::consensus::codes::ErrorWithCode;
+    use crate::consensus::ConsensusError;
+    use crate::state_transition::batch_transition::document_index_only_delete_transition::DocumentIndexOnlyDeleteTransitionV0;
+    use crate::state_transition::batch_transition::token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods;
+    use crate::state_transition::batch_transition::token_mint_transition::TokenMintTransitionV0;
+    use crate::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
+    use crate::state_transition::split_form::{split_signed_part, verify_identity_key_entry, StateTransitionForm};
+    use crate::state_transition::GetDataContractSecurityLevelRequirementFn;
+    use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
     use crate::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
     use crate::identity::signer::Signer;
     use crate::identity::SecurityLevel;
@@ -144,6 +156,8 @@ mod batch_transition_tests {
             amount: 1_000,
             recipient_id: Identifier::new([0xEE; 32]),
             actions: vec![make_pool_action(nullifier)],
+            anchor: [9; 32],
+            proof: vec![1],
             ..Default::default()
         }))
     }
@@ -162,6 +176,8 @@ mod batch_transition_tests {
                     TokenShieldedPayment {
                         amount: 5,
                         actions: vec![make_pool_action(nullifier)],
+                        anchor: [9; 32],
+                        proof: vec![1],
                         ..Default::default()
                     },
                 ))),
@@ -1499,6 +1515,275 @@ mod batch_transition_tests {
         let second = iter.next().unwrap();
         assert!(matches!(second, BatchedTransitionRef::Token(_)));
         assert!(iter.next().is_none());
+    }
+
+    // -----------------------------------------------------------------------
+    // Multi-item signatures and wire checks
+    // -----------------------------------------------------------------------
+
+    #[derive(Debug)]
+    struct BatchSigner([u8; 32]);
+
+    #[async_trait]
+    impl Signer<IdentityPublicKey> for BatchSigner {
+        async fn sign(
+            &self,
+            _: &IdentityPublicKey,
+            data: &[u8],
+        ) -> Result<BinaryData, ProtocolError> {
+            Ok(dashcore::signer::sign(data, &self.0)?.to_vec().into())
+        }
+
+        async fn sign_create_witness(
+            &self,
+            _: &IdentityPublicKey,
+            _: &[u8],
+        ) -> Result<AddressWitness, ProtocolError> {
+            panic!("a batch takes one identity signature")
+        }
+
+        fn can_sign_with(&self, _: &IdentityPublicKey) -> bool {
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn should_sign_the_whole_batch_in_the_chosen_form_with_one_eligible_key() {
+        let version = PlatformVersion::latest();
+        let owner = Identifier::new([2; 32]);
+        let (key, secret) = IdentityPublicKey::random_key_with_known_attributes(
+            17,
+            &mut rand::rngs::StdRng::seed_from_u64(43),
+            Purpose::AUTHENTICATION,
+            SecurityLevel::CRITICAL,
+            KeyType::ECDSA_SECP256K1,
+            None,
+            version,
+        )
+        .unwrap();
+        let signer = BatchSigner(secret);
+        let items = vec![
+            make_delete_transition(1).into(),
+            wire_token(make_token_transfer_transition(2), 0xaa),
+        ];
+        for (form, pv) in [
+            (StateTransitionForm::Legacy, version),
+            (StateTransitionForm::Split, &TEST_PLATFORM_V8),
+        ] {
+            for bad_key in [
+                critical_transfer_key(version),
+                high_authentication_key(version),
+            ] {
+                let error = BatchTransition::new_multi_item_batch_transition(
+                    items.clone(),
+                    owner,
+                    7,
+                    &signer,
+                    &bad_key,
+                    None::<GetDataContractSecurityLevelRequirementFn>,
+                    form,
+                    pv,
+                )
+                .await
+                .unwrap_err();
+                assert!(matches!(
+                    error,
+                    ProtocolError::WrongPublicKeyPurposeError(_)
+                        | ProtocolError::InvalidSignaturePublicKeySecurityLevelError(_)
+                ));
+            }
+            let signed = BatchTransition::new_multi_item_batch_transition(
+                items.clone(),
+                owner,
+                7,
+                &signer,
+                &key,
+                None::<GetDataContractSecurityLevelRequirementFn>,
+                form,
+                pv,
+            )
+            .await
+            .unwrap();
+            let StateTransition::Batch(BatchTransition::V1(batch)) = &signed else {
+                panic!("expected a V1 batch")
+            };
+            assert_eq!(batch.transitions, items);
+            assert_eq!(batch.signature_public_key_id, 17);
+            assert_eq!(batch.user_fee_increase, 7);
+            assert_eq!(batch.owner_id, owner);
+            match form {
+                StateTransitionForm::Legacy => assert_eq!(
+                    batch.signature,
+                    signer
+                        .sign(&key, &signed.signable_bytes().unwrap())
+                        .await
+                        .unwrap()
+                ),
+                StateTransitionForm::Split => verify_identity_key_entry(
+                    &split_signed_part(&signed, pv).unwrap(),
+                    key.key_type(),
+                    key.data().as_slice(),
+                    batch.signature.as_slice(),
+                )
+                .unwrap(),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn should_require_the_strongest_document_level_before_signing() {
+        let version = PlatformVersion::latest();
+        let mut second = make_base_transition(2);
+        second.set_document_type_name("critical".to_owned());
+        let items = vec![
+            make_delete_transition(1).into(),
+            DocumentTransition::Delete(DocumentDeleteTransitionV0 { base: second }.into()).into(),
+        ];
+        for (requirement, accepted) in [
+            (SecurityLevel::HIGH, true),
+            (SecurityLevel::CRITICAL, false),
+        ] {
+            let result = BatchTransition::new_multi_item_batch_transition(
+                items.clone(),
+                Identifier::new([2; 32]),
+                0,
+                &TestSigner,
+                &high_authentication_key(version),
+                Some(|_, name: String| {
+                    Ok(if name == "critical" {
+                        requirement
+                    } else {
+                        SecurityLevel::MEDIUM
+                    })
+                }),
+                StateTransitionForm::Legacy,
+                version,
+            )
+            .await;
+            assert_eq!(result.is_ok(), accepted, "{result:?}");
+        }
+    }
+
+    fn wire_token(mut token: TokenTransition, contract: u8) -> BatchedTransition {
+        let base = token.base_mut();
+        base.set_data_contract_id(Identifier::new([contract; 32]));
+        base.set_token_id(base.calculate_token_id());
+        token.into()
+    }
+
+    fn check_both_bodies(batch: BatchTransition, expected: Option<u32>) {
+        let mut version = PlatformVersion::latest().clone();
+        version.system_limits.max_transitions_in_documents_batch = 4;
+        for digests in [None, Some(&BTreeMap::new())] {
+            let result = batch
+                .validate_base_structure_with_group_digests(digests, &version)
+                .unwrap();
+            assert_eq!(
+                result
+                    .errors
+                    .iter()
+                    .map(ErrorWithCode::code)
+                    .collect::<Vec<_>>(),
+                expected.into_iter().collect::<Vec<_>>(),
+                "{:?}",
+                result.errors
+            );
+            for error in result.errors {
+                let bytes = error
+                    .serialize_to_bytes_with_platform_version(&version)
+                    .unwrap();
+                let decoded = ConsensusError::deserialize_from_bytes_untrusted(&bytes).unwrap();
+                assert_eq!(decoded, error);
+            }
+        }
+    }
+
+    #[test]
+    fn should_share_the_wire_nonce_sequence_between_documents_and_tokens() {
+        for nonce in [1, 2, 3] {
+            let batch = make_batch_v1(vec![
+                make_delete_transition(2).into(),
+                wire_token(make_token_burn_transition(1, 10), 0xbb),
+                wire_token(make_token_burn_transition(nonce, 10), 0xaa),
+            ]);
+            check_both_bodies(batch.into(), (nonce <= 2).then_some(10429));
+        }
+        let batch: BatchTransition =
+            make_batch_v0(vec![make_delete_transition(1), make_delete_transition(2)]).into();
+        let mut previous = PlatformVersion::get(15).unwrap().clone();
+        previous.system_limits.max_transitions_in_documents_batch = 4;
+        assert!(batch.validate_base_structure(&previous).unwrap().is_valid());
+        check_both_bodies(batch, Some(10412));
+    }
+
+    #[test]
+    fn should_count_shielded_document_payments_and_pool_operations_together() {
+        let payment: BatchedTransition = make_document_with_shielded_payment(1, [1; 32]).into();
+        let pool = wire_token(make_token_unshield_transition(2, [2; 32]), 0xbb);
+        for item in [&payment, &pool] {
+            assert_eq!(
+                item.shielded_actions(),
+                item.borrow_as_ref().shielded_actions()
+            );
+            check_both_bodies(
+                make_batch_v1(vec![item.clone(), make_delete_transition(3).into()]).into(),
+                None,
+            );
+        }
+        check_both_bodies(make_batch_v1(vec![payment, pool]).into(), Some(10430));
+    }
+
+    #[test]
+    fn should_allow_deletes_but_require_standalone_erase_and_explicit_batch_mint_recipient() {
+        let delete: BatchedTransition = make_delete_transition(2).into();
+        let index_delete = DocumentTransition::IndexOnlyDelete(
+            DocumentIndexOnlyDeleteTransitionV0 {
+                base: make_base_transition(3),
+                ..Default::default()
+            }
+            .into(),
+        );
+        check_both_bodies(
+            make_batch_v1(vec![delete.clone(), index_delete.into()]).into(),
+            None,
+        );
+        for items in [
+            vec![make_erase_transition(1).into(), delete.clone()],
+            vec![delete.clone(), make_erase_transition(3).into()],
+        ] {
+            check_both_bodies(make_batch_v1(items).into(), Some(10431));
+        }
+        for recipient in [None, Some(Identifier::new([6; 32]))] {
+            let mint = wire_token(
+                TokenTransition::Mint(
+                    TokenMintTransitionV0 {
+                        base: make_token_base(3),
+                        amount: 5,
+                        issued_to_identity_id: recipient,
+                        public_note: None,
+                    }
+                    .into(),
+                ),
+                0xbb,
+            );
+            check_both_bodies(make_batch_v1(vec![mint.clone()]).into(), None);
+            check_both_bodies(
+                make_batch_v1(vec![delete.clone(), mint]).into(),
+                recipient.is_none().then_some(10432),
+            );
+        }
+        let duplicate: BatchTransition = make_batch_v1(vec![delete.clone(), delete]).into();
+        assert!(matches!(
+            duplicate
+                .validate_base_structure(PlatformVersion::latest())
+                .unwrap()
+                .errors
+                .as_slice(),
+            [ConsensusError::BasicError(
+                BasicError::MaxDocumentsTransitionsExceededError(_)
+            )]
+        ));
+        check_both_bodies(duplicate, Some(10401));
     }
 
     // -----------------------------------------------------------------------

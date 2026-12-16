@@ -1,9 +1,9 @@
-//! Structure validation over a batch without its bundle witnesses. A group proposal's id
-//! binds the original actions digest, including each spend authorization signature.
+//! The same wire rules apply to witnessed batches and content with group digests.
 
 use crate::consensus::basic::document::{
-    DocumentTransitionsAreAbsentError, DuplicateDocumentTransitionsWithIdsError,
-    MaxDocumentsTransitionsExceededError, NonceOutOfBoundsError,
+    BatchDocumentEraseError, BatchMintMissingRecipientError, DocumentTransitionsAreAbsentError,
+    DuplicateDocumentTransitionsWithIdsError, MaxDocumentsTransitionsExceededError,
+    MultipleBatchShieldedBundlesError, NonIncreasingBatchNonceError, NonceOutOfBoundsError,
 };
 use crate::consensus::basic::unsupported_version_error::UnsupportedVersionError;
 use crate::consensus::basic::BasicError;
@@ -12,6 +12,7 @@ use crate::state_transition::batch_transition::batched_transition::{
 };
 use crate::state_transition::batch_transition::token_burn_from_pool_transition::TokenBurnFromPoolTransition;
 use crate::state_transition::batch_transition::token_mint_to_pool_transition::TokenMintToPoolTransition;
+use crate::state_transition::batch_transition::token_mint_transition::v0::v0_methods::TokenMintTransitionV0Methods;
 
 use crate::identity::identity_nonce::MISSING_IDENTITY_REVISIONS_FILTER;
 use crate::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
@@ -62,8 +63,98 @@ use crate::state_transition::state_transitions::document::batch_transition::batc
 use crate::state_transition::StateTransitionOwned;
 
 impl BatchTransition {
-    #[inline(always)]
+    /// Check the wire count before any contract nonce reads. V0 can only carry one item.
+    pub fn validate_batch_count_v1(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), MaxDocumentsTransitionsExceededError> {
+        let max = match self {
+            Self::V0(_) => 1,
+            Self::V1(_) => {
+                platform_version
+                    .system_limits
+                    .max_transitions_in_documents_batch
+            }
+        };
+        if self.transitions_len() > usize::from(max) {
+            return Err(MaxDocumentsTransitionsExceededError::new(max));
+        }
+        Ok(())
+    }
+
+    /// Documents and tokens share a nonce sequence within each contract.
+    /// Both callers have bounded the count to a u16 before checking the order.
+    pub fn validate_batch_nonce_order_v1(&self) -> Result<(), NonIncreasingBatchNonceError> {
+        if self.transitions_len() > 1 {
+            let mut last = BTreeMap::new();
+            for (index, item) in self.transitions_iter().enumerate() {
+                let nonce = item.identity_contract_nonce();
+                if last
+                    .insert(item.data_contract_id(), nonce)
+                    .is_some_and(|previous| nonce <= previous)
+                {
+                    return Err(NonIncreasingBatchNonceError::new(index as u16));
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn validate_base_structure_v1(
+        &self,
+        group_actions_digests: Option<&BTreeMap<usize, [u8; 32]>>,
+        platform_version: &PlatformVersion,
+    ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
+        if let Err(error) = self.validate_batch_count_v1(platform_version) {
+            return Ok(SimpleConsensusValidationResult::new_with_error(
+                error.into(),
+            ));
+        }
+        let result = match group_actions_digests {
+            Some(digests) => self.validate_content_with_group_digests(digests, platform_version),
+            None => self.validate_base_structure_v0(platform_version),
+        }?;
+        if !result.is_valid() || self.transitions_len() <= 1 {
+            return Ok(result);
+        }
+        if let Err(error) = self.validate_batch_nonce_order_v1() {
+            return Ok(SimpleConsensusValidationResult::new_with_error(
+                error.into(),
+            ));
+        }
+        let mut has_bundle = false;
+        for (index, item) in self.transitions_iter().enumerate() {
+            let index = index as u16;
+            if item.shielded_actions().is_some() {
+                if has_bundle {
+                    return Ok(SimpleConsensusValidationResult::new_with_error(
+                        MultipleBatchShieldedBundlesError::new(index).into(),
+                    ));
+                }
+                has_bundle = true;
+            }
+            match item {
+                BatchedTransitionRef::Document(DocumentTransition::Erase(_)) => {
+                    return Ok(SimpleConsensusValidationResult::new_with_error(
+                        BatchDocumentEraseError::new(index).into(),
+                    ));
+                }
+                BatchedTransitionRef::Token(TokenTransition::Mint(mint))
+                    if mint.issued_to_identity_id().is_none() =>
+                {
+                    return Ok(SimpleConsensusValidationResult::new_with_error(
+                        BatchMintMissingRecipientError::new(index).into(),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        Ok(result)
+    }
+
+    /// A group proposal binds the original actions digest, including spend signatures.
+    #[inline(always)]
+    fn validate_content_with_group_digests(
         &self,
         group_actions_digests: &BTreeMap<usize, [u8; 32]>,
         platform_version: &PlatformVersion,

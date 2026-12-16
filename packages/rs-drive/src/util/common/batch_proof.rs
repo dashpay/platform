@@ -19,11 +19,9 @@ use dpp::state_transition::batch_transition::batched_transition::{
     BatchedTransition, BatchedTransitionRef, DocumentTransition, TokenTransition,
 };
 use dpp::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
-use dpp::state_transition::batch_transition::document_base_transition::v1::v1_methods::DocumentBaseTransitionV1Methods;
 use dpp::state_transition::batch_transition::token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods;
 use dpp::state_transition::batch_transition::token_mint_transition::v0::v0_methods::TokenMintTransitionV0Methods;
 use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
-use dpp::tokens::token_payment_info::v1::v1_accessors::TokenPaymentInfoAccessorsV1;
 use dpp::version::PlatformVersion;
 use grovedb::PathQuery;
 use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
@@ -101,16 +99,11 @@ pub(crate) fn check_wire_bounds(
     let mut expansion = 1 + batch.transitions.len();
     let mut has_bundle = false;
     for item in &batch.transitions {
-        let actions = match item {
+        match item {
             BatchedTransition::Document(DocumentTransition::Erase(_)) => {
                 return Err(invalid("history erase requires a single-item batch"))
             }
-            BatchedTransition::Document(doc) => doc
-                .base()
-                .token_payment_info_ref()
-                .as_ref()
-                .and_then(|info| info.shielded_payment())
-                .map(|payment| payment.actions.as_slice()),
+            BatchedTransition::Document(_) => {}
             BatchedTransition::Token(token) => {
                 if token.base().using_group_info().is_some() {
                     expansion += 2;
@@ -122,10 +115,9 @@ pub(crate) fn check_wire_bounds(
                 {
                     return Err(invalid("a multi-item mint must name its recipient"));
                 }
-                token.shielded_pool_actions()
             }
-        };
-        if let Some(actions) = actions {
+        }
+        if let Some(actions) = item.shielded_actions() {
             if has_bundle
                 || actions.is_empty()
                 || actions.len() > usize::from(limits.max_shielded_transition_actions)

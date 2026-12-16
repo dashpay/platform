@@ -44,6 +44,8 @@ use super::{
 /// - `data_contract_reference_validation`, 1 rather than 0: contract create and update also
 ///   check the leaves of the contract's shared roles (`config.roles`) against state, as they
 ///   check the `refersTo` declarations of its document types.
+/// - the batch `revision`, 1 rather than 0: check the item cap before reading any nonces
+///   and validate each contract nonce against the window accepted by the Drive merge.
 /// - the batch `document_reference_validation`, 2 rather than 1: a document write is checked
 ///   against a reference reading `$actorId` with the identity signing it, which generation 1
 ///   is not handed: a `findBy` source, a function param, a `where` equality on the writer and a
@@ -102,6 +104,7 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
                     .masternode_vote_state_transition
             },
             batch_state_transition: DriveAbciDocumentsStateTransitionValidationVersions {
+                revision: 1, // check the count before reading contract nonces
                 token_claim_to_pool_transition_structure_validation: 1, // bounds the signed amount of a version 1 claim
                 document_reference_validation: 2, // a reference reading `$actorId` reads the signer
                 transform_into_action: 3, // the per-document generation 1 on types with permissions
