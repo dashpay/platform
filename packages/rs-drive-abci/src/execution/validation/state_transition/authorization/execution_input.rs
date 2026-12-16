@@ -1,4 +1,6 @@
-use super::batch_shielded_bundle::{batch_bundles, group_actions_digests};
+use super::batch_shielded_bundle::{
+    group_actions_digests, has_batch_bundles, split_group_actions_digests,
+};
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::validation::state_transition::authorization::address_input_declaration::address_input_declarations_of_legacy_form;
@@ -41,7 +43,7 @@ use std::collections::BTreeMap;
 /// shape of its witness, a proof of zero bytes as long as its proof and zero signatures.
 /// Everything else the transition carries is here, including the id of the signing key, the
 /// public keys a witness asks to have stored, and every action, anchor and amount of a bundle.
-/// A group mint or burn also keeps the digest of its signed actions.
+/// A group mint or burn also keeps the digest its action id commits to.
 ///
 /// For a shield from asset lock it also holds the hash of the signable bytes of the transition
 /// as they are signed. They hold the witness of the transition's bundle, so execution cannot
@@ -180,9 +182,6 @@ impl ExecutionInput {
         let mut state_transition = split.transition.clone();
         let mut signable_bytes_hash = None;
         match &mut state_transition {
-            StateTransition::Batch(batch) if !batch_bundles(batch).is_empty() => {
-                return Err(unsupported())
-            }
             StateTransition::IdentityCreate(_) | StateTransition::IdentityTopUp(_) => {
                 signable_bytes_hash = Some(Bytes32::new(hash_double(&split.signed_part)));
                 if let StateTransition::IdentityCreate(create) = &mut state_transition {
@@ -227,13 +226,17 @@ impl ExecutionInput {
             | StateTransition::ShieldFromIdentity(_) => return Err(unsupported()),
         }
         clear_split_bundle_witnesses(&mut state_transition);
+        let group_actions_digests = match &state_transition {
+            StateTransition::Batch(batch) => split_group_actions_digests(batch, platform_version)?,
+            _ => BTreeMap::new(),
+        };
         Ok(Self {
             form: TransitionForm::Split,
             state_transition,
             address_input_declarations: Vec::new(),
             signable_bytes_hash,
             split_transaction_len: split.transaction_len(),
-            group_actions_digests: BTreeMap::new(),
+            group_actions_digests,
         })
     }
 
@@ -250,6 +253,11 @@ impl ExecutionInput {
         }
     }
 
+    pub(crate) fn has_split_batch_bundles(&self) -> bool {
+        self.form == TransitionForm::Split
+            && matches!(&self.state_transition, StateTransition::Batch(batch) if has_batch_bundles(batch))
+    }
+
     pub(crate) fn form(&self) -> TransitionForm {
         self.form
     }
@@ -259,8 +267,8 @@ impl ExecutionInput {
         &self.state_transition
     }
 
-    /// Legacy group mints and burns commit to the spend signatures in the action id and
-    /// stored event. Only those members have a digest, keyed by their position in the batch.
+    /// Group action ids and events use the signed actions in legacy batches and the
+    /// Orchard commitment in split batches. Keys are positions in the original batch.
     pub(crate) fn group_actions_digests(&self) -> &BTreeMap<usize, [u8; 32]> {
         &self.group_actions_digests
     }

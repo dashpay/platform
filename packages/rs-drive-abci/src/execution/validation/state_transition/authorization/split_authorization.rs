@@ -14,6 +14,7 @@ use dpp::consensus::signature::{
 };
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::{IdentityPublicKey, KeyType};
+use dpp::serialization::PlatformSerializable;
 use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Getters;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::state_transition::split_form::{
@@ -25,7 +26,7 @@ use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersion;
 use std::collections::BTreeMap;
 
-/// Authorization of the ordinary slots and standalone bundles of a decoded split transaction.
+/// Authorization of the ordinary slots and shielded bundles of a decoded split transaction.
 /// A pruned transaction supplies an execution input but cannot authorize it.
 pub struct SplitStateTransitionAuthorization<'a>(pub &'a SplitStateTransitionV0);
 
@@ -42,6 +43,30 @@ impl SplitStateTransitionAuthorization<'_> {
             return None;
         }
         ExecutionInput::from_split_form(split, platform_version).ok()
+    }
+
+    /// A stripped batch cannot reproduce the proof hashes in the signed part. Compare
+    /// the normalized bytes instead, including document values such as NaN.
+    pub(super) fn binds_transition(
+        &self,
+        transition: &StateTransition,
+        platform_version: &PlatformVersion,
+    ) -> bool {
+        self.bound_input(platform_version).is_some_and(|input| {
+            let expected = input.state_transition();
+            if input.has_split_batch_bundles() {
+                return matches!(transition, StateTransition::Batch(_))
+                    && expected.serialize_to_bytes().is_ok_and(|bytes| {
+                        transition
+                            .serialize_to_bytes()
+                            .is_ok_and(|actual| actual == bytes)
+                    });
+            }
+            expected.state_transition_type() == transition.state_transition_type()
+                && expected.signature_public_key_id() == transition.signature_public_key_id()
+                && split_signed_part(transition, platform_version)
+                    .is_ok_and(|bytes| bytes == self.0.signed_part)
+        })
     }
 
     pub(super) fn invalid_possession(&self) -> Option<&IdentityPublicKeyInCreation> {
@@ -80,17 +105,7 @@ impl IdentitySignatureAuthorization for SplitStateTransitionAuthorization<'_> {
     ) -> Result<SimpleConsensusValidationResult, Error> {
         let split = self.0;
         if transition.signature_public_key_id() == Some(signing_key.id())
-            && self
-                .bound_input(platform_version)
-                .is_some_and(|input| {
-                    let expected = input.state_transition();
-                    expected.state_transition_type() == transition.state_transition_type()
-                        && expected.signature_public_key_id() == transition.signature_public_key_id()
-                })
-            // A document or vote may carry NaN, which is unequal to itself.
-            // Signing mode omits the witness and preserves the exact content bytes.
-            && split_signed_part(transition, platform_version)
-                .is_ok_and(|bytes| bytes == split.signed_part)
+            && self.binds_transition(transition, platform_version)
             && split.transition.signature().is_some_and(|signature| {
                 verify_identity_key_entry(
                     &split.signed_part,
@@ -208,11 +223,14 @@ impl ProofOfPossessionAuthorization for SplitStateTransitionAuthorization<'_> {
 impl BatchShieldedBundleAuthorization for SplitStateTransitionAuthorization<'_> {
     fn authorize_batch_shielded_bundle(
         &self,
-        _: BatchBundleToCheck<'_>,
+        bundle: BatchBundleToCheck<'_>,
     ) -> Result<SimpleConsensusValidationResult, Error> {
-        Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
-            "split execution input must exclude batches with shielded bundles",
-        )))
+        let StateTransition::Batch(batch) = &self.0.transition else {
+            return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                "expected a split batch for member validation",
+            )));
+        };
+        batch.authorize_batch_shielded_bundle(bundle)
     }
 }
 

@@ -1,6 +1,6 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
-use crate::execution::validation::state_transition::batch::validate_batch_state;
+use crate::execution::validation::state_transition::batch::{validate_batch_basic_structure, validate_batch_state};
 use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
 use crate::execution::validation::state_transition::address_funding_from_asset_lock::StateTransitionAddressFundingFromAssetLockTransitionActionTransformer;
@@ -107,8 +107,9 @@ pub(super) fn process_state_transition_v1<'a, C: CoreRPCLike>(
 /// proofs of possession of the keys an identity create from the shielded pool adds (generation
 /// 3 of the shielded proof check, and generations 2 and 1 of the transforms of a shield from
 /// asset lock and a shield from identity, which verify the asset lock signature of the former
-/// too and keep the paid failure of a bundle that does not verify). A batch verifies each
-/// bundle at the end of its member's state validation, preserving the paid refusal there.
+/// too and keep the paid failure of a bundle that does not verify). A legacy batch verifies
+/// each bundle at the end of its member's state validation. A split batch verifies them
+/// together after the unpaid pre-checks, before any paid outcome can be produced.
 pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
     platform: &'a PlatformRef<C>,
     block_info: &BlockInfo,
@@ -226,10 +227,9 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
 
     if state_transition.has_basic_structure_validation(platform_version) {
         let consensus_result = match state_transition {
-            StateTransition::Batch(batch) => batch.validate_base_structure_with_group_digests(
-                Some(execution_input.group_actions_digests()),
-                platform_version,
-            )?,
+            StateTransition::Batch(batch) => {
+                validate_batch_basic_structure(batch, Some(execution_input), platform_version)?
+            }
             _ => state_transition
                 .validate_basic_structure(platform.config.network, platform_version)?,
         };
@@ -298,7 +298,8 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
         }
     }
 
-    if state_transition.has_shielded_proof_validation() {
+    if state_transition.has_shielded_proof_validation() || execution_input.has_split_batch_bundles()
+    {
         let result = validate_shielded_proof(
             ShieldedProofToCheck::ExecutionInput {
                 execution_input,

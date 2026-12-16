@@ -2,7 +2,7 @@ use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
 use crate::execution::validation::state_transition::batch::action_validation::token::token_base_transition_action::TokenBaseTransitionActionValidation;
-use crate::execution::validation::state_transition::authorization::{BatchBundleToCheck, BatchMemberAuthorization};
+use crate::execution::validation::state_transition::authorization::{batch_value_balance, BatchBundleToCheck, BatchMemberAuthorization};
 use crate::platform_types::platform::PlatformStateRef;
 use dpp::block::block_info::BlockInfo;
 use dpp::prelude::Identifier;
@@ -242,13 +242,17 @@ impl TokenMintToPoolTransitionActionStateValidationV1 for TokenMintToPoolTransit
             minter_id.as_bytes(),
             platform_version,
         )?;
+        let value_balance = match batch_value_balance(self.amount(), FLAGS_OUTPUTS_ONLY) {
+            Ok(value) => value,
+            Err(error) => return Ok(SimpleConsensusValidationResult::new_with_error(error)),
+        };
         member
             .authorization
             .authorize_batch_shielded_bundle(BatchBundleToCheck {
                 index: member.index,
                 actions: self.actions(),
                 flags: FLAGS_OUTPUTS_ONLY,
-                value_balance: -(self.amount() as i64),
+                value_balance,
                 anchor: self.anchor(),
                 proof_len: self.proof().len(),
                 extra_sighash_data: &extra_sighash_data,

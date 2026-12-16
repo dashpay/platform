@@ -2202,7 +2202,10 @@ fn validate_shielded_proof_v3(
         | StateTransition::IdentityCreateFromShieldedPool(_) => {
             authorization.authorize_shielded_bundles(state_transition, platform_version)
         }
-        // Batch members verify during state validation, and a shield from asset lock
+        StateTransition::Batch(_) if execution_input.has_split_batch_bundles() => {
+            authorization.authorize_shielded_bundles(state_transition, platform_version)
+        }
+        // Legacy batch members verify during state validation, and a shield from asset lock
         // verifies in its transform. The remaining kinds carry no bundle.
         StateTransition::ShieldFromAssetLock(_)
         | StateTransition::DataContractCreate(_)

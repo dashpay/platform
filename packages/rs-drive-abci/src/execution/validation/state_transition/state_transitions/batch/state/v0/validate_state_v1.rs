@@ -54,7 +54,7 @@ use drive::state_transition_action::batch::batched_transition::document_transiti
 use crate::platform_types::platform::{PlatformStateRef};
 
 use crate::execution::validation::state_transition::authorization::{
-    BatchMemberAuthorization, ExecutionInput, StateTransitionAuthorization,
+    BatchMemberAuthorization, ExecutionInput, StateTransitionAuthorization, TransitionForm,
 };
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::batched_transition::{
@@ -144,9 +144,14 @@ pub(in crate::execution::validation::state_transition::state_transitions::batch)
         .into_iter()
         .zip(state_transition_action.transitions_take())
     {
+        // Pruned replay skips witness authorization but must still check the applied
+        // public inputs against the same original member as a complete pair.
         let member = BatchMemberAuthorization {
             index,
-            authorization,
+            authorization: match input.form() {
+                TransitionForm::Legacy => authorization,
+                TransitionForm::Split => batch,
+            },
         };
         let mut transition = match (
             transition,

@@ -1,3 +1,4 @@
+use super::batch_shielded_bundle::{batch_bundles, batch_bundles_mut};
 use super::shielded_bundle::clear_split_bundle_witnesses;
 use super::shielded_bundle_tests::transitions_with_a_bundle;
 use super::tests::{transitions_with_a_moved_signature, WitnessOmitted};
@@ -22,6 +23,7 @@ use crate::execution::validation::state_transition::processor::v1::{
         state_at, top_up, transfer,
     },
 };
+use crate::execution::validation::state_transition::shielded_common::FLAGS_OUTPUTS_ONLY;
 use crate::execution::validation::state_transition::test_helpers::create_dummy_serialized_action;
 use crate::platform_types::event_execution_result::EventExecutionResult;
 use crate::platform_types::platform::PlatformRef;
@@ -59,7 +61,7 @@ use dpp::state_transition::batch_transition::{
         BatchedTransitionMutRef, TokenTransition,
     },
     token_shield_transition::{TokenShieldTransition, TokenShieldTransitionV0},
-    BatchTransition, BatchTransitionV1,
+    BatchTransition, BatchTransitionV1, TokenClaimToPoolTransition, TokenMintTransition,
 };
 use dpp::state_transition::data_contract_update_transition::methods::DataContractUpdateTransitionMethodsV0;
 use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
@@ -82,6 +84,7 @@ use dpp::util::{ecdsa_p384, hash::hash_double, ml_dsa_65_ecdsa_p384};
 use dpp::version::PlatformVersion;
 use dpp::withdrawal::Pooling;
 use drive::util::batch::{DriveOperation, SystemOperationType};
+use grovedb_commitment_tree::Proof;
 use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
 use rand::{rngs::StdRng, SeedableRng};
 use simple_signer::signer::SimpleSigner;
@@ -90,7 +93,9 @@ use std::collections::BTreeMap;
 const VERSION: &PlatformVersion = &TEST_PLATFORM_V8;
 type Platform = TempPlatform<MockCoreRPCLike>;
 
-fn decode(raw: &RawStateTransition) -> SplitStateTransitionV0 {
+pub(in crate::execution::validation::state_transition) fn decode(
+    raw: &RawStateTransition,
+) -> SplitStateTransitionV0 {
     let DecodedStateTransition::Split(SplitStateTransition::V0(split)) =
         raw.decode(None, VERSION).unwrap()
     else {
@@ -117,7 +122,7 @@ fn pair(transition: &StateTransition) -> (SplitStateTransitionV0, SplitStateTran
     (complete, pruned)
 }
 
-async fn sign(
+pub(in crate::execution::validation::state_transition) async fn sign(
     mut st: StateTransition,
     signer: &SimpleSigner,
     key: &IdentityPublicKey,
@@ -145,14 +150,16 @@ fn nonce(platform: &Platform, owner: Identifier) -> u64 {
         .unwrap_or_default()
 }
 
+type Applied = (Option<FeeResult>, FeeResult, [u8; 32], Vec<ConsensusError>);
+
 // Commit the actual event so the comparison includes settlement and nonce writes.
-fn apply(
+pub(in crate::execution::validation::state_transition) fn apply(
     platform: &Platform,
     split: &SplitStateTransitionV0,
     authorization: &dyn StateTransitionAuthorization,
     expect_success: bool,
     version: &PlatformVersion,
-) -> Result<(Option<FeeResult>, FeeResult, [u8; 32]), ConsensusError> {
+) -> Result<Applied, ConsensusError> {
     let before = root(platform);
     let state = state_at(platform, version.protocol_version);
     let platform_ref = PlatformRef {
@@ -188,12 +195,14 @@ fn apply(
         .platform
         .execute_event(event, validation.errors, &block, &tx, None, &mut 0, version)
         .unwrap();
-    let (estimated, charged) = match result {
+    let (estimated, charged, errors) = match result {
         EventExecutionResult::SuccessfulPaidExecution(estimated, fee) if expect_success => {
-            (estimated, fee)
+            (estimated, fee, vec![])
         }
-        EventExecutionResult::UnsuccessfulPaidExecution(estimated, fee, _) if !expect_success => {
-            (estimated, fee)
+        EventExecutionResult::UnsuccessfulPaidExecution(estimated, fee, errors)
+            if !expect_success =>
+        {
+            (estimated, fee, errors)
         }
         other => panic!("unexpected execution result {other:?}"),
     };
@@ -205,7 +214,7 @@ fn apply(
         .unwrap()
         .unwrap();
     assert_ne!(before, root(platform));
-    Ok((estimated, charged, root(platform)))
+    Ok((estimated, charged, root(platform), errors))
 }
 
 fn commit_both(platforms: &[Platform; 2], st: &StateTransition) {
@@ -240,7 +249,10 @@ fn commit_pair(
     full.1
 }
 
-fn assert_unpaid(platform: &Platform, split: &SplitStateTransitionV0) -> ConsensusError {
+pub(in crate::execution::validation::state_transition) fn assert_unpaid(
+    platform: &Platform,
+    split: &SplitStateTransitionV0,
+) -> ConsensusError {
     apply(
         platform,
         split,
@@ -544,7 +556,7 @@ fn paid_refusal(platforms: &[Platform; 2], control: &Platform, st: &StateTransit
         })
         .sum();
     assert!(cost > 0);
-    let (_, baseline, _) = apply(control, &pruned, &WitnessOmitted, false, &free).unwrap();
+    let (_, baseline, _, _) = apply(control, &pruned, &WitnessOmitted, false, &free).unwrap();
     assert_eq!(charged.processing_fee, baseline.processing_fee + cost);
     charged
 }
@@ -841,7 +853,7 @@ async fn should_not_charge_a_hash_key_proof_on_a_wrong_identity_update_revision(
     sender(&mut control, 800, dash_to_credits!(5.0));
     let mut free = version;
     free.fee_version.signature.verify_signature_ecdsa_hash160 = 0;
-    let (_, baseline, _) = apply(&control, &pruned, &WitnessOmitted, false, &free).unwrap();
+    let (_, baseline, _, _) = apply(&control, &pruned, &WitnessOmitted, false, &free).unwrap();
     assert_eq!(charged.processing_fee, baseline.processing_fee);
     for p in &platforms {
         assert_eq!(nonce(p, owner.identity.id()), 1);
@@ -907,17 +919,6 @@ async fn should_refuse_unwired_transactions_with_a_consensus_code_even_when_prun
         )
         .await
         .unwrap(),
-        StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
-            transitions: vec![BatchedTransition::Token(TokenTransition::Shield(
-                TokenShieldTransition::V0(TokenShieldTransitionV0 {
-                    amount: 123,
-                    actions: vec![create_dummy_serialized_action()],
-                    ..Default::default()
-                }),
-            ))],
-            signature: vec![1; 65].into(),
-            ..Default::default()
-        })),
     ];
     transitions.extend(transitions_with_a_bundle().into_iter().filter(|st| {
         matches!(
@@ -926,7 +927,7 @@ async fn should_refuse_unwired_transactions_with_a_consensus_code_even_when_prun
                 | StateTransition::ShieldFromIdentity(_)
         )
     }));
-    assert_eq!(transitions.len(), 8);
+    assert_eq!(transitions.len(), 7);
     for mut st in transitions {
         clear_split_bundle_witnesses(&mut st);
         let mut raw = RawStateTransition::split(&st, None, VERSION).unwrap();
@@ -938,24 +939,127 @@ async fn should_refuse_unwired_transactions_with_a_consensus_code_even_when_prun
                     BasicError::UnsupportedFeatureError(_)
                 ))
             );
-            if matches!(split.transition, StateTransition::Batch(_)) {
-                // Even if the input gate were bypassed, this slot must never yield
-                // a paid batch refusal that a pruned node would skip.
-                let slot = BatchBundleToCheck {
-                    index: 0,
-                    actions: &[],
-                    flags: 0,
-                    value_balance: 0,
-                    anchor: &[0; 32],
-                    proof_len: 0,
-                    extra_sighash_data: &[],
-                };
-                assert_matches!(
-                    SplitStateTransitionAuthorization(&split).authorize_batch_shielded_bundle(slot),
-                    Err(Error::Execution(ExecutionError::CorruptedCodeExecution(_)))
-                );
-            }
             raw.witness = None;
         }
+    }
+}
+
+#[test]
+fn should_keep_split_batch_proof_shape_without_witnesses() {
+    let mut st = StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
+        // The first bundle belongs to wire member one.
+        transitions: vec![
+            BatchedTransition::Token(TokenTransition::Mint(TokenMintTransition::default())),
+            BatchedTransition::Token(TokenTransition::Shield(TokenShieldTransition::V0(
+                TokenShieldTransitionV0 {
+                    amount: 123,
+                    actions: vec![create_dummy_serialized_action()],
+                    ..Default::default()
+                },
+            ))),
+        ],
+        signature: vec![1; 65].into(),
+        ..Default::default()
+    }));
+    clear_split_bundle_witnesses(&mut st);
+    let StateTransition::Batch(batch) = &mut st else {
+        unreachable!()
+    };
+    let witness = batch_bundles_mut(batch).remove(0);
+    witness.actions[0].spend_auth_sig = [7; 64];
+    witness.binding_signature.fill(8);
+    witness.proof.fill(9);
+    let (complete, pruned) = pair(&st);
+    let full = input(&complete);
+    let StateTransition::Batch(batch) = full.state_transition() else {
+        unreachable!()
+    };
+    let shape = batch_bundles(batch).remove(0);
+    assert_eq!(shape.proof, vec![0; Proof::expected_proof_size(1)]);
+    assert_eq!(shape.binding_signature, &[0; 64]);
+    assert_eq!(shape.actions[0].spend_auth_sig, [0; 64]);
+    for mut split in [complete, pruned] {
+        let auth = SplitStateTransitionAuthorization(&split);
+        let valid = || BatchBundleToCheck {
+            index: 1,
+            actions: shape.actions,
+            flags: FLAGS_OUTPUTS_ONLY,
+            value_balance: -123,
+            anchor: &[0; 32],
+            proof_len: shape.proof.len(),
+            extra_sighash_data: &[],
+        };
+        assert!(auth
+            .authorize_batch_shielded_bundle(valid())
+            .unwrap()
+            .is_valid());
+        for bad in [
+            BatchBundleToCheck {
+                index: 0,
+                ..valid()
+            },
+            BatchBundleToCheck {
+                index: 2,
+                ..valid()
+            },
+            BatchBundleToCheck {
+                actions: &[],
+                ..valid()
+            },
+            BatchBundleToCheck {
+                flags: 0,
+                ..valid()
+            },
+            BatchBundleToCheck {
+                value_balance: 123,
+                ..valid()
+            },
+            BatchBundleToCheck {
+                anchor: &[1; 32],
+                ..valid()
+            },
+            BatchBundleToCheck {
+                proof_len: 1,
+                ..valid()
+            },
+        ] {
+            assert_matches!(
+                auth.authorize_batch_shielded_bundle(bad),
+                Err(Error::Execution(ExecutionError::CorruptedCodeExecution(_)))
+            );
+        }
+        for field in 0..6 {
+            let mut actions = shape.actions.to_vec();
+            let a = &mut actions[0];
+            match field {
+                0 => a.nullifier[0] ^= 1,
+                1 => a.rk[0] ^= 1,
+                2 => a.cmx[0] ^= 1,
+                3 => a.encrypted_note[0] ^= 1,
+                4 => a.cv_net[0] ^= 1,
+                _ => a.spend_auth_sig[0] ^= 1,
+            }
+            assert_matches!(
+                auth.authorize_batch_shielded_bundle(BatchBundleToCheck {
+                    actions: &actions,
+                    ..valid()
+                }),
+                Err(Error::Execution(ExecutionError::CorruptedCodeExecution(_)))
+            );
+        }
+        // The wire codec already excludes version zero. Also reject a caller that
+        // supplies a modified decoded transaction directly.
+        let StateTransition::Batch(BatchTransition::V1(batch)) = &mut split.transition else {
+            unreachable!()
+        };
+        batch.transitions[1] = BatchedTransition::Token(TokenTransition::ClaimToPool(
+            TokenClaimToPoolTransition::default(),
+        ));
+        assert_matches!(
+            ExecutionInput::from_split_form(&split, VERSION),
+            Err(ConsensusError::BasicError(
+                BasicError::UnsupportedFeatureError(_)
+            ))
+        );
     }
 }
