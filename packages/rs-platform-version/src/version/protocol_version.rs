@@ -238,6 +238,7 @@ mod authorization_split_tests {
                     .validate_base_structure,
                 ops.token_mint_to_pool_transition,
                 ops.token_burn_from_pool_transition,
+                batch.basic_structure,
                 batch.state,
                 batch.token_shield_transition_state_validation,
                 batch.token_unshield_transition_state_validation,

@@ -1,3 +1,4 @@
+use super::batch_shielded_bundle::verify_split_batch;
 use super::{ShieldedBundleAuthorization, SplitStateTransitionAuthorization};
 use crate::error::Error;
 use crate::execution::validation::state_transition::shielded_common::{
@@ -42,10 +43,13 @@ impl SplitStateTransitionAuthorization<'_> {
         platform_version: &PlatformVersion,
     ) -> Result<SplitAuthorizationOutcome, Error> {
         let split = self.0;
-        if !self
-            .bound_input(platform_version)
-            .is_some_and(|input| input.state_transition() == transition)
-        {
+        let bound = match transition {
+            StateTransition::Batch(_) => self.binds_transition(transition, platform_version)?,
+            _ => self
+                .bound_input(platform_version)
+                .is_some_and(|input| input.state_transition() == transition),
+        };
+        if !bound {
             return Ok(SplitAuthorizationOutcome::InvalidBundle(SignatureInvalid));
         }
         if let Some(key) = self.invalid_possession() {
@@ -143,6 +147,7 @@ fn verify_joined_bundles(
         }};
     }
     match transition {
+        StateTransition::Batch(batch) => verify_split_batch(batch, sighashes),
         StateTransition::ShieldedTransfer(ShieldedTransferTransition::V0(st)) => {
             spend!(st, value_balance)
         }
@@ -173,7 +178,6 @@ fn verify_joined_bundles(
         ) => token_and_fee!(st, FLAGS_OUTPUTS_ONLY, -balance(st.token_count)?),
         StateTransition::DataContractCreate(_)
         | StateTransition::DataContractUpdate(_)
-        | StateTransition::Batch(_)
         | StateTransition::IdentityCreate(_)
         | StateTransition::IdentityTopUp(_)
         | StateTransition::IdentityCreditWithdrawal(_)

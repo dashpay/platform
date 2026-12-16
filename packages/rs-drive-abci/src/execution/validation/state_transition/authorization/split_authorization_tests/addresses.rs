@@ -607,13 +607,13 @@ async fn should_bind_the_split_address_message_and_declarations_and_keep_legacy_
     changed.slots.clear();
     assert_matches!(
         ExecutionInput::from_split_form(&changed, VERSION),
-        Err(ConsensusError::SignatureError(_))
+        Err(ProtocolError::ConsensusError(error)) if matches!(*error, ConsensusError::SignatureError(_))
     );
     let mut changed = decode(&raw);
     changed.transition = with_witnesses(changed.transition, vec![]);
     assert_matches!(
         ExecutionInput::from_split_form(&changed, VERSION),
-        Err(ConsensusError::SignatureError(_))
+        Err(ProtocolError::ConsensusError(error)) if matches!(*error, ConsensusError::SignatureError(_))
     );
 }
 
