@@ -1,8 +1,14 @@
+use super::block_proof::{build_block_proof, transaction_proofs};
+use super::get_blocks::held_block_results;
+use super::run_holding_permit;
 use crate::clients::drive_client::DriveChannel;
-use crate::clients::tenderdash_client::is_missing_from_index;
-use crate::error::DapiError;
+use crate::clients::tenderdash_client::{BlockBatchEntry, TxResponse, is_missing_from_index};
+use crate::clients::{TransactionEvent, TransactionResult};
+use crate::error::{DAPIResult, DapiError};
 use crate::server::grpc::IngressDeadline;
-use crate::services::platform_service::error_mapping::{AbciErrorInfo, decode_abci_error_info};
+use crate::services::platform_service::error_mapping::{
+    AbciErrorInfo, base64_decode, decode_abci_error_info,
+};
 use crate::services::platform_service::{PlatformServiceImpl, TenderdashStatus};
 use crate::services::streaming_service::FilterType;
 use base64::Engine;
@@ -12,6 +18,9 @@ use dapi_grpc::drive::v0::{
     RegisterStateTransitionExecutionProofRequest, UnregisterStateTransitionExecutionProofRequest,
 };
 use dapi_grpc::platform::v0::get_identity_balance_request::GetIdentityBalanceRequestV0;
+use dapi_grpc::platform::v0::wait_for_state_transition_result_response::wait_for_state_transition_result_response_v1::{
+    Result as V1Result, TransactionReceipt,
+};
 use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
     StateBeforeBlock, SuccessWithOwnerBalance, wait_for_state_transition_result_response_v0,
     wait_for_state_transition_result_response_v1,
@@ -27,6 +36,7 @@ use dpp::prelude::Identifier;
 use dpp::serialization::PlatformDeserializableUntrusted;
 use dpp::state_transition::StateTransition;
 use dpp::util::hash::hash_single;
+use drive_proof_verifier::block_proof::transaction_hash;
 use drive_proof_verifier::state_transition_may_have_merged_proof;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
@@ -55,7 +65,7 @@ impl PlatformServiceImpl {
         &self,
         request: Request<WaitForStateTransitionResultRequest>,
     ) -> Result<Response<WaitForStateTransitionResultResponse>, DapiError> {
-        // Optional calls to Drive end by this instant, so that the answer leaves before the
+        // Optional calls to Drive and Tenderdash end by this instant, so that the answer leaves before the
         // ingress layer cuts the call off. The wait itself keeps its own timeout: a call cut
         // off there ends with the transport's DEADLINE_EXCEEDED, which clients retry.
         let ingress_deadline = request
@@ -170,7 +180,7 @@ impl PlatformServiceImpl {
                     let work_deadline =
                         optional_work_deadline(Instant::now() + wait_timeout, ingress_deadline);
                     return self
-                        .build_response_from_existing_tx(tx, options, work_deadline)
+                        .build_response_from_event(indexed_event(tx), &state_transition_hash, options, work_deadline)
                         .await;
                 }
                 Err(error) if is_missing_from_index(&error) => {
@@ -238,7 +248,7 @@ impl PlatformServiceImpl {
                                         "Transaction found by a repeated lookup, returning it"
                                     );
                                     return self
-                                        .build_response_from_existing_tx(tx, options, work_deadline)
+                                        .build_response_from_event(indexed_event(tx), &state_transition_hash, options, work_deadline)
                                         .await;
                                 }
                                 // In no block yet, and this wait has been subscribed since
@@ -253,6 +263,7 @@ impl PlatformServiceImpl {
                             return self
                                 .build_response_from_event(
                                     event,
+                                    &state_transition_hash,
                                     options,
                                     work_deadline,
                                 )
@@ -289,94 +300,106 @@ impl PlatformServiceImpl {
         .await
     }
 
-    /// Build a response for a transaction already known to Tenderdash, optionally generating proofs.
-    async fn build_response_from_existing_tx(
-        &self,
-        tx_response: crate::clients::tenderdash_client::TxResponse,
-        options: WaitOptions,
-        deadline: Instant,
-    ) -> Result<Response<WaitForStateTransitionResultResponse>, DapiError> {
-        // Check if transaction had an error
-        let tx_result = &tx_response.tx_result;
-
-        if tx_result.code != 0 {
-            // Transaction had an error
-            let abci_info = if tx_result.info.is_empty() {
-                AbciErrorInfo::default()
-            } else {
-                decode_abci_error_info(&tx_result.info)
-            };
-
-            let error = TenderdashStatus::with_item_index(
-                i64::from(tx_result.code),
-                if tx_result.data.is_empty() {
-                    None
-                } else {
-                    Some(tx_result.data.clone())
-                },
-                abci_info.consensus_error,
-                abci_info.item_index,
-            );
-            return Ok(error_to_wait_response(error, options.version));
-        }
-
-        // No error; decode transaction bytes if Tenderdash returned them
-        let tx_bytes = if tx_response.tx.is_empty() {
-            None
-        } else {
-            base64::prelude::Engine::decode(&base64::prelude::BASE64_STANDARD, &tx_response.tx)
-                .ok()
-                .filter(|bytes| !bytes.is_empty())
-        };
-
-        self.build_success_response(
-            tx_bytes,
-            options,
-            u64::try_from(tx_response.height).unwrap_or(0),
-            Some(deadline),
-        )
-        .await
-    }
-
-    /// Build a response from a streamed transaction event, handling success and error cases.
+    /// Indexed transactions and live events carry the same height and ABCI result.
     async fn build_response_from_event(
         &self,
-        transaction_event: crate::clients::TransactionEvent,
+        event: TransactionEvent,
+        requested_hash: &[u8],
         options: WaitOptions,
         deadline: Instant,
-    ) -> Result<Response<WaitForStateTransitionResultResponse>, DapiError> {
-        // Check transaction result
-        match transaction_event.result {
-            crate::clients::TransactionResult::Success => {
-                let tx_bytes = transaction_event.tx.filter(|bytes| !bytes.is_empty());
-                self.build_success_response(
-                    tx_bytes,
-                    options,
-                    transaction_event.height,
-                    Some(deadline),
-                )
-                .await
+    ) -> DAPIResult<Response<WaitForStateTransitionResultResponse>> {
+        let height = event.height;
+        let (mut response, code) = match event.result {
+            TransactionResult::Success => {
+                let answer = self
+                    .build_success_response(
+                        event.tx.filter(|bytes| !bytes.is_empty()),
+                        options,
+                        height,
+                        Some(deadline),
+                    )
+                    .await?;
+                (answer, 0)
             }
-            crate::clients::TransactionResult::Error { code, info, data } => {
-                // Error case - create error response
-                tracing::debug!(
-                    code,
-                    info = ?info,
-                    data = ?data,
-                    "Transaction event indicates error"
-                );
+            TransactionResult::Error { code, info, data } => {
                 let abci_info = if info.is_empty() {
                     AbciErrorInfo::default()
                 } else {
                     decode_abci_error_info(&info)
                 };
                 let error = TenderdashStatus::with_item_index(
-                    code as i64,
+                    i64::from(code),
                     data,
                     abci_info.consensus_error,
                     abci_info.item_index,
                 );
-                Ok(error_to_wait_response(error, options.version))
+                (error_to_wait_response(error, options.version), code)
+            }
+        };
+
+        // The prove flag selects a state proof. The receipt concerns inclusion,
+        // including a paid refusal or a wait that requested no state proof.
+        if height > 0
+            && let Some(wait_for_state_transition_result_response::Version::V1(wait)) =
+                &mut response.get_mut().version
+            // A local failure to obtain a state proof is not a paid refusal.
+            && (code != 0 || !matches!(wait.result, Some(V1Result::Error(_))))
+        {
+            wait.transaction_receipt = self
+                .wait_receipt(height, requested_hash, code, deadline)
+                .await;
+        }
+        Ok(response)
+    }
+
+    /// Give optional block work at most half the remaining time. A missing
+    /// block or a slow RPC must not cost the caller a proof or refusal.
+    async fn wait_receipt(
+        &self,
+        height: u64,
+        requested_hash: &[u8],
+        code: u32,
+        deadline: Instant,
+    ) -> Option<TransactionReceipt> {
+        let budget = execution_proof_call_budget(Some(deadline), 2)?;
+        let client = Arc::clone(&self.tenderdash_client);
+        let hash = requested_hash.to_vec();
+        let receipt_deadline = Instant::now() + budget;
+        let work = async {
+            // Keep counting the block read if the caller stops waiting while
+            // Tenderdash is still serving it.
+            let permit = self
+                .wait_receipt_permits
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(|_| DapiError::Unavailable("block reads closed".into()))?;
+            let quorum_type = client.validator_quorum_type().await?;
+            run_holding_permit(permit, async move {
+                let entry = client
+                    .block_batch(height..=height, true)
+                    .await?
+                    .pop()
+                    .ok_or_else(|| DapiError::NotFound(format!("no block at height {height}")))?;
+                if Instant::now() >= receipt_deadline {
+                    return Err(DapiError::Timeout("receipt deadline passed".into()));
+                }
+                tokio::task::spawn_blocking(move || {
+                    build_wait_receipt(entry, height, quorum_type, &hash, code)
+                })
+                .await?
+            })
+            .await
+        };
+        match timeout_at(receipt_deadline, work).await {
+            Ok(Ok(receipt)) => Some(receipt),
+            Ok(Err(error)) => {
+                debug!(height, ?error, "Transaction receipt unavailable");
+                None
+            }
+            Err(_) => {
+                debug!(height, "Transaction receipt exceeded the wait budget");
+                None
             }
         }
     }
@@ -929,6 +952,81 @@ fn empty_unproved_wait_response(
     body.into()
 }
 
+/// Convert a transaction lookup into the same input as a subscription event.
+fn indexed_event(tx: TxResponse) -> TransactionEvent {
+    let result = tx.tx_result;
+    let (result, bytes) = if result.code == 0 {
+        (
+            TransactionResult::Success,
+            base64::prelude::BASE64_STANDARD.decode(tx.tx).ok(),
+        )
+    } else {
+        (
+            TransactionResult::Error {
+                code: result.code,
+                info: result.info,
+                data: (!result.data.is_empty()).then_some(result.data),
+            },
+            None,
+        )
+    };
+    TransactionEvent {
+        hash: tx.hash,
+        height: u64::try_from(tx.height).unwrap_or(0),
+        result,
+        tx: bytes,
+    }
+}
+
+/// Locate the requested transaction in the committed block, independently of
+/// the indexer's position. Split transactions already contain the witness hash.
+fn build_wait_receipt(
+    entry: BlockBatchEntry,
+    height: u64,
+    quorum_type: u32,
+    requested_hash: &[u8],
+    code: u32,
+) -> DAPIResult<TransactionReceipt> {
+    let result = entry.block?;
+    let block = result
+        .block
+        .ok_or_else(|| DapiError::NotFound(format!("no block at height {height}")))?;
+    let txs = block.data.txs;
+    let results = held_block_results(height, entry.results)?;
+    if txs.len() != results.len() {
+        return Err(DapiError::Internal(format!(
+            "transaction/result count mismatch at height {height}"
+        )));
+    }
+    let index = txs
+        .iter()
+        .position(|tx| {
+            base64_decode(tx).is_some_and(|bytes| transaction_hash(&bytes) == requested_hash)
+        })
+        .ok_or_else(|| DapiError::NotFound(format!("transaction absent at height {height}")))?;
+    let execution = &results[index];
+    if execution.code != code {
+        return Err(DapiError::Internal(format!(
+            "transaction result disagrees with block {height}"
+        )));
+    }
+    let commit = entry
+        .commit
+        .ok_or_else(|| DapiError::NotFound(format!("no commit at height {height}")))??;
+    let proof = build_block_proof(height, &result.block_id, commit, quorum_type)?;
+    let paths = transaction_proofs(&proof, &txs, &results, &[index])?
+        .pop()
+        .ok_or_else(|| DapiError::Internal("missing transaction paths".into()))?;
+    Ok(TransactionReceipt {
+        code: execution.code,
+        result_data: base64_decode(&execution.data)
+            .ok_or_else(|| DapiError::Internal("invalid result data".into()))?,
+        gas_used: execution.gas_used,
+        block_proof: Some(proof),
+        transaction_proof: Some(paths),
+    })
+}
+
 /// Classify whether `state_transition_bytes` decodes to a transition that Drive's
 /// merged multi-item batch proof path owns, failing when the bytes cannot be
 /// deserialized as a state transition.
@@ -940,21 +1038,20 @@ fn classify_multi_item_batch(
     Ok(state_transition_may_have_merged_proof(&transition))
 }
 
-/// How long each optional call to Drive for an execution proof may take: the registration
-/// before the wait, and the lookup of the pair once the transition is found. Past it the wait
-/// goes on as it does without them, with the rest of its own deadline.
+/// Time limit for each optional registration, proof pair or receipt lookup.
+/// After that the wait continues without it for the remainder of its deadline.
 const EXECUTION_PROOF_CALL_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// When a wait's optional calls to Drive must be done: by the wait's own deadline, or by the
+/// When a wait's optional calls must be done: by the wait's own deadline, or by the
 /// ingress layer's [`IngressDeadline`] when that comes first.
 fn optional_work_deadline(wait_deadline: Instant, ingress_deadline: Option<Instant>) -> Instant {
     ingress_deadline.map_or(wait_deadline, |ingress| ingress.min(wait_deadline))
 }
 
-/// The least time worth giving an optional call to Drive; with less left it is not made.
+/// The least time worth giving an optional call; with less left it is not made.
 const MIN_EXECUTION_PROOF_CALL_BUDGET: Duration = Duration::from_millis(10);
 
-/// How long an optional call to Drive for an execution proof may take: `1 / share` of the time
+/// How long an optional call for an execution proof or receipt may take: `1 / share` of the time
 /// left before `deadline`, so the rest of the wait keeps the remainder, and at most
 /// [`EXECUTION_PROOF_CALL_TIMEOUT`]. `None` when too little time is left to make it.
 fn execution_proof_call_budget(deadline: Option<Instant>, share: u32) -> Option<Duration> {
@@ -1125,13 +1222,23 @@ mod tests {
             EXECUTION_PROOF_CALL_TIMEOUT, ExecutionProofRegistration, StateBeforeBlock,
             WaitOptions, WaitResponseVersion, classify_multi_item_batch,
         };
-        use super::event_wait::LookupTenderdash;
+        use super::event_wait::{Lookup, LookupTenderdash};
         use crate::clients::drive_client::{DriveChannel, DriveClient};
+        use crate::clients::tenderdash_client::BlockTxResult;
         use crate::clients::{TransactionEvent, TransactionResult};
         use crate::error::DapiError;
-        use crate::services::platform_service::PlatformServiceImpl;
+        use crate::server::grpc::IngressDeadline;
+        use crate::services::platform_service::block_proof::{
+            signed_block_proof, tenderdash_commit_json,
+        };
+        use crate::services::platform_service::error_mapping::ABCI_RESPONSE_INFO_ITEM_INDEX_KEY;
         use crate::services::platform_service::protobuf_request_errors::channel;
+        use crate::services::platform_service::{
+            MAX_CONCURRENT_WAIT_RECEIPTS, PlatformServiceImpl,
+        };
         use crate::services::streaming_service::StreamingEvent;
+        use base64::Engine;
+        use base64::prelude::BASE64_STANDARD as STANDARD;
         use dapi_grpc::drive::v0::drive_internal_server::{DriveInternal, DriveInternalServer};
         use dapi_grpc::drive::v0::get_state_transition_execution_proof_response::StateAtBlock;
         use dapi_grpc::drive::v0::{
@@ -1141,6 +1248,7 @@ mod tests {
             UnregisterStateTransitionExecutionProofRequest,
             UnregisterStateTransitionExecutionProofResponse,
         };
+        use dapi_grpc::platform::v0::platform_server::Platform;
         use dapi_grpc::platform::v0::wait_for_state_transition_result_request::{
             Version as WaitRequestVersion, WaitForStateTransitionResultRequestV0,
             WaitForStateTransitionResultRequestV1,
@@ -1156,8 +1264,17 @@ mod tests {
         };
         use dapi_grpc::tonic::transport::Server;
         use dapi_grpc::tonic::{Code, Request, Response, Status};
+        use dpp::platform_value::platform_value;
+        use dpp::serialization::PlatformSerializable;
+        use dpp::state_transition::StateTransition;
+        use dpp::state_transition::split_form::RawStateTransition;
         use dpp::util::hash::hash_single;
-        use serde_json::json;
+        use dpp::version::{FeatureVersionBounds, PlatformVersion};
+        use drive_proof_verifier::block_proof::fixtures::{
+            QUORUM_HASH, QUORUM_TYPE, TestQuorum, sign,
+        };
+        use drive_proof_verifier::verify_wait_transaction_receipt;
+        use serde_json::{Value, json};
         use std::future::pending;
         use std::sync::{Arc, Mutex};
         use std::time::Duration;
@@ -1232,6 +1349,7 @@ mod tests {
 
         fn metadata_at(height: u64) -> ResponseMetadata {
             ResponseMetadata {
+                chain_id: "dash-1".into(),
                 height,
                 ..Default::default()
             }
@@ -1948,10 +2066,8 @@ mod tests {
             );
         }
 
-        fn multi_item_batch_bytes() -> Vec<u8> {
+        fn multi_item_batch() -> StateTransition {
             use dpp::prelude::Identifier;
-            use dpp::serialization::PlatformSerializable;
-            use dpp::state_transition::StateTransition;
             use dpp::state_transition::batch_transition::batched_transition::BatchedTransition;
             use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransition;
             use dpp::state_transition::batch_transition::document_base_transition::DocumentBaseTransition;
@@ -1978,8 +2094,12 @@ mod tests {
                 transitions: vec![make_delete(1, 1), make_delete(2, 2)],
                 ..Default::default()
             }))
-            .serialize_to_bytes()
-            .expect("multi-item batch serializes")
+        }
+
+        fn multi_item_batch_bytes() -> Vec<u8> {
+            multi_item_batch()
+                .serialize_to_bytes()
+                .expect("multi-item batch serializes")
         }
 
         fn single_item_batch_bytes() -> Vec<u8> {
@@ -2049,11 +2169,9 @@ mod tests {
         #[tokio::test]
         async fn should_answer_each_failure_distinctly_and_never_empty() {
             use crate::clients::{TransactionEvent, TransactionResult};
-            use crate::services::platform_service::error_mapping::ABCI_RESPONSE_INFO_ITEM_INDEX_KEY;
             use crate::services::streaming_service::StreamingEvent;
             use base64::Engine;
             use dpp::consensus::ConsensusError;
-            use dpp::platform_value::platform_value;
             use dpp::serialization::PlatformSerializableWithPlatformVersion;
             use dpp::version::PlatformVersion;
 
@@ -2804,6 +2922,357 @@ mod tests {
             );
         }
 
+        const EXECUTED_HEIGHT: u64 = 10;
+
+        /// Tenderdash's batch of three RPC results, with the requested transaction
+        /// second in the block and a real threshold signature over the header.
+        fn receipt_block(tx: &[u8], code: u32) -> Value {
+            let hashes = [hash_single([1]).to_vec(), hash_single(tx).to_vec()];
+            let results = [
+                BlockTxResult::default(),
+                BlockTxResult {
+                    code,
+                    data: STANDARD.encode([2, 3]),
+                    gas_used: 456,
+                },
+            ];
+            let mut commit = tenderdash_commit_json(EXECUTED_HEIGHT, &hashes, &results);
+            let mut proof = signed_block_proof(
+                EXECUTED_HEIGHT,
+                serde_json::from_value(commit.clone()).unwrap(),
+                QUORUM_TYPE,
+            )
+            .unwrap();
+            proof.quorum_hash = QUORUM_HASH.to_vec();
+            sign(&mut proof);
+            let signed = &mut commit["signed_header"];
+            signed["commit"]["quorum_hash"] = hex::encode_upper(QUORUM_HASH).into();
+            signed["commit"]["threshold_block_signature"] = STANDARD.encode(proof.signature).into();
+            json!({
+                "block": {
+                    "block_id": signed["commit"]["block_id"],
+                    "block": { "header": signed["header"], "data": { "txs": [STANDARD.encode([1]), STANDARD.encode(tx)] } },
+                },
+                "block_results": {
+                    "height": EXECUTED_HEIGHT.to_string(),
+                    "txs_results": [{}, {"code": code, "data": results[1].data, "gas_used": "456"}],
+                },
+                "commit": commit,
+            })
+        }
+
+        fn indexed(tx: &[u8], height: u64, code: u32, info: &str) -> Lookup {
+            Lookup::Found(json!({
+                "hash": hex::encode_upper(hash_single(tx)),
+                "height": height.to_string(),
+                "index": 1,
+                "tx_result": { "code": code, "info": info },
+                "tx": STANDARD.encode(tx),
+            }))
+        }
+
+        async fn serve_receipt(
+            fixture: &mut Fixture,
+            lookup: Lookup,
+            batch: Lookup,
+        ) -> LookupTenderdash {
+            let tenderdash = LookupTenderdash::answering_in_turn(vec![
+                lookup,
+                Lookup::Found(json!({"quorum_type": QUORUM_TYPE})),
+                batch,
+            ])
+            .await;
+            tenderdash.serve(&mut fixture.service, Duration::from_secs(5));
+            tenderdash
+        }
+
+        #[tokio::test]
+        async fn should_attach_a_verifiable_receipt_to_a_success_and_to_a_paid_refusal() {
+            let info = STANDARD.encode(
+                platform_value!({
+                    "data": { ABCI_RESPONSE_INFO_ITEM_INDEX_KEY: 1u32 }
+                })
+                .to_cbor_buffer()
+                .unwrap(),
+            );
+            for (tx, code) in [
+                (single_item_batch_bytes(), 0),
+                (multi_item_batch_bytes(), 0),
+                (multi_item_batch_bytes(), 40001),
+            ] {
+                for streamed in [false, true] {
+                    let mut fixture = Fixture::new(Registration::Take);
+                    let lookup = if streamed {
+                        Lookup::Missing
+                    } else {
+                        indexed(&tx, EXECUTED_HEIGHT, code, &info)
+                    };
+                    let tenderdash = serve_receipt(
+                        &mut fixture,
+                        lookup,
+                        Lookup::Batch(receipt_block(&tx, code)),
+                    )
+                    .await;
+                    let hash = hash_single(&tx);
+                    let deliver = async {
+                        if streamed {
+                            // The subscription is installed before the first lookup.
+                            while tenderdash.lookups() == 0 {
+                                tokio::task::yield_now().await;
+                            }
+                            let event = TransactionEvent {
+                                hash: hex::encode_upper(hash),
+                                height: EXECUTED_HEIGHT,
+                                result: if code == 0 {
+                                    TransactionResult::Success
+                                } else {
+                                    TransactionResult::Error {
+                                        code,
+                                        info: info.clone(),
+                                        data: None,
+                                    }
+                                },
+                                tx: Some(tx.clone()),
+                            };
+                            fixture
+                                .service
+                                .subscriber_manager
+                                .notify(StreamingEvent::PlatformTx { event })
+                                .await;
+                        }
+                    };
+                    let (response, ()) = tokio::join!(
+                        fixture
+                            .service
+                            .wait_for_state_transition_result_impl(wait_v1_request(
+                                hash, true, false
+                            )),
+                        deliver
+                    );
+                    let response = response.unwrap().into_inner();
+                    let Some(WaitResponseProtoVersion::V1(v1)) = &response.version else {
+                        unreachable!()
+                    };
+                    if code == 0 {
+                        assert_eq!(
+                            v1.result,
+                            Some(WaitV1Result::Proof(proof_of(CURRENT_HEIGHT)))
+                        );
+                        assert_eq!(fixture.calls(), [Call::GetProofs(tx.clone())]);
+                    } else {
+                        let Some(WaitV1Result::Error(error)) = &v1.result else {
+                            unreachable!()
+                        };
+                        assert_eq!(error.item_index, Some(1));
+                        assert!(fixture.calls().is_empty());
+                    }
+                    let verified =
+                        verify_wait_transaction_receipt(&tx, &response, &TestQuorum::new())
+                            .unwrap()
+                            .unwrap();
+                    assert_eq!(verified.height, EXECUTED_HEIGHT);
+                    assert_eq!(verified.code, code);
+                    assert_eq!(verified.gas_used, 456);
+                    assert_eq!(verified.result_data, [2, 3]);
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn should_prove_the_split_form_transaction_leaf_without_a_state_proof() {
+            // Enable the split codec only for constructing the fixture.
+            let mut version = PlatformVersion::latest().clone();
+            let serialization = &mut version.dpp.state_transition_serialization_versions;
+            serialization.split_form = Some(FeatureVersionBounds {
+                min_version: 0,
+                max_version: 0,
+                default_current_version: 0,
+            });
+            let mut transition = multi_item_batch();
+            transition.set_signature(vec![7; 65].into());
+            let raw = RawStateTransition::split(&transition, None, &version).unwrap();
+            let hash = raw.id();
+            let mut tx = raw.transaction;
+            assert_eq!(&tx[..2], &[0xff, 0x01]);
+            assert_eq!(&tx[2..34], &hash_single(raw.witness.unwrap()));
+            let mut fixture = Fixture::new(Registration::Take);
+            let _tenderdash = serve_receipt(
+                &mut fixture,
+                indexed(&tx, EXECUTED_HEIGHT, 0, ""),
+                Lookup::Batch(receipt_block(&tx, 0)),
+            )
+            .await;
+            let response = fixture
+                .service
+                .wait_for_state_transition_result_impl(wait_v1_request(hash, false, false))
+                .await
+                .unwrap()
+                .into_inner();
+            assert!(fixture.calls().is_empty());
+            assert_eq!(
+                verify_wait_transaction_receipt(&tx, &response, &TestQuorum::new())
+                    .unwrap()
+                    .unwrap()
+                    .code,
+                0
+            );
+            tx[2] ^= 1;
+            assert!(verify_wait_transaction_receipt(&tx, &response, &TestQuorum::new()).is_err());
+        }
+
+        #[tokio::test]
+        async fn should_send_no_receipt_when_no_block_holds_the_transaction() {
+            let tx = single_item_batch_bytes();
+            for code in [0, 10002] {
+                let mut fixture = Fixture::new(Registration::Take);
+                let tenderdash =
+                    LookupTenderdash::answering_in_turn(vec![indexed(&tx, 0, code, "")]).await;
+                tenderdash.serve(&mut fixture.service, Duration::from_secs(5));
+                let response = fixture
+                    .service
+                    .wait_for_state_transition_result_impl(wait_v1_request(
+                        hash_single(&tx),
+                        false,
+                        false,
+                    ))
+                    .await
+                    .unwrap()
+                    .into_inner();
+                let Some(WaitResponseProtoVersion::V1(wait)) = response.version else {
+                    unreachable!()
+                };
+                assert!(wait.transaction_receipt.is_none());
+                assert_eq!(
+                    matches!(wait.result, Some(WaitV1Result::Error(_))),
+                    code != 0
+                );
+                assert_eq!(tenderdash.lookups(), 1);
+            }
+        }
+
+        #[tokio::test]
+        async fn should_time_out_without_reading_a_block_for_a_v1_wait() {
+            let mut fixture = Fixture::new(Registration::Take);
+            let tenderdash = LookupTenderdash::start(Duration::ZERO).await;
+            tenderdash.serve(&mut fixture.service, Duration::from_millis(50));
+            let response = fixture
+                .service
+                .wait_for_state_transition_result(wait_v1_request([3; 32], true, false))
+                .await
+                .unwrap()
+                .into_inner();
+            let Some(WaitResponseProtoVersion::V1(wait)) = response.version else {
+                unreachable!()
+            };
+            assert!(matches!(wait.result, Some(WaitV1Result::Error(_))));
+            assert!(wait.transaction_receipt.is_none());
+            assert_eq!(tenderdash.lookups(), 1);
+            assert!(fixture.calls().is_empty());
+        }
+
+        #[tokio::test]
+        async fn should_make_no_receipt_calls_for_v0() {
+            let tx = single_item_batch_bytes();
+            for code in [0, 40001] {
+                let mut fixture = Fixture::new(Registration::Take);
+                let tenderdash = LookupTenderdash::answering_in_turn(vec![indexed(
+                    &tx,
+                    EXECUTED_HEIGHT,
+                    code,
+                    "",
+                )])
+                .await;
+                tenderdash.serve(&mut fixture.service, Duration::from_secs(5));
+                let response = fixture
+                    .service
+                    .wait_for_state_transition_result_impl(wait_v0_request(hash_single(&tx), true))
+                    .await
+                    .unwrap()
+                    .into_inner();
+                let Some(WaitResponseProtoVersion::V0(wait)) = response.version else {
+                    unreachable!()
+                };
+                if code == 0 {
+                    assert_eq!(
+                        wait.result,
+                        Some(WaitResult::Proof(proof_of(CURRENT_HEIGHT)))
+                    );
+                } else {
+                    assert!(
+                        matches!(wait.result, Some(WaitResult::Error(error)) if error.code == code)
+                    );
+                }
+                assert_eq!(tenderdash.lookups(), 1);
+            }
+        }
+
+        #[tokio::test]
+        async fn should_still_answer_when_tenderdash_cannot_serve_the_receipt() {
+            let tx = multi_item_batch_bytes();
+            for code in [0, 40001] {
+                for missing in [
+                    "block",
+                    "block_results",
+                    "commit",
+                    "other transaction",
+                    "wrong code",
+                    "timeout",
+                ] {
+                    let mut block = receipt_block(&tx, code);
+                    let batch = match missing {
+                        "other transaction" => {
+                            Lookup::Batch(receipt_block(b"another transaction", code))
+                        }
+                        "wrong code" => Lookup::Batch(receipt_block(&tx, code + 1)),
+                        "timeout" => Lookup::Stall,
+                        method => {
+                            block[method] = Value::Null;
+                            Lookup::Batch(block)
+                        }
+                    };
+                    let mut fixture = Fixture::new(Registration::Take);
+                    let tenderdash =
+                        serve_receipt(&mut fixture, indexed(&tx, EXECUTED_HEIGHT, code, ""), batch)
+                            .await;
+                    let mut request = wait_v1_request(hash_single(&tx), true, false);
+                    request
+                        .extensions_mut()
+                        .insert(IngressDeadline(Instant::now() + Duration::from_secs(1)));
+                    let response = tokio::time::timeout(
+                        Duration::from_secs(1),
+                        fixture
+                            .service
+                            .wait_for_state_transition_result_impl(request),
+                    )
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .into_inner();
+                    let Some(WaitResponseProtoVersion::V1(wait)) = response.version else {
+                        unreachable!()
+                    };
+                    assert!(wait.transaction_receipt.is_none());
+                    if code == 0 {
+                        assert_eq!(
+                            wait.result,
+                            Some(WaitV1Result::Proof(proof_of(CURRENT_HEIGHT)))
+                        );
+                    } else {
+                        assert!(
+                            matches!(wait.result, Some(WaitV1Result::Error(error)) if error.code == code)
+                        );
+                    }
+                    assert_eq!(tenderdash.lookups(), 3);
+                    if missing == "timeout" {
+                        assert_eq!(
+                            fixture.service.wait_receipt_permits.available_permits() + 1,
+                            MAX_CONCURRENT_WAIT_RECEIPTS
+                        );
+                    }
+                }
+            }
+        }
+
         #[tokio::test]
         async fn should_return_every_proof_in_the_one_proof_field() {
             let multi_bytes = multi_item_batch_bytes();
@@ -2900,6 +3369,9 @@ mod tests {
             Failed,
             /// This `tx` result
             Found(Value),
+            /// One height's block, results and commit keyed by RPC method.
+            Batch(Value),
+            Stall,
         }
 
         /// A Tenderdash stand-in that answers every transaction lookup after a while: that it
@@ -2985,6 +3457,13 @@ mod tests {
                             Lookup::Found(tx) => {
                                 json!({ "jsonrpc": "2.0", "id": call["id"], "result": tx })
                             }
+                            Lookup::Batch(answers) => {
+                                call.as_array().unwrap().iter().map(|request| {
+                                    let method = request["method"].as_str().unwrap();
+                                    json!({"jsonrpc":"2.0", "id":request["id"], "result":answers[method]})
+                                }).collect()
+                            }
+                            Lookup::Stall => std::future::pending().await,
                             Lookup::Missing => error("%!w(<nil>)"),
                             Lookup::Failed => error("database unavailable"),
                         })
