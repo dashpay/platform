@@ -839,7 +839,7 @@ async fn should_give_the_post_quantum_keys_of_an_accepted_identity_checked_bread
         .keys;
         assert!(keys
             .iter()
-            .all(|key| key.key.key_type() == KeyType::ML_DSA_65));
+            .all(|key| key.key.key_type() != KeyType::ECDSA_SECP256K1));
         let identity = fixtures::identity(
             Identifier::from([0xB2; 32]),
             keys.iter()

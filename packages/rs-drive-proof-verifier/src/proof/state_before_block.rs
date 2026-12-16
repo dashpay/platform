@@ -109,8 +109,23 @@ where
     // is verified without the state before the block, so it is taken out rather than copied.
     let before = match &mut response.version {
         Some(Version::V0(v0)) => v0.state_before_block.take(),
+        Some(Version::V1(v1)) => v1.state_before_block.take(),
         None => return Err(Error::EmptyVersion),
     };
+
+    let state_transition = StateTransition::deserialize_from_bytes_untrusted(
+        &request.state_transition,
+    )
+    .map_err(|e| Error::ProtocolError {
+        error: e.to_string(),
+    })?;
+
+    if before.is_some() && Drive::state_transition_may_have_merged_proof(&state_transition) {
+        return Err(Error::ResponseDecodeError {
+            error: "multi-item batch proof must not include state_before_block".to_owned(),
+        });
+    }
+
     let before = match before {
         Some(before) => {
             let proof = before.proof.ok_or(Error::NoProofInResult)?;
@@ -138,13 +153,6 @@ where
         }
         None => None,
     };
-
-    let state_transition = StateTransition::deserialize_from_bytes_untrusted(
-        &request.state_transition,
-    )
-    .map_err(|e| Error::ProtocolError {
-        error: e.to_string(),
-    })?;
 
     // Decoded once, for the response's own proof and for the state before the block. The
     // response's proof is lent, not copied: only its metadata is kept.
@@ -180,6 +188,7 @@ fn response_metadata(
 ) -> Result<&ResponseMetadata, Error> {
     match &response.version {
         Some(Version::V0(v0)) => v0.metadata.as_ref().ok_or(Error::EmptyResponseMetadata),
+        Some(Version::V1(v1)) => v1.metadata.as_ref().ok_or(Error::EmptyResponseMetadata),
         None => Err(Error::EmptyVersion),
     }
 }

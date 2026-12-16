@@ -20,7 +20,7 @@ fn sdk_generic() -> dash_sdk::Error {
     dash_sdk::Error::Generic("transport".into())
 }
 
-const VARIANT_COUNT: usize = 153;
+const VARIANT_COUNT: usize = 155;
 
 fn ordinal(error: &PlatformWalletError) -> usize {
     use PlatformWalletError as E;
@@ -170,14 +170,16 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::P2pqkhAddressStorageUnsupported => 142,
         E::KeyExchangeNoShieldedFunds { .. } => 143,
         E::KeyExchangeSendUnsupported => 144,
-        E::KeyExchangeSecretNotReopened { .. } => 145,
-        E::KeyExchangeSecretNotYetReopened { .. } => 146,
-        E::KeyExchangeNotKept { .. } => 147,
-        E::AssetLockAbandonedBeforeSend { .. } => 148,
-        E::AssetLockIdentityRecipientMismatch { .. } => 149,
-        E::AssetLockRecipientUnknown(_) => 150,
-        E::AssetLockConsumptionUnknown(_) => 151,
-        E::AssetLockIdentityNotLoaded { .. } => 152,
+        E::IdentityUpdateKeysAlreadyHeld { .. } => 145,
+        E::NewIdentityClassicalDashPayKeys { .. } => 146,
+        E::KeyExchangeSecretNotReopened { .. } => 147,
+        E::KeyExchangeSecretNotYetReopened { .. } => 148,
+        E::KeyExchangeNotKept { .. } => 149,
+        E::AssetLockAbandonedBeforeSend { .. } => 150,
+        E::AssetLockIdentityRecipientMismatch { .. } => 151,
+        E::AssetLockRecipientUnknown(_) => 152,
+        E::AssetLockConsumptionUnknown(_) => 153,
+        E::AssetLockIdentityNotLoaded { .. } => 154,
     }
 }
 
@@ -207,10 +209,24 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
         (E::WalletRemovedBeforeKeysStored(s()), NotSent),
         (E::P2pqkhAddressStorageUnsupported, NotSent),
         (
+            E::IdentityUpdateKeysAlreadyHeld {
+                identity_id: Identifier::default(),
+                key_ids: vec![4],
+            },
+            NotSent,
+        ),
+        (
             E::IdentityKeysNeedNewerSdkVersion {
                 sdk_version: 15,
                 network_version: 16,
                 active_from: 16,
+            },
+            NotSent,
+        ),
+        (
+            E::NewIdentityClassicalDashPayKeys {
+                key_ids: vec![4, 5],
+                network_version: 16,
             },
             NotSent,
         ),

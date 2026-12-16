@@ -1,15 +1,61 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use dpp::consensus::signature::{BasicECDSAError, SignatureError};
-use dpp::platform_value::BinaryData;
+use dpp::platform_value::{BinaryData, Bytes32};
 use dpp::state_transition::address_funding_from_asset_lock_transition::AddressFundingFromAssetLockTransition;
 use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
 use dpp::state_transition::identity_topup_transition::IdentityTopUpTransition;
 use dpp::state_transition::shield_from_asset_lock_transition::ShieldFromAssetLockTransition;
+use dpp::state_transition::signable_bytes_hasher::SignableBytesHasher;
 use dpp::state_transition::{StateTransition, StateTransitionSingleSigned};
 use dpp::util::ecdsa::verify_hash_signature;
 use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersion;
+
+/// The message used for both the asset lock signature and its replay tag.
+/// In split form the hash excludes the witness hash, but the fee includes it.
+pub enum AssetLockSigningMessage {
+    /// The legacy signable bytes, hashed lazily.
+    Legacy(Vec<u8>),
+    /// The double SHA-256 of the signed part and the transaction length to charge.
+    Split {
+        /// The replay tag.
+        hash: Bytes32,
+        /// The size of the transaction without the sidecar.
+        transaction_len: usize,
+    },
+}
+
+impl From<Vec<u8>> for AssetLockSigningMessage {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self::Legacy(bytes)
+    }
+}
+
+impl AssetLockSigningMessage {
+    pub(crate) fn legacy_bytes(self) -> Result<Vec<u8>, Error> {
+        match self {
+            Self::Legacy(bytes) => Ok(bytes),
+            Self::Split { .. } => Err(Error::Execution(ExecutionError::VersionNotActive {
+                method: "split asset lock transform".to_string(),
+                known_versions: vec![1],
+            })),
+        }
+    }
+
+    pub(crate) fn into_hasher_and_fee_length(self) -> (SignableBytesHasher, usize) {
+        match self {
+            Self::Legacy(bytes) => {
+                let len = bytes.len();
+                (SignableBytesHasher::Bytes(bytes), len)
+            }
+            Self::Split {
+                hash,
+                transaction_len,
+            } => (SignableBytesHasher::PreHashed(hash), transaction_len),
+        }
+    }
+}
 
 /// Verifies the signature made with the one-time key of the asset lock that funds a state
 /// transition.

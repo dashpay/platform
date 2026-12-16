@@ -101,9 +101,9 @@ async fn should_work_out_the_size_of_the_identity_registration_its_signers_will_
     .keys;
     let mut identity_signer = SimpleSigner::default();
     for key in &keys {
-        identity_signer.add_identity_public_key(
+        identity_signer.add_identity_public_key_with_private_key_bytes(
             key.key.clone(),
-            <[u8; 32]>::try_from(key.private_key.as_slice()).unwrap(),
+            key.private_key.to_vec(),
         );
     }
     let identity = fixtures::identity(
@@ -142,7 +142,17 @@ async fn should_work_out_the_size_of_the_identity_registration_its_signers_will_
         estimated <= signed + 4 * inputs.len(),
         "{estimated} > {signed} + 12"
     );
-    assert!(signed > 7 * 5_261 && signed < 7 * 5_400, "{signed}");
+    // Six keys and their proofs of possession: the composite MASTER key (2,001 + 3,405
+    // bytes), the ML-DSA-44 HIGH key (1,312 + 2,420), two ML-DSA-65 keys (1,952 + 3,309
+    // each), the ML-KEM key an exchange is written to (1,233, no proof) and the composite key
+    // that signs exchanges (2,001 + 3,405); three ML-DSA-65 witnesses of some 5,261 bytes
+    // each.
+    let keys_and_proofs = 2 * (2_001 + 3_405) + 1_312 + 2_420 + 2 * (1_952 + 3_309) + 1_233;
+    let witnesses = 3 * 5_261;
+    assert!(
+        signed > keys_and_proofs + witnesses && signed < keys_and_proofs + witnesses + 1_000,
+        "{signed}"
+    );
 }
 
 #[tokio::test]
