@@ -921,6 +921,54 @@ async fn should_refuse_a_key_exchange_from_a_wallet_not_bound() {
     );
 }
 
+/// A Clear whose host wipe failed refuses a key exchange as incomplete, not
+/// as a wallet to bind again; once the Clear is retried, the wallet must be
+/// bound again, and then the send goes on to its own checks.
+#[tokio::test]
+async fn should_refuse_a_key_exchange_as_an_incomplete_clear_until_the_wipe_is_retried() {
+    let dir = tempfile::tempdir().expect("temporary shielded store");
+    let (_manager, wallet, coordinator) = manager_with_bound_wallet(dir.path()).await;
+    let failing_host = crate::test_support::RecordingPersister::new()
+        .attesting(PersistenceCapabilities::SHIELDED_STATE_WIPE);
+    failing_host.refuse_wipes(Some(PersistenceErrorKind::Fatal));
+    coordinator
+        .clear(&failing_host)
+        .await
+        .expect_err("the host wipe fails");
+
+    let refused = send_key_exchange(&wallet)
+        .await
+        .expect_err("the Clear is incomplete");
+    assert!(
+        matches!(refused, PlatformWalletError::ShieldedClearIncomplete),
+        "{refused:?}"
+    );
+    assert_eq!(refused.payment_delivery(), crate::PaymentDelivery::NotSent);
+
+    coordinator
+        .clear(&WipeCountingPersistence::default())
+        .await
+        .expect("the retried Clear completes");
+    let refused = send_key_exchange(&wallet).await.expect_err("not bound");
+    assert!(
+        matches!(refused, PlatformWalletError::ShieldedNotBound),
+        "{refused:?}"
+    );
+
+    wallet
+        .bind_shielded(&SEED, &[0])
+        .await
+        .expect("bound again");
+    let refused = send_key_exchange(&wallet)
+        .await
+        .expect_err("the wallet does not hold the writer");
+    assert!(
+        matches!(refused, PlatformWalletError::IdentityNotFound(_)),
+        "{refused:?}"
+    );
+    assert!(!coordinator.has_admitted_operation());
+}
+
 /// A handle to a removed wallet writes no key exchange.
 #[tokio::test]
 async fn should_refuse_a_key_exchange_from_a_wallet_no_longer_current() {

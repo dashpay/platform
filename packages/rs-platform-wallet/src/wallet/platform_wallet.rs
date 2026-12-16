@@ -4069,10 +4069,15 @@ impl PlatformWallet {
                 self.wallet_id,
             )));
         }
-        let coordinator = &self.shielded_coordinator().await?;
-        self.ensure_shielded_attached_for_spend()?;
-        if !coordinator.is_wallet_registered(self.wallet_id).await {
-            return Err(PlatformWalletError::ShieldedNotBound);
+        let coordinator = self.shielded_coordinator().await?;
+        // Admitted for the binding check only, so a Clear whose host wipe
+        // failed is reported as incomplete, not as a wallet to bind again.
+        {
+            let _admission = coordinator.admit().await?;
+            self.ensure_shielded_attached_for_spend()?;
+            if !coordinator.is_wallet_registered(self.wallet_id).await {
+                return Err(PlatformWalletError::ShieldedNotBound);
+            }
         }
         let balance = self
             .shielded_balances()
@@ -4092,7 +4097,7 @@ impl PlatformWallet {
             .identity
             .key_exchange_initiator_index(initiator_id, recipient_id)
             .await?;
-        let saved = self.unconfirmed_key_exchange_entries(coordinator).await?;
+        let saved = self.unconfirmed_key_exchange_entries(&coordinator).await?;
         self.identity
             .refuse_pending_key_exchange(crypto, identity_index, initiator_id, recipient_id, &saved)
             .await?;
@@ -4100,7 +4105,7 @@ impl PlatformWallet {
         // pair reserved are not in the balance, and that send is answered as
         // pending, not as an account to fund.
         if balance == 0 {
-            self.refuse_unfunded_key_exchange(coordinator, account)
+            self.refuse_unfunded_key_exchange(&coordinator, account)
                 .await?;
         }
         // Read before the wallet looks for an exchange the two already have:
@@ -4109,7 +4114,7 @@ impl PlatformWallet {
             .identity
             .read_key_exchange_writer(identities, initiator_id, &now_ms)
             .await?;
-        let settled_at_height = self.key_exchange_settled_floor(coordinator).await?;
+        let settled_at_height = self.key_exchange_settled_floor(&coordinator).await?;
         self.identity
             .refuse_established_key_exchange(
                 exchanges,
