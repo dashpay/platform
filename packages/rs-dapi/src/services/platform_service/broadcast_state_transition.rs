@@ -27,8 +27,6 @@ use dpp::version::{PLATFORM_VERSIONS, PlatformVersion};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 use tonic::Request;
-#[cfg(test)]
-use tonic::metadata::MetadataValue;
 use tracing::{Instrument, debug, trace};
 
 impl PlatformServiceImpl {
@@ -463,6 +461,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use tokio::net::TcpListener;
     use tokio::task::JoinHandle;
+    use tonic::metadata::MetadataValue;
 
     #[test]
     fn should_pick_the_version_with_the_largest_size_limit() {
