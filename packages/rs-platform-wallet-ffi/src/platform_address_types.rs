@@ -360,7 +360,9 @@ pub unsafe fn decode_platform_address_destination(
 /// A typed destination and the credits paid to it: an output of a
 /// platform-address transfer, a recipient of an identity's transfer to
 /// addresses, or the change output of an address-funded identity
-/// registration.
+/// registration. `platform_address_wallet_transfer_typed_with_mnemonic_resolver`
+/// also takes its explicit inputs in this shape: the address spent from and
+/// the credits taken from it.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct PlatformAddressDestinationCreditFFI {
@@ -395,20 +397,44 @@ pub unsafe fn parse_destination_credits(
     ptr: *const PlatformAddressDestinationCreditFFI,
     count: usize,
 ) -> Result<BTreeMap<PlatformAddress, Credits>, String> {
+    parse_address_credits(ptr, count, "output")
+}
+
+/// Parse typed explicit inputs, the addresses to spend from and the credits
+/// taken from each, as [`parse_destination_credits`] parses outputs.
+///
+/// # Safety
+/// As [`parse_destination_credits`].
+pub unsafe fn parse_typed_explicit_inputs(
+    ptr: *const PlatformAddressDestinationCreditFFI,
+    count: usize,
+) -> Result<BTreeMap<PlatformAddress, Credits>, String> {
+    parse_address_credits(ptr, count, "input")
+}
+
+/// Body of the typed parsers; `role` names the entries in an error.
+///
+/// # Safety
+/// As [`parse_destination_credits`].
+unsafe fn parse_address_credits(
+    ptr: *const PlatformAddressDestinationCreditFFI,
+    count: usize,
+    role: &str,
+) -> Result<BTreeMap<PlatformAddress, Credits>, String> {
     if count == 0 {
         return Ok(BTreeMap::new());
     }
     if ptr.is_null() {
-        return Err("Null output pointer with non-zero count".to_string());
+        return Err(format!("Null {role} pointer with non-zero count"));
     }
     let mut map = BTreeMap::new();
     for (i, entry) in std::slice::from_raw_parts(ptr, count).iter().enumerate() {
         let address = entry
             .destination
             .to_platform_address()
-            .map_err(|e| format!("output {i}: {e}"))?;
+            .map_err(|e| format!("{role} {i}: {e}"))?;
         if map.insert(address, entry.credits).is_some() {
-            return Err("Duplicate output address".to_string());
+            return Err(format!("Duplicate {role} address"));
         }
     }
     Ok(map)
