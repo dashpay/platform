@@ -7273,6 +7273,152 @@ mod tests {
         }
     }
 
+    /// A document write whose token cost is paid from a shielded pool proves the state it leaves:
+    /// the proved document, or its absence, does not name the bundle that paid, so two payments
+    /// leave the same proof. The same write paid otherwise proves that it executed. The SDK's
+    /// typed document waits take the outcome as the verifier tags it, so they accept the first
+    /// rather than refusing a write that landed.
+    #[test]
+    fn should_prove_a_document_write_paid_from_a_shielded_pool_as_the_affected_state() {
+        use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
+        use dpp::platform_value::string_encoding::Encoding;
+        use dpp::shielded::SerializedAction;
+        use dpp::state_transition::batch_transition::batched_transition::document_delete_transition::DocumentDeleteTransitionV0;
+        use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransition;
+        use dpp::state_transition::batch_transition::batched_transition::DocumentDeleteTransition;
+        use dpp::state_transition::batch_transition::document_base_transition::v1::DocumentBaseTransitionV1;
+        use dpp::state_transition::batch_transition::document_base_transition::DocumentBaseTransition;
+        use dpp::state_transition::batch_transition::document_create_transition::{
+            DocumentCreateTransition, DocumentCreateTransitionV0,
+        };
+        use dpp::state_transition::batch_transition::document_replace_transition::{
+            DocumentReplaceTransition, DocumentReplaceTransitionV0,
+        };
+        use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV0};
+        use dpp::tokens::gas_fees_paid_by::GasFeesPaidBy;
+        use dpp::tokens::token_payment_info::v0::TokenPaymentInfoV0;
+        use dpp::tokens::token_payment_info::v1::{TokenPaymentInfoV1, TokenShieldedPayment};
+        use dpp::tokens::token_payment_info::TokenPaymentInfo;
+
+        let contract = DataContract::from_value(
+            dpp::platform_value::platform_value!({
+                "$formatVersion": "1",
+                "id": Identifier::from([0x51; 32]).to_string(Encoding::Base58),
+                "ownerId": Identifier::from([0x52; 32]).to_string(Encoding::Base58),
+                "version": 1,
+                "config": { "$formatVersion": "1" },
+                "documentSchemas": {
+                    "note": {
+                        "type": "object",
+                        "documentsMutable": true,
+                        "canBeDeleted": true,
+                        "properties": {
+                            "text": { "type": "string", "maxLength": 50, "position": 0 }
+                        },
+                        "additionalProperties": false
+                    }
+                }
+            }),
+            true,
+            PlatformVersion::latest(),
+        )
+        .expect("the contract registers");
+        let contract = Arc::new(contract);
+        let known_contracts: &ContractLookupFn = &|_| Ok(Some(contract.clone()));
+
+        let paid_in_tokens = TokenPaymentInfoV0 {
+            payment_token_contract_id: None,
+            token_contract_position: 0,
+            minimum_token_cost: None,
+            maximum_token_cost: Some(10),
+            gas_fees_paid_by: GasFeesPaidBy::DocumentOwner,
+        };
+        let paid_from_a_shielded_pool = TokenPaymentInfo::V1(TokenPaymentInfoV1::from_v0(
+            paid_in_tokens,
+            TokenShieldedPayment {
+                amount: 10,
+                actions: vec![SerializedAction {
+                    nullifier: [1; 32],
+                    rk: [2; 32],
+                    cmx: [3; 32],
+                    encrypted_note: vec![4; 216],
+                    cv_net: [5; 32],
+                    spend_auth_sig: [6; 64],
+                }],
+                anchor: [7; 32],
+                proof: vec![8; 10],
+                binding_signature: [9; 64],
+            },
+        ));
+        let base = |payment: Option<TokenPaymentInfo>| {
+            DocumentBaseTransition::V1(DocumentBaseTransitionV1 {
+                id: Identifier::from([0x53; 32]),
+                identity_contract_nonce: 1,
+                document_type_name: "note".to_string(),
+                data_contract_id: contract.id(),
+                token_payment_info: payment,
+            })
+        };
+        let writes = |payment: Option<TokenPaymentInfo>| {
+            let data = BTreeMap::from([("text".to_string(), Value::Text("hi".to_string()))]);
+            [
+                (
+                    "create",
+                    DocumentTransition::Create(DocumentCreateTransition::V0(
+                        DocumentCreateTransitionV0 {
+                            base: base(payment.clone()),
+                            entropy: [0x54; 32],
+                            data: data.clone(),
+                            prefunded_voting_balance: None,
+                        },
+                    )),
+                ),
+                (
+                    "replace",
+                    DocumentTransition::Replace(DocumentReplaceTransition::V0(
+                        DocumentReplaceTransitionV0 {
+                            base: base(payment.clone()),
+                            revision: 2,
+                            data,
+                        },
+                    )),
+                ),
+                (
+                    "delete",
+                    DocumentTransition::Delete(DocumentDeleteTransition::V0(
+                        DocumentDeleteTransitionV0 {
+                            base: base(payment),
+                        },
+                    )),
+                ),
+            ]
+        };
+        let binds = |transition: DocumentTransition| {
+            let batch = StateTransition::Batch(BatchTransition::V0(BatchTransitionV0 {
+                owner_id: Identifier::from([0x55; 32]),
+                transitions: vec![transition],
+                ..Default::default()
+            }));
+            Drive::state_transition_proof_binds_execution(&batch, known_contracts, false, true)
+                .expect("the note type is known")
+        };
+
+        for (write, transition) in writes(Some(paid_from_a_shielded_pool)) {
+            assert!(
+                !binds(transition),
+                "a {write} paid from a shielded pool proves the state it leaves"
+            );
+        }
+        for payment in [None, Some(TokenPaymentInfo::V0(paid_in_tokens))] {
+            for (write, transition) in writes(payment.clone()) {
+                assert!(
+                    binds(transition),
+                    "a {write} paid with {payment:?} proves that it executed"
+                );
+            }
+        }
+    }
+
     #[test]
     fn verify_no_history_token_empty_proof_returns_error() {
         use dpp::data_contract::accessors::v1::DataContractV1Setters;

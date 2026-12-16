@@ -3,7 +3,7 @@ use crate::{Error, Sdk};
 use super::broadcast::{wait_after_broadcast, BroadcastStateTransition};
 use super::broadcast_request::TransitionSubmission;
 use super::validation::ensure_valid_state_transition_structure;
-use super::waitable::{proof_binds_document_write, Waitable};
+use super::waitable::{DocumentProofRequirement, Waitable};
 use crate::platform::transition::put_settings::PutSettings;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::document_type::DocumentType;
@@ -37,8 +37,9 @@ pub trait UpdatePriceOfDocument<S: Signer<IdentityPublicKey>>: Waitable {
     ) -> Result<StateTransition, Error>;
 
     /// Updates the price of a document on platform and waits for the response. On a
-    /// document type with permissions the proof shows the document at the proof's block,
-    /// not that this update wrote it: no stronger proof exists for such a write.
+    /// document type with permissions, or when the token cost is paid from a shielded pool,
+    /// the proof shows the document at the proof's block, not that this update wrote it: no
+    /// stronger proof exists for such a write.
     #[allow(clippy::too_many_arguments)]
     async fn update_price_of_document_and_wait_for_response(
         &self,
@@ -90,7 +91,6 @@ impl<S: Signer<IdentityPublicKey>> UpdatePriceOfDocument<S> for Document {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<Document, Error> {
-        let proves_execution = proof_binds_document_write(document_type.as_ref(), true);
         let state_transition = prepare_price_update_state_transition(
             self,
             price,
@@ -107,7 +107,7 @@ impl<S: Signer<IdentityPublicKey>> UpdatePriceOfDocument<S> for Document {
             TransitionSubmission::submit(&state_transition, sdk, settings).await?;
         wait_after_broadcast(
             broadcast,
-            submission.wait_for_document(sdk, settings, proves_execution),
+            submission.wait_for_document(sdk, settings, DocumentProofRequirement::AsVerified),
         )
         .await
     }
