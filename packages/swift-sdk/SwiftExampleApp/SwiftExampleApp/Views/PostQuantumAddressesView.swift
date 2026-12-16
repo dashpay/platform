@@ -41,6 +41,9 @@ struct PostQuantumAddressesView: View {
     @State private var missing: UInt64?
     @State private var missingError: String?
 
+    @State private var isLoading = false
+    @State private var loadAgain = false
+
     @State private var running: Action?
     @State private var actionError: String?
 
@@ -62,6 +65,11 @@ struct PostQuantumAddressesView: View {
                 }
             }
             .task { await load() }
+            .onReceive(walletManager.$lastPlatformAddressSyncEvent) { event in
+                // A sync may have brought credits to a listed address.
+                guard event?.result(for: wallet.walletId)?.success == true else { return }
+                Task { await load() }
+            }
         }
     }
 
@@ -91,7 +99,9 @@ struct PostQuantumAddressesView: View {
         } header: {
             Text("Receive")
         } footer: {
-            Text("Platform has these addresses from protocol version 16. Credits cannot arrive at one before that.")
+            Text(
+                "Platform has these addresses from protocol version 16. Credits cannot arrive at one before that. "
+                + "This app cannot spend from them yet.")
         }
     }
 
@@ -231,10 +241,25 @@ struct PostQuantumAddressesView: View {
         return try managed.platformAddressWallet()
     }
 
-    /// Read every section again. Each keeps its own error, as one can fail
-    /// alone: below protocol version 16 the list reads and no receive address
-    /// is offered.
+    /// Read every section again, one pass at a time, so that an earlier pass
+    /// cannot overwrite what a later one read. A call during a pass adds one
+    /// more pass after it.
     private func load() async {
+        guard !isLoading else {
+            loadAgain = true
+            return
+        }
+        isLoading = true
+        defer { isLoading = false }
+        repeat {
+            loadAgain = false
+            await readSections()
+        } while loadAgain
+    }
+
+    /// Each section keeps its own error, as one can fail alone: below
+    /// protocol version 16 the list reads and no receive address is offered.
+    private func readSections() async {
         do {
             let addresses = try addressWallet()
             records = try addresses.p2pqkhAddresses()
