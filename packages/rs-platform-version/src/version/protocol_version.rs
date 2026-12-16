@@ -4,6 +4,10 @@ use crate::version::drive_abci_versions::DriveAbciVersion;
 use crate::version::drive_versions::DriveVersion;
 use crate::version::fee::FeeVersion;
 #[cfg(feature = "mock-versions")]
+use crate::version::mocks::v10_test::TEST_PLATFORM_V10;
+#[cfg(feature = "mock-versions")]
+use crate::version::mocks::v11_test::TEST_PLATFORM_V11;
+#[cfg(feature = "mock-versions")]
 use crate::version::mocks::v2_test::TEST_PLATFORM_V2;
 #[cfg(feature = "mock-versions")]
 use crate::version::mocks::v3_test::TEST_PLATFORM_V3;
@@ -15,6 +19,8 @@ use crate::version::mocks::v6_test::TEST_PLATFORM_V6;
 use crate::version::mocks::v7_test::TEST_PLATFORM_V7;
 #[cfg(feature = "mock-versions")]
 use crate::version::mocks::v8_test::TEST_PLATFORM_V8;
+#[cfg(feature = "mock-versions")]
+use crate::version::mocks::v9_test::TEST_PLATFORM_V9;
 #[cfg(feature = "mock-versions")]
 use crate::version::mocks::TEST_PROTOCOL_VERSION_SHIFT_BYTES;
 use crate::version::system_data_contract_versions::SystemDataContractVersions;
@@ -86,6 +92,9 @@ const DEFAULT_PLATFORM_TEST_VERSIONS: &[PlatformVersion] = &[
     TEST_PLATFORM_V6,
     TEST_PLATFORM_V7,
     TEST_PLATFORM_V8,
+    TEST_PLATFORM_V9,
+    TEST_PLATFORM_V10,
+    TEST_PLATFORM_V11,
 ];
 
 pub const LATEST_PLATFORM_VERSION: &PlatformVersion = &PLATFORM_V16;
