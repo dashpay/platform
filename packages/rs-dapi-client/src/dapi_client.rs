@@ -490,6 +490,107 @@ mod tests {
         );
     }
 
+    #[test]
+    fn should_not_ban_on_failed_precondition_and_should_respect_ratelimit_reset_bounds() {
+        use dapi_grpc::tonic::metadata::MetadataValue;
+
+        let default_settings = RequestSettings::default().finalize();
+
+        // FailedPrecondition (duplicate sender and cooldown) neither bans nor evicts.
+        for message in [
+            "not accepted: another state transition with the same unique identifier, such as the same identity nonce, is already pending on this node; check the result of the earlier submission before retrying",
+            "not accepted: verification for this identity nonce started on this node recently; check the result of the earlier submission and retry after 42 seconds if it did not succeed",
+        ] {
+            let mut address_list = AddressList::new();
+            let addr = mock_address();
+            address_list.add(addr.clone());
+
+            let result: ExecutionResult<i32, DapiClientError> = Err(ExecutionError {
+                possibly_accepted: false,
+                inner: DapiClientError::Transport(TransportError::Grpc(
+                    dapi_grpc::tonic::Status::failed_precondition(message),
+                )),
+                retries: 0,
+                address: Some(addr.clone()),
+            });
+            update_address_ban_status(&address_list, &result, &default_settings);
+
+            assert!(!address_list.is_banned(&addr));
+            assert_eq!(address_list.get_live_addresses(), vec![addr.clone()]);
+            let info = address_list.ban_info();
+            let entry = info.iter().find(|i| i.uri == addr.to_string()).unwrap();
+            assert!(!entry.banned);
+            assert_eq!(entry.ban_count, 0);
+        }
+
+        // ResourceExhausted + ratelimit-reset: 1 on a clean address bans for ~1 s with ban_count == 1.
+        let mut address_list = AddressList::new();
+        let addr = mock_address();
+        address_list.add(addr.clone());
+
+        let mut busy = dapi_grpc::tonic::Status::resource_exhausted(
+            "state transition verification capacity is temporarily unavailable; retry",
+        );
+        busy.metadata_mut()
+            .insert("ratelimit-reset", MetadataValue::try_from("1").unwrap());
+        let busy_result: ExecutionResult<i32, DapiClientError> = Err(ExecutionError {
+            possibly_accepted: false,
+            inner: DapiClientError::Transport(TransportError::Grpc(busy)),
+            retries: 0,
+            address: Some(addr.clone()),
+        });
+
+        let before = chrono::Utc::now();
+        update_address_ban_status(&address_list, &busy_result, &default_settings);
+        let after = chrono::Utc::now();
+
+        let info = address_list.ban_info();
+        let entry = info.iter().find(|i| i.uri == addr.to_string()).unwrap();
+        assert!(entry.banned);
+        assert_eq!(entry.ban_count, 1);
+        let until = entry.banned_until.expect("banned_until set");
+        let tolerance = chrono::Duration::milliseconds(250);
+        assert!(
+            until >= before + chrono::Duration::seconds(1) - tolerance
+                && until <= after + chrono::Duration::seconds(1) + tolerance,
+            "expected ban until ~now + 1 s, got {:?}",
+            until - before
+        );
+
+        // On an address already banned for longer, a 1 s reset keeps the longer ban.
+        let mut longer = dapi_grpc::tonic::Status::resource_exhausted("rate limited");
+        longer
+            .metadata_mut()
+            .insert("ratelimit-reset", MetadataValue::try_from("30").unwrap());
+        let longer_result: ExecutionResult<i32, DapiClientError> = Err(ExecutionError {
+            possibly_accepted: false,
+            inner: DapiClientError::Transport(TransportError::Grpc(longer)),
+            retries: 0,
+            address: Some(addr.clone()),
+        });
+        update_address_ban_status(&address_list, &longer_result, &default_settings);
+        let long_until = address_list
+            .ban_info()
+            .into_iter()
+            .find(|i| i.uri == addr.to_string())
+            .unwrap()
+            .banned_until
+            .expect("long ban set");
+
+        update_address_ban_status(&address_list, &busy_result, &default_settings);
+        let after_short_until = address_list
+            .ban_info()
+            .into_iter()
+            .find(|i| i.uri == addr.to_string())
+            .unwrap()
+            .banned_until
+            .expect("ban preserved");
+        assert!(
+            after_short_until >= long_until,
+            "a shorter ratelimit-reset must never shorten an existing longer ban"
+        );
+    }
+
     /// When `ResourceExhausted` has NO `ratelimit-reset` header,
     /// `update_address_ban_status` must fall back to the normal `ban_with_reason`
     /// ladder (not produce a zero-second or panic ban).
