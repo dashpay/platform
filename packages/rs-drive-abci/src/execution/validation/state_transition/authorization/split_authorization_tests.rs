@@ -1,4 +1,5 @@
 mod addresses;
+mod mixed_shielded;
 
 use super::batch_shielded_bundle::{batch_bundles, batch_bundles_mut};
 use super::shielded_bundle::clear_split_bundle_witnesses;
@@ -10,6 +11,7 @@ use super::{
     SplitStateTransitionAuthorization, StateTransitionAuthorization,
 };
 use crate::error::{execution::ExecutionError, Error};
+use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::execution_operation::{
     sha256_block_count, signature_verification_operation::SignatureVerificationOperation,
     OperationLike,
@@ -125,11 +127,11 @@ pub(in crate::execution::validation::state_transition) async fn sign(
     st
 }
 
-fn root(platform: &Platform) -> [u8; 32] {
+fn root(platform: &Platform, version: &PlatformVersion) -> [u8; 32] {
     platform
         .drive
         .grove
-        .root_hash(None, &VERSION.drive.grove_version)
+        .root_hash(None, &version.drive.grove_version)
         .unwrap()
         .unwrap()
 }
@@ -152,7 +154,25 @@ pub(in crate::execution::validation::state_transition) fn apply(
     expect_success: bool,
     version: &PlatformVersion,
 ) -> Result<Applied, ConsensusError> {
-    let before = root(platform);
+    apply_checked(
+        platform,
+        &ExecutionInput::from_split_form(split, version).unwrap(),
+        authorization,
+        expect_success,
+        |_, _| {},
+        version,
+    )
+}
+
+fn apply_checked(
+    platform: &Platform,
+    input: &ExecutionInput,
+    authorization: &dyn StateTransitionAuthorization,
+    expect_success: bool,
+    inspect: impl FnOnce(&ExecutionEvent, &[ConsensusError]),
+    version: &PlatformVersion,
+) -> Result<Applied, ConsensusError> {
+    let before = root(platform, version);
     let state = state_at(platform, version.protocol_version);
     let platform_ref = PlatformRef {
         drive: &platform.drive,
@@ -165,7 +185,7 @@ pub(in crate::execution::validation::state_transition) fn apply(
     let validation = execute_state_transition(
         &platform_ref,
         &block,
-        &input(split),
+        input,
         authorization,
         Some(&tx),
         version,
@@ -183,6 +203,7 @@ pub(in crate::execution::validation::state_transition) fn apply(
         );
         return Err(validation.errors.into_iter().next().unwrap());
     };
+    inspect(&event, &validation.errors);
     let result = platform
         .platform
         .execute_event(event, validation.errors, &block, &tx, None, &mut 0, version)
@@ -205,8 +226,9 @@ pub(in crate::execution::validation::state_transition) fn apply(
         .commit_transaction(tx)
         .unwrap()
         .unwrap();
-    assert_ne!(before, root(platform));
-    Ok((estimated, charged, root(platform), errors))
+    let after = root(platform, version);
+    assert_ne!(before, after);
+    Ok((estimated, charged, after, errors))
 }
 
 fn commit_both(platforms: &[Platform; 2], st: &StateTransition) {
@@ -897,7 +919,7 @@ async fn should_reject_an_extra_possession_on_a_hash_key() {
 }
 
 #[test]
-fn should_refuse_unwired_transactions_with_a_consensus_code_even_when_pruned() {
+fn should_support_mixed_shielded_kinds_even_when_pruned() {
     let transitions: Vec<_> = transitions_with_a_bundle()
         .into_iter()
         .filter(|st| {
@@ -913,16 +935,9 @@ fn should_refuse_unwired_transactions_with_a_consensus_code_even_when_pruned() {
     for mut st in transitions {
         clear_split_bundle_witnesses(&mut st);
         let mut raw = RawStateTransition::split(&st, None, VERSION).unwrap();
-        for _ in 0..2 {
-            let split = decode(&raw);
-            assert_matches!(
-                ExecutionInput::from_split_form(&split, VERSION),
-                Err(ProtocolError::ConsensusError(error)) if matches!(
-                    *error, ConsensusError::BasicError(BasicError::UnsupportedFeatureError(_))
-                )
-            );
-            raw.witness = None;
-        }
+        let full = input(&decode(&raw));
+        raw.witness = None;
+        assert_eq!(full, input(&decode(&raw)));
     }
 }
 

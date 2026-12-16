@@ -13,6 +13,9 @@ use dpp::state_transition::identity_create_from_shielded_pool_transition::Identi
 use dpp::state_transition::identity_top_up_from_shielded_pool_transition::IdentityTopUpFromShieldedPoolTransition;
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
 use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Getters;
+use dpp::state_transition::shield_from_asset_lock_transition::ShieldFromAssetLockTransition;
+use dpp::state_transition::shield_from_identity_transition::ShieldFromIdentityTransition;
+use dpp::state_transition::shield_transition::ShieldTransition;
 use dpp::state_transition::shielded_transfer_transition::ShieldedTransferTransition;
 use dpp::state_transition::shielded_withdrawal_transition::ShieldedWithdrawalTransition;
 use dpp::state_transition::token_purchase_from_shielded_pool_transition::TokenPurchaseFromShieldedPoolTransition;
@@ -46,7 +49,7 @@ impl SplitStateTransitionAuthorization<'_> {
         let bound = match transition {
             StateTransition::Batch(_) => self.binds_transition(transition, platform_version)?,
             _ => self
-                .bound_input(platform_version)
+                .try_bound_input(platform_version)?
                 .is_some_and(|input| input.state_transition() == transition),
         };
         if !bound {
@@ -103,15 +106,16 @@ fn verify_joined_bundles(
     sighashes: &[[u8; 32]],
 ) -> Result<(), ShieldedBundleVerificationFailure> {
     let balance = |value| i64::try_from(value).map_err(|_| SignatureInvalid);
-    macro_rules! spend {
-        ($st:ident, $amount:ident) => {{
+    let inflow = |amount| balance(amount)?.checked_neg().ok_or(SignatureInvalid);
+    macro_rules! single {
+        ($st:ident, $flags:expr, $amount:expr) => {{
             let [hash] = sighashes else {
                 return Err(SignatureInvalid);
             };
             verify_bundles_strict(&[ShieldedBundleInput {
                 actions: &$st.actions,
-                flags: FLAGS_SPENDS_AND_OUTPUTS,
-                value_balance: balance($st.$amount)?,
+                flags: $flags,
+                value_balance: $amount,
                 anchor: &$st.anchor,
                 proof: &$st.proof,
                 binding_signature: &$st.binding_signature,
@@ -148,25 +152,45 @@ fn verify_joined_bundles(
     }
     match transition {
         StateTransition::Batch(batch) => verify_split_batch(batch, sighashes),
-        StateTransition::ShieldedTransfer(ShieldedTransferTransition::V0(st)) => {
-            spend!(st, value_balance)
+        StateTransition::Shield(ShieldTransition::V0(st)) => {
+            single!(st, FLAGS_OUTPUTS_ONLY, inflow(st.amount)?)
         }
-        StateTransition::Unshield(UnshieldTransition::V0(st)) => spend!(st, unshielding_amount),
+        StateTransition::ShieldFromAssetLock(ShieldFromAssetLockTransition::V0(st)) => {
+            single!(st, FLAGS_OUTPUTS_ONLY, inflow(st.value_balance)?)
+        }
+        StateTransition::ShieldFromAssetLock(ShieldFromAssetLockTransition::V1(st)) => {
+            single!(st, FLAGS_OUTPUTS_ONLY, inflow(st.value_balance)?)
+        }
+        StateTransition::ShieldFromIdentity(ShieldFromIdentityTransition::V0(st)) => {
+            single!(st, FLAGS_OUTPUTS_ONLY, inflow(st.amount)?)
+        }
+        StateTransition::ShieldedTransfer(ShieldedTransferTransition::V0(st)) => {
+            single!(st, FLAGS_SPENDS_AND_OUTPUTS, balance(st.value_balance)?)
+        }
+        StateTransition::Unshield(UnshieldTransition::V0(st)) => single!(
+            st,
+            FLAGS_SPENDS_AND_OUTPUTS,
+            balance(st.unshielding_amount)?
+        ),
         StateTransition::ShieldedWithdrawal(ShieldedWithdrawalTransition::V0(st)) => {
-            spend!(st, unshielding_amount)
+            single!(
+                st,
+                FLAGS_SPENDS_AND_OUTPUTS,
+                balance(st.unshielding_amount)?
+            )
         }
         StateTransition::IdentityCreateFromShieldedPool(
             IdentityCreateFromShieldedPoolTransition::V0(st),
-        ) => spend!(st, denomination),
+        ) => single!(st, FLAGS_SPENDS_AND_OUTPUTS, balance(st.denomination)?),
         StateTransition::IdentityTopUpFromShieldedPool(
             IdentityTopUpFromShieldedPoolTransition::V0(st),
-        ) => spend!(st, top_up_amount),
+        ) => single!(st, FLAGS_SPENDS_AND_OUTPUTS, balance(st.top_up_amount)?),
         StateTransition::PrivateDocumentCreateFromShieldedPool(
             PrivateDocumentCreateFromShieldedPoolTransition::V0(st),
-        ) => spend!(st, value_balance),
+        ) => single!(st, FLAGS_SPENDS_AND_OUTPUTS, balance(st.value_balance)?),
         StateTransition::PrivateDocumentCreateFromShieldedPool(
             PrivateDocumentCreateFromShieldedPoolTransition::V1(st),
-        ) => spend!(st, value_balance),
+        ) => single!(st, FLAGS_SPENDS_AND_OUTPUTS, balance(st.value_balance)?),
         StateTransition::TokenShieldedTransferWithShieldedFee(
             TokenShieldedTransferWithShieldedFeeTransition::V0(st),
         ) => token_and_fee!(st, FLAGS_SPENDS_AND_OUTPUTS, 0),
@@ -192,9 +216,6 @@ fn verify_joined_bundles(
         | StateTransition::IdentityTopUpFromAddresses(_)
         | StateTransition::AddressFundsTransfer(_)
         | StateTransition::AddressFundingFromAssetLock(_)
-        | StateTransition::AddressCreditWithdrawal(_)
-        | StateTransition::Shield(_)
-        | StateTransition::ShieldFromAssetLock(_)
-        | StateTransition::ShieldFromIdentity(_) => Err(SignatureInvalid),
+        | StateTransition::AddressCreditWithdrawal(_) => Err(SignatureInvalid),
     }
 }

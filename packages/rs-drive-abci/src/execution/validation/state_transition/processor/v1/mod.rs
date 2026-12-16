@@ -103,13 +103,13 @@ pub(super) fn process_state_transition_v1<'a, C: CoreRPCLike>(
 /// witnesses of the address inputs, charged by their declarations (generation 2 of the address
 /// witness check), the proofs of possession of the keys an identity create, an identity
 /// update and an identity create from addresses adds (generations 3, 2 and 2 of their advanced
-/// structure validation), and the shielded bundles a transition carries of its own with the
-/// proofs of possession of the keys an identity create from the shielded pool adds (generation
-/// 3 of the shielded proof check, and generations 2 and 1 of the transforms of a shield from
-/// asset lock and a shield from identity, which verify the asset lock signature of the former
-/// too and keep the paid failure of a bundle that does not verify). A legacy batch verifies
-/// each bundle at the end of its member's state validation. A split batch verifies them
-/// together after the unpaid pre-checks, before any paid outcome can be produced.
+/// structure validation), and the shielded bundles and proofs of possession of an identity
+/// created from the shielded pool. Legacy shields from asset locks and identities pay a
+/// penalty for a failed bundle in the transform. Split forms refuse a failed bundle without
+/// a fee, in the asset lock transform after the funding checks or here before the identity
+/// transform can charge for a nullifier. A legacy batch verifies each bundle at the end of
+/// its member's state validation. A split batch verifies them together after the unpaid
+/// pre-checks, before any paid outcome can be produced.
 pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
     platform: &'a PlatformRef<C>,
     block_info: &BlockInfo,
@@ -298,7 +298,12 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
         }
     }
 
-    if state_transition.has_shielded_proof_validation() || execution_input.has_split_batch_bundles()
+    // A split identity signature commits to the proof hash but not the bundle
+    // signatures. Authorize the bundle before the transform can charge for a spent nullifier.
+    if state_transition.has_shielded_proof_validation()
+        || execution_input.has_split_batch_bundles()
+        || (execution_input.form() == TransitionForm::Split
+            && matches!(state_transition, StateTransition::ShieldFromIdentity(_)))
     {
         let result = validate_shielded_proof(
             ShieldedProofToCheck::ExecutionInput {
@@ -609,10 +614,9 @@ fn validate_advanced_structure_from_state(
     }
 }
 
-/// Transforms the transition of `execution_input` into its action, with the asset lock
-/// signature of a transition funded by an asset lock and the shielded bundle of a shield from
-/// asset lock or a shield from identity verified by `authorization`. Every other kind is
-/// transformed as generation 0 transforms it.
+/// Transforms the execution input into an action. The transforms use `authorization` for
+/// asset lock signatures, bundles funded by asset locks and legacy identity-funded bundles.
+/// The caller must authorize split identity-funded bundles before this step.
 #[allow(clippy::too_many_arguments)]
 fn transform_into_action<C: CoreRPCLike>(
     execution_input: &ExecutionInput,

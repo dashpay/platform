@@ -147,14 +147,11 @@ pub(crate) trait StateTransitionShieldedProofValidationV0 {
 
 impl StateTransitionHasShieldedProofValidationV0 for StateTransition {
     fn has_shielded_proof_validation(&self) -> bool {
-        // Note: ShieldFromAssetLock is intentionally excluded. Its proof verification
-        // is done inside transform_into_action because a failed proof must penalize
-        // the asset lock (via PartiallyUseAssetLockAction). Moving it here would let
-        // attackers spam bad proofs without burning their asset lock.
-        // ShieldFromIdentity is excluded from the shared processor step for the same
-        // reason: block processing verifies it in its transform and turns a failure
-        // into a paid, nonce-consuming penalty. CheckTx invokes
-        // `validate_shielded_proof` explicitly after full fee admission.
+        // ShieldFromAssetLock verifies the bundle after funding checks in the transform.
+        // Only legacy failures consume the lock. Legacy ShieldFromIdentity also verifies
+        // in the transform, with a nonce bump and penalty on failure. The processor
+        // explicitly includes split ShieldFromIdentity here so a failed bundle is unpaid
+        // before any nullifier refusal. CheckTx checks the legacy proof after fee admission.
         matches!(
             self,
             StateTransition::Shield(_)
