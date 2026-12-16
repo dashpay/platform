@@ -33,7 +33,8 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         public let balance: UInt64
     }
 
-    /// Get total platform credits across all addresses.
+    /// Get total platform credits across all addresses, the wallet's own
+    /// P2PQKH ones (`p2pqkhBalance()`) included.
     public func totalCredits() throws -> UInt64 {
         var credits: UInt64 = 0
         try platform_address_wallet_total_credits(handle, &credits).check()
@@ -75,7 +76,11 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         return amount
     }
 
-    /// Get all platform addresses with their cached balances.
+    /// The wallet's P2PKH platform addresses with their cached balances.
+    ///
+    /// Not the wallet's full balance: its own post-quantum (P2PQKH)
+    /// addresses are left out. `p2pqkhAddresses()` lists those, and
+    /// `totalCredits()` counts both.
     public func addressesWithBalances() throws -> [AddressBalance] {
         var entriesPtr: UnsafeMutablePointer<AddressBalanceEntryFFI>?
         var count: UInt = 0
@@ -1449,10 +1454,10 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// destination and refuses a malformed or repeated one, and
     /// `platform-wallet` applies the recipient rules (exactly one `nil`
     /// remainder, membership of `platformAccountIndex`, the address types it
-    /// and the protocol accept) before any lock is built. Today its address
-    /// funding accepts P2PKH recipients only, which protocol version 16
-    /// refuses: funding a P2PQKH or P2PQSH address waits on the wallet work
-    /// tracked in dashpay/platform#6394.
+    /// and the protocol accept) before any lock is built. It accepts P2PKH
+    /// and P2PQKH recipients and no script address (P2SH, P2PQSH): up to
+    /// protocol version 15 fund a P2PKH address, from 16 a P2PQKH one, such
+    /// as `p2pqkhReceiveAddress(accountIndex:keyType:)` offers.
     ///
     /// `maxFeeDuffs` is as for the fixed-size overload.
     @discardableResult
