@@ -274,6 +274,7 @@ fn apply_asset_locks_field_rename() {
         AssetLockEntry {
             operation_id: None,
             shielded_recipient: None,
+            identity_recipient: None,
             out_point,
             transaction: fixtures::transaction(3, vec![], vec![]),
             account_index: 0,
@@ -326,6 +327,7 @@ fn recovery_asset_lock(status: AssetLockStatus, operation_id: Option<[u8; 16]>) 
         status,
         proof: None,
         shielded_recipient: None,
+        identity_recipient: None,
     }
 }
 
@@ -397,6 +399,34 @@ fn should_preserve_the_shielded_recipient_when_applying_stale_snapshots() {
     apply_recovery_asset_lock(&mut info, &mut wallet, redirected);
     let restored = &info.tracked_asset_locks[&OutPoint::default()];
     assert_eq!(restored.shielded_recipient, Some(recipient));
+    assert_eq!(restored.status, AssetLockStatus::RecoveredFromChain);
+}
+
+#[test]
+fn should_preserve_the_identity_recipient_when_applying_stale_snapshots() {
+    let mut wallet = build_test_wallet();
+    let mut info = empty_info(&wallet);
+    let recipient = dpp::prelude::Identifier::from([0x83u8; 32]);
+    let mut recorded = recovery_asset_lock(AssetLockStatus::Broadcast, None);
+    recorded.identity_recipient = Some(recipient);
+    apply_recovery_asset_lock(&mut info, &mut wallet, recorded);
+
+    // A stale snapshot without the recipient keeps it.
+    apply_recovery_asset_lock(
+        &mut info,
+        &mut wallet,
+        recovery_asset_lock(AssetLockStatus::RecoveredFromChain, None),
+    );
+    let restored = &info.tracked_asset_locks[&OutPoint::default()];
+    assert_eq!(restored.identity_recipient, Some(recipient));
+    assert_eq!(restored.status, AssetLockStatus::RecoveredFromChain);
+
+    // A snapshot naming another identity is dropped whole.
+    let mut redirected = recovery_asset_lock(AssetLockStatus::ChainLocked, None);
+    redirected.identity_recipient = Some(dpp::prelude::Identifier::from([0x84u8; 32]));
+    apply_recovery_asset_lock(&mut info, &mut wallet, redirected);
+    let restored = &info.tracked_asset_locks[&OutPoint::default()];
+    assert_eq!(restored.identity_recipient, Some(recipient));
     assert_eq!(restored.status, AssetLockStatus::RecoveredFromChain);
 }
 

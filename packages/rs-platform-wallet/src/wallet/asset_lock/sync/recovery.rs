@@ -23,6 +23,7 @@ use super::super::input_cap_violation;
 use super::super::manager::AssetLockManager;
 use super::super::orchestration::UNCONFIRMED_BROADCAST_PROOF_TIMEOUT;
 use super::super::tracked::{AssetLockStatus, TrackedAssetLock};
+use super::tracking::{ResumeAuthorization, TrackedResumeMetadata};
 
 /// How a host reports the failure of one [`AssetLockManager::catch_up_asset_lock`]
 /// when it runs a pass of them (one per stuck lock) and has a single place
@@ -123,6 +124,11 @@ impl AssetLockCatchUpReport {
             | PlatformWalletError::AssetLockFeeAboveCeiling { .. }
             | PlatformWalletError::AssetLockFundsAwaitingFinality { .. }
             | PlatformWalletError::AssetLockRecipientMismatch { .. }
+            | PlatformWalletError::AssetLockAbandonedBeforeSend { .. }
+            | PlatformWalletError::AssetLockIdentityRecipientMismatch { .. }
+            | PlatformWalletError::AssetLockRecipientUnknown(..)
+            | PlatformWalletError::AssetLockConsumptionUnknown(..)
+            | PlatformWalletError::AssetLockIdentityNotLoaded { .. }
             | PlatformWalletError::PaymentAlreadyDispatched { .. }
             | PlatformWalletError::RefusedBeforeDispatch { .. }
             | PlatformWalletError::Sdk(..)
@@ -295,6 +301,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             let lock = TrackedAssetLock {
                 operation_id: None,
                 shielded_recipient: None,
+                identity_recipient: None,
                 out_point,
                 transaction: tx,
                 account_index,
@@ -525,17 +532,31 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         out_point: &OutPoint,
     ) -> Option<AssetLockStatus> {
+        self.row_needing_a_send(out_point)
+            .await
+            .map(|row| row.status)
+    }
+
+    /// The row `out_point` would be deferred from: its current metadata
+    /// when its status is one of the two that still need a send, `None` for
+    /// a row that is settled, consumed or gone.
+    async fn row_needing_a_send(&self, out_point: &OutPoint) -> Option<TrackedResumeMetadata> {
         let wm = self.wallet_manager.read().await;
         wm.get_wallet_info(&self.wallet_id)
             .and_then(|info| info.tracked_asset_locks.get(out_point))
-            .map(|lock| lock.status.clone())
-            .filter(|status| matches!(status, AssetLockStatus::Built | AssetLockStatus::Broadcast))
+            .map(TrackedResumeMetadata::of)
+            .filter(|row| {
+                matches!(
+                    row.status,
+                    AssetLockStatus::Built | AssetLockStatus::Broadcast
+                )
+            })
     }
 
     fn resume_when_transport_ready(
         &self,
         out_point: OutPoint,
-        deferred_from: AssetLockStatus,
+        deferred_from: TrackedResumeMetadata,
         timeout: Option<Duration>,
     ) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
@@ -585,18 +606,37 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 );
                 return;
             }
-            let current = manager.status_needing_a_send(&out_point).await;
-            if current.as_ref() != Some(&deferred_from) {
+            let current = manager.row_needing_a_send(&out_point).await;
+            let unchanged = current.as_ref().is_some_and(|row| {
+                row.status == deferred_from.status && row.same_lock_as(&deferred_from)
+            });
+            if !unchanged {
                 tracing::info!(
                     outpoint = %out_point,
-                    ?deferred_from,
-                    ?current,
+                    deferred_status = ?deferred_from.status,
+                    current_status = ?current.as_ref().map(|row| &row.status),
                     "deferred resume: the row moved on since the deferral; \
                      standing down"
                 );
                 return;
             }
-            match manager.resume_asset_lock_attempt(&out_point, timeout).await {
+            // Re-checked under the retry's own claim: the row can still be
+            // replaced, or moved on by another resume, between the read above
+            // and the dispatch.
+            let same_lock = |row: &TrackedResumeMetadata| {
+                if row.status == deferred_from.status && row.same_lock_as(&deferred_from) {
+                    Ok(())
+                } else {
+                    Err(PlatformWalletError::AssetLockProofWait(format!(
+                        "asset lock {out_point} was replaced or moved on since its resume was \
+                         deferred"
+                    )))
+                }
+            };
+            match manager
+                .resume_asset_lock_attempt(&out_point, timeout, &same_lock)
+                .await
+            {
                 Ok(_) => tracing::info!(
                     outpoint = %out_point,
                     "deferred resume: completed once the transport came up"
@@ -734,13 +774,46 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         out_point: &OutPoint,
         timeout: Option<Duration>,
     ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath), PlatformWalletError> {
+        self.resume_authorized_asset_lock(out_point, timeout, &|_| Ok(()))
+            .await
+    }
+
+    /// [`Self::resume_asset_lock`] for a lock `authorize` must approve, run
+    /// on the tracked row under the wallet read guard the resume claims its
+    /// dispatch window under ([`Self::claim_resume_dispatch`]).
+    ///
+    /// Authorization read before the resume, a separate guard, could approve
+    /// a row that rejection cleanup then removed and another build recreated
+    /// at the same outpoint, paying another recipient: deterministic signing
+    /// over the same inputs and key gives the same transaction. Under the
+    /// claim's guard the row approved is the one kept for the resume.
+    pub(crate) async fn resume_authorized_asset_lock(
+        &self,
+        out_point: &OutPoint,
+        timeout: Option<Duration>,
+        authorize: &ResumeAuthorization<'_>,
+    ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath), PlatformWalletError> {
         let transport_missed = AtomicBool::new(false);
+        // The row `authorize` approved, so a deferred retry resumes that lock
+        // and no other: cleanup may remove it meanwhile and a build for
+        // another recipient recreate the same outpoint.
+        let approved: Mutex<Option<TrackedResumeMetadata>> = Mutex::new(None);
+        let recording = |row: &TrackedResumeMetadata| {
+            authorize(row)?;
+            *approved.lock().unwrap_or_else(|e| e.into_inner()) = Some(row.clone());
+            Ok(())
+        };
         let result = self
-            .resume_asset_lock_with(out_point, timeout, &transport_missed)
+            .resume_asset_lock_with(out_point, timeout, &transport_missed, &recording)
             .await;
         if transport_missed.load(Ordering::Relaxed) {
-            if let Some(deferred_from) = self.status_needing_a_send(out_point).await {
-                self.resume_when_transport_ready(*out_point, deferred_from, timeout);
+            let approved = approved.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let (Some(approved), Some(current)) =
+                (approved, self.row_needing_a_send(out_point).await)
+            {
+                if approved.same_lock_as(&current) {
+                    self.resume_when_transport_ready(*out_point, current, timeout);
+                }
             }
         }
         match result {
@@ -777,8 +850,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         out_point: &OutPoint,
         timeout: Option<Duration>,
+        authorize: &ResumeAuthorization<'_>,
     ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath), PlatformWalletError> {
-        self.resume_asset_lock_with(out_point, timeout, &AtomicBool::new(false))
+        self.resume_asset_lock_with(out_point, timeout, &AtomicBool::new(false), authorize)
             .await
     }
 
@@ -787,6 +861,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         out_point: &OutPoint,
         timeout: Option<Duration>,
         transport_missed: &AtomicBool,
+        authorize: &ResumeAuthorization<'_>,
     ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath), PlatformWalletError> {
         tracing::info!(outpoint = %out_point, ?timeout, "resume_asset_lock: entered");
 
@@ -796,6 +871,17 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             let info = wm
                 .get_wallet_info(&self.wallet_id)
                 .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+            // Only on the generation this manager was created for, as a build
+            // is (`build.rs`). A handle kept across a removal and re-creation
+            // from the same seed would otherwise read the replacement's row,
+            // claim its dispatch window in this manager's map, which the
+            // replacement's rejection cleanup never consults, and send a lock
+            // that cleanup has removed and called safe to rebuild.
+            if !Arc::ptr_eq(&info.generation, &self.generation) {
+                return Err(PlatformWalletError::WalletNotFound(hex::encode(
+                    self.wallet_id,
+                )));
+            }
             let tracked_count = info.tracked_asset_locks.len();
             let lock = info.tracked_asset_locks.get(out_point).ok_or_else(|| {
                 tracing::warn!(
@@ -812,6 +898,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 account_index = lock.account_index,
                 "resume_asset_lock: lock looked up"
             );
+            authorize(&TrackedResumeMetadata::of(lock))?;
             if lock.operation_id.is_some() {
                 self.require_wallet_drain_persistence()?;
             }

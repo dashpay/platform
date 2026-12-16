@@ -242,6 +242,7 @@ impl PlatformWalletInfo {
                     if !entry.preserve_recovery_metadata(
                         existing.operation_id,
                         existing.shielded_recipient,
+                        existing.identity_recipient,
                     ) {
                         continue;
                     }
@@ -250,6 +251,7 @@ impl PlatformWalletInfo {
                     {
                         existing.operation_id = entry.operation_id;
                         existing.shielded_recipient = entry.shielded_recipient;
+                        existing.identity_recipient = entry.identity_recipient;
                         continue;
                     }
                 }
@@ -266,6 +268,7 @@ impl PlatformWalletInfo {
                         status: entry.status,
                         proof: entry.proof,
                         shielded_recipient: entry.shielded_recipient,
+                        identity_recipient: entry.identity_recipient,
                     },
                 );
             }
