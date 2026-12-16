@@ -1,11 +1,14 @@
 //! Read and persist a managed identity's current Platform credit balance.
 
+use std::time::Duration;
+
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::platform::Fetch;
 use dash_sdk::query_types::IdentityBalance;
 use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::prelude::Identifier;
+use tokio::time::{sleep, timeout};
 
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
@@ -14,7 +17,19 @@ use crate::BlockTime;
 
 use super::IdentityWallet;
 
-impl IdentityWallet {
+/// How many times a balance is read after an operation while the answers are older than it.
+const BALANCE_REFRESH_ATTEMPTS: u32 = 3;
+
+const BALANCE_REFRESH_DELAY: Duration = Duration::from_secs(1);
+
+/// The longest an operation that already succeeded waits for its balance refresh.
+const BALANCE_REFRESH_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// A request the SDK accepts no answer to from below the highest block it has seen. A balance
+/// query may be answered from one block below, which can be the block before the operation.
+const NO_HEIGHT_TOLERANCE_METHOD: &str = "get_addresses_infos";
+
+impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// Fetch the balance directly from Platform and persist it for this wallet.
     ///
     /// Uses the dedicated balance query rather than the local identity snapshot.
@@ -24,49 +39,119 @@ impl IdentityWallet {
         &self,
         identity_id: &Identifier,
     ) -> Result<u64, PlatformWalletError> {
-        {
-            let wm = self.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
-                PlatformWalletError::WalletNotFound("Wallet info not found".to_string())
-            })?;
-            if info
-                .identity_manager
-                .wallet_identity(&self.wallet_id, identity_id)
-                .is_none()
-            {
-                return Err(PlatformWalletError::IdentityNotFound(*identity_id));
+        self.ensure_wallet_identity(identity_id).await?;
+        let (balance, metadata) = self.fetch_identity_balance(identity_id).await?;
+        self.store_fetched_balance(identity_id, balance, metadata)
+            .await
+    }
+
+    /// Bring the credit balance of `identity_id` up to date after an operation it paid for, when
+    /// the operation `succeeded`.
+    ///
+    /// The operation is already on Platform, so nothing here is reported to the caller: a failed
+    /// refresh is logged and the previous balance stays until the next one. An identity this
+    /// wallet does not own is skipped.
+    pub(crate) async fn refresh_balance_after_operation(
+        &self,
+        identity_id: &Identifier,
+        succeeded: bool,
+    ) {
+        if !succeeded {
+            return;
+        }
+        let refresh = Box::pin(self.refresh_balance_to_latest_seen_block(identity_id));
+        match timeout(BALANCE_REFRESH_TIMEOUT, refresh).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(PlatformWalletError::IdentityNotFound(_))) => {
+                tracing::debug!(identity = %identity_id,
+                    "Balance not refreshed after an operation: identity is not owned by this wallet");
+            }
+            Ok(Err(error)) => {
+                tracing::warn!(identity = %identity_id, %error,
+                    "The operation succeeded but refreshing the identity balance failed");
+            }
+            Err(_) => {
+                tracing::warn!(identity = %identity_id,
+                    "The operation succeeded but refreshing the identity balance timed out");
             }
         }
+    }
 
+    /// [`Self::refresh_identity_balance`], taking only an answer from the highest block the SDK
+    /// has seen or later. Waiting for an operation's result raises that block to the one its
+    /// proof is of, so a node still behind the operation cannot answer with the balance from
+    /// before it.
+    async fn refresh_balance_to_latest_seen_block(
+        &self,
+        identity_id: &Identifier,
+    ) -> Result<u64, PlatformWalletError> {
+        self.ensure_wallet_identity(identity_id).await?;
+        let mut attempt = 1;
+        loop {
+            let (balance, metadata) = self.fetch_identity_balance(identity_id).await?;
+            match self
+                .sdk
+                .verify_response_metadata(NO_HEIGHT_TOLERANCE_METHOD, &metadata)
+            {
+                Ok(()) => {
+                    return self
+                        .store_fetched_balance(identity_id, balance, metadata)
+                        .await;
+                }
+                Err(stale) if attempt == BALANCE_REFRESH_ATTEMPTS => return Err(stale.into()),
+                Err(stale) => {
+                    tracing::debug!(identity = %identity_id, attempt, error = %stale,
+                        "Reading the identity balance again");
+                }
+            }
+            attempt += 1;
+            sleep(BALANCE_REFRESH_DELAY).await;
+        }
+    }
+
+    async fn ensure_wallet_identity(
+        &self,
+        identity_id: &Identifier,
+    ) -> Result<(), PlatformWalletError> {
+        let wm = self.wallet_manager.read().await;
+        let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
+            PlatformWalletError::WalletNotFound("Wallet info not found".to_string())
+        })?;
+        info.identity_manager
+            .wallet_identity(&self.wallet_id, identity_id)
+            .map(|_| ())
+            .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))
+    }
+
+    async fn fetch_identity_balance(
+        &self,
+        identity_id: &Identifier,
+    ) -> Result<(Credits, ResponseMetadata), PlatformWalletError> {
         let (balance, metadata) =
             IdentityBalance::fetch_with_metadata(&self.sdk, *identity_id, None).await?;
         let balance = balance.ok_or(PlatformWalletError::IdentityBalanceUnavailable(
             *identity_id,
         ))?;
+        Ok((balance, metadata))
+    }
 
-        let current_balance = {
-            let mut wm = self.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&self.wallet_id).ok_or_else(|| {
-                PlatformWalletError::WalletNotFound("Wallet info not found".to_string())
-            })?;
-            let managed = info
-                .identity_manager
-                .wallet_identity_mut(&self.wallet_id, identity_id)
-                .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
-
-            self.persist_refreshed_balance(
-                managed,
-                balance,
-                BlockTime::new(
-                    metadata.height,
-                    metadata.core_chain_locked_height,
-                    metadata.time_ms,
-                ),
-            )?;
-            managed.identity.balance()
-        };
-
-        Ok(current_balance)
+    /// Persist a fetched balance unless a newer one is held, and return the balance kept.
+    async fn store_fetched_balance(
+        &self,
+        identity_id: &Identifier,
+        balance: Credits,
+        metadata: ResponseMetadata,
+    ) -> Result<Credits, PlatformWalletError> {
+        let mut wm = self.wallet_manager.write().await;
+        let info = wm.get_wallet_info_mut(&self.wallet_id).ok_or_else(|| {
+            PlatformWalletError::WalletNotFound("Wallet info not found".to_string())
+        })?;
+        let managed = info
+            .identity_manager
+            .wallet_identity_mut(&self.wallet_id, identity_id)
+            .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
+        self.persist_refreshed_balance(managed, balance, BlockTime::from(metadata))?;
+        Ok(managed.identity.balance())
     }
 
     fn persist_refreshed_balance(
@@ -77,9 +162,7 @@ impl IdentityWallet {
     ) -> Result<(), PlatformWalletError> {
         managed.persist_refreshed_balance(balance, block_time, &self.persister)
     }
-}
 
-impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     pub(super) async fn persist_proven_owner_balance(
         &self,
         owner_id: &Identifier,
