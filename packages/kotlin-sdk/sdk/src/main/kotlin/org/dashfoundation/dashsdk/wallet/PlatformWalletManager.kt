@@ -3075,6 +3075,81 @@ class PlatformWalletManager(
     // until a later shielded sync resolves them).
 
     /**
+     * Plan a shielded spend from [account]'s notes before it is confirmed —
+     * port of Swift's `shieldedPlanSpend(walletId:account:kind:amount:coreFeePerByte:)`
+     * (`PlatformWalletManagerShieldedSync.swift`): the notes Rust would
+     * select now and their exact fee, which grows with the number of notes.
+     * Nothing is reserved or broadcast. Pass the plan as `plan` to the
+     * matching spend overload to run exactly it.
+     *
+     * [coreFeePerByte] is the Core fee rate of a [ShieldedSpendKind.Withdrawal],
+     * required for it and ignored for the other kinds. A withdrawal's amount
+     * is the reserve for Core, which the spend checks with the fee. The
+     * plan's [ShieldedSpendPlan.recipientAmount] is a quote at the plan's
+     * protocol version of what reaches the Core address: the reserve's whole
+     * duffs at versions 12 and 13, minus the Core fee as well from 14; a
+     * withdrawal still queued when a later version pools it is paid at that
+     * version. The withdrawal must run with the same rate (another rate
+     * throws [DashSdkError.PlatformWallet.ShieldedPlanChanged]). A withdrawal
+     * sweep is capped at the protocol's largest withdrawal.
+     *
+     * Throws [DashSdkError.PlatformWallet.Generic] with native code 2
+     * (`ErrorInvalidParameter`) for a kind or amount Rust refuses,
+     * [DashSdkError.PlatformWallet.ShieldedWithdrawalAmountOutOfRange] for a
+     * withdrawal amount outside the protocol bounds for its rate,
+     * [DashSdkError.PlatformWallet.WalletOperation] when the notes cannot pay
+     * the amount and its fee (or the amount is zero),
+     * [DashSdkError.PlatformWallet.ShieldedSpendTooManyNotes] when only more
+     * notes than one transition spends would cover the amount, and
+     * [DashSdkError.PlatformWallet.NetworkProtocolVersionUnsupported] when the
+     * network runs a protocol version this SDK has no tables for, as the
+     * spends do. A withdrawal without [coreFeePerByte] throws
+     * [IllegalArgumentException], as Swift throws `invalidParameter`.
+     *
+     * @param walletId the 32-byte wallet id.
+     * @param kind the spend to plan.
+     * @param amount an exact credit amount, or [ShieldedSpendAmount.SweepAll].
+     * @param account the ZIP-32 shielded account to spend from (usually 0).
+     * @param coreFeePerByte the withdrawal's Core fee rate in duffs/byte.
+     */
+    suspend fun shieldedPlanSpend(
+        walletId: ByteArray,
+        kind: ShieldedSpendKind,
+        amount: ShieldedSpendAmount,
+        account: Int = 0,
+        coreFeePerByte: Int? = null,
+    ): ShieldedSpendPlan = teardownGate.op {
+        require(account >= 0) { "account must be non-negative, got $account" }
+        require(kind != ShieldedSpendKind.Withdrawal || coreFeePerByte != null) {
+            "a withdrawal plan needs coreFeePerByte"
+        }
+        require(coreFeePerByte == null || coreFeePerByte >= 0) {
+            "coreFeePerByte must be non-negative, got $coreFeePerByte"
+        }
+        val (credits, sweepAll) = when (amount) {
+            is ShieldedSpendAmount.Exact -> {
+                require(amount.credits >= 0) {
+                    "amount must be non-negative, got ${amount.credits}"
+                }
+                amount.credits to false
+            }
+            ShieldedSpendAmount.SweepAll -> 0L to true
+        }
+        val data = mapNativeErrors {
+            FundingNative.shieldedPlanSpend(
+                managerHandle,
+                walletId,
+                account,
+                kind.native,
+                credits,
+                sweepAll,
+                coreFeePerByte ?: 0,
+            )
+        }
+        ShieldedSpendPlan.fromNative(data)
+    }
+
+    /**
      * Shielded → shielded transfer (Type 16) — port of Swift's
      * `PlatformWalletManager.shieldedTransfer(walletId:account:recipientRaw43:amount:memo:)`
      * (`PlatformWalletManagerShieldedSync.swift`). Spends notes from
@@ -3096,22 +3171,64 @@ class PlatformWalletManager(
         amount: Long,
         account: Int = 0,
         memo: String? = null,
+    ): Unit = spendShieldedTransfer(walletId, recipientRaw43, amount, account, memo, plan = null)
+
+    /**
+     * [shieldedTransfer] against a plan from [shieldedPlanSpend] — port of
+     * Swift's `shieldedTransfer(walletId:resolver:account:recipientRaw43:amount:memo:plan:)`
+     * (`PlatformWalletManagerShieldedSync.swift`). The spend runs
+     * exactly that plan or throws
+     * [DashSdkError.PlatformWallet.ShieldedPlanChanged], with nothing
+     * reserved or sent, when the wallet's notes no longer select it: plan
+     * again. Rust checks [amount] (and the rest of the spend) against the
+     * plan's digest, so pass the plan's [ShieldedSpendPlan.amount].
+     */
+    suspend fun shieldedTransfer(
+        walletId: ByteArray,
+        recipientRaw43: ByteArray,
+        amount: Long,
+        account: Int = 0,
+        memo: String? = null,
+        plan: ShieldedSpendPlan,
+    ): Unit = spendShieldedTransfer(walletId, recipientRaw43, amount, account, memo, plan)
+
+    private suspend fun spendShieldedTransfer(
+        walletId: ByteArray,
+        recipientRaw43: ByteArray,
+        amount: Long,
+        account: Int,
+        memo: String?,
+        plan: ShieldedSpendPlan?,
     ): Unit = teardownGate.op {
         require(amount > 0) { "amount must be positive, got $amount" }
         require(account >= 0) { "account must be non-negative, got $account" }
         require(recipientRaw43.size == 43) {
             "recipientRaw43 must be exactly 43 bytes, got ${recipientRaw43.size}"
         }
+        val memoText = memo?.takeIf { it.isNotEmpty() }
         mapNativeErrors {
-            FundingNative.shieldedTransfer(
-                managerHandle,
-                walletId,
-                mnemonicResolver.nativeHandle,
-                account,
-                recipientRaw43,
-                amount,
-                memo?.takeIf { it.isNotEmpty() },
-            )
+            if (plan == null) {
+                FundingNative.shieldedTransfer(
+                    managerHandle,
+                    walletId,
+                    mnemonicResolver.nativeHandle,
+                    account,
+                    recipientRaw43,
+                    amount,
+                    memoText,
+                )
+            } else {
+                FundingNative.shieldedTransferWithPlan(
+                    managerHandle,
+                    walletId,
+                    mnemonicResolver.nativeHandle,
+                    account,
+                    recipientRaw43,
+                    amount,
+                    memoText,
+                    plan.nativeDigest,
+                )
+            }
         }
     }
 
@@ -3132,19 +3249,57 @@ class PlatformWalletManager(
         toPlatformAddress: String,
         amount: Long,
         account: Int = 0,
+    ): Unit = spendShieldedUnshield(walletId, toPlatformAddress, amount, account, plan = null)
+
+    /**
+     * [shieldedUnshield] against a plan from [shieldedPlanSpend] — port of
+     * Swift's `shieldedUnshield(walletId:resolver:account:toPlatformAddress:amount:plan:)`
+     * (`PlatformWalletManagerShieldedSync.swift`). The spend runs
+     * exactly that plan or throws
+     * [DashSdkError.PlatformWallet.ShieldedPlanChanged], with nothing
+     * reserved or sent, when the wallet's notes no longer select it: plan
+     * again. Rust checks [amount] (and the rest of the spend) against the
+     * plan's digest, so pass the plan's [ShieldedSpendPlan.amount].
+     */
+    suspend fun shieldedUnshield(
+        walletId: ByteArray,
+        toPlatformAddress: String,
+        amount: Long,
+        account: Int = 0,
+        plan: ShieldedSpendPlan,
+    ): Unit = spendShieldedUnshield(walletId, toPlatformAddress, amount, account, plan)
+
+    private suspend fun spendShieldedUnshield(
+        walletId: ByteArray,
+        toPlatformAddress: String,
+        amount: Long,
+        account: Int,
+        plan: ShieldedSpendPlan?,
     ): Unit = teardownGate.op {
         require(amount > 0) { "amount must be positive, got $amount" }
         require(account >= 0) { "account must be non-negative, got $account" }
         require(toPlatformAddress.isNotBlank()) { "toPlatformAddress is empty" }
         mapNativeErrors {
-            FundingNative.shieldedUnshield(
-                managerHandle,
-                walletId,
-                mnemonicResolver.nativeHandle,
-                account,
-                toPlatformAddress,
-                amount,
-            )
+            if (plan == null) {
+                FundingNative.shieldedUnshield(
+                    managerHandle,
+                    walletId,
+                    mnemonicResolver.nativeHandle,
+                    account,
+                    toPlatformAddress,
+                    amount,
+                )
+            } else {
+                FundingNative.shieldedUnshieldWithPlan(
+                    managerHandle,
+                    walletId,
+                    mnemonicResolver.nativeHandle,
+                    account,
+                    toPlatformAddress,
+                    amount,
+                    plan.nativeDigest,
+                )
+            }
         }
     }
 
@@ -3170,6 +3325,33 @@ class PlatformWalletManager(
         identityId: ByteArray,
         amount: Long,
         account: Int = 0,
+    ): Unit = spendShieldedIdentityTopUpFromPool(walletId, identityId, amount, account, plan = null)
+
+    /**
+     * [shieldedIdentityTopUpFromPool] against a plan from [shieldedPlanSpend]
+     * — port of Swift's
+     * `shieldedIdentityTopUpFromPool(walletId:resolver:account:identityId:amount:plan:)`
+     * (`PlatformWalletManagerShieldedSync.swift`). The spend runs
+     * exactly that plan or throws
+     * [DashSdkError.PlatformWallet.ShieldedPlanChanged], with nothing
+     * reserved or sent, when the wallet's notes no longer select it: plan
+     * again. Rust checks [amount] (and the rest of the spend) against the
+     * plan's digest, so pass the plan's [ShieldedSpendPlan.amount].
+     */
+    suspend fun shieldedIdentityTopUpFromPool(
+        walletId: ByteArray,
+        identityId: ByteArray,
+        amount: Long,
+        account: Int = 0,
+        plan: ShieldedSpendPlan,
+    ): Unit = spendShieldedIdentityTopUpFromPool(walletId, identityId, amount, account, plan)
+
+    private suspend fun spendShieldedIdentityTopUpFromPool(
+        walletId: ByteArray,
+        identityId: ByteArray,
+        amount: Long,
+        account: Int,
+        plan: ShieldedSpendPlan?,
     ): Unit = teardownGate.op {
         require(amount > 0) { "amount must be positive, got $amount" }
         require(account >= 0) { "account must be non-negative, got $account" }
@@ -3177,14 +3359,26 @@ class PlatformWalletManager(
             "identityId must be exactly 32 bytes, got ${identityId.size}"
         }
         mapNativeErrors {
-            FundingNative.shieldedIdentityTopUpFromPool(
-                managerHandle,
-                walletId,
-                mnemonicResolver.nativeHandle,
-                account,
-                identityId,
-                amount,
-            )
+            if (plan == null) {
+                FundingNative.shieldedIdentityTopUpFromPool(
+                    managerHandle,
+                    walletId,
+                    mnemonicResolver.nativeHandle,
+                    account,
+                    identityId,
+                    amount,
+                )
+            } else {
+                FundingNative.shieldedIdentityTopUpFromPoolWithPlan(
+                    managerHandle,
+                    walletId,
+                    mnemonicResolver.nativeHandle,
+                    account,
+                    identityId,
+                    amount,
+                    plan.nativeDigest,
+                )
+            }
         }
     }
 
@@ -3652,6 +3846,39 @@ class PlatformWalletManager(
         amount: Long,
         coreFeePerByte: Int = 1,
         account: Int = 0,
+    ): Unit = spendShieldedWithdraw(walletId, toCoreAddress, amount, coreFeePerByte, account, plan = null)
+
+    /**
+     * [shieldedWithdraw] against a plan from [shieldedPlanSpend] — port of
+     * Swift's
+     * `shieldedWithdraw(walletId:resolver:account:toCoreAddress:amount:coreFeePerByte:plan:)`
+     * (`PlatformWalletManagerShieldedSync.swift`). The spend runs
+     * exactly that plan or throws
+     * [DashSdkError.PlatformWallet.ShieldedPlanChanged], with nothing
+     * reserved or sent, when the wallet's notes no longer select it: plan
+     * again. Rust checks [amount] (and the rest of the spend) against the
+     * plan's digest, so pass the plan's [ShieldedSpendPlan.amount].
+     *
+     * [coreFeePerByte] has no default here: pass the rate the plan was made
+     * at ([ShieldedSpendPlan.coreFeePerByte]); another rate also throws
+     * [DashSdkError.PlatformWallet.ShieldedPlanChanged].
+     */
+    suspend fun shieldedWithdraw(
+        walletId: ByteArray,
+        toCoreAddress: String,
+        amount: Long,
+        coreFeePerByte: Int,
+        account: Int = 0,
+        plan: ShieldedSpendPlan,
+    ): Unit = spendShieldedWithdraw(walletId, toCoreAddress, amount, coreFeePerByte, account, plan)
+
+    private suspend fun spendShieldedWithdraw(
+        walletId: ByteArray,
+        toCoreAddress: String,
+        amount: Long,
+        coreFeePerByte: Int,
+        account: Int,
+        plan: ShieldedSpendPlan?,
     ): Unit = teardownGate.op {
         require(amount > 0) { "amount must be positive, got $amount" }
         require(account >= 0) { "account must be non-negative, got $account" }
@@ -3660,15 +3887,28 @@ class PlatformWalletManager(
         }
         require(toCoreAddress.isNotBlank()) { "toCoreAddress is empty" }
         mapNativeErrors {
-            FundingNative.shieldedWithdraw(
-                managerHandle,
-                walletId,
-                mnemonicResolver.nativeHandle,
-                account,
-                toCoreAddress,
-                amount,
-                coreFeePerByte,
-            )
+            if (plan == null) {
+                FundingNative.shieldedWithdraw(
+                    managerHandle,
+                    walletId,
+                    mnemonicResolver.nativeHandle,
+                    account,
+                    toCoreAddress,
+                    amount,
+                    coreFeePerByte,
+                )
+            } else {
+                FundingNative.shieldedWithdrawWithPlan(
+                    managerHandle,
+                    walletId,
+                    mnemonicResolver.nativeHandle,
+                    account,
+                    toCoreAddress,
+                    amount,
+                    coreFeePerByte,
+                    plan.nativeDigest,
+                )
+            }
         }
     }
 
