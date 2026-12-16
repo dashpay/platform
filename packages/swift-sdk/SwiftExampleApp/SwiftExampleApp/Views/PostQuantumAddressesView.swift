@@ -16,9 +16,6 @@ import SwiftDashSDK
 struct PostQuantumAddressesView: View {
     private typealias Record = ManagedPlatformAddressWallet.P2pqkhAddressRecord
 
-    /// The Platform payment account a receive address is asked for.
-    private static let receiveAccountIndex: UInt32 = 0
-
     private enum Action {
         case deriving
         case askingPlatform
@@ -277,8 +274,7 @@ struct PostQuantumAddressesView: View {
             missingError = error.localizedDescription
         }
         do {
-            let next = try await addressWallet().p2pqkhReceiveAddress(
-                accountIndex: Self.receiveAccountIndex)
+            let next = try await addressWallet().p2pqkhReceiveAddress()
             if next != receiveAddress { copied = false }
             receiveAddress = next
             receiveError = nil

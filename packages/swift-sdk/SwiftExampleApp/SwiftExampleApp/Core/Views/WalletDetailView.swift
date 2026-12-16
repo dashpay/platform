@@ -1252,13 +1252,17 @@ struct BalanceCardView: View {
                     .accessibilityIdentifier("balanceCard.platform.history")
                 }
                 // A new wallet receives its first credits at one of these
-                // (ADDR-13), and its Platform row is hidden until then.
+                // (ADDR-13). The card's balances leave them out, so it stays
+                // here with credits only at such an address, and says so.
                 if let postQuantum = onPostQuantumAddresses {
                     Button(action: postQuantum) {
                         Label("Post-Quantum Addresses", systemImage: "lock.shield")
                             .font(.subheadline)
                     }
                     .accessibilityIdentifier("balanceCard.platform.postQuantum")
+                    Text("Credits at post-quantum addresses are not counted here.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
                 }
             } else {
                 // Core Balance row

@@ -35,6 +35,10 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
 
     /// Get total platform credits across all addresses, the wallet's own
     /// P2PQKH ones (`p2pqkhBalance()`) included.
+    ///
+    /// A P2PQKH address no proof has spoken for yet adds nothing: while
+    /// `p2pqkhBalance().unprovenAddresses` is above zero, the total may leave
+    /// credits out.
     public func totalCredits() throws -> UInt64 {
         var credits: UInt64 = 0
         try platform_address_wallet_total_credits(handle, &credits).check()
@@ -157,7 +161,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         public let change: Change
     }
 
-    /// The balance change history of this wallet's platform addresses, from
+    /// The balance change history of this wallet's P2PKH platform addresses, from
     /// one `balanceHistory(includeCompacted:)` call.
     public struct BalanceHistory: Sendable, Equatable {
         /// Changes in Platform's recent (not yet compacted) zone, newest
@@ -180,8 +184,9 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         qos: .userInitiated,
         attributes: .concurrent)
 
-    /// Balance changes of this wallet's platform addresses (every platform
-    /// payment account): the recent zone, and the compacted zone too when
+    /// Balance changes of this wallet's P2PKH platform addresses (every
+    /// platform payment account). Changes of its own post-quantum (P2PQKH)
+    /// addresses are left out. Reads the recent zone, and the compacted zone too when
     /// `includeCompacted` is set.
     ///
     /// `minProvedHeight` is the `provedHeight` of the history already shown
@@ -198,7 +203,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// the reconciliation of the two zones (a recent block a compacted range
     /// covers shows once, in `compacted`), the ordering, each range's total
     /// and each address's bech32m form all happen in `platform-wallet`
-    /// (`PlatformAddressWallet::balance_history`). Each page is
+    /// (`PlatformAddressWallet::p2pkh_balance_history`). Each page is
     /// proof-verified, so the call goes through the network.
     public func balanceHistory(includeCompacted: Bool, minProvedHeight: UInt64) async throws -> BalanceHistory {
         try await withCheckedThrowingContinuation { continuation in

@@ -34,6 +34,11 @@ use crate::{unwrap_option_or_return, unwrap_result_or_return};
 /// `key_type` to the exports of this module.
 pub const PLATFORM_WALLET_DEFAULT_P2PQKH_KEY_TYPE: u8 = 5;
 
+/// The platform payment account a wallet's `P2pqkh` receive address is asked
+/// for when the user picks none: the value to pass as `account_index` to
+/// `platform_address_wallet_p2pqkh_receive_address`.
+pub const PLATFORM_WALLET_DEFAULT_P2PQKH_ACCOUNT: u32 = 0;
+
 /// The length of a `P2pqkh` address's storage bytes: the type byte, then the
 /// 32-byte hash.
 pub const PLATFORM_WALLET_P2PQKH_STORAGE_BYTES_LEN: usize = 33;
@@ -475,6 +480,7 @@ mod tests {
     use std::ffi::CStr;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use dash_sdk::platform::address_keys::DEFAULT_P2PQKH_ACCOUNT;
     use platform_wallet::test_support::TEST_PLATFORM_WALLET_MNEMONIC;
     use platform_wallet::{seed_for_mnemonic, DEFAULT_P2PQKH_KEY_TYPE, P2PQKH_GAP_LIMIT};
 
@@ -667,6 +673,14 @@ mod tests {
     #[test]
     fn should_name_the_wallets_default_key_type() {
         assert_eq!(DEFAULT_KEY_TYPE, DEFAULT_P2PQKH_KEY_TYPE as u8);
+    }
+
+    #[test]
+    fn should_name_the_wallets_default_account() {
+        assert_eq!(
+            PLATFORM_WALLET_DEFAULT_P2PQKH_ACCOUNT,
+            DEFAULT_P2PQKH_ACCOUNT
+        );
     }
 
     #[test]

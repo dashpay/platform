@@ -85,6 +85,9 @@ extension ManagedPlatformAddressWallet {
     /// another (`KeyType` raw value).
     public static let defaultP2pqkhKeyType = UInt8(PLATFORM_WALLET_DEFAULT_P2PQKH_KEY_TYPE)
 
+    /// The Platform payment account Rust receives in unless asked for another.
+    public static let defaultP2pqkhAccountIndex = UInt32(PLATFORM_WALLET_DEFAULT_P2PQKH_ACCOUNT)
+
     /// Runs the calls that wait (on the network, the Keychain or the store)
     /// off Swift's cooperative pool: each parks a GCD thread instead.
     private static let p2pqkhQueue = DispatchQueue(
@@ -152,7 +155,7 @@ extension ManagedPlatformAddressWallet {
     /// does not lift that. Rust may have to ask the network for its version,
     /// so this can also throw a network error.
     public func p2pqkhReceiveAddress(
-        accountIndex: UInt32,
+        accountIndex: UInt32 = ManagedPlatformAddressWallet.defaultP2pqkhAccountIndex,
         keyType: UInt8 = ManagedPlatformAddressWallet.defaultP2pqkhKeyType
     ) async throws -> P2pqkhAddress {
         try await runP2pqkhCall { wallet in
@@ -166,9 +169,10 @@ extension ManagedPlatformAddressWallet {
 
     // MARK: - Deriving
 
-    /// How many P2PQKH addresses of `keyType` the wallet should hold and does
-    /// not. Above zero, `deriveP2pqkhAddresses(keyType:storage:)` is due: see
-    /// the extension's own documentation for when to ask.
+    /// How many P2PQKH addresses the wallet should hold and does not: those of
+    /// `keyType`, and those missing from its addresses of other key types.
+    /// Above zero, `deriveP2pqkhAddresses(keyType:storage:)` is due: see the
+    /// extension's own documentation for when to ask.
     ///
     /// No mnemonic is read and no network call is made, so a locked device
     /// can answer it. Throws `.p2pqkhAddressStorageUnsupported` on a manager
@@ -185,8 +189,9 @@ extension ManagedPlatformAddressWallet {
         }
     }
 
-    /// Derive the P2PQKH addresses of `keyType` the wallet should hold and
-    /// does not, store them, and return the new ones.
+    /// Derive the P2PQKH addresses the wallet should hold and does not, store
+    /// them, and return the new ones: those of `keyType`, and those missing
+    /// from its addresses of other key types. Each record names its `keyType`.
     ///
     /// Needs the mnemonic: Rust reads it from `storage` for this call through
     /// a `MnemonicResolver` and wipes it, so call it while the Keychain can

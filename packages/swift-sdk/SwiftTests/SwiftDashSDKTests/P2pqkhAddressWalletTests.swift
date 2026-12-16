@@ -109,7 +109,7 @@ final class P2pqkhAddressWalletTests: XCTestCase {
                 .init(proven: 0, unprovenAddresses: UInt64(records.count)))
             XCTAssertTrue(try wallet.p2pqkhAddressesAwaitingStorage().isEmpty)
 
-            let receive = try await wallet.p2pqkhReceiveAddress(accountIndex: 0)
+            let receive = try await wallet.p2pqkhReceiveAddress()
             XCTAssertEqual(receive, records.first?.address)
             // The P2PKH list stays what it was.
             XCTAssertTrue(try wallet.addressesWithBalances().allSatisfy { $0.hash.count == 20 })
