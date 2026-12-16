@@ -1549,16 +1549,16 @@ fn from_basic_error(basic_error: &BasicError) -> JsValue {
             generic_consensus_error!(ClassicalIdentityPublicKeyNotAllowedError, e).into()
         }
         BasicError::NonIncreasingBatchNonceError(e) => {
-            generic_consensus_error!(NonIncreasingBatchNonceError, e).into()
+            generic_consensus_error!(NonIncreasingBatchNonceError, e, item_index -> u16).into()
         }
         BasicError::MultipleBatchShieldedBundlesError(e) => {
-            generic_consensus_error!(MultipleBatchShieldedBundlesError, e).into()
+            generic_consensus_error!(MultipleBatchShieldedBundlesError, e, item_index -> u16).into()
         }
         BasicError::BatchDocumentEraseError(e) => {
-            generic_consensus_error!(BatchDocumentEraseError, e).into()
+            generic_consensus_error!(BatchDocumentEraseError, e, item_index -> u16).into()
         }
         BasicError::BatchMintMissingRecipientError(e) => {
-            generic_consensus_error!(BatchMintMissingRecipientError, e).into()
+            generic_consensus_error!(BatchMintMissingRecipientError, e, item_index -> u16).into()
         }
     }
 }
