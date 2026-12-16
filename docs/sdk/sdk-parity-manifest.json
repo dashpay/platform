@@ -2152,7 +2152,7 @@
           "sdk": "partial",
           "example_app": "not-applicable",
           "restart": "not_applicable",
-          "reason": "DocumentTransactions.create(..., entropy) bridges platform_wallet_create_document_with_signer_and_entropy through TransactionsNative.documentCreate; the platform-wallet test shows the supplied entropy in the signed create and the JVM test the length check, but no device run has exercised the JNI export yet. From protocol version 14 the identity-contract nonce is part of the document id, so the same entropy on a second call creates a second document: this does not make a retried create idempotent."
+          "reason": "DocumentTransactions.create(..., entropy) bridges platform_wallet_create_document_with_signer_and_entropy through TransactionsNative.documentCreate. The platform-wallet test shows the supplied entropy in the signed create, and on a device DocumentCreateEntropyFfiTest shows the JNI export refusing other lengths and passing null or 32 bytes to the FFI. A create with supplied entropy has not yet been broadcast to a network from Kotlin. From protocol version 14 the identity-contract nonce is part of the document id, so the same entropy on a second call creates a second document: this does not make a retried create idempotent."
         }
       },
       "verification": [
@@ -2170,6 +2170,14 @@
           "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/documents/DocumentCreateEntropyTest.kt",
           "id": "shouldRejectEntropyThatIsNot32BytesBeforeTheNativeCall",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/DocumentCreateEntropyFfiTest.kt",
+          "id": "shouldPassNullOr32ByteEntropyToTheFfi",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
           "covers_restart": false
         }
       ]
