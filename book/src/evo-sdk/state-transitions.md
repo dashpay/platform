@@ -68,11 +68,11 @@ An identity registered with `newIdentityKeys` is found from the seed alone: the 
 identity holding the MASTER key of each identity index in turn, by the key's unique hash, and
 stops after `gapLimit` (default 5) indices in a row hold none. An index is looked up by:
 
-- the `ML_DSA_65` key `newIdentityKeys` registers;
+- the `ML_DSA_65_ECDSA_P384` MASTER key `newIdentityKeys` registers;
 - the secp256k1 key of a wallet's BIP32 identity path, which every identity a wallet registered
   before protocol version 16 carries;
 - a MASTER key of each other post-quantum signature type the seed derives and Platform indexes
-  by its hash (`SLH_DSA_SHA2_128S`, `ML_DSA_65_ECDSA_P384`, `ML_DSA_44`).
+  by its hash (`ML_DSA_65`, `SLH_DSA_SHA2_128S`, `ML_DSA_44`).
 
 The Rust wallet finds identities by the same rule, so both agree on which identity indices a
 seed has used. An identity found is one that carries the key as its MASTER key. Identities

@@ -522,7 +522,7 @@ async fn should_process_identity_signed_transitions_alike_under_both_generations
 }
 
 /// The note contract, owned by `owner_id`, written to the state
-fn note_contract(
+pub(in crate::execution::validation::state_transition) fn note_contract(
     platform: &mut TempPlatform<MockCoreRPCLike>,
     owner_id: Identifier,
 ) -> DataContract {
@@ -538,7 +538,7 @@ fn note_contract(
 }
 
 /// A create of a contract owned by `owner`, at identity nonce 1, signed with `key`
-async fn contract_create(
+pub(in crate::execution::validation::state_transition) async fn contract_create(
     owner: &Identity,
     key: &IdentityPublicKey,
     signer: &SimpleSigner,
@@ -569,7 +569,7 @@ async fn contract_create(
 }
 
 /// A create of a random note of `owner_id`, signed with `key`
-async fn note_create(
+pub(in crate::execution::validation::state_transition) async fn note_create(
     note_contract: &DataContract,
     owner_id: Identifier,
     key: &IdentityPublicKey,

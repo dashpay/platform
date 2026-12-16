@@ -4,8 +4,8 @@ use rusqlite::{OptionalExtension, Transaction};
 
 use crate::sqlite::error::WalletStorageError;
 
-/// Run V026's `sql` unless `core_instant_locks.verified` already exists. A
-/// column with V026's definition is kept with the values it holds; one with
+/// Run V028's `sql` unless `core_instant_locks.verified` already exists. A
+/// column with V028's definition is kept with the values it holds; one with
 /// another definition stops the migration.
 pub(super) fn add_verified_column(
     tx: &Transaction<'_>,
@@ -81,20 +81,20 @@ mod tests {
         .unwrap()
     }
 
-    fn v026_applied(conn: &Connection) -> i64 {
+    fn v028_applied(conn: &Connection) -> i64 {
         conn.query_row(
-            "SELECT count(*) FROM refinery_schema_history WHERE version = 26",
+            "SELECT count(*) FROM refinery_schema_history WHERE version = 28",
             [],
             |row| row.get(0),
         )
         .unwrap()
     }
 
-    /// A database migrated through V025, holding one wallet.
-    fn at_v025() -> Connection {
+    /// A database migrated through V027, holding one wallet.
+    fn at_v027() -> Connection {
         let mut conn = Connection::open_in_memory().unwrap();
         migrations::runner()
-            .set_target(refinery::Target::Version(25))
+            .set_target(refinery::Target::Version(27))
             .run(&mut conn)
             .unwrap();
         insert_test_wallet(&conn, &WALLET, 0);
@@ -141,7 +141,7 @@ mod tests {
         );
         assert!(table_sql(&conn)
             .contains("verified INTEGER NOT NULL DEFAULT 0 CHECK (verified IN (0, 1))"));
-        assert_eq!(v026_applied(&conn), 1);
+        assert_eq!(v028_applied(&conn), 1);
         insert_test_wallet(&conn, &WALLET, 0);
         assert!(
             conn.execute(
@@ -157,7 +157,7 @@ mod tests {
     /// Rows already on disk may hold a lock nobody verified: they read 0.
     #[test]
     fn should_mark_existing_lock_rows_unverified() {
-        let mut conn = at_v025();
+        let mut conn = at_v027();
         insert_lock_row(&conn, 0x01, None);
         insert_lock_row(&conn, 0x02, None);
 
@@ -170,7 +170,7 @@ mod tests {
     /// every value in it, and ends with the schema a fresh database has.
     #[test]
     fn should_adopt_an_existing_column_with_its_values() {
-        let mut conn = at_v025();
+        let mut conn = at_v027();
         conn.execute_batch(
             "ALTER TABLE core_instant_locks
                  ADD COLUMN verified INTEGER NOT NULL DEFAULT 0 CHECK (verified IN (0, 1));",
@@ -186,37 +186,37 @@ mod tests {
             verified_by_row(&conn),
             vec![(0x01, 1), (0x02, 0), (0x03, 1)]
         );
-        assert_eq!(v026_applied(&conn), 1);
+        assert_eq!(v028_applied(&conn), 1);
         let mut fresh = Connection::open_in_memory().unwrap();
         migrations::run(&mut fresh).unwrap();
         assert_eq!(table_sql(&conn), table_sql(&fresh));
     }
 
-    /// Running V026 again over its own column (its history row lost, as an
+    /// Running V028 again over its own column (its history row lost, as an
     /// interrupted upgrade could leave a copied file) changes nothing.
     #[test]
     fn should_rerun_over_its_own_column_without_change() {
-        let mut conn = at_v025();
+        let mut conn = at_v027();
         insert_lock_row(&conn, 0x01, None);
         migrations::run(&mut conn).unwrap();
         insert_lock_row(&conn, 0x02, Some(1));
         let schema = table_sql(&conn);
-        conn.execute("DELETE FROM refinery_schema_history WHERE version = 26", [])
+        conn.execute("DELETE FROM refinery_schema_history WHERE version = 28", [])
             .unwrap();
 
         migrations::run(&mut conn).unwrap();
 
         assert_eq!(verified_by_row(&conn), vec![(0x01, 0), (0x02, 1)]);
         assert_eq!(table_sql(&conn), schema);
-        assert_eq!(v026_applied(&conn), 1);
+        assert_eq!(v028_applied(&conn), 1);
         migrations::run(&mut conn).unwrap();
-        assert_eq!(v026_applied(&conn), 1, "an applied V026 does not run again");
+        assert_eq!(v028_applied(&conn), 1, "an applied V028 does not run again");
     }
 
     #[test]
     fn should_refuse_a_missing_or_weaker_verified_check() {
         for check in ["", "CHECK (verified IN (0, 1, 2))"] {
-            let mut conn = at_v025();
+            let mut conn = at_v027();
             conn.execute_batch(&format!(
                 "ALTER TABLE core_instant_locks ADD COLUMN verified INTEGER NOT NULL DEFAULT 0 {check};"
             )).unwrap();
@@ -228,7 +228,7 @@ mod tests {
                     .and_then(|e| e.downcast_ref::<WalletStorageError>()),
                 Some(WalletStorageError::ColumnDefinitionMismatch { .. })
             ));
-            assert_eq!(v026_applied(&conn), 0);
+            assert_eq!(v028_applied(&conn), 0);
             assert_eq!(table_sql(&conn), original);
             assert_eq!(verified_by_row(&conn), vec![(1, 1)]);
         }
@@ -239,7 +239,7 @@ mod tests {
     /// migration stops, and leaves the database as it was.
     #[test]
     fn should_refuse_a_column_with_another_definition() {
-        let mut conn = at_v025();
+        let mut conn = at_v027();
         conn.execute_batch("ALTER TABLE core_instant_locks ADD COLUMN verified INTEGER DEFAULT 1;")
             .unwrap();
         insert_lock_row(&conn, 0x01, None);
@@ -259,7 +259,7 @@ mod tests {
             ),
             "{err:?}"
         );
-        assert_eq!(v026_applied(&conn), 0);
+        assert_eq!(v028_applied(&conn), 0);
         assert_eq!(
             verified_column(&conn),
             Some(("INTEGER".to_owned(), false, Some("1".to_owned())))

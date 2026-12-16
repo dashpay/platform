@@ -7,14 +7,17 @@ use key_wallet::{
     transaction_checking::transaction_router::TransactionType,
     wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType,
 };
+
 use tokio::sync::{Notify, RwLock};
 
 use super::*;
+
 use crate::{
     changeset::Merge,
     test_support::{AlwaysRejectedBroadcaster, NoopTestPersister},
     wallet::asset_lock::manager::AssetLockManager,
 };
+
 use key_wallet_manager::WalletId;
 
 fn manager_without_history(
@@ -31,6 +34,7 @@ fn manager_without_history(
             wallet_id,
             Arc::new(NoopTestPersister) as Arc<dyn PlatformWalletPersistence>,
         ),
+        crate::test_support::wallet_generation(wallet_manager, &wallet_id),
     )
 }
 
@@ -178,6 +182,7 @@ async fn live_tracked_lock_is_not_overwritten() {
             TrackedAssetLock {
                 operation_id: None,
                 shielded_recipient: None,
+                identity_recipient: None,
                 out_point,
                 transaction: tx.clone(),
                 account_index: 0,
@@ -351,6 +356,7 @@ async fn enrichment_leaves_built_and_consumed_entries_alone() {
                 TrackedAssetLock {
                     operation_id: None,
                     shielded_recipient: None,
+                    identity_recipient: None,
                     out_point,
                     transaction: tx.clone(),
                     account_index: 0,

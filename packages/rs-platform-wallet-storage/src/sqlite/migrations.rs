@@ -13,7 +13,7 @@ use refinery_core::error::WrapMigrationError;
 mod legacy_v008;
 mod v022;
 mod v024;
-mod v026;
+mod v028;
 
 #[cfg(any(test, feature = "__test-helpers"))]
 pub use v024::encode_legacy_contact_request;
@@ -59,7 +59,7 @@ fn run_with_runner(
         pool_sql: hook_sql(11),
         accounting_sql: hook_sql(22),
         contact_requests_sql: hook_sql(24),
-        verified_locks_sql: hook_sql(26),
+        verified_locks_sql: hook_sql(28),
         policy,
     };
     // Grouped reports never claim that rolled-back migrations were applied.
@@ -91,7 +91,7 @@ impl refinery_core::traits::sync::Transaction for MigrationTransaction<'_> {
         let mut count = 0;
         for query in queries {
             if query == self.verified_locks_sql {
-                v026::add_verified_column(&self.tx, query)?;
+                v028::add_verified_column(&self.tx, query)?;
                 count += 1;
                 continue;
             }
@@ -454,9 +454,11 @@ pub fn embedded_migrations_sql() -> Vec<String> {
 /// over the current rows. That includes every request column of `contacts`
 /// (V024 and whatever later migration added one); the requests in them are
 /// lost, so only a database with no contact requests rewinds without loss.
-/// The `P2pqkh` addresses of V025 are lost with their table too.
+/// The `P2pqkh` addresses of V025 and the key exchange books of V026 are
+/// lost with their tables too, and V027's `asset_locks.identity_recipient`
+/// with its column.
 #[cfg(test)]
-pub(crate) fn rewind_v022(conn: &rusqlite::Connection) {
+pub(crate) fn rewind_to_v021(conn: &rusqlite::Connection) {
     use crate::sqlite::schema::contacts::RequestSide;
 
     let request_columns: String = [RequestSide::Outgoing, RequestSide::Incoming]
@@ -466,9 +468,15 @@ pub(crate) fn rewind_v022(conn: &rusqlite::Connection) {
         .collect();
     conn.execute_batch(&format!(
         "DROP TABLE core_transaction_inputs; DROP TABLE core_transaction_record_originals; \
+         DROP TRIGGER asset_locks_identity_recipient_immutable; \
+         ALTER TABLE asset_locks DROP COLUMN identity_recipient; \
          DROP TABLE core_locked_outpoints; \
          ALTER TABLE core_instant_locks DROP COLUMN verified; \
          DROP TABLE platform_p2pqkh_addresses; \
+         DROP TABLE private_contact_requests_v2; DROP TABLE key_exchange_channel_counters; \
+         DROP TABLE key_exchange_tag_keys; DROP TABLE exchange_document_cursors; \
+         DROP TABLE key_exchange_read_heights; \
+         DROP TABLE key_exchange_cursors; DROP TABLE key_exchanges; \
          {request_columns}\
          DELETE FROM refinery_schema_history WHERE version >= 22;",
     ))

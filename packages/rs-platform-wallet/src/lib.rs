@@ -93,15 +93,25 @@ pub use wallet::identity::network::{
     WALLET_SIGNING_KEY_TYPES,
 };
 pub use wallet::identity::network::{
-    classical_new_identity_keys, new_identity_funding_minimum, new_identity_funding_minimum_now,
-    new_identity_keys, new_identity_keys_now, IdentityKeySeedResolver, NewIdentityKey,
-    NewIdentityKeys, PersistedNewIdentityKey, CLASSICAL_NEW_IDENTITY_KEY_COUNT,
+    classical_new_identity_keys, key_exchange_key, key_exchange_signing_key,
+    new_identity_funding_minimum, new_identity_funding_minimum_now, new_identity_keys,
+    new_identity_keys_now, new_identity_takes_classical_dashpay_keys, IdentityKeySeedResolver,
+    KeyExchangeKeySlot, NewIdentityKey, NewIdentityKeys, PersistedNewIdentityKey,
+    CLASSICAL_NEW_IDENTITY_KEY_COUNT,
 };
 pub use wallet::identity::network::{
     private_document_create_fee, private_document_create_fee_for,
     private_document_recipient_key_choices, NewPrivateDocumentEntry, PrivateDocumentEntryCreated,
     PrivateDocumentRecipientKey, SealedPrivateDocumentEntry,
     PRIVATE_DOCUMENT_CREATE_FEE_PREVIEW_ACTIONS,
+};
+pub use wallet::identity::network::{
+    KeyExchangeCryptoProvider, KeyExchangeDecapsulation, KeyExchangeSent, KeyExchangeSyncReport,
+    KeyExchangeWrappingKey, PrivateContactRequestV2SyncReport,
+};
+pub use wallet::identity::network::{
+    KeyExchangeSendOutcome, KeyExchangeSignature, KeyExchangeWriterCryptoProvider,
+    KEY_EXCHANGE_SEND_MAX_PROOF_AGE_MS,
 };
 #[allow(deprecated)]
 pub use wallet::identity::pubkey_binds_expected_key_data;
@@ -114,8 +124,10 @@ pub use wallet::identity::{
     derive_contact_payment_addresses, derive_contact_xpub, normalize_persisted_profile,
     unmask_account_reference, BlockTime, ContactProfileEntry, ContactRequest, ContactXpubData,
     DashPayProfile, DashPayState, DpnsFetch, DpnsNameInfo, EstablishedContact, IdentityLocation,
-    IdentityManager, IdentityStatus, KeyStorage, ManagedIdentity, PaymentAddressUpdate,
-    PrivateContact, PrivateKeyData, ProfileUpdate, RegistrationIndex, DEFAULT_CONTACT_GAP_LIMIT,
+    IdentityManager, IdentityStatus, KeyExchangeBook, KeyStorage, ManagedIdentity,
+    PaymentAddressUpdate, PrivateContact, PrivateKeyData, ProfileUpdate, RegistrationIndex,
+    StoredKeyExchange, WrappedKeyExchangeSecret, DEFAULT_CONTACT_GAP_LIMIT,
+    WRAPPED_KEY_EXCHANGE_SECRET_LEN,
 };
 pub use wallet::masternode_vote::MasternodeVotingKey;
 pub use wallet::masternode_withdrawal::{

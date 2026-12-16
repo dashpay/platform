@@ -308,6 +308,16 @@ class PlatformBalanceSyncService: ObservableObject {
                 modelContext.delete(row)
             }
 
+            // The wallets' post-quantum addresses forget what they were
+            // proven to hold. The address and its used marker stay, as they
+            // do in the Rust reset.
+            let p2pqkhAddresses = try modelContext.fetch(
+                FetchDescriptor<PersistentPlatformP2pqkhAddress>(
+                    predicate: #Predicate { $0.networkRaw == networkRaw }))
+            for row in p2pqkhAddresses {
+                row.clearProvenState()
+            }
+
             try modelContext.save()
         } catch {
             lastError = "Failed to clear persisted platform-address state: \(error.localizedDescription)"

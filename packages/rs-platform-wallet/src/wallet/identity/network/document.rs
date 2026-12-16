@@ -14,7 +14,6 @@ use dpp::address_funds::AddressWitness;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::document_type::methods::DocumentTypeV0Methods;
-use dpp::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
 use dpp::data_contract::document_type::{DocumentType, DocumentTypeRef};
 use dpp::document::document_methods::DocumentMethodsV0;
 use dpp::document::property_names::CREATED_AT;
@@ -26,7 +25,10 @@ use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey, Purpose, SecurityLevel};
 use dpp::platform_value::{BinaryData, Value};
 use dpp::prelude::{DataContract, Identifier};
-use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
+use dpp::state_transition::batch_transition::methods::{
+    DocumentWriteKind, StateTransitionCreationOptions,
+};
+use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 
 use dash_sdk::platform::documents::transitions::{
@@ -479,31 +481,39 @@ impl IdentityWallet {
         Ok(key)
     }
 
-    /// The creation options a write of `document` by `identity_id` is signed with: the
-    /// default ones when `identity_id` owns it; ones naming `identity_id` as the signer when
-    /// it does not and `document_type` declares permissions (protocol version 16), whose
-    /// rules Platform judges. A write of another identity's document of a type without
-    /// permissions is refused before anything is signed: sent, it would only be a paid
-    /// refusal.
+    /// The creation options a replace, transfer or price update of `document` by
+    /// `identity_id` is signed with: ones naming `identity_id` as the signer, which signs as
+    /// the document's owner when it owns it. Whether another identity may sign is the SDK's
+    /// shared signer resolution to say
+    /// ([`StateTransitionCreationOptions::write_signer_id`]): on a document type without
+    /// permissions, or at a protocol version without them, it refuses here, before anything
+    /// is signed, since sent the write would only be a paid refusal. On a type with
+    /// permissions Platform judges the rules.
     fn document_write_options(
         document: &Document,
         document_type: DocumentTypeRef<'_>,
         identity_id: &Identifier,
+        platform_version: &PlatformVersion,
     ) -> Result<StateTransitionCreationOptions, PlatformWalletError> {
-        if document.owner_id() == *identity_id {
-            Ok(StateTransitionCreationOptions::default())
-        } else if document_type.permissions().is_some() {
-            Ok(StateTransitionCreationOptions {
-                signer_identity_id: Some(*identity_id),
-                ..Default::default()
-            })
-        } else {
-            Err(PlatformWalletError::InvalidParameter(format!(
-                "Document {} is owned by {}, not by {identity_id}",
-                document.id(),
-                document.owner_id()
-            )))
-        }
+        let options = StateTransitionCreationOptions {
+            signer_identity_id: Some(*identity_id),
+            ..Default::default()
+        };
+        options
+            .write_signer_id(
+                DocumentWriteKind::StoredDocument,
+                document_type,
+                document.owner_id(),
+                platform_version,
+            )
+            .map_err(|e| {
+                PlatformWalletError::InvalidParameter(format!(
+                    "Document {} is owned by {}, not by {identity_id}: {e}",
+                    document.id(),
+                    document.owner_id()
+                ))
+            })?;
+        Ok(options)
     }
 
     /// Replace an existing document's properties on
@@ -550,8 +560,12 @@ impl IdentityWallet {
         let mut document = self
             .fetch_current_document(&data_contract, document_type_name, document_id)
             .await?;
-        let write_options =
-            Self::document_write_options(&document, document_type.as_ref(), owner_identity_id)?;
+        let write_options = Self::document_write_options(
+            &document,
+            document_type.as_ref(),
+            owner_identity_id,
+            self.sdk.version(),
+        )?;
 
         let properties = document_properties_from_json(document_type.as_ref(), properties_json)?;
         document.set_properties(properties);
@@ -874,6 +888,7 @@ impl IdentityWallet {
             &document,
             document_type_of(&data_contract, document_type_name)?.as_ref(),
             owner_identity_id,
+            self.sdk.version(),
         )?;
         document.increment_revision().map_err(|e| {
             PlatformWalletError::InvalidIdentityData(format!(
@@ -987,6 +1002,7 @@ impl IdentityWallet {
             &document,
             document_type_of(&data_contract, document_type_name)?.as_ref(),
             owner_identity_id,
+            self.sdk.version(),
         )?;
         document.increment_revision().map_err(|e| {
             PlatformWalletError::InvalidIdentityData(format!(

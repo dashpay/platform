@@ -21,7 +21,7 @@ use crate::data_contract::document_type::definition::{
 };
 use crate::data_contract::document_type::held_definition::DeclaredRef;
 use crate::data_contract::document_type::methods::DocumentTypeBasicMethods;
-use crate::data_contract::document_type::permissions::ACTOR_ID;
+use crate::data_contract::document_type::permissions::{RoleTarget, ACTOR_ID};
 use crate::data_contract::document_type::property::reference_where::{
     WHERE_CONST, WHERE_CONTAINS, WHERE_CONTAINS_ALL, WHERE_IN, WHERE_NOT_EQUAL,
 };
@@ -7097,6 +7097,43 @@ fn parse_contract_reference_true(field: &str, value: &Value) -> Result<bool, Dat
         Err(DataContractError::InvalidContractStructure(format!(
             "contract refersTo contractRequirements {field} must be true"
         )))
+    }
+}
+
+/// Why the document type `declaring`, named `type_name`, would refuse to name the role `role`,
+/// compiled as `target`, `None` when it would name it: the checks a role meets against each type
+/// naming it, as the parser generation `platform_version` selects makes them
+/// (`try_from_schema`). A generation before 5 parses no permissions and names no role. Read by
+/// the access view of a shortcut type, which derives a role registration must take.
+pub(in crate::data_contract) fn role_naming_refusal(
+    declaring: &DocumentTypeV2,
+    type_name: &str,
+    role: &str,
+    target: &RoleTarget,
+    platform_version: &PlatformVersion,
+) -> Result<Option<String>, ProtocolError> {
+    match platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .class_method_versions
+        .try_from_schema
+    {
+        0..=4 => Ok(Some(format!(
+            "protocol version {} parses no document permissions, so no type names a role",
+            platform_version.protocol_version
+        ))),
+        5 => Ok(v5::parse_role(declaring, type_name, role, target)
+            .err()
+            .map(|error| match error {
+                DataContractError::InvalidContractStructure(message) => message,
+                error => error.to_string(),
+            })),
+        version => Err(ProtocolError::UnknownVersionMismatch {
+            method: "role_naming_refusal".to_string(),
+            known_versions: vec![0, 1, 2, 3, 4, 5],
+            received: version,
+        }),
     }
 }
 

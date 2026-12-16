@@ -413,13 +413,47 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         timeout: Option<Duration>,
     ) -> Result<dpp::prelude::AssetLockProof, PlatformWalletError> {
         let chain_proof = self.upgrade_to_chain_lock_proof(out_point, timeout).await?;
-        let cs = self
-            .advance_asset_lock_status(
+        // The same advance the shielded and platform-address fallbacks made
+        // inline: a consumed row, an untracked one or a removed wallet is an
+        // error before the resubmit. A `RecoveredFromChain` row keeps its
+        // status, as on a resume: the proof says nothing about Platform-side
+        // consumption, and advancing it would list a recipient-less row as an
+        // unassigned top-up even when the caller's resume is then refused.
+        // Each status is checked under the write that applies it.
+        let advanced = self
+            .advance_asset_lock_status_if(
                 out_point,
+                |status| *status != AssetLockStatus::RecoveredFromChain,
                 AssetLockStatus::ChainLocked,
                 Some(chain_proof.clone()),
             )
             .await?;
+        let cs = match advanced {
+            Some(cs) => cs,
+            None => {
+                let kept = self
+                    .advance_asset_lock_status_if(
+                        out_point,
+                        |status| *status == AssetLockStatus::RecoveredFromChain,
+                        AssetLockStatus::RecoveredFromChain,
+                        Some(chain_proof.clone()),
+                    )
+                    .await?;
+                match kept {
+                    Some(cs) => cs,
+                    // The row left `RecoveredFromChain` in between: advanced
+                    // as any other.
+                    None => {
+                        self.advance_asset_lock_status(
+                            out_point,
+                            AssetLockStatus::ChainLocked,
+                            Some(chain_proof.clone()),
+                        )
+                        .await?
+                    }
+                }
+            }
+        };
         self.queue_asset_lock_changeset(cs);
         Ok(chain_proof)
     }

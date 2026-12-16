@@ -9,7 +9,7 @@
 //! Writing 1 is sound only while the SPV client hands the wallet nothing but
 //! verified locks.
 //!
-//! Applied by `migrations::v026` only when the column is missing. A database
+//! Applied by `migrations::v028` only when the column is missing. A database
 //! some build already gave this exact column keeps it and its values.
 
 pub fn migration() -> String {

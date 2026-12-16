@@ -238,7 +238,7 @@ struct ReclaimInvitationSheet: View {
                     // request.
                     let keys = try await wallet.prePersistIdentityKeysForRegistration(
                         identityIndex: identityIndex
-                    )
+                    ).keys
                     try markInFlight()
                     _ = try await wallet.resumeIdentityWithAssetLock(
                         outPointTxid: txid,

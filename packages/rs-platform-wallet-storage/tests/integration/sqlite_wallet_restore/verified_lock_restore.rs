@@ -76,13 +76,13 @@ fn record(tx: Transaction, context: TransactionContext) -> TransactionRecord {
     )
 }
 
-// Keep every persisted blob and lock but remove V026's evidence column.
-fn rewind_to_v025(store: &SqlitePersister) {
+// Keep every persisted blob and lock but remove V028's evidence column.
+fn rewind_to_v027(store: &SqlitePersister) {
     store
         .lock_conn_for_test()
         .execute_batch(
             "ALTER TABLE core_instant_locks DROP COLUMN verified;
-         DELETE FROM refinery_schema_history WHERE version = 26;",
+         DELETE FROM refinery_schema_history WHERE version = 28;",
         )
         .unwrap();
 }
@@ -155,7 +155,7 @@ fn should_reopen_only_unconfirmed_sent_payments_on_upgrade() {
             },
         )
         .unwrap();
-    rewind_to_v025(&store);
+    rewind_to_v027(&store);
     drop(store);
     let store = SqlitePersister::open(SqlitePersisterConfig::new(&path)).unwrap();
     let payments = || {
@@ -263,6 +263,7 @@ async fn should_wait_on_a_legacy_asset_lock_and_resume_with_only_the_reverified_
         identity_index: 0,
         operation_id: None,
         shielded_recipient: None,
+        identity_recipient: None,
         amount_duffs: 50_000,
         status: AssetLockStatus::InstantSendLocked,
         proof: Some(AssetLockProof::Instant(InstantAssetLockProof::new(
@@ -283,7 +284,7 @@ async fn should_wait_on_a_legacy_asset_lock_and_resume_with_only_the_reverified_
     let (store, _tmp, path) = common::fresh_persister();
     let w = wallet.wallet_id;
     store.store(w, snapshot).unwrap();
-    rewind_to_v025(&store);
+    rewind_to_v027(&store);
     drop(store);
 
     let store = SqlitePersister::open(SqlitePersisterConfig::new(&path)).unwrap();

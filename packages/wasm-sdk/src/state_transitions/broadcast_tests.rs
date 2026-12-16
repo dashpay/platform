@@ -228,7 +228,9 @@ fn fixture(execution_proved: bool, failure: Failure, mutate: impl FnOnce(&mut Pr
 }
 
 fn proof(response: &mut WaitForStateTransitionResultResponse) -> &mut Proof {
-    let Version::V0(response) = response.version.as_mut().expect("response version");
+    let Version::V0(response) = response.version.as_mut().expect("response version") else {
+        panic!("fixture must use V0 wait response");
+    };
     match response.result.as_mut().expect("wait result") {
         WaitResult::Proof(proof) => proof,
         _ => panic!("fixture must carry a proof"),

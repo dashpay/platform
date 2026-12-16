@@ -160,7 +160,7 @@ fn signed<T: Into<StateTransition>>(transition: T) -> StateTransition {
 
 /// One transition of each kind whose signature the authorization step verifies: the twelve
 /// identity-signed kinds and the four funded by an asset lock.
-fn transitions_with_a_moved_signature() -> Vec<StateTransition> {
+pub(super) fn transitions_with_a_moved_signature() -> Vec<StateTransition> {
     let platform_version = PlatformVersion::latest();
     let contract = DataContractInSerializationFormat::try_from_platform_versioned(
         get_data_contract_fixture(None, 0, platform_version.protocol_version).data_contract_owned(),

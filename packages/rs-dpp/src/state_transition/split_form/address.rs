@@ -153,13 +153,19 @@ impl AddressSlot {
     /// A signer supplies the witness form, script and signer choices before signing.
     /// Return the exact entry length even when the witness-only keys and signatures
     /// are absent. Script and key counts are bounded before computing their sizes.
+    /// `checks` declares the bound of a P2SH input, from the script's threshold through its
+    /// key count; without it the bound is the key count. Any other input refuses one.
     pub(super) fn split(
         address: &PlatformAddress,
         witness: &AddressWitness,
+        checks: Option<u8>,
         entry: Option<&mut Vec<u8>>,
         platform_version: &PlatformVersion,
     ) -> Result<(Self, usize), ProtocolError> {
         let compact = SignatureScheme::Secp256k1.signature_len();
+        if checks.is_some() && !matches!(witness, AddressWitness::P2sh { .. }) {
+            return Err(invalid("P2SH check bound for an input that is not P2SH"));
+        }
         match (address, witness) {
             (PlatformAddress::P2pkh(_), AddressWitness::P2pkh { signature }) => {
                 if let Some(out) = entry {
@@ -176,7 +182,14 @@ impl AddressSlot {
             ) => {
                 // The legacy witness has no bound. The script's n covers every possible
                 // last match and is known before the signatures over this declaration exist.
-                let (threshold, checks) = multisig(redeem_script)?;
+                // A smaller bound must still leave room for the threshold of signatures.
+                let (threshold, n) = multisig(redeem_script)?;
+                let checks = checks.unwrap_or(n);
+                if usize::from(checks) < threshold || checks > n {
+                    return Err(invalid(
+                        "P2SH check bound outside the threshold through the key count",
+                    ));
+                }
                 if let Some(out) = entry {
                     if signatures.len() != threshold {
                         return Err(invalid("wrong multisig signature count"));
@@ -343,6 +356,36 @@ impl AddressSlot {
         }
     }
 
+    /// Preserve the signer counts of a validated declaration without retaining
+    /// witness data. The first positions of each type stand in for its signers.
+    pub fn pruned_p2pqsh_witness(
+        threshold: u8,
+        key_types: &[KeyType],
+        signer_counts: &BTreeMap<KeyType, u8>,
+    ) -> AddressWitness {
+        let mut remaining = signer_counts.clone();
+        let keys = key_types
+            .iter()
+            .map(|&key_type| {
+                let count = remaining.entry(key_type).or_default();
+                if *count > 0 {
+                    *count -= 1;
+                    P2pqshKeyWitness::Signature {
+                        key_type,
+                        public_key: BinaryData::default(),
+                        signature: BinaryData::default(),
+                    }
+                } else {
+                    P2pqshKeyWitness::Hash {
+                        key_type,
+                        key_hash: Bytes32::default(),
+                    }
+                }
+            })
+            .collect();
+        AddressWitness::P2pqsh { threshold, keys }
+    }
+
     pub(super) fn join(
         &self,
         mut entry: Option<&mut &[u8]>,
@@ -400,21 +443,23 @@ impl AddressSlot {
                 key_types,
                 signer_counts,
             } => {
+                let Some(input) = entry else {
+                    return Ok(Self::pruned_p2pqsh_witness(
+                        *threshold,
+                        key_types,
+                        signer_counts,
+                    ));
+                };
                 let mut remaining = signer_counts.clone();
                 let mut keys = Vec::with_capacity(key_types.len());
                 for &key_type in key_types {
                     let count = remaining
                         .get_mut(&key_type)
                         .ok_or_else(|| invalid("missing P2PQSH signer count"))?;
-                    let signs = match entry.as_deref_mut() {
-                        Some(input) => match byte(input)? {
-                            0 => false,
-                            1 => true,
-                            _ => return Err(invalid("invalid P2PQSH signer flag")),
-                        },
-                        // Pruning loses positions. Fill the first positions of each type
-                        // to preserve the signed counts without claiming any key material.
-                        None => *count != 0,
+                    let signs = match byte(input)? {
+                        0 => false,
+                        1 => true,
+                        _ => return Err(invalid("invalid P2PQSH signer flag")),
                     };
                     keys.push(if signs {
                         *count = count
@@ -423,14 +468,12 @@ impl AddressSlot {
                         let (pk, sig) = sizes(key_type)?;
                         P2pqshKeyWitness::Signature {
                             key_type,
-                            public_key: read_or_empty(entry.as_deref_mut(), pk)?,
-                            signature: read_or_empty(entry.as_deref_mut(), sig)?,
+                            public_key: read_bytes(input, pk)?,
+                            signature: read_bytes(input, sig)?,
                         }
                     } else {
                         let mut hash = [0; P2PQSH_HASH_SIZE];
-                        if let Some(input) = entry.as_deref_mut() {
-                            hash.copy_from_slice(take(input, P2PQSH_HASH_SIZE)?);
-                        }
+                        hash.copy_from_slice(take(input, P2PQSH_HASH_SIZE)?);
                         P2pqshKeyWitness::Hash {
                             key_type,
                             key_hash: Bytes32::new(hash),

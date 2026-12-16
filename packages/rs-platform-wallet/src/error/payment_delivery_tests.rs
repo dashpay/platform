@@ -1,5 +1,7 @@
 use super::*;
+
 use crate::test_support::prelude::*;
+
 use dashcore::sml::llmq_entry_verification::LLMQEntryVerificationSkipStatus;
 
 fn out_point() -> dashcore::OutPoint {
@@ -18,7 +20,7 @@ fn sdk_generic() -> dash_sdk::Error {
     dash_sdk::Error::Generic("transport".into())
 }
 
-const VARIANT_COUNT: usize = 142;
+const VARIANT_COUNT: usize = 167;
 
 fn ordinal(error: &PlatformWalletError) -> usize {
     use PlatformWalletError as E;
@@ -165,6 +167,31 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::WalletRemovedBeforeKeysStored(_) => 139,
         E::CoreFundsAwaitingFinality { .. } => 140,
         E::TokenBurnFromPoolNotPermitted { .. } => 141,
+        E::P2pqkhAddressStorageUnsupported => 142,
+        E::KeyExchangeNoShieldedFunds { .. } => 143,
+        E::KeyExchangeSigningKeyMissing { .. } => 144,
+        E::IdentityUpdateKeysAlreadyHeld { .. } => 145,
+        E::NewIdentityClassicalDashPayKeys { .. } => 146,
+        E::KeyExchangeSecretNotReopened { .. } => 147,
+        E::KeyExchangeSecretNotYetReopened { .. } => 148,
+        E::KeyExchangeNotKept { .. } => 149,
+        E::KeyExchangeRecipientKeyMissing { .. } => 150,
+        E::KeyExchangeRecipientNotFound { .. } => 151,
+        E::KeyExchangeRecipientKeysUnsettled { .. } => 152,
+        E::KeyExchangeProofStale { .. } => 153,
+        E::KeyExchangeSameIdentity => 154,
+        E::KeyExchangePending { .. } => 155,
+        E::KeyExchangeAlreadyEstablished { .. } => 156,
+        E::KeyExchangeScanBehind { .. } => 157,
+        E::KeyExchangeNotSealed(_) => 158,
+        E::KeyExchangeSigningKeyNotHeld { .. } => 159,
+        E::KeyExchangeShieldedBalanceNotKnown { .. } => 160,
+        E::KeyExchangeKeyNoLongerInForce { .. } => 161,
+        E::AssetLockAbandonedBeforeSend { .. } => 162,
+        E::AssetLockIdentityRecipientMismatch { .. } => 163,
+        E::AssetLockRecipientUnknown(_) => 164,
+        E::AssetLockConsumptionUnknown(_) => 165,
+        E::AssetLockIdentityNotLoaded { .. } => 166,
     }
 }
 
@@ -192,11 +219,26 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
         ),
         (E::WalletRemovedBeforeSend(s()), NotSent),
         (E::WalletRemovedBeforeKeysStored(s()), NotSent),
+        (E::P2pqkhAddressStorageUnsupported, NotSent),
+        (
+            E::IdentityUpdateKeysAlreadyHeld {
+                identity_id: Identifier::default(),
+                key_ids: vec![4],
+            },
+            NotSent,
+        ),
         (
             E::IdentityKeysNeedNewerSdkVersion {
                 sdk_version: 15,
                 network_version: 16,
                 active_from: 16,
+            },
+            NotSent,
+        ),
+        (
+            E::NewIdentityClassicalDashPayKeys {
+                key_ids: vec![4, 5],
+                network_version: 16,
             },
             NotSent,
         ),
@@ -411,6 +453,31 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
                 out_point: out_point(),
                 recorded: [1; 43],
                 requested: [2; 43],
+            },
+            LockHeld(out_point()),
+        ),
+        (
+            E::AssetLockAbandonedBeforeSend {
+                out_point: out_point(),
+                reason: s(),
+                retryable: false,
+            },
+            NotSent,
+        ),
+        (
+            E::AssetLockIdentityRecipientMismatch {
+                out_point: out_point(),
+                recorded: Identifier::from([1; 32]),
+                requested: Identifier::from([2; 32]),
+            },
+            LockHeld(out_point()),
+        ),
+        (E::AssetLockRecipientUnknown(out_point()), NotSent),
+        (E::AssetLockConsumptionUnknown(out_point()), NotSent),
+        (
+            E::AssetLockIdentityNotLoaded {
+                out_point: out_point(),
+                identity_index: 0,
             },
             LockHeld(out_point()),
         ),
@@ -783,6 +850,86 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             },
             NotSent,
         ),
+        // The key exchange send refuses before anything is paid.
+        (E::KeyExchangeNoShieldedFunds { account: 0 }, NotSent),
+        (E::KeyExchangeSigningKeyMissing { identity: id() }, NotSent),
+        (
+            E::KeyExchangeRecipientKeyMissing { recipient: id() },
+            NotSent,
+        ),
+        (E::KeyExchangeRecipientNotFound { recipient: id() }, NotSent),
+        (
+            E::KeyExchangeRecipientKeysUnsettled {
+                recipient: id(),
+                keys_read: 200,
+                more_keys: true,
+            },
+            NotSent,
+        ),
+        (
+            E::KeyExchangeRecipientKeysUnsettled {
+                recipient: id(),
+                keys_read: 101,
+                more_keys: false,
+            },
+            NotSent,
+        ),
+        (
+            E::KeyExchangeProofStale {
+                identity: id(),
+                proved_at_height: 7,
+            },
+            NotSent,
+        ),
+        (E::KeyExchangeSameIdentity, NotSent),
+        (E::KeyExchangePending { recipient: id() }, NotSent),
+        (
+            E::KeyExchangeAlreadyEstablished { counterparty: id() },
+            NotSent,
+        ),
+        (E::KeyExchangeScanBehind { entries_left: 1 }, NotSent),
+        (E::KeyExchangeNotSealed("no".into()), NotSent),
+        (E::KeyExchangeSigningKeyNotHeld { identity: id() }, NotSent),
+        (
+            E::KeyExchangeShieldedBalanceNotKnown { account: 0 },
+            NotSent,
+        ),
+        (
+            E::KeyExchangeKeyNoLongerInForce {
+                identity: id(),
+                key_id: 5,
+            },
+            NotSent,
+        ),
+        // A kept exchange's secret that did not open, before anything is sealed.
+        (
+            E::KeyExchangeSecretNotReopened {
+                owner_id: Identifier::new([1; 32]),
+                bucket: 2,
+                position: 3,
+            },
+            NotSent,
+        ),
+        // A kept exchange's entry that cannot be read again yet, before anything is sealed.
+        (
+            E::KeyExchangeSecretNotYetReopened {
+                owner_id: Identifier::new([1; 32]),
+                bucket: 2,
+                position: 3,
+                block_height: 4,
+                proved_at_height: None,
+            },
+            NotSent,
+        ),
+        // A key exchange the owner's book does not keep, before the store or the network is asked.
+        (
+            E::KeyExchangeNotKept {
+                owner_id: Identifier::new([1; 32]),
+                bucket: 2,
+                position: 3,
+            },
+            NotSent,
+        ),
     ]
 }
 
@@ -832,6 +979,25 @@ fn retryable_when_not_sent(error: &PlatformWalletError) -> bool {
             | PlatformWalletError::ShieldedOperationInProgress
             | PlatformWalletError::TokenConfigurationUnavailable { .. }
             | PlatformWalletError::ShieldedSpendNotExecuted { .. }
+            // A key exchange's reads: a node that was behind, buckets not
+            // read to their end, and pages of the recipient's keys that were
+            // of different blocks. Not a recipient with keys left unread at
+            // the wallet's bound, which reads the same again.
+            | PlatformWalletError::KeyExchangeProofStale { .. }
+            | PlatformWalletError::KeyExchangeScanBehind { .. }
+            // A paying account no scan of this process has read yet.
+            | PlatformWalletError::KeyExchangeShieldedBalanceNotKnown { .. }
+            | PlatformWalletError::KeyExchangeKeyNoLongerInForce { .. }
+            | PlatformWalletError::KeyExchangeRecipientKeysUnsettled {
+                more_keys: false,
+                ..
+            }
+            | PlatformWalletError::KeyExchangeSecretNotYetReopened { .. }
+            | PlatformWalletError::KeyExchangeNotKept { .. }
+            | PlatformWalletError::AssetLockAbandonedBeforeSend {
+                retryable: true,
+                ..
+            }
     )
 }
 
@@ -846,13 +1012,28 @@ fn should_allow_a_retry_only_where_nothing_left() {
     }
 }
 
+/// A lock abandoned before its send is retryable exactly when the store's
+/// failure was transient: a permanent refusal meets the same refusal.
+#[test]
+fn should_retry_an_abandoned_lock_only_after_a_transient_store_failure() {
+    for retryable in [false, true] {
+        let error = PlatformWalletError::AssetLockAbandonedBeforeSend {
+            out_point: out_point(),
+            reason: "row not durable".into(),
+            retryable,
+        };
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+        assert_eq!(error.is_retryable(), retryable);
+    }
+}
+
 #[test]
 fn should_not_allow_a_retry_for_a_held_asset_lock() {
     let held: Vec<_> = table()
         .into_iter()
         .filter(|(_, delivery)| matches!(delivery, PaymentDelivery::LockHeld(_)))
         .collect();
-    assert_eq!(held.len(), 4);
+    assert_eq!(held.len(), 6);
     for (error, _) in held {
         assert!(!error.is_retryable(), "{error:?}");
         assert_eq!(error.held_asset_lock(), Some(out_point()));
@@ -867,6 +1048,7 @@ fn should_class_a_request_blocked_by_another_payment_as_not_sent_and_not_retryab
             outpoint: out_point(),
         },
         E::PrivateContactRequestPending(id()),
+        E::KeyExchangePending { recipient: id() },
         E::ShieldedIdentityDebitPending {
             identity_id: [1; 32],
         },

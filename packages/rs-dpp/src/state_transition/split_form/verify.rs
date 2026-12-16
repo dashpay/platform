@@ -64,7 +64,8 @@ fn address_refused(message: String) -> ProtocolError {
 ///
 /// # Returns
 /// `Ok(())` when the signature verifies, and an `InvalidStateTransitionSignatureError`
-/// otherwise, including for a key type that cannot sign.
+/// otherwise, including for a key type that cannot sign. A build without
+/// `bls-signatures` returns [`ProtocolError::NotSupported`] for BLS verification.
 pub fn verify_identity_key_entry(
     signed_part: &[u8],
     key_type: KeyType,
@@ -126,7 +127,8 @@ pub fn verify_identity_key_entry(
 ///
 /// # Returns
 /// `Ok(())` when the signature verifies, and an `InvalidStateTransitionSignatureError`
-/// otherwise.
+/// otherwise. A build without `bls-signatures` returns [`ProtocolError::NotSupported`]
+/// for BLS verification.
 pub fn verify_proof_of_possession_entry(
     signed_part: &[u8],
     key_type: KeyType,
@@ -325,7 +327,16 @@ fn verify_with_full_key(
             Secp256k1Signer::PublicKey(key_data),
         )
         .map_err(|e| e.to_string()),
-        KeyType::BLS12_381 => verify_bls12_381(signed_part, signature, key_data),
+        #[cfg(feature = "bls-signatures")]
+        KeyType::BLS12_381 => {
+            verify_bls(signed_part, signature, key_data).map_err(|e| e.to_string())
+        }
+        #[cfg(not(feature = "bls-signatures"))]
+        KeyType::BLS12_381 => {
+            return Err(ProtocolError::NotSupported(
+                "BLS12-381 verification is not available in this build".to_string(),
+            ))
+        }
         KeyType::ECDSA_P384 => {
             verify_ecdsa_p384(signed_part, signature, key_data).map_err(|e| e.to_string())
         }
@@ -359,17 +370,6 @@ fn verify_with_full_key(
         }
     };
     verified.map_err(|e| refused(format!("{key_type} signature does not verify: {e}")))
-}
-
-#[cfg(feature = "bls-signatures")]
-fn verify_bls12_381(message: &[u8], signature: &[u8], public_key: &[u8]) -> Result<(), String> {
-    verify_bls(message, signature, public_key).map_err(|e| e.to_string())
-}
-
-/// A build without BLS support verifies no BLS signature.
-#[cfg(not(feature = "bls-signatures"))]
-fn verify_bls12_381(_message: &[u8], _signature: &[u8], _public_key: &[u8]) -> Result<(), String> {
-    Err("BLS12-381 verification is not available in this build".to_string())
 }
 
 /// The P2SH walk of a split-form entry. The shape and the script hash are checked before any

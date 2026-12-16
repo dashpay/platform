@@ -77,6 +77,23 @@ final class PlatformBalanceSyncServiceClearTests: XCTestCase {
                 lastKnownRecentBlock: 77
             )
         )
+        for (network, walletId) in [(Network.testnet, testnetWalletId), (.mainnet, mainnetWalletId)] {
+            context.insert(
+                PersistentPlatformP2pqkhAddress(
+                    networkRaw: network.rawValue,
+                    walletId: walletId,
+                    accountIndex: 0,
+                    keyClass: 0,
+                    keyType: 5,
+                    addressIndex: 2,
+                    addressHash: Data(repeating: 0x03, count: 32),
+                    balance: 500,
+                    nonce: 1,
+                    asOfHeight: 10,
+                    isUsed: true
+                )
+            )
+        }
         try context.save()
 
         let service = PlatformBalanceSyncService()
@@ -105,6 +122,17 @@ final class PlatformBalanceSyncServiceClearTests: XCTestCase {
         let mainnetAddr = try XCTUnwrap(addresses.first { $0.walletId == mainnetWalletId })
         XCTAssertEqual(mainnetAddr.balance, 111_111, "other network's balance must be untouched")
         XCTAssertTrue(mainnetAddr.isUsed)
+
+        // Post-quantum rows: testnet's forgets its proven state and keeps its
+        // address and used marker; mainnet's is untouched.
+        let postQuantum = try fetch(PersistentPlatformP2pqkhAddress.self, in: container)
+        XCTAssertEqual(postQuantum.count, 2)
+        let cleared = try XCTUnwrap(postQuantum.first { $0.walletId == testnetWalletId })
+        XCTAssertNil(cleared.balance)
+        XCTAssertNil(cleared.nonce)
+        XCTAssertNil(cleared.asOfHeight)
+        XCTAssertTrue(cleared.isUsed, "a paid address is not offered again")
+        XCTAssertEqual(postQuantum.first { $0.walletId == mainnetWalletId }?.balance, 500)
 
         // Watermark: testnet deleted (forces full rescan), mainnet preserved.
         let states = try fetch(PersistentPlatformAddressesSyncState.self, in: container)
