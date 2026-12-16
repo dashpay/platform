@@ -42,7 +42,9 @@ public enum KeyType: UInt8, CaseIterable, Codable, Sendable {
     /// public key is stored (the 1,952-byte ML-DSA-65 key, then the 49-byte
     /// compressed P-384 point); the private key is 80 bytes (the 32-byte
     /// ML-DSA-65 seed, then the 48-byte P-384 scalar), and a signature is
-    /// 3,405 bytes. The wallet cannot derive or sign with this type yet.
+    /// 3,405 bytes. Like the other post-quantum signature types,
+    /// `KeychainSigner` signs with it through Rust, from the key the wallet
+    /// derives at its breadcrumb or from a stored private key.
     case mlDsa65EcdsaP384 = 11
     /// Post-quantum ML-DSA-44 (FIPS 204), the smaller parameter set beside
     /// `mlDsa65`, allowed wherever `mlDsa65` is. The full 1,312-byte public
