@@ -59,6 +59,8 @@ use crate::version::system_limits::SystemLimits;
 ///   the batch signer's balance. The item cap remains one.
 /// * Merged batch proof bytes (`max_batch_proof_bytes`, zero before): 16 MiB leaves space
 ///   for the wait response envelope within DAPI's 32 MiB message limit.
+/// * Paid batch rewinds (`max_paid_rewinds_per_block`, `None` before) are limited to four
+///   per block. The limit stays unused while multi-item execution is disabled.
 pub const SYSTEM_LIMITS_V6: SystemLimits = SystemLimits {
     max_state_transition_size: 65_535, // changed: the largest length a 16-bit number holds, where every earlier version takes 20,480
     max_witness_size: None,

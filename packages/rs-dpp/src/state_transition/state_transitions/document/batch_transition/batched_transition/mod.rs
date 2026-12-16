@@ -184,6 +184,8 @@ pub enum BatchedTransitionMutRef<'a> {
 
 impl<'a> BatchedTransitionRef<'a> {
     /// Actions of the token pool operation or the document's shielded token payment.
+    /// A document whose token cost is paid from the token's shielded pool
+    /// (`TokenPaymentInfo::V1`) spends pool notes exactly as an unshield does.
     /// An empty bundle is still present and must be checked by the caller.
     pub fn shielded_actions(&self) -> Option<&'a [SerializedAction]> {
         match *self {

@@ -4,6 +4,7 @@ use crate::execution::types::state_transition_execution_context::{
 use crate::execution::validation::state_transition::authorization::ExecutionInput;
 use crate::execution::validation::state_transition::batch::validate_batch_basic_structure;
 use crate::execution::validation::state_transition::processor::identity_nonces::StateTransitionIdentityNonceValidationV0;
+use crate::execution::validation::state_transition::state_transitions::test_helpers::create_dummy_serialized_action;
 use crate::execution::validation::state_transition::tests::{
     process_test_state_transition, setup_identity,
 };
@@ -14,19 +15,26 @@ use dpp::block::block_info::BlockInfo;
 use dpp::consensus::basic::BasicError;
 use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
+use dpp::group::GroupStateTransitionInfo;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_nonce::MergeIdentityNonceResult;
 use dpp::identity::SecurityLevel;
 use dpp::prelude::Identifier;
+use dpp::shielded::serialized_actions_digest;
 use dpp::state_transition::batch_transition::batched_transition::{
-    DocumentDeleteTransition, DocumentTransition,
+    DocumentDeleteTransition, DocumentTransition, TokenTransition,
 };
 use dpp::state_transition::batch_transition::document_base_transition::v0::DocumentBaseTransitionV0;
 use dpp::state_transition::batch_transition::document_delete_transition::v0::DocumentDeleteTransitionV0;
+use dpp::state_transition::batch_transition::token_base_transition::v0::TokenBaseTransitionV0;
+use dpp::state_transition::batch_transition::token_mint_to_pool_transition::{
+    TokenMintToPoolTransition, TokenMintToPoolTransitionV0,
+};
 use dpp::state_transition::batch_transition::{
     BatchTransition, BatchTransitionV0, BatchTransitionV1,
 };
 use dpp::state_transition::StateTransition;
+use dpp::tokens::calculate_token_id;
 use dpp::version::{DefaultForPlatformVersion, PlatformVersion};
 use platform_version::version::mocks::v7_test::TEST_PLATFORM_V7;
 
@@ -136,6 +144,63 @@ fn should_check_batch_order_with_and_without_the_execution_digest_map() {
         assert!(matches!(result.errors.as_slice(),
             [ConsensusError::BasicError(BasicError::NonIncreasingBatchNonceError(error))]
             if error.item_index() == 1));
+    }
+}
+
+#[test]
+fn should_use_the_wire_index_for_a_group_mint_after_a_document() {
+    let mut version = TEST_PLATFORM_V7;
+    version.system_limits.max_transitions_in_documents_batch = 2;
+    let owner = Identifier::new([1; 32]);
+    let contract = Identifier::new([5; 32]);
+    let token_id = calculate_token_id(contract.as_bytes(), 0);
+    let actions = vec![create_dummy_serialized_action()];
+    let digest = serialized_actions_digest(&actions);
+    let nonce = 2;
+    let amount = 10;
+    let action_id = TokenMintToPoolTransition::calculate_action_id_with_fields(
+        &token_id,
+        owner.as_bytes(),
+        nonce,
+        amount,
+        &digest,
+    );
+    let mint = TokenMintToPoolTransitionV0 {
+        base: TokenBaseTransitionV0 {
+            identity_contract_nonce: nonce,
+            token_contract_position: 0,
+            data_contract_id: contract,
+            token_id: token_id.into(),
+            using_group_info: Some(GroupStateTransitionInfo {
+                group_contract_position: 0,
+                action_id,
+                action_is_proposer: true,
+            }),
+        }
+        .into(),
+        amount,
+        actions,
+        anchor: [1; 32],
+        proof: vec![2; 8],
+        binding_signature: [3; 64],
+        public_note: None,
+    };
+    let BatchTransition::V1(mut batch) = deletes(owner, contract, false, &[1]) else {
+        panic!("expected a V1 batch")
+    };
+    batch
+        .transitions
+        .push(TokenTransition::MintToPool(mint.into()).into());
+    let batch = BatchTransition::V1(batch);
+    let input = ExecutionInput::from_legacy_form(&batch.clone().into(), &version).unwrap();
+    let StateTransition::Batch(content) = input.state_transition() else {
+        panic!("expected batch content")
+    };
+    // The only bundle is in slot zero, but the proposal is the second wire item.
+    assert_eq!(input.group_actions_digests(), &[(1, digest)].into());
+    for (body, execution) in [(&batch, None), (content, Some(&input))] {
+        let result = validate_batch_basic_structure(body, execution, &version).unwrap();
+        assert!(result.is_valid(), "{:?}", result.errors);
     }
 }
 
