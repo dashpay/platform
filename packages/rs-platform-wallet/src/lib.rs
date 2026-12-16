@@ -107,7 +107,7 @@ pub use wallet::identity::network::{
 };
 pub use wallet::identity::network::{
     KeyExchangeCryptoProvider, KeyExchangeDecapsulation, KeyExchangeSent, KeyExchangeSyncReport,
-    KeyExchangeWrappingKey,
+    KeyExchangeWrappingKey, PrivateContactRequestV2SyncReport,
 };
 #[allow(deprecated)]
 pub use wallet::identity::pubkey_binds_expected_key_data;

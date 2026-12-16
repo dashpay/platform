@@ -4,7 +4,8 @@ use platform_serialization::PLATFORM_BINCODE_CONFIG;
 pub const ENVELOPE_MARKER: u8 = 0xff;
 pub const ENVELOPE_VERSION: u8 = 1;
 pub const SPLIT_FORM_VERSION: u8 = 0;
-pub(super) const ENVELOPE_LEN: usize = 2 + 32;
+pub(super) const WITNESS_HASH_LEN: usize = 32;
+pub(super) const ENVELOPE_LEN: usize = 2 + WITNESS_HASH_LEN;
 
 pub(super) fn invalid(message: &str) -> ProtocolError {
     ProtocolError::PlatformDeserializationError(message.into())

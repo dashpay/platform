@@ -24,7 +24,9 @@ use crate::execution::types::state_transition_execution_context::StateTransition
 use crate::platform_types::platform::PlatformRef;
 use crate::rpc::core::CoreRPCLike;
 
-use crate::execution::validation::state_transition::authorization::StateTransitionAuthorization;
+use crate::execution::validation::state_transition::authorization::{
+    ProofOfPossessionMessage, StateTransitionAuthorization,
+};
 use crate::execution::validation::state_transition::identity_update::advanced_structure::v0::IdentityUpdateStateTransitionIdentityAndSignaturesValidationV0;
 use crate::execution::validation::state_transition::identity_update::advanced_structure::v1::IdentityUpdateStateTransitionIdentityAndSignaturesValidationV1;
 use crate::execution::validation::state_transition::identity_update::advanced_structure::v2::IdentityUpdateStateTransitionIdentityAndSignaturesValidationV2;
@@ -75,11 +77,11 @@ impl StateTransitionActionTransformer for IdentityUpdateTransition {
 pub(in crate::execution::validation::state_transition) trait StateTransitionAdvancedStructureValidationForIdentityUpdateTransition
 {
     /// The revision the update moves the identity to, and the proofs of possession of the keys
-    /// it adds, over `signable_bytes`, the signable bytes of the update. From generation 2
+    /// it adds, over the message for the transition form. From generation 2
     /// `authorization` verifies the proofs; the earlier generations read them from `self`.
     fn validate_advanced_structure_for_identity_update_transition(
         &self,
-        signable_bytes: Vec<u8>,
+        message: impl Into<ProofOfPossessionMessage>,
         identity: &PartialIdentity,
         authorization: &dyn StateTransitionAuthorization,
         execution_context: &mut StateTransitionExecutionContext,
@@ -92,12 +94,16 @@ impl StateTransitionAdvancedStructureValidationForIdentityUpdateTransition
 {
     fn validate_advanced_structure_for_identity_update_transition(
         &self,
-        signable_bytes: Vec<u8>,
+        message: impl Into<ProofOfPossessionMessage>,
         identity: &PartialIdentity,
         authorization: &dyn StateTransitionAuthorization,
         execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
     ) -> Result<ConsensusValidationResult<StateTransitionAction>, Error> {
+        let ProofOfPossessionMessage {
+            form,
+            bytes: signable_bytes,
+        } = message.into();
         match platform_version
             .drive_abci
             .validation_and_processing
@@ -118,6 +124,7 @@ impl StateTransitionAdvancedStructureValidationForIdentityUpdateTransition
             Some(2) => self.validate_identity_update_state_transition_signatures_v2(
                 signable_bytes,
                 identity,
+                form,
                 authorization,
                 execution_context,
                 platform_version,

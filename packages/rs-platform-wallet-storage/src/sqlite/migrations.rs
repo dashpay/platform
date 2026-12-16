@@ -461,6 +461,9 @@ pub(crate) fn rewind_v022(conn: &rusqlite::Connection) {
         "DROP TABLE core_transaction_inputs; DROP TABLE core_transaction_record_originals; \
          DROP TABLE core_locked_outpoints; \
          DROP TABLE platform_p2pqkh_addresses; \
+         DROP TABLE private_contact_requests_v2; DROP TABLE key_exchange_channel_counters; \
+         DROP TABLE key_exchange_tag_keys; DROP TABLE exchange_document_cursors; \
+         DROP TABLE key_exchange_read_heights; \
          DROP TABLE key_exchange_cursors; DROP TABLE key_exchanges; \
          {request_columns}\
          DELETE FROM refinery_schema_history WHERE version >= 22;",

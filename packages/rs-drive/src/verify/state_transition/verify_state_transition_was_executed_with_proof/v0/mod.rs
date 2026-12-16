@@ -215,7 +215,9 @@ impl Drive {
     /// credit balance: a document batch's proof is verified strictly as one merged
     /// query, an identity update's through the identity keys verifier's own
     /// composition, and the others as subsets of the merged proof; the outcome
-    /// carries the balance.
+    /// carries the balance. `is_the_document_written`, the calling generation's own
+    /// function, compares the document a create or a replace describes with the proved
+    /// one.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn verify_state_transition_was_executed_with_proof_v0(
         state_transition: &StateTransition,
@@ -226,6 +228,7 @@ impl Drive {
         proof_document_history_layout: u16,
         producer_registers_contracts_from_definitions: bool,
         writes_in_the_owners_name: bool,
+        is_the_document_written: WrittenDocumentComparison,
         platform_version: &PlatformVersion,
     ) -> Result<(RootHash, StateTransitionProofOutcome), Error> {
         // The balance a document batch's proof carried, set by its arm.
@@ -606,15 +609,10 @@ impl Drive {
                                     document.properties(),
                                 );
 
-                                let transient_fields = document_type
-                                    .transient_fields()
-                                    .iter()
-                                    .map(|a| a.as_str())
-                                    .collect();
-
-                                if !document.is_equal_ignoring_time_based_fields(
+                                if !is_the_document_written(
+                                    &document,
                                     &expected_document,
-                                    Some(transient_fields),
+                                    document_type,
                                     platform_version,
                                 )? {
                                     return Err(Error::Proof(ProofError::IncorrectProof(format!("proof of state transition execution did not contain expected document (time fields were not checked) after create, got: [{}] vs expected: [{}], state transition is [{}]", document, expected_document, create_transition))));
@@ -678,15 +676,10 @@ impl Drive {
                                     return Err(Error::Proof(ProofError::IncorrectProof(format!("proof of state transition execution did not name the expected editor after replace, got: [{}], state transition is [{}]", document, replace_transition))));
                                 }
 
-                                let transient_fields = document_type
-                                    .transient_fields()
-                                    .iter()
-                                    .map(|a| a.as_str())
-                                    .collect();
-
-                                if !document.is_equal_ignoring_time_based_fields(
+                                if !is_the_document_written(
+                                    &document,
                                     &expected_document,
-                                    Some(transient_fields),
+                                    document_type,
                                     platform_version,
                                 )? {
                                     return Err(Error::Proof(ProofError::IncorrectProof(format!("proof of state transition execution did not contain expected document (time fields were not checked) after replace, got: [{}] vs expected: [{}], state transition is [{}]", document, expected_document, replace_transition))));
@@ -3951,6 +3944,55 @@ fn verify_contract_document_change_execution(
     }
 }
 
+/// Whether `proved` is the document `expected`, rebuilt from a create or a replace of a
+/// document of `document_type`, describes, its time-based fields left out. Each verifier
+/// generation's dispatcher arm passes its own: [`written_document_by_value`] or
+/// [`written_document_as_stored`].
+pub(super) type WrittenDocumentComparison = fn(
+    proved: &Document,
+    expected: &Document,
+    document_type: DocumentTypeRef,
+    platform_version: &PlatformVersion,
+) -> Result<bool, Error>;
+
+/// The [`WrittenDocumentComparison`] of verifier generation 2: the same id, owner and revision,
+/// and the same properties as `document_type` stores each one
+/// ([`DocumentTypeBasicMethods::stores_the_same_properties`]): an integer a `number` property
+/// stores as the same float is the value written, and a negative zero is not zero.
+pub(super) fn written_document_as_stored(
+    proved: &Document,
+    expected: &Document,
+    document_type: DocumentTypeRef,
+    _platform_version: &PlatformVersion,
+) -> Result<bool, Error> {
+    Ok(proved.id() == expected.id()
+        && proved.owner_id() == expected.owner_id()
+        && proved.revision() == expected.revision()
+        && document_type.stores_the_same_properties(proved.properties(), expected.properties()))
+}
+
+/// The [`WrittenDocumentComparison`] of verifier generations 0 and 1: by value, the type's
+/// transient properties left out (`is_equal_ignoring_time_based_fields`), as they shipped. The
+/// create and replace arms made this call inline before; moving it here leaves their outcome
+/// unchanged.
+pub(super) fn written_document_by_value(
+    proved: &Document,
+    expected: &Document,
+    document_type: DocumentTypeRef,
+    platform_version: &PlatformVersion,
+) -> Result<bool, Error> {
+    let transient_fields = document_type
+        .transient_fields()
+        .iter()
+        .map(|a| a.as_str())
+        .collect();
+    Ok(proved.is_equal_ignoring_time_based_fields(
+        expected,
+        Some(transient_fields),
+        platform_version,
+    )?)
+}
+
 /// Whether `document`, proved after a `write` to `revision`, is the document that write left
 /// (`true`) or a later write's (`false`). A document with no revision, or an older one, is not
 /// what the write left.
@@ -3983,6 +4025,9 @@ mod carried_contract_format_tests;
 
 #[cfg(test)]
 mod permission_tests;
+
+#[cfg(test)]
+mod stored_encoding_tests;
 
 #[cfg(test)]
 mod tests {

@@ -54,6 +54,19 @@ const ALLOWED_NAMES: &[&str] = &[
     "WrappedKeyExchangeSecret",
     "wrapped secret",
     "wrapped secrets",
+    // `privateContactRequestV2` is the name of a DashPay document type, which
+    // is private in the sense that its entries are encrypted on chain. Its
+    // table, `private_contact_requests_v2`, holds what an identity opened: a
+    // contact request's account reference, label, auto-accept proof and
+    // payment destinations, and no key (SECRETS.md, "Key exchange secrets,
+    // stored wrapped").
+    "private_contact_requests_v2",
+    "PrivateContactRequestV2",
+    "PrivateContactRequestV2Contents",
+    "StoredPrivateContactRequestV2",
+    "PRIVATE_CONTACT_REQUEST_V2",
+    "PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS",
+    "PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOT_LEN",
 ];
 
 /// Substrings that keep a line from being allow-listed, whatever it also

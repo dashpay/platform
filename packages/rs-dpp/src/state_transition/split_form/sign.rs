@@ -6,7 +6,8 @@ mod normalize;
 
 pub use inputs::AddressInput;
 
-use super::wire::{invalid_write, ENVELOPE_LEN};
+use super::codec::split_signed_part_with_p2sh_checks;
+use super::wire::invalid_write;
 use super::{split_signed_part, RawStateTransition};
 use crate::address_funds::PlatformAddress;
 use crate::bls::native_bls::NativeBlsModule;
@@ -32,9 +33,23 @@ use crate::ProtocolError;
 use dashcore::signer;
 use dashcore_crypto::ecdsa::{EcdsaSecretKey, ECDSA_PK_UNCOMPRESSED_LEN};
 use platform_value::{BinaryData, Identifier};
+use std::collections::BTreeMap;
 
+/// A signature that does not verify for its slot, as an external signer returned it.
 fn invalid_signature() -> ProtocolError {
     ProtocolError::ExternalSignerError("invalid signature for split-form slot".into())
+}
+
+/// The error of a signature made here with a caller's private key: one that does not verify
+/// for its slot means the key is not the slot's key, which is the caller's error and not a
+/// signer's.
+fn local_signature_error(error: ProtocolError) -> ProtocolError {
+    match error {
+        ProtocolError::ExternalSignerError(_) => {
+            invalid_write("the private key does not sign for this split-form slot")
+        }
+        other => other,
+    }
 }
 
 fn require_signing_key(ty: KeyType) -> Result<(), ProtocolError> {
@@ -105,6 +120,9 @@ fn identity_entry(
 impl StateTransition {
     /// Sign with the identity key declared in slot zero. A new id changes the message,
     /// so sign any proofs of possession after this call. Bundle proofs must already be set.
+    /// The signed part declares the signing key id, so a different id also invalidates every
+    /// bundle signature made over the split sighash of the previous signed part; the bundle
+    /// of a group action signs the group sighash, which does not include it.
     pub fn sign_by_private_key_split(
         &mut self,
         key: &IdentityPublicKey,
@@ -125,11 +143,15 @@ impl StateTransition {
             data.as_slice()
                 .sign_by_private_key(private_key, key.key_type(), &NativeBlsModule)?;
         self.set_identity_entry(key, &data, signature.into())
+            .map_err(local_signature_error)
     }
 
     /// Sign with an external identity signer. The signed part includes the signing key
     /// id and the hashes of any bundle proofs, and excludes all signatures. Encoding,
     /// signing and strict verification must all succeed before either field changes.
+    /// A different signing key id changes the signed part, so it invalidates every bundle
+    /// signature made over the split sighash of the previous one; the bundle of a group action
+    /// signs the group sighash, which does not include it.
     pub async fn sign_external_split<S: Signer<IdentityPublicKey> + ?Sized>(
         &mut self,
         identity_public_key: &IdentityPublicKey,
@@ -185,7 +207,8 @@ impl StateTransition {
 pub struct SplitSigning {
     transition: StateTransition,
     signed_part: Vec<u8>,
-    custom_bounds: bool,
+    /// The P2SH check bounds below their scripts' key counts, by input address.
+    p2sh_checks: BTreeMap<PlatformAddress, u8>,
 }
 
 impl SplitSigning {
@@ -198,7 +221,22 @@ impl SplitSigning {
         Ok(Self {
             transition,
             signed_part,
-            custom_bounds: false,
+            p2sh_checks: BTreeMap::new(),
+        })
+    }
+
+    /// Like [`Self::new`], with the P2SH inputs of `p2sh_checks` declaring those bounds.
+    fn with_p2sh_checks(
+        transition: StateTransition,
+        p2sh_checks: BTreeMap<PlatformAddress, u8>,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
+        let signed_part =
+            split_signed_part_with_p2sh_checks(&transition, &p2sh_checks, platform_version)?;
+        Ok(Self {
+            transition,
+            signed_part,
+            p2sh_checks,
         })
     }
 
@@ -209,33 +247,24 @@ impl SplitSigning {
 
     /// Recover a transition only if re-encoding it will preserve the signed declarations.
     pub fn into_transition(self) -> Result<StateTransition, ProtocolError> {
-        if self.custom_bounds {
+        if !self.p2sh_checks.is_empty() {
             return Err(invalid_write("use into_raw to retain P2SH check bounds"));
         }
         Ok(self.transition)
     }
 
-    /// Encode all entries and enforce the complete pair's size limits.
+    /// Encode all entries, with the declared P2SH check bounds, and enforce the complete
+    /// pair's size limits.
     pub fn into_raw(
         self,
         platform_version: &PlatformVersion,
     ) -> Result<RawStateTransition, ProtocolError> {
-        let mut raw = RawStateTransition::split(&self.transition, None, platform_version)?;
-        if self.custom_bounds {
-            // The codec supplies the witness and its commitment. The fixed-width
-            // check bounds change only the body, never its length or the witness.
-            let body = raw
-                .transaction
-                .get_mut(ENVELOPE_LEN..)
-                .ok_or_else(|| invalid_write("missing split body"))?;
-            let signed_body = self
-                .signed_part
-                .get(2..)
-                .filter(|b| b.len() == body.len())
-                .ok_or_else(|| invalid_write("split body length changed"))?;
-            body.copy_from_slice(signed_body);
-        }
-        Ok(raw)
+        RawStateTransition::split_with_p2sh_checks(
+            &self.transition,
+            None,
+            &self.p2sh_checks,
+            platform_version,
+        )
     }
 
     fn require_asset_lock(&self, hash: &[u8; 20]) -> Result<(), ProtocolError> {
@@ -280,6 +309,7 @@ impl SplitSigning {
         self.require_asset_lock(&hash)?;
         let signature = signer::sign(&self.signed_part, private_key)?;
         self.set_asset_lock(&hash, signature.to_vec().into())
+            .map_err(local_signature_error)
     }
 
     /// Ask the signer for the compressed key of the credit output's HASH160.
@@ -323,11 +353,10 @@ impl SplitSigning {
     ) -> Result<(), ProtocolError> {
         let (slot, data) = self.proof_slot(index)?;
         let signature = data.sign_by_private_key(private_key, slot.key_type(), &NativeBlsModule)?;
-        slot.set_signature(identity_entry(
-            &IdentityPublicKey::from(&*slot),
-            data,
-            signature.into(),
-        )?);
+        slot.set_signature(
+            identity_entry(&IdentityPublicKey::from(&*slot), data, signature.into())
+                .map_err(local_signature_error)?,
+        );
         Ok(())
     }
 
