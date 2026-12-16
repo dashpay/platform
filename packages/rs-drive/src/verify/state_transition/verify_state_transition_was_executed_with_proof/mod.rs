@@ -4,13 +4,17 @@ use crate::drive::Drive;
 use crate::error::drive::DriveError;
 use crate::error::Error;
 use crate::query::ContractLookupFn;
+use crate::util::common::batch_proof::merged_batch;
 use crate::verify::RootHash;
 use dpp::block::block_info::BlockInfo;
 use dpp::state_transition::proof_result::StateTransitionProofOutcome;
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 
+#[cfg(all(test, feature = "full"))]
+mod multi_item_tests;
 mod v0;
+mod v2;
 
 use v0::{written_document_as_stored, written_document_by_value};
 
@@ -148,24 +152,42 @@ impl Drive {
             // taken from the proof, a document older than the revision a transfer, a price update
             // or a purchase gave it is refused, the document each write leaves at its revision,
             // its `$editorId` included, is checked, and every write but a create is proved as the
-            // affected state only. On every document type, the document a create or a replace
-            // describes is compared with the proved one as the type stores each property, so an
-            // integer a `number` property stores as the same float matches it and a negative
-            // zero does not match zero
-            2 => Drive::verify_state_transition_was_executed_with_proof_v0(
-                state_transition,
-                block_info,
-                proof,
-                known_contracts_provider_fn,
-                Self::proof_carries_owner_balance(query_platform_version)?,
-                Self::proof_document_history_layout(query_platform_version)?,
-                Self::producer_registers_contracts_from_definitions(query_platform_version)?,
-                // Every generation knows how the producer writes a replace, though this one
-                // reads every proof by the rules of a producer writing in the owner's name
-                Self::producer_writes_in_the_owners_name(query_platform_version).map(|_| true)?,
-                written_document_as_stored,
-                platform_version,
-            ),
+            // affected state only. A V1 batch of several items, when the producer proves one,
+            // is verified as the final state each item leaves. On every document type, the
+            // document any other create or replace describes is compared with the proved one as
+            // the type stores each property, so an integer a `number` property stores as the
+            // same float matches it and a negative zero does not match zero
+            2 => {
+                let carries_owner_balance =
+                    Self::proof_carries_owner_balance(query_platform_version)?;
+                if let StateTransition::Batch(batch) = state_transition {
+                    if let Some(batch) = merged_batch(batch, query_platform_version)? {
+                        return Self::verify_batch_final_state_v2(
+                            batch,
+                            block_info,
+                            proof,
+                            known_contracts_provider_fn,
+                            query_platform_version,
+                            platform_version,
+                        );
+                    }
+                }
+                Drive::verify_state_transition_was_executed_with_proof_v0(
+                    state_transition,
+                    block_info,
+                    proof,
+                    known_contracts_provider_fn,
+                    carries_owner_balance,
+                    Self::proof_document_history_layout(query_platform_version)?,
+                    Self::producer_registers_contracts_from_definitions(query_platform_version)?,
+                    // Every generation knows how the producer writes a replace, though this one
+                    // reads every proof by the rules of a producer writing in the owner's name
+                    Self::producer_writes_in_the_owners_name(query_platform_version)
+                        .map(|_| true)?,
+                    written_document_as_stored,
+                    platform_version,
+                )
+            }
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "verify_state_transition_was_executed_with_proof".to_string(),
                 known_versions: vec![0, 1, 2],
@@ -174,8 +196,10 @@ impl Drive {
         }
     }
 
-    /// The root hash the proof of a contract create or update computes to, with no contract
-    /// built, and `None` for a transition of any other kind.
+    /// The preliminary root for a contract create, update or merged batch, and
+    /// `None` for other transitions. For a merged batch this authenticates only
+    /// the signer balance. The full verifier must still check the exact union
+    /// with trusted contracts and the caller must authenticate its returned root.
     ///
     /// [`Self::verify_state_transition_was_executed_with_proof_for_query_version`] builds
     /// the contract such a proof carries before it returns, so before its caller can check
@@ -200,10 +224,16 @@ impl Drive {
             .state_transition
             .verify_state_transition_was_executed_with_proof
         {
-            0..=2 => Drive::verify_state_transition_proof_root_before_contract_build_v0(
+            0 | 1 => Self::verify_state_transition_proof_root_before_contract_build_v0(
                 state_transition,
                 proof,
                 Self::proof_carries_owner_balance(query_platform_version)?,
+                platform_version,
+            ),
+            2 => Self::verify_state_transition_proof_root_before_contract_build_v2(
+                state_transition,
+                proof,
+                query_platform_version,
                 platform_version,
             ),
             // The generation read is that of the verification this is the first step of,

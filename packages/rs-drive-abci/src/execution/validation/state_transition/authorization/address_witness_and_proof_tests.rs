@@ -11,7 +11,7 @@ use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
 };
 use crate::execution::validation::state_transition::authorization::{
-    AddressInputDeclaration, ExecutionInput, StateTransitionAuthorization,
+    AddressInputDeclaration, AddressWitnessAuthorization, ExecutionInput, StateTransitionAuthorization,
 };
 use crate::execution::validation::state_transition::identity_update::StateTransitionAdvancedStructureValidationForIdentityUpdateTransition;
 use crate::execution::validation::state_transition::processor::address_witnesses::{
@@ -25,7 +25,9 @@ use crate::execution::validation::state_transition::processor::v1::execute_state
 use crate::execution::validation::state_transition::processor::v1::tests::{
     platform, sender, state_at,
 };
-use crate::execution::validation::state_transition::state_transitions::test_helpers::create_dummy_serialized_action;
+use crate::execution::validation::state_transition::state_transitions::test_helpers::{
+    create_dummy_serialized_action, TestAddressSigner,
+};
 use crate::platform_types::platform::PlatformRef;
 use crate::rpc::core::MockCoreRPCLike;
 use crate::test::helpers::setup::TempPlatform;
@@ -55,11 +57,13 @@ use dpp::address_funds::AddressFundsFeeStrategyStep;
 use dpp::identity::signer::Signer;
 use dpp::state_transition::shield_transition::v0::ShieldTransitionV0;
 use dpp::state_transition::shield_transition::ShieldTransition;
+use dpp::state_transition::split_form::{DecodedStateTransition, RawStateTransition, SlotDeclaration, SplitStateTransition};
 use dpp::state_transition::{StateTransition, StateTransitionWitnessSigned};
 use dpp::version::{DefaultForPlatformVersion, PlatformVersion};
 use drive::util::batch::drive_op_batch::AddressFundsOperationType;
 use drive::util::batch::DriveOperation;
 use platform_version::version::mocks::v7_test::{TEST_PLATFORM_V7, TEST_PROTOCOL_VERSION_7};
+use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
 use std::collections::{BTreeMap, BTreeSet};
 
 fn execution_input(transition: &StateTransition) -> ExecutionInput {
@@ -172,11 +176,12 @@ async fn transfers_of_each_witness_form(
             transfer(signer, addresses.p2pqsh, 1).await,
             AddressInputDeclaration::P2pqsh {
                 threshold: 2,
-                keys: vec![
-                    (KeyType::ML_DSA_65, false),
-                    (KeyType::ML_DSA_65_ECDSA_P384, true),
-                    (KeyType::ML_DSA_65, true),
+                key_types: vec![
+                    KeyType::ML_DSA_65,
+                    KeyType::ML_DSA_65_ECDSA_P384,
+                    KeyType::ML_DSA_65,
                 ],
+                signer_counts: [(KeyType::ML_DSA_65, 1), (KeyType::ML_DSA_65_ECDSA_P384, 1)].into(),
             },
         ),
     ];
@@ -191,6 +196,101 @@ async fn transfers_of_each_witness_form(
         },
     ));
     transfers
+}
+
+fn assert_pruned_transfer(transition: &StateTransition, expected: AddressInputDeclaration) {
+    let mut raw = RawStateTransition::split(transition, None, &TEST_PLATFORM_V8).unwrap();
+    raw.witness = None;
+    let DecodedStateTransition::Split(SplitStateTransition::V0(pruned)) =
+        raw.decode(None, &TEST_PLATFORM_V8).unwrap()
+    else {
+        panic!("expected a split transfer");
+    };
+    let [SlotDeclaration::Address(slot)] = pruned.slots.as_slice() else {
+        panic!("expected one address slot");
+    };
+    let declaration = AddressInputDeclaration::of_split_slot(slot);
+    assert_eq!(declaration, expected);
+    assert_eq!(
+        pruned.transition.address_witnesses(),
+        &[declaration.witness_without_signatures()]
+    );
+    assert_eq!(
+        pruned.transition.address_witnesses(),
+        execution_input(transition)
+            .state_transition()
+            .address_witnesses()
+    );
+}
+
+#[tokio::test]
+async fn should_match_pruned_split_decoding_for_every_address_witness_form() {
+    let mut platform = platform();
+    let mut addresses = Addresses::funded(&mut platform);
+    for (transition, declaration) in transfers_of_each_witness_form(&mut addresses).await {
+        // Split encoding declares all three script keys even when two checks suffice.
+        let expected = match declaration {
+            AddressInputDeclaration::P2sh { .. } => AddressInputDeclaration::P2sh { checks: 3 },
+            other => other,
+        };
+        assert_pruned_transfer(&transition, expected);
+    }
+}
+
+#[tokio::test]
+async fn should_preserve_p2pqsh_counts_without_committing_to_signer_positions() {
+    let mut signer = TestAddressSigner::new();
+    let a = KeyType::ML_DSA_65;
+    let b = KeyType::ML_DSA_65_ECDSA_P384;
+    let address = signer.add_p2pqsh(2, &[(a, [1; 32]), (a, [2; 32]), (b, [3; 32]), (b, [4; 32])]);
+    let declaration =
+        |threshold, key_types, counts: [(KeyType, u8); 2]| AddressInputDeclaration::P2pqsh {
+            threshold,
+            key_types,
+            signer_counts: counts.into(),
+        };
+    for (positions, count_a) in [
+        ([0, 1], 2),
+        ([0, 2], 1),
+        ([0, 3], 1),
+        ([1, 2], 1),
+        ([1, 3], 1),
+        ([2, 3], 0),
+    ] {
+        signer.set_p2pqsh_signers(&address, &positions);
+        let transition = transfer(&signer, address, 1).await;
+        let counts = [(a, count_a), (b, 2 - count_a)];
+        let expected = declaration(2, vec![a, a, b, b], counts);
+        let input = execution_input(&transition);
+        assert_eq!(
+            input.address_input_declarations(),
+            std::slice::from_ref(&expected)
+        );
+        assert_pruned_transfer(&transition, expected.clone());
+
+        let signable_len = transition.signable_bytes().unwrap().len();
+        let authorizes = |decl| {
+            transition
+                .authorize_address_witnesses(
+                    input.state_transition(),
+                    &[decl],
+                    signable_len,
+                    &BTreeMap::new(),
+                    &TEST_PLATFORM_V7,
+                )
+                .unwrap()
+                .is_valid()
+        };
+        assert!(authorizes(expected));
+        assert!(!authorizes(declaration(1, vec![a, a, b, b], counts)));
+        assert!(!authorizes(declaration(2, vec![a, b, a, b], counts)));
+        let other_count = (count_a + 1) % 3;
+        assert!(!authorizes(declaration(
+            2,
+            vec![a, a, b, b],
+            [(a, other_count), (b, 2 - other_count)]
+        )));
+    }
 }
 
 /// Stores the public key of the address `p2pqkh_to_store` in the state, as a witness that asked
