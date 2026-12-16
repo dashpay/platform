@@ -518,6 +518,17 @@ async fn should_offer_no_receive_address_once_the_wallet_is_removed() {
     // The same seed registered again is another registration: the kept handle stays refused,
     // the new wallet offers its own.
     let again = register().await;
+    let own = again.platform().p2pqkh_addresses()[0].address();
+    let spend = InputSelection::Explicit([(own, 1)].into());
+    assert_matches!(
+        kept.transfer_needs_p2pqkh_seed(0, &spend).await,
+        Err(PlatformWalletError::WalletRemovedBeforeSend(_))
+    );
+    assert!(again
+        .platform()
+        .transfer_needs_p2pqkh_seed(0, &spend)
+        .await
+        .unwrap());
     assert!(matches!(
         kept.p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
             .await,
@@ -556,37 +567,56 @@ async fn should_build_a_signer_for_its_addresses_from_its_own_seed_only() {
     assert!(!signer.can_sign_with(&PlatformAddress::P2pqkh([9; 32])));
 }
 
-/// A spend needs the seed only when it may take from a `P2pqkh` address the wallet holds: a
-/// named one, or any of the account when the wallet chooses the inputs.
+/// A transfer needs the seed only when it may take from a `P2pqkh` address the wallet holds: a
+/// named one, or any of the account when the wallet chooses the inputs. Naming one the wallet
+/// does not hold is refused.
 #[tokio::test]
-async fn should_say_which_spends_may_take_from_its_addresses() {
+async fn should_say_which_transfers_need_the_seed() {
     let (wallet, _persister) = registered_wallet().await;
     let platform = wallet.platform();
     let own = platform.p2pqkh_addresses()[3].address();
     let foreign = PlatformAddress::P2pqkh([9; 32]);
     let classical = PlatformAddress::P2pkh([9; 20]);
+    let naming = |inputs: &[PlatformAddress]| {
+        [
+            InputSelection::Explicit(inputs.iter().map(|a| (*a, 1)).collect()),
+            InputSelection::ExplicitWithNonces(inputs.iter().map(|a| (*a, (1, 1))).collect()),
+        ]
+    };
 
-    for (inputs, may_spend) in [
+    for (inputs, needed) in [
         (vec![own], true),
         (vec![classical, own], true),
         (vec![classical], false),
-        (vec![foreign], false),
         (vec![], false),
     ] {
-        let explicit = InputSelection::Explicit(inputs.iter().map(|a| (*a, 1)).collect());
-        let with_nonces =
-            InputSelection::ExplicitWithNonces(inputs.iter().map(|a| (*a, (1, 1))).collect());
-        for selection in [explicit, with_nonces] {
+        for selection in naming(&inputs) {
             assert_eq!(
-                platform.may_spend_p2pqkh(0, &selection),
-                may_spend,
+                platform
+                    .transfer_needs_p2pqkh_seed(0, &selection)
+                    .await
+                    .unwrap(),
+                needed,
                 "{inputs:?}"
             );
         }
     }
+    for selection in naming(&[own, foreign]) {
+        assert_matches!(
+            platform.transfer_needs_p2pqkh_seed(0, &selection).await,
+            Err(PlatformWalletError::RefusedBeforeDispatch { .. })
+        );
+    }
     for chosen in [InputSelection::Auto, InputSelection::AutoForAmount(1)] {
-        assert!(platform.may_spend_p2pqkh(0, &chosen));
-        assert!(!platform.may_spend_p2pqkh(1, &chosen), "another account");
+        for (account_index, needed) in [(0, true), (1, false)] {
+            assert_eq!(
+                platform
+                    .transfer_needs_p2pqkh_seed(account_index, &chosen)
+                    .await
+                    .unwrap(),
+                needed
+            );
+        }
     }
 }
 

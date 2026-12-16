@@ -372,23 +372,61 @@ impl PlatformAddressWallet {
         Ok(())
     }
 
-    /// Whether a spend from `account_index` with `inputs` may spend from a `P2pqkh` address the
-    /// wallet holds, and so needs the wallet's seed ([`Self::p2pqkh_signer`]): one of the named
-    /// inputs is such an address, or the wallet chooses the inputs and the account has one.
+    /// Whether a transfer from `account_index` with `inputs` needs the wallet's seed
+    /// ([`Self::p2pqkh_signer`]): one of the named inputs is a `P2pqkh` address of the wallet, or
+    /// the wallet chooses the inputs, the account has such an address, and the network and this
+    /// SDK have the address type.
     ///
-    /// Reads the wallet's memory. It does not say that such an address is funded, nor that the
-    /// network has the address type yet.
-    pub fn may_spend_p2pqkh(&self, account_index: u32, inputs: &InputSelection) -> bool {
-        let book = self.p2pqkh_book();
-        match inputs {
-            InputSelection::Explicit(inputs) => inputs.keys().any(|input| book.contains(input)),
-            InputSelection::ExplicitWithNonces(inputs) => {
-                inputs.keys().any(|input| book.contains(input))
-            }
-            InputSelection::Auto | InputSelection::AutoForAmount(_) => book
-                .records()
-                .any(|record| record.slot.branch.account_index == account_index),
+    /// Ask it before reading the seed. Nothing is sent by the time it answers. It does not say
+    /// that such an address is funded. The network's protocol version is asked only for inputs
+    /// the wallet chooses, and only when nothing shows it yet.
+    ///
+    /// # Errors
+    /// - [`PlatformWalletError::WalletRemovedBeforeSend`] when the wallet is no longer the one
+    ///   registered under its id.
+    /// - [`PlatformWalletError::RefusedBeforeDispatch`] when a named input is a `P2pqkh` address
+    ///   the wallet does not hold, as it has no key for it, and when the network's version could
+    ///   not be asked.
+    pub async fn transfer_needs_p2pqkh_seed(
+        &self,
+        account_index: u32,
+        inputs: &InputSelection,
+    ) -> Result<bool, PlatformWalletError> {
+        if !self.is_registered(&*self.wallet_manager.read().await) {
+            return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
+                self.wallet_id,
+            )));
         }
+        let named: Vec<&PlatformAddress> = match inputs {
+            InputSelection::Explicit(inputs) => inputs.keys().collect(),
+            InputSelection::ExplicitWithNonces(inputs) => inputs.keys().collect(),
+            InputSelection::Auto | InputSelection::AutoForAmount(_) => {
+                let candidate = self
+                    .p2pqkh_book()
+                    .records()
+                    .find(|record| record.slot.branch.account_index == account_index)
+                    .map(|record| record.address());
+                let Some(candidate) = candidate else {
+                    return Ok(false);
+                };
+                return self
+                    .sdk
+                    .can_use_protocol_version(candidate.initial_protocol_version())
+                    .await
+                    .map_err(|e| PlatformWalletError::from(e).before_dispatch());
+            }
+        };
+        let mut needed = false;
+        for address in named.into_iter().filter(|address| address.is_p2pqkh()) {
+            if !self.holds_p2pqkh_address(address) {
+                return Err(PlatformWalletError::AddressOperation(format!(
+                    "{address} is not a P2PQKH address this wallet holds; nothing was sent"
+                ))
+                .before_dispatch());
+            }
+            needed = true;
+        }
+        Ok(needed)
     }
 
     /// A signer for the `P2pqkh` addresses the wallet holds now, with keys derived from its
