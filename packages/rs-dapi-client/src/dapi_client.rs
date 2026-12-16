@@ -551,7 +551,7 @@ mod tests {
         let until = entry.banned_until.expect("banned_until set");
         let tolerance = chrono::Duration::milliseconds(250);
         assert!(
-            until >= before + chrono::Duration::seconds(1) - tolerance
+            until >= before + chrono::Duration::seconds(1)
                 && until <= after + chrono::Duration::seconds(1) + tolerance,
             "expected ban until ~now + 1 s, got {:?}",
             until - before

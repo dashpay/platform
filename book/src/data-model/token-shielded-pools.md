@@ -274,8 +274,8 @@ State validation runs in this order, and the first failure is returned:
 
 Batch state validation does not run in `CheckTx`. The mempool admission path
 (`CheckTxProofVerifier`) verifies the proofs of batch token transitions keyed by the identity
-contract nonce, so a proof is verified once per nonce before the block and not again for the
-same submission.
+contract nonce: an exact verified submission is reused without proof work, and any other
+attempt at that nonce waits out the per-node doubling cooldown (60 s up to 64 min).
 
 The transitions are gated on the protocol version: below 14 `validate_is_allowed` rejects a
 batch carrying any of them with `StateTransitionNotActiveError`.

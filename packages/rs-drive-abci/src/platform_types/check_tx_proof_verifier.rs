@@ -1606,4 +1606,32 @@ mod tests {
 
         drop(active_key_0);
     }
+
+    #[test]
+    fn should_round_up_cooldown_retry_after_secs_and_preserve_busy() {
+        assert!(matches!(
+            ExecutionError::from(IdentityNonceRefusal::Busy),
+            ExecutionError::CheckTxProofVerificationBusy
+        ));
+
+        let cases = [
+            (Duration::from_nanos(1), 1),
+            (Duration::from_secs(1), 1),
+            (Duration::new(1, 1), 2),
+        ];
+        for (retry_after, expected_secs) in cases {
+            assert!(matches!(
+                ExecutionError::from(IdentityNonceRefusal::Cooldown {
+                    retry_after,
+                    started: 3,
+                    previously_verified: true,
+                }),
+                ExecutionError::CheckTxIdentityNonceCooldown {
+                    retry_after_secs,
+                    started: 3,
+                    previously_verified: true,
+                } if retry_after_secs == expected_secs
+            ));
+        }
+    }
 }
