@@ -1,16 +1,22 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use dpp::identity::identity_nonce::{validate_identity_nonce_update, validate_new_identity_nonce};
 use dpp::platform_value::Identifier;
+
+use crate::error::execution::ExecutionError;
 
 // Node-local resource controls, not consensus limits. Weighted permits bound
 // concurrent proof verification, while ordinary inactive-entry LRU eviction
 // bounds identity-cache memory without imposing a separate newcomer quota.
 // Cached successes perform no proof work.
 const MAX_TRACKED_IDENTITIES: usize = 4_096;
+/// Wait before another verification may start for a nonce that has had one.
+const IDENTITY_NONCE_BASE_COOLDOWN: Duration = Duration::from_secs(60);
+/// The wait doubles per started verification, this many times: 60 s up to 3,840 s.
+const IDENTITY_NONCE_MAX_COOLDOWN_DOUBLINGS: u32 = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct VerifiedIdentityProof {
@@ -19,17 +25,71 @@ struct VerifiedIdentityProof {
 }
 
 #[derive(Debug)]
+struct NonceAttempt {
+    /// The exact transaction whose proof last verified; reused without proof work.
+    verified: Option<VerifiedIdentityProof>,
+    /// Verifications started for this nonce (at least 1, saturating).
+    started: u32,
+    /// When the latest one started.
+    last_started: Instant,
+    /// Id of the latest one.
+    last_attempt: u64,
+}
+
+#[derive(Debug)]
 struct IdentityNonceAttempts {
     protocol_version: u32,
     committed_nonce: Option<u64>,
-    attempted_nonces: BTreeMap<u64, Option<VerifiedIdentityProof>>,
-    in_flight: usize,
+    /// History per nonce. Pruned when committed state stops admitting the nonce.
+    attempted_nonces: BTreeMap<u64, NonceAttempt>,
+    /// Nonces whose verification still holds a permit, with its id. Never pruned:
+    /// only the permit's `Drop` removes an entry.
+    active: BTreeMap<u64, u64>,
     last_access: Instant,
 }
 
 #[derive(Default)]
 struct IdentityNonceCache {
     identities: HashMap<[u8; 32], IdentityNonceAttempts>,
+    next_attempt: u64,
+    #[cfg(test)]
+    clock_advance: Duration,
+}
+
+#[derive(Debug)]
+pub(crate) enum IdentityNonceRefusal {
+    /// No proof capacity, no evictable tracking slot, a stale protocol view, or a
+    /// verification for this nonce that still holds its permit.
+    Busy,
+    /// A verification for this nonce started too recently.
+    Cooldown {
+        retry_after: Duration,
+        started: u32,
+        previously_verified: bool,
+    },
+}
+
+impl From<IdentityNonceRefusal> for ExecutionError {
+    fn from(refusal: IdentityNonceRefusal) -> Self {
+        match refusal {
+            IdentityNonceRefusal::Busy => ExecutionError::CheckTxProofVerificationBusy,
+            IdentityNonceRefusal::Cooldown {
+                retry_after,
+                started,
+                previously_verified,
+            } => {
+                let retry_after_secs = retry_after
+                    .as_secs()
+                    .saturating_add(u64::from(retry_after.subsec_nanos() > 0))
+                    .max(1);
+                ExecutionError::CheckTxIdentityNonceCooldown {
+                    retry_after_secs,
+                    started,
+                    previously_verified,
+                }
+            }
+        }
+    }
 }
 
 /// Node-local admission control for expensive proof verification in CheckTx.
@@ -57,6 +117,13 @@ impl Default for CheckTxProofVerifier {
 pub(crate) enum IdentityProofVerification<'a> {
     Cached,
     Required(CheckTxProofVerifierPermit<'a>),
+}
+
+fn identity_nonce_cooldown(started: u32) -> Duration {
+    let doublings = started
+        .saturating_sub(1)
+        .min(IDENTITY_NONCE_MAX_COOLDOWN_DOUBLINGS);
+    IDENTITY_NONCE_BASE_COOLDOWN * (1u32 << doublings)
 }
 
 impl CheckTxProofVerifier {
@@ -97,11 +164,13 @@ impl CheckTxProofVerifier {
         }
     }
 
-    /// Reuse only an exact, previously successful proof. The caller must still
-    /// validate current signatures, nonce, state and fees before using this cache.
-    /// Failed and in-flight attempts reserve their nonce while the identity is
-    /// retained. Inactive eviction can reopen later verification, but every
-    /// such attempt must still acquire a weighted concurrent proof permit.
+    /// Reuse an exact, previously successful proof without consuming capacity.
+    /// The caller must still validate current signatures, nonce, state and fees
+    /// before using this cache. Once a verification starts for `(identity_id, nonce)`,
+    /// other bytes or retries after failure wait out a doubling cooldown (capped
+    /// at 64 minutes) and concurrent attempts are excluded while an earlier permit
+    /// is still held. Inactive LRU eviction can reopen a slot, but every new
+    /// verification must still acquire a weighted concurrent proof permit.
     pub(crate) fn try_acquire_identity_nonce(
         &self,
         identity_id: [u8; 32],
@@ -110,8 +179,8 @@ impl CheckTxProofVerifier {
         transaction_hash: [u8; 32],
         action_count: usize,
         protocol_version: u32,
-    ) -> Option<IdentityProofVerification<'_>> {
-        self.try_acquire_identity_nonce_at(
+    ) -> Result<IdentityProofVerification<'_>, IdentityNonceRefusal> {
+        self.try_acquire_identity_nonce_with_clock(
             identity_id,
             committed_nonce,
             nonce,
@@ -120,10 +189,21 @@ impl CheckTxProofVerifier {
                 protocol_version,
             },
             action_count,
-            Instant::now(),
+            |cache| {
+                #[cfg(test)]
+                {
+                    Instant::now() + cache.clock_advance
+                }
+                #[cfg(not(test))]
+                {
+                    let _ = cache;
+                    Instant::now()
+                }
+            },
         )
     }
 
+    #[cfg(test)]
     fn try_acquire_identity_nonce_at(
         &self,
         identity_id: [u8; 32],
@@ -132,7 +212,26 @@ impl CheckTxProofVerifier {
         proof: VerifiedIdentityProof,
         action_count: usize,
         now: Instant,
-    ) -> Option<IdentityProofVerification<'_>> {
+    ) -> Result<IdentityProofVerification<'_>, IdentityNonceRefusal> {
+        self.try_acquire_identity_nonce_with_clock(
+            identity_id,
+            committed_nonce,
+            nonce,
+            proof,
+            action_count,
+            |_| now,
+        )
+    }
+
+    fn try_acquire_identity_nonce_with_clock(
+        &self,
+        identity_id: [u8; 32],
+        committed_nonce: Option<u64>,
+        nonce: u64,
+        proof: VerifiedIdentityProof,
+        action_count: usize,
+        clock: impl FnOnce(&IdentityNonceCache) -> Instant,
+    ) -> Result<IdentityProofVerification<'_>, IdentityNonceRefusal> {
         let identifier = Identifier::new(identity_id);
         let nonce_valid = |attempted| {
             committed_nonce
@@ -143,19 +242,20 @@ impl CheckTxProofVerifier {
         // Also enforce the finite nonce window here so every insertion preserves
         // the memory bound, independently of the caller's admission checks.
         if !nonce_valid(nonce) {
-            return None;
+            return Err(IdentityNonceRefusal::Busy);
         }
         let mut cache = self
             .identity_nonce_attempts
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let now = clock(&cache);
         if let Some(attempts) = cache.identities.get_mut(&identity_id) {
             if proof.protocol_version < attempts.protocol_version {
-                return None;
+                return Err(IdentityNonceRefusal::Busy);
             }
             if proof.protocol_version > attempts.protocol_version {
-                if attempts.in_flight != 0 {
-                    return None;
+                if !attempts.active.is_empty() {
+                    return Err(IdentityNonceRefusal::Busy);
                 }
                 // A new active protocol may change proof rules. Reverify once
                 // under that version; stale callers cannot toggle back and
@@ -169,19 +269,32 @@ impl CheckTxProofVerifier {
                     .retain(|attempted, _| nonce_valid(*attempted));
                 attempts.committed_nonce = committed_nonce;
             }
-            if let Some(verified) = attempts.attempted_nonces.get(&nonce) {
-                if *verified == Some(proof) {
+            if let Some(entry) = attempts.attempted_nonces.get(&nonce) {
+                if entry.verified == Some(proof) {
                     attempts.last_access = now;
-                    return Some(IdentityProofVerification::Cached);
+                    return Ok(IdentityProofVerification::Cached);
                 }
-                // Rejected repeats must not keep an attacker's failed entry hot.
-                return None;
+                let wait = identity_nonce_cooldown(entry.started);
+                let elapsed = now.saturating_duration_since(entry.last_started);
+                if elapsed < wait {
+                    // Refused repeats do not refresh `last_access` or extend the cooldown.
+                    return Err(IdentityNonceRefusal::Cooldown {
+                        retry_after: wait - elapsed,
+                        started: entry.started,
+                        previously_verified: entry.verified.is_some(),
+                    });
+                }
+            }
+            if attempts.active.contains_key(&nonce) {
+                return Err(IdentityNonceRefusal::Busy);
             }
         }
 
-        // Reject busy work or an all-in-flight cache without consuming a nonce.
-        // The temporary permit is not identity-bound yet.
-        let mut permit = self.try_acquire(action_count)?;
+        // Reject busy work or an all-active cache without mutating history or
+        // reserving a nonce. The temporary permit is not identity-bound yet.
+        let mut permit = self
+            .try_acquire(action_count)
+            .ok_or(IdentityNonceRefusal::Busy)?;
         let victim = if !cache.identities.contains_key(&identity_id)
             && cache.identities.len() >= self.identity_cache_limit
         {
@@ -189,9 +302,10 @@ impl CheckTxProofVerifier {
                 cache
                     .identities
                     .iter()
-                    .filter(|(_, attempts)| attempts.in_flight == 0)
+                    .filter(|(_, attempts)| attempts.active.is_empty())
                     .min_by_key(|(_, attempts)| attempts.last_access)
-                    .map(|(id, _)| *id)?,
+                    .map(|(id, _)| *id)
+                    .ok_or(IdentityNonceRefusal::Busy)?,
             )
         } else {
             None
@@ -199,6 +313,8 @@ impl CheckTxProofVerifier {
         if let Some(victim) = victim {
             cache.identities.remove(&victim);
         }
+        let attempt_id = cache.next_attempt;
+        cache.next_attempt = cache.next_attempt.wrapping_add(1);
         let attempts =
             cache
                 .identities
@@ -207,28 +323,67 @@ impl CheckTxProofVerifier {
                     protocol_version: proof.protocol_version,
                     committed_nonce,
                     attempted_nonces: BTreeMap::new(),
-                    in_flight: 0,
+                    active: BTreeMap::new(),
                     last_access: now,
                 });
         attempts.last_access = now;
-        attempts.attempted_nonces.insert(nonce, None);
-        attempts.in_flight += 1;
-        permit.identity = Some((identity_id, nonce, proof));
-        Some(IdentityProofVerification::Required(permit))
+        attempts
+            .attempted_nonces
+            .entry(nonce)
+            .and_modify(|entry| {
+                entry.started = entry.started.saturating_add(1);
+                entry.last_started = now;
+                entry.last_attempt = attempt_id;
+            })
+            .or_insert(NonceAttempt {
+                verified: None,
+                started: 1,
+                last_started: now,
+                last_attempt: attempt_id,
+            });
+        attempts.active.insert(nonce, attempt_id);
+        permit.identity = Some((identity_id, nonce, proof, attempt_id));
+        Ok(IdentityProofVerification::Required(permit))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn age_identity_nonce_attempts(&self, by: Duration) {
+        let mut cache = self
+            .identity_nonce_attempts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let all_sub = cache.identities.values().all(|attempts| {
+            attempts
+                .attempted_nonces
+                .values()
+                .all(|entry| entry.last_started.checked_sub(by).is_some())
+        });
+        if all_sub {
+            for attempts in cache.identities.values_mut() {
+                for entry in attempts.attempted_nonces.values_mut() {
+                    if let Some(aged) = entry.last_started.checked_sub(by) {
+                        entry.last_started = aged;
+                    }
+                }
+            }
+        } else {
+            cache.clock_advance = cache.clock_advance.saturating_add(by);
+        }
     }
 }
 
 pub(crate) struct CheckTxProofVerifierPermit<'a> {
     verifier: &'a CheckTxProofVerifier,
     weight: usize,
-    identity: Option<([u8; 32], u64, VerifiedIdentityProof)>,
+    identity: Option<([u8; 32], u64, VerifiedIdentityProof, u64)>,
 }
 
 impl CheckTxProofVerifierPermit<'_> {
     /// Call only after Orchard verification succeeded. Dropping an unmarked
-    /// permit retains a failed attempt, never a successful cached result.
+    /// permit leaves any earlier verified proof untouched and never records a
+    /// failed verification as cached.
     pub(crate) fn mark_verified(&self) {
-        if let Some((identity_id, nonce, proof)) = self.identity {
+        if let Some((identity_id, nonce, proof, attempt_id)) = self.identity {
             let mut cache = self
                 .verifier
                 .identity_nonce_attempts
@@ -239,7 +394,9 @@ impl CheckTxProofVerifierPermit<'_> {
                 .get_mut(&identity_id)
                 .and_then(|attempts| attempts.attempted_nonces.get_mut(&nonce))
             {
-                *attempt = Some(proof);
+                if attempt.last_attempt == attempt_id {
+                    attempt.verified = Some(proof);
+                }
             }
         }
     }
@@ -247,15 +404,25 @@ impl CheckTxProofVerifierPermit<'_> {
 
 impl Drop for CheckTxProofVerifierPermit<'_> {
     fn drop(&mut self) {
-        if let Some((identity_id, _, _)) = self.identity {
+        if let Some((identity_id, nonce, _, attempt_id)) = self.identity {
             let mut cache = self
                 .verifier
                 .identity_nonce_attempts
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(attempts) = cache.identities.get_mut(&identity_id) {
-                attempts.in_flight -= 1;
-            }
+            let removed =
+                cache.identities.get_mut(&identity_id).and_then(|attempts| {
+                    match attempts.active.get(&nonce) {
+                        Some(&active_id) if active_id == attempt_id => {
+                            attempts.active.remove(&nonce)
+                        }
+                        _ => None,
+                    }
+                });
+            debug_assert!(
+                removed.is_some(),
+                "proof verifier active identity nonce missing on permit drop"
+            );
         }
         let previous = self
             .verifier
@@ -340,21 +507,26 @@ mod tests {
         drop(first);
 
         assert!(
-            verifier
-                .try_acquire_identity_nonce(identity_id, Some(3), 4, [0; 32], 1, 1)
-                .is_none(),
-            "the same identity nonce must not repeatedly consume proof capacity"
+            matches!(
+                verifier.try_acquire_identity_nonce(identity_id, Some(3), 4, [0; 32], 1, 1),
+                Err(IdentityNonceRefusal::Cooldown {
+                    started: 1,
+                    previously_verified: false,
+                    ..
+                })
+            ),
+            "the same identity nonce must not repeatedly consume proof capacity within the cooldown"
         );
         assert!(
             verifier
                 .try_acquire_identity_nonce(identity_id, Some(3), 5, [0; 32], 1, 1)
-                .is_some(),
+                .is_ok(),
             "an advanced nonce remains admissible"
         );
         assert!(
             verifier
                 .try_acquire_identity_nonce([8; 32], Some(3), 4, [0; 32], 1, 1)
-                .is_some(),
+                .is_ok(),
             "another identity remains admissible"
         );
     }
@@ -376,10 +548,15 @@ mod tests {
         );
 
         assert!(
-            verifier
-                .try_acquire_identity_nonce(identity_id, Some(3), 4, [0; 32], 1, 1)
-                .is_none(),
-            "alternating back to an earlier attempted nonce must not repeat proof work"
+            matches!(
+                verifier.try_acquire_identity_nonce(identity_id, Some(3), 4, [0; 32], 1, 1),
+                Err(IdentityNonceRefusal::Cooldown {
+                    started: 1,
+                    previously_verified: false,
+                    ..
+                })
+            ),
+            "alternating back to an earlier attempted nonce within the cooldown must not repeat proof work"
         );
 
         drop(
@@ -391,15 +568,17 @@ mod tests {
             .identity_nonce_attempts
             .lock()
             .expect("attempts lock");
+        let tracked = attempts
+            .identities
+            .get(&identity_id)
+            .expect("identity attempts");
+        let pruned_keys: Vec<u64> = tracked.attempted_nonces.keys().copied().collect();
         assert_eq!(
-            attempts
-                .identities
-                .get(&identity_id)
-                .expect("identity attempts")
-                .attempted_nonces,
-            BTreeMap::from([(6, None)]),
+            pruned_keys,
+            vec![6],
             "nonces that committed state now rejects must be pruned"
         );
+        assert_eq!(tracked.attempted_nonces[&6].verified, None);
     }
 
     #[test]
@@ -415,17 +594,22 @@ mod tests {
 
         let committed_with_four_missing = 5 | (1 << 40);
         assert!(
-            verifier
-                .try_acquire_identity_nonce(
+            matches!(
+                verifier.try_acquire_identity_nonce(
                     identity_id,
                     Some(committed_with_four_missing),
                     4,
                     [0; 32],
                     1,
-                    1
-                )
-                .is_none(),
-            "a still-admissible missing nonce must remain protected after state advances"
+                    1,
+                ),
+                Err(IdentityNonceRefusal::Cooldown {
+                    started: 1,
+                    previously_verified: false,
+                    ..
+                })
+            ),
+            "a still-admissible missing nonce must remain protected within the cooldown after state advances"
         );
     }
 
@@ -435,25 +619,37 @@ mod tests {
         let verifier = Arc::new(CheckTxProofVerifier::new(CALLERS));
         let start = Arc::new(Barrier::new(CALLERS));
         let admitted = Arc::new(AtomicUsize::new(0));
+        let cooled_down = Arc::new(AtomicUsize::new(0));
 
         thread::scope(|scope| {
             for _ in 0..CALLERS {
                 let verifier = Arc::clone(&verifier);
                 let start = Arc::clone(&start);
                 let admitted = Arc::clone(&admitted);
+                let cooled_down = Arc::clone(&cooled_down);
                 scope.spawn(move || {
                     start.wait();
-                    if let Some(permit) =
-                        verifier.try_acquire_identity_nonce([7; 32], Some(3), 4, [0; 32], 1, 1)
-                    {
-                        admitted.fetch_add(1, Ordering::AcqRel);
-                        drop(permit);
+                    match verifier.try_acquire_identity_nonce([7; 32], Some(3), 4, [0; 32], 1, 1) {
+                        Ok(IdentityProofVerification::Required(permit)) => {
+                            admitted.fetch_add(1, Ordering::AcqRel);
+                            drop(permit);
+                        }
+                        Err(IdentityNonceRefusal::Cooldown { .. }) => {
+                            cooled_down.fetch_add(1, Ordering::AcqRel);
+                        }
+                        other => {
+                            panic!("unexpected concurrent admission outcome: {:?}", other.err())
+                        }
                     }
                 });
             }
         });
 
         assert_eq!(admitted.load(Ordering::Acquire), 1);
+        assert_eq!(cooled_down.load(Ordering::Acquire), CALLERS - 1);
+        assert_eq!(verifier.in_flight_weight.load(Ordering::Acquire), 0);
+        let cache = verifier.identity_nonce_attempts.lock().expect("cache lock");
+        assert!(cache.identities[&[7; 32]].active.is_empty());
     }
 
     #[test]
@@ -461,17 +657,19 @@ mod tests {
         let verifier = CheckTxProofVerifier::new(1);
         let occupied = verifier.try_acquire(1).expect("occupied capacity");
 
-        assert!(verifier
-            .try_acquire_identity_nonce([10; 32], None, 1, [0; 32], 1, 1)
-            .is_none());
+        assert!(matches!(
+            verifier.try_acquire_identity_nonce([10; 32], None, 1, [0; 32], 1, 1),
+            Err(IdentityNonceRefusal::Busy)
+        ));
         drop(occupied);
         assert!(
             verifier
                 .try_acquire_identity_nonce([10; 32], None, 1, [0; 32], 1, 1)
-                .is_some(),
+                .is_ok(),
             "capacity rejection must not consume the identity nonce attempt"
         );
     }
+
     #[test]
     fn should_reuse_only_exact_successful_proofs_without_capacity() {
         let verifier = CheckTxProofVerifier::new(1);
@@ -487,24 +685,31 @@ mod tests {
         let occupied = verifier.try_acquire(2).unwrap();
         assert!(matches!(
             verifier.try_acquire_identity_nonce([1; 32], None, 1, [2; 32], 2, version),
-            Some(IdentityProofVerification::Cached)
+            Ok(IdentityProofVerification::Cached)
         ));
         assert!(
-            verifier
-                .try_acquire_identity_nonce([1; 32], None, 1, [3; 32], 2, version)
-                .is_none(),
-            "different bytes must not reuse success"
+            matches!(
+                verifier.try_acquire_identity_nonce([1; 32], None, 1, [3; 32], 2, version),
+                Err(IdentityNonceRefusal::Cooldown {
+                    started: 1,
+                    previously_verified: true,
+                    ..
+                })
+            ),
+            "different bytes must not reuse success within the cooldown"
         );
         assert!(
-            verifier
-                .try_acquire_identity_nonce([1; 32], None, 1, [2; 32], 2, version + 1)
-                .is_none(),
+            matches!(
+                verifier.try_acquire_identity_nonce([1; 32], None, 1, [2; 32], 2, version + 1),
+                Err(IdentityNonceRefusal::Busy)
+            ),
             "another protocol version must not reuse success"
         );
         assert!(
-            verifier
-                .try_acquire_identity_nonce([1; 32], Some(1), 1, [2; 32], 2, version)
-                .is_none(),
+            matches!(
+                verifier.try_acquire_identity_nonce([1; 32], Some(1), 1, [2; 32], 2, version),
+                Err(IdentityNonceRefusal::Busy)
+            ),
             "committed nonce must still reject exact bytes"
         );
         drop(occupied);
@@ -568,16 +773,21 @@ mod tests {
         };
         success.mark_verified();
         drop(success);
-        assert!(verifier
-            .try_acquire_identity_nonce_at(
+        assert!(matches!(
+            verifier.try_acquire_identity_nonce_at(
                 [1; 32],
                 None,
                 1,
                 proof,
                 1,
-                now + Duration::from_millis(2)
-            )
-            .is_none());
+                now + Duration::from_millis(2),
+            ),
+            Err(IdentityNonceRefusal::Cooldown {
+                started: 1,
+                previously_verified: false,
+                ..
+            })
+        ));
         drop(
             verifier
                 .try_acquire_identity_nonce_at(
@@ -616,9 +826,9 @@ mod tests {
                 1,
                 proof,
                 1,
-                now + Duration::from_millis(5)
+                now + Duration::from_millis(5),
             ),
-            Some(IdentityProofVerification::Cached)
+            Ok(IdentityProofVerification::Cached)
         ));
         drop(occupied);
     }
@@ -636,30 +846,33 @@ mod tests {
             .try_acquire_identity_nonce_at([1; 32], None, 1, proof, 1, now)
             .unwrap();
         assert!(
-            verifier
-                .try_acquire_identity_nonce_at([2; 32], None, 1, proof, 1, now)
-                .is_none(),
+            matches!(
+                verifier.try_acquire_identity_nonce_at([2; 32], None, 1, proof, 1, now),
+                Err(IdentityNonceRefusal::Busy)
+            ),
             "active identity cannot be evicted"
         );
         drop(first);
         let occupied = verifier.try_acquire(4).unwrap();
-        assert!(verifier
-            .try_acquire_identity_nonce_at([2; 32], None, 1, proof, 1, now)
-            .is_none());
+        assert!(matches!(
+            verifier.try_acquire_identity_nonce_at([2; 32], None, 1, proof, 1, now),
+            Err(IdentityNonceRefusal::Busy)
+        ));
         drop(occupied);
         assert!(
             verifier
                 .try_acquire_identity_nonce_at([2; 32], None, 1, proof, 1, now)
-                .is_some(),
+                .is_ok(),
             "admission must resume as soon as proof capacity is released"
         );
     }
+
     #[test]
     fn should_reverify_after_protocol_advance_without_allowing_version_oscillation() {
         let verifier = CheckTxProofVerifier::new(1);
         let version = dpp::version::PlatformVersion::latest().protocol_version;
         for active_version in [version, version + 1] {
-            let Some(IdentityProofVerification::Required(permit)) =
+            let Ok(IdentityProofVerification::Required(permit)) =
                 verifier.try_acquire_identity_nonce([1; 32], None, 1, [2; 32], 1, active_version)
             else {
                 panic!("each new protocol must verify")
@@ -668,11 +881,729 @@ mod tests {
             drop(permit);
             assert!(matches!(
                 verifier.try_acquire_identity_nonce([1; 32], None, 1, [2; 32], 1, active_version),
-                Some(IdentityProofVerification::Cached)
+                Ok(IdentityProofVerification::Cached)
             ));
         }
-        assert!(verifier
-            .try_acquire_identity_nonce([1; 32], None, 1, [2; 32], 1, version)
-            .is_none());
+        assert!(matches!(
+            verifier.try_acquire_identity_nonce([1; 32], None, 1, [2; 32], 1, version),
+            Err(IdentityNonceRefusal::Busy)
+        ));
+    }
+
+    #[test]
+    fn should_reopen_a_failed_nonce_after_the_base_cooldown() {
+        let verifier = CheckTxProofVerifier::new(1);
+        let now = Instant::now();
+        let proof = VerifiedIdentityProof {
+            transaction_hash: [1; 32],
+            protocol_version: 1,
+        };
+
+        let first = verifier
+            .try_acquire_identity_nonce_at([7; 32], None, 1, proof, 1, now)
+            .expect("first attempt must be admitted");
+        drop(first);
+
+        assert!(matches!(
+            verifier.try_acquire_identity_nonce_at(
+                [7; 32],
+                None,
+                1,
+                proof,
+                1,
+                now + Duration::from_secs(59),
+            ),
+            Err(IdentityNonceRefusal::Cooldown {
+                retry_after,
+                started: 1,
+                previously_verified: false,
+            }) if retry_after == Duration::from_secs(1)
+        ));
+
+        assert!(matches!(
+            verifier.try_acquire_identity_nonce_at(
+                [7; 32],
+                None,
+                1,
+                proof,
+                1,
+                now + Duration::from_secs(60),
+            ),
+            Ok(IdentityProofVerification::Required(_))
+        ));
+    }
+
+    #[test]
+    fn should_reopen_a_verified_nonce_for_other_bytes_after_the_cooldown() {
+        let verifier = CheckTxProofVerifier::new(2);
+        let now = Instant::now();
+        let proof_a = VerifiedIdentityProof {
+            transaction_hash: [1; 32],
+            protocol_version: 1,
+        };
+        let proof_b = VerifiedIdentityProof {
+            transaction_hash: [2; 32],
+            protocol_version: 1,
+        };
+
+        let Ok(IdentityProofVerification::Required(permit_a)) =
+            verifier.try_acquire_identity_nonce_at([7; 32], None, 1, proof_a, 1, now)
+        else {
+            panic!("first attempt must require verification");
+        };
+        permit_a.mark_verified();
+        drop(permit_a);
+
+        assert!(matches!(
+            verifier.try_acquire_identity_nonce_at(
+                [7; 32],
+                None,
+                1,
+                proof_a,
+                1,
+                now + Duration::from_secs(30),
+            ),
+            Ok(IdentityProofVerification::Cached)
+        ));
+        assert!(matches!(
+            verifier.try_acquire_identity_nonce_at(
+                [7; 32],
+                None,
+                1,
+                proof_b,
+                1,
+                now + Duration::from_secs(59),
+            ),
+            Err(IdentityNonceRefusal::Cooldown {
+                retry_after,
+                started: 1,
+                previously_verified: true,
+            }) if retry_after == Duration::from_secs(1)
+        ));
+
+        let Ok(IdentityProofVerification::Required(permit_b)) = verifier
+            .try_acquire_identity_nonce_at(
+                [7; 32],
+                None,
+                1,
+                proof_b,
+                1,
+                now + Duration::from_secs(60),
+            )
+        else {
+            panic!("other bytes must reopen after base cooldown");
+        };
+        // Exact previously verified bytes stay cached even while another attempt is active.
+        assert!(matches!(
+            verifier.try_acquire_identity_nonce_at(
+                [7; 32],
+                None,
+                1,
+                proof_a,
+                1,
+                now + Duration::from_secs(60),
+            ),
+            Ok(IdentityProofVerification::Cached)
+        ));
+        drop(permit_b);
+        assert!(matches!(
+            verifier.try_acquire_identity_nonce_at(
+                [7; 32],
+                None,
+                1,
+                proof_a,
+                1,
+                now + Duration::from_secs(61),
+            ),
+            Ok(IdentityProofVerification::Cached)
+        ));
+    }
+
+    #[test]
+    fn should_double_the_cooldown_per_started_verification_up_to_the_cap() {
+        let verifier = CheckTxProofVerifier::new(1);
+        let mut clock = Instant::now();
+        let proof = VerifiedIdentityProof {
+            transaction_hash: [9; 32],
+            protocol_version: 1,
+        };
+
+        let expected_waits = [60, 120, 240, 480, 960, 1_920, 3_840, 3_840];
+        for (index, wait_secs) in expected_waits.into_iter().enumerate() {
+            let started = (index + 1) as u32;
+            let permit = verifier
+                .try_acquire_identity_nonce_at([7; 32], None, 1, proof, 1, clock)
+                .expect("start must be admitted");
+            drop(permit);
+
+            assert!(matches!(
+                verifier.try_acquire_identity_nonce_at(
+                    [7; 32],
+                    None,
+                    1,
+                    proof,
+                    1,
+                    clock + Duration::from_secs(wait_secs - 1),
+                ),
+                Err(IdentityNonceRefusal::Cooldown {
+                    retry_after,
+                    started: observed,
+                    previously_verified: false,
+                }) if retry_after == Duration::from_secs(1) && observed == started
+            ));
+
+            clock += Duration::from_secs(wait_secs);
+        }
+
+        assert!(matches!(
+            verifier.try_acquire_identity_nonce_at([7; 32], None, 1, proof, 1, clock),
+            Ok(IdentityProofVerification::Required(_))
+        ));
+    }
+
+    #[test]
+    fn should_not_extend_or_count_refused_repeats() {
+        let verifier = CheckTxProofVerifier::new(1);
+        let now = Instant::now();
+        let proof = VerifiedIdentityProof {
+            transaction_hash: [4; 32],
+            protocol_version: 1,
+        };
+
+        drop(
+            verifier
+                .try_acquire_identity_nonce_at([7; 32], None, 1, proof, 1, now)
+                .expect("first start"),
+        );
+
+        for i in 0..1_000u64 {
+            let offset = Duration::from_millis((i * 59) % 59_999);
+            assert!(matches!(
+                verifier.try_acquire_identity_nonce_at([7; 32], None, 1, proof, 1, now + offset),
+                Err(IdentityNonceRefusal::Cooldown { started: 1, .. })
+            ));
+        }
+
+        let second = verifier
+            .try_acquire_identity_nonce_at(
+                [7; 32],
+                None,
+                1,
+                proof,
+                1,
+                now + Duration::from_secs(60),
+            )
+            .expect("slot must open at exactly +60 s");
+        drop(second);
+
+        let cache = verifier.identity_nonce_attempts.lock().expect("cache lock");
+        assert_eq!(cache.identities[&[7; 32]].attempted_nonces[&1].started, 2);
+    }
+
+    #[test]
+    fn should_keep_a_verified_hash_when_a_later_attempt_fails() {
+        let verifier = CheckTxProofVerifier::new(1);
+        let now = Instant::now();
+        let proof_a = VerifiedIdentityProof {
+            transaction_hash: [1; 32],
+            protocol_version: 1,
+        };
+        let proof_b = VerifiedIdentityProof {
+            transaction_hash: [2; 32],
+            protocol_version: 1,
+        };
+
+        let Ok(IdentityProofVerification::Required(permit_a)) =
+            verifier.try_acquire_identity_nonce_at([7; 32], None, 1, proof_a, 1, now)
+        else {
+            panic!("first start");
+        };
+        permit_a.mark_verified();
+        drop(permit_a);
+
+        let Ok(IdentityProofVerification::Required(permit_b)) = verifier
+            .try_acquire_identity_nonce_at(
+                [7; 32],
+                None,
+                1,
+                proof_b,
+                1,
+                now + Duration::from_secs(60),
+            )
+        else {
+            panic!("second start");
+        };
+        // Drop without marking verified to simulate proof failure.
+        drop(permit_b);
+
+        assert!(matches!(
+            verifier.try_acquire_identity_nonce_at(
+                [7; 32],
+                None,
+                1,
+                proof_a,
+                1,
+                now + Duration::from_secs(61),
+            ),
+            Ok(IdentityProofVerification::Cached)
+        ));
+        assert!(matches!(
+            verifier.try_acquire_identity_nonce_at(
+                [7; 32],
+                None,
+                1,
+                proof_b,
+                1,
+                now + Duration::from_secs(61),
+            ),
+            Err(IdentityNonceRefusal::Cooldown {
+                started: 2,
+                previously_verified: true,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn should_replace_it_when_a_later_attempt_verifies() {
+        let verifier = CheckTxProofVerifier::new(1);
+        let now = Instant::now();
+        let proof_a = VerifiedIdentityProof {
+            transaction_hash: [1; 32],
+            protocol_version: 1,
+        };
+        let proof_b = VerifiedIdentityProof {
+            transaction_hash: [2; 32],
+            protocol_version: 1,
+        };
+
+        let Ok(IdentityProofVerification::Required(permit_a)) =
+            verifier.try_acquire_identity_nonce_at([7; 32], None, 1, proof_a, 1, now)
+        else {
+            panic!("first start");
+        };
+        permit_a.mark_verified();
+        drop(permit_a);
+
+        let Ok(IdentityProofVerification::Required(permit_b)) = verifier
+            .try_acquire_identity_nonce_at(
+                [7; 32],
+                None,
+                1,
+                proof_b,
+                1,
+                now + Duration::from_secs(60),
+            )
+        else {
+            panic!("second start");
+        };
+        permit_b.mark_verified();
+        drop(permit_b);
+
+        assert!(matches!(
+            verifier.try_acquire_identity_nonce_at(
+                [7; 32],
+                None,
+                1,
+                proof_b,
+                1,
+                now + Duration::from_secs(61),
+            ),
+            Ok(IdentityProofVerification::Cached)
+        ));
+        assert!(matches!(
+            verifier.try_acquire_identity_nonce_at(
+                [7; 32],
+                None,
+                1,
+                proof_a,
+                1,
+                now + Duration::from_secs(61),
+            ),
+            Err(IdentityNonceRefusal::Cooldown {
+                started: 2,
+                previously_verified: true,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn should_answer_busy_without_reserving_when_capacity_is_exhausted() {
+        let verifier = CheckTxProofVerifier::new(1);
+        let now = Instant::now();
+        let proof = VerifiedIdentityProof {
+            transaction_hash: [1; 32],
+            protocol_version: 1,
+        };
+
+        drop(
+            verifier
+                .try_acquire_identity_nonce_at([7; 32], None, 1, proof, 1, now)
+                .expect("first start"),
+        );
+
+        let occupied = verifier.try_acquire(1).expect("occupy all capacity");
+        let after_cooldown = now + Duration::from_secs(60);
+        assert!(matches!(
+            verifier.try_acquire_identity_nonce_at([7; 32], None, 1, proof, 1, after_cooldown),
+            Err(IdentityNonceRefusal::Busy)
+        ));
+        {
+            let cache = verifier.identity_nonce_attempts.lock().expect("cache lock");
+            let attempts = &cache.identities[&[7; 32]];
+            let entry = &attempts.attempted_nonces[&1];
+            assert_eq!(entry.started, 1);
+            assert_eq!(entry.last_started, now);
+            assert!(attempts.active.is_empty());
+        }
+
+        drop(occupied);
+        assert!(matches!(
+            verifier.try_acquire_identity_nonce_at([7; 32], None, 1, proof, 1, after_cooldown),
+            Ok(IdentityProofVerification::Required(_))
+        ));
+    }
+
+    #[test]
+    fn should_answer_cooldown_without_taking_a_permit() {
+        let verifier = CheckTxProofVerifier::new(2);
+        let now = Instant::now();
+        let proof = VerifiedIdentityProof {
+            transaction_hash: [1; 32],
+            protocol_version: 1,
+        };
+
+        drop(
+            verifier
+                .try_acquire_identity_nonce_at([7; 32], None, 1, proof, 1, now)
+                .expect("first start"),
+        );
+        assert_eq!(verifier.in_flight_weight.load(Ordering::Acquire), 0);
+
+        assert!(matches!(
+            verifier.try_acquire_identity_nonce_at(
+                [7; 32],
+                None,
+                1,
+                proof,
+                1,
+                now + Duration::from_secs(10),
+            ),
+            Err(IdentityNonceRefusal::Cooldown { .. })
+        ));
+        assert_eq!(verifier.in_flight_weight.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn should_refuse_a_nonce_whose_verification_outlives_its_cooldown() {
+        let verifier = CheckTxProofVerifier::new(2);
+        let now = Instant::now();
+        let proof_a = VerifiedIdentityProof {
+            transaction_hash: [1; 32],
+            protocol_version: 1,
+        };
+        let proof_b = VerifiedIdentityProof {
+            transaction_hash: [2; 32],
+            protocol_version: 1,
+        };
+
+        let first = verifier
+            .try_acquire_identity_nonce_at([7; 32], None, 1, proof_a, 1, now)
+            .expect("first start");
+
+        let expired = now + Duration::from_secs(60);
+        assert!(matches!(
+            verifier.try_acquire_identity_nonce_at([7; 32], None, 1, proof_b, 1, expired),
+            Err(IdentityNonceRefusal::Busy)
+        ));
+        assert!(matches!(
+            verifier.try_acquire_identity_nonce_at([7; 32], None, 1, proof_a, 1, expired),
+            Err(IdentityNonceRefusal::Busy)
+        ));
+
+        drop(first);
+        let second = verifier
+            .try_acquire_identity_nonce_at([7; 32], None, 1, proof_b, 1, expired)
+            .expect("must admit once earlier permit is dropped");
+        drop(second);
+
+        let cache = verifier.identity_nonce_attempts.lock().expect("cache lock");
+        assert_eq!(cache.identities[&[7; 32]].attempted_nonces[&1].started, 2);
+    }
+
+    #[test]
+    fn should_refuse_a_pruned_nonce_that_returns_while_its_verification_is_outstanding() {
+        let verifier = CheckTxProofVerifier::new(2);
+        let now = Instant::now();
+        let proof_a = VerifiedIdentityProof {
+            transaction_hash: [1; 32],
+            protocol_version: 1,
+        };
+        let proof_b = VerifiedIdentityProof {
+            transaction_hash: [2; 32],
+            protocol_version: 1,
+        };
+
+        let Ok(IdentityProofVerification::Required(first_permit)) =
+            verifier.try_acquire_identity_nonce_at([7; 32], Some(3), 4, proof_a, 1, now)
+        else {
+            panic!("first start");
+        };
+
+        // Trigger pruning via another admissible nonce under a higher committed nonce.
+        drop(
+            verifier
+                .try_acquire_identity_nonce_at([7; 32], Some(5), 6, proof_b, 1, now)
+                .expect("admissible nonce under higher committed state"),
+        );
+        {
+            let cache = verifier.identity_nonce_attempts.lock().expect("cache lock");
+            assert!(!cache.identities[&[7; 32]].attempted_nonces.contains_key(&4));
+            assert!(cache.identities[&[7; 32]].active.contains_key(&4));
+        }
+
+        // A stale caller under the earlier committed nonce still sees Busy while active.
+        assert!(matches!(
+            verifier.try_acquire_identity_nonce_at([7; 32], Some(3), 4, proof_a, 1, now),
+            Err(IdentityNonceRefusal::Busy)
+        ));
+
+        // Marking the pruned attempt verified must not recreate its history entry.
+        first_permit.mark_verified();
+        {
+            let cache = verifier.identity_nonce_attempts.lock().expect("cache lock");
+            assert!(!cache.identities[&[7; 32]].attempted_nonces.contains_key(&4));
+        }
+
+        drop(first_permit);
+
+        let second = verifier
+            .try_acquire_identity_nonce_at([7; 32], Some(3), 4, proof_a, 1, now)
+            .expect("must admit after outstanding permit drops");
+        drop(second);
+
+        let cache = verifier.identity_nonce_attempts.lock().expect("cache lock");
+        assert_eq!(cache.identities[&[7; 32]].attempted_nonces[&4].started, 1);
+    }
+
+    #[test]
+    fn should_hold_a_protocol_advance_until_outstanding_work_is_released() {
+        let verifier = CheckTxProofVerifier::new(2);
+        let now = Instant::now();
+        let version = dpp::version::PlatformVersion::latest().protocol_version;
+        let proof_v = VerifiedIdentityProof {
+            transaction_hash: [1; 32],
+            protocol_version: version,
+        };
+        let proof_next = VerifiedIdentityProof {
+            transaction_hash: [1; 32],
+            protocol_version: version + 1,
+        };
+
+        let first = verifier
+            .try_acquire_identity_nonce_at([7; 32], None, 1, proof_v, 1, now)
+            .expect("initial version attempt");
+
+        assert!(matches!(
+            verifier.try_acquire_identity_nonce_at([7; 32], None, 1, proof_next, 1, now),
+            Err(IdentityNonceRefusal::Busy)
+        ));
+        {
+            let cache = verifier.identity_nonce_attempts.lock().expect("cache lock");
+            let attempts = &cache.identities[&[7; 32]];
+            assert_eq!(attempts.protocol_version, version);
+            assert!(attempts.attempted_nonces.contains_key(&1));
+        }
+
+        drop(first);
+
+        let upgraded = verifier
+            .try_acquire_identity_nonce_at([7; 32], None, 1, proof_next, 1, now)
+            .expect("protocol advance must succeed once active work drops");
+        drop(upgraded);
+        {
+            let cache = verifier.identity_nonce_attempts.lock().expect("cache lock");
+            let attempts = &cache.identities[&[7; 32]];
+            assert_eq!(attempts.protocol_version, version + 1);
+            assert_eq!(attempts.attempted_nonces[&1].started, 1);
+        }
+    }
+
+    #[test]
+    fn should_not_mark_an_entry_that_belongs_to_another_attempt() {
+        let verifier = CheckTxProofVerifier::new(1);
+        let now = Instant::now();
+        let proof = VerifiedIdentityProof {
+            transaction_hash: [5; 32],
+            protocol_version: 1,
+        };
+
+        let Ok(IdentityProofVerification::Required(permit)) =
+            verifier.try_acquire_identity_nonce_at([7; 32], None, 1, proof, 1, now)
+        else {
+            panic!("first start");
+        };
+
+        {
+            let mut cache = verifier.identity_nonce_attempts.lock().expect("cache lock");
+            let entry = cache
+                .identities
+                .get_mut(&[7; 32])
+                .and_then(|attempts| attempts.attempted_nonces.get_mut(&1))
+                .expect("history entry exists");
+            entry.last_attempt = entry.last_attempt.wrapping_add(99);
+        }
+
+        permit.mark_verified();
+        {
+            let cache = verifier.identity_nonce_attempts.lock().expect("cache lock");
+            assert_eq!(
+                cache.identities[&[7; 32]].attempted_nonces[&1].verified, None,
+                "mark_verified must not update an entry belonging to another attempt id"
+            );
+        }
+        drop(permit);
+    }
+
+    #[test]
+    fn should_treat_an_earlier_clock_reading_as_no_time_elapsed() {
+        let verifier = CheckTxProofVerifier::new(1);
+        let base = Instant::now();
+        let later = base + Duration::from_secs(10);
+        let proof = VerifiedIdentityProof {
+            transaction_hash: [6; 32],
+            protocol_version: 1,
+        };
+
+        drop(
+            verifier
+                .try_acquire_identity_nonce_at([7; 32], None, 1, proof, 1, later)
+                .expect("first start"),
+        );
+
+        assert!(matches!(
+            verifier.try_acquire_identity_nonce_at([7; 32], None, 1, proof, 1, base),
+            Err(IdentityNonceRefusal::Cooldown {
+                retry_after,
+                started: 1,
+                previously_verified: false,
+            }) if retry_after == IDENTITY_NONCE_BASE_COOLDOWN
+        ));
+    }
+
+    #[test]
+    fn should_bound_tracked_state() {
+        let verifier = CheckTxProofVerifier::new(2);
+        let base = Instant::now();
+        let proof = VerifiedIdentityProof {
+            transaction_hash: [8; 32],
+            protocol_version: 1,
+        };
+
+        let make_key = |i: u32| -> [u8; 32] {
+            let mut key = [0u8; 32];
+            key[..4].copy_from_slice(&i.to_be_bytes());
+            key
+        };
+
+        // Keep key 0 active (oldest) so eviction must skip it and pick key 1.
+        let active_key_0 = verifier
+            .try_acquire_identity_nonce_at(make_key(0), None, 1, proof, 1, base)
+            .expect("key 0 active");
+
+        // Fill key 1 across its full 48-slot window (24 missing below tip 25 + 24 forward above tip 25).
+        let committed_with_all_24_missing: u64 = 25 | (((1u64 << 24) - 1) << 40);
+        let key_1_time = base + Duration::from_millis(1);
+        for nonce in 1..=24 {
+            drop(
+                verifier
+                    .try_acquire_identity_nonce_at(
+                        make_key(1),
+                        Some(committed_with_all_24_missing),
+                        nonce,
+                        proof,
+                        1,
+                        key_1_time,
+                    )
+                    .expect("missing slot in window"),
+            );
+        }
+        for nonce in 26..=49 {
+            drop(
+                verifier
+                    .try_acquire_identity_nonce_at(
+                        make_key(1),
+                        Some(committed_with_all_24_missing),
+                        nonce,
+                        proof,
+                        1,
+                        key_1_time,
+                    )
+                    .expect("forward slot in window"),
+            );
+        }
+        // Out-of-window nonces must be refused and never grow history beyond 48.
+        assert!(matches!(
+            verifier.try_acquire_identity_nonce_at(
+                make_key(1),
+                Some(committed_with_all_24_missing),
+                50,
+                proof,
+                1,
+                key_1_time,
+            ),
+            Err(IdentityNonceRefusal::Busy)
+        ));
+
+        for i in 2..MAX_TRACKED_IDENTITIES as u32 {
+            drop(
+                verifier
+                    .try_acquire_identity_nonce_at(
+                        make_key(i),
+                        None,
+                        1,
+                        proof,
+                        1,
+                        base + Duration::from_millis(u64::from(i)),
+                    )
+                    .expect("fill table to limit"),
+            );
+        }
+
+        {
+            let cache = verifier.identity_nonce_attempts.lock().expect("cache lock");
+            assert_eq!(cache.identities.len(), MAX_TRACKED_IDENTITIES);
+            assert_eq!(cache.identities[&make_key(1)].attempted_nonces.len(), 48);
+            assert!(cache
+                .identities
+                .values()
+                .all(|attempts| attempts.attempted_nonces.len() <= 48));
+        }
+
+        // One more key must evict key 1 (LRU with empty active), keeping active key 0.
+        let newcomer = make_key(MAX_TRACKED_IDENTITIES as u32);
+        drop(
+            verifier
+                .try_acquire_identity_nonce_at(
+                    newcomer,
+                    None,
+                    1,
+                    proof,
+                    1,
+                    base + Duration::from_millis(MAX_TRACKED_IDENTITIES as u64 + 1),
+                )
+                .expect("newcomer evicts inactive LRU key"),
+        );
+
+        {
+            let cache = verifier.identity_nonce_attempts.lock().expect("cache lock");
+            assert_eq!(cache.identities.len(), MAX_TRACKED_IDENTITIES);
+            assert!(cache.identities.contains_key(&make_key(0)));
+            assert!(!cache.identities.contains_key(&make_key(1)));
+            assert!(cache.identities.contains_key(&newcomer));
+        }
+
+        drop(active_key_0);
     }
 }
