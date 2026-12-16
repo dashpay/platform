@@ -919,6 +919,21 @@ async fn should_read_again_when_a_node_answers_from_the_block_before_the_operati
 }
 
 #[tokio::test(start_paused = true)]
+async fn should_read_again_after_a_failure_another_read_can_fix() {
+    let (iw, id, _, mut sdk) = after_operation(OPERATION_HEIGHT - 5).await;
+    assert_matches!(
+        iw.fetch_identity_balance(&id).await,
+        Err(PlatformWalletError::Sdk(error)) if error.can_retry()
+    );
+    tokio::join!(iw.refresh_balance_after_operation(&id, true), async {
+        sleep(BALANCE_REFRESH_DELAY / 2).await;
+        assert_eq!(local_balance(&iw, &id).await, OLD_BALANCE);
+        sdk.mock().set_response_height(OPERATION_HEIGHT);
+    });
+    assert_eq!(local_balance(&iw, &id).await, AFTER_DPNS);
+}
+
+#[tokio::test(start_paused = true)]
 async fn should_keep_the_old_balance_when_every_answer_is_from_before_the_operation() {
     let (iw, id, backend, mut sdk) = after_operation(OPERATION_HEIGHT - 1).await;
     iw.refresh_balance_after_operation(&id, true).await;

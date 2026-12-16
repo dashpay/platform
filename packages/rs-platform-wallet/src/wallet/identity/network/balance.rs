@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use dash_sdk::dapi_client::CanRetry;
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::platform::Fetch;
 use dash_sdk::query_types::IdentityBalance;
@@ -17,7 +18,8 @@ use crate::BlockTime;
 
 use super::IdentityWallet;
 
-/// How many times a balance is read after an operation while the answers are older than it.
+/// How many times a balance is read after an operation while the answers are older than it or the
+/// read fails in a way another one may not.
 const BALANCE_REFRESH_ATTEMPTS: u32 = 3;
 
 const BALANCE_REFRESH_DELAY: Duration = Duration::from_secs(1);
@@ -88,22 +90,26 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         self.ensure_wallet_identity(identity_id).await?;
         let mut attempt = 1;
         loop {
-            let (balance, metadata) = self.fetch_identity_balance(identity_id).await?;
-            match self
-                .sdk
-                .verify_response_metadata(NO_HEIGHT_TOLERANCE_METHOD, &metadata)
-            {
-                Ok(()) => {
-                    return self
-                        .store_fetched_balance(identity_id, balance, metadata)
-                        .await;
-                }
-                Err(stale) if attempt == BALANCE_REFRESH_ATTEMPTS => return Err(stale.into()),
-                Err(stale) => {
-                    tracing::debug!(identity = %identity_id, attempt, error = %stale,
-                        "Reading the identity balance again");
-                }
+            let failure = match self.fetch_identity_balance(identity_id).await {
+                Ok((balance, metadata)) => match self
+                    .sdk
+                    .verify_response_metadata(NO_HEIGHT_TOLERANCE_METHOD, &metadata)
+                {
+                    Ok(()) => {
+                        return self
+                            .store_fetched_balance(identity_id, balance, metadata)
+                            .await;
+                    }
+                    Err(stale) => stale.into(),
+                },
+                Err(PlatformWalletError::Sdk(error)) if error.can_retry() => error.into(),
+                Err(error) => return Err(error),
+            };
+            if attempt == BALANCE_REFRESH_ATTEMPTS {
+                return Err(failure);
             }
+            tracing::debug!(identity = %identity_id, attempt, error = %failure,
+                "Reading the identity balance again");
             attempt += 1;
             sleep(BALANCE_REFRESH_DELAY).await;
         }
