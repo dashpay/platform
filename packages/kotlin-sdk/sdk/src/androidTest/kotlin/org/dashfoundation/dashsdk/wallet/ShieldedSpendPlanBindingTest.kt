@@ -10,11 +10,16 @@ import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.ffi.FundingNative
 import org.dashfoundation.dashsdk.ffi.NativeLoader
+import org.dashfoundation.dashsdk.ffi.ShieldedPlanTestHook
+import org.dashfoundation.dashsdk.ffi.ShieldedSpendPlanData
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.security.WalletStorage
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.AssumptionViolatedException
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -36,7 +41,10 @@ import org.junit.runner.RunWith
  *    amount is `ErrorInvalidParameter` from the FFI, checked before the
  *    handle;
  *  - through the public manager on a live, empty manager, the FFI's wallet
- *    lookup names the wallet id it received.
+ *    lookup names the wallet id it received;
+ *  - a successful plan's object comes from the production native
+ *    construction (its descriptor and field order) through the test-only
+ *    [ShieldedPlanTestHook], skipped without the `test-hooks` build.
  */
 @RunWith(AndroidJUnit4::class)
 class ShieldedSpendPlanBindingTest {
@@ -272,5 +280,59 @@ class ShieldedSpendPlanBindingTest {
             runCatching { db.close() }
             runCatching { sdk.close() }
         }
+    }
+
+    /**
+     * A real plan needs spendable notes, so the tests above stop before the
+     * native code builds a [ShieldedSpendPlanData]. The test hook builds one
+     * through the same function the production export calls, from a plan
+     * whose fields are all distinct, so a wrong constructor descriptor, a
+     * swapped field or a field narrowed to an `Int` fails here. Skipped when
+     * the native library was built without the `test-hooks` cargo feature
+     * (`./build_android.sh --test-hooks`), unless the run passes
+     * `-PrequireTestHooks=true` (as CI does): then a missing hook fails it.
+     */
+    @Test
+    fun shouldBuildAPlanThroughTheNativeConstruction() {
+        assumeTrue("the native library has no shielded support", Sdk.hasShielded())
+        val data = try {
+            ShieldedPlanTestHook.nativeShieldedSpendPlanData()
+        } catch (e: UnsatisfiedLinkError) {
+            val required = InstrumentationRegistry.getArguments()
+                .getString("requireTestHooks")
+                ?.toBoolean() == true
+            if (required) {
+                throw AssertionError(
+                    "requireTestHooks is set but the library has no test hook; " +
+                        "build with ./build_android.sh --test-hooks",
+                    e,
+                )
+            }
+            throw AssumptionViolatedException(
+                "library built without the test-hooks feature; run ./build_android.sh --test-hooks",
+                e,
+            )
+        }
+        val expectedDigest = ByteArray(32) { it.toByte() }
+        assertEquals(2, data.kind)
+        assertEquals(7, data.coreFeePerByte)
+        assertEquals(10_000_000_001L, data.amount)
+        assertEquals(20_000_000_002L, data.recipientAmount)
+        assertEquals(30_000_000_003L, data.fee)
+        assertEquals(40_000_000_004L, data.totalInput)
+        assertEquals(50_000_000_005L, data.totalDebited)
+        assertEquals(6, data.noteCount)
+        assertArrayEquals(expectedDigest, data.digest)
+
+        val plan = ShieldedSpendPlan.fromNative(data)
+        assertEquals(ShieldedSpendKind.Withdrawal, plan.kind)
+        assertEquals(7, plan.coreFeePerByte)
+        assertEquals(10_000_000_001L, plan.amount)
+        assertEquals(20_000_000_002L, plan.recipientAmount)
+        assertEquals(30_000_000_003L, plan.fee)
+        assertEquals(40_000_000_004L, plan.totalInput)
+        assertEquals(50_000_000_005L, plan.totalDebited)
+        assertEquals(6, plan.noteCount)
+        assertArrayEquals(expectedDigest, plan.digest)
     }
 }
