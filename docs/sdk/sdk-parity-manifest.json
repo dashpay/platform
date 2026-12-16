@@ -3804,10 +3804,10 @@
           "reason": "PlatformWalletManager.shieldedPlanSpend returns a ShieldedSpendPlan (kind, amount, exact fee, total input and debited, note count, digest) for an exact amount or a sweep, and shieldedTransfer, shieldedUnshield, shieldedWithdraw and shieldedIdentityTopUpFromPool each have an overload taking an explicit plan, whose digest goes to the _with_plan export, beside their unchanged original signatures; code 77 is typed as PlatformWalletError.shieldedPlanChanged and code 78 (a spend of more notes than one transition spends) as PlatformWalletError.shieldedSpendTooManyNotes, and code 79 (a withdrawal amount outside the protocol bounds) as PlatformWalletError.shieldedWithdrawalAmountOutOfRange (ErrorHandlingTests pins). A plan is read-only, so there is nothing to resume after a restart. SwiftExampleApp does not plan its shielded spends."
         },
         "kotlin": {
-          "sdk": "unsupported",
+          "sdk": "supported",
           "example_app": "unsupported",
           "restart": "not_applicable",
-          "reason": "Code 77 maps to DashSdkError.PlatformWallet.ShieldedPlanChanged, code 78 to DashSdkError.PlatformWallet.ShieldedSpendTooManyNotes, code 79 to DashSdkError.PlatformWallet.ShieldedWithdrawalAmountOutOfRange and code 81 to DashSdkError.PlatformWallet.NetworkProtocolVersionUnsupported (DashSdkErrorTest pins), but no JNI wrapper plans a shielded spend or spends against a plan."
+          "reason": "PlatformWalletManager.shieldedPlanSpend returns a ShieldedSpendPlan (kind, Core fee rate, amount, recipient amount, exact fee, total input and debited, note count, digest copied in and out) for ShieldedSpendAmount.Exact or SweepAll, and shieldedTransfer, shieldedUnshield, shieldedWithdraw and shieldedIdentityTopUpFromPool each have an overload taking an explicit plan, as Swift's do, whose digest goes through FundingNative to the _with_plan export, beside their unchanged original signatures. Code 77 maps to DashSdkError.PlatformWallet.ShieldedPlanChanged, code 78 to ShieldedSpendTooManyNotes, code 79 to ShieldedWithdrawalAmountOutOfRange and code 81 to NetworkProtocolVersionUnsupported (DashSdkErrorTest pins). A plan is read-only, so there is nothing to resume after a restart. KotlinExampleApp does not plan its shielded spends, like SwiftExampleApp."
         }
       },
       "verification": [
@@ -3849,6 +3849,38 @@
           "file": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
           "id": "should_reject_a_spend_plan_with_null_pointers_or_an_unknown_kind",
           "command": "cargo test -p platform-wallet-ffi --features platform-wallet-ffi/shielded --lib should_reject_a_spend_plan_with_null_pointers_or_an_unknown_kind",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/wallet/ShieldedSpendPlanTest.kt",
+          "id": "should map every field of the native plan",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/wallet/ShieldedSpendPlanTest.kt",
+          "id": "should copy the digest in and out",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/ShieldedSpendPlanBindingTest.kt",
+          "id": "shouldReachTheFfiForWellFormedPlanSpends",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/ShieldedSpendPlanBindingTest.kt",
+          "id": "shouldForwardTheWalletIdToThePlanWalletSlot",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
           "covers_restart": false
         }
       ]
