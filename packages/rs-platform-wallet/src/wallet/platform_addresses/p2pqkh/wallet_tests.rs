@@ -12,6 +12,7 @@ use dash_sdk::{
     platform::address_sync::AddressFunds,
     query_types::{AddressInfo, AddressInfos},
 };
+use dpp::address_funds::{AddressFundsFeeStrategyStep, AddressWitness};
 use dpp::identity::signer::Signer;
 use dpp::identity::KeyType;
 use zeroize::Zeroizing;
@@ -546,6 +547,108 @@ async fn should_offer_no_receive_address_once_the_wallet_is_removed() {
         .p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
         .await
         .is_ok());
+}
+
+/// Signs for every `P2pkh` address, and removes the wallet when it makes the signature
+/// `removes_at`, counted from 1.
+struct RemovingSigner {
+    manager: Arc<PlatformWalletManager<RecordingPersister>>,
+    wallet_id: WalletId,
+    removes_at: usize,
+    signed: AtomicUsize,
+}
+
+impl std::fmt::Debug for RemovingSigner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RemovingSigner")
+    }
+}
+
+#[async_trait::async_trait]
+impl Signer<PlatformAddress> for RemovingSigner {
+    async fn sign(
+        &self,
+        _key: &PlatformAddress,
+        _data: &[u8],
+    ) -> Result<dpp::platform_value::BinaryData, dpp::ProtocolError> {
+        unreachable!("a transfer asks for witnesses")
+    }
+
+    async fn sign_create_witness(
+        &self,
+        _key: &PlatformAddress,
+        _data: &[u8],
+    ) -> Result<AddressWitness, dpp::ProtocolError> {
+        if self.signed.fetch_add(1, Ordering::SeqCst) + 1 == self.removes_at {
+            self.manager
+                .remove_wallet(&self.wallet_id)
+                .await
+                .expect("the wallet is removed while the host signs");
+        }
+        Ok(AddressWitness::P2pkh {
+            signature: vec![0; 65].into(),
+        })
+    }
+
+    fn can_sign_with(&self, key: &PlatformAddress) -> bool {
+        !key.is_p2pqkh()
+    }
+}
+
+/// A removal goes through while the host signs, also when it signed for another input already,
+/// and the transfer it was signing is not sent.
+#[tokio::test]
+async fn should_not_send_a_transfer_of_a_wallet_removed_while_the_host_signs() {
+    for (removes_at, with_seed) in [(1, true), (2, true), (1, false), (2, false), (0, true)] {
+        let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+        let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
+        let manager = Arc::new(PlatformWalletManager::new(
+            sdk,
+            Arc::new(RecordingPersister::default()),
+            event_handler,
+        ));
+        let wallet = manager.seeded_wallet(Network::Testnet, &seed()).await;
+        let platform = wallet.platform();
+        let mut inputs = vec![
+            PlatformAddress::P2pkh([1; 20]),
+            PlatformAddress::P2pkh([2; 20]),
+        ];
+        if with_seed {
+            inputs.push(platform.p2pqkh_addresses()[0].address());
+        }
+        let credits = 1_000_000;
+        let paid = credits * inputs.len() as u64;
+        let host = RemovingSigner {
+            manager: Arc::clone(&manager),
+            wallet_id: wallet.wallet_id(),
+            removes_at,
+            signed: AtomicUsize::new(0),
+        };
+
+        let error = tokio::time::timeout(
+            Duration::from_secs(60),
+            platform.transfer_with_p2pqkh_seed(
+                0,
+                InputSelection::ExplicitWithNonces(
+                    inputs.iter().map(|a| (*a, (1, credits))).collect(),
+                ),
+                [(PlatformAddress::P2pqkh([0x33; 32]), paid)].into(),
+                vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
+                with_seed.then(|| Zeroizing::new(*seed())),
+                &host,
+            ),
+        )
+        .await
+        .expect("the removal does not wait for the transfer that waits for it")
+        .expect_err("the mock SDK sends nothing");
+
+        let removed = matches!(error, PlatformWalletError::WalletRemovedBeforeSend(_));
+        assert_eq!(
+            removed,
+            removes_at != 0,
+            "{removes_at} {with_seed}: {error:?}"
+        );
+    }
 }
 
 #[tokio::test]

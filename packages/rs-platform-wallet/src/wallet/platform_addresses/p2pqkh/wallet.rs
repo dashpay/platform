@@ -1,22 +1,26 @@
 //! The `P2pqkh` addresses of a [`PlatformAddressWallet`]: reading them, and deriving more of
 //! them from the wallet's seed.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dash_sdk::platform::query::ProtocolRequirement;
 use dash_sdk::platform::FetchMany;
 use dash_sdk::query_types::AddressInfo;
-use dpp::address_funds::{AddressPublicKey, PlatformAddress};
+use dpp::address_funds::{AddressFundsFeeStrategy, AddressPublicKey, PlatformAddress};
+use dpp::fee::Credits;
+use dpp::identity::signer::Signer;
 use dpp::identity::KeyType;
 use dpp::version::ProtocolVersion;
 use key_wallet::bip32::ExtendedPubKey;
 use key_wallet::Network;
+use zeroize::Zeroizing;
 
 use super::book::{P2pqkhAddressBook, P2pqkhAddressEntry, P2pqkhAddressRecord, P2pqkhBalance};
 use super::derivation::{
     seed_derives_platform_payment_account, P2pqkhAddressBranch, P2pqkhAddressHash, P2PQKH_KEY_CLASS,
 };
-use super::signer::P2pqkhSeedSigner;
+use super::registered_signer::RegisteredSigner;
+use super::signer::{P2pqkhSeedSigner, WithP2pqkhSigner};
 use crate::changeset::{Merge, PlatformAddressChangeSet};
 use crate::error::PlatformWalletError;
 use crate::wallet::platform_addresses::transfer::amount_selection_is_withdrawal_only;
@@ -604,6 +608,65 @@ impl PlatformAddressWallet {
         self.refuse_a_seed_of_another_wallet(seed, network, &accounts)
             .map_err(PlatformWalletError::before_dispatch)?;
         Ok(P2pqkhSeedSigner::new(seed, network, &self.p2pqkh_book()))
+    }
+
+    /// [`Self::transfer`], signing for the wallet's `P2pqkh` addresses with keys derived from
+    /// its BIP39 `seed` and for every other address with `other`. `seed` is `None` when
+    /// [`Self::transfer_needs_p2pqkh_seed`] says the transfer needs none.
+    ///
+    /// Nothing is sent once the wallet is removed, or registered again under its id, also when
+    /// that happens while the transfer is prepared or signed. A removal that comes after the last
+    /// signature waits until the transfer is sent and its new balances are recorded; it never
+    /// waits for `other` to sign.
+    ///
+    /// # Errors
+    /// Those of [`Self::transfer`] and [`Self::p2pqkh_signer`], and
+    /// [`PlatformWalletError::WalletRemovedBeforeSend`] when the wallet was removed before the
+    /// transfer was sent.
+    pub async fn transfer_with_p2pqkh_seed<S: Signer<PlatformAddress>>(
+        &self,
+        account_index: u32,
+        inputs: InputSelection,
+        outputs: BTreeMap<PlatformAddress, Credits>,
+        fee_strategy: AddressFundsFeeStrategy,
+        seed: Option<Zeroizing<[u8; 64]>>,
+        other: &S,
+    ) -> Result<PlatformAddressChangeSet, PlatformWalletError> {
+        let Some(seed) = seed else {
+            return self
+                .transfer_while_registered(account_index, inputs, outputs, fee_strategy, other)
+                .await;
+        };
+        let p2pqkh = self.p2pqkh_signer(&seed).await?;
+        // The signer holds its own copy, wiped when it is dropped.
+        drop(seed);
+        let signer = WithP2pqkhSigner {
+            p2pqkh: &p2pqkh,
+            other,
+        };
+        self.transfer_while_registered(account_index, inputs, outputs, fee_strategy, &signer)
+            .await
+    }
+
+    async fn transfer_while_registered<S: Signer<PlatformAddress>>(
+        &self,
+        account_index: u32,
+        inputs: InputSelection,
+        outputs: BTreeMap<PlatformAddress, Credits>,
+        fee_strategy: AddressFundsFeeStrategy,
+        signer: &S,
+    ) -> Result<PlatformAddressChangeSet, PlatformWalletError> {
+        // Outlives the transfer, so its guard covers the recording of the new balances.
+        let signer = RegisteredSigner::new(signer, self);
+        let sent = self
+            .transfer(account_index, inputs, outputs, fee_strategy, None, &signer)
+            .await;
+        if signer.removed() {
+            return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
+                self.wallet_id,
+            )));
+        }
+        sent
     }
 
     pub(crate) fn hold_p2pqkh_addresses(&self, derived: &P2pqkhAddressBook) {

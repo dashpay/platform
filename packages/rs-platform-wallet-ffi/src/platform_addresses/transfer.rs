@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
 use platform_wallet::panicked_payment_class;
-use platform_wallet::wallet::platform_addresses::{InputSelection, WithP2pqkhSigner};
+use platform_wallet::wallet::platform_addresses::InputSelection;
 
 use crate::check_ptr;
 use crate::error::*;
@@ -180,13 +180,14 @@ pub unsafe extern "C" fn platform_address_wallet_transfer_typed(
 /// Refused with nothing sent, and `payment_delivery` `NotSent`, when
 /// `explicit_inputs` names a P2PQKH address the wallet does not hold or the
 /// network does not have the address type for, when the mnemonic is not this
-/// wallet's, and when the wallet was removed before the call or while the
-/// mnemonic was read. A mnemonic that cannot be read stops the transfer as
-/// well, with `Unknown`, as every failure at this boundary. For a P2PQKH
-/// input where the address type is missing the code says why:
-/// `ErrorProtocolVersionNotActive` (70) when the network does not have it
-/// yet, and `ErrorSdkPinnedBelowProtocolVersion` (75) when this SDK is pinned
-/// below it.
+/// wallet's, and when the wallet was removed before the transfer was sent:
+/// before the call, while the mnemonic was read or while the host signed. A
+/// removal after the last signature waits for the transfer to finish. A
+/// mnemonic that cannot be read stops the transfer as well, with `Unknown`,
+/// as every failure at this boundary. For a P2PQKH input where the address
+/// type is missing the code says why: `ErrorProtocolVersionNotActive` (70)
+/// when the network does not have it yet, and
+/// `ErrorSdkPinnedBelowProtocolVersion` (75) when this SDK is pinned below it.
 ///
 /// Both input handles stay the caller's: this function destroys neither.
 /// Free `out_changeset` with `platform_address_wallet_free_changeset` and
@@ -316,6 +317,7 @@ unsafe fn transfer(
     let option = PLATFORM_ADDRESS_WALLET_STORAGE.with_item(handle, |wallet| wallet.clone());
     let wallet = unwrap_option_or_return!(option);
 
+    let signs_for_p2pqkh = mnemonic_resolver_handle.is_some();
     let (input_selection, seed) = match mnemonic_resolver_handle {
         None => (input_selection, None),
         Some(resolver) => {
@@ -342,21 +344,18 @@ unsafe fn transfer(
     let signer_addr = signer_address_handle as usize;
     let result = block_on_worker(async move {
         let address_signer: &VTableSigner = unsafe { &*(signer_addr as *const VTableSigner) };
-        let Some(seed) = seed else {
+        if signs_for_p2pqkh {
             return wallet
-                .transfer(
+                .transfer_with_p2pqkh_seed(
                     account_index,
                     input_selection,
                     output_map,
                     fee,
-                    None, // platform_version -> wallet SDK version
+                    seed,
                     address_signer,
                 )
                 .await;
-        };
-        let p2pqkh = wallet.p2pqkh_signer(&seed).await?;
-        // The signer holds its own copy, wiped when it is dropped.
-        drop(seed);
+        }
         wallet
             .transfer(
                 account_index,
@@ -364,10 +363,7 @@ unsafe fn transfer(
                 output_map,
                 fee,
                 None, // platform_version -> wallet SDK version
-                &WithP2pqkhSigner {
-                    p2pqkh: &p2pqkh,
-                    other: address_signer,
-                },
+                address_signer,
             )
             .await
     });
