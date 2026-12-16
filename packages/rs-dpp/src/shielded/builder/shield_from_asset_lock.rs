@@ -7,16 +7,25 @@ use crate::identity::state_transition::asset_lock_proof::chain::ChainAssetLockPr
 use crate::prelude::AssetLockProof;
 use crate::shielded::shield_from_asset_lock_extra_sighash_data;
 use crate::state_transition::shield_from_asset_lock_transition::methods::ShieldFromAssetLockTransitionMethodsV0;
+use crate::state_transition::shield_from_asset_lock_transition::v0::ShieldFromAssetLockTransitionV0;
+use crate::state_transition::shield_from_asset_lock_transition::v1::ShieldFromAssetLockTransitionV1;
 use crate::state_transition::shield_from_asset_lock_transition::ShieldFromAssetLockTransition;
+use crate::state_transition::split_form::{
+    require_split_form, split_signed_part, RawStateTransition,
+};
 use crate::state_transition::StateTransition;
 use crate::ProtocolError;
 use platform_version::version::PlatformVersion;
 
+use super::split_form::{
+    check_pool_amount, check_value_balance, prove_and_sign_bundles, single_bundle, UnprovenBundle,
+};
 use super::{
-    build_output_only_bundle, serialize_authorized_bundle, OrchardProver, SerializedBundle,
+    build_output_only_bundle, output_only_bundle_builder, serialize_authorized_bundle,
+    OrchardProver, SerializedBundle,
 };
 #[cfg(feature = "core_key_wallet")]
-use super::{output_only_bundle_builder, prove_bundle_with, SignBundleFn};
+use super::{prove_bundle_with, SignBundleFn};
 
 /// A `ShieldFromAssetLock` Orchard bundle, proved for a locked outpoint but not yet wrapped into
 /// a transition. Proved by [`Self::prove`]; wrapped any number of times by
@@ -273,6 +282,96 @@ where
         platform_version,
     )
     .await
+}
+
+/// Builds the split form of a `ShieldFromAssetLock`: the transaction and its witness. The
+/// parameters and the outputs-only bundle are those of
+/// [`build_shield_from_asset_lock_transition`], and `asset_lock_private_key` is the key of the
+/// asset lock's credit output. The signed part declares the hash of the proof, so the bundle is
+/// proved first; it then signs the split sighash of its slot, which binds the asset lock proof
+/// and the surplus output, and the asset lock key signs the signed part. The split form must be
+/// available at `platform_version`; that is checked before proving.
+#[allow(clippy::too_many_arguments)]
+pub fn build_split_shield_from_asset_lock_transition<P: OrchardProver>(
+    recipient: &OrchardAddress,
+    shield_amount: u64,
+    asset_lock_proof: AssetLockProof,
+    asset_lock_private_key: &[u8; 32],
+    prover: &P,
+    memo: [u8; 36],
+    sender_ovk: Option<grovedb_commitment_tree::OutgoingViewingKey>,
+    surplus_output: Option<PlatformAddress>,
+    dummy_outputs: usize,
+    platform_version: &PlatformVersion,
+) -> Result<RawStateTransition, ProtocolError> {
+    require_split_form(platform_version)?;
+    check_pool_amount("shield amount", shield_amount)?;
+    let builder =
+        output_only_bundle_builder(recipient, shield_amount, memo, sender_ovk, dummy_outputs)?;
+    let bundle = UnprovenBundle::build(builder, &[])?;
+    check_value_balance("shield from asset lock", &bundle, -(shield_amount as i64))?;
+    let (mut transition, _) = prove_and_sign_bundles(
+        vec![bundle],
+        prover,
+        |bundles| {
+            unsigned_shield_from_asset_lock(
+                asset_lock_proof.clone(),
+                shield_amount,
+                single_bundle(bundles)?,
+                surplus_output,
+                platform_version,
+            )
+        },
+        |transition| split_signed_part(transition, platform_version),
+        platform_version,
+    )?;
+    transition.sign_asset_lock_split(asset_lock_private_key, platform_version)?;
+    RawStateTransition::split(&transition, None, platform_version)
+}
+
+/// The `ShieldFromAssetLock` of `bundle`, at the version `platform_version` builds, without its
+/// asset lock signature.
+fn unsigned_shield_from_asset_lock(
+    asset_lock_proof: AssetLockProof,
+    value_balance: u64,
+    bundle: SerializedBundle,
+    surplus_output: Option<PlatformAddress>,
+    platform_version: &PlatformVersion,
+) -> Result<StateTransition, ProtocolError> {
+    match platform_version
+        .dpp
+        .state_transition_serialization_versions
+        .shield_from_asset_lock_state_transition
+        .default_current_version
+    {
+        0 => Ok(ShieldFromAssetLockTransitionV0 {
+            asset_lock_proof,
+            actions: bundle.actions,
+            value_balance,
+            anchor: bundle.anchor,
+            proof: bundle.proof,
+            binding_signature: bundle.binding_signature,
+            surplus_output,
+            signature: Default::default(),
+        }
+        .into()),
+        1 => Ok(ShieldFromAssetLockTransitionV1 {
+            asset_lock_proof,
+            actions: bundle.actions,
+            value_balance,
+            anchor: bundle.anchor,
+            proof: bundle.proof,
+            binding_signature: bundle.binding_signature,
+            surplus_output,
+            signature: Default::default(),
+        }
+        .into()),
+        version => Err(ProtocolError::UnknownVersionMismatch {
+            method: "build_split_shield_from_asset_lock_transition".to_string(),
+            known_versions: vec![0, 1],
+            received: version,
+        }),
+    }
 }
 
 /// Proves and signs the outputs-only bundle of a `ShieldFromAssetLock` funded by
