@@ -52,6 +52,7 @@ use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::identity_registration_with_signer::IdentityPubkeyFFI;
 use platform_wallet_ffi::shielded_tip::{
     platform_wallet_manager_review_shielded_tip, platform_wallet_manager_send_shielded_tip,
+    platform_wallet_manager_send_shielded_tip_with_plan,
     platform_wallet_manager_shielded_identity_balance, platform_wallet_parse_shielded_tip_amount,
     ShieldedIdentityBalanceFFI, ShieldedIdentityBalanceStateFFI, ShieldedTipRecipientChangeFFI,
     ShieldedTipReviewFFI,
@@ -1198,6 +1199,120 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
     })
 }
 
+/// Read the optional 32-byte plan digest of a `…WithPlan` spend: `None` for
+/// the plain spend, `Some(Some(digest))` for a well-formed one, `Some(None)`
+/// after throwing raw code 1 naming `planDigest` (wrong length, null, or a
+/// JNI error).
+fn read_plan_digest(
+    env: &mut JNIEnv,
+    plan_digest: Option<&JByteArray>,
+) -> Option<Option<[u8; 32]>> {
+    plan_digest.map(|arr| read_id32(env, arr, "planDigest"))
+}
+
+/// Plan a shielded spend before it is confirmed: bridges
+/// `platform_wallet_manager_shielded_plan_spend`.
+///
+/// Mirrors Swift's `PlatformWalletManager.shieldedPlanSpend`
+/// (`PlatformWalletManagerShieldedSync.swift`). `kind` is the FFI's kind
+/// byte (0 transfer, 1 unshield, 2 withdrawal, 4 identity top-up); Rust
+/// refuses any other. A sweep passes `amount = 0` and `sweepAll = true`; a
+/// sweep with an amount is Rust's `ErrorInvalidParameter`.
+/// `coreFeePerByte` is the withdrawal's Core fee rate (0 for the other
+/// kinds). Only reads the shielded store: nothing is reserved or sent.
+///
+/// Returns a `ShieldedSpendPlanData` built with descriptor `(IIJJJJJI[B)V`
+/// (kind, coreFeePerByte, amount, recipientAmount, fee, totalInput,
+/// totalDebited, noteCount, digest). Unsigned values keep their bit
+/// patterns; Kotlin maps them.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shieldedPlanSpend(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+    wallet_id: JByteArray,
+    account: jint,
+    kind: jint,
+    amount: jlong,
+    sweep_all: jboolean,
+    core_fee_per_byte: jint,
+) -> jni::sys::jobject {
+    guard(&mut env, ptr::null_mut(), |env| {
+        // Sign checks at the boundary before the unsigned casts; the amount,
+        // kind and rate rules are Rust's.
+        if amount < 0 {
+            throw_sdk_exception(env, 1, "amount must be non-negative");
+            return ptr::null_mut();
+        }
+        if account < 0 {
+            throw_sdk_exception(env, 1, "account must be non-negative");
+            return ptr::null_mut();
+        }
+        if core_fee_per_byte < 0 {
+            throw_sdk_exception(env, 1, "coreFeePerByte must be non-negative");
+            return ptr::null_mut();
+        }
+        let Ok(kind) = u8::try_from(kind) else {
+            throw_sdk_exception(env, 1, "kind must be a byte (0..=255)");
+            return ptr::null_mut();
+        };
+        let Some(wid) = read_id32(env, &wallet_id, "walletId") else {
+            return ptr::null_mut();
+        };
+        let mut plan = platform_wallet_ffi::ShieldedSpendPlanFFI::default();
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_manager_shielded_plan_spend(
+                manager_handle as Handle,
+                wid.as_ptr(),
+                account as u32,
+                kind,
+                amount as u64,
+                sweep_all != JNI_FALSE,
+                core_fee_per_byte as u32,
+                &mut plan,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        shielded_spend_plan_to_java(env, &plan)
+    })
+}
+
+/// Build the Kotlin `ShieldedSpendPlanData` for `plan`: the one place its
+/// constructor descriptor and field order live, shared with the test-only
+/// `shielded_plan_test_hook` so the instrumented suite checks the same
+/// construction a real quote takes. Null, with a Java exception pending,
+/// when the JVM cannot allocate it.
+pub(crate) fn shielded_spend_plan_to_java(
+    env: &mut JNIEnv,
+    plan: &platform_wallet_ffi::ShieldedSpendPlanFFI,
+) -> jni::sys::jobject {
+    let Ok(digest) = env.byte_array_from_slice(&plan.digest) else {
+        return ptr::null_mut();
+    };
+    let digest = JObject::from(digest);
+    match env.new_object(
+        "org/dashfoundation/dashsdk/ffi/ShieldedSpendPlanData",
+        "(IIJJJJJI[B)V",
+        &[
+            JValue::Int(jint::from(plan.kind)),
+            JValue::Int(plan.core_fee_per_byte as jint),
+            JValue::Long(plan.amount as jlong),
+            JValue::Long(plan.recipient_amount as jlong),
+            JValue::Long(plan.fee as jlong),
+            JValue::Long(plan.total_input as jlong),
+            JValue::Long(plan.total_debited as jlong),
+            JValue::Int(plan.note_count as jint),
+            JValue::Object(&digest),
+        ],
+    ) {
+        Ok(obj) => obj.into_raw(),
+        Err(_) => ptr::null_mut(),
+    }
+}
+
 /// Shielded → shielded transfer (Type 16) — bridges
 /// `platform_wallet_manager_shielded_transfer`.
 ///
@@ -1210,6 +1325,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
 /// recipient's note (null / empty = no memo); Rust validates the 32-byte
 /// UTF-8 limit and does the 36-byte on-chain encoding.
 #[no_mangle]
+#[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shieldedTransfer(
     mut env: JNIEnv,
     _class: JClass,
@@ -1222,31 +1338,98 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
     memo_text: JString,
 ) {
     guard(&mut env, (), |env| {
-        // Reject sign errors at the boundary: negatives would otherwise
-        // bit-cast to huge unsigned values (never clamp).
-        if amount <= 0 {
-            throw_sdk_exception(env, 1, "amount must be positive");
-            return;
-        }
-        if account < 0 {
-            throw_sdk_exception(env, 1, "account must be non-negative");
-            return;
-        }
-        let Some(wid) = read_id32(env, &wallet_id, "walletId") else {
-            return;
-        };
-        let Some(recipient) = read_recipient43(env, &recipient_raw43) else {
-            return;
-        };
-        // null / empty memo → null pointer (no memo). The CString owns the
-        // bytes through the blocking FFI call below.
-        let memo = match read_cstring_opt(env, &memo_text, "memoText") {
-            Ok(m) => m,
-            Err(()) => return,
-        };
-        let memo_ptr = memo.as_ref().map_or(ptr::null(), |c| c.as_ptr());
-        let result = unsafe {
-            platform_wallet_ffi::platform_wallet_manager_shielded_transfer(
+        shielded_transfer_bridge(
+            env,
+            manager_handle,
+            &wallet_id,
+            resolver_handle,
+            account,
+            &recipient_raw43,
+            amount,
+            &memo_text,
+            None,
+        )
+    })
+}
+
+/// [`Java_org_dashfoundation_dashsdk_ffi_FundingNative_shieldedTransfer`]
+/// against a plan from `shieldedPlanSpend` — bridges
+/// `platform_wallet_manager_shielded_transfer_with_plan`. `planDigest` is the
+/// plan's 32-byte digest; Rust refuses with `ErrorShieldedPlanChanged` (77),
+/// before anything is reserved, when the notes no longer select it.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shieldedTransferWithPlan(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+    wallet_id: JByteArray,
+    resolver_handle: jlong,
+    account: jint,
+    recipient_raw43: JByteArray,
+    amount: jlong,
+    memo_text: JString,
+    plan_digest: JByteArray,
+) {
+    guard(&mut env, (), |env| {
+        shielded_transfer_bridge(
+            env,
+            manager_handle,
+            &wallet_id,
+            resolver_handle,
+            account,
+            &recipient_raw43,
+            amount,
+            &memo_text,
+            Some(&plan_digest),
+        )
+    })
+}
+
+/// Body of the transfer bridges; `plan_digest` is `Some` for the plan call.
+#[allow(clippy::too_many_arguments)]
+fn shielded_transfer_bridge(
+    env: &mut JNIEnv,
+    manager_handle: jlong,
+    wallet_id: &JByteArray,
+    resolver_handle: jlong,
+    account: jint,
+    recipient_raw43: &JByteArray,
+    amount: jlong,
+    memo_text: &JString,
+    plan_digest: Option<&JByteArray>,
+) {
+    // Reject sign errors at the boundary: negatives would otherwise
+    // bit-cast to huge unsigned values (never clamp).
+    if amount <= 0 {
+        throw_sdk_exception(env, 1, "amount must be positive");
+        return;
+    }
+    if account < 0 {
+        throw_sdk_exception(env, 1, "account must be non-negative");
+        return;
+    }
+    let Some(wid) = read_id32(env, wallet_id, "walletId") else {
+        return;
+    };
+    let Some(recipient) = read_recipient43(env, recipient_raw43) else {
+        return;
+    };
+    let digest = match read_plan_digest(env, plan_digest) {
+        None => None,
+        Some(Some(d)) => Some(d),
+        Some(None) => return,
+    };
+    // null / empty memo → null pointer (no memo). The CString owns the
+    // bytes through the blocking FFI call below.
+    let memo = match read_cstring_opt(env, memo_text, "memoText") {
+        Ok(m) => m,
+        Err(()) => return,
+    };
+    let memo_ptr = memo.as_ref().map_or(ptr::null(), |c| c.as_ptr());
+    let result = unsafe {
+        match digest {
+            None => platform_wallet_ffi::platform_wallet_manager_shielded_transfer(
                 manager_handle as Handle,
                 wid.as_ptr(),
                 resolver_handle as *mut MnemonicResolverHandle,
@@ -1254,10 +1437,22 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
                 recipient.as_ptr(),
                 amount as u64,
                 memo_ptr,
-            )
-        };
-        let _ = take_pwffi_error(env, result);
-    })
+            ),
+            Some(digest) => {
+                platform_wallet_ffi::platform_wallet_manager_shielded_transfer_with_plan(
+                    manager_handle as Handle,
+                    wid.as_ptr(),
+                    resolver_handle as *mut MnemonicResolverHandle,
+                    account as u32,
+                    recipient.as_ptr(),
+                    amount as u64,
+                    memo_ptr,
+                    digest.as_ptr(),
+                )
+            }
+        }
+    };
+    let _ = take_pwffi_error(env, result);
 }
 
 /// Shielded → Platform unshield (Type 17) — bridges
@@ -1281,33 +1476,105 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
     amount: jlong,
 ) {
     guard(&mut env, (), |env| {
-        if amount <= 0 {
-            throw_sdk_exception(env, 1, "amount must be positive");
-            return;
-        }
-        if account < 0 {
-            throw_sdk_exception(env, 1, "account must be non-negative");
-            return;
-        }
-        let Some(wid) = read_id32(env, &wallet_id, "walletId") else {
-            return;
-        };
-        let Some(to_addr) = read_cstring_required(env, &to_platform_address, "toPlatformAddress")
-        else {
-            return;
-        };
-        let result = unsafe {
-            platform_wallet_ffi::platform_wallet_manager_shielded_unshield(
+        shielded_unshield_bridge(
+            env,
+            manager_handle,
+            &wallet_id,
+            resolver_handle,
+            account,
+            &to_platform_address,
+            amount,
+            None,
+        )
+    })
+}
+
+/// [`Java_org_dashfoundation_dashsdk_ffi_FundingNative_shieldedUnshield`]
+/// against a plan — bridges
+/// `platform_wallet_manager_shielded_unshield_with_plan`; `planDigest` as for
+/// the transfer.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shieldedUnshieldWithPlan(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+    wallet_id: JByteArray,
+    resolver_handle: jlong,
+    account: jint,
+    to_platform_address: JString,
+    amount: jlong,
+    plan_digest: JByteArray,
+) {
+    guard(&mut env, (), |env| {
+        shielded_unshield_bridge(
+            env,
+            manager_handle,
+            &wallet_id,
+            resolver_handle,
+            account,
+            &to_platform_address,
+            amount,
+            Some(&plan_digest),
+        )
+    })
+}
+
+/// Body of the unshield bridges; `plan_digest` is `Some` for the plan call.
+#[allow(clippy::too_many_arguments)]
+fn shielded_unshield_bridge(
+    env: &mut JNIEnv,
+    manager_handle: jlong,
+    wallet_id: &JByteArray,
+    resolver_handle: jlong,
+    account: jint,
+    to_platform_address: &JString,
+    amount: jlong,
+    plan_digest: Option<&JByteArray>,
+) {
+    if amount <= 0 {
+        throw_sdk_exception(env, 1, "amount must be positive");
+        return;
+    }
+    if account < 0 {
+        throw_sdk_exception(env, 1, "account must be non-negative");
+        return;
+    }
+    let Some(wid) = read_id32(env, wallet_id, "walletId") else {
+        return;
+    };
+    let Some(to_addr) = read_cstring_required(env, to_platform_address, "toPlatformAddress") else {
+        return;
+    };
+    let digest = match read_plan_digest(env, plan_digest) {
+        None => None,
+        Some(Some(d)) => Some(d),
+        Some(None) => return,
+    };
+    let result = unsafe {
+        match digest {
+            None => platform_wallet_ffi::platform_wallet_manager_shielded_unshield(
                 manager_handle as Handle,
                 wid.as_ptr(),
                 resolver_handle as *mut MnemonicResolverHandle,
                 account as u32,
                 to_addr.as_ptr(),
                 amount as u64,
-            )
-        };
-        let _ = take_pwffi_error(env, result);
-    })
+            ),
+            Some(digest) => {
+                platform_wallet_ffi::platform_wallet_manager_shielded_unshield_with_plan(
+                    manager_handle as Handle,
+                    wid.as_ptr(),
+                    resolver_handle as *mut MnemonicResolverHandle,
+                    account as u32,
+                    to_addr.as_ptr(),
+                    amount as u64,
+                    digest.as_ptr(),
+                )
+            }
+        }
+    };
+    let _ = take_pwffi_error(env, result);
 }
 
 /// Shielded to existing-identity top-up (Type 22), bridging
@@ -1333,32 +1600,106 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
     amount: jlong,
 ) {
     guard(&mut env, (), |env| {
-        if amount <= 0 {
-            throw_sdk_exception(env, 1, "amount must be positive");
-            return;
-        }
-        if account < 0 {
-            throw_sdk_exception(env, 1, "account must be non-negative");
-            return;
-        }
-        let Some(wid) = read_id32(env, &wallet_id, "walletId") else {
-            return;
-        };
-        let Some(ident) = read_id32(env, &identity_id, "identityId") else {
-            return;
-        };
-        let result = unsafe {
-            platform_wallet_ffi::platform_wallet_manager_shielded_identity_top_up_from_pool(
+        shielded_identity_top_up_from_pool_bridge(
+            env,
+            manager_handle,
+            &wallet_id,
+            resolver_handle,
+            account,
+            &identity_id,
+            amount,
+            None,
+        )
+    })
+}
+
+/// [`Java_org_dashfoundation_dashsdk_ffi_FundingNative_shieldedIdentityTopUpFromPool`]
+/// against a plan — bridges
+/// `platform_wallet_manager_shielded_identity_top_up_from_pool_with_plan`;
+/// `planDigest` as for the transfer.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shieldedIdentityTopUpFromPoolWithPlan(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+    wallet_id: JByteArray,
+    resolver_handle: jlong,
+    account: jint,
+    identity_id: JByteArray,
+    amount: jlong,
+    plan_digest: JByteArray,
+) {
+    guard(&mut env, (), |env| {
+        shielded_identity_top_up_from_pool_bridge(
+            env,
+            manager_handle,
+            &wallet_id,
+            resolver_handle,
+            account,
+            &identity_id,
+            amount,
+            Some(&plan_digest),
+        )
+    })
+}
+
+/// Body of the identity top-up bridges; `plan_digest` is `Some` for the plan
+/// call.
+#[allow(clippy::too_many_arguments)]
+fn shielded_identity_top_up_from_pool_bridge(
+    env: &mut JNIEnv,
+    manager_handle: jlong,
+    wallet_id: &JByteArray,
+    resolver_handle: jlong,
+    account: jint,
+    identity_id: &JByteArray,
+    amount: jlong,
+    plan_digest: Option<&JByteArray>,
+) {
+    if amount <= 0 {
+        throw_sdk_exception(env, 1, "amount must be positive");
+        return;
+    }
+    if account < 0 {
+        throw_sdk_exception(env, 1, "account must be non-negative");
+        return;
+    }
+    let Some(wid) = read_id32(env, wallet_id, "walletId") else {
+        return;
+    };
+    let Some(ident) = read_id32(env, identity_id, "identityId") else {
+        return;
+    };
+    let digest = match read_plan_digest(env, plan_digest) {
+        None => None,
+        Some(Some(d)) => Some(d),
+        Some(None) => return,
+    };
+    let result = unsafe {
+        match digest {
+            None => platform_wallet_ffi::platform_wallet_manager_shielded_identity_top_up_from_pool(
                 manager_handle as Handle,
                 wid.as_ptr(),
                 resolver_handle as *mut MnemonicResolverHandle,
                 account as u32,
                 ident.as_ptr(),
                 amount as u64,
-            )
-        };
-        let _ = take_pwffi_error(env, result);
-    })
+            ),
+            Some(digest) => {
+                platform_wallet_ffi::platform_wallet_manager_shielded_identity_top_up_from_pool_with_plan(
+                    manager_handle as Handle,
+                    wid.as_ptr(),
+                    resolver_handle as *mut MnemonicResolverHandle,
+                    account as u32,
+                    ident.as_ptr(),
+                    amount as u64,
+                    digest.as_ptr(),
+                )
+            }
+        }
+    };
+    let _ = take_pwffi_error(env, result);
 }
 
 /// Shielded → Core L1 withdrawal (Type 19) — bridges
@@ -1372,6 +1713,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
 /// 1000:1 rate. `coreFeePerByte` is the L1 fee rate in duffs/byte
 /// (`1` is the dashmate default).
 #[no_mangle]
+#[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shieldedWithdraw(
     mut env: JNIEnv,
     _class: JClass,
@@ -1384,28 +1726,95 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
     core_fee_per_byte: jint,
 ) {
     guard(&mut env, (), |env| {
-        if amount <= 0 {
-            throw_sdk_exception(env, 1, "amount must be positive");
-            return;
-        }
-        if account < 0 {
-            throw_sdk_exception(env, 1, "account must be non-negative");
-            return;
-        }
-        // A zero fee rate would build an unrelayable L1 withdrawal and a
-        // negative one would bit-cast huge — reject both at the boundary.
-        if core_fee_per_byte <= 0 {
-            throw_sdk_exception(env, 1, "coreFeePerByte must be positive");
-            return;
-        }
-        let Some(wid) = read_id32(env, &wallet_id, "walletId") else {
-            return;
-        };
-        let Some(to_addr) = read_cstring_required(env, &to_core_address, "toCoreAddress") else {
-            return;
-        };
-        let result = unsafe {
-            platform_wallet_ffi::platform_wallet_manager_shielded_withdraw(
+        shielded_withdraw_bridge(
+            env,
+            manager_handle,
+            &wallet_id,
+            resolver_handle,
+            account,
+            &to_core_address,
+            amount,
+            core_fee_per_byte,
+            None,
+        )
+    })
+}
+
+/// [`Java_org_dashfoundation_dashsdk_ffi_FundingNative_shieldedWithdraw`]
+/// against a plan — bridges
+/// `platform_wallet_manager_shielded_withdraw_with_plan`; `planDigest` as for
+/// the transfer. `coreFeePerByte` must be the plan's rate, or Rust refuses
+/// with `ErrorShieldedPlanChanged`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shieldedWithdrawWithPlan(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+    wallet_id: JByteArray,
+    resolver_handle: jlong,
+    account: jint,
+    to_core_address: JString,
+    amount: jlong,
+    core_fee_per_byte: jint,
+    plan_digest: JByteArray,
+) {
+    guard(&mut env, (), |env| {
+        shielded_withdraw_bridge(
+            env,
+            manager_handle,
+            &wallet_id,
+            resolver_handle,
+            account,
+            &to_core_address,
+            amount,
+            core_fee_per_byte,
+            Some(&plan_digest),
+        )
+    })
+}
+
+/// Body of the withdraw bridges; `plan_digest` is `Some` for the plan call.
+#[allow(clippy::too_many_arguments)]
+fn shielded_withdraw_bridge(
+    env: &mut JNIEnv,
+    manager_handle: jlong,
+    wallet_id: &JByteArray,
+    resolver_handle: jlong,
+    account: jint,
+    to_core_address: &JString,
+    amount: jlong,
+    core_fee_per_byte: jint,
+    plan_digest: Option<&JByteArray>,
+) {
+    if amount <= 0 {
+        throw_sdk_exception(env, 1, "amount must be positive");
+        return;
+    }
+    if account < 0 {
+        throw_sdk_exception(env, 1, "account must be non-negative");
+        return;
+    }
+    // A zero fee rate would build an unrelayable L1 withdrawal and a
+    // negative one would bit-cast huge — reject both at the boundary.
+    if core_fee_per_byte <= 0 {
+        throw_sdk_exception(env, 1, "coreFeePerByte must be positive");
+        return;
+    }
+    let Some(wid) = read_id32(env, wallet_id, "walletId") else {
+        return;
+    };
+    let Some(to_addr) = read_cstring_required(env, to_core_address, "toCoreAddress") else {
+        return;
+    };
+    let digest = match read_plan_digest(env, plan_digest) {
+        None => None,
+        Some(Some(d)) => Some(d),
+        Some(None) => return,
+    };
+    let result = unsafe {
+        match digest {
+            None => platform_wallet_ffi::platform_wallet_manager_shielded_withdraw(
                 manager_handle as Handle,
                 wid.as_ptr(),
                 resolver_handle as *mut MnemonicResolverHandle,
@@ -1413,10 +1822,22 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
                 to_addr.as_ptr(),
                 amount as u64,
                 core_fee_per_byte as u32,
-            )
-        };
-        let _ = take_pwffi_error(env, result);
-    })
+            ),
+            Some(digest) => {
+                platform_wallet_ffi::platform_wallet_manager_shielded_withdraw_with_plan(
+                    manager_handle as Handle,
+                    wid.as_ptr(),
+                    resolver_handle as *mut MnemonicResolverHandle,
+                    account as u32,
+                    to_addr.as_ptr(),
+                    amount as u64,
+                    core_fee_per_byte as u32,
+                    digest.as_ptr(),
+                )
+            }
+        }
+    };
+    let _ = take_pwffi_error(env, result);
 }
 
 /// Prepare the dedicated shielded account of a wallet-owned identity and
@@ -1695,67 +2116,152 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_sendShi
     memo_text: JString,
 ) {
     guard(&mut env, (), |env| {
-        // A negative value has no unsigned form: never bit-cast it.
-        if amount < 0 {
-            throw_sdk_exception(env, 1, "amount must not be negative");
+        send_shielded_tip_bridge(
+            env,
+            manager_handle,
+            &wallet_id,
+            resolver_handle,
+            &source_identity_id,
+            source_account,
+            &username,
+            &expected_identity_id,
+            &expected_address,
+            &contact_identity_id,
+            amount,
+            &memo_text,
+            None,
+        )
+    })
+}
+
+/// [`Java_org_dashfoundation_dashsdk_ffi_FundingNative_sendShieldedTip`]
+/// against a plan — bridges `platform_wallet_manager_send_shielded_tip_with_plan`.
+/// `planDigest` is the 32-byte digest of a transfer plan of the paying
+/// account from `shieldedPlanSpend`; Rust refuses with
+/// `ErrorShieldedPlanChanged` (77), nothing reserved or sent and the
+/// recipient on file left as it was, when the plan no longer holds. A digest
+/// of another length throws code 1 naming `planDigest`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_sendShieldedTipWithPlan(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+    wallet_id: JByteArray,
+    resolver_handle: jlong,
+    source_identity_id: JByteArray,
+    source_account: jint,
+    username: JString,
+    expected_identity_id: JByteArray,
+    expected_address: JByteArray,
+    contact_identity_id: JByteArray,
+    amount: jlong,
+    memo_text: JString,
+    plan_digest: JByteArray,
+) {
+    guard(&mut env, (), |env| {
+        send_shielded_tip_bridge(
+            env,
+            manager_handle,
+            &wallet_id,
+            resolver_handle,
+            &source_identity_id,
+            source_account,
+            &username,
+            &expected_identity_id,
+            &expected_address,
+            &contact_identity_id,
+            amount,
+            &memo_text,
+            Some(&plan_digest),
+        )
+    })
+}
+
+/// Body of the tip bridges; `plan_digest` is `Some` for the plan call.
+#[allow(clippy::too_many_arguments)]
+fn send_shielded_tip_bridge(
+    env: &mut JNIEnv,
+    manager_handle: jlong,
+    wallet_id: &JByteArray,
+    resolver_handle: jlong,
+    source_identity_id: &JByteArray,
+    source_account: jint,
+    username: &JString,
+    expected_identity_id: &JByteArray,
+    expected_address: &JByteArray,
+    contact_identity_id: &JByteArray,
+    amount: jlong,
+    memo_text: &JString,
+    plan_digest: Option<&JByteArray>,
+) {
+    // A negative value has no unsigned form: never bit-cast it.
+    if amount < 0 {
+        throw_sdk_exception(env, 1, "amount must not be negative");
+        return;
+    }
+    if source_account < 0 {
+        throw_sdk_exception(env, 1, "sourceAccount must not be negative");
+        return;
+    }
+    let Some(wid) = read_id32(env, wallet_id, "walletId") else {
+        return;
+    };
+    // JVM null: pay from `sourceAccount`.
+    let source_identity = if source_identity_id.is_null() {
+        None
+    } else {
+        let Some(id) = read_id32(env, source_identity_id, "sourceIdentityId") else {
             return;
-        }
-        if source_account < 0 {
-            throw_sdk_exception(env, 1, "sourceAccount must not be negative");
-            return;
-        }
-        let Some(wid) = read_id32(env, &wallet_id, "walletId") else {
-            return;
         };
-        // JVM null: pay from `sourceAccount`.
-        let source_identity = if source_identity_id.is_null() {
-            None
-        } else {
-            let Some(id) = read_id32(env, &source_identity_id, "sourceIdentityId") else {
-                return;
-            };
-            Some(id)
-        };
-        let source_identity_ptr = source_identity
-            .as_ref()
-            .map_or(ptr::null(), |id| id.as_ptr());
-        let Some(name) = read_cstring_exact(env, &username, "username") else {
-            return;
-        };
-        let Some(expected_id) = read_id32(env, &expected_identity_id, "expectedIdentityId") else {
+        Some(id)
+    };
+    let source_identity_ptr = source_identity
+        .as_ref()
+        .map_or(ptr::null(), |id| id.as_ptr());
+    let Some(name) = read_cstring_exact(env, username, "username") else {
+        return;
+    };
+    let Some(expected_id) = read_id32(env, expected_identity_id, "expectedIdentityId") else {
+        return;
+    };
+    let Some(expected_addr) = read_fixed_bytes::<43>(env, expected_address, "expectedAddress")
+    else {
+        return;
+    };
+    // JVM null: the user typed the name, no identity is expected.
+    let contact_identity = if contact_identity_id.is_null() {
+        None
+    } else {
+        let Some(id) = read_id32(env, contact_identity_id, "contactIdentityId") else {
             return;
         };
-        let Some(expected_addr) = read_fixed_bytes::<43>(env, &expected_address, "expectedAddress")
-        else {
+        Some(id)
+    };
+    let contact_identity_ptr = contact_identity
+        .as_ref()
+        .map_or(ptr::null(), |id| id.as_ptr());
+    let digest = match read_plan_digest(env, plan_digest) {
+        None => None,
+        Some(Some(d)) => Some(d),
+        Some(None) => return,
+    };
+    // Only JVM null is no memo here. A memo that was supplied crosses
+    // as it is, the empty string included (Rust reads that as no memo),
+    // or is refused: never dropped because it did not read. The CString
+    // owns the bytes through the blocking FFI call below.
+    let memo = if memo_text.is_null() {
+        None
+    } else {
+        let Some(memo) = read_cstring_exact(env, memo_text, "memoText") else {
             return;
         };
-        // JVM null: the user typed the name, no identity is expected.
-        let contact_identity = if contact_identity_id.is_null() {
-            None
-        } else {
-            let Some(id) = read_id32(env, &contact_identity_id, "contactIdentityId") else {
-                return;
-            };
-            Some(id)
-        };
-        let contact_identity_ptr = contact_identity
-            .as_ref()
-            .map_or(ptr::null(), |id| id.as_ptr());
-        // Only JVM null is no memo here. A memo that was supplied crosses
-        // as it is, the empty string included (Rust reads that as no memo),
-        // or is refused: never dropped because it did not read. The CString
-        // owns the bytes through the blocking FFI call below.
-        let memo = if memo_text.is_null() {
-            None
-        } else {
-            let Some(memo) = read_cstring_exact(env, &memo_text, "memoText") else {
-                return;
-            };
-            Some(memo)
-        };
-        let memo_ptr = memo.as_ref().map_or(ptr::null(), |c| c.as_ptr());
-        let result = unsafe {
-            platform_wallet_manager_send_shielded_tip(
+        Some(memo)
+    };
+    let memo_ptr = memo.as_ref().map_or(ptr::null(), |c| c.as_ptr());
+    let result = unsafe {
+        match digest {
+            None => platform_wallet_manager_send_shielded_tip(
                 manager_handle as Handle,
                 wid.as_ptr(),
                 resolver_handle as *mut MnemonicResolverHandle,
@@ -1767,10 +2273,24 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_sendShi
                 contact_identity_ptr,
                 amount as u64,
                 memo_ptr,
-            )
-        };
-        let _ = take_pwffi_error(env, result);
-    })
+            ),
+            Some(digest) => platform_wallet_manager_send_shielded_tip_with_plan(
+                manager_handle as Handle,
+                wid.as_ptr(),
+                resolver_handle as *mut MnemonicResolverHandle,
+                source_identity_ptr,
+                source_account as u32,
+                name.as_ptr(),
+                expected_id.as_ptr(),
+                expected_addr.as_ptr(),
+                contact_identity_ptr,
+                amount as u64,
+                memo_ptr,
+                digest.as_ptr(),
+            ),
+        }
+    };
+    let _ = take_pwffi_error(env, result);
 }
 
 /// The shielded balance of a wallet identity's own account. Bridges

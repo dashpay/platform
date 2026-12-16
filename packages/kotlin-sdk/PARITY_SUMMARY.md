@@ -10,7 +10,7 @@ Capabilities tracked: **65**
 | --- | --- | ---: | ---: | ---: | ---: |
 | Swift | SDK | 44 | 19 | 1 | 1 |
 | Swift | Example app | 8 | 42 | 5 | 10 |
-| Kotlin | SDK | 31 | 23 | 10 | 1 |
+| Kotlin | SDK | 32 | 23 | 9 | 1 |
 | Kotlin | Example app | 7 | 35 | 12 | 11 |
 
 ## Restart coverage
@@ -64,7 +64,7 @@ Capabilities tracked: **65**
 | `persistence.pending_identity_key_repair` | unsupported / unsupported / not_applicable | supported / not-applicable / tested |
 | `errors.signing_key_unavailable_discriminator` | supported / not-applicable / not_applicable | supported / not-applicable / not_applicable |
 | `shielded.core_wallet_drain` | supported / partial / tested | supported / partial / tested |
-| `shielded.spend_plan` | supported / unsupported / not_applicable | unsupported / unsupported / not_applicable |
+| `shielded.spend_plan` | supported / unsupported / not_applicable | supported / unsupported / not_applicable |
 | `network.adaptive_quorum_source` | supported / supported / tested | supported / supported / tested |
 | `contracts.moderation_reads` | supported / supported / not_applicable | supported / supported / not_applicable |
 | `contracts.fee_claim` | supported / partial / not_applicable | unsupported / unsupported / not_applicable |
