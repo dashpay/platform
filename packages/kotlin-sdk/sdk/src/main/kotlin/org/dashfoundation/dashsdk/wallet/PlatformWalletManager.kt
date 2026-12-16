@@ -2997,6 +2997,51 @@ class PlatformWalletManager(
         amount: Long,
         memo: String? = null,
         contactIdentityId: ByteArray? = null,
+    ): Unit = sendShieldedTipBody(
+        walletId, source, username, expectedRecipient, amount, memo, contactIdentityId, plan = null,
+    )
+
+    /**
+     * [sendShieldedTip] against [plan], a [ShieldedSpendKind.Transfer] plan
+     * of the paying account from [shieldedPlanSpend] whose amount and fee the
+     * user confirmed; pass the plan's [ShieldedSpendPlan.amount] as [amount].
+     * Port of Swift's `sendShieldedTip(…, plan:)`
+     * (`PlatformWalletManagerShieldedTips.swift`).
+     *
+     * Rust spends exactly the plan's notes for its fee, or throws
+     * [DashSdkError.PlatformWallet.ShieldedPlanChanged] with nothing reserved
+     * or sent when the plan no longer holds (the notes, the fee or the
+     * network's protocol version moved, or the plan is for another account,
+     * amount or kind): plan again and have the user confirm the new fee.
+     * That refusal leaves the recipient on file for the name as it was.
+     * Every other error is the one [sendShieldedTip] throws for the same
+     * call, and a caller cancelled while the native call runs still gets its
+     * outcome, as there.
+     */
+    suspend fun sendShieldedTip(
+        walletId: ByteArray,
+        source: ShieldedTipSource,
+        username: String,
+        expectedRecipient: ShieldedTipRecipient,
+        amount: Long,
+        memo: String? = null,
+        contactIdentityId: ByteArray? = null,
+        plan: ShieldedSpendPlan,
+    ): Unit = sendShieldedTipBody(
+        walletId, source, username, expectedRecipient, amount, memo, contactIdentityId, plan,
+    )
+
+    /** The send behind both [sendShieldedTip] overloads. */
+    @Suppress("LongParameterList")
+    private suspend fun sendShieldedTipBody(
+        walletId: ByteArray,
+        source: ShieldedTipSource,
+        username: String,
+        expectedRecipient: ShieldedTipRecipient,
+        amount: Long,
+        memo: String?,
+        contactIdentityId: ByteArray?,
+        plan: ShieldedSpendPlan?,
     ): Unit = teardownGate.opReturningCompletedResult {
         // The C call takes the source as a nullable identity id beside an
         // account number that it ignores when the id is present.
@@ -3013,19 +3058,36 @@ class PlatformWalletManager(
             }
         }
         mapNativeErrors {
-            FundingNative.sendShieldedTip(
-                managerHandle,
-                walletId,
-                mnemonicResolver.nativeHandle,
-                sourceIdentityId,
-                sourceAccount,
-                username,
-                expectedRecipient.identityId,
-                expectedRecipient.address,
-                contactIdentityId,
-                amount,
-                memo,
-            )
+            if (plan == null) {
+                FundingNative.sendShieldedTip(
+                    managerHandle,
+                    walletId,
+                    mnemonicResolver.nativeHandle,
+                    sourceIdentityId,
+                    sourceAccount,
+                    username,
+                    expectedRecipient.identityId,
+                    expectedRecipient.address,
+                    contactIdentityId,
+                    amount,
+                    memo,
+                )
+            } else {
+                FundingNative.sendShieldedTipWithPlan(
+                    managerHandle,
+                    walletId,
+                    mnemonicResolver.nativeHandle,
+                    sourceIdentityId,
+                    sourceAccount,
+                    username,
+                    expectedRecipient.identityId,
+                    expectedRecipient.address,
+                    contactIdentityId,
+                    amount,
+                    memo,
+                    plan.nativeDigest,
+                )
+            }
         }
     }
 
