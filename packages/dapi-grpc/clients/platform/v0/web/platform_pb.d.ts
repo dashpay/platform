@@ -8066,6 +8066,11 @@ export class WaitForStateTransitionResultRequest extends jspb.Message {
   getV0(): WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV0 | undefined;
   setV0(value?: WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV0): void;
 
+  hasV1(): boolean;
+  clearV1(): void;
+  getV1(): WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV1 | undefined;
+  setV1(value?: WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV1): void;
+
   getVersionCase(): WaitForStateTransitionResultRequest.VersionCase;
   serializeBinary(): Uint8Array;
   toObject(includeInstance?: boolean): WaitForStateTransitionResultRequest.AsObject;
@@ -8080,6 +8085,7 @@ export class WaitForStateTransitionResultRequest extends jspb.Message {
 export namespace WaitForStateTransitionResultRequest {
   export type AsObject = {
     v0?: WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV0.AsObject,
+    v1?: WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV1.AsObject,
   }
 
   export class WaitForStateTransitionResultRequestV0 extends jspb.Message {
@@ -8116,9 +8122,44 @@ export namespace WaitForStateTransitionResultRequest {
     }
   }
 
+  export class WaitForStateTransitionResultRequestV1 extends jspb.Message {
+    getStateTransitionHash(): Uint8Array | string;
+    getStateTransitionHash_asU8(): Uint8Array;
+    getStateTransitionHash_asB64(): string;
+    setStateTransitionHash(value: Uint8Array | string): void;
+
+    getProve(): boolean;
+    setProve(value: boolean): void;
+
+    getRequestUserBalance(): boolean;
+    setRequestUserBalance(value: boolean): void;
+
+    getProveStateBeforeBlock(): boolean;
+    setProveStateBeforeBlock(value: boolean): void;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): WaitForStateTransitionResultRequestV1.AsObject;
+    static toObject(includeInstance: boolean, msg: WaitForStateTransitionResultRequestV1): WaitForStateTransitionResultRequestV1.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: WaitForStateTransitionResultRequestV1, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): WaitForStateTransitionResultRequestV1;
+    static deserializeBinaryFromReader(message: WaitForStateTransitionResultRequestV1, reader: jspb.BinaryReader): WaitForStateTransitionResultRequestV1;
+  }
+
+  export namespace WaitForStateTransitionResultRequestV1 {
+    export type AsObject = {
+      stateTransitionHash: Uint8Array | string,
+      prove: boolean,
+      requestUserBalance: boolean,
+      proveStateBeforeBlock: boolean,
+    }
+  }
+
   export enum VersionCase {
     VERSION_NOT_SET = 0,
     V0 = 1,
+    V1 = 2,
   }
 }
 
@@ -8127,6 +8168,11 @@ export class WaitForStateTransitionResultResponse extends jspb.Message {
   clearV0(): void;
   getV0(): WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV0 | undefined;
   setV0(value?: WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV0): void;
+
+  hasV1(): boolean;
+  clearV1(): void;
+  getV1(): WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1 | undefined;
+  setV1(value?: WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1): void;
 
   getVersionCase(): WaitForStateTransitionResultResponse.VersionCase;
   serializeBinary(): Uint8Array;
@@ -8142,6 +8188,7 @@ export class WaitForStateTransitionResultResponse extends jspb.Message {
 export namespace WaitForStateTransitionResultResponse {
   export type AsObject = {
     v0?: WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV0.AsObject,
+    v1?: WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.AsObject,
   }
 
   export class SuccessWithOwnerBalance extends jspb.Message {
@@ -8218,6 +8265,96 @@ export namespace WaitForStateTransitionResultResponse {
     }
   }
 
+  export class WaitForStateTransitionResultResponseV1 extends jspb.Message {
+    hasError(): boolean;
+    clearError(): void;
+    getError(): WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.Error | undefined;
+    setError(value?: WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.Error): void;
+
+    hasProof(): boolean;
+    clearProof(): void;
+    getProof(): Proof | undefined;
+    setProof(value?: Proof): void;
+
+    hasSuccessWithOwnerBalance(): boolean;
+    clearSuccessWithOwnerBalance(): void;
+    getSuccessWithOwnerBalance(): WaitForStateTransitionResultResponse.SuccessWithOwnerBalance | undefined;
+    setSuccessWithOwnerBalance(value?: WaitForStateTransitionResultResponse.SuccessWithOwnerBalance): void;
+
+    hasMetadata(): boolean;
+    clearMetadata(): void;
+    getMetadata(): ResponseMetadata | undefined;
+    setMetadata(value?: ResponseMetadata): void;
+
+    hasStateBeforeBlock(): boolean;
+    clearStateBeforeBlock(): void;
+    getStateBeforeBlock(): WaitForStateTransitionResultResponse.StateBeforeBlock | undefined;
+    setStateBeforeBlock(value?: WaitForStateTransitionResultResponse.StateBeforeBlock): void;
+
+    getResultCase(): WaitForStateTransitionResultResponseV1.ResultCase;
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): WaitForStateTransitionResultResponseV1.AsObject;
+    static toObject(includeInstance: boolean, msg: WaitForStateTransitionResultResponseV1): WaitForStateTransitionResultResponseV1.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: WaitForStateTransitionResultResponseV1, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): WaitForStateTransitionResultResponseV1;
+    static deserializeBinaryFromReader(message: WaitForStateTransitionResultResponseV1, reader: jspb.BinaryReader): WaitForStateTransitionResultResponseV1;
+  }
+
+  export namespace WaitForStateTransitionResultResponseV1 {
+    export type AsObject = {
+      error?: WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.Error.AsObject,
+      proof?: Proof.AsObject,
+      successWithOwnerBalance?: WaitForStateTransitionResultResponse.SuccessWithOwnerBalance.AsObject,
+      metadata?: ResponseMetadata.AsObject,
+      stateBeforeBlock?: WaitForStateTransitionResultResponse.StateBeforeBlock.AsObject,
+    }
+
+    export class Error extends jspb.Message {
+      getCode(): number;
+      setCode(value: number): void;
+
+      getMessage(): string;
+      setMessage(value: string): void;
+
+      getData(): Uint8Array | string;
+      getData_asU8(): Uint8Array;
+      getData_asB64(): string;
+      setData(value: Uint8Array | string): void;
+
+      hasItemIndex(): boolean;
+      clearItemIndex(): void;
+      getItemIndex(): number;
+      setItemIndex(value: number): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): Error.AsObject;
+      static toObject(includeInstance: boolean, msg: Error): Error.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: Error, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): Error;
+      static deserializeBinaryFromReader(message: Error, reader: jspb.BinaryReader): Error;
+    }
+
+    export namespace Error {
+      export type AsObject = {
+        code: number,
+        message: string,
+        data: Uint8Array | string,
+        itemIndex: number,
+      }
+    }
+
+    export enum ResultCase {
+      RESULT_NOT_SET = 0,
+      ERROR = 1,
+      PROOF = 2,
+      SUCCESS_WITH_OWNER_BALANCE = 4,
+    }
+  }
+
   export class StateBeforeBlock extends jspb.Message {
     hasProof(): boolean;
     clearProof(): void;
@@ -8249,6 +8386,7 @@ export namespace WaitForStateTransitionResultResponse {
   export enum VersionCase {
     VERSION_NOT_SET = 0,
     V0 = 1,
+    V1 = 2,
   }
 }
 

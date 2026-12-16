@@ -19,7 +19,7 @@ use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::document_type::permissions::{
     ALL_FIELDS, DocumentPermissions, DocumentTypePermissionsGetters, PERMISSIONS, PermissionFields,
-    RULE_WHEN,
+    PermissionRule, RULE_WHEN,
 };
 use js_sys::{Array, Object, Reflect};
 use wasm_bindgen::JsValue;
@@ -133,54 +133,21 @@ fn permissions_to_js(
 ) -> WasmDppResult<Object> {
     let rules = Array::new();
     for (name, rule) in &permissions.rules {
-        let object = Object::new();
-        set_field(&object, "name", &JsValue::from_str(name), name)?;
-
-        let subjects = Array::new();
-        for subject in &rule.subjects {
-            subjects.push(&JsValue::from_str(&subject.to_string()));
-        }
-        set_field(&object, "roles", &subjects, name)?;
-
-        let actions = Array::new();
-        for action in &rule.actions {
-            actions.push(&JsValue::from_str(action.wire_name()));
-        }
-        set_field(&object, "actions", &actions, name)?;
-
-        if let Some(fields) = &rule.fields {
-            let listed = Array::new();
-            match fields {
-                PermissionFields::All => {
-                    listed.push(&JsValue::from_str(ALL_FIELDS));
-                }
-                PermissionFields::Named(named) => {
-                    for field in named {
-                        listed.push(&JsValue::from_str(field));
-                    }
-                }
-            }
-            set_field(&object, "fields", &listed, name)?;
-        }
-
-        if rule.when.is_some() {
-            let declared = declarations
-                .and_then(|declarations| declarations.get_optional_value(name).ok().flatten())
-                .and_then(|declared| declared.get_optional_value(RULE_WHEN).ok().flatten())
-                .ok_or_else(|| {
-                    WasmDppError::generic(format!(
-                        "the condition of the permissions rule '{name}' is missing from the \
-                         document type's schema"
-                    ))
-                })?;
-            set_field(
-                &object,
-                "when",
-                &rule_to_js(declared, "permissions", name)?,
-                name,
-            )?;
-        }
-        rules.push(&object);
+        let declared_when = match rule.when {
+            None => None,
+            Some(_) => Some(
+                declarations
+                    .and_then(|declarations| declarations.get_optional_value(name).ok().flatten())
+                    .and_then(|declared| declared.get_optional_value(RULE_WHEN).ok().flatten())
+                    .ok_or_else(|| {
+                        WasmDppError::generic(format!(
+                            "the condition of the permissions rule '{name}' is missing from the \
+                             document type's schema"
+                        ))
+                    })?,
+            ),
+        };
+        rules.push(&permission_rule_to_js(name, rule, declared_when)?);
     }
 
     let roles = Array::new();
@@ -194,4 +161,53 @@ fn permissions_to_js(
     Reflect::set(&object, &JsValue::from_str("roles"), &roles)
         .map_err(|_| WasmDppError::generic("unable to serialize the permissions roles"))?;
     Ok(object)
+}
+
+/// The rule `name` as a `DocumentPermissionRule`: its subjects, actions and fields as parsed,
+/// and `when` as written (`declared_when`), with integer literals past
+/// `Number.MAX_SAFE_INTEGER` as `bigint`.
+pub(crate) fn permission_rule_to_js(
+    name: &str,
+    rule: &PermissionRule,
+    declared_when: Option<&dpp::platform_value::Value>,
+) -> WasmDppResult<JsValue> {
+    let object = Object::new();
+    set_field(&object, "name", &JsValue::from_str(name), name)?;
+
+    let subjects = Array::new();
+    for subject in &rule.subjects {
+        subjects.push(&JsValue::from_str(&subject.to_string()));
+    }
+    set_field(&object, "roles", &subjects, name)?;
+
+    let actions = Array::new();
+    for action in &rule.actions {
+        actions.push(&JsValue::from_str(action.wire_name()));
+    }
+    set_field(&object, "actions", &actions, name)?;
+
+    if let Some(fields) = &rule.fields {
+        let listed = Array::new();
+        match fields {
+            PermissionFields::All => {
+                listed.push(&JsValue::from_str(ALL_FIELDS));
+            }
+            PermissionFields::Named(named) => {
+                for field in named {
+                    listed.push(&JsValue::from_str(field));
+                }
+            }
+        }
+        set_field(&object, "fields", &listed, name)?;
+    }
+
+    if let Some(declared) = declared_when {
+        set_field(
+            &object,
+            "when",
+            &rule_to_js(declared, "permissions", name)?,
+            name,
+        )?;
+    }
+    Ok(object.into())
 }

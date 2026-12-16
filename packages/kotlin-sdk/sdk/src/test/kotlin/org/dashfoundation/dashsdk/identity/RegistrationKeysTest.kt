@@ -56,6 +56,30 @@ class RegistrationKeysTest {
     }
 
     @Test
+    fun `should register version 16's six keys with their bounds unchanged and add nothing`() {
+        val keyExchange = ContractBounds.SingleContractDocumentType(ByteArray(32) { 0x4B }, "keyExchange")
+        val own = listOf(
+            Triple(KeyType.ML_DSA_65_ECDSA_P384, KeyPurpose.AUTHENTICATION, SecurityLevel.MASTER) to null,
+            Triple(KeyType.ML_DSA_44, KeyPurpose.AUTHENTICATION, SecurityLevel.HIGH) to null,
+            Triple(KeyType.ML_DSA_65, KeyPurpose.AUTHENTICATION, SecurityLevel.CRITICAL) to null,
+            Triple(KeyType.ML_DSA_65, KeyPurpose.TRANSFER, SecurityLevel.CRITICAL) to null,
+            Triple(KeyType.ML_KEM_768_ECDH_P384, KeyPurpose.DECRYPTION, SecurityLevel.MEDIUM) to keyExchange,
+            Triple(KeyType.ML_DSA_65_ECDSA_P384, KeyPurpose.AUTHENTICATION, SecurityLevel.HIGH) to keyExchange,
+        ).mapIndexed { keyId, (role, bounds) ->
+            IdentityPubkey(
+                keyId = keyId,
+                keyType = role.first,
+                purpose = role.second,
+                securityLevel = role.third,
+                pubkeyBytes = ByteArray(64) { keyId.toByte() },
+                contractBounds = bounds,
+            )
+        }
+        val rows = RegistrationKeys.buildRegistrationRows(own)
+        assertEquals(own, rows)
+    }
+
+    @Test
     fun `should place the DashPay pair at the key ids after the own keys`() {
         for (ownCount in listOf(1, 4, 5)) {
             val own = postQuantumAnswer(ownCount)

@@ -26,6 +26,7 @@ mod validate_permissions;
 
 pub use compile_role::compile_role;
 pub(in crate::data_contract) use compile_role::first_rounded_number;
+pub(in crate::data_contract) use try_from_schema::role_naming_refusal;
 #[cfg(test)]
 pub(crate) use try_from_schema::written_back_decoy;
 #[cfg(all(test, feature = "validation"))]
@@ -47,6 +48,9 @@ pub(in crate::data_contract) use try_from_schema::{
 };
 #[cfg(feature = "validation")]
 pub(in crate::data_contract) use validate_permissions::validate_declared_roles;
+pub(in crate::data_contract) use validate_permissions::{
+    changes_hands, role_operand_refusal, writer_reference_leaf_membership,
+};
 pub use validate_permissions::{
     role_source_error, role_where_referenced_side_error, where_referenced_side_unread_error,
     RoleWhereEntry, RoleWhereRefusal,

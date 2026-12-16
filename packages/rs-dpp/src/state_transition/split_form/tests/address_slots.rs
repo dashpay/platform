@@ -67,6 +67,10 @@ fn should_preserve_typed_inactive_errors() {
         unknown.decode(None, &TEST_PLATFORM_V8),
         Err(ProtocolError::PlatformDeserializationError(_))
     ));
+    assert!(matches!(
+        unknown.decode(None, version),
+        Err(ProtocolError::PlatformDeserializationError(_))
+    ));
     let mut version = TEST_PLATFORM_V8;
     version.protocol_version = 13;
     let (_, st) = every_kind_and_generation()

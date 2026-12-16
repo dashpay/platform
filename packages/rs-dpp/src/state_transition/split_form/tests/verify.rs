@@ -586,6 +586,37 @@ fn sign_all(seeds: &[u8]) -> Vec<Vec<u8>> {
 }
 
 #[test]
+fn should_reject_a_non_point_only_when_the_multisig_walk_reaches_it() {
+    let mut script = multisig_script(1, &[0x21, 0x22]);
+    // Keep the compressed prefix and replace the second x coordinate with a non-field value.
+    script[37..69].fill(0xff);
+    let address = p2sh_address(&script);
+    for checks in [1, 2] {
+        assert!(verify_p2sh_entry(
+            SIGNED_PART,
+            &address,
+            &script,
+            checks,
+            &sign_all(&[0x21])
+        ));
+    }
+    let witness = AddressWitness::P2sh {
+        signatures: vec![secp_sign(0x22, SIGNED_PART, 0).into()],
+        redeem_script: script.into(),
+    };
+    let error = verify_slot(
+        SIGNED_PART,
+        &address,
+        &AddressSlot::P2sh { checks: 2 },
+        &witness,
+    )
+    .unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("invalid public key in the redeem script"));
+}
+
+#[test]
 fn should_bound_the_walk_of_a_two_of_three_script_by_its_check_count() {
     let script = multisig_script(2, &[0x21, 0x22, 0x23]);
     let address = p2sh_address(&script);

@@ -65,29 +65,15 @@ struct CreateIdentityView: View {
     @EnvironmentObject var platformState: AppState
 
     // The new identity's own keys (how many, and each key's type, purpose
-    // and security level) are decided by Rust from the network's protocol
-    // version when `submit()` derives them
+    // and security level, and the bounds of the two a protocol version 16
+    // identity holds for key exchanges) are decided by Rust from the
+    // network's protocol version when `submit()` derives them
     // (`prePersistIdentityKeysForRegistration(identityIndex:)`); this view
-    // registers the rows it gets back unchanged, and adds only the optional
-    // DashPay pair after them.
-
-    /// DashPay system contract id (32 bytes), source-of-truth
-    /// `packages/dashpay-contract/src/lib.rs::ID_BYTES`. Mirrored
-    /// here so the contract-bounds payload for the optional
-    /// encryption/decryption keys can be built without a contract
-    /// fetch round-trip. Also matches the registry in
-    /// `AddIdentityKeyView.systemContractsAllowingKeyBounds`.
-    private static let dashpayContractId = Data([
-        162, 161, 180, 172, 111, 239, 34, 234,
-        42, 26, 104, 232, 18, 54, 68, 179,
-        87, 135, 95, 107, 65, 44, 24, 16,
-        146, 129, 193, 70, 231, 178, 113, 188,
-    ])
-
-    /// DashPay document type these keys are bound to — the only
-    /// one in the contract that declares
-    /// `requiresIdentityEncryptionBoundedKey`.
-    private static let dashpayContactRequestDocumentType = "contactRequest"
+    // registers the rows it gets back unchanged. It adds the optional
+    // classical DashPay pair after them only where Rust says the network
+    // takes it: the screen asks first
+    // (`newIdentityTakesClassicalDashPayKeys()`, for the toggle), and the key
+    // set's own answer (`takesClassicalDashPayKeys`) decides at submit.
 
     /// Credits per DASH (1e11) — the divisor used for Platform-side
     /// credit amounts. Duplicated from `PersistentPlatformAddress`
@@ -105,8 +91,8 @@ struct CreateIdentityView: View {
     /// `packages/rs-platform-version/src/version/drive_abci_versions/`
     /// `drive_abci_validation_versions/` (`v8.rs` pre-v13, `v9.rs`
     /// from v13). There is no FFI getter for this set, so it's
-    /// mirrored here, the same precedent as `dashpayContractId`. If the
-    /// versioned set changes on the Rust side, update these constants
+    /// mirrored here. If the versioned set changes on the Rust side,
+    /// update these constants
     /// to match (a submitted denomination not in the on-chain set is
     /// rejected at validation).
     private static let shieldedDenominationsPreV13: [UInt64] = [
@@ -146,19 +132,49 @@ struct CreateIdentityView: View {
     /// identity path.
     private static let duffsPerDash: UInt64 = 100_000_000
 
-    /// Whether the DashPay-keys toggle ACTUALLY applies to the
-    /// active submission, mirroring `dashpayKeysSection`'s
-    /// visibility predicate. The Toggle UI is hidden for resume /
-    /// walletless flows (those paths don't pre-derive at custom
-    /// indices today), so an `@State` `addDashPayKeys = true` value
-    /// would still be true when the user is in those flows. Routing
-    /// every call site through this gate keeps the funding-minimum
-    /// calculation and the actual `makeDashpayKeyPair` invocation
-    /// in lock-step with what the user sees.
-    private var shouldRegisterDashPayKeys: Bool {
+    /// Whether the user chose the classical DashPay pair for the active
+    /// submission: the toggle applies (`dashpayKeysSection`'s visibility
+    /// predicate; resume / walletless flows don't pre-derive at custom
+    /// indices today, so an `@State` `addDashPayKeys = true` value would
+    /// still be true in those flows) and is on. Rust's answer decides
+    /// whether the pair is added at all.
+    private var userChoseDashPayKeys: Bool {
         guard case .wallet = walletSelection else { return false }
         guard fundingSelection != .unusedAssetLock else { return false }
         return addDashPayKeys
+    }
+
+    /// Whether the classical DashPay pair applies to the active submission
+    /// as the screen shows it: the user chose it, and Rust has not answered
+    /// that the network does not take it. Drives the funding-minimum request
+    /// and is what submit starts from; at submit the key set's own answer
+    /// (`takesClassicalDashPayKeys`) decides whether the pair is added.
+    private var shouldRegisterDashPayKeys: Bool {
+        if case .answered(_, takesIt: false) = classicalDashPayKeysNow {
+            return false
+        }
+        return userChoseDashPayKeys
+    }
+
+    /// What Rust's answer on the classical DashPay pair is asked for: the
+    /// selected wallet and the app's network. `nil` without a wallet. A
+    /// change starts a new request.
+    private var classicalDashPayKeysRequest: ClassicalDashPayKeysRequest? {
+        guard case .wallet(let walletId) = walletSelection else { return nil }
+        return ClassicalDashPayKeysRequest(walletId: walletId, network: platformState.currentNetwork)
+    }
+
+    /// Rust's answer on the classical DashPay pair for the current request:
+    /// `classicalDashPayKeys` when it is for this request, `.loading` while
+    /// the answer for an earlier one is still held.
+    private var classicalDashPayKeysNow: ClassicalDashPayKeysState {
+        guard let request = classicalDashPayKeysRequest else { return .notAsked }
+        switch classicalDashPayKeys {
+        case .loading(request), .answered(request, _), .failed(request, _):
+            return classicalDashPayKeys
+        default:
+            return .loading(request)
+        }
     }
 
     /// What the Core-funded amount's minimum is asked for: the wallet, whether
@@ -223,7 +239,8 @@ struct CreateIdentityView: View {
     /// new identity's own keys, both MEDIUM
     /// security, both ECDSA-secp256k1, both bound to the DashPay
     /// system contract's `contactRequest` document type) at
-    /// identity-creation time. Default-on because the rest of the
+    /// identity-creation time, where Rust says the network takes the
+    /// pair (`classicalDashPayKeysNow`). Default-on because the rest of the
     /// app's DashPay flow (contact requests, payments, profile)
     /// needs these keys present before it'll work — without them
     /// the user would have to come back to "Add Identity Key" and
@@ -254,6 +271,11 @@ struct CreateIdentityView: View {
 
     /// Rust's minimum for the Core-funded amount, for `fundingMinimumRequest`.
     @State private var fundingMinimum: FundingMinimumState = .notAsked
+
+    /// Rust's answer on whether a new identity takes the classical DashPay
+    /// pair, for `classicalDashPayKeysRequest`; read through
+    /// `classicalDashPayKeysNow`.
+    @State private var classicalDashPayKeys: ClassicalDashPayKeysState = .notAsked
 
     /// Chosen fixed exit denomination (in credits) for the
     /// `.shieldedBalance` funding path. `nil` until the user picks one
@@ -390,6 +412,38 @@ struct CreateIdentityView: View {
             .task(id: fundingMinimumRequest) {
                 await loadFundingMinimum(for: fundingMinimumRequest)
             }
+            // Asked once per wallet and network, for the DashPay section.
+            .task(id: classicalDashPayKeysRequest) {
+                await loadClassicalDashPayKeys(for: classicalDashPayKeysRequest)
+            }
+        }
+    }
+
+    /// Asks Rust whether a new identity of `request`'s wallet takes the
+    /// classical DashPay pair, for the DashPay section. A request that is no
+    /// longer current when the answer comes changes nothing.
+    private func loadClassicalDashPayKeys(for request: ClassicalDashPayKeysRequest?) async {
+        guard let request else {
+            classicalDashPayKeys = .notAsked
+            return
+        }
+        guard let managedWallet = walletManager.wallet(for: request.walletId) else {
+            classicalDashPayKeys = .failed(request, message: "The selected wallet isn't loaded.")
+            return
+        }
+        classicalDashPayKeys = .loading(request)
+        let outcome: Result<Bool, Error>
+        do {
+            outcome = .success(try await managedWallet.newIdentityTakesClassicalDashPayKeys())
+        } catch {
+            outcome = .failure(error)
+        }
+        guard !Task.isCancelled, classicalDashPayKeysRequest == request else { return }
+        switch outcome {
+        case .success(let takesIt):
+            classicalDashPayKeys = .answered(request, takesIt: takesIt)
+        case .failure(let error):
+            classicalDashPayKeys = .failed(request, message: error.localizedDescription)
         }
     }
 
@@ -979,9 +1033,14 @@ struct CreateIdentityView: View {
     }
 
     /// Toggle for the optional DashPay encryption/decryption key
-    /// pair. Default-on because DashPay is a first-class feature in
-    /// this app and registering the keys after-the-fact requires
-    /// another state transition (Add Identity Key).
+    /// pair, shown where Rust says the network takes it
+    /// (`classicalDashPayKeysNow`). Default-on because DashPay is a
+    /// first-class feature in this app and registering the keys
+    /// after-the-fact requires another state transition (Add Identity
+    /// Key). Where the network does not take the pair (protocol version
+    /// 16 on) there is no toggle, only a note; while Rust has not
+    /// answered, a progress row; when it could not answer, the toggle
+    /// with the error, and the key set decides at Create.
     @ViewBuilder
     private var dashpayKeysSection: some View {
         // Only meaningful for wallet-backed paths — walletless /
@@ -989,16 +1048,58 @@ struct CreateIdentityView: View {
         if case .wallet = walletSelection,
            fundingSelection != .unusedAssetLock {
             Section {
-                Toggle("Register DashPay keys", isOn: $addDashPayKeys)
+                switch classicalDashPayKeysNow {
+                case .answered(_, takesIt: true):
+                    Toggle("Register DashPay keys", isOn: $addDashPayKeys)
+                case .answered(_, takesIt: false):
+                    Text(
+                        "On this network a new identity registers the keys Rust gives it for key exchanges "
+                            + "instead of the classical DashPay encryption and decryption keys, so there is "
+                            + "nothing to choose."
+                    )
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+                    .accessibilityIdentifier("createIdentity.dashpayKeys.notTaken")
+                case .notAsked, .loading:
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text("Checking whether this network takes the DashPay keys")
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                    }
+                    .accessibilityIdentifier("createIdentity.dashpayKeys.checking")
+                case .failed(_, let message):
+                    Toggle("Register DashPay keys", isOn: $addDashPayKeys)
+                    Text(message)
+                        .font(.footnote)
+                        .foregroundColor(.red)
+                        .accessibilityIdentifier("createIdentity.dashpayKeys.error")
+                    Text("The keys Rust derives at Create decide whether the pair is added.")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                }
             } header: {
                 Text("DashPay Support")
             } footer: {
-                Text(
-                    addDashPayKeys
-                    ? "Registers 2 additional keys at registration — one Encryption + one Decryption (both MEDIUM security, ECDSA secp256k1, bound to the DashPay system contract's `contactRequest` document type). Required for sending and accepting friend requests, sending payments to contacts, and DashPay profile flows. \(dashpayKeysCostNote)"
-                    : "The identity will register only its own keys, the set the network's protocol version gives a new identity. You can add DashPay encryption/decryption keys later via Add Identity Key on the identity detail screen, but flows like Add Friend won't work until those keys exist."
-                )
+                if showsDashPayKeysToggle {
+                    Text(
+                        addDashPayKeys
+                        ? "Registers 2 additional keys at registration: one Encryption + one Decryption (both MEDIUM security, ECDSA secp256k1, bound to the DashPay system contract's `contactRequest` document type). Required for sending and accepting friend requests, sending payments to contacts, and DashPay profile flows. \(dashpayKeysCostNote)"
+                        : "The identity will register only its own keys, the set the network's protocol version gives a new identity. You can add DashPay encryption/decryption keys later via Add Identity Key on the identity detail screen, but flows like Add Friend won't work until those keys exist."
+                    )
+                }
             }
+        }
+    }
+
+    /// Whether `dashpayKeysSection` shows the toggle: Rust answered that the
+    /// network takes the pair, or could not answer.
+    private var showsDashPayKeysToggle: Bool {
+        switch classicalDashPayKeysNow {
+        case .answered(_, takesIt: true), .failed:
+            return true
+        case .answered(_, takesIt: false), .notAsked, .loading:
+            return false
         }
     }
 
@@ -1215,7 +1316,11 @@ struct CreateIdentityView: View {
         // are never submitted with another.
         let submittedWallet = walletSelection
         let submittedFunding = fundingSelection
+        // The classical DashPay pair as the screen showed it, and the user's
+        // own choice. The key set's answer below decides whether the pair is
+        // added; only a change of the user's choice voids the keys.
         let registersDashPayKeys = shouldRegisterDashPayKeys
+        let choseDashPayKeys = userChoseDashPayKeys
         let network: Network = platformState.currentNetwork
         // The amount the user approved, read once, before anything is awaited:
         // a minimum Rust gives while the keys are derived can fill a new amount
@@ -1230,18 +1335,23 @@ struct CreateIdentityView: View {
         isCreating = true
         Task { @MainActor in
             var identityPubkeys: [ManagedPlatformWallet.IdentityPubkey]
+            let networkTakesClassicalDashPayKeys: Bool
             do {
                 // One Rust call decides the new identity's keys from the
                 // network's protocol version (how many, and each key's
-                // type, purpose and security level), stores each private
-                // key in the Keychain through the persister callback, and
-                // returns the rows. They are registered unchanged. See
-                // swift-sdk/CLAUDE.md "no mnemonic round-tripping": both the
-                // mnemonic fetch and the per-key Keychain write are
-                // Rust -> Swift callbacks orchestrated by the Rust loop.
-                identityPubkeys = try await managedWallet.prePersistIdentityKeysForRegistration(
+                // type, purpose, security level and bounds), stores each
+                // private key in the Keychain through the persister
+                // callback, and returns the rows with Rust's answer on the
+                // classical DashPay pair at that same version. The rows are
+                // registered unchanged. See swift-sdk/CLAUDE.md "no mnemonic
+                // round-tripping": both the mnemonic fetch and the per-key
+                // Keychain write are Rust -> Swift callbacks orchestrated by
+                // the Rust loop.
+                let keySet = try await managedWallet.prePersistIdentityKeysForRegistration(
                     identityIndex: identityIndex
                 )
+                identityPubkeys = keySet.keys
+                networkTakesClassicalDashPayKeys = keySet.takesClassicalDashPayKeys
             } catch {
                 isCreating = false
                 submitError = .init(
@@ -1264,7 +1374,7 @@ struct CreateIdentityView: View {
                 walletSelection == submittedWallet,
                 fundingSelection == submittedFunding,
                 self.identityIndex == identityIndex,
-                shouldRegisterDashPayKeys == registersDashPayKeys
+                userChoseDashPayKeys == choseDashPayKeys
             else {
                 isCreating = false
                 submitError = .init(
@@ -1287,25 +1397,30 @@ struct CreateIdentityView: View {
                 return
             }
 
-            // Optional DashPay key pair: Encryption then Decryption, at the
-            // two key ids after the new identity's own keys, bound to
-            // DashPay's `contactRequest` document type, MEDIUM security
-            // level, ECDSA-secp256k1. Registered alongside the identity's
-            // own keys when the user has `addDashPayKeys` on (default) so
-            // the post-registration DashPay flow (send contact request,
-            // accept, send payment) is usable without a follow-up Add
-            // Identity Key round.
+            // Optional classical DashPay key pair: Encryption then
+            // Decryption, at the two key ids after the new identity's own
+            // keys, bound to DashPay's `contactRequest` document type,
+            // MEDIUM security level, ECDSA-secp256k1. Added only where the
+            // key set's own answer says the network takes it AND the screen
+            // offered it with `addDashPayKeys` on (default), so the
+            // post-registration DashPay flow (send contact request, accept,
+            // send payment) is usable without a follow-up Add Identity Key
+            // round. Never added where the key set says the network does
+            // not take it, whatever the screen showed: every registration
+            // refuses the pair there.
             //
-            // The Rust pre-persist call above decides only the identity's
-            // own keys. For the encryption / decryption pair we re-use the
-            // same per-slot derivation FFI the manual Add Identity Key flow
-            // uses, build the matching `IdentityPubkey` rows here with
-            // explicit `contractBounds`, and store the private bytes under
-            // the walletId-namespaced keychain account so the trampoline
-            // can find them when DashPay flows ask the new keys to sign.
-            if registersDashPayKeys {
+            // `IdentityRegistrationKeys.makeDashpayKeyPair` re-uses the same
+            // per-slot derivation FFI the manual Add Identity Key flow uses,
+            // builds the matching `IdentityPubkey` rows with explicit
+            // `contractBounds`, and stores the private bytes under the
+            // walletId-namespaced keychain account so the trampoline can
+            // find them when DashPay flows ask the new keys to sign.
+            if IdentityRegistrationKeys.registersClassicalDashPayPair(
+                networkTakesIt: networkTakesClassicalDashPayKeys,
+                userChoseIt: registersDashPayKeys
+            ) {
                 do {
-                    identityPubkeys.append(contentsOf: try makeDashpayKeyPair(
+                    identityPubkeys.append(contentsOf: try IdentityRegistrationKeys.makeDashpayKeyPair(
                         managedWallet: managedWallet,
                         walletId: walletId,
                         identityIndex: identityIndex,
@@ -2032,112 +2147,6 @@ struct CreateIdentityView: View {
         return nil
     }
 
-    /// Derive + Keychain-persist the DashPay encryption/decryption
-    /// key pair (kid `firstKeyId` = ENCRYPTION, kid `firstKeyId+1` =
-    /// DECRYPTION), build the matching `IdentityPubkey` rows with
-    /// contract bounds pointing at the DashPay system contract's
-    /// `contactRequest` document type, and return both. Throws on
-    /// any derivation / keychain-write failure so the caller can
-    /// surface the error inline and bail out of the registration.
-    ///
-    /// Conceptually this is the per-key body that
-    /// `prePersistIdentityKeysForRegistration` would emit if Rust
-    /// owned the DashPay-purpose policy too. It stays Swift-side
-    /// because that Rust call decides only the new identity's own
-    /// keys.
-    private func makeDashpayKeyPair(
-        managedWallet: ManagedPlatformWallet,
-        walletId: Data,
-        identityIndex: UInt32,
-        firstKeyId: UInt32,
-        network: Network
-    ) throws -> [ManagedPlatformWallet.IdentityPubkey] {
-        let purposes: [(keyId: UInt32, purpose: KeyPurpose)] = [
-            (firstKeyId, .encryption),
-            (firstKeyId + 1, .decryption),
-        ]
-        let bounds: ManagedPlatformWallet.ContractBounds = .singleContractDocumentType(
-            id: Self.dashpayContractId,
-            documentTypeName: Self.dashpayContactRequestDocumentType
-        )
-        let walletIdHex = walletId.toHexString()
-        let identityIdPlaceholder = ""  // overwritten by persister callback
-                                        // when the identity actually
-                                        // lands on-chain; the metadata
-                                        // we write here only needs to
-                                        // satisfy the keychain
-                                        // round-trip lookup by pubkey
-                                        // hex.
-
-        var rows: [ManagedPlatformWallet.IdentityPubkey] = []
-        rows.reserveCapacity(purposes.count)
-
-        for (keyId, purpose) in purposes {
-            let preview = try managedWallet.deriveIdentityAuthKeyAtSlot(
-                identityIndex: identityIndex,
-                keyId: keyId,
-                network: network
-            )
-
-            // Defence against derivation drift / FFI marshalling
-            // bugs — mirrors `AddIdentityKeyView.submit`'s cross-
-            // check. A mismatched DashPay key lands on Platform as
-            // a key the trampoline can't sign with and surfaces as
-            // an opaque "encrypted xpub" failure on the first
-            // contact-request flow, which is much harder to debug
-            // after the fact than failing fast here.
-            guard
-                KeyValidation.validatePrivateKeyForPublicKey(
-                    privateKeyHex: preview.privateKeyData.toHexString(),
-                    publicKeyHex: preview.publicKeyHex,
-                    keyType: .ecdsaSecp256k1,
-                    network: network
-                )
-            else {
-                throw PlatformWalletError.walletOperation(
-                    "Derived DashPay key (kid \(keyId), purpose \(purpose.name)) didn't match its public key — refusing to persist"
-                )
-            }
-
-            let pubKeyHashHex = SwiftDashSDK.KeychainManager.computePublicKeyHashHex(
-                preview.publicKeyData
-            )
-            let metadata = IdentityPrivateKeyMetadata(
-                identityId: identityIdPlaceholder,
-                keyId: keyId,
-                walletId: walletIdHex,
-                identityIndex: identityIndex,
-                keyIndex: keyId,
-                derivationPath: preview.derivationPath,
-                publicKey: preview.publicKeyHex,
-                publicKeyHash: pubKeyHashHex,
-                keyType: KeyType.ecdsaSecp256k1.rawValue,
-                purpose: purpose.rawValue,
-                securityLevel: SecurityLevel.medium.rawValue
-            )
-            guard KeychainManager.shared.storeIdentityPrivateKey(
-                preview.privateKeyData,
-                derivationPath: preview.derivationPath,
-                metadata: metadata
-            ) != nil else {
-                throw PlatformWalletError.walletOperation(
-                    "Could not persist DashPay key (kid \(keyId), purpose \(purpose.name)) to Keychain"
-                )
-            }
-            rows.append(
-                ManagedPlatformWallet.IdentityPubkey(
-                    keyId: keyId,
-                    keyType: .ecdsaSecp256k1,
-                    purpose: purpose,
-                    securityLevel: .medium,
-                    pubkeyBytes: preview.publicKeyData,
-                    contractBounds: bounds
-                )
-            )
-        }
-        return rows
-    }
-
     /// Spendable balance (duffs) for a Core / CoinJoin account.
     /// Reads live FFI-backed balance from the platform-wallet manager
     /// (the SwiftData per-account `balanceConfirmed` scalar isn't
@@ -2517,6 +2526,27 @@ private enum FundingMinimumState: Equatable {
     case loaded(FundingMinimumRequest, minimumDuffs: UInt64, minimumCredits: UInt64)
     /// Rust could not give the minimum; `message` says why.
     case failed(FundingMinimumRequest, message: String)
+}
+
+/// What Rust's answer on the classical DashPay pair is asked for: the wallet
+/// whose network decides it, and the app's network.
+private struct ClassicalDashPayKeysRequest: Equatable {
+    let walletId: Data
+    let network: Network
+}
+
+/// Rust's answer on whether a new identity takes the classical DashPay pair,
+/// for one request.
+private enum ClassicalDashPayKeysState: Equatable {
+    /// No wallet is selected.
+    case notAsked
+    /// Rust has not answered yet.
+    case loading(ClassicalDashPayKeysRequest)
+    /// Rust's answer: `true` where the network takes the pair, `false` where
+    /// it does not (protocol version 16 on).
+    case answered(ClassicalDashPayKeysRequest, takesIt: Bool)
+    /// Rust could not answer; `message` says why.
+    case failed(ClassicalDashPayKeysRequest, message: String)
 }
 
 /// Wrapper so SwiftUI's `.alert(item:)` can render a fresh alert each
