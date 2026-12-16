@@ -91,6 +91,7 @@ async fn unshield_at(
 
 #[tokio::test]
 async fn should_refuse_an_unshield_to_a_deprecated_address_before_reserving_notes() {
+    let latest = PlatformVersion::latest().protocol_version;
     for address in [
         PlatformAddress::P2pkh([9; 20]),
         PlatformAddress::P2sh([9; 20]),
@@ -98,7 +99,7 @@ async fn should_refuse_an_unshield_to_a_deprecated_address_before_reserving_note
         // No note to select: a refusal made after the selection would name the missing funds.
         let store = store_with(&[]).await;
 
-        let refused = unshield_at(16, &store, &address).await;
+        let refused = unshield_at(latest, &store, &address).await;
 
         assert_eq!(deprecated_address(&refused), Some(&address), "{refused:?}");
         assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
@@ -107,10 +108,11 @@ async fn should_refuse_an_unshield_to_a_deprecated_address_before_reserving_note
 
 #[tokio::test]
 async fn should_let_an_unshield_past_the_address_check_to_a_type_its_version_credits() {
+    let latest = PlatformVersion::latest().protocol_version;
     for (version, address) in [
         (15, PlatformAddress::P2pkh([9; 20])),
         (15, PlatformAddress::P2sh([9; 20])),
-        (16, PlatformAddress::P2pqkh([9; 32])),
+        (latest, PlatformAddress::P2pqkh([9; 32])),
     ] {
         let store = store_with(&[]).await;
 
