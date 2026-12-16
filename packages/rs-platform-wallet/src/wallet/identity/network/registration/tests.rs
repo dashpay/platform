@@ -53,6 +53,7 @@ async fn should_consume_the_asset_lock_when_the_accepted_identity_cannot_be_stor
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
                 operation_id: None,
                 out_point,
                 transaction,

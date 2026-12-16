@@ -1132,6 +1132,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             status: AssetLockStatus::Built,
             proof: None,
             shielded_recipient,
+            identity_recipient: None,
         };
         if let Some(operation) = operation {
             operation.retain_checkpoint(tracked.clone());

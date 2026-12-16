@@ -35,8 +35,14 @@ impl<'a> InFlight<'a> {
         }
     }
 
+    /// Record the backend's answer, `failure` being how its write of what
+    /// it took from the buffer failed, if it did: a failure is counted, and
+    /// counted as lost too when it is for good and the backend buffers. A
+    /// failure raised after the buffer was committed
+    /// ([`PersistenceError::left_buffer_committed`]) took nothing from it and
+    /// is recorded as a flush that succeeded.
     fn record(&mut self, failure: Option<&PersistenceError>) {
-        if let Some(error) = failure {
+        if let Some(error) = failure.filter(|error| !error.left_buffer_committed()) {
             self.ledger
                 .record_failure(self.buffers && !error.is_transient());
         }

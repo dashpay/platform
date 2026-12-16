@@ -463,7 +463,10 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::AssetLockAlreadyConsumed(..)
         | E::AssetLockFundingMismatch { .. }
         | E::AssetLockInputConflict { .. }
-        | E::AssetLockTooManyInputs { .. } => true,
+        | E::AssetLockTooManyInputs { .. }
+        | E::AssetLockRecipientUnknown(..)
+        | E::AssetLockConsumptionUnknown(..)
+        | E::AssetLockAbandonedBeforeSend { .. } => true,
         E::DocumentEraseBusy
         | E::WalletCreation(..)
         | E::PersisterLoad(..)
@@ -518,6 +521,8 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::AssetLockFeeAboveCeiling { .. }
         | E::AssetLockFundsAwaitingFinality { .. }
         | E::AssetLockRecipientMismatch { .. }
+        | E::AssetLockIdentityRecipientMismatch { .. }
+        | E::AssetLockIdentityNotLoaded { .. }
         | E::PaymentAlreadyDispatched { .. }
         | E::RefusedBeforeDispatch { .. }
         | E::Sdk(..)

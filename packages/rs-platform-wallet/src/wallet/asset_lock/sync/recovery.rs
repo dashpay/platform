@@ -137,6 +137,11 @@ impl AssetLockCatchUpReport {
             | PlatformWalletError::AssetLockFeeAboveCeiling { .. }
             | PlatformWalletError::AssetLockFundsAwaitingFinality { .. }
             | PlatformWalletError::AssetLockRecipientMismatch { .. }
+            | PlatformWalletError::AssetLockAbandonedBeforeSend { .. }
+            | PlatformWalletError::AssetLockIdentityRecipientMismatch { .. }
+            | PlatformWalletError::AssetLockRecipientUnknown(..)
+            | PlatformWalletError::AssetLockConsumptionUnknown(..)
+            | PlatformWalletError::AssetLockIdentityNotLoaded { .. }
             | PlatformWalletError::PaymentAlreadyDispatched { .. }
             | PlatformWalletError::RefusedBeforeDispatch { .. }
             | PlatformWalletError::Sdk(..)
@@ -317,6 +322,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 amount,
                 status,
                 proof,
+                identity_recipient: None,
             };
             let mut cs = AssetLockChangeSet::default();
             cs.asset_locks.insert(out_point, (&lock).into());

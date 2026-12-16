@@ -224,6 +224,7 @@ async fn built_resume_rebroadcasts_original_and_typed_failures_do_not_broadcast(
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
                 operation_id: None,
                 shielded_recipient: None,
                 out_point,
@@ -324,6 +325,7 @@ async fn resume_built_lock_with(
         wm.info_mut(&wallet_id).tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
                 operation_id: None,
                 shielded_recipient: None,
                 out_point,
@@ -463,6 +465,7 @@ async fn topup_credit_output_path_rederives_after_restart() {
         PlatformWalletInfo::fixture(ManagedWalletInfo::from_wallet(&restored_wallet, 0));
     let out_point = OutPoint::new(tx.txid(), 0);
     let lock = TrackedAssetLock {
+        identity_recipient: None,
         operation_id: None,
         shielded_recipient: None,
         out_point,
@@ -683,6 +686,7 @@ impl ConflictFixture {
         info.tracked_asset_locks.insert(
             self.out_point,
             TrackedAssetLock {
+                identity_recipient: None,
                 operation_id: None,
                 shielded_recipient: None,
                 out_point: self.out_point,
@@ -1667,6 +1671,7 @@ async fn tracked_lock_with(
         wm.info_mut(&wallet_id).tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
                 operation_id: None,
                 shielded_recipient: None,
                 out_point,
@@ -2264,6 +2269,7 @@ async fn definite_rejection_on_a_broadcast_lock_yields_the_local_proof() {
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
                 operation_id: None,
                 shielded_recipient: None,
                 out_point,
@@ -2346,6 +2352,7 @@ async fn definite_rejection_on_a_built_lock_yields_the_local_proof() {
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
                 operation_id: None,
                 shielded_recipient: None,
                 out_point,
@@ -2677,6 +2684,7 @@ async fn offline_broadcast_resume_refreshes_finality_before_reporting_a_conflict
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
                 operation_id: None,
                 shielded_recipient: None,
                 out_point,
@@ -2758,6 +2766,7 @@ async fn offline_broadcast_resume_preserves_wallet_removal_during_refresh() {
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
                 operation_id: None,
                 shielded_recipient: None,
                 out_point,
@@ -2946,6 +2955,7 @@ async fn locally_final_resume_over_a_down_transport(
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
                 operation_id: None,
                 shielded_recipient: None,
                 out_point,
@@ -3058,6 +3068,7 @@ async fn finality_landing_in_the_transport_wait_completes_the_resume(status: Ass
         wm.info_mut(&wallet_id).tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
                 operation_id: None,
                 shielded_recipient: None,
                 out_point,
@@ -3198,6 +3209,7 @@ impl SmallCoinRow {
             wm.info_mut(&wallet_id).tracked_asset_locks.insert(
                 out_point,
                 TrackedAssetLock {
+                    identity_recipient: None,
                     operation_id: None,
                     out_point,
                     transaction: transaction.clone(),

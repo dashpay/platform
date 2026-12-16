@@ -481,6 +481,7 @@ impl PlatformWalletPersistence for CapturingPersistence {
                         .insert(
                             entry.out_point,
                             TrackedAssetLock {
+                                identity_recipient: None,
                                 operation_id: entry.operation_id,
                                 out_point: entry.out_point,
                                 transaction: entry.transaction.clone(),

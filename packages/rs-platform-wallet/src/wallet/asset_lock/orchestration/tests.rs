@@ -463,6 +463,7 @@ impl TrackedLockContext {
             .insert(
                 out_point,
                 TrackedAssetLock {
+                    identity_recipient: None,
                     operation_id: None,
                     shielded_recipient: None,
                     out_point,
@@ -717,6 +718,7 @@ async fn instant_reconciliation_context_with(
         wm.info_mut(&wallet_id).tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
                 operation_id: None,
                 shielded_recipient: None,
                 out_point,

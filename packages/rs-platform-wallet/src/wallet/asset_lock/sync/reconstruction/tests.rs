@@ -169,6 +169,7 @@ async fn live_tracked_lock_is_not_overwritten() {
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
                 operation_id: None,
                 shielded_recipient: None,
                 out_point,
@@ -342,6 +343,7 @@ async fn enrichment_leaves_built_and_consumed_entries_alone() {
             info.tracked_asset_locks.insert(
                 out_point,
                 TrackedAssetLock {
+                    identity_recipient: None,
                     operation_id: None,
                     shielded_recipient: None,
                     out_point,

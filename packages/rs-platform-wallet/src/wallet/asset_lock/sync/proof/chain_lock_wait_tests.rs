@@ -279,6 +279,7 @@ async fn ctx_with_persister(
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
                 operation_id: None,
                 shielded_recipient: None,
                 out_point,
@@ -368,6 +369,7 @@ async fn ok_ctx(
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
                 operation_id: None,
                 shielded_recipient: None,
                 out_point,
