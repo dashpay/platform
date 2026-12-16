@@ -589,7 +589,7 @@ fn funding_minimum_with_dashpay_keys(
 
 /// The protocol version the network runs as of this call (`Sdk::network_protocol_version_now`),
 /// refused as made before anything was dispatched when it cannot be proved.
-async fn network_protocol_version_now(sdk: &Sdk) -> Result<u32, PlatformWalletError> {
+pub(crate) async fn network_protocol_version_now(sdk: &Sdk) -> Result<u32, PlatformWalletError> {
     sdk.network_protocol_version_now()
         .await
         .map_err(|e| PlatformWalletError::Sdk(e).before_dispatch())
