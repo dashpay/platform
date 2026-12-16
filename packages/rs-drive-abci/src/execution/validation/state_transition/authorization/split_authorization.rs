@@ -36,7 +36,7 @@ impl StateTransitionAuthorization for SplitStateTransitionAuthorization<'_> {}
 impl SplitStateTransitionAuthorization<'_> {
     /// Rebuild the signed part because a caller can change decoded fields, including
     /// proofs, after decoding. Each slot also checks the input supplied by execution.
-    fn try_bound_input(
+    pub(super) fn try_bound_input(
         &self,
         platform_version: &PlatformVersion,
     ) -> Result<Option<ExecutionInput>, ProtocolError> {
@@ -51,11 +51,6 @@ impl SplitStateTransitionAuthorization<'_> {
         }
     }
 
-    /// Standalone bundle authorization treats any binding failure as an invalid bundle.
-    pub(super) fn bound_input(&self, platform_version: &PlatformVersion) -> Option<ExecutionInput> {
-        self.try_bound_input(platform_version).ok().flatten()
-    }
-
     /// A stripped batch cannot reproduce the proof hashes in the signed part. Compare
     /// the normalized bytes instead, including document values such as NaN.
     pub(super) fn binds_transition(
@@ -67,6 +62,10 @@ impl SplitStateTransitionAuthorization<'_> {
             return Ok(false);
         };
         let expected = input.state_transition();
+        // Re-encoding the cleared proof would declare a different proof hash.
+        if matches!(expected, StateTransition::ShieldFromIdentity(_)) {
+            return Ok(expected == transition);
+        }
         if input.has_split_batch_bundles() {
             return Ok(matches!(transition, StateTransition::Batch(_))
                 && expected.serialize_to_bytes().is_ok_and(|bytes| {

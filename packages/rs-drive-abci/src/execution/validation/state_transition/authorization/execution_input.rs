@@ -188,7 +188,8 @@ impl ExecutionInput {
         match &mut state_transition {
             StateTransition::IdentityCreate(_)
             | StateTransition::IdentityTopUp(_)
-            | StateTransition::AddressFundingFromAssetLock(_) => {
+            | StateTransition::AddressFundingFromAssetLock(_)
+            | StateTransition::ShieldFromAssetLock(_) => {
                 signable_bytes_hash = Some(Bytes32::new(hash_double(&split.signed_part)));
                 if let StateTransition::IdentityCreate(create) = &mut state_transition {
                     remove_proofs_of_possession(create.public_keys_mut());
@@ -206,6 +207,7 @@ impl ExecutionInput {
             | StateTransition::IdentityCreditTransfer(_)
             | StateTransition::MasternodeVote(_)
             | StateTransition::IdentityCreditTransferToAddresses(_)
+            | StateTransition::ShieldFromIdentity(_)
             | StateTransition::IdentityKeyLimitsUpdate(_)
             | StateTransition::ContractUserModeration(_)
             | StateTransition::ContractFeeClaim(_) => {
@@ -227,10 +229,8 @@ impl ExecutionInput {
             }
             StateTransition::IdentityTopUpFromAddresses(_)
             | StateTransition::AddressFundsTransfer(_)
-            | StateTransition::AddressCreditWithdrawal(_) => {}
-            StateTransition::Shield(_)
-            | StateTransition::ShieldFromAssetLock(_)
-            | StateTransition::ShieldFromIdentity(_) => return Err(unsupported().into()),
+            | StateTransition::AddressCreditWithdrawal(_)
+            | StateTransition::Shield(_) => {}
         }
         let address_input_declarations: Vec<_> = split
             .address_slots()

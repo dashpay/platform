@@ -69,7 +69,11 @@ fn decoded_pair(mut raw: RawStateTransition) -> (SplitStateTransitionV0, SplitSt
     (complete, pruned)
 }
 
-fn script_input(addresses: &Addresses, address: PlatformAddress, checks: u8) -> AddressInput<()> {
+pub(super) fn script_input(
+    addresses: &Addresses,
+    address: PlatformAddress,
+    checks: u8,
+) -> AddressInput<()> {
     let PlatformAddress::P2sh(hash) = address else {
         panic!()
     };
