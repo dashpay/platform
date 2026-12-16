@@ -133,6 +133,7 @@ pub const DRIVE_ABCI_METHOD_VERSIONS_V9: DriveAbciMethodVersions = DriveAbciMeth
         evaluate_emergency_switches: None,
     },
     state_transition_processing: DriveAbciStateTransitionProcessingMethodVersions {
+        process_multi_item_batch: None,
         execute_event: 0,
         // Unchanged: the outer processing loop did not change at v13, so it stays at v0. Only the
         // `process_validation_result` helper it dispatches to changed (below).

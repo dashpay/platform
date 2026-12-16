@@ -74,5 +74,7 @@ pub const SYSTEM_LIMITS_V6: SystemLimits = SystemLimits {
     max_private_document_entry_size: Some(16_384), // changed: a private document type's entries take at most 16,384 bytes, four times protocol version 15's 4096
     max_private_document_buckets: Some(256), // changed: a private document type holds its entries in up to 256 buckets
     max_private_document_stores_per_contract: Some(1024), // changed: the private types of one contract hold at most 1024 stores together
+    max_transitions_in_documents_batch: 1,
+    max_paid_rewinds_per_block: Some(4),
     ..SYSTEM_LIMITS_V5
 };

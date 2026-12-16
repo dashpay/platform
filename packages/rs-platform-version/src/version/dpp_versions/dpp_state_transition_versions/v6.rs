@@ -1,7 +1,10 @@
 use crate::version::dpp_versions::dpp_state_transition_versions::v5::STATE_TRANSITION_VERSIONS_V5;
-use crate::version::dpp_versions::dpp_state_transition_versions::DPPStateTransitionVersions;
+use crate::version::dpp_versions::dpp_state_transition_versions::{
+    DPPStateTransitionVersions, DocumentTransitionVersions,
+    DocumentsBatchTransitionValidationVersions, DocumentsBatchTransitionVersions,
+};
 
-/// Protocol version 16. Identical to [`super::v5::STATE_TRANSITION_VERSIONS_V5`] except that a
+/// Protocol version 16 checks multi-item batch content in generation 1. In addition, a
 /// state transition may no longer credit a `P2pkh` or a `P2sh` platform address, the two types
 /// spent with an ECDSA signature: an output, a change output, a recipient, the output of an
 /// unshield, the surplus of an asset lock or the address credited when a shielded identity
@@ -9,5 +12,16 @@ use crate::version::dpp_versions::dpp_state_transition_versions::DPPStateTransit
 /// post-quantum address.
 pub const STATE_TRANSITION_VERSIONS_V6: DPPStateTransitionVersions = DPPStateTransitionVersions {
     deprecated_output_address_types: Some(0), // changed: P2pkh and P2sh may not be credited
+    documents: DocumentTransitionVersions {
+        documents_batch_transition: DocumentsBatchTransitionVersions {
+            validation: DocumentsBatchTransitionValidationVersions {
+                validate_base_structure: 1,
+                ..STATE_TRANSITION_VERSIONS_V5
+                    .documents
+                    .documents_batch_transition
+                    .validation
+            },
+        },
+    },
     ..STATE_TRANSITION_VERSIONS_V5
 };

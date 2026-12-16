@@ -429,6 +429,20 @@ impl DocumentPermissionErrorCodeWasm {
     }
 }
 
+/// Structural failures specific to multi-item batches.
+#[wasm_bindgen(js_name = "MultiItemBatchErrorCode")]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum MultiItemBatchErrorCodeWasm {
+    /// Contract nonces must increase in wire order across documents and tokens.
+    NonIncreasingNonce = 10429,
+    /// At most one item can carry a shielded bundle.
+    MultipleShieldedBundles = 10430,
+    /// History erasure must be submitted alone.
+    DocumentErase = 10431,
+    /// A mint must name its recipient.
+    MintMissingRecipient = 10432,
+}
+
 /// Paid failures specific to claims into a token pool.
 #[wasm_bindgen(js_name = "TokenClaimToPoolErrorCode")]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -513,6 +527,20 @@ impl ConsensusErrorWasm {
         DocumentGeneratedFromErrorCodeWasm::from_code(self.0.code())
     }
 
+    /// The batch structure error, or undefined for an unrelated consensus error.
+    #[wasm_bindgen(getter = "multiItemBatchErrorCode")]
+    pub fn multi_item_batch_error_code(&self) -> Option<MultiItemBatchErrorCodeWasm> {
+        let code = self.0.code();
+        [
+            MultiItemBatchErrorCodeWasm::NonIncreasingNonce,
+            MultiItemBatchErrorCodeWasm::MultipleShieldedBundles,
+            MultiItemBatchErrorCodeWasm::DocumentErase,
+            MultiItemBatchErrorCodeWasm::MintMissingRecipient,
+        ]
+        .into_iter()
+        .find(|kind| *kind as u32 == code)
+    }
+
     /// The claim error, or undefined for an unrelated consensus error.
     #[wasm_bindgen(getter = "tokenClaimToPoolErrorCode")]
     pub fn token_claim_to_pool_error_code(&self) -> Option<TokenClaimToPoolErrorCodeWasm> {
@@ -540,7 +568,11 @@ impl_wasm_type_info!(ConsensusErrorWasm, ConsensusError);
 mod tests {
     use super::*;
     use dpp::consensus::basic::BasicError;
-    use dpp::consensus::basic::document::DocumentReferencePreimageInvalidError;
+    use dpp::consensus::basic::document::{
+        BatchDocumentEraseError, BatchMintMissingRecipientError,
+        DocumentReferencePreimageInvalidError, MultipleBatchShieldedBundlesError,
+        NonIncreasingBatchNonceError,
+    };
     use dpp::consensus::state::document::referenced_contract_requirement_not_met_error::ReferencedContractRequirementNotMetError;
     use dpp::consensus::state::document::referenced_document_list_invalid_error::ReferencedDocumentListInvalidError;
     use dpp::consensus::state::document::referenced_document_lookup_invalid_error::ReferencedDocumentLookupInvalidError;
@@ -599,6 +631,38 @@ mod tests {
         );
         // A neighbouring code is not claimed.
         assert_eq!(DocumentImmutabilityErrorCodeWasm::from_code(40127), None);
+    }
+
+    #[test]
+    fn should_mirror_multi_item_batch_codes() {
+        let errors: [(ConsensusError, MultiItemBatchErrorCodeWasm); 4] = [
+            (
+                NonIncreasingBatchNonceError::new(1).into(),
+                MultiItemBatchErrorCodeWasm::NonIncreasingNonce,
+            ),
+            (
+                MultipleBatchShieldedBundlesError::new(1).into(),
+                MultiItemBatchErrorCodeWasm::MultipleShieldedBundles,
+            ),
+            (
+                BatchDocumentEraseError::new(1).into(),
+                MultiItemBatchErrorCodeWasm::DocumentErase,
+            ),
+            (
+                BatchMintMissingRecipientError::new(1).into(),
+                MultiItemBatchErrorCodeWasm::MintMissingRecipient,
+            ),
+        ];
+        for (error, expected) in errors {
+            assert_eq!(
+                ConsensusErrorWasm(error).multi_item_batch_error_code(),
+                Some(expected)
+            );
+        }
+        assert_eq!(
+            ConsensusErrorWasm(ConsensusError::DefaultError).multi_item_batch_error_code(),
+            None
+        );
     }
 
     #[test]

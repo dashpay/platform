@@ -66,6 +66,7 @@ use crate::rpc::core::CoreRPCLike;
 
 use crate::execution::validation::state_transition::batch::advanced_structure::v0::DocumentsBatchStateTransitionStructureValidationV0;
 use crate::execution::validation::state_transition::batch::identity_contract_nonce::v0::DocumentsBatchStateTransitionIdentityContractNonceV0;
+use crate::execution::validation::state_transition::batch::identity_contract_nonce::v1::DocumentsBatchStateTransitionIdentityContractNonceV1;
 use crate::execution::validation::state_transition::batch::state::v0::DocumentsBatchStateTransitionStateValidationV0;
 use crate::execution::validation::state_transition::batch::state::v1::DocumentsBatchStateTransitionStateValidationV1;
 use crate::execution::validation::state_transition::batch::state::v2::DocumentsBatchStateTransitionStateValidationV2;
@@ -301,9 +302,16 @@ impl StateTransitionIdentityNonceValidationV0 for BatchTransition {
                 execution_context,
                 platform_version,
             ),
+            1 => self.validate_identity_contract_nonces_v1(
+                platform,
+                block_info,
+                tx,
+                execution_context,
+                platform_version,
+            ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "documents batch transition: revision".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }

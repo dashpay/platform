@@ -148,6 +148,7 @@ pub const TEST_PLATFORM_V3: PlatformVersion = PlatformVersion {
                 evaluate_emergency_switches: None,
             },
             state_transition_processing: DriveAbciStateTransitionProcessingMethodVersions {
+                process_multi_item_batch: None,
                 execute_event: 0,
                 process_raw_state_transitions: 0,
                 process_validation_result: 0,
