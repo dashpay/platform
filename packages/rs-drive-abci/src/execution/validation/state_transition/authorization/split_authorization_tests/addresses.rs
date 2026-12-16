@@ -574,7 +574,7 @@ async fn should_bind_the_split_address_message_and_declarations_and_keep_legacy_
                 ProtocolError::UnsupportedVersionMismatch { .. }
             ))
         );
-        let legacy_input = ExecutionInput::from_legacy_form(&legacy, version).unwrap();
+        let legacy_input = ExecutionInput::from_legacy_form(&legacy, 0, version).unwrap();
         assert_matches!(
             legacy_input.split_transaction_len(),
             Err(Error::Execution(ExecutionError::CorruptedCodeExecution(_)))

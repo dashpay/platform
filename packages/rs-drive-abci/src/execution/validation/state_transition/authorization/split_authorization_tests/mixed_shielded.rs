@@ -501,10 +501,13 @@ fn should_commit_split_shield_from_asset_lock_after_a_paid_legacy_bundle_failure
     legacy.set_signature(signer::sign(&bytes, &key).unwrap().to_vec().into());
     let legacy_tag = Bytes32::new(hash_double(&bytes));
     assert_ne!(Some(legacy_tag), input(&complete).signable_bytes_hash());
+    let tx_bytes = legacy.serialize_to_bytes().unwrap().len() as u64;
+    let legacy_input =
+        ExecutionInput::from_legacy_form(&legacy, tx_bytes, &TEST_PLATFORM_V7).unwrap();
     let results = platforms.each_ref().map(|p| {
         let result = apply_checked(
             p,
-            &ExecutionInput::from_legacy_form(&legacy, &TEST_PLATFORM_V7).unwrap(),
+            &legacy_input,
             &legacy,
             false,
             |event, errors| {

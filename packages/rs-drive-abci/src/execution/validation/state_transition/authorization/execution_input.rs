@@ -59,8 +59,9 @@ pub(crate) struct ExecutionInput {
     state_transition: StateTransition,
     address_input_declarations: Vec<AddressInputDeclaration>,
     signable_bytes_hash: Option<Bytes32>,
-    split_transaction_len: Option<usize>,
     split_signed_part: Option<Vec<u8>>,
+    /// Length of the transaction as carried by the block.
+    tx_bytes: u64,
     group_actions_digests: BTreeMap<usize, [u8; 32]>,
 }
 
@@ -73,6 +74,7 @@ impl ExecutionInput {
     /// - the witness of each shielded bundle it carries is reduced to its shape.
     pub(crate) fn from_legacy_form(
         state_transition: &StateTransition,
+        tx_bytes: u64,
         platform_version: &PlatformVersion,
     ) -> Result<Self, Error> {
         let address_input_declarations =
@@ -153,8 +155,8 @@ impl ExecutionInput {
             state_transition,
             address_input_declarations,
             signable_bytes_hash,
-            split_transaction_len: None,
             split_signed_part: None,
+            tx_bytes,
             group_actions_digests,
         })
     }
@@ -267,7 +269,7 @@ impl ExecutionInput {
             address_input_declarations,
             split_signed_part: Some(split.signed_part.clone()),
             signable_bytes_hash,
-            split_transaction_len: Some(split.transaction_len()),
+            tx_bytes: split.transaction_len() as u64,
             group_actions_digests,
         })
     }
@@ -280,10 +282,16 @@ impl ExecutionInput {
 
     /// Hashing fees include the witness commitment, which signatures omit.
     pub(crate) fn split_transaction_len(&self) -> Result<usize, Error> {
-        self.split_transaction_len
-            .ok_or(Error::Execution(ExecutionError::CorruptedCodeExecution(
+        if self.form != TransitionForm::Split {
+            return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
                 "missing transaction length of split execution input",
-            )))
+            )));
+        }
+        usize::try_from(self.tx_bytes).map_err(|_| {
+            Error::Execution(ExecutionError::CorruptedCodeExecution(
+                "split transaction length does not fit usize",
+            ))
+        })
     }
 
     /// Split asset locks use one tag for replay checks and authorization.
@@ -302,6 +310,11 @@ impl ExecutionInput {
     pub(crate) fn has_split_batch_bundles(&self) -> bool {
         self.form == TransitionForm::Split
             && matches!(&self.state_transition, StateTransition::Batch(batch) if has_batch_bundles(batch))
+    }
+
+    /// Transaction length before authorization stripped the witness.
+    pub(crate) fn tx_bytes(&self) -> u64 {
+        self.tx_bytes
     }
 
     pub(crate) fn form(&self) -> TransitionForm {

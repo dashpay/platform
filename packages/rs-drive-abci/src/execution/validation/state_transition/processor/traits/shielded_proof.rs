@@ -821,7 +821,7 @@ pub(crate) fn validate_shielded_proof(
             // The legacy form is its own authorization, and execution reads it without the
             // witness of its bundles, as generation 1 of the processing does
             ShieldedProofToCheck::LegacyForm(state_transition) => validate_shielded_proof_v3(
-                &ExecutionInput::from_legacy_form(state_transition, platform_version)?,
+                &ExecutionInput::from_legacy_form(state_transition, 0, platform_version)?,
                 state_transition,
                 platform_version,
             ),

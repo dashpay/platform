@@ -120,7 +120,7 @@ fn assert_pair(raw: &RawStateTransition) {
     let executed = input(&complete);
     assert_eq!(executed.form(), TransitionForm::Split);
     assert_eq!(executed, input(&pruned));
-    let legacy = ExecutionInput::from_legacy_form(&complete.transition, VERSION).unwrap();
+    let legacy = ExecutionInput::from_legacy_form(&complete.transition, 0, VERSION).unwrap();
     assert_eq!(legacy.form(), TransitionForm::Legacy);
     assert_eq!(legacy.state_transition(), executed.state_transition());
     assert_eq!(
@@ -654,6 +654,7 @@ fn apply(
             fees_to_add_to_pool,
             added_to_balance_outputs,
             chargeable_failure,
+            ..
         } => {
             assert_eq!(*chargeable_failure, duplicate);
             format!("{operations:?} {fees_to_add_to_pool:?} {added_to_balance_outputs:?} {chargeable_failure:?}")
@@ -664,6 +665,7 @@ fn apply(
             execution_operations,
             denomination,
             additional_fixed_fee_cost,
+            ..
         } => {
             assert!(!duplicate);
             format!("{identity:?} {operations:?} {execution_operations:?} {denomination:?} {additional_fixed_fee_cost:?}")
@@ -731,7 +733,7 @@ fn should_commit_identical_events_fees_and_state_with_or_without_the_witness() {
             StateTransition::IdentityCreateFromShieldedPool(_)
         ) {
             let legacy = &CREATIONS.legacy;
-            let legacy_input = ExecutionInput::from_legacy_form(legacy, VERSION).unwrap();
+            let legacy_input = ExecutionInput::from_legacy_form(legacy, 0, VERSION).unwrap();
             assert_eq!(applied, apply(&legacy_input, legacy, duplicate));
         }
     }
@@ -881,7 +883,7 @@ fn should_refuse_a_legacy_signature_under_the_split_sighash() {
         VERSION,
     )
     .unwrap();
-    let execution = ExecutionInput::from_legacy_form(&legacy, VERSION).unwrap();
+    let execution = ExecutionInput::from_legacy_form(&legacy, 0, VERSION).unwrap();
     assert!(legacy
         .authorize_shielded_bundles(execution.state_transition(), VERSION)
         .unwrap()

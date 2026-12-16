@@ -11843,6 +11843,7 @@ mod tests {
         use super::*;
         use crate::execution::validation::state_transition::state_transitions::test_helpers::setup_address_with_balance_and_system_credits;
         use crate::execution::validation::state_transition::state_transitions::tests::process_state_transitions_with_results;
+        use crate::platform_types::platform_state::PlatformStateV0Methods;
         use crate::rpc::core::MockCoreRPCLike;
         use crate::test::helpers::setup::TempPlatform;
         use dpp::fee::fee_result::FeeResult;
@@ -11852,6 +11853,8 @@ mod tests {
         use dpp::state_transition::public_key_in_creation::accessors::{
             IdentityPublicKeyInCreationV0Getters, IdentityPublicKeyInCreationV0Setters,
         };
+        use platform_version::version::mocks::v9_test::TEST_PLATFORM_V9;
+        use std::sync::Arc;
 
         /// 1.1 Dash
         const INITIAL_BALANCE: Credits = 110_000_000_000;
@@ -12115,6 +12118,47 @@ mod tests {
                     platform_version.protocol_version
                 );
             }
+        }
+
+        #[tokio::test]
+        async fn should_charge_archive_settlement_on_a_paid_nonce_bump() {
+            let pv = &TEST_PLATFORM_V9;
+            let mut platform = setup_platform(PlatformVersion::latest());
+            let mut state = platform.state.load().as_ref().clone();
+            state.set_current_protocol_version_in_consensus(pv.protocol_version);
+            platform.state.store(Arc::new(state));
+            let mut signer = TestAddressSigner::new();
+            let address = signer.add_p2pkh([92; 32]);
+            setup_address_with_balance_and_system_credits(
+                &mut platform,
+                address,
+                0,
+                INITIAL_BALANCE,
+            );
+            let st = transition_with_duplicated_key_ids(
+                &signer,
+                address,
+                None,
+                vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
+                0,
+                &mut StdRng::seed_from_u64(9200),
+                pv,
+            )
+            .await;
+            let raw = st.serialize_to_bytes().unwrap();
+            assert!(!check_tx_is_valid(&platform, &raw, pv));
+            let (_, fees) = process_failing_transition(&platform, st);
+            assert_eq!(fees.archive_fee, 6750 * raw.len() as u64);
+            assert_input_paid_the_fee_and_penalty(
+                &platform,
+                address,
+                INITIAL_BALANCE,
+                &fees,
+                pv.drive_abci
+                    .validation_and_processing
+                    .penalties
+                    .validation_of_added_keys_structure_failure,
+            );
         }
 
         #[tokio::test]

@@ -5604,6 +5604,76 @@ mod tests {
         use super::*;
         use crate::test::helpers::fast_forward_to_block::fast_forward_to_block;
 
+        use crate::execution::validation::state_transition::processor::v1::tests::state_at;
+        use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
+        use dpp::tests::fixtures::instant_asset_lock_proof_transaction_fixture;
+        use platform_version::version::mocks::v9_test::TEST_PLATFORM_V9;
+
+        #[tokio::test]
+        async fn should_defer_archive_settlement_for_an_unknown_chain_lock_until_the_block() {
+            let pv = &TEST_PLATFORM_V9;
+            let mut rng = StdRng::seed_from_u64(725);
+            let (_, key) = ECDSA_SECP256K1
+                .random_public_and_private_key_data(&mut rng, pv)
+                .unwrap();
+            let tx = instant_asset_lock_proof_transaction_fixture(
+                Some(PrivateKey::from_byte_array(&key, Network::Testnet).unwrap()),
+                Some(1),
+            );
+            let proof = AssetLockProof::Chain(ChainAssetLockProof::new(
+                100,
+                OutPoint::new(tx.txid(), 0).into(),
+            ));
+            let p = create_platform_with_chain_asset_lock_mock(PlatformConfig::default(), tx, 50)
+                .set_genesis_state_with_activation_info(0, 1);
+            fast_forward_to_block(&p, 0, 1, 200, 0, false);
+            let state = state_at(&p, pv.protocol_version);
+            let raw = create_signed_address_funding_from_asset_lock_transition(
+                proof,
+                &key,
+                &TestAddressSigner::new(),
+                BTreeMap::new(),
+                BTreeMap::from([(create_p2pqkh_address(1), None)]),
+                vec![AddressFundsFeeStrategyStep::ReduceOutput(0)],
+            )
+            .await
+            .serialize_to_bytes()
+            .unwrap();
+            let result = p
+                .check_tx(
+                    &raw,
+                    CheckTxLevel::Recheck,
+                    &PlatformRef {
+                        drive: &p.drive,
+                        state: &state,
+                        config: &p.config,
+                        core_rpc: &p.core_rpc,
+                    },
+                    pv,
+                )
+                .unwrap();
+            assert!(result.is_valid());
+            let transaction = p.drive.grove.start_transaction();
+            let block = p
+                .platform
+                .process_raw_state_transitions(
+                    &[raw],
+                    &state,
+                    &BlockInfo {
+                        height: 1,
+                        core_height: 200,
+                        ..Default::default()
+                    },
+                    &transaction,
+                    pv,
+                    true,
+                    None,
+                )
+                .unwrap();
+            assert_eq!(block.invalid_unpaid_count(), 1);
+            assert_eq!(block.credit_mints(), 0);
+        }
+
         #[tokio::test]
         async fn test_chain_asset_lock_proof_basic() {
             // Test with ChainAssetLockProof instead of InstantAssetLockProof

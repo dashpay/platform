@@ -5,6 +5,7 @@ use crate::error::Error;
 use dpp::address_funds::{AddressFundsFeeStrategy, PlatformAddress};
 use dpp::asset_lock::reduced_asset_lock_value::AssetLockValueGettersV0;
 use dpp::block::epoch::Epoch;
+use dpp::dashcore::OutPoint;
 use dpp::decision_proposal::multiple_choice_proposal_processing_fee;
 use dpp::fee::Credits;
 use std::collections::BTreeMap;
@@ -13,6 +14,7 @@ use dpp::identity::PartialIdentity;
 use dpp::prelude::{AddressNonce, UserFeeIncrease};
 
 use dpp::version::PlatformVersion;
+use dpp::ProtocolError;
 use drive::drive::votes::resolved::votes::ResolvedVote;
 use drive::state_transition_action::StateTransitionAction;
 
@@ -33,6 +35,8 @@ use drive::util::batch::DriveOperation;
 pub(in crate::execution) enum ExecutionEvent<'a> {
     /// A drive event that is paid by an identity
     Paid {
+        /// Non-refundable fee for the bytes stored in the block. Zero when disabled.
+        archive_fee: Credits,
         /// The identity requesting the event
         identity: PartialIdentity,
         /// The removed balance in the case of a transfer or withdrawal
@@ -66,6 +70,8 @@ pub(in crate::execution) enum ExecutionEvent<'a> {
     },
     /// A drive event that is paid by address inputs, this one can also be used by asset lock to address
     PaidFromAddressInputs {
+        /// Non-refundable fee for the bytes stored in the block. Zero when disabled.
+        archive_fee: Credits,
         /// The removed balance in the case of a transfer or withdrawal
         input_current_balances: BTreeMap<PlatformAddress, (AddressNonce, Credits)>,
         /// These are credits we added as outputs, we can only deduct fees of the amount we added.
@@ -109,6 +115,12 @@ pub(in crate::execution) enum ExecutionEvent<'a> {
     /// GroveDB cost (the flat fee subsumes it), so the execution context is intentionally
     /// not threaded through here.
     PaidFromShieldedPool {
+        /// Non-refundable fee for the bytes stored in the block. Zero when disabled.
+        #[cfg_attr(
+            not(test),
+            expect(dead_code, reason = "Flat pool fees are priced by their transforms")
+        )]
+        archive_fee: Credits,
         /// the operations that should be performed
         operations: Vec<DriveOperation<'a>>,
         /// fees derived from value_balance to add to the fee pool
@@ -132,6 +144,8 @@ pub(in crate::execution) enum ExecutionEvent<'a> {
     },
     /// A drive event that is paid from an asset lock
     PaidFromAssetLock {
+        /// Non-refundable fee for the bytes stored in the block. Zero when disabled.
+        archive_fee: Credits,
         /// The identity requesting the event
         identity: PartialIdentity,
         /// The added balance
@@ -145,6 +159,14 @@ pub(in crate::execution) enum ExecutionEvent<'a> {
     },
     /// A drive event that is paid from an asset lock
     PaidFromAssetLockWithoutIdentity {
+        /// Lock whose balance caps the penalty and archive charge.
+        outpoint: OutPoint,
+        /// Original lock value before any failed attempts.
+        initial_credit_value: Credits,
+        /// Amount the lock could cover before charging the penalty.
+        archive_fee_taken: Credits,
+        /// Non-refundable fee for the bytes stored in the block. Zero when disabled.
+        archive_fee: Credits,
         /// The processing fees that should be distributed to validators
         processing_fees: Credits,
         /// the operations that should be performed
@@ -152,6 +174,12 @@ pub(in crate::execution) enum ExecutionEvent<'a> {
     },
     /// A drive event paid from an asset lock with funds going to the shielded pool (with fee validation)
     PaidFromAssetLockToPool {
+        /// Non-refundable fee for the bytes stored in the block. Zero when disabled.
+        #[cfg_attr(
+            not(test),
+            expect(dead_code, reason = "Flat pool fees are priced by their transforms")
+        )]
+        archive_fee: Credits,
         /// Fee (asset_lock_value - shield_amount) to add to the fee pool
         fees_to_add_to_pool: Credits,
         /// Transparent platform-address credit produced by this shield, to be folded into the
@@ -174,6 +202,8 @@ pub(in crate::execution) enum ExecutionEvent<'a> {
     /// asset lock. The metered write grows with the key count, which is why this transition meters
     /// rather than carving a flat pool fee like the other pool-paid shielded transitions.
     PaidFromShieldedPoolToNewIdentity {
+        /// Non-refundable fee for the bytes stored in the block. Zero when disabled.
+        archive_fee: Credits,
         /// The new identity (id derived from the spend nullifiers, balance = `denomination`).
         identity: PartialIdentity,
         /// the operations that should be performed
@@ -196,7 +226,7 @@ pub(in crate::execution) enum ExecutionEvent<'a> {
 
 impl ExecutionEvent<'_> {
     pub(crate) fn create_from_state_transition_action(
-        action: StateTransitionAction,
+        mut action: StateTransitionAction,
         identity: Option<PartialIdentity>,
         epoch: &Epoch,
         execution_context: StateTransitionExecutionContext,
@@ -205,13 +235,35 @@ impl ExecutionEvent<'_> {
         // Only ever set for an identity-signed state transition, all of which are `Paid` events
         // (or the fixed cost masternode vote, whose voting key cannot carry limits).
         let signing_key_limits = execution_context.signing_key_limits();
-        match &action {
+        let archive_fee = execution_context.archive_fee(platform_version)?;
+        let user_fee_increase = action.user_fee_increase();
+        match &mut action {
+            StateTransitionAction::PartiallyUseAssetLockAction(lock) => {
+                let outpoint = OutPoint::from(lock.asset_lock_outpoint().0);
+                let initial_credit_value = lock.initial_credit_value();
+                let archive_fee_taken = lock.charge_archive_fee(archive_fee)?;
+                let processing_fees = lock
+                    .used_credits()
+                    .checked_sub(archive_fee_taken)
+                    .ok_or(ProtocolError::Overflow("asset lock processing fee"))?;
+                let operations =
+                    action.into_high_level_drive_operations(epoch, platform_version)?;
+                Ok(ExecutionEvent::PaidFromAssetLockWithoutIdentity {
+                    outpoint,
+                    initial_credit_value,
+                    archive_fee,
+                    archive_fee_taken,
+                    processing_fees,
+                    operations,
+                })
+            }
             StateTransitionAction::IdentityCreateAction(identity_create_action) => {
                 let user_fee_increase = identity_create_action.user_fee_increase();
-                let identity = identity_create_action.into();
+                let identity = (&*identity_create_action).into();
                 let operations =
                     action.into_high_level_drive_operations(epoch, platform_version)?;
                 Ok(ExecutionEvent::PaidFromAssetLock {
+                    archive_fee,
                     identity,
                     added_balance: 0,
                     operations,
@@ -228,6 +280,7 @@ impl ExecutionEvent<'_> {
                     action.into_high_level_drive_operations(epoch, platform_version)?;
                 if let Some(identity) = identity {
                     Ok(ExecutionEvent::PaidFromAssetLock {
+                        archive_fee,
                         identity,
                         added_balance,
                         operations,
@@ -240,16 +293,6 @@ impl ExecutionEvent<'_> {
                     )))
                 }
             }
-            StateTransitionAction::PartiallyUseAssetLockAction(partially_used_asset_lock) => {
-                let used_credits = partially_used_asset_lock.used_credits();
-                let operations =
-                    action.into_high_level_drive_operations(epoch, platform_version)?;
-                // We mark it as a free operation because the event itself is paying for itself
-                Ok(ExecutionEvent::PaidFromAssetLockWithoutIdentity {
-                    processing_fees: used_credits,
-                    operations,
-                })
-            }
             StateTransitionAction::IdentityCreditWithdrawalAction(identity_credit_withdrawal) => {
                 let user_fee_increase = identity_credit_withdrawal.user_fee_increase();
                 let removed_balance = identity_credit_withdrawal.amount();
@@ -257,6 +300,7 @@ impl ExecutionEvent<'_> {
                     action.into_high_level_drive_operations(epoch, platform_version)?;
                 if let Some(identity) = identity {
                     Ok(ExecutionEvent::Paid {
+                        archive_fee,
                         identity,
                         removed_balance: Some(removed_balance),
                         added_to_balance_outputs: None,
@@ -281,6 +325,7 @@ impl ExecutionEvent<'_> {
                     action.into_high_level_drive_operations(epoch, platform_version)?;
                 if let Some(identity) = identity {
                     Ok(ExecutionEvent::Paid {
+                        archive_fee,
                         identity,
                         removed_balance: Some(removed_balance),
                         added_to_balance_outputs: None,
@@ -299,7 +344,6 @@ impl ExecutionEvent<'_> {
                 }
             }
             StateTransitionAction::BatchAction(batch_action) => {
-                let user_fee_increase = action.user_fee_increase();
                 let removed_balance = batch_action.all_used_balances()?;
                 // The sponsor pays only for a batch that is valid as a whole: a transition that
                 // failed state validation was replaced by a nonce bump, and its signer pays for
@@ -325,6 +369,7 @@ impl ExecutionEvent<'_> {
                     action.into_high_level_drive_operations(epoch, platform_version)?;
                 if let Some(identity) = identity {
                     Ok(ExecutionEvent::Paid {
+                        archive_fee,
                         identity,
                         removed_balance,
                         added_to_balance_outputs: None,
@@ -366,7 +411,6 @@ impl ExecutionEvent<'_> {
                 })
             }
             StateTransitionAction::DataContractCreateAction(data_contract_create_action) => {
-                let user_fee_increase = action.user_fee_increase();
                 let registration_cost = data_contract_create_action
                     .data_contract_ref()
                     .registration_cost(platform_version)?;
@@ -374,6 +418,7 @@ impl ExecutionEvent<'_> {
                     action.into_high_level_drive_operations(epoch, platform_version)?;
                 if let Some(identity) = identity {
                     Ok(ExecutionEvent::Paid {
+                        archive_fee,
                         identity,
                         removed_balance: None,
                         added_to_balance_outputs: None,
@@ -392,7 +437,6 @@ impl ExecutionEvent<'_> {
                 }
             }
             StateTransitionAction::DataContractUpdateAction(data_contract_update_action) => {
-                let user_fee_increase = action.user_fee_increase();
                 // The update cost pays for the whole contract again, that's fine for now.
                 // It would be a lot of work to fix this, so we'll just go with this for now.
                 let registration_cost = data_contract_update_action
@@ -402,6 +446,7 @@ impl ExecutionEvent<'_> {
                     action.into_high_level_drive_operations(epoch, platform_version)?;
                 if let Some(identity) = identity {
                     Ok(ExecutionEvent::Paid {
+                        archive_fee,
                         identity,
                         removed_balance: None,
                         added_to_balance_outputs: None,
@@ -429,6 +474,7 @@ impl ExecutionEvent<'_> {
                 let operations =
                     action.into_high_level_drive_operations(epoch, platform_version)?;
                 Ok(ExecutionEvent::PaidFromAddressInputs {
+                    archive_fee,
                     input_current_balances,
                     added_to_balance_outputs,
                     fee_strategy,
@@ -454,6 +500,7 @@ impl ExecutionEvent<'_> {
                 let operations =
                     action.into_high_level_drive_operations(epoch, platform_version)?;
                 Ok(ExecutionEvent::PaidFromAddressInputs {
+                    archive_fee,
                     input_current_balances,
                     added_to_balance_outputs,
                     fee_strategy,
@@ -478,6 +525,7 @@ impl ExecutionEvent<'_> {
                 let operations =
                     action.into_high_level_drive_operations(epoch, platform_version)?;
                 Ok(ExecutionEvent::PaidFromAddressInputs {
+                    archive_fee,
                     input_current_balances,
                     added_to_balance_outputs,
                     fee_strategy,
@@ -504,6 +552,7 @@ impl ExecutionEvent<'_> {
                 let operations =
                     action.into_high_level_drive_operations(epoch, platform_version)?;
                 Ok(ExecutionEvent::PaidFromAddressInputs {
+                    archive_fee,
                     input_current_balances,
                     added_to_balance_outputs,
                     fee_strategy,
@@ -530,6 +579,7 @@ impl ExecutionEvent<'_> {
                 let operations =
                     action.into_high_level_drive_operations(epoch, platform_version)?;
                 Ok(ExecutionEvent::PaidFromAddressInputs {
+                    archive_fee,
                     input_current_balances,
                     added_to_balance_outputs,
                     fee_strategy,
@@ -554,6 +604,7 @@ impl ExecutionEvent<'_> {
                 let operations =
                     action.into_high_level_drive_operations(epoch, platform_version)?;
                 Ok(ExecutionEvent::PaidFromAddressInputs {
+                    archive_fee,
                     input_current_balances,
                     added_to_balance_outputs,
                     fee_strategy,
@@ -578,6 +629,7 @@ impl ExecutionEvent<'_> {
                     action.into_high_level_drive_operations(epoch, platform_version)?;
                 if let Some(identity) = identity {
                     Ok(ExecutionEvent::Paid {
+                        archive_fee,
                         identity,
                         removed_balance: Some(removed_balance),
                         added_to_balance_outputs: Some(added_to_balance_outputs),
@@ -617,6 +669,7 @@ impl ExecutionEvent<'_> {
                 let operations =
                     action.into_high_level_drive_operations(epoch, platform_version)?;
                 Ok(ExecutionEvent::PaidFromAddressInputs {
+                    archive_fee,
                     input_current_balances,
                     added_to_balance_outputs,
                     fee_strategy,
@@ -634,6 +687,7 @@ impl ExecutionEvent<'_> {
                 let operations =
                     action.into_high_level_drive_operations(epoch, platform_version)?;
                 Ok(ExecutionEvent::PaidFromShieldedPool {
+                    archive_fee,
                     operations,
                     fees_to_add_to_pool: fee_amount,
                     added_to_balance_outputs: None,
@@ -645,6 +699,7 @@ impl ExecutionEvent<'_> {
                 let operations =
                     action.into_high_level_drive_operations(epoch, platform_version)?;
                 Ok(ExecutionEvent::PaidFromShieldedPool {
+                    archive_fee,
                     operations,
                     fees_to_add_to_pool: fee_amount,
                     added_to_balance_outputs: None,
@@ -656,6 +711,7 @@ impl ExecutionEvent<'_> {
                 let operations =
                     action.into_high_level_drive_operations(epoch, platform_version)?;
                 Ok(ExecutionEvent::PaidFromShieldedPool {
+                    archive_fee,
                     operations,
                     fees_to_add_to_pool: fee_amount,
                     added_to_balance_outputs: None,
@@ -671,6 +727,7 @@ impl ExecutionEvent<'_> {
                 let operations =
                     action.into_high_level_drive_operations(epoch, platform_version)?;
                 Ok(ExecutionEvent::PaidFromShieldedPool {
+                    archive_fee,
                     operations,
                     fees_to_add_to_pool: fee_amount,
                     added_to_balance_outputs: None,
@@ -685,6 +742,7 @@ impl ExecutionEvent<'_> {
                 let operations =
                     action.into_high_level_drive_operations(epoch, platform_version)?;
                 Ok(ExecutionEvent::PaidFromShieldedPool {
+                    archive_fee,
                     operations,
                     fees_to_add_to_pool: fee_amount,
                     added_to_balance_outputs: None,
@@ -706,6 +764,7 @@ impl ExecutionEvent<'_> {
                     action.into_high_level_drive_operations(epoch, platform_version)?;
                 if let Some(identity) = identity {
                     Ok(ExecutionEvent::Paid {
+                        archive_fee,
                         identity,
                         removed_balance: Some(removed_balance),
                         added_to_balance_outputs: None,
@@ -728,6 +787,7 @@ impl ExecutionEvent<'_> {
                 let operations =
                     action.into_high_level_drive_operations(epoch, platform_version)?;
                 Ok(ExecutionEvent::PaidFromShieldedPool {
+                    archive_fee,
                     operations,
                     fees_to_add_to_pool: fee_amount,
                     // A shielded-to-shielded transfer credits no transparent address.
@@ -762,6 +822,7 @@ impl ExecutionEvent<'_> {
                 let operations =
                     action.into_high_level_drive_operations(epoch, platform_version)?;
                 Ok(ExecutionEvent::PaidFromShieldedPool {
+                    archive_fee,
                     operations,
                     fees_to_add_to_pool: fee_amount,
                     added_to_balance_outputs,
@@ -810,6 +871,7 @@ impl ExecutionEvent<'_> {
                 let operations =
                     action.into_high_level_drive_operations(epoch, platform_version)?;
                 Ok(ExecutionEvent::PaidFromAssetLockToPool {
+                    archive_fee,
                     fees_to_add_to_pool: fee_amount,
                     added_to_balance_outputs,
                     operations,
@@ -821,6 +883,7 @@ impl ExecutionEvent<'_> {
                 let operations =
                     action.into_high_level_drive_operations(epoch, platform_version)?;
                 Ok(ExecutionEvent::PaidFromShieldedPool {
+                    archive_fee,
                     operations,
                     fees_to_add_to_pool: fee_amount,
                     // A shielded withdrawal leaves Platform for a Core-chain output; it credits no
@@ -853,6 +916,7 @@ impl ExecutionEvent<'_> {
                 let operations =
                     action.into_high_level_drive_operations(epoch, platform_version)?;
                 Ok(ExecutionEvent::PaidFromShieldedPoolToNewIdentity {
+                    archive_fee,
                     identity: partial_identity,
                     operations,
                     execution_operations: execution_context.operations_consume(),
@@ -861,11 +925,11 @@ impl ExecutionEvent<'_> {
                 })
             }
             _ => {
-                let user_fee_increase = action.user_fee_increase();
                 let operations =
                     action.into_high_level_drive_operations(epoch, platform_version)?;
                 if let Some(identity) = identity {
                     Ok(ExecutionEvent::Paid {
+                        archive_fee,
                         identity,
                         removed_balance: None,
                         added_to_balance_outputs: None,

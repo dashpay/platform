@@ -20,6 +20,7 @@ use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::CoreRPCLike;
 
 use dpp::consensus::ConsensusError;
+use dpp::fee::archive_fee::ArchiveBytes;
 
 use crate::error::execution::ExecutionError;
 use crate::execution::types::state_transition_container::v0::{
@@ -72,6 +73,10 @@ where
             &platform_ref,
             self.state.load().last_block_info(),
             state_transition,
+            ArchiveBytes {
+                tx_bytes: raw_tx.len() as u64,
+                declared_witness_bytes: 0,
+            },
             Some(transaction),
         )?;
 
@@ -179,6 +184,10 @@ where
         let validation_result = state_transition_to_execution_event_for_check_tx(
             platform_ref,
             &state_transition,
+            ArchiveBytes {
+                tx_bytes: raw_tx.len() as u64,
+                declared_witness_bytes: 0,
+            },
             check_tx_level,
             &self.check_tx_proof_verifier,
             platform_version,

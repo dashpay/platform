@@ -296,7 +296,7 @@ fn should_take_out_only_the_signature_of_the_transition() {
         .collect::<BTreeSet<_>>();
     assert_eq!(kinds.len(), 16);
     for transition in transitions {
-        let input = ExecutionInput::from_legacy_form(&transition, PlatformVersion::latest())
+        let input = ExecutionInput::from_legacy_form(&transition, 0, PlatformVersion::latest())
             .expect("expected the execution input");
         assert_eq!(
             input
@@ -381,7 +381,7 @@ fn should_leave_a_transition_without_a_signature_of_its_own_as_it_is() {
     let transition: StateTransition =
         AddressFundsTransferTransition::from(AddressFundsTransferTransitionV0::default()).into();
     assert_eq!(
-        ExecutionInput::from_legacy_form(&transition, PlatformVersion::latest())
+        ExecutionInput::from_legacy_form(&transition, 0, PlatformVersion::latest())
             .expect("expected the execution input")
             .state_transition(),
         &transition
@@ -444,7 +444,7 @@ async fn should_charge_the_identity_signature_check_from_execution_whatever_the_
         &sender.transfer_key,
     )
     .await;
-    let input = ExecutionInput::from_legacy_form(&transition, PlatformVersion::latest())
+    let input = ExecutionInput::from_legacy_form(&transition, 0, PlatformVersion::latest())
         .expect("expected the execution input");
 
     let (generation_2, generation_2_context) =
@@ -581,7 +581,7 @@ fn assert_asset_lock_signature_charged_from_execution(
     transition: &StateTransition,
     other_transition: &StateTransition,
 ) {
-    let input = ExecutionInput::from_legacy_form(transition, PlatformVersion::latest())
+    let input = ExecutionInput::from_legacy_form(transition, 0, PlatformVersion::latest())
         .expect("expected the execution input");
     let latest_state = state_at(platform, PlatformVersion::latest().protocol_version);
     let split_state = state_at(platform, TEST_PROTOCOL_VERSION_7);
