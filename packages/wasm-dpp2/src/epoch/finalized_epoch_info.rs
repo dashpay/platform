@@ -7,6 +7,7 @@ use crate::utils::{JsMapExt, try_from_options_with, try_to_map, try_to_u64};
 use dpp::block::finalized_epoch_info::FinalizedEpochInfo;
 use dpp::block::finalized_epoch_info::v0::FinalizedEpochInfoV0;
 use dpp::block::finalized_epoch_info::v0::getters::FinalizedEpochInfoGettersV0;
+use dpp::block::finalized_epoch_info::v0::setters::FinalizedEpochInfoV0Setters;
 use dpp::prelude::Identifier;
 use js_sys::{BigInt, Map};
 use serde::Deserialize;
@@ -124,20 +125,6 @@ impl From<FinalizedEpochInfoWasm> for FinalizedEpochInfo {
     }
 }
 
-impl FinalizedEpochInfoWasm {
-    fn v0(&self) -> &FinalizedEpochInfoV0 {
-        match &self.0 {
-            FinalizedEpochInfo::V0(v0) => v0,
-        }
-    }
-
-    fn v0_mut(&mut self) -> &mut FinalizedEpochInfoV0 {
-        match &mut self.0 {
-            FinalizedEpochInfo::V0(v0) => v0,
-        }
-    }
-}
-
 fn block_proposers_from_map(js_map: &Map) -> WasmDppResult<BTreeMap<Identifier, u64>> {
     let mut map = BTreeMap::new();
 
@@ -208,67 +195,67 @@ impl FinalizedEpochInfoWasm {
 
     #[wasm_bindgen(getter = "firstBlockTime")]
     pub fn first_block_time(&self) -> BigInt {
-        BigInt::from(self.v0().first_block_time())
+        BigInt::from(self.0.first_block_time())
     }
 
     #[wasm_bindgen(getter = "firstBlockHeight")]
     pub fn first_block_height(&self) -> BigInt {
-        BigInt::from(self.v0().first_block_height())
+        BigInt::from(self.0.first_block_height())
     }
 
     #[wasm_bindgen(getter = "totalBlocksInEpoch")]
     pub fn total_blocks_in_epoch(&self) -> BigInt {
-        BigInt::from(self.v0().total_blocks_in_epoch())
+        BigInt::from(self.0.total_blocks_in_epoch())
     }
 
     #[wasm_bindgen(getter = "firstCoreBlockHeight")]
     pub fn first_core_block_height(&self) -> u32 {
-        self.v0().first_core_block_height()
+        self.0.first_core_block_height()
     }
 
     #[wasm_bindgen(getter = "nextEpochStartCoreBlockHeight")]
     pub fn next_epoch_start_core_block_height(&self) -> u32 {
-        self.v0().next_epoch_start_core_block_height()
+        self.0.next_epoch_start_core_block_height()
     }
 
     #[wasm_bindgen(getter = "totalProcessingFees")]
     pub fn total_processing_fees(&self) -> BigInt {
-        BigInt::from(self.v0().total_processing_fees())
+        BigInt::from(self.0.total_processing_fees())
     }
 
     #[wasm_bindgen(getter = "totalDistributedStorageFees")]
     pub fn total_distributed_storage_fees(&self) -> BigInt {
-        BigInt::from(self.v0().total_distributed_storage_fees())
+        BigInt::from(self.0.total_distributed_storage_fees())
     }
 
     #[wasm_bindgen(getter = "totalCreatedStorageFees")]
     pub fn total_created_storage_fees(&self) -> BigInt {
-        BigInt::from(self.v0().total_created_storage_fees())
+        BigInt::from(self.0.total_created_storage_fees())
     }
 
     #[wasm_bindgen(getter = "coreBlockRewards")]
     pub fn core_block_rewards(&self) -> BigInt {
-        BigInt::from(self.v0().core_block_rewards())
+        BigInt::from(self.0.core_block_rewards())
     }
 
     #[wasm_bindgen(getter = "blockProposers")]
     pub fn block_proposers(&self) -> BlockProposersMapJs {
-        block_proposers_to_map(self.v0().block_proposers())
+        block_proposers_to_map(self.0.block_proposers())
     }
 
     #[wasm_bindgen(getter = "feeMultiplierPermille")]
     pub fn fee_multiplier_permille(&self) -> u64 {
-        self.v0().fee_multiplier_permille()
+        self.0.fee_multiplier_permille()
     }
 
     #[wasm_bindgen(getter = "feeMultiplier")]
     pub fn fee_multiplier(&self) -> f64 {
-        self.v0().fee_multiplier_permille() as f64 / 1000.0
+        self.0.fee_multiplier_permille() as f64 / 1000.0
     }
 
     #[wasm_bindgen(getter = "protocolVersion")]
     pub fn protocol_version(&self) -> u32 {
-        self.v0().protocol_version()
+        self.0.protocol_version()
     }
 
     #[wasm_bindgen(setter = "firstBlockTime")]
@@ -276,7 +263,7 @@ impl FinalizedEpochInfoWasm {
         &mut self,
         #[wasm_bindgen(js_name = "firstBlockTime")] first_block_time: u64,
     ) {
-        self.v0_mut().first_block_time = first_block_time;
+        self.0.set_first_block_time(first_block_time);
     }
 
     #[wasm_bindgen(setter = "firstBlockHeight")]
@@ -284,7 +271,7 @@ impl FinalizedEpochInfoWasm {
         &mut self,
         #[wasm_bindgen(js_name = "firstBlockHeight")] first_block_height: u64,
     ) {
-        self.v0_mut().first_block_height = first_block_height;
+        self.0.set_first_block_height(first_block_height);
     }
 
     #[wasm_bindgen(setter = "totalBlocksInEpoch")]
@@ -292,7 +279,7 @@ impl FinalizedEpochInfoWasm {
         &mut self,
         #[wasm_bindgen(js_name = "totalBlocksInEpoch")] total_blocks_in_epoch: u64,
     ) {
-        self.v0_mut().total_blocks_in_epoch = total_blocks_in_epoch;
+        self.0.set_total_blocks_in_epoch(total_blocks_in_epoch);
     }
 
     #[wasm_bindgen(setter = "firstCoreBlockHeight")]
@@ -300,7 +287,7 @@ impl FinalizedEpochInfoWasm {
         &mut self,
         #[wasm_bindgen(js_name = "firstCoreBlockHeight")] first_core_block_height: u32,
     ) {
-        self.v0_mut().first_core_block_height = first_core_block_height;
+        self.0.set_first_core_block_height(first_core_block_height);
     }
 
     #[wasm_bindgen(setter = "nextEpochStartCoreBlockHeight")]
@@ -309,7 +296,8 @@ impl FinalizedEpochInfoWasm {
         #[wasm_bindgen(js_name = "nextEpochStartCoreBlockHeight")]
         next_epoch_start_core_block_height: u32,
     ) {
-        self.v0_mut().next_epoch_start_core_block_height = next_epoch_start_core_block_height;
+        self.0
+            .set_next_epoch_start_core_block_height(next_epoch_start_core_block_height);
     }
 
     #[wasm_bindgen(setter = "totalProcessingFees")]
@@ -317,7 +305,7 @@ impl FinalizedEpochInfoWasm {
         &mut self,
         #[wasm_bindgen(js_name = "totalProcessingFees")] total_processing_fees: u64,
     ) {
-        self.v0_mut().total_processing_fees = total_processing_fees;
+        self.0.set_total_processing_fees(total_processing_fees);
     }
 
     #[wasm_bindgen(setter = "totalDistributedStorageFees")]
@@ -326,7 +314,8 @@ impl FinalizedEpochInfoWasm {
         #[wasm_bindgen(js_name = "totalDistributedStorageFees")]
         total_distributed_storage_fees: u64,
     ) {
-        self.v0_mut().total_distributed_storage_fees = total_distributed_storage_fees;
+        self.0
+            .set_total_distributed_storage_fees(total_distributed_storage_fees);
     }
 
     #[wasm_bindgen(setter = "totalCreatedStorageFees")]
@@ -334,7 +323,8 @@ impl FinalizedEpochInfoWasm {
         &mut self,
         #[wasm_bindgen(js_name = "totalCreatedStorageFees")] total_created_storage_fees: u64,
     ) {
-        self.v0_mut().total_created_storage_fees = total_created_storage_fees;
+        self.0
+            .set_total_created_storage_fees(total_created_storage_fees);
     }
 
     #[wasm_bindgen(setter = "coreBlockRewards")]
@@ -342,7 +332,7 @@ impl FinalizedEpochInfoWasm {
         &mut self,
         #[wasm_bindgen(js_name = "coreBlockRewards")] core_block_rewards: u64,
     ) {
-        self.v0_mut().core_block_rewards = core_block_rewards;
+        self.0.set_core_block_rewards(core_block_rewards);
     }
 
     #[wasm_bindgen(setter = "blockProposers")]
@@ -352,7 +342,7 @@ impl FinalizedEpochInfoWasm {
     ) -> WasmDppResult<()> {
         let block_proposers_map =
             block_proposers_from_map(&try_to_map(block_proposers, "blockProposers")?)?;
-        self.v0_mut().block_proposers = block_proposers_map;
+        self.0.set_block_proposers(block_proposers_map);
         Ok(())
     }
 
@@ -361,7 +351,7 @@ impl FinalizedEpochInfoWasm {
         &mut self,
         #[wasm_bindgen(js_name = "feeMultiplierPermille")] fee_multiplier_permille: u64,
     ) {
-        self.v0_mut().fee_multiplier_permille = fee_multiplier_permille;
+        self.0.set_fee_multiplier_permille(fee_multiplier_permille);
     }
 
     #[wasm_bindgen(setter = "protocolVersion")]
@@ -369,7 +359,7 @@ impl FinalizedEpochInfoWasm {
         &mut self,
         #[wasm_bindgen(js_name = "protocolVersion")] protocol_version: u32,
     ) {
-        self.v0_mut().protocol_version = protocol_version;
+        self.0.set_protocol_version(protocol_version);
     }
 }
 
@@ -381,3 +371,45 @@ impl_wasm_conversions_inner!(
     FinalizedEpochInfoJSONJs
 );
 impl_wasm_type_info!(FinalizedEpochInfoWasm, FinalizedEpochInfo);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dpp::block::finalized_epoch_info::v1::FinalizedEpochInfoV1;
+
+    #[test]
+    fn should_preserve_the_epoch_format_and_archive_totals_when_editing_shared_fields() {
+        let info = FinalizedEpochInfo::V1(FinalizedEpochInfoV1 {
+            first_block_time: 1,
+            first_block_height: 2,
+            total_blocks_in_epoch: 3,
+            first_core_block_height: 4,
+            next_epoch_start_core_block_height: 5,
+            total_processing_fees: 6,
+            total_distributed_storage_fees: 7,
+            total_created_storage_fees: 8,
+            core_block_rewards: 9,
+            block_proposers: BTreeMap::new(),
+            fee_multiplier_permille: 1000,
+            protocol_version: 16,
+            total_distributed_archive_fees: 10,
+            total_created_archive_fees: 11,
+        });
+        let mut wrapper = FinalizedEpochInfoWasm::from(info);
+        assert_eq!(wrapper.first_core_block_height(), 4);
+        assert_eq!(wrapper.protocol_version(), 16);
+        wrapper.set_total_processing_fees(12);
+        let json = serde_json::to_value(&wrapper).unwrap();
+        assert_eq!(json["totalProcessingFees"], 12);
+        assert_eq!(json["$formatVersion"], "1");
+        assert_eq!(
+            serde_json::from_value::<FinalizedEpochInfoWasm>(json).unwrap(),
+            wrapper
+        );
+        let FinalizedEpochInfo::V1(info) = wrapper.into() else {
+            panic!("lost epoch format")
+        };
+        assert_eq!(info.total_created_archive_fees, 11);
+        assert_eq!(info.total_distributed_archive_fees, 10);
+    }
+}

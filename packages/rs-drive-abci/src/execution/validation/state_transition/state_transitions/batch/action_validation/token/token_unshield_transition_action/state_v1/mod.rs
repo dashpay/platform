@@ -8,7 +8,7 @@ use crate::execution::validation::state_transition::batch::action_validation::to
 };
 use crate::execution::validation::state_transition::common::validate_identity_exists::validate_identity_exists;
 use crate::execution::validation::state_transition::state_transitions::shielded_common::FLAGS_SPENDS_AND_OUTPUTS;
-use crate::execution::validation::state_transition::authorization::{BatchBundleToCheck, BatchMemberAuthorization};
+use crate::execution::validation::state_transition::authorization::{batch_value_balance, BatchBundleToCheck, BatchMemberAuthorization};
 use crate::platform_types::platform::PlatformStateRef;
 use dpp::block::block_info::BlockInfo;
 use dpp::consensus::state::shielded::invalid_shielded_proof_error::InvalidShieldedProofError;
@@ -195,13 +195,17 @@ impl TokenUnshieldTransitionActionStateValidationV1 for TokenUnshieldTransitionA
             platform_version,
         )?;
 
+        let value_balance = match batch_value_balance(self.amount(), FLAGS_SPENDS_AND_OUTPUTS) {
+            Ok(value) => value,
+            Err(error) => return Ok(SimpleConsensusValidationResult::new_with_error(error)),
+        };
         member
             .authorization
             .authorize_batch_shielded_bundle(BatchBundleToCheck {
                 index: member.index,
                 actions: self.actions(),
                 flags: FLAGS_SPENDS_AND_OUTPUTS,
-                value_balance: self.amount() as i64,
+                value_balance,
                 anchor: self.anchor(),
                 proof_len: self.proof().len(),
                 extra_sighash_data: &extra_sighash_data,

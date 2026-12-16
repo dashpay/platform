@@ -31,7 +31,7 @@ use crate::execution::types::block_fees::BlockFees;
 use crate::execution::types::block_state_info::v0::{
     BlockStateInfoV0Getters, BlockStateInfoV0Methods,
 };
-use crate::execution::types::processed_block_fees_outcome;
+use crate::execution::types::processed_block_fees_outcome::v0::ProcessedBlockFeesOutcome;
 use crate::platform_types::epoch_info::v0::EpochInfoV0Getters;
 use crate::platform_types::platform::Platform;
 
@@ -49,15 +49,64 @@ impl<CoreRPCLike> Platform<CoreRPCLike> {
         block_fees: BlockFees,
         transaction: &Transaction,
         platform_version: &PlatformVersion,
-    ) -> Result<processed_block_fees_outcome::v0::ProcessedBlockFeesOutcome, Error> {
+    ) -> Result<ProcessedBlockFeesOutcome, Error> {
         let epoch_info = block_execution_context.epoch_info();
         let block_info = block_execution_context.block_state_info();
 
+        let (batch, outcome) = self.block_fee_operations_v0(
+            block_execution_context,
+            block_fees,
+            transaction,
+            platform_version,
+        )?;
+
+        self.drive.apply_drive_operations(
+            batch,
+            true,
+            &block_info.to_block_info(epoch_info.try_into()?),
+            Some(transaction),
+            platform_version,
+        )?;
+
+        if self.config.execution.verify_sum_trees {
+            // Verify sum trees
+            let credits_verified = self
+                .drive
+                .calculate_total_credits_balance(Some(transaction), &platform_version.drive)
+                .map_err(Error::Drive)?;
+
+            if !credits_verified.ok()? {
+                return Err(Error::Execution(
+                    ExecutionError::CorruptedCreditsNotBalanced(format!(
+                        "credits are not balanced after block execution {:?} off by {}",
+                        credits_verified,
+                        credits_verified
+                            .total_in_trees()?
+                            .abs_diff(credits_verified.total_credits_in_platform)
+                    )),
+                ));
+            }
+        }
+
+        Ok(outcome)
+    }
+
+    // Keep the operation order observable independently of batch application. Legacy
+    // dispatchers discard the archive inputs, preserving the historical batch.
+    fn block_fee_operations_v0(
+        &self,
+        block_execution_context: &BlockExecutionContext,
+        block_fees: BlockFees,
+        transaction: &Transaction,
+        platform_version: &PlatformVersion,
+    ) -> Result<(Vec<DriveOperation<'static>>, ProcessedBlockFeesOutcome), Error> {
+        let epoch_info = block_execution_context.epoch_info();
+        let block_info = block_execution_context.block_state_info();
         let current_epoch = Epoch::new(epoch_info.current_epoch_index())?;
 
         let mut batch = vec![];
 
-        let storage_fee_distribution_outcome = if epoch_info.is_epoch_change() {
+        let distribution = if epoch_info.is_epoch_change() {
             self.add_process_epoch_change_operations(
                 block_execution_context,
                 &block_fees,
@@ -106,9 +155,13 @@ impl<CoreRPCLike> Platform<CoreRPCLike> {
                 epoch_info.current_epoch_index(),
                 cached_current_epoch_start_block_height,
                 cached_current_epoch_start_block_core_height,
-                storage_fee_distribution_outcome
+                distribution
                     .as_ref()
-                    .map(|s| s.total_distributed_storage_fees)
+                    .map(|s| s.storage.total_distributed_storage_fees)
+                    .unwrap_or_default(),
+                distribution
+                    .as_ref()
+                    .map(|o| o.archive.total_distributed_archive_fees)
                     .unwrap_or_default(),
                 transaction,
                 &mut batch,
@@ -122,9 +175,10 @@ impl<CoreRPCLike> Platform<CoreRPCLike> {
             &current_epoch,
             &block_fees,
             // Add leftovers after storage fee pool distribution to the current block storage fees
-            storage_fee_distribution_outcome
+            distribution
                 .as_ref()
-                .map(|outcome| outcome.leftovers),
+                .map(|outcome| outcome.storage.leftovers),
+            distribution.as_ref().map(|o| o.archive.leftovers),
             Some(transaction),
             &mut batch,
             platform_version,
@@ -149,44 +203,15 @@ impl<CoreRPCLike> Platform<CoreRPCLike> {
 
         let credit_mints = DriveOperation::credit_mints(&batch);
 
-        self.drive.apply_drive_operations(
-            batch,
-            true,
-            &block_info.to_block_info(epoch_info.try_into()?),
-            Some(transaction),
-            platform_version,
-        )?;
-
-        let outcome = processed_block_fees_outcome::v0::ProcessedBlockFeesOutcome {
+        let outcome = ProcessedBlockFeesOutcome {
             fees_in_pools,
             payouts,
-            refunded_epochs_count: storage_fee_distribution_outcome
-                .map(|outcome| outcome.refunded_epochs_count),
+            refunded_epochs_count: distribution
+                .map(|outcome| outcome.storage.refunded_epochs_count),
             credit_mints,
         };
 
-        if self.config.execution.verify_sum_trees {
-            // Verify sum trees
-            let credits_verified = self
-                .drive
-                .calculate_total_credits_balance(Some(transaction), &platform_version.drive)
-                .map_err(Error::Drive)?;
-
-            if !credits_verified.ok()? {
-                return Err(Error::Execution(
-                    ExecutionError::CorruptedCreditsNotBalanced(format!(
-                        "credits are not balanced after block execution {:?} off by {}",
-                        credits_verified,
-                        credits_verified
-                            .total_in_trees()
-                            .expect("we already checked that there was no overflow in credits_verified.ok()")
-                            .abs_diff(credits_verified.total_credits_in_platform)
-                    )),
-                ));
-            }
-        }
-
-        Ok(outcome)
+        Ok((batch, outcome))
     }
 }
 
@@ -207,6 +232,8 @@ mod tests {
     use drive::util::batch::GroveDbOpBatch;
     use drive::util::test_helpers::test_utils::identities::create_test_masternode_identities;
     use std::collections::BTreeMap;
+
+    mod archive_fee_pool;
 
     mod helpers {
         use super::*;

@@ -131,6 +131,8 @@ pub struct DkgMiningSchedule {
 pub struct DriveAbciFeePoolInwardsDistributionMethodVersions {
     pub add_distribute_block_fees_into_pools_operations: FeatureVersion,
     pub add_distribute_storage_fee_to_epochs_operations: FeatureVersion,
+    /// Recycles skipped epochs and spreads archive credits on an epoch change.
+    pub add_distribute_archive_fee_to_epochs_operations: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]

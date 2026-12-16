@@ -57,8 +57,10 @@ pub mod token_perpetual_distribution_last_claim;
 pub mod token_pre_programmed_distributions;
 pub mod token_status;
 pub mod token_total_supply;
+pub mod wait_receipt;
 pub mod yes_no_vote_polls;
 
+use self::wait_receipt::verify_wait_transaction_receipt;
 use crate::from_request::TryFromRequest;
 use crate::proof::identity_with_keys::{
     identity_response_matches_request, keys_response_matches_request, non_unique_v2_proof,
@@ -83,11 +85,7 @@ use dapi_grpc::platform::v0::get_protocol_version_upgrade_vote_status_request::{
     self, GetProtocolVersionUpgradeVoteStatusRequestV0,
 };
 use dapi_grpc::platform::v0::security_level_map::KeyKindRequestType as GrpcKeyKind;
-use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
-    wait_for_state_transition_result_response_v0::Result as WaitV0Result,
-    wait_for_state_transition_result_response_v1::Result as WaitV1Result,
-    Version as WaitResponseVersion,
-};
+use dapi_grpc::platform::v0::wait_for_state_transition_result_response::Version as WaitResponseVersion;
 use dapi_grpc::platform::v0::{
     get_address_info_request, get_addresses_infos_request,
     get_contested_resource_identity_votes_request, get_data_contract_history_request, get_data_contract_request, get_data_contracts_request, get_document_history_request, get_epochs_info_request, get_evonodes_proposed_epoch_blocks_by_ids_request, get_evonodes_proposed_epoch_blocks_by_range_request, get_finalized_epoch_infos_request, get_identities_balances_request, get_identities_contract_keys_request, get_identity_balance_and_revision_request, get_identity_balance_request, get_identity_by_non_unique_public_key_hash_request,
@@ -2005,6 +2003,7 @@ impl FromProof<platform::BroadcastStateTransitionRequest> for StateTransitionPro
             error: e.to_string(),
         })?;
 
+        verify_wait_transaction_receipt(&request.state_transition, &response, provider)?;
         let (outcome, metadata, proof) = verify_state_transition_proof_outcome(
             &state_transition,
             &response,
@@ -2019,25 +2018,9 @@ impl FromProof<platform::BroadcastStateTransitionRequest> for StateTransitionPro
 fn extract_wait_response_proof(
     response: &platform::WaitForStateTransitionResultResponse,
 ) -> Result<(&Proof, &ResponseMetadata), Error> {
-    match &response.version {
-        Some(WaitResponseVersion::V0(v0)) => {
-            let proof = match &v0.result {
-                Some(WaitV0Result::Proof(proof)) => proof,
-                _ => return Err(Error::NoProofInResult),
-            };
-            let metadata = v0.metadata.as_ref().ok_or(Error::EmptyResponseMetadata)?;
-            Ok((proof, metadata))
-        }
-        Some(WaitResponseVersion::V1(v1)) => {
-            let proof = match &v1.result {
-                Some(WaitV1Result::Proof(proof)) => proof,
-                _ => return Err(Error::NoProofInResult),
-            };
-            let metadata = v1.metadata.as_ref().ok_or(Error::EmptyResponseMetadata)?;
-            Ok((proof, metadata))
-        }
-        None => Err(Error::NoProofInResult),
-    }
+    let proof = response.proof().or(Err(Error::NoProofInResult))?;
+    let metadata = response.metadata().or(Err(Error::EmptyResponseMetadata))?;
+    Ok((proof, metadata))
 }
 
 /// Verifies the proof of a wait's response for a state transition the caller has decoded, as

@@ -35,6 +35,7 @@ use crate::test_support::orchard_address_fixture;
 use crate::wallet::asset_lock::funding_account::funding_account_type;
 
 use crate::changeset::AssetLockRecipient;
+use crate::wallet::asset_lock::HeldLifecycleGate;
 use crate::wallet::core::WalletGeneration;
 
 use crate::{
@@ -1951,6 +1952,72 @@ async fn should_not_wait_on_the_lifecycle_gate_behind_a_queued_teardown() {
 
     drop(held);
     teardown.await.expect("teardown completes");
+}
+
+/// A caller that holds the lifecycle gate through the funding and its record,
+/// as `create_invitation` does until its invitation row is saved, sends under
+/// that permit when a teardown queues behind it during signing. A second take
+/// would fail there and leave the signed row for catch-up with no invitation
+/// recorded; the teardown waits for the caller instead.
+#[tokio::test]
+async fn should_send_under_the_callers_gate_when_a_teardown_queues_behind_it() {
+    let broadcaster = Arc::new(CountingOkBroadcaster::default());
+    let (manager, signer, _persistence) = funded_asset_lock_manager(Arc::clone(&broadcaster)).await;
+    let generation = Arc::clone(&manager.generation);
+    let held = generation.payment_guard().await;
+    let teardown_generation = Arc::clone(&generation);
+    let torn_down = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let teardown = tokio::spawn({
+        let torn_down = Arc::clone(&torn_down);
+        async move {
+            let _guard = teardown_generation.teardown_guard().await;
+            torn_down.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while generation.try_payment_guard_owned().is_some() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the teardown queues for the gate, which then admits no new payment");
+
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        manager.broadcast_funded_asset_lock_holding_gate(
+            1_000_000,
+            0,
+            AssetLockFundingType::IdentityInvitation,
+            0,
+            &signer,
+            HeldLifecycleGate::new(&generation, &held),
+        ),
+    )
+    .await
+    .expect("the send must not wait behind the queued teardown");
+    let (_, out_point) = result.unwrap();
+    assert_eq!(broadcaster.calls(), 1, "the lock was sent");
+    assert!(
+        !torn_down.load(std::sync::atomic::Ordering::SeqCst),
+        "the teardown waits for the caller's permit"
+    );
+    {
+        let wm = manager.wallet_manager.read().await;
+        let (_, info) = wm.get_wallet_and_info(&manager.wallet_id).unwrap();
+        let row = info
+            .tracked_asset_locks
+            .get(&out_point)
+            .expect("the sent lock stays tracked");
+        assert_ne!(
+            row.status,
+            AssetLockStatus::Built,
+            "the row moved past Built, so catch-up has no unsent lock to send"
+        );
+    }
+
+    drop(held);
+    teardown.await.expect("teardown completes");
+    assert!(torn_down.load(std::sync::atomic::Ordering::SeqCst));
 }
 
 /// [`AlwaysRejectedBroadcaster`] that counts its calls, so a test can tell a

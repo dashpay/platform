@@ -220,7 +220,19 @@ impl AssetLockCatchUpReport {
             | PlatformWalletError::ShieldedOperationInProgress
             | PlatformWalletError::MasternodeVotingKeyNotInWallet { .. }
             | PlatformWalletError::KeyExchangeNoShieldedFunds { .. }
-            | PlatformWalletError::KeyExchangeSendUnsupported
+            | PlatformWalletError::KeyExchangeSigningKeyMissing { .. }
+            | PlatformWalletError::KeyExchangeRecipientKeyMissing { .. }
+            | PlatformWalletError::KeyExchangeRecipientNotFound { .. }
+            | PlatformWalletError::KeyExchangeRecipientKeysUnsettled { .. }
+            | PlatformWalletError::KeyExchangeProofStale { .. }
+            | PlatformWalletError::KeyExchangeSameIdentity
+            | PlatformWalletError::KeyExchangePending { .. }
+            | PlatformWalletError::KeyExchangeAlreadyEstablished { .. }
+            | PlatformWalletError::KeyExchangeScanBehind { .. }
+            | PlatformWalletError::KeyExchangeSigningKeyNotHeld { .. }
+            | PlatformWalletError::KeyExchangeShieldedBalanceNotKnown { .. }
+            | PlatformWalletError::KeyExchangeKeyNoLongerInForce { .. }
+            | PlatformWalletError::KeyExchangeNotSealed(..)
             | PlatformWalletError::IdentityUpdateKeysAlreadyHeld { .. }
             | PlatformWalletError::KeyExchangeSecretNotReopened { .. }
             | PlatformWalletError::KeyExchangeSecretNotYetReopened { .. }

@@ -2246,6 +2246,24 @@
         "description": "Credits collected as fees and not yet paid out. A sum tree, so its total is every credit held by the pools.",
         "children": [
           {
+            "id": "pools.archive_fee_pool",
+            "key": {
+              "type": "fixed",
+              "hex": "00",
+              "label": "ArchiveFeePool",
+              "constant": "KEY_ARCHIVE_FEE_POOL"
+            },
+            "kinds": [
+              "SumItem"
+            ],
+            "value": "credits",
+            "since": 16,
+            "presence": "always",
+            "source": "packages/rs-drive/src/drive/credit_pools/epochs/epochs_root_tree_key_constants.rs",
+            "description": "Archive fees waiting to be spread over the coming epochs.",
+            "children": []
+          },
+          {
             "id": "pools.lifetime_storage_fee_pools",
             "key": {
               "type": "fixed",
@@ -2389,7 +2407,7 @@
               {
                 "name": "future",
                 "title": "Future",
-                "description": "Created at genesis with every epoch of the next 50 eras, so that storage fees can be spread forward to it. It holds only its share of those fees.",
+                "description": "Created at genesis with every epoch of the next 50 eras, so that storage fees can be spread forward to it. It may also hold a nonzero share of archive fees.",
                 "keys": [
                   "storage_fees"
                 ]
@@ -2397,8 +2415,9 @@
               {
                 "name": "running",
                 "title": "Running, or ended and not paid yet",
-                "description": "Started by its first block, which in one batch writes the start fields, the protocol version, the fee multiplier and the proposers tree, and pays the block's processing fees in. The epoch stays like this after it ends, until its proposers are paid.",
+                "description": "Started by its first block, which in one batch writes the start fields, the protocol version, the fee multiplier and the proposers tree, and pays the block's processing fees in. The epoch stays like this after it ends, until its proposers are paid. Archive fees are present only for a nonzero share.",
                 "keys": [
+                  "archive_fees",
                   "start_block_core_height",
                   "start_block_height",
                   "proposers",
@@ -2412,7 +2431,7 @@
               {
                 "name": "paid",
                 "title": "Paid out",
-                "description": "One batch pays the proposers, deletes the proposers tree and both fee items, and writes the finished epoch info. The summary exists since protocol version 9; before that a paid epoch kept its start fields only.",
+                "description": "One batch pays the proposers, deletes the proposers tree and the fee items, and writes the finished epoch info. The summary exists since protocol version 9; before that a paid epoch kept its start fields only.",
                 "keys": [
                   "start_block_core_height",
                   "finished_epoch_info",
@@ -2424,6 +2443,25 @@
               }
             ],
             "children": [
+              {
+                "id": "pools.epoch.archive_fees",
+                "key": {
+                  "type": "fixed",
+                  "hex": "61",
+                  "label": "ArchiveFees",
+                  "constant": "KEY_POOL_ARCHIVE_FEES",
+                  "ascii": true
+                },
+                "kinds": [
+                  "SumItem"
+                ],
+                "value": "credits",
+                "since": 16,
+                "presence": "lazy",
+                "source": "packages/rs-drive/src/drive/credit_pools/epochs/epoch_key_constants.rs",
+                "description": "Archive fees distributed to this epoch. Removed on payout or recycling.",
+                "children": []
+              },
               {
                 "id": "pools.epoch.start_block_core_height",
                 "key": {
@@ -6696,26 +6734,29 @@
     "pools.epoch": {
       "origin": "fixture current_epoch@16",
       "tree": {
-        "hex": "6d",
+        "hex": "68",
         "left": {
-          "hex": "68",
+          "hex": "63",
           "left": {
-            "hex": "63"
+            "hex": "61"
           }
         },
         "right": {
-          "hex": "76",
+          "hex": "73",
           "left": {
-            "hex": "73",
+            "hex": "70",
             "left": {
-              "hex": "70"
-            },
-            "right": {
-              "hex": "74"
+              "hex": "6d"
             }
           },
           "right": {
-            "hex": "78"
+            "hex": "76",
+            "left": {
+              "hex": "74"
+            },
+            "right": {
+              "hex": "78"
+            }
           }
         }
       },
@@ -6731,26 +6772,29 @@
           "state": "running",
           "origin": "fixture current_epoch@16",
           "tree": {
-            "hex": "6d",
+            "hex": "68",
             "left": {
-              "hex": "68",
+              "hex": "63",
               "left": {
-                "hex": "63"
+                "hex": "61"
               }
             },
             "right": {
-              "hex": "76",
+              "hex": "73",
               "left": {
-                "hex": "73",
+                "hex": "70",
                 "left": {
-                  "hex": "70"
-                },
-                "right": {
-                  "hex": "74"
+                  "hex": "6d"
                 }
               },
               "right": {
-                "hex": "78"
+                "hex": "76",
+                "left": {
+                  "hex": "74"
+                },
+                "right": {
+                  "hex": "78"
+                }
               }
             }
           }
@@ -6759,18 +6803,18 @@
           "state": "paid",
           "origin": "fixture paid_epoch@16",
           "tree": {
-            "hex": "74",
+            "hex": "68",
             "left": {
-              "hex": "66",
-              "left": {
-                "hex": "63"
-              },
+              "hex": "63",
               "right": {
-                "hex": "68"
+                "hex": "66"
               }
             },
             "right": {
               "hex": "76",
+              "left": {
+                "hex": "74"
+              },
               "right": {
                 "hex": "78"
               }

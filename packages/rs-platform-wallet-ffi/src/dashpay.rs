@@ -1260,6 +1260,40 @@ impl KeyExchangeCryptoProvider for ResolverContactCryptoProvider {
     }
 }
 
+/// The writing half: the recovery block is sealed and the exchange signed
+/// inside the signer, from the mnemonic the resolver gives. Only the block and
+/// the signature, which the entry carries, leave it.
+#[async_trait::async_trait]
+impl platform_wallet::KeyExchangeWriterCryptoProvider for ResolverContactCryptoProvider {
+    async fn seal_key_exchange_recovery(
+        &self,
+        identity_index: u32,
+        kem_ciphertext: &[u8; platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN],
+        shared_secret: &[u8; platform_encryption::KEY_EXCHANGE_SHARED_SECRET_LEN],
+    ) -> Result<
+        [u8; platform_encryption::KEY_EXCHANGE_RECOVERY_LEN],
+        platform_wallet::PlatformWalletError,
+    > {
+        self.signer
+            .seal_key_exchange_recovery(identity_index, kem_ciphertext, shared_secret)
+            .map_err(private_document_signer_error)
+    }
+
+    async fn sign_key_exchange(
+        &self,
+        identity_index: u32,
+        key: &dpp::identity::IdentityPublicKey,
+        message: &[u8; 32],
+    ) -> Result<platform_wallet::KeyExchangeSignature, platform_wallet::PlatformWalletError> {
+        use platform_wallet::KeyExchangeSignature;
+        match self.signer.sign_key_exchange(identity_index, key, message) {
+            Ok(signature) => Ok(KeyExchangeSignature::Signature(signature)),
+            Err(MnemonicResolverSignerError::KeyNotHeld(_)) => Ok(KeyExchangeSignature::KeyNotHeld),
+            Err(error) => Err(private_document_signer_error(error)),
+        }
+    }
+}
+
 #[async_trait::async_trait]
 impl platform_wallet::ContactCryptoProvider for ResolverContactCryptoProvider {
     async fn receiving_xpub(

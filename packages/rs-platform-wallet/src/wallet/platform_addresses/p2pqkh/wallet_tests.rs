@@ -12,6 +12,7 @@ use dash_sdk::{
     platform::address_sync::AddressFunds,
     query_types::{AddressInfo, AddressInfos},
 };
+use dpp::address_funds::{AddressFundsFeeStrategyStep, AddressWitness};
 use dpp::identity::signer::Signer;
 use dpp::identity::KeyType;
 use zeroize::Zeroizing;
@@ -19,10 +20,14 @@ use zeroize::Zeroizing;
 use super::{
     book::{P2pqkhAddressBook, P2pqkhAddressEntry, P2PQKH_GAP_LIMIT},
     derivation::{P2pqkhAddressBranch, DEFAULT_P2PQKH_KEY_TYPE},
+    wallet::p2pqkh_addresses_since,
 };
 use crate::{
     changeset::{PlatformAddressChangeSet, PlatformAddressSyncStartState},
+    error::PaymentDelivery,
     events::EventHandler,
+    test_support::{cold_mock_sdk_on_network_at, pinned_mock_sdk_on_network_at},
+    wallet::platform_addresses::InputSelection,
 };
 
 const MNEMONIC: &str =
@@ -517,6 +522,21 @@ async fn should_offer_no_receive_address_once_the_wallet_is_removed() {
     // The same seed registered again is another registration: the kept handle stays refused,
     // the new wallet offers its own.
     let again = register().await;
+    let own = again.platform().p2pqkh_addresses()[0].address();
+    let spend = InputSelection::Explicit([(own, 1)].into());
+    assert_matches!(
+        kept.transfer_needs_p2pqkh_seed(0, &spend).await,
+        Err(PlatformWalletError::WalletRemovedBeforeSend(_))
+    );
+    assert_matches!(
+        kept.p2pqkh_signer(&seed()).await,
+        Err(PlatformWalletError::WalletRemovedBeforeSend(_))
+    );
+    assert!(again
+        .platform()
+        .transfer_needs_p2pqkh_seed(0, &spend)
+        .await
+        .unwrap());
     assert!(matches!(
         kept.p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
             .await,
@@ -527,6 +547,108 @@ async fn should_offer_no_receive_address_once_the_wallet_is_removed() {
         .p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
         .await
         .is_ok());
+}
+
+/// Signs for every `P2pkh` address, and removes the wallet when it makes the signature
+/// `removes_at`, counted from 1.
+struct RemovingSigner {
+    manager: Arc<PlatformWalletManager<RecordingPersister>>,
+    wallet_id: WalletId,
+    removes_at: usize,
+    signed: AtomicUsize,
+}
+
+impl std::fmt::Debug for RemovingSigner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RemovingSigner")
+    }
+}
+
+#[async_trait::async_trait]
+impl Signer<PlatformAddress> for RemovingSigner {
+    async fn sign(
+        &self,
+        _key: &PlatformAddress,
+        _data: &[u8],
+    ) -> Result<dpp::platform_value::BinaryData, dpp::ProtocolError> {
+        unreachable!("a transfer asks for witnesses")
+    }
+
+    async fn sign_create_witness(
+        &self,
+        _key: &PlatformAddress,
+        _data: &[u8],
+    ) -> Result<AddressWitness, dpp::ProtocolError> {
+        if self.signed.fetch_add(1, Ordering::SeqCst) + 1 == self.removes_at {
+            self.manager
+                .remove_wallet(&self.wallet_id)
+                .await
+                .expect("the wallet is removed while the host signs");
+        }
+        Ok(AddressWitness::P2pkh {
+            signature: vec![0; 65].into(),
+        })
+    }
+
+    fn can_sign_with(&self, key: &PlatformAddress) -> bool {
+        !key.is_p2pqkh()
+    }
+}
+
+/// A removal goes through while the host signs, also when it signed for another input already,
+/// and the transfer it was signing is not sent.
+#[tokio::test]
+async fn should_not_send_a_transfer_of_a_wallet_removed_while_the_host_signs() {
+    for (removes_at, with_seed) in [(1, true), (2, true), (1, false), (2, false), (0, true)] {
+        let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+        let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
+        let manager = Arc::new(PlatformWalletManager::new(
+            sdk,
+            Arc::new(RecordingPersister::default()),
+            event_handler,
+        ));
+        let wallet = manager.seeded_wallet(Network::Testnet, &seed()).await;
+        let platform = wallet.platform();
+        let mut inputs = vec![
+            PlatformAddress::P2pkh([1; 20]),
+            PlatformAddress::P2pkh([2; 20]),
+        ];
+        if with_seed {
+            inputs.push(platform.p2pqkh_addresses()[0].address());
+        }
+        let credits = 1_000_000;
+        let paid = credits * inputs.len() as u64;
+        let host = RemovingSigner {
+            manager: Arc::clone(&manager),
+            wallet_id: wallet.wallet_id(),
+            removes_at,
+            signed: AtomicUsize::new(0),
+        };
+
+        let error = tokio::time::timeout(
+            Duration::from_secs(60),
+            platform.transfer_with_p2pqkh_seed(
+                0,
+                InputSelection::ExplicitWithNonces(
+                    inputs.iter().map(|a| (*a, (1, credits))).collect(),
+                ),
+                [(PlatformAddress::P2pqkh([0x33; 32]), paid)].into(),
+                vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
+                with_seed.then(|| Zeroizing::new(*seed())),
+                &host,
+            ),
+        )
+        .await
+        .expect("the removal does not wait for the transfer that waits for it")
+        .expect_err("the mock SDK sends nothing");
+
+        let removed = matches!(error, PlatformWalletError::WalletRemovedBeforeSend(_));
+        assert_eq!(
+            removed,
+            removes_at != 0,
+            "{removes_at} {with_seed}: {error:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -553,6 +675,79 @@ async fn should_build_a_signer_for_its_addresses_from_its_own_seed_only() {
             .unwrap();
     }
     assert!(!signer.can_sign_with(&PlatformAddress::P2pqkh([9; 32])));
+}
+
+/// A transfer needs the seed only when it may take from a `P2pqkh` address the wallet holds: a
+/// named one, or any of the account when the wallet chooses the inputs. Naming one the wallet
+/// does not hold is refused.
+#[tokio::test]
+async fn should_say_which_transfers_need_the_seed() {
+    let (wallet, _persister) = registered_wallet().await;
+    let platform = wallet.platform();
+    let own = platform.p2pqkh_addresses()[3].address();
+    let foreign = PlatformAddress::P2pqkh([9; 32]);
+    let classical = PlatformAddress::P2pkh([9; 20]);
+    let naming = |inputs: &[PlatformAddress]| {
+        [
+            InputSelection::Explicit(inputs.iter().map(|a| (*a, 1)).collect()),
+            InputSelection::ExplicitWithNonces(inputs.iter().map(|a| (*a, (1, 1))).collect()),
+        ]
+    };
+
+    for (inputs, needed) in [
+        (vec![own], true),
+        (vec![classical, own], true),
+        (vec![classical], false),
+        (vec![], false),
+    ] {
+        for selection in naming(&inputs) {
+            assert_eq!(
+                platform
+                    .transfer_needs_p2pqkh_seed(0, &selection)
+                    .await
+                    .unwrap(),
+                needed,
+                "{inputs:?}"
+            );
+        }
+    }
+    for selection in naming(&[own, foreign]) {
+        assert_matches!(
+            platform.transfer_needs_p2pqkh_seed(0, &selection).await,
+            Err(PlatformWalletError::RefusedBeforeDispatch { .. })
+        );
+    }
+    for (account_index, needed) in [(0, true), (1, false)] {
+        assert_eq!(
+            platform
+                .transfer_needs_p2pqkh_seed(account_index, &InputSelection::Auto)
+                .await
+                .unwrap(),
+            needed
+        );
+    }
+    let withdrawal_only = platform
+        .transfer_needs_p2pqkh_seed(0, &InputSelection::AutoForAmount(1))
+        .await
+        .unwrap_err();
+    assert_eq!(withdrawal_only.payment_delivery(), PaymentDelivery::NotSent);
+    assert_matches!(withdrawal_only, PlatformWalletError::InvalidParameter(_));
+}
+
+#[tokio::test]
+async fn should_not_need_the_seed_on_a_network_below_the_address_type() {
+    let since = PlatformAddress::P2pqkh([0; 32]).initial_protocol_version();
+    let sdk = pinned_mock_sdk_on_network_at(since - 1);
+    let (wallet, _persister) = registered_wallet_with(sdk, RecordingPersister::default()).await;
+    let platform = wallet.platform();
+    let own = platform.p2pqkh_addresses()[0].address();
+    for selection in [
+        InputSelection::Auto,
+        InputSelection::Explicit([(own, 1)].into()),
+    ] {
+        let needed = platform.transfer_needs_p2pqkh_seed(0, &selection).await;
+        assert!(!matches!(needed, Ok(true)), "{needed:?}");
+    }
 }
 
 #[tokio::test]
@@ -1096,6 +1291,222 @@ async fn should_report_a_looked_up_balance_that_could_not_be_stored() {
         .unwrap_err();
     assert_matches!(error, PlatformWalletError::Persistence(_));
     assert_eq!(platform.p2pqkh_balance().proven, 25);
+}
+
+/// The protocol version before the one `P2pqkh` addresses exist from, and that version.
+fn before_and_since() -> (u32, u32) {
+    let since = p2pqkh_addresses_since();
+    (since - 1, since)
+}
+
+/// The wallet uses its `P2pqkh` addresses where the network has the address type and its SDK
+/// can build what names one, and nowhere else: not on a network a verified answer shows below
+/// the type's version, whatever the SDK's own version, and not on an SDK pinned below it,
+/// whatever the network runs. An SDK that was shown nothing is not told the type is missing.
+#[tokio::test]
+async fn should_use_its_p2pqkh_addresses_only_from_the_protocol_version_that_has_them() {
+    let (before, since) = before_and_since();
+    let pinned_before_on_network_at_since = dash_sdk::SdkBuilder::new_mock()
+        .with_network(Network::Testnet)
+        .with_version(PlatformVersion::get(before).expect("the version before the addresses"))
+        .build()
+        .expect("mock sdk");
+    pinned_before_on_network_at_since
+        .mock_verified_protocol_version(since)
+        .expect("a mock SDK takes a verified version");
+
+    let cases = [
+        (
+            "a cold SDK on a network before the type",
+            cold_mock_sdk_on_network_at(before),
+            false,
+        ),
+        (
+            "an SDK pinned at the latest version on a network before the type",
+            pinned_mock_sdk_on_network_at(before),
+            false,
+        ),
+        (
+            "an SDK pinned before the type on a network that has it",
+            pinned_before_on_network_at_since,
+            false,
+        ),
+        (
+            "a cold SDK on a network that has the type",
+            cold_mock_sdk_on_network_at(since),
+            true,
+        ),
+        (
+            "an SDK that was shown no version",
+            dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"),
+            true,
+        ),
+    ];
+    for (case, sdk, active) in cases {
+        let (wallet, _persister) = registered_wallet_with(sdk, RecordingPersister::default()).await;
+        assert_eq!(
+            wallet
+                .platform()
+                .p2pqkh_addresses_active()
+                .await
+                .expect("a mock answers"),
+            active,
+            "{case}"
+        );
+    }
+}
+
+/// On a network that does not have the address type yet, the wallet holds the addresses it
+/// derived at registration and offers none of them to receive at: credits sent to one could
+/// not arrive. Once a verified answer shows the network at the type's version the same
+/// wallet offers its first address, with no seed and nothing derived in between.
+#[tokio::test]
+async fn should_offer_no_p2pqkh_receive_address_until_the_network_has_the_address_type() {
+    let (before, since) = before_and_since();
+    let (wallet, _persister) = registered_wallet_with(
+        cold_mock_sdk_on_network_at(before),
+        RecordingPersister::default(),
+    )
+    .await;
+    let platform = wallet.platform();
+    let held = platform.p2pqkh_addresses();
+    assert!(!held.is_empty(), "derived at registration, and dormant");
+
+    let refusal = platform
+        .p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
+        .await
+        .expect_err("no address is offered");
+    assert!(
+        matches!(&refusal, PlatformWalletError::AddressOperation(message)
+            if message.contains(&format!("protocol version {since}"))),
+        "{refusal:?}"
+    );
+
+    platform
+        .sdk
+        .mock_verified_protocol_version(since)
+        .expect("a mock SDK takes a verified version");
+    assert_eq!(
+        platform
+            .p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
+            .await
+            .expect("a receive address"),
+        held[0].address()
+    );
+}
+
+/// A node of a network without the address type refuses a lookup that names a `P2pqkh`
+/// address, so the wallet sends none: the refusal is the wallet's own, not the answer of an
+/// SDK that was asked (the mock SDK here answers no lookup).
+#[tokio::test]
+async fn should_look_up_no_p2pqkh_address_until_the_network_has_the_address_type() {
+    let (before, _) = before_and_since();
+    let (wallet, _persister) = registered_wallet_with(
+        cold_mock_sdk_on_network_at(before),
+        RecordingPersister::default(),
+    )
+    .await;
+    let platform = wallet.platform();
+    let first = platform.p2pqkh_addresses()[0].address();
+
+    let refusal = platform
+        .refresh_p2pqkh_addresses([first])
+        .await
+        .expect_err("no address is looked up");
+    assert!(
+        matches!(refusal, PlatformWalletError::AddressOperation(_)),
+        "{refusal:?}"
+    );
+    assert!(platform.p2pqkh_addresses_awaiting_storage().is_empty());
+
+    // With no address to look up there is nothing to refuse, and nothing is asked.
+    let nothing = platform
+        .refresh_p2pqkh_addresses([])
+        .await
+        .expect("no address, no question");
+    assert!(nothing.p2pqkh_addresses.is_empty());
+}
+
+/// A handle kept past the wallet's removal is told that the wallet is gone, also on a
+/// network without the address type: not that the type is missing there.
+#[tokio::test]
+async fn should_tell_a_removed_wallet_it_is_gone_before_asking_whether_the_network_has_the_type() {
+    let (before, _) = before_and_since();
+    let sdk = Arc::new(cold_mock_sdk_on_network_at(before));
+    let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
+    let manager = Arc::new(PlatformWalletManager::new(
+        sdk,
+        Arc::new(RecordingPersister::default()),
+        event_handler,
+    ));
+    let wallet = manager
+        .create_wallet_from_seed_bytes(
+            Network::Testnet,
+            &seed(),
+            WalletAccountCreationOptions::Default,
+            Some(0),
+        )
+        .await
+        .expect("the wallet registers");
+    let kept = wallet.platform().clone();
+    assert!(matches!(
+        kept.p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
+            .await,
+        Err(PlatformWalletError::AddressOperation(_))
+    ));
+
+    manager
+        .remove_wallet(&wallet.wallet_id())
+        .await
+        .expect("the wallet is removed");
+    assert!(matches!(
+        kept.p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
+            .await,
+        Err(PlatformWalletError::WalletNotFound(_))
+    ));
+}
+
+/// Holding the addresses does not wait for the network: a wallet on a network without the
+/// address type derives them at registration and from its seed, and stores them, so that it
+/// needs no seed on the day the network has the type.
+#[tokio::test]
+async fn should_derive_and_store_p2pqkh_addresses_before_the_network_has_the_address_type() {
+    let (before, _) = before_and_since();
+    let (wallet, persister) = registered_wallet_with(
+        cold_mock_sdk_on_network_at(before),
+        RecordingPersister::default(),
+    )
+    .await;
+    let platform = wallet.platform();
+    assert!(!platform
+        .p2pqkh_addresses_active()
+        .await
+        .expect("a mock answers"));
+
+    let at_registration = platform.p2pqkh_addresses().len();
+    assert!(at_registration > 0);
+    assert_eq!(persister.take().len(), at_registration);
+    assert_eq!(
+        platform
+            .p2pqkh_addresses_to_derive(DEFAULT_P2PQKH_KEY_TYPE)
+            .await
+            .expect("the wallet is registered"),
+        0
+    );
+
+    let slh_dsa = dpp::identity::KeyType::SLH_DSA_SHA2_128S;
+    let lacking = platform
+        .p2pqkh_addresses_to_derive(slh_dsa)
+        .await
+        .expect("the wallet is registered");
+    assert!(lacking > 0);
+    let derived = platform
+        .derive_p2pqkh_addresses(&seed(), slh_dsa)
+        .await
+        .expect("the wallet's own seed");
+    assert_eq!(derived.len(), lacking);
+    assert_eq!(persister.take().len(), lacking);
+    assert_eq!(platform.p2pqkh_addresses().len(), at_registration + lacking);
 }
 
 #[test]

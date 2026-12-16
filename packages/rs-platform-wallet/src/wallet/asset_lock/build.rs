@@ -4,6 +4,7 @@ use crate::broadcaster::TransactionBroadcaster;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::RwLockReadGuard;
 
 use crate::changeset::{AssetLockRecipient, ShieldedRecipientRaw};
 use dashcore::Address as DashAddress;
@@ -29,7 +30,7 @@ use crate::changeset::{
     PersistenceError, PlatformWalletChangeSet,
 };
 use crate::error::PlatformWalletError;
-use crate::wallet::core::{InBroadcastPin, CORE_FEE_RATE_DUFFS_PER_KB};
+use crate::wallet::core::{InBroadcastPin, WalletGeneration, CORE_FEE_RATE_DUFFS_PER_KB};
 use crate::wallet::persister::NotDurable;
 use crate::wallet::platform_wallet::PlatformWalletInfo;
 use crate::ASSET_LOCK_FUNDING_SOURCES;
@@ -115,7 +116,7 @@ pub enum AssetLockBuildAmount {
     /// [`Self::Exact`] that refuses a build whose miner fee is above `max_fee_duffs`: the fee the
     /// caller showed and the user approved. Coin selection decides the inputs, so the fee is known
     /// only once the lock is built. The funded pipeline
-    /// ([`AssetLockManager::broadcast_funded_asset_lock_with_funding`] and the flows on it)
+    /// ([`AssetLockManager::broadcast_funded_asset_lock_tracked`] and the flows on it)
     /// abandons an over-ceiling build before it is tracked or broadcast, with its reservation
     /// released ([`PlatformWalletError::AssetLockFeeAboveCeiling`]). The build-only
     /// [`AssetLockManager::build_asset_lock_transaction_with_funding`], whose result carries no
@@ -174,6 +175,27 @@ fn hold_top_up_to_minimum(
             })
         }
         amount => Ok(amount),
+    }
+}
+
+/// Proof that the caller holds `generation`'s lifecycle gate
+/// ([`WalletGeneration::payment_guard`]) for the whole call, so the builder
+/// sends under that permit instead of taking another.
+#[derive(Clone, Copy)]
+pub(crate) struct HeldLifecycleGate<'a> {
+    generation: &'a Arc<WalletGeneration>,
+    _permit: &'a RwLockReadGuard<'a, ()>,
+}
+
+impl<'a> HeldLifecycleGate<'a> {
+    pub(crate) fn new(
+        generation: &'a Arc<WalletGeneration>,
+        permit: &'a RwLockReadGuard<'a, ()>,
+    ) -> Self {
+        Self {
+            generation,
+            _permit: permit,
+        }
     }
 }
 
@@ -250,7 +272,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// is released again before returning — there is no dispatch here to keep it alive, and a fence
     /// with no settler behind it would hold these inputs against every later build for the life of
     /// the process. The reservation is left held exactly as before. The internal funded pipeline
-    /// ([`Self::broadcast_funded_asset_lock_with_funding`]) takes the fenced form instead and
+    /// ([`Self::broadcast_funded_asset_lock_tracked`]) takes the fenced form instead and
     /// carries the pin through to its own broadcast.
     ///
     /// The drain floor of [`AssetLockBuildAmount::DrainAll`] is judged on the
@@ -967,6 +989,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         Ok((proof, path, out_point))
     }
 
+    #[cfg(test)]
     pub(crate) async fn broadcast_funded_asset_lock<S: ExtendedPubKeySigner>(
         &self,
         amount_duffs: u64,
@@ -987,6 +1010,40 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         .await
     }
 
+    /// [`Self::broadcast_funded_asset_lock`] for a caller that already holds
+    /// `held`'s generation lifecycle gate through the funding and what it
+    /// records after it, as `create_invitation` does until its invitation row
+    /// is saved. The send then runs under the caller's permit instead of
+    /// taking a second one: the gate is write-preferring, so a second take
+    /// fails once a teardown queues behind the caller's permit, and that
+    /// would leave the signed `Built` row for catch-up with nothing recorded
+    /// for it. The teardown waits for the caller instead.
+    pub(crate) async fn broadcast_funded_asset_lock_holding_gate<S: ExtendedPubKeySigner>(
+        &self,
+        amount_duffs: u64,
+        account_index: u32,
+        funding_type: AssetLockFundingType,
+        identity_index: u32,
+        signer: &S,
+        held: HeldLifecycleGate<'_>,
+    ) -> Result<(DerivationPath, OutPoint), PlatformWalletError> {
+        self.broadcast_funded_asset_lock_tracked_gated(
+            AssetLockBuildAmount::Exact(amount_duffs),
+            &ASSET_LOCK_FUNDING_SOURCES,
+            account_index,
+            funding_type,
+            identity_index,
+            None,
+            signer,
+            None,
+            None,
+            |_| {},
+            Some(held),
+        )
+        .await
+    }
+
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn broadcast_funded_asset_lock_with_funding<S: ExtendedPubKeySigner>(
         &self,
@@ -1045,6 +1102,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         Ok((proof, path, out_point))
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     async fn broadcast_funded_asset_lock_with_operation<S: ExtendedPubKeySigner>(
         &self,
@@ -1211,6 +1269,37 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         operation: Option<&AssetLockOperationContext>,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
         on_dispatch: impl FnOnce(OutPoint) + Send,
+    ) -> Result<(DerivationPath, OutPoint), PlatformWalletError> {
+        self.broadcast_funded_asset_lock_tracked_gated(
+            amount,
+            funding_sources,
+            source_index,
+            funding_type,
+            identity_index,
+            recipient,
+            signer,
+            operation,
+            on_built,
+            on_dispatch,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn broadcast_funded_asset_lock_tracked_gated<S: ExtendedPubKeySigner>(
+        &self,
+        amount: AssetLockBuildAmount,
+        funding_sources: &[AccountTypePreference],
+        source_index: u32,
+        funding_type: AssetLockFundingType,
+        identity_index: u32,
+        recipient: Option<AssetLockRecipient>,
+        signer: &S,
+        operation: Option<&AssetLockOperationContext>,
+        on_built: Option<&AssetLockBuiltObserver<'_>>,
+        on_dispatch: impl FnOnce(OutPoint) + Send,
+        held_gate: Option<HeldLifecycleGate<'_>>,
     ) -> Result<(DerivationPath, OutPoint), PlatformWalletError> {
         let source_index = asset_lock_child_index(source_index, "funding account index")?;
         let identity_index = asset_lock_child_index(identity_index, "identity index")?;
@@ -1653,8 +1742,19 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         //    gate held or queued for by a teardown means the generation is
         //    being removed; waiting would only reach the removed-generation
         //    outcome below, so it is reported now.
-        let lifecycle = in_broadcast_pin.generation().try_payment_guard_owned();
-        let is_current = lifecycle.is_some()
+        //
+        //    A caller that holds this generation's gate already (see
+        //    `HeldLifecycleGate`) sends under its permit: a second take would
+        //    fail behind a teardown queued behind that permit, which cannot
+        //    complete until the caller returns.
+        let gate_held_by_caller =
+            held_gate.is_some_and(|held| in_broadcast_pin.is_on(held.generation));
+        let lifecycle = if gate_held_by_caller {
+            None
+        } else {
+            in_broadcast_pin.generation().try_payment_guard_owned()
+        };
+        let is_current = (gate_held_by_caller || lifecycle.is_some())
             && self
                 .wallet_manager
                 .read()

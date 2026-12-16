@@ -189,6 +189,16 @@ impl PlatformAddressWallet {
             ));
         }
 
+        // Refused before anything is asked or built: a node of a network without the address
+        // type refuses even the nonce lookup of such an input. Inputs picked automatically are
+        // held to the same answer where they are picked.
+        if names_a_p2pqkh_address(&input_selection, &outputs) {
+            self.require_p2pqkh_addresses_active(
+                "the transfer names a P2PQKH address and was not built",
+            )
+            .await?;
+        }
+
         let (address_infos, proof_height) = match input_selection {
             InputSelection::Explicit(inputs) => {
                 if inputs.is_empty() {
@@ -466,7 +476,7 @@ impl PlatformAddressWallet {
 
         if let Some(since) = p2pqkh_candidates_since(&p2pqkh_key_types) {
             if explicit_version_is_below(explicit_version, since)
-                || !self.sdk.can_use_protocol_version(since).await?
+                || !self.p2pqkh_addresses_active().await?
             {
                 candidate_addresses.retain(|address| !address.is_p2pqkh());
                 p2pqkh_key_types.clear();
@@ -571,7 +581,7 @@ impl PlatformAddressWallet {
     }
 }
 
-fn amount_selection_is_withdrawal_only() -> PlatformWalletError {
+pub(super) fn amount_selection_is_withdrawal_only() -> PlatformWalletError {
     PlatformWalletError::InvalidParameter(
         "InputSelection::AutoForAmount is for withdrawals; a transfer takes its amount \
          from the outputs, so use InputSelection::Auto"
@@ -644,6 +654,20 @@ fn auto_select_candidate_addresses<S: Signer<PlatformAddress>>(
     };
     candidates.extend(p2pqkh_key_types.keys().copied());
     (candidates, p2pqkh_key_types)
+}
+
+/// Whether a transfer names a `P2pqkh` address before any input is selected for it: among the
+/// inputs the caller chose, or among `outputs`.
+fn names_a_p2pqkh_address(
+    input_selection: &InputSelection,
+    outputs: &BTreeMap<PlatformAddress, Credits>,
+) -> bool {
+    let among_inputs = match input_selection {
+        InputSelection::Explicit(inputs) => inputs.keys().any(PlatformAddress::is_p2pqkh),
+        InputSelection::ExplicitWithNonces(inputs) => inputs.keys().any(PlatformAddress::is_p2pqkh),
+        InputSelection::Auto | InputSelection::AutoForAmount(_) => false,
+    };
+    among_inputs || outputs.keys().any(PlatformAddress::is_p2pqkh)
 }
 
 fn explicit_version_is_below(
