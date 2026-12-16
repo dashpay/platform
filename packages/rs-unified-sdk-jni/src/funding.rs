@@ -55,6 +55,7 @@ use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::identity_registration_with_signer::IdentityPubkeyFFI;
 use platform_wallet_ffi::shielded_tip::{
     platform_wallet_manager_review_shielded_tip, platform_wallet_manager_send_shielded_tip,
+    platform_wallet_manager_send_shielded_tip_with_plan,
     platform_wallet_manager_shielded_identity_balance, platform_wallet_parse_shielded_tip_amount,
     ShieldedIdentityBalanceFFI, ShieldedIdentityBalanceStateFFI, ShieldedTipRecipientChangeFFI,
     ShieldedTipReviewFFI,
@@ -2116,67 +2117,152 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_sendShi
     memo_text: JString,
 ) {
     guard(&mut env, (), |env| {
-        // A negative value has no unsigned form: never bit-cast it.
-        if amount < 0 {
-            throw_sdk_exception(env, 1, "amount must not be negative");
+        send_shielded_tip_bridge(
+            env,
+            manager_handle,
+            &wallet_id,
+            resolver_handle,
+            &source_identity_id,
+            source_account,
+            &username,
+            &expected_identity_id,
+            &expected_address,
+            &contact_identity_id,
+            amount,
+            &memo_text,
+            None,
+        )
+    })
+}
+
+/// [`Java_org_dashfoundation_dashsdk_ffi_FundingNative_sendShieldedTip`]
+/// against a plan — bridges `platform_wallet_manager_send_shielded_tip_with_plan`.
+/// `planDigest` is the 32-byte digest of a transfer plan of the paying
+/// account from `shieldedPlanSpend`; Rust refuses with
+/// `ErrorShieldedPlanChanged` (77), nothing reserved or sent and the
+/// recipient on file left as it was, when the plan no longer holds. A digest
+/// of another length throws code 1 naming `planDigest`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_sendShieldedTipWithPlan(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+    wallet_id: JByteArray,
+    resolver_handle: jlong,
+    source_identity_id: JByteArray,
+    source_account: jint,
+    username: JString,
+    expected_identity_id: JByteArray,
+    expected_address: JByteArray,
+    contact_identity_id: JByteArray,
+    amount: jlong,
+    memo_text: JString,
+    plan_digest: JByteArray,
+) {
+    guard(&mut env, (), |env| {
+        send_shielded_tip_bridge(
+            env,
+            manager_handle,
+            &wallet_id,
+            resolver_handle,
+            &source_identity_id,
+            source_account,
+            &username,
+            &expected_identity_id,
+            &expected_address,
+            &contact_identity_id,
+            amount,
+            &memo_text,
+            Some(&plan_digest),
+        )
+    })
+}
+
+/// Body of the tip bridges; `plan_digest` is `Some` for the plan call.
+#[allow(clippy::too_many_arguments)]
+fn send_shielded_tip_bridge(
+    env: &mut JNIEnv,
+    manager_handle: jlong,
+    wallet_id: &JByteArray,
+    resolver_handle: jlong,
+    source_identity_id: &JByteArray,
+    source_account: jint,
+    username: &JString,
+    expected_identity_id: &JByteArray,
+    expected_address: &JByteArray,
+    contact_identity_id: &JByteArray,
+    amount: jlong,
+    memo_text: &JString,
+    plan_digest: Option<&JByteArray>,
+) {
+    // A negative value has no unsigned form: never bit-cast it.
+    if amount < 0 {
+        throw_sdk_exception(env, 1, "amount must not be negative");
+        return;
+    }
+    if source_account < 0 {
+        throw_sdk_exception(env, 1, "sourceAccount must not be negative");
+        return;
+    }
+    let Some(wid) = read_id32(env, wallet_id, "walletId") else {
+        return;
+    };
+    // JVM null: pay from `sourceAccount`.
+    let source_identity = if source_identity_id.is_null() {
+        None
+    } else {
+        let Some(id) = read_id32(env, source_identity_id, "sourceIdentityId") else {
             return;
-        }
-        if source_account < 0 {
-            throw_sdk_exception(env, 1, "sourceAccount must not be negative");
-            return;
-        }
-        let Some(wid) = read_id32(env, &wallet_id, "walletId") else {
-            return;
         };
-        // JVM null: pay from `sourceAccount`.
-        let source_identity = if source_identity_id.is_null() {
-            None
-        } else {
-            let Some(id) = read_id32(env, &source_identity_id, "sourceIdentityId") else {
-                return;
-            };
-            Some(id)
-        };
-        let source_identity_ptr = source_identity
-            .as_ref()
-            .map_or(ptr::null(), |id| id.as_ptr());
-        let Some(name) = read_cstring_exact(env, &username, "username") else {
-            return;
-        };
-        let Some(expected_id) = read_id32(env, &expected_identity_id, "expectedIdentityId") else {
+        Some(id)
+    };
+    let source_identity_ptr = source_identity
+        .as_ref()
+        .map_or(ptr::null(), |id| id.as_ptr());
+    let Some(name) = read_cstring_exact(env, username, "username") else {
+        return;
+    };
+    let Some(expected_id) = read_id32(env, expected_identity_id, "expectedIdentityId") else {
+        return;
+    };
+    let Some(expected_addr) = read_fixed_bytes::<43>(env, expected_address, "expectedAddress")
+    else {
+        return;
+    };
+    // JVM null: the user typed the name, no identity is expected.
+    let contact_identity = if contact_identity_id.is_null() {
+        None
+    } else {
+        let Some(id) = read_id32(env, contact_identity_id, "contactIdentityId") else {
             return;
         };
-        let Some(expected_addr) = read_fixed_bytes::<43>(env, &expected_address, "expectedAddress")
-        else {
+        Some(id)
+    };
+    let contact_identity_ptr = contact_identity
+        .as_ref()
+        .map_or(ptr::null(), |id| id.as_ptr());
+    let digest = match read_plan_digest(env, plan_digest) {
+        None => None,
+        Some(Some(d)) => Some(d),
+        Some(None) => return,
+    };
+    // Only JVM null is no memo here. A memo that was supplied crosses
+    // as it is, the empty string included (Rust reads that as no memo),
+    // or is refused: never dropped because it did not read. The CString
+    // owns the bytes through the blocking FFI call below.
+    let memo = if memo_text.is_null() {
+        None
+    } else {
+        let Some(memo) = read_cstring_exact(env, memo_text, "memoText") else {
             return;
         };
-        // JVM null: the user typed the name, no identity is expected.
-        let contact_identity = if contact_identity_id.is_null() {
-            None
-        } else {
-            let Some(id) = read_id32(env, &contact_identity_id, "contactIdentityId") else {
-                return;
-            };
-            Some(id)
-        };
-        let contact_identity_ptr = contact_identity
-            .as_ref()
-            .map_or(ptr::null(), |id| id.as_ptr());
-        // Only JVM null is no memo here. A memo that was supplied crosses
-        // as it is, the empty string included (Rust reads that as no memo),
-        // or is refused: never dropped because it did not read. The CString
-        // owns the bytes through the blocking FFI call below.
-        let memo = if memo_text.is_null() {
-            None
-        } else {
-            let Some(memo) = read_cstring_exact(env, &memo_text, "memoText") else {
-                return;
-            };
-            Some(memo)
-        };
-        let memo_ptr = memo.as_ref().map_or(ptr::null(), |c| c.as_ptr());
-        let result = unsafe {
-            platform_wallet_manager_send_shielded_tip(
+        Some(memo)
+    };
+    let memo_ptr = memo.as_ref().map_or(ptr::null(), |c| c.as_ptr());
+    let result = unsafe {
+        match digest {
+            None => platform_wallet_manager_send_shielded_tip(
                 manager_handle as Handle,
                 wid.as_ptr(),
                 resolver_handle as *mut MnemonicResolverHandle,
@@ -2188,10 +2274,24 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_sendShi
                 contact_identity_ptr,
                 amount as u64,
                 memo_ptr,
-            )
-        };
-        let _ = take_pwffi_error(env, result);
-    })
+            ),
+            Some(digest) => platform_wallet_manager_send_shielded_tip_with_plan(
+                manager_handle as Handle,
+                wid.as_ptr(),
+                resolver_handle as *mut MnemonicResolverHandle,
+                source_identity_ptr,
+                source_account as u32,
+                name.as_ptr(),
+                expected_id.as_ptr(),
+                expected_addr.as_ptr(),
+                contact_identity_ptr,
+                amount as u64,
+                memo_ptr,
+                digest.as_ptr(),
+            ),
+        }
+    };
+    let _ = take_pwffi_error(env, result);
 }
 
 /// The shielded balance of a wallet identity's own account. Bridges
