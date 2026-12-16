@@ -1,4 +1,5 @@
 use super::*;
+use crate::wallet::identity::network::identity_handle::derive_ecdsa_identity_auth_keypair_from_master;
 use crate::wallet::identity::network::new_identity_takes_classical_dashpay_keys;
 use crate::{error::PaymentDelivery, test_support::prelude::*};
 use dpp::util::{ecdsa_p384, ml_dsa_65};
@@ -157,15 +158,10 @@ fn secp256k1_point(index: u32) -> Vec<u8> {
     let master =
         key_wallet::bip32::ExtendedPrivKey::new_master(key_wallet::Network::Testnet, &[7; 64])
             .expect("a master key");
-    crate::wallet::identity::network::identity_handle::derive_ecdsa_identity_auth_keypair_from_master(
-        &master,
-        key_wallet::Network::Testnet,
-        0,
-        index,
-    )
-    .expect("a key")
-    .public_key
-    .to_vec()
+    derive_ecdsa_identity_auth_keypair_from_master(&master, key_wallet::Network::Testnet, 0, index)
+        .expect("a key")
+        .public_key
+        .to_vec()
 }
 
 /// DashPay's `contactRequest` bounds, those of the classical DashPay pair.
