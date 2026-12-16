@@ -8162,10 +8162,10 @@
       "required_persistence_capabilities": [],
       "hosts": {
         "swift": {
-          "sdk": "partial",
+          "sdk": "supported",
           "example_app": "not-applicable",
           "restart": "not_applicable",
-          "reason": "KeyDerivation.swift wraps both. IdentityKeyBreadcrumbTests checks identityKeyDerivationPath, which the persistence handler uses to backfill key breadcrumbs; no Swift test calls identityAuthenticationPath. The example app calls neither. Nothing is stored, so there is nothing to resume after a restart."
+          "reason": null
         },
         "kotlin": {
           "sdk": "supported",
@@ -8189,6 +8189,14 @@
           "file": "packages/rs-platform-wallet-ffi/src/derivation.rs",
           "id": "should_format_each_derived_key_types_path",
           "command": "cargo test -p platform-wallet-ffi --lib derivation",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/IdentityKeyBreadcrumbTests.swift",
+          "id": "testBackfillWritesBreadcrumbWhenPathIsCanonical",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:SwiftDashSDKTests/IdentityKeyBreadcrumbTests",
           "covers_restart": false
         },
         {
