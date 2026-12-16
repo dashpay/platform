@@ -1069,6 +1069,18 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::PlatformConfig;
+    use crate::platform_types::platform_state::PlatformStateV0Methods;
+    use crate::test::helpers::setup::TestPlatformBuilder;
+    use dpp::bls::SecretKey;
+    use dpp::dashcore::hashes::Hash;
+    use dpp::dashcore::{BlockHash, ChainLock, Network, QuorumHash};
+    use dpp::dashcore_rpc::dashcore_rpc_json::{
+        ExtendedQuorumDetails, ExtendedQuorumListResult, QuorumInfoResult, SoftforkInfo,
+        SoftforkType,
+    };
+    use rand::{rngs::StdRng, SeedableRng};
+    use std::collections::HashMap;
 
     fn parse_from_log(raw: &str) -> LoadedRequest {
         parse_logged_request(raw)
@@ -1083,9 +1095,102 @@ mod tests {
     }
 
     #[test]
-    fn parses_init_chain_from_testnet_log() {
-        let request = parse_from_log(TESTNET_INIT_CHAIN);
-        assert!(matches!(request, LoadedRequest::InitChain(_)));
+    fn should_preserve_legacy_init_chain_duration_as_nanoseconds() {
+        let LoadedRequest::InitChain(request) = parse_from_log(TESTNET_INIT_CHAIN) else {
+            panic!("expected InitChain");
+        };
+        let params = request.consensus_params.unwrap();
+        let duration = params.evidence.unwrap().max_age_duration.unwrap();
+        assert_eq!(serde_json::to_value(duration).unwrap(), "172800000000000");
+        let block = params.block.unwrap();
+        assert_eq!((block.max_witness_bytes, block.witness_retention), (0, 0));
+    }
+
+    #[test]
+    fn should_replay_public_init_chain_at_protocol_one() {
+        for (network, chain_id) in [
+            (Network::Testnet, "dash-testnet-51"),
+            (Network::Mainnet, "evo1"),
+        ] {
+            let raw = TESTNET_INIT_CHAIN.replace("dash-testnet-51", chain_id);
+            let LoadedRequest::InitChain(request) = parse_from_log(&raw) else {
+                panic!("expected InitChain");
+            };
+            let mut config = PlatformConfig::default_for_network(network);
+            config.abci.chain_id = chain_id.into();
+            let mut platform = TestPlatformBuilder::new()
+                .with_config(config)
+                .build_with_mock_rpc()
+                .with_no_core_masternodes();
+
+            // Hold Core inputs fixed so the genesis root isolates the protocol selection.
+            let quorum_type = platform.config.validator_set.quorum_type;
+            let chain_lock_type = platform.config.chain_lock.quorum_type;
+            let instant_lock_type = platform.config.instant_lock.quorum_type;
+            let rpc = &mut platform.core_rpc;
+            rpc.expect_get_fork_info().returning(|_| {
+                Ok(Some(SoftforkInfo {
+                    softfork_type: SoftforkType::Bip9,
+                    active: true,
+                    height: Some(1),
+                    bip9: None,
+                }))
+            });
+            rpc.expect_get_best_chain_lock().returning(|| {
+                Ok(ChainLock {
+                    block_height: 1,
+                    block_hash: BlockHash::all_zeros(),
+                    signature: [0; 96].into(),
+                })
+            });
+            rpc.expect_get_block_time_from_height().returning(|_| Ok(0));
+            let quorum_hash = QuorumHash::from_byte_array([1; 32]);
+            rpc.expect_get_quorum_listextended().returning(move |_| {
+                let details = ExtendedQuorumDetails {
+                    creation_height: 1,
+                    quorum_index: None,
+                    mined_block_hash: BlockHash::all_zeros(),
+                    num_valid_members: 0,
+                    health_ratio: 1.0,
+                };
+                Ok(ExtendedQuorumListResult {
+                    quorums_by_type: HashMap::from([
+                        (chain_lock_type, HashMap::new()),
+                        (instant_lock_type, HashMap::new()),
+                        (quorum_type, HashMap::from([(quorum_hash, details)])),
+                    ]),
+                })
+            });
+            rpc.expect_get_quorum_info().returning(move |_, _, _| {
+                Ok(QuorumInfoResult {
+                    height: 1,
+                    quorum_type,
+                    quorum_hash,
+                    quorum_index: 0,
+                    mined_block: vec![],
+                    members: vec![],
+                    quorum_public_key: SecretKey::random(&mut StdRng::seed_from_u64(1))
+                        .public_key()
+                        .to_bytes()
+                        .to_vec(),
+                    secret_key_share: None,
+                })
+            });
+            let tx = platform.drive.grove.start_transaction();
+            let response = platform.init_chain(request, &tx).expect("public genesis");
+            assert_eq!(
+                platform
+                    .state
+                    .load()
+                    .current_protocol_version_in_consensus(),
+                1
+            );
+            assert!(response.consensus_params.is_none());
+            assert_eq!(
+                hex::encode(response.app_hash),
+                "c598019101d19233bc4718adfae8aa0f4a559315f20bb2c54d2b193006f7f468"
+            );
+        }
     }
 
     #[test]

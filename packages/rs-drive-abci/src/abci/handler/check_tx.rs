@@ -33,7 +33,11 @@ where
 
     let platform_version = platform_state.current_platform_version()?;
 
-    let proto::RequestCheckTx { tx, r#type } = request;
+    let proto::RequestCheckTx {
+        tx,
+        r#type,
+        witness: _,
+    } = request;
 
     let validation_result = platform.check_tx(
         tx.as_slice(),
@@ -209,6 +213,7 @@ mod tests {
         let core_rpc = MockCoreRPCLike::new();
 
         let request = proto::RequestCheckTx {
+            witness: vec![],
             tx: vec![1, 2, 3],
             // Only 0 (New) and 1 (Recheck) are valid. 2 is rejected by TryFrom.
             r#type: 2,
@@ -240,6 +245,7 @@ mod tests {
 
         // Random garbage is guaranteed to fail state transition deserialization.
         let request = proto::RequestCheckTx {
+            witness: vec![],
             tx: vec![0xFF, 0xFE, 0xFD, 0xFC, 0xFB, 0xFA],
             r#type: 0,
         };
@@ -268,6 +274,7 @@ mod tests {
         let core_rpc = MockCoreRPCLike::new();
 
         let request = proto::RequestCheckTx {
+            witness: vec![],
             tx: vec![0x00, 0x01, 0x02, 0x03],
             r#type: 1, // Recheck
         };
@@ -290,6 +297,7 @@ mod tests {
         let core_rpc = MockCoreRPCLike::new();
 
         let request = proto::RequestCheckTx {
+            witness: vec![],
             tx: vec![],
             r#type: 0,
         };
@@ -330,7 +338,11 @@ mod tests {
         let error = check_tx(
             &platform.platform,
             &MockCoreRPCLike::new(),
-            proto::RequestCheckTx { tx, r#type: 0 },
+            proto::RequestCheckTx {
+                tx,
+                r#type: 0,
+                witness: vec![],
+            },
         )
         .expect_err("handler must propagate retryable proof backpressure");
         let status = error_into_status(error);

@@ -100,6 +100,9 @@ fn process_proposal_request(
         .ok_or_else(|| AbciError::BadRequest("finalize block is missing commit".to_string()))?;
 
     Ok(proto::RequestProcessProposal {
+        witnesses: vec![],
+        witnesses_omitted: false,
+        witness_part_set_header: None,
         txs: block
             .data
             .as_ref()
@@ -522,6 +525,7 @@ mod tests {
             height: height as i64,
             round: 0,
             block: Some(Block {
+                witness_part_set_header: None,
                 header: Some(Header {
                     version: Some(Consensus { block: 0, app: 1 }),
                     chain_id,

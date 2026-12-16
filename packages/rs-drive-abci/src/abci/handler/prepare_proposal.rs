@@ -251,6 +251,7 @@ where
         }
 
         tx_records.push(TxRecord {
+            witness: vec![],
             action: tx_action.into(),
             tx: raw_state_transition,
         });
@@ -261,6 +262,7 @@ where
         transactions_exceeding_max_block_size
             .into_iter()
             .map(|tx| TxRecord {
+                witness: vec![],
                 action: TxAction::Delayed as i32,
                 tx,
             }),
