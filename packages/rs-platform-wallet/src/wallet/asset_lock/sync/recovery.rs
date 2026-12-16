@@ -236,7 +236,12 @@ impl AssetLockCatchUpReport {
             | PlatformWalletError::IdentityUpdateKeysAlreadyHeld { .. }
             | PlatformWalletError::KeyExchangeSecretNotReopened { .. }
             | PlatformWalletError::KeyExchangeSecretNotYetReopened { .. }
-            | PlatformWalletError::KeyExchangeNotKept { .. } => Self::NotReported,
+            | PlatformWalletError::KeyExchangeNotKept { .. }
+            // The one-time-key claim (#4313, carried): no asset lock to catch up.
+            | PlatformWalletError::ShieldedForeignScanBudgetExhausted { .. }
+            | PlatformWalletError::ShieldedInviteAlreadyClaimed { .. }
+            | PlatformWalletError::ShieldedClaimBindingMismatch { .. }
+            | PlatformWalletError::ShieldedLifecycleBusy { .. } => Self::NotReported,
         }
     }
 }

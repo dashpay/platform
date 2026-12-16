@@ -376,8 +376,9 @@ fn identity_create_amounts(
     // envelope, and at gate time their PoP `signature` fields are still empty — so add a
     // per-key allowance for the largest signature a key type can carry (BLS, 96 bytes, plus
     // its length prefix), keeping the estimate conservative rather than optimistic.
-    let key_set_envelope_bytes = serialized_envelope_bytes(in_creation_keys, "the identity key set")?
-        .saturating_add(in_creation_keys.len() as u64 * PER_KEY_SIGNATURE_ALLOWANCE_BYTES);
+    let key_set_envelope_bytes =
+        serialized_envelope_bytes(&in_creation_keys.to_vec(), "the identity key set")?
+            .saturating_add(in_creation_keys.len() as u64 * PER_KEY_SIGNATURE_ALLOWANCE_BYTES);
     let num_actions =
         shielded_bundle_action_count(spends.len(), 1, key_set_envelope_bytes, platform_version)?;
     let fee = compute_shielded_identity_create_fee(
@@ -583,7 +584,7 @@ mod tests {
         };
 
         let platform_version = PlatformVersion::latest();
-        let baseline = max_shielded_actions_per_transition(platform_version);
+        let baseline = usize::from(max_shielded_actions_per_transition(platform_version));
 
         // Six keys — the identity-create maximum the finding names.
         let keys: Vec<IdentityPublicKeyInCreation> = (0..6u32).map(|id| key_pair(id).1).collect();

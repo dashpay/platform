@@ -4515,9 +4515,13 @@ async fn re_registering_after_a_restart_still_finishes_the_inherited_purge() {
     );
 
     // The host re-adds the same wallet id after the relaunch.
-    let views = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 0)
-        .expect("derive viewing keys")
-        .viewing_keys();
+    let views = crate::wallet::shielded::keys::OrchardKeySet::from_seed(
+        &[0x42u8; 64],
+        dashcore::Network::Testnet,
+        0,
+    )
+    .expect("derive viewing keys")
+    .viewing_keys();
     let mut account_views = BTreeMap::new();
     account_views.insert(0u32, views);
     coordinator
@@ -4604,9 +4608,13 @@ async fn re_registering_a_wallet_finishes_its_deferred_purge_first() {
         .read()
         .await
         .allow_purge_wallet_for_tests();
-    let views = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 0)
-        .expect("derive viewing keys")
-        .viewing_keys();
+    let views = crate::wallet::shielded::keys::OrchardKeySet::from_seed(
+        &[0x42u8; 64],
+        dashcore::Network::Testnet,
+        0,
+    )
+    .expect("derive viewing keys")
+    .viewing_keys();
     let mut account_views = BTreeMap::new();
     account_views.insert(0u32, views);
     coordinator

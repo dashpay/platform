@@ -488,7 +488,7 @@ mod wire_cost_tests {
     #[test]
     fn effective_action_ceiling_is_size_bound_at_current_limits() {
         let platform_version = PlatformVersion::latest();
-        let effective = max_shielded_actions_per_transition(platform_version);
+        let effective = usize::from(max_shielded_actions_per_transition(platform_version));
         let structural = platform_version
             .system_limits
             .max_shielded_transition_actions as usize;
@@ -523,7 +523,7 @@ mod wire_cost_tests {
     #[test]
     fn envelope_bytes_tighten_the_action_ceiling_at_the_exact_boundary() {
         let platform_version = PlatformVersion::latest();
-        let baseline = max_shielded_actions_per_transition(platform_version);
+        let baseline = usize::from(max_shielded_actions_per_transition(platform_version));
         let per_action = SHIELDED_ACTION_WIRE_BYTES + SHIELDED_PROOF_WIRE_BYTES_PER_ACTION;
         let max_size = platform_version.system_limits.max_state_transition_size;
         // Bytes left under the size limit once the baseline envelope and the

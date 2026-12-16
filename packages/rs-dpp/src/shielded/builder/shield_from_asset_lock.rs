@@ -562,7 +562,7 @@ mod envelope_gate_tests {
     #[test]
     fn chain_proof_envelope_keeps_the_baseline_ceiling() {
         let platform_version = PlatformVersion::latest();
-        let baseline = max_shielded_actions_per_transition(platform_version);
+        let baseline = usize::from(max_shielded_actions_per_transition(platform_version));
 
         let proof = AssetLockProof::Chain(ChainAssetLockProof {
             core_chain_locked_height: 1_042_000,
@@ -591,7 +591,7 @@ mod envelope_gate_tests {
     #[test]
     fn multi_input_instant_proof_envelope_tightens_the_ceiling() {
         let platform_version = PlatformVersion::latest();
-        let baseline = max_shielded_actions_per_transition(platform_version);
+        let baseline = usize::from(max_shielded_actions_per_transition(platform_version));
 
         // 20 inputs is well inside DPP's 100-input admission and already
         // costs ~3.5 KiB of envelope — more than the ~1.4 KiB slack.
@@ -658,7 +658,9 @@ mod envelope_gate_tests {
         );
         assert_eq!(
             max_shielded_actions_for_envelope(PlatformVersion::latest(), 0),
-            max_shielded_actions_per_transition(PlatformVersion::latest()),
+            usize::from(max_shielded_actions_per_transition(
+                PlatformVersion::latest()
+            )),
         );
     }
 
@@ -673,7 +675,7 @@ mod envelope_gate_tests {
     #[test]
     fn proof_envelope_prices_only_the_delta_above_the_baseline() {
         let platform_version = PlatformVersion::latest();
-        let baseline = max_shielded_actions_per_transition(platform_version);
+        let baseline = usize::from(max_shielded_actions_per_transition(platform_version));
 
         // Whole inputs step ~190 B at a time — far coarser than the ~40 B window where the two
         // models disagree — so widen by whole inputs first, then by SINGLE script bytes. Take

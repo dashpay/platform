@@ -2493,6 +2493,7 @@ mod whole_send {
                                     identity_user_abandoned: false,
                                     spend_context: None,
                                     anchor_height: None,
+                                    identity_index: None,
                                 },
                             )
                             .expect("saved");

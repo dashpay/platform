@@ -1171,9 +1171,16 @@ mod mod_tests {
         // (dummy_outputs, total outputs = 1 real + dummies)
         for dummies in [0usize, 1, 4] {
             let num_outputs = 1 + dummies;
-            let bundle =
-                build_output_only_bundle(&recipient, 10_000, [0u8; 36], None, dummies, &TestProver)
-                    .expect("bundle should build");
+            let bundle = build_output_only_bundle(
+                &recipient,
+                10_000,
+                [0u8; 36],
+                None,
+                dummies,
+                &[],
+                &TestProver,
+            )
+            .expect("bundle should build");
             let predicted = shielded_bundle_action_count(0, num_outputs, 0, platform_version)
                 .expect("valid bundle shape");
             assert_eq!(
@@ -1191,7 +1198,9 @@ mod mod_tests {
     #[test]
     fn shielded_bundle_action_count_accepts_the_effective_boundary() {
         let platform_version = PlatformVersion::latest();
-        let effective = crate::shielded::max_shielded_actions_per_transition(platform_version);
+        let effective = usize::from(crate::shielded::max_shielded_actions_per_transition(
+            platform_version,
+        ));
 
         // Exactly at the effective ceiling, from each side and from both at once.
         for (spends, outputs) in [(1usize, effective), (effective, 1), (effective, effective)] {
@@ -1213,7 +1222,9 @@ mod mod_tests {
     #[test]
     fn shielded_bundle_action_count_rejects_over_the_size_derived_ceiling() {
         let platform_version = PlatformVersion::latest();
-        let effective = crate::shielded::max_shielded_actions_per_transition(platform_version);
+        let effective = usize::from(crate::shielded::max_shielded_actions_per_transition(
+            platform_version,
+        ));
         let structural = platform_version
             .system_limits
             .max_shielded_transition_actions as usize;

@@ -859,7 +859,9 @@ mod tests {
     #[test]
     fn multi_output_transfer_rejects_output_count_over_the_size_ceiling() {
         let platform_version = PlatformVersion::latest();
-        let effective = crate::shielded::max_shielded_actions_per_transition(platform_version);
+        let effective = usize::from(crate::shielded::max_shielded_actions_per_transition(
+            platform_version,
+        ));
         assert!(
             effective
                 < platform_version
@@ -900,7 +902,9 @@ mod tests {
     #[test]
     fn multi_output_transfer_accepts_the_action_limit_boundary() {
         let platform_version = PlatformVersion::latest();
-        let effective = crate::shielded::max_shielded_actions_per_transition(platform_version);
+        let effective = usize::from(crate::shielded::max_shielded_actions_per_transition(
+            platform_version,
+        ));
         let sk = SpendingKey::from_bytes([42u8; 32]).expect("valid sk");
         let fvk = FullViewingKey::from(&sk);
         let ask = SpendAuthorizingKey::from(&sk);
