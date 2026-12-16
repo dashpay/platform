@@ -27,9 +27,8 @@ import org.junit.runner.RunWith
  * wallet. The device must be unlocked; each signature may ask for the device credential.
  *
  * It creates one document with omitted entropy, one with all-zero entropy, and two with the same
- * random entropy and the same encrypted properties. From protocol version 14 the identity-contract
- * nonce is part of the document id, so the second of those is expected to be a second document
- * with a different id; on an entropy-only network it would be refused as a duplicate.
+ * random entropy and the same encrypted properties. The identity-contract nonce is part of the
+ * document id, so the second of those is expected to be a second document with a different id.
  */
 @RunWith(AndroidJUnit4::class)
 class LiveDocumentCreateEntropyTest {

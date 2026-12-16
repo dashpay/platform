@@ -1,5 +1,5 @@
 use super::super::{
-    decision_proposal::tests::{proposals_contract, proposals_sdk, ProposalsContractProvider},
+    decision_proposal::tests::proposals_sdk,
     signing_key::tests::{
         assert_sent_once_with_the_next_key, available, lock_checking_signer,
         wallet_with_signing_keys, wallet_with_signing_keys_on, MismatchedStoredKeys,
@@ -389,15 +389,7 @@ async fn wallet_reading(
     document_type_name: &str,
     stored: Option<Document>,
 ) -> Arc<PlatformWallet> {
-    wallet_reading_on(proposals_sdk(), contract, document_type_name, stored).await
-}
-
-async fn wallet_reading_on(
-    mut sdk: dash_sdk::Sdk,
-    contract: &DataContract,
-    document_type_name: &str,
-    stored: Option<Document>,
-) -> Arc<PlatformWallet> {
+    let mut sdk = proposals_sdk();
     sdk.mock()
         .expect_fetch(contract.id(), Some(contract.clone()))
         .await
@@ -521,19 +513,8 @@ async fn should_sign_a_create_with_the_entropy_the_caller_supplies() {
     let entropy: [u8; 32] = std::array::from_fn(|i| 0xA0 ^ i as u8);
     let contains_entropy = |signed: &[u8]| signed.windows(32).any(|w| w == entropy);
 
-    // Protocol version 13 derives the id from the entropy alone and the SDK refuses a
-    // supplied entropy that does not derive the document's id; later versions add the nonce.
-    let versions = [PlatformVersion::get(13).unwrap(), PlatformVersion::latest()];
-    let cases = versions
-        .into_iter()
-        .flat_map(|version| [(version, Some(entropy), true), (version, None, false)]);
-    for (version, supplied, expect_entropy) in cases {
-        let sdk = dash_sdk::SdkBuilder::new_mock()
-            .with_version(version)
-            .with_context_provider(ProposalsContractProvider(proposals_contract()))
-            .build()
-            .unwrap();
-        let wallet = wallet_reading_on(sdk, &contract, "note", None).await;
+    for (supplied, expect_entropy) in [(Some(entropy), true), (None, false)] {
+        let wallet = wallet_reading(&contract, "note", None).await;
         let signer = SignedBytesRecorder::default();
         let error = wallet
             .identity()
@@ -548,23 +529,14 @@ async fn should_sign_a_create_with_the_entropy_the_caller_supplies() {
             )
             .await
             .expect_err("the mock answers no broadcast");
-        let protocol = version.protocol_version;
         assert!(
             format!("{error:?}").contains("BroadcastStateTransitionRequest"),
-            "protocol {protocol}: {error:?}"
+            "{error:?}"
         );
 
         let signed = signer.0.lock().unwrap();
-        assert_eq!(
-            signed.len(),
-            1,
-            "protocol {protocol}: the create is signed once"
-        );
-        assert_eq!(
-            contains_entropy(&signed[0]),
-            expect_entropy,
-            "protocol {protocol}"
-        );
+        assert_eq!(signed.len(), 1, "the create is signed once");
+        assert_eq!(contains_entropy(&signed[0]), expect_entropy);
     }
 }
 

@@ -100,13 +100,11 @@ pub unsafe extern "C" fn platform_wallet_create_document_with_signer(
 /// document id is derived from supplied by the caller.
 ///
 /// `entropy` points to exactly 32 bytes, or is null to have the SDK
-/// generate them. Through protocol version 13 the id is derived from the
-/// contract, owner, type and entropy alone. From protocol version 14 the
-/// identity-contract nonce the create is signed with is part of it too,
-/// and every call reserves a new nonce, so calling again with the same
-/// entropy creates a second document with a different id instead of
-/// being refused as a duplicate. Supplied entropy does not make calling
-/// again after an unknown outcome safe.
+/// generate them. The id is also derived from the identity-contract nonce
+/// the create is signed with, and every call reserves a new nonce, so
+/// calling again with the same entropy creates a second document with a
+/// different id instead of being refused as a duplicate. Supplied entropy
+/// does not make calling again after an unknown outcome safe.
 ///
 /// # Safety
 ///

@@ -149,13 +149,10 @@ impl IdentityWallet {
     ///      sanitizes it against the schema (hex/base64 byte arrays,
     ///      base58/hex identifiers — same as `rs-sdk-ffi`'s document
     ///      create), and builds a revision-1 `Document` via
-    ///      `DocumentType::create_document_from_data`, whose id is
-    ///      derived from `entropy` (all zeroes when `None`). With
-    ///      `None` the SDK generates entropy at broadcast time and
-    ///      overwrites that id. With `Some` the id must match the
-    ///      entropy through protocol version 13, where the SDK checks
-    ///      it; from protocol version 14 the SDK derives the id again
-    ///      with the identity-contract nonce.
+    ///      `DocumentType::create_document_from_data`. The SDK derives
+    ///      the canonical document id at broadcast time from `entropy`
+    ///      (generated there when `None`), so the placeholder id this
+    ///      build step assigns is overwritten.
     ///   3. Selects the signing `IdentityPublicKey` from the in-memory
     ///      wallet manager: an AUTHENTICATION-purpose key of a type in
     ///      `WALLET_SIGNING_KEY_TYPES` (ECDSA first, `ECDSA_SECP256K1`
@@ -183,12 +180,10 @@ impl IdentityWallet {
     /// contest ignores it.
     ///
     /// `entropy` is the 32 bytes the document id is derived from; `None` has the SDK generate
-    /// fresh entropy. Through protocol version 13 the id is derived from the contract, owner,
-    /// type and entropy alone. From protocol version 14 the identity-contract nonce the create
-    /// is signed with is part of it too, and every call reserves a new nonce, so a second call
-    /// with the same entropy creates a second document with a different id rather than being
-    /// refused as a duplicate. Supplied entropy therefore makes the id reproducible only for a
-    /// create signed once; it does not make calling this again after an unknown outcome safe.
+    /// fresh entropy. The id is also derived from the identity-contract nonce the create is
+    /// signed with, and every call reserves a new nonce, so a second call with the same entropy
+    /// creates a second document with a different id rather than being refused as a duplicate.
+    /// Supplied entropy does not make calling this again after an unknown outcome safe.
     #[allow(clippy::too_many_arguments)]
     pub async fn create_document_with_signer<S>(
         &self,
@@ -238,7 +233,7 @@ impl IdentityWallet {
                 *owner_identity_id,
                 0, // block_height — set by Platform
                 0, // core_block_height — set by Platform
-                entropy.unwrap_or([0u8; 32]),
+                [0u8; 32],
                 platform_version,
             )
             .map_err(|e| {

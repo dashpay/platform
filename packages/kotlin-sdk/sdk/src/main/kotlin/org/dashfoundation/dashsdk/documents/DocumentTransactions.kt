@@ -143,13 +143,11 @@ class DocumentTransactions internal constructor(
      * `dash_sdk_document_put_to_platform_and_wait`
      * (`StateTransitionExtensions.documentPut`).
      *
-     * Through protocol version 13 the id is derived from the contract,
-     * owner, type and entropy alone. From protocol version 14 the
-     * identity-contract nonce the create is signed with is part of it too,
-     * and every call signs with a new nonce, so calling again with the same
-     * [entropy] creates a second document with a different id instead of
-     * being refused as a duplicate. Supplied entropy does not make calling
-     * again after an unknown outcome safe.
+     * The id is also derived from the identity-contract nonce the create
+     * is signed with, and every call signs with a new nonce, so calling
+     * again with the same [entropy] creates a second document with a
+     * different id instead of being refused as a duplicate. Supplied entropy
+     * does not make calling again after an unknown outcome safe.
      *
      * @param entropy exactly 32 bytes, copied before the call suspends;
      *   `null` has the SDK generate them, as [create] without it does.
