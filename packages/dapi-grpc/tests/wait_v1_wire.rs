@@ -43,28 +43,27 @@ fn should_round_trip_wait_v1_request_and_response_variants() {
         ..Default::default()
     };
 
-    // Merged batch proof variant implements VersionedGrpcResponse::proof / proof_owned / metadata
-    let batch_proof_resp: WaitForStateTransitionResultResponse =
-        WaitForStateTransitionResultResponseV1 {
-            result: Some(V1Result::BatchFinalStateProof(proof.clone())),
-            metadata: Some(metadata.clone()),
-            state_before_block: None,
-        }
-        .into();
-    let decoded_batch =
-        WaitForStateTransitionResultResponse::decode(batch_proof_resp.encode_to_vec().as_slice())
-            .expect("decode batch proof response");
-    assert_eq!(decoded_batch.proof().expect("proof ref"), &proof);
-    assert_eq!(decoded_batch.metadata().expect("metadata ref"), &metadata);
+    // Proof variant implements VersionedGrpcResponse::proof / proof_owned / metadata
+    let proof_resp: WaitForStateTransitionResultResponse = WaitForStateTransitionResultResponseV1 {
+        result: Some(V1Result::Proof(proof.clone())),
+        metadata: Some(metadata.clone()),
+        state_before_block: None,
+    }
+    .into();
+    let decoded_proof =
+        WaitForStateTransitionResultResponse::decode(proof_resp.encode_to_vec().as_slice())
+            .expect("decode proof response");
+    assert_eq!(decoded_proof.proof().expect("proof ref"), &proof);
+    assert_eq!(decoded_proof.metadata().expect("metadata ref"), &metadata);
     assert_eq!(
-        decoded_batch.clone().proof_owned().expect("proof owned"),
+        decoded_proof.clone().proof_owned().expect("proof owned"),
         proof
     );
     assert!(matches!(
-        decoded_batch.version,
+        decoded_proof.version,
         Some(ResponseVersion::V1(
             WaitForStateTransitionResultResponseV1 {
-                result: Some(V1Result::BatchFinalStateProof(_)),
+                result: Some(V1Result::Proof(_)),
                 ..
             }
         ))

@@ -8281,11 +8281,6 @@ export namespace WaitForStateTransitionResultResponse {
     getSuccessWithOwnerBalance(): WaitForStateTransitionResultResponse.SuccessWithOwnerBalance | undefined;
     setSuccessWithOwnerBalance(value?: WaitForStateTransitionResultResponse.SuccessWithOwnerBalance): void;
 
-    hasBatchFinalStateProof(): boolean;
-    clearBatchFinalStateProof(): void;
-    getBatchFinalStateProof(): Proof | undefined;
-    setBatchFinalStateProof(value?: Proof): void;
-
     hasMetadata(): boolean;
     clearMetadata(): void;
     getMetadata(): ResponseMetadata | undefined;
@@ -8312,7 +8307,6 @@ export namespace WaitForStateTransitionResultResponse {
       error?: WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.Error.AsObject,
       proof?: Proof.AsObject,
       successWithOwnerBalance?: WaitForStateTransitionResultResponse.SuccessWithOwnerBalance.AsObject,
-      batchFinalStateProof?: Proof.AsObject,
       metadata?: ResponseMetadata.AsObject,
       stateBeforeBlock?: WaitForStateTransitionResultResponse.StateBeforeBlock.AsObject,
     }
@@ -8358,7 +8352,6 @@ export namespace WaitForStateTransitionResultResponse {
       ERROR = 1,
       PROOF = 2,
       SUCCESS_WITH_OWNER_BALANCE = 4,
-      BATCH_FINAL_STATE_PROOF = 6,
     }
   }
 

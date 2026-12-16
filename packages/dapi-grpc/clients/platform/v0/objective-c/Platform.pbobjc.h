@@ -8752,7 +8752,6 @@ typedef GPB_ENUM(WaitForStateTransitionResultResponse_WaitForStateTransitionResu
   WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_FieldNumber_Metadata = 3,
   WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_FieldNumber_SuccessWithOwnerBalance = 4,
   WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_FieldNumber_StateBeforeBlock = 5,
-  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_FieldNumber_BatchFinalStateProof = 6,
 };
 
 typedef GPB_ENUM(WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_Result_OneOfCase) {
@@ -8760,7 +8759,6 @@ typedef GPB_ENUM(WaitForStateTransitionResultResponse_WaitForStateTransitionResu
   WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_Result_OneOfCase_Error = 1,
   WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_Result_OneOfCase_Proof = 2,
   WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_Result_OneOfCase_SuccessWithOwnerBalance = 4,
-  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_Result_OneOfCase_BatchFinalStateProof = 6,
 };
 
 GPB_FINAL @interface WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1 : GPBMessage
@@ -8770,7 +8768,7 @@ GPB_FINAL @interface WaitForStateTransitionResultResponse_WaitForStateTransition
 /** Any error that occurred during the state transition broadcast or wait */
 @property(nonatomic, readwrite, strong, null_resettable) WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_Error *error;
 
-/** Cryptographic proof for a single-item state transition, if requested */
+/** Cryptographic proof for the state transition (single-item or merged multi-item batch), if requested */
 @property(nonatomic, readwrite, strong, null_resettable) Proof *proof;
 
 /**
@@ -8779,20 +8777,14 @@ GPB_FINAL @interface WaitForStateTransitionResultResponse_WaitForStateTransition
  **/
 @property(nonatomic, readwrite, strong, null_resettable) WaitForStateTransitionResultResponse_SuccessWithOwnerBalance *successWithOwnerBalance;
 
-/**
- * Merged GroveDB proof of a multi-item batch's final state. Never comes
- * with `state_before_block`.
- **/
-@property(nonatomic, readwrite, strong, null_resettable) Proof *batchFinalStateProof;
-
 /** Metadata about the blockchain state */
 @property(nonatomic, readwrite, strong, null_resettable) ResponseMetadata *metadata;
 /** Test to see if @c metadata has been set. */
 @property(nonatomic, readwrite) BOOL hasMetadata;
 
 /**
- * Same semantics as V0 for single-item transitions (`proof`). Always absent
- * for `batch_final_state_proof`.
+ * Same semantics as V0 for single-item transitions. Always absent for
+ * multi-item batches.
  **/
 @property(nonatomic, readwrite, strong, null_resettable) WaitForStateTransitionResultResponse_StateBeforeBlock *stateBeforeBlock;
 /** Test to see if @c stateBeforeBlock has been set. */

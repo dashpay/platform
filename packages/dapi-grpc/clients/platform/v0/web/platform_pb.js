@@ -70708,7 +70708,7 @@ proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStat
  * @private {!Array<!Array<number>>}
  * @const
  */
-proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.oneofGroups_ = [[1,2,4,6]];
+proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.oneofGroups_ = [[1,2,4]];
 
 /**
  * @enum {number}
@@ -70717,8 +70717,7 @@ proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStat
   RESULT_NOT_SET: 0,
   ERROR: 1,
   PROOF: 2,
-  SUCCESS_WITH_OWNER_BALANCE: 4,
-  BATCH_FINAL_STATE_PROOF: 6
+  SUCCESS_WITH_OWNER_BALANCE: 4
 };
 
 /**
@@ -70762,7 +70761,6 @@ proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStat
     error: (f = msg.getError()) && proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.Error.toObject(includeInstance, f),
     proof: (f = msg.getProof()) && proto.org.dash.platform.dapi.v0.Proof.toObject(includeInstance, f),
     successWithOwnerBalance: (f = msg.getSuccessWithOwnerBalance()) && proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.SuccessWithOwnerBalance.toObject(includeInstance, f),
-    batchFinalStateProof: (f = msg.getBatchFinalStateProof()) && proto.org.dash.platform.dapi.v0.Proof.toObject(includeInstance, f),
     metadata: (f = msg.getMetadata()) && proto.org.dash.platform.dapi.v0.ResponseMetadata.toObject(includeInstance, f),
     stateBeforeBlock: (f = msg.getStateBeforeBlock()) && proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock.toObject(includeInstance, f)
   };
@@ -70815,11 +70813,6 @@ proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStat
       var value = new proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.SuccessWithOwnerBalance;
       reader.readMessage(value,proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.SuccessWithOwnerBalance.deserializeBinaryFromReader);
       msg.setSuccessWithOwnerBalance(value);
-      break;
-    case 6:
-      var value = new proto.org.dash.platform.dapi.v0.Proof;
-      reader.readMessage(value,proto.org.dash.platform.dapi.v0.Proof.deserializeBinaryFromReader);
-      msg.setBatchFinalStateProof(value);
       break;
     case 3:
       var value = new proto.org.dash.platform.dapi.v0.ResponseMetadata;
@@ -70882,14 +70875,6 @@ proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStat
       4,
       f,
       proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.SuccessWithOwnerBalance.serializeBinaryToWriter
-    );
-  }
-  f = message.getBatchFinalStateProof();
-  if (f != null) {
-    writer.writeMessage(
-      6,
-      f,
-      proto.org.dash.platform.dapi.v0.Proof.serializeBinaryToWriter
     );
   }
   f = message.getMetadata();
@@ -71281,43 +71266,6 @@ proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStat
  */
 proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.prototype.hasSuccessWithOwnerBalance = function() {
   return jspb.Message.getField(this, 4) != null;
-};
-
-
-/**
- * optional Proof batch_final_state_proof = 6;
- * @return {?proto.org.dash.platform.dapi.v0.Proof}
- */
-proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.prototype.getBatchFinalStateProof = function() {
-  return /** @type{?proto.org.dash.platform.dapi.v0.Proof} */ (
-    jspb.Message.getWrapperField(this, proto.org.dash.platform.dapi.v0.Proof, 6));
-};
-
-
-/**
- * @param {?proto.org.dash.platform.dapi.v0.Proof|undefined} value
- * @return {!proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1} returns this
-*/
-proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.prototype.setBatchFinalStateProof = function(value) {
-  return jspb.Message.setOneofWrapperField(this, 6, proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.oneofGroups_[0], value);
-};
-
-
-/**
- * Clears the message field making it undefined.
- * @return {!proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1} returns this
- */
-proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.prototype.clearBatchFinalStateProof = function() {
-  return this.setBatchFinalStateProof(undefined);
-};
-
-
-/**
- * Returns whether this field is set.
- * @return {boolean}
- */
-proto.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.prototype.hasBatchFinalStateProof = function() {
-  return jspb.Message.getField(this, 6) != null;
 };
 
 

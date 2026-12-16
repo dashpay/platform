@@ -2016,17 +2016,18 @@ impl FromProof<platform::BroadcastStateTransitionRequest> for StateTransitionPro
     }
 }
 
-/// Which proof field a `WaitForStateTransitionResultResponse` carried.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WaitProofKind {
-    SingleItem,
-    BatchFinalState,
+/// Whether `state_transition` is a batch carrying more than one item.
+pub(super) fn is_multi_item_batch(state_transition: &StateTransition) -> bool {
+    matches!(
+        state_transition,
+        StateTransition::Batch(batch) if batch.transitions_len() > 1
+    )
 }
 
-/// Extract the proof, proof field kind, and response metadata from a V0 or V1 wait response.
+/// Extract the proof and response metadata from a V0 or V1 wait response.
 fn extract_wait_response_proof(
     response: &platform::WaitForStateTransitionResultResponse,
-) -> Result<(&Proof, WaitProofKind, &ResponseMetadata), Error> {
+) -> Result<(&Proof, &ResponseMetadata), Error> {
     match &response.version {
         Some(WaitResponseVersion::V0(v0)) => {
             let proof = match &v0.result {
@@ -2034,24 +2035,15 @@ fn extract_wait_response_proof(
                 _ => return Err(Error::NoProofInResult),
             };
             let metadata = v0.metadata.as_ref().ok_or(Error::EmptyResponseMetadata)?;
-            Ok((proof, WaitProofKind::SingleItem, metadata))
+            Ok((proof, metadata))
         }
         Some(WaitResponseVersion::V1(v1)) => {
-            let (proof, kind) = match &v1.result {
-                Some(WaitV1Result::Proof(proof)) => (proof, WaitProofKind::SingleItem),
-                Some(WaitV1Result::BatchFinalStateProof(proof)) => {
-                    if v1.state_before_block.is_some() {
-                        return Err(Error::ResponseDecodeError {
-                            error: "batch final state proof must not include state_before_block"
-                                .to_owned(),
-                        });
-                    }
-                    (proof, WaitProofKind::BatchFinalState)
-                }
+            let proof = match &v1.result {
+                Some(WaitV1Result::Proof(proof)) => proof,
                 _ => return Err(Error::NoProofInResult),
             };
             let metadata = v1.metadata.as_ref().ok_or(Error::EmptyResponseMetadata)?;
-            Ok((proof, kind, metadata))
+            Ok((proof, metadata))
         }
         None => Err(Error::NoProofInResult),
     }
@@ -2066,23 +2058,32 @@ fn verify_state_transition_proof_outcome<'r>(
     provider: &dyn ContextProvider,
     platform_version: &PlatformVersion,
 ) -> Result<(StateTransitionProofOutcome, &'r ResponseMetadata, &'r Proof), Error> {
-    let (proof, proof_kind, mtd) = extract_wait_response_proof(response)?;
+    let (proof, mtd) = extract_wait_response_proof(response)?;
 
-    let is_multi_item_batch = matches!(
-        state_transition,
-        StateTransition::Batch(batch) if batch.transitions_len() > 1
-    );
-    let query_platform_version =
-        if is_multi_item_batch || proof_kind == WaitProofKind::BatchFinalState {
-            strict_proof_query_platform_version(mtd)?
-        } else {
-            proof_query_platform_version(mtd)?
-        };
+    let is_multi_item = is_multi_item_batch(state_transition);
+    let has_state_before_block = match &response.version {
+        Some(WaitResponseVersion::V0(v0)) => v0.state_before_block.is_some(),
+        Some(WaitResponseVersion::V1(v1)) => v1.state_before_block.is_some(),
+        None => false,
+    };
+    if is_multi_item && has_state_before_block {
+        return Err(Error::ResponseDecodeError {
+            error: "multi-item batch proof must not include state_before_block".to_owned(),
+        });
+    }
+
+    let query_platform_version = if is_multi_item {
+        strict_proof_query_platform_version(mtd)?
+    } else {
+        proof_query_platform_version(mtd)?
+    };
+
+    let is_v0_response = matches!(response.version, Some(WaitResponseVersion::V0(_)));
 
     verify_state_transition_proof_outcome_for_query_version(
         state_transition,
         proof,
-        proof_kind,
+        is_v0_response,
         mtd,
         provider,
         query_platform_version,
@@ -2094,7 +2095,7 @@ fn verify_state_transition_proof_outcome<'r>(
 fn verify_state_transition_proof_outcome_for_query_version<'r>(
     state_transition: &StateTransition,
     proof: &'r Proof,
-    proof_kind: WaitProofKind,
+    is_v0_response: bool,
     mtd: &'r ResponseMetadata,
     provider: &dyn ContextProvider,
     query_platform_version: &PlatformVersion,
@@ -2106,20 +2107,10 @@ fn verify_state_transition_proof_outcome_for_query_version<'r>(
         platform_version,
     )
     .map_drive_error(proof, mtd)?;
-    match (expected_merged, proof_kind) {
-        (true, WaitProofKind::SingleItem) => {
-            return Err(Error::ResponseDecodeError {
-                error: "multi-item batch proof must be returned in batch_final_state_proof"
-                    .to_owned(),
-            });
-        }
-        (false, WaitProofKind::BatchFinalState) => {
-            return Err(Error::ResponseDecodeError {
-                error: "batch_final_state_proof is only valid for an active multi-item batch"
-                    .to_owned(),
-            });
-        }
-        (true, WaitProofKind::BatchFinalState) | (false, WaitProofKind::SingleItem) => {}
+    if expected_merged && is_v0_response {
+        return Err(Error::ResponseDecodeError {
+            error: "multi-item batch proof requires waitForStateTransitionResult v1".to_owned(),
+        });
     }
 
     let block_info = BlockInfo {

@@ -1,4 +1,4 @@
-use super::{verify_state_transition_proof_outcome_for_query_version, WaitProofKind};
+use super::{extract_wait_response_proof, verify_state_transition_proof_outcome_for_query_version};
 use crate::proof::state_before_block::{
     verify_state_transition_result_around_block, StateBeforeBlockVerification,
 };
@@ -292,6 +292,120 @@ fn build_multi_item_grovedb_proof(token_id: Identifier, version: &PlatformVersio
     bincode::encode_to_vec(proof, PLATFORM_BINCODE_CONFIG).expect("encode GroveDBProofV1")
 }
 
+/// Build a genuine `GroveDBProof::V1` for a single-item token mint containing:
+/// - `RootTree::Balances / OWNER -> SumItem(OWNER_BALANCE)`
+/// - `RootTree::Tokens / TOKEN_BALANCES_KEY / token_id / RECIPIENT_A -> SumItem(RECIPIENT_A_BALANCE)`
+fn build_single_item_grovedb_proof(token_id: Identifier, version: &PlatformVersion) -> Vec<u8> {
+    let grove = &version.drive.grove_version;
+    let serialize = |el: Element| el.serialize(grove).expect("serialize element");
+
+    let balances_layer = LayerProof {
+        merk_proof: encode_ops(&[MerkProofOp::Push(MerkProofNode::KV(
+            OWNER.to_vec(),
+            serialize(Element::new_sum_item(OWNER_BALANCE as i64)),
+        ))]),
+        lower_layers: BTreeMap::new(),
+    };
+    let balances_tree_val = serialize(Element::SumTree(
+        Some(OWNER.to_vec()),
+        OWNER_BALANCE as i64,
+        None,
+    ));
+    let balances_commitment = parent_commitment_hash(
+        &balances_tree_val,
+        balances_layer.clone(),
+        vec![],
+        OWNER.to_vec(),
+        version,
+    );
+
+    let token_id_layer = LayerProof {
+        merk_proof: encode_ops(&[MerkProofOp::Push(MerkProofNode::KV(
+            RECIPIENT_A.to_vec(),
+            serialize(Element::new_sum_item(RECIPIENT_A_BALANCE as i64)),
+        ))]),
+        lower_layers: BTreeMap::new(),
+    };
+    let token_id_tree_val = serialize(Element::SumTree(
+        Some(RECIPIENT_A.to_vec()),
+        RECIPIENT_A_BALANCE as i64,
+        None,
+    ));
+    let token_id_commitment = parent_commitment_hash(
+        &token_id_tree_val,
+        token_id_layer.clone(),
+        vec![],
+        RECIPIENT_A.to_vec(),
+        version,
+    );
+
+    let mut token_balances_lower = BTreeMap::new();
+    token_balances_lower.insert(token_id.to_vec(), token_id_layer);
+    let token_balances_layer = LayerProof {
+        merk_proof: encode_ops(&[MerkProofOp::Push(MerkProofNode::KVValueHashFeatureType(
+            token_id.to_vec(),
+            token_id_tree_val,
+            token_id_commitment,
+            drive::grovedb::TreeFeatureType::BasicMerkNode,
+        ))]),
+        lower_layers: token_balances_lower,
+    };
+    let token_balances_tree_val = serialize(Element::Tree(Some(token_id.to_vec()), None));
+    let token_balances_commitment = parent_commitment_hash(
+        &token_balances_tree_val,
+        token_balances_layer.clone(),
+        vec![token_id.to_vec()],
+        RECIPIENT_A.to_vec(),
+        version,
+    );
+
+    let mut tokens_lower = BTreeMap::new();
+    tokens_lower.insert(vec![TOKEN_BALANCES_KEY], token_balances_layer);
+    let tokens_layer = LayerProof {
+        merk_proof: encode_ops(&[MerkProofOp::Push(MerkProofNode::KVValueHashFeatureType(
+            vec![TOKEN_BALANCES_KEY],
+            token_balances_tree_val,
+            token_balances_commitment,
+            drive::grovedb::TreeFeatureType::BasicMerkNode,
+        ))]),
+        lower_layers: tokens_lower,
+    };
+    let tokens_tree_val = serialize(Element::Tree(Some(vec![TOKEN_BALANCES_KEY]), None));
+    let tokens_commitment = parent_commitment_hash(
+        &tokens_tree_val,
+        tokens_layer.clone(),
+        vec![vec![TOKEN_BALANCES_KEY], token_id.to_vec()],
+        RECIPIENT_A.to_vec(),
+        version,
+    );
+
+    // RootTree::Tokens (16) < RootTree::Balances (96)
+    let mut root_lower = BTreeMap::new();
+    root_lower.insert(vec![RootTree::Tokens as u8], tokens_layer);
+    root_lower.insert(vec![RootTree::Balances as u8], balances_layer);
+    let root_layer = LayerProof {
+        merk_proof: encode_ops(&[
+            MerkProofOp::Push(MerkProofNode::KVValueHashFeatureType(
+                vec![RootTree::Tokens as u8],
+                tokens_tree_val,
+                tokens_commitment,
+                drive::grovedb::TreeFeatureType::BasicMerkNode,
+            )),
+            MerkProofOp::Push(MerkProofNode::KVValueHashFeatureType(
+                vec![RootTree::Balances as u8],
+                balances_tree_val,
+                balances_commitment,
+                drive::grovedb::TreeFeatureType::BasicMerkNode,
+            )),
+            MerkProofOp::Parent,
+        ]),
+        lower_layers: root_lower,
+    };
+
+    let proof = GroveDBProof::V1(GroveDBProofV1 { root_layer });
+    bincode::encode_to_vec(proof, PLATFORM_BINCODE_CONFIG).expect("encode GroveDBProofV1")
+}
+
 fn test_quorum_key() -> (bls::SecretKey, [u8; 48]) {
     let key = bls::SecretKey::from_be_bytes(&[7u8; 32]).expect("valid BLS secret key");
     let pubkey = key.public_key().to_bytes();
@@ -450,7 +564,7 @@ fn should_refuse_a_multi_item_proof_from_an_unknown_producer_version() {
     for unknown_version in [LATEST_VERSION + 1, 0, u32::MAX] {
         let v1_response = WaitForStateTransitionResultResponse {
             version: Some(Version::V1(WaitForStateTransitionResultResponseV1 {
-                result: Some(V1Result::BatchFinalStateProof(Proof::default())),
+                result: Some(V1Result::Proof(Proof::default())),
                 metadata: Some(test_metadata(unknown_version)),
                 state_before_block: None,
             })),
@@ -549,17 +663,27 @@ fn should_verify_a_signed_multi_item_batch_proof_round_trip() {
     let signed_proof = sign_proof(&secret_key, &metadata, grovedb_proof, root_hash);
     let provider = TestProvider::new(contract, pubkey);
 
+    let v1_response = WaitForStateTransitionResultResponse {
+        version: Some(Version::V1(WaitForStateTransitionResultResponseV1 {
+            result: Some(V1Result::Proof(signed_proof)),
+            metadata: Some(metadata.clone()),
+            state_before_block: None,
+        })),
+    };
+    let (extracted_proof, extracted_metadata) =
+        extract_wait_response_proof(&v1_response).expect("extract V1 Proof");
+
     let (outcome, returned_metadata, _returned_proof) =
         verify_state_transition_proof_outcome_for_query_version(
             &batch,
-            &signed_proof,
-            WaitProofKind::BatchFinalState,
-            &metadata,
+            extracted_proof,
+            false,
+            extracted_metadata,
             &provider,
             &version,
             &version,
         )
-        .expect("signed multi-item batch proof should verify");
+        .expect("signed multi-item batch proof in V1 Proof should verify");
 
     assert_eq!(returned_metadata.height, metadata.height);
     assert!(
@@ -611,7 +735,71 @@ fn should_verify_a_signed_multi_item_batch_proof_round_trip() {
 }
 
 #[test]
-fn should_reject_tampered_root_before_contract_lookup_and_reject_mismatched_fields() {
+fn should_verify_a_signed_single_item_batch_proof_in_v1_proof() {
+    let (contract, token_id) = token_contract();
+    let version = PlatformVersion::latest();
+    let single = single_item_batch(token_id);
+    let grovedb_proof = build_single_item_grovedb_proof(token_id, version);
+
+    let (root_hash, balance) = Drive::verify_token_balance_for_identity_id(
+        &grovedb_proof,
+        token_id.into_buffer(),
+        RECIPIENT_A.into_buffer(),
+        true,
+        version,
+    )
+    .expect("single-item token balance proof must verify");
+    assert_eq!(balance, Some(RECIPIENT_A_BALANCE));
+
+    let (secret_key, pubkey) = test_quorum_key();
+    let metadata = test_metadata(version.protocol_version);
+    let signed_proof = sign_proof(&secret_key, &metadata, grovedb_proof, root_hash);
+    let provider = TestProvider::new(contract, pubkey);
+
+    let request = BroadcastStateTransitionRequest {
+        state_transition: single.serialize_to_bytes().expect("serialize single batch"),
+    };
+    let v1_response = WaitForStateTransitionResultResponse {
+        version: Some(Version::V1(WaitForStateTransitionResultResponseV1 {
+            result: Some(V1Result::Proof(signed_proof)),
+            metadata: Some(metadata.clone()),
+            state_before_block: None,
+        })),
+    };
+
+    let (maybe_outcome, returned_metadata, _returned_proof) =
+        StateTransitionProofOutcome::maybe_from_proof_with_metadata(
+            request.clone(),
+            v1_response.clone(),
+            Network::Testnet,
+            version,
+            &provider,
+        )
+        .expect("single-item V1 Proof should verify via FromProof");
+    let outcome = maybe_outcome.expect("outcome present");
+    assert_eq!(returned_metadata.height, metadata.height);
+    assert_eq!(
+        outcome.result(),
+        &StateTransitionProofResult::VerifiedTokenBalance(RECIPIENT_A, RECIPIENT_A_BALANCE)
+    );
+    assert_eq!(outcome.owner_balance(), Some(OWNER_BALANCE));
+
+    let around_block =
+        verify_state_transition_result_around_block(request, v1_response, &provider, version)
+            .expect("single-item V1 Proof should verify via around-block");
+    assert_eq!(around_block.metadata.height, metadata.height);
+    assert_eq!(
+        around_block.outcome.result(),
+        &StateTransitionProofResult::VerifiedTokenBalance(RECIPIENT_A, RECIPIENT_A_BALANCE)
+    );
+    assert!(matches!(
+        around_block.state_before_block,
+        StateBeforeBlockVerification::NotInResponse
+    ));
+}
+
+#[test]
+fn should_reject_tampered_root_v0_multi_item_and_state_before_block() {
     let (contract, token_id) = token_contract();
     let version = active_multi_item_version();
     let batch = multi_item_batch(token_id);
@@ -638,7 +826,7 @@ fn should_reject_tampered_root_before_contract_lookup_and_reject_mismatched_fiel
     let err = verify_state_transition_proof_outcome_for_query_version(
         &batch,
         &tampered_proof,
-        WaitProofKind::BatchFinalState,
+        false,
         &metadata,
         &provider,
         &version,
@@ -655,49 +843,41 @@ fn should_reject_tampered_root_before_contract_lookup_and_reject_mismatched_fiel
         "contract lookup must not run before preliminary root signature verification"
     );
 
-    // 2. Active multi-item batch delivered in `proof` instead of `batch_final_state_proof`
-    // is rejected before verification.
+    // 2. V0 `Proof` carrying an active multi-item batch is rejected cleanly
+    // before any root read or context provider lookup (V0 is single-item only).
     let valid_proof = sign_proof(&secret_key, &metadata, grovedb_proof, root_hash);
+    let v0_multi_response = WaitForStateTransitionResultResponse {
+        version: Some(Version::V0(WaitForStateTransitionResultResponseV0 {
+            result: Some(V0Result::Proof(valid_proof.clone())),
+            metadata: Some(metadata.clone()),
+            state_before_block: None,
+        })),
+    };
+    let (v0_proof, v0_mtd) =
+        extract_wait_response_proof(&v0_multi_response).expect("extract V0 Proof");
     let err = verify_state_transition_proof_outcome_for_query_version(
         &batch,
-        &valid_proof,
-        WaitProofKind::SingleItem,
-        &metadata,
+        v0_proof,
+        true,
+        v0_mtd,
         &UnreachableProvider,
         &version,
         &version,
     )
-    .expect_err("multi-item batch in single-item proof field must fail");
+    .expect_err("V0 proof for active multi-item batch must fail");
     assert!(
-        matches!(&err, Error::ResponseDecodeError { error } if error.contains("batch_final_state_proof")),
-        "got {err:?}"
+        matches!(&err, Error::ResponseDecodeError { error } if error.contains("v1")),
+        "expected ResponseDecodeError requiring v1, got {err:?}"
     );
 
-    // 3. Single-item batch delivered in `batch_final_state_proof` is rejected.
-    let single = single_item_batch(token_id);
-    let err = verify_state_transition_proof_outcome_for_query_version(
-        &single,
-        &valid_proof,
-        WaitProofKind::BatchFinalState,
-        &metadata,
-        &UnreachableProvider,
-        &version,
-        &version,
-    )
-    .expect_err("single-item batch in batch_final_state_proof must fail");
-    assert!(
-        matches!(&err, Error::ResponseDecodeError { error } if error.contains("batch_final_state_proof")),
-        "got {err:?}"
-    );
-
-    // 4. `batch_final_state_proof` carrying `state_before_block` is rejected
+    // 3. Multi-item batch V1 `Proof` carrying `state_before_block` is rejected
     // both by `FromProof` and by `verify_state_transition_result_around_block`.
     let request = BroadcastStateTransitionRequest {
         state_transition: batch.serialize_to_bytes().expect("serialize batch"),
     };
     let response_with_before = WaitForStateTransitionResultResponse {
         version: Some(Version::V1(WaitForStateTransitionResultResponseV1 {
-            result: Some(V1Result::BatchFinalStateProof(valid_proof.clone())),
+            result: Some(V1Result::Proof(valid_proof)),
             metadata: Some(metadata.clone()),
             state_before_block: Some(StateBeforeBlockProto {
                 proof: Some(Proof::default()),
@@ -715,7 +895,7 @@ fn should_reject_tampered_root_before_contract_lookup_and_reject_mismatched_fiel
         PlatformVersion::latest(),
         &UnreachableProvider,
     )
-    .expect_err("batch_final_state_proof with state_before_block must fail FromProof");
+    .expect_err("multi-item batch V1 Proof with state_before_block must fail FromProof");
     assert!(
         matches!(&err, Error::ResponseDecodeError { error } if error.contains("state_before_block")),
         "got {err:?}"
@@ -726,39 +906,18 @@ fn should_reject_tampered_root_before_contract_lookup_and_reject_mismatched_fiel
         &UnreachableProvider,
         PlatformVersion::latest(),
     )
-    .expect_err("batch_final_state_proof with state_before_block must fail around-block check");
+    .expect_err("multi-item batch V1 Proof with state_before_block must fail around-block check");
     assert!(
         matches!(&err, Error::ResponseDecodeError { error } if error.contains("state_before_block")),
         "got {err:?}"
     );
 
-    // 5. `verify_state_transition_result_around_block` accepts V1 `proof` without
-    // `state_before_block` cleanly once verified (error path tested here: empty
-    // proof reaches envelope check, not EmptyVersion).
+    // 4. Single-item V1 `Proof` with `state_before_block` validates prior-state
+    // metadata against V1 response metadata (chain ID and adjacent height).
+    let single = single_item_batch(token_id);
     let single_request = BroadcastStateTransitionRequest {
         state_transition: single.serialize_to_bytes().expect("serialize single"),
     };
-    let v1_single_response = WaitForStateTransitionResultResponse {
-        version: Some(Version::V1(WaitForStateTransitionResultResponseV1 {
-            result: Some(V1Result::Proof(Proof::default())),
-            metadata: Some(metadata.clone()),
-            state_before_block: None,
-        })),
-    };
-    let err = verify_state_transition_result_around_block(
-        single_request.clone(),
-        v1_single_response,
-        &UnreachableProvider,
-        PlatformVersion::latest(),
-    )
-    .expect_err("empty proof bytes fail envelope decoding");
-    assert!(
-        !matches!(err, Error::EmptyVersion),
-        "V1 response must not be rejected as EmptyVersion, got {err:?}"
-    );
-
-    // 6. Single-item V1 `Proof` with `state_before_block` validates prior-state
-    // metadata against V1 response metadata (chain ID and adjacent height).
     let mut wrong_chain_before = metadata.clone();
     wrong_chain_before.chain_id = "other-chain".to_owned();
     wrong_chain_before.height = metadata.height - 1;
@@ -807,5 +966,4 @@ fn should_reject_tampered_root_before_contract_lookup_and_reject_mismatched_fiel
         matches!(&err, Error::ResponseDecodeError { error } if error.contains("not the block before block")),
         "expected height mismatch ResponseDecodeError, got {err:?}"
     );
-    let _ = StateBeforeBlockVerification::NotInResponse;
 }

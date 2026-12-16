@@ -15,13 +15,13 @@
 //! The pair shows the change of the block, not of one transition: another transition of the
 //! same block that touched the same keys is part of it.
 
-use super::{proof_query_platform_version, verify_state_transition_proof_outcome};
+use super::{
+    is_multi_item_batch, proof_query_platform_version, verify_state_transition_proof_outcome,
+};
 use crate::error::MapGroveDbError;
 use crate::verify::{supported_grovedb_proof_bytes, verify_tenderdash_proof};
 use crate::{ContextProvider, Error};
-use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
-    wait_for_state_transition_result_response_v1::Result as V1Result, Version,
-};
+use dapi_grpc::platform::v0::wait_for_state_transition_result_response::Version;
 use dapi_grpc::platform::v0::{
     BroadcastStateTransitionRequest, Proof, ResponseMetadata, WaitForStateTransitionResultResponse,
 };
@@ -111,18 +111,23 @@ where
     // is verified without the state before the block, so it is taken out rather than copied.
     let before = match &mut response.version {
         Some(Version::V0(v0)) => v0.state_before_block.take(),
-        Some(Version::V1(v1)) => {
-            if matches!(v1.result, Some(V1Result::BatchFinalStateProof(_)))
-                && v1.state_before_block.is_some()
-            {
-                return Err(Error::ResponseDecodeError {
-                    error: "batch final state proof must not include state_before_block".to_owned(),
-                });
-            }
-            v1.state_before_block.take()
-        }
+        Some(Version::V1(v1)) => v1.state_before_block.take(),
         None => return Err(Error::EmptyVersion),
     };
+
+    let state_transition = StateTransition::deserialize_from_bytes_untrusted(
+        &request.state_transition,
+    )
+    .map_err(|e| Error::ProtocolError {
+        error: e.to_string(),
+    })?;
+
+    if before.is_some() && is_multi_item_batch(&state_transition) {
+        return Err(Error::ResponseDecodeError {
+            error: "multi-item batch proof must not include state_before_block".to_owned(),
+        });
+    }
+
     let before = match before {
         Some(before) => {
             let proof = before.proof.ok_or(Error::NoProofInResult)?;
@@ -150,13 +155,6 @@ where
         }
         None => None,
     };
-
-    let state_transition = StateTransition::deserialize_from_bytes_untrusted(
-        &request.state_transition,
-    )
-    .map_err(|e| Error::ProtocolError {
-        error: e.to_string(),
-    })?;
 
     // Decoded once, for the response's own proof and for the state before the block. The
     // response's proof is lent, not copied: only its metadata is kept.

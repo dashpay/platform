@@ -2972,17 +2972,14 @@ message WaitForStateTransitionResultResponse {
       Error error =
           1; // Any error that occurred during the state transition broadcast or wait
       Proof proof =
-          2; // Cryptographic proof for a single-item state transition, if requested
+          2; // Cryptographic proof for the state transition (single-item or merged multi-item batch), if requested
       // Success with the owner's balance, unproved, when the request asked
       // for it and for no proof
       SuccessWithOwnerBalance success_with_owner_balance = 4;
-      // Merged GroveDB proof of a multi-item batch's final state. Never comes
-      // with `state_before_block`.
-      Proof batch_final_state_proof = 6;
     }
     ResponseMetadata metadata = 3; // Metadata about the blockchain state
-    // Same semantics as V0 for single-item transitions (`proof`). Always absent
-    // for `batch_final_state_proof`.
+    // Same semantics as V0 for single-item transitions. Always absent for
+    // multi-item batches.
     StateBeforeBlock state_before_block = 5;
   }
   // A proof of a state transition's keys at the block before the one that

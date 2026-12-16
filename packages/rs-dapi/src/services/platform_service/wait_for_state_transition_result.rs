@@ -447,19 +447,14 @@ impl PlatformServiceImpl {
                     options.version,
                     after.0,
                     after.1,
-                    false,
                     state_before_block,
                 ));
             }
 
             return match self.fetch_proof_for_state_transition(tx_bytes).await {
-                Ok((proof, metadata)) => Ok(proof_wait_response(
-                    options.version,
-                    proof,
-                    metadata,
-                    is_multi_item,
-                    None,
-                )),
+                Ok((proof, metadata)) => {
+                    Ok(proof_wait_response(options.version, proof, metadata, None))
+                }
                 Err(error) => {
                     debug!(?error, "Failed to fetch execution proof from Drive");
                     prover_failure_outcome(error, options.version)
@@ -812,7 +807,6 @@ fn proof_wait_response(
     version: WaitResponseVersion,
     proof: Proof,
     metadata: ResponseMetadata,
-    is_multi_item: bool,
     state_before_block: Option<StateBeforeBlock>,
 ) -> Response<WaitForStateTransitionResultResponse> {
     let body = match version {
@@ -827,26 +821,17 @@ fn proof_wait_response(
                 },
             )),
         },
-        WaitResponseVersion::V1 => {
-            let result = if is_multi_item {
-                wait_for_state_transition_result_response_v1::Result::BatchFinalStateProof(proof)
-            } else {
-                wait_for_state_transition_result_response_v1::Result::Proof(proof)
-            };
-            WaitForStateTransitionResultResponse {
-                version: Some(wait_for_state_transition_result_response::Version::V1(
-                    wait_for_state_transition_result_response::WaitForStateTransitionResultResponseV1 {
-                        result: Some(result),
-                        metadata: Some(metadata),
-                        state_before_block: if is_multi_item {
-                            None
-                        } else {
-                            state_before_block
-                        },
-                    },
-                )),
-            }
-        }
+        WaitResponseVersion::V1 => WaitForStateTransitionResultResponse {
+            version: Some(wait_for_state_transition_result_response::Version::V1(
+                wait_for_state_transition_result_response::WaitForStateTransitionResultResponseV1 {
+                    result: Some(wait_for_state_transition_result_response_v1::Result::Proof(
+                        proof,
+                    )),
+                    metadata: Some(metadata),
+                    state_before_block,
+                },
+            )),
+        },
     };
     body.into()
 }
@@ -2679,8 +2664,8 @@ mod tests {
                 );
             }
 
-            // 2. V1 wait on a multi-item batch returns `batch_final_state_proof`
-            // and never `state_before_block`, even when `prove_state_before_block` is true.
+            // 2. V1 wait on a multi-item batch returns `proof` and never
+            // `state_before_block`, even when `prove_state_before_block` is true.
             {
                 let tenderdash =
                     LookupTenderdash::answering_in_turn(vec![super::event_wait::Lookup::Found(
@@ -2705,7 +2690,7 @@ mod tests {
                 };
                 assert_eq!(
                     v1.result,
-                    Some(WaitV1Result::BatchFinalStateProof(proof_of(CURRENT_HEIGHT)))
+                    Some(WaitV1Result::Proof(proof_of(CURRENT_HEIGHT)))
                 );
                 assert_eq!(v1.metadata, Some(metadata_at(CURRENT_HEIGHT)));
                 assert_eq!(v1.state_before_block, None);

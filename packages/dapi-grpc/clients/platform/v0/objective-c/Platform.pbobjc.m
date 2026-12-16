@@ -17813,7 +17813,6 @@ void WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0
 @dynamic error;
 @dynamic proof;
 @dynamic successWithOwnerBalance;
-@dynamic batchFinalStateProof;
 @dynamic hasMetadata, metadata;
 @dynamic hasStateBeforeBlock, stateBeforeBlock;
 
@@ -17824,7 +17823,6 @@ typedef struct WaitForStateTransitionResultResponse_WaitForStateTransitionResult
   ResponseMetadata *metadata;
   WaitForStateTransitionResultResponse_SuccessWithOwnerBalance *successWithOwnerBalance;
   WaitForStateTransitionResultResponse_StateBeforeBlock *stateBeforeBlock;
-  Proof *batchFinalStateProof;
 } WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1__storage_;
 
 // This method is threadsafe because it is initially called
@@ -17875,15 +17873,6 @@ typedef struct WaitForStateTransitionResultResponse_WaitForStateTransitionResult
         .number = WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_FieldNumber_StateBeforeBlock,
         .hasIndex = 1,
         .offset = (uint32_t)offsetof(WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1__storage_, stateBeforeBlock),
-        .flags = GPBFieldOptional,
-        .dataType = GPBDataTypeMessage,
-      },
-      {
-        .name = "batchFinalStateProof",
-        .dataTypeSpecific.clazz = GPBObjCClass(Proof),
-        .number = WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_FieldNumber_BatchFinalStateProof,
-        .hasIndex = -1,
-        .offset = (uint32_t)offsetof(WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1__storage_, batchFinalStateProof),
         .flags = GPBFieldOptional,
         .dataType = GPBDataTypeMessage,
       },

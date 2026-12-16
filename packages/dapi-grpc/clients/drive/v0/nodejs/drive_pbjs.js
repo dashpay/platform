@@ -66657,7 +66657,6 @@ $root.org = (function() {
                              * @property {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.IError|null} [error] WaitForStateTransitionResultResponseV1 error
                              * @property {org.dash.platform.dapi.v0.IProof|null} [proof] WaitForStateTransitionResultResponseV1 proof
                              * @property {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.ISuccessWithOwnerBalance|null} [successWithOwnerBalance] WaitForStateTransitionResultResponseV1 successWithOwnerBalance
-                             * @property {org.dash.platform.dapi.v0.IProof|null} [batchFinalStateProof] WaitForStateTransitionResultResponseV1 batchFinalStateProof
                              * @property {org.dash.platform.dapi.v0.IResponseMetadata|null} [metadata] WaitForStateTransitionResultResponseV1 metadata
                              * @property {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.IStateBeforeBlock|null} [stateBeforeBlock] WaitForStateTransitionResultResponseV1 stateBeforeBlock
                              */
@@ -66702,14 +66701,6 @@ $root.org = (function() {
                             WaitForStateTransitionResultResponseV1.prototype.successWithOwnerBalance = null;
 
                             /**
-                             * WaitForStateTransitionResultResponseV1 batchFinalStateProof.
-                             * @member {org.dash.platform.dapi.v0.IProof|null|undefined} batchFinalStateProof
-                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1
-                             * @instance
-                             */
-                            WaitForStateTransitionResultResponseV1.prototype.batchFinalStateProof = null;
-
-                            /**
                              * WaitForStateTransitionResultResponseV1 metadata.
                              * @member {org.dash.platform.dapi.v0.IResponseMetadata|null|undefined} metadata
                              * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1
@@ -66730,12 +66721,12 @@ $root.org = (function() {
 
                             /**
                              * WaitForStateTransitionResultResponseV1 result.
-                             * @member {"error"|"proof"|"successWithOwnerBalance"|"batchFinalStateProof"|undefined} result
+                             * @member {"error"|"proof"|"successWithOwnerBalance"|undefined} result
                              * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1
                              * @instance
                              */
                             Object.defineProperty(WaitForStateTransitionResultResponseV1.prototype, "result", {
-                                get: $util.oneOfGetter($oneOfFields = ["error", "proof", "successWithOwnerBalance", "batchFinalStateProof"]),
+                                get: $util.oneOfGetter($oneOfFields = ["error", "proof", "successWithOwnerBalance"]),
                                 set: $util.oneOfSetter($oneOfFields)
                             });
 
@@ -66773,8 +66764,6 @@ $root.org = (function() {
                                     $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.SuccessWithOwnerBalance.encode(message.successWithOwnerBalance, writer.uint32(/* id 4, wireType 2 =*/34).fork()).ldelim();
                                 if (message.stateBeforeBlock != null && Object.hasOwnProperty.call(message, "stateBeforeBlock"))
                                     $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock.encode(message.stateBeforeBlock, writer.uint32(/* id 5, wireType 2 =*/42).fork()).ldelim();
-                                if (message.batchFinalStateProof != null && Object.hasOwnProperty.call(message, "batchFinalStateProof"))
-                                    $root.org.dash.platform.dapi.v0.Proof.encode(message.batchFinalStateProof, writer.uint32(/* id 6, wireType 2 =*/50).fork()).ldelim();
                                 return writer;
                             };
 
@@ -66817,9 +66806,6 @@ $root.org = (function() {
                                         break;
                                     case 4:
                                         message.successWithOwnerBalance = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.SuccessWithOwnerBalance.decode(reader, reader.uint32());
-                                        break;
-                                    case 6:
-                                        message.batchFinalStateProof = $root.org.dash.platform.dapi.v0.Proof.decode(reader, reader.uint32());
                                         break;
                                     case 3:
                                         message.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.decode(reader, reader.uint32());
@@ -66891,16 +66877,6 @@ $root.org = (function() {
                                             return "successWithOwnerBalance." + error;
                                     }
                                 }
-                                if (message.batchFinalStateProof != null && message.hasOwnProperty("batchFinalStateProof")) {
-                                    if (properties.result === 1)
-                                        return "result: multiple values";
-                                    properties.result = 1;
-                                    {
-                                        var error = $root.org.dash.platform.dapi.v0.Proof.verify(message.batchFinalStateProof);
-                                        if (error)
-                                            return "batchFinalStateProof." + error;
-                                    }
-                                }
                                 if (message.metadata != null && message.hasOwnProperty("metadata")) {
                                     var error = $root.org.dash.platform.dapi.v0.ResponseMetadata.verify(message.metadata);
                                     if (error)
@@ -66940,11 +66916,6 @@ $root.org = (function() {
                                     if (typeof object.successWithOwnerBalance !== "object")
                                         throw TypeError(".org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.successWithOwnerBalance: object expected");
                                     message.successWithOwnerBalance = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.SuccessWithOwnerBalance.fromObject(object.successWithOwnerBalance);
-                                }
-                                if (object.batchFinalStateProof != null) {
-                                    if (typeof object.batchFinalStateProof !== "object")
-                                        throw TypeError(".org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.batchFinalStateProof: object expected");
-                                    message.batchFinalStateProof = $root.org.dash.platform.dapi.v0.Proof.fromObject(object.batchFinalStateProof);
                                 }
                                 if (object.metadata != null) {
                                     if (typeof object.metadata !== "object")
@@ -66995,11 +66966,6 @@ $root.org = (function() {
                                 }
                                 if (message.stateBeforeBlock != null && message.hasOwnProperty("stateBeforeBlock"))
                                     object.stateBeforeBlock = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock.toObject(message.stateBeforeBlock, options);
-                                if (message.batchFinalStateProof != null && message.hasOwnProperty("batchFinalStateProof")) {
-                                    object.batchFinalStateProof = $root.org.dash.platform.dapi.v0.Proof.toObject(message.batchFinalStateProof, options);
-                                    if (options.oneofs)
-                                        object.result = "batchFinalStateProof";
-                                }
                                 return object;
                             };
 
