@@ -2149,10 +2149,10 @@
           "reason": "ManagedPlatformWallet.createDocument calls platform_wallet_create_document_with_signer, which has the SDK generate the entropy. Swift supplies its own entropy only on the lower-level path, dash_sdk_document_put_to_platform_and_wait in StateTransitionExtensions.documentPut, without the wallet's signing-key selection."
         },
         "kotlin": {
-          "sdk": "partial",
+          "sdk": "supported",
           "example_app": "not-applicable",
           "restart": "not_applicable",
-          "reason": "DocumentTransactions.create(..., entropy) bridges platform_wallet_create_document_with_signer_and_entropy through TransactionsNative.documentCreate. The platform-wallet test shows the supplied entropy in the signed create, and on a device DocumentCreateEntropyFfiTest shows the JNI export refusing other lengths and passing null or 32 bytes to the FFI. A create with supplied entropy has not yet been broadcast to a network from Kotlin. From protocol version 14 the identity-contract nonce is part of the document id, so the same entropy on a second call creates a second document: this does not make a retried create idempotent."
+          "reason": null
         }
       },
       "verification": [
@@ -2178,6 +2178,13 @@
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/DocumentCreateEntropyFfiTest.kt",
           "id": "shouldPassNullOr32ByteEntropyToTheFfi",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/androidTest/java/org/dashfoundation/example/LiveDocumentCreateEntropyTest.kt",
+          "id": "shouldCreateTxMetadataWithCallerSuppliedEntropyOnTestnet",
           "covers_restart": false
         }
       ]
