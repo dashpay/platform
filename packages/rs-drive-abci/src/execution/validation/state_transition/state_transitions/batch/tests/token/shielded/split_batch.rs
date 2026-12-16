@@ -85,7 +85,7 @@ fn commit(platforms: &[Platform; 2], mut raw: RawStateTransition, paid: Option<u
     let result = apply(
         &platforms[0],
         &full,
-        &SplitStateTransitionAuthorization(&full),
+        &SplitStateTransitionAuthorization::new(&full, VERSION),
         paid.is_none(),
         VERSION,
     )
@@ -595,7 +595,7 @@ async fn check_all_slots(mint: &RawStateTransition, burn: &RawStateTransition, o
         [0, 2]
     );
     let authorize = |pair: &_| {
-        SplitStateTransitionAuthorization(pair)
+        SplitStateTransitionAuthorization::new(pair, VERSION)
             .authorize_detailed(input.state_transition(), VERSION)
             .unwrap()
     };
@@ -692,13 +692,19 @@ async fn should_commit_split_batch_mint_and_burn_solo_and_with_group_confirmatio
                 else {
                     panic!("expected an unpaid consensus refusal");
                 };
-                assert_matches!(
-                    *err,
-                    ConsensusError::BasicError(
-                        BasicError::InvalidTokenAmountError(_)
-                            | BasicError::ShieldedEncryptedNoteSizeMismatchError(_)
-                    )
-                );
+                if malformed == 0 {
+                    assert_matches!(
+                        *err,
+                        ConsensusError::BasicError(BasicError::InvalidTokenAmountError(_))
+                    );
+                } else {
+                    assert_matches!(
+                        *err,
+                        ConsensusError::BasicError(
+                            BasicError::ShieldedEncryptedNoteSizeMismatchError(_)
+                        )
+                    );
+                }
             }
             commit(&platforms, mint, None);
             assert_eq!(pool_balance(&platforms[0], id), 0);
@@ -725,7 +731,7 @@ async fn should_commit_split_batch_mint_and_burn_solo_and_with_group_confirmatio
             let invalid = decode(&confirm(bad_proof, info, 1).await.unwrap());
             let input = ExecutionInput::from_split_form(&invalid, VERSION).unwrap();
             assert_eq!(
-                SplitStateTransitionAuthorization(&invalid)
+                SplitStateTransitionAuthorization::new(&invalid, VERSION)
                     .authorize_detailed(input.state_transition(), VERSION)
                     .unwrap(),
                 SplitAuthorizationOutcome::InvalidBundle(ProofInvalid)

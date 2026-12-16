@@ -9,7 +9,7 @@ use crate::error::Error;
 use crate::execution::validation::state_transition::batch::verify_token_pool_bundle;
 use crate::execution::validation::state_transition::shielded_common::{
     verify_bundles_strict, ShieldedBundleInput, ShieldedBundleVerificationFailure,
-    FLAGS_OUTPUTS_ONLY, FLAGS_SPENDS_AND_OUTPUTS,
+    FLAGS_OUTPUTS_ONLY,
 };
 use crate::execution::validation::state_transition::ValidationMode;
 use dpp::consensus::basic::token::InvalidTokenAmountError;
@@ -24,7 +24,6 @@ use dpp::state_transition::batch_transition::batched_transition::token_transitio
 use dpp::state_transition::batch_transition::batched_transition::{
     BatchedTransition, BatchedTransitionRef, DocumentTransition, TokenTransition,
 };
-use dpp::state_transition::batch_transition::document_base_transition::v1::v1_methods::DocumentBaseTransitionV1Methods;
 use dpp::state_transition::batch_transition::document_base_transition::DocumentBaseTransition;
 use dpp::state_transition::batch_transition::token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods;
 use dpp::state_transition::batch_transition::token_burn_from_pool_transition::validate_structure::TokenBurnFromPoolTransitionStructureValidation;
@@ -37,8 +36,8 @@ use dpp::state_transition::batch_transition::token_shield_transition::TokenShiel
 use dpp::state_transition::batch_transition::token_shielded_transfer_transition::TokenShieldedTransferTransition;
 use dpp::state_transition::batch_transition::token_unshield_transition::TokenUnshieldTransition;
 use dpp::state_transition::batch_transition::BatchTransition;
+use dpp::state_transition::split_form::split_batch_bundle;
 use dpp::state_transition::StateTransition;
-use dpp::tokens::token_payment_info::v1::v1_accessors::TokenPaymentInfoAccessorsV1;
 use dpp::tokens::token_payment_info::TokenPaymentInfo;
 use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersion;
@@ -314,73 +313,6 @@ pub(crate) fn batch_value_balance(amount: u64, flags: u8) -> Result<i64, Consens
         .ok_or_else(|| InvalidTokenAmountError::new(i64::MAX as u64, amount).into())
 }
 
-struct SplitBundle<'a> {
-    actions: &'a [SerializedAction],
-    anchor: &'a [u8; 32],
-    flags: u8,
-    value_balance: i64,
-}
-
-// The strict verifier and execution must derive identical public inputs from the content.
-// The latter never inspects the witness, even if it happens to be present.
-fn split_bundle(member: BatchedTransitionRef<'_>) -> Option<SplitBundle<'_>> {
-    macro_rules! view {
-        ($inner:ident, $flags:expr, $amount:expr) => {
-            Some(SplitBundle {
-                actions: &$inner.actions,
-                anchor: &$inner.anchor,
-                flags: $flags,
-                value_balance: batch_value_balance($amount, $flags).ok()?,
-            })
-        };
-    }
-    match member {
-        BatchedTransitionRef::Document(doc) => {
-            let payment = doc
-                .base()
-                .token_payment_info_ref()
-                .as_ref()?
-                .shielded_payment()?;
-            view!(payment, FLAGS_SPENDS_AND_OUTPUTS, payment.amount)
-        }
-        BatchedTransitionRef::Token(token) => match token {
-            TokenTransition::Shield(TokenShieldTransition::V0(t)) => {
-                view!(t, FLAGS_OUTPUTS_ONLY, t.amount)
-            }
-            TokenTransition::MintToPool(TokenMintToPoolTransition::V0(t)) => {
-                view!(t, FLAGS_OUTPUTS_ONLY, t.amount)
-            }
-            TokenTransition::ClaimToPool(TokenClaimToPoolTransition::V1(t)) => {
-                view!(t, FLAGS_OUTPUTS_ONLY, t.amount)
-            }
-            TokenTransition::DirectPurchaseToPool(TokenDirectPurchaseToPoolTransition::V0(t)) => {
-                view!(t, FLAGS_OUTPUTS_ONLY, t.token_count)
-            }
-            TokenTransition::Unshield(TokenUnshieldTransition::V0(t)) => {
-                view!(t, FLAGS_SPENDS_AND_OUTPUTS, t.amount)
-            }
-            TokenTransition::BurnFromPool(TokenBurnFromPoolTransition::V0(t)) => {
-                view!(t, FLAGS_SPENDS_AND_OUTPUTS, t.amount)
-            }
-            TokenTransition::ShieldedTransfer(TokenShieldedTransferTransition::V0(t)) => {
-                view!(t, FLAGS_SPENDS_AND_OUTPUTS, 0)
-            }
-            TokenTransition::ClaimToPool(TokenClaimToPoolTransition::V0(_))
-            | TokenTransition::Burn(_)
-            | TokenTransition::Mint(_)
-            | TokenTransition::Transfer(_)
-            | TokenTransition::Freeze(_)
-            | TokenTransition::Unfreeze(_)
-            | TokenTransition::DestroyFrozenFunds(_)
-            | TokenTransition::Claim(_)
-            | TokenTransition::EmergencyAction(_)
-            | TokenTransition::ConfigUpdate(_)
-            | TokenTransition::DirectPurchase(_)
-            | TokenTransition::SetPriceForDirectPurchase(_) => None,
-        },
-    }
-}
-
 pub(super) fn verify_split_batch(
     batch: &BatchTransition,
     sighashes: &[[u8; 32]],
@@ -390,18 +322,21 @@ pub(super) fn verify_split_batch(
     let mut hashes = sighashes.iter();
     let mut inputs = Vec::with_capacity(sighashes.len());
     for member in batch.transitions_iter() {
-        let Some(witness) = member_bundle(member) else {
+        let Some(bundle) = split_batch_bundle(member) else {
+            // A shielded member with an invalid amount or unsupported version must
+            // not disappear from the list of bundles to verify.
+            if member_bundle(member).is_some() {
+                return Err(ShieldedBundleVerificationFailure::SignatureInvalid);
+            }
             continue;
         };
-        let bundle =
-            split_bundle(member).ok_or(ShieldedBundleVerificationFailure::SignatureInvalid)?;
         inputs.push(ShieldedBundleInput {
             actions: bundle.actions,
             flags: bundle.flags,
             value_balance: bundle.value_balance,
             anchor: bundle.anchor,
-            proof: witness.proof,
-            binding_signature: witness.binding_signature,
+            proof: bundle.proof,
+            binding_signature: bundle.binding_signature,
             sighash: hashes
                 .next()
                 .ok_or(ShieldedBundleVerificationFailure::SignatureInvalid)?,
@@ -421,7 +356,7 @@ impl BatchShieldedBundleAuthorization for BatchTransition {
         let expected = self
             .transitions_iter()
             .nth(bundle.index)
-            .and_then(split_bundle);
+            .and_then(split_batch_bundle);
         if expected.is_some_and(|content| {
             let actions = content.actions;
             content.flags == bundle.flags

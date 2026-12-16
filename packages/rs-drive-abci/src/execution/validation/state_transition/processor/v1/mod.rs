@@ -62,6 +62,7 @@ use dpp::ProtocolError;
 use drive::drive::Drive;
 use drive::grovedb::TransactionArg;
 use drive::state_transition_action::StateTransitionAction;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 #[cfg(test)]
@@ -527,18 +528,18 @@ fn validate_identity_signed_state_transition(
 
 /// Bind proofs to the transition execution reads. Address inputs need the original
 /// signed part because a joined P2SH witness cannot express a reduced check bound.
-fn possession_message(
-    execution_input: &ExecutionInput,
+fn possession_message<'a>(
+    execution_input: &'a ExecutionInput,
     platform_version: &PlatformVersion,
-) -> Result<ProofOfPossessionMessage, Error> {
+) -> Result<ProofOfPossessionMessage<'a>, Error> {
     let transition = execution_input.state_transition();
     let form = execution_input.form();
     let bytes = match form {
-        TransitionForm::Legacy => transition.signable_bytes()?,
+        TransitionForm::Legacy => Cow::Owned(transition.signable_bytes()?),
         TransitionForm::Split if transition.inputs().is_some() => {
-            execution_input.split_signed_part()?.to_vec()
+            Cow::Borrowed(execution_input.split_signed_part()?)
         }
-        TransitionForm::Split => split_signed_part(transition, platform_version)?,
+        TransitionForm::Split => Cow::Owned(split_signed_part(transition, platform_version)?),
     };
     Ok(ProofOfPossessionMessage { form, bytes })
 }

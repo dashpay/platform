@@ -89,7 +89,7 @@ fn mixed_pair(mut raw: RawStateTransition) -> (SplitStateTransitionV0, SplitStat
             );
         }
         assert_matches!(
-            SplitStateTransitionAuthorization(&complete)
+            SplitStateTransitionAuthorization::new(&complete, VERSION)
                 .authorize_shielded_bundles(full.state_transition(), version),
             Err(Error::Protocol(
                 ProtocolError::UnsupportedVersionMismatch { .. }
@@ -117,7 +117,7 @@ fn mixed_pair(mut raw: RawStateTransition) -> (SplitStateTransitionV0, SplitStat
         (&changed, &other),
     ] {
         assert_matches!(
-            SplitStateTransitionAuthorization(auth)
+            SplitStateTransitionAuthorization::new(auth, VERSION)
                 .authorize_shielded_bundles(transition, VERSION)
                 .unwrap()
                 .errors
@@ -154,7 +154,7 @@ fn commit_mixed(
     let full = execute(
         &platforms[0],
         complete,
-        &SplitStateTransitionAuthorization(complete),
+        &SplitStateTransitionAuthorization::new(complete, version),
     );
     let replay = execute(&platforms[1], pruned, &WitnessOmitted);
     assert_eq!(full, replay);
@@ -392,7 +392,7 @@ fn with_bundle(mut transition: StateTransition, fixture: BundleFixture) -> State
 
 fn assert_bad_proof(p: &Platform, split: &SplitStateTransitionV0) {
     assert_matches!(
-        SplitStateTransitionAuthorization(split)
+        SplitStateTransitionAuthorization::new(split, VERSION)
             .authorize_detailed(input(split).state_transition(), VERSION)
             .unwrap(),
         SplitAuthorizationOutcome::InvalidBundle(ShieldedBundleVerificationFailure::ProofInvalid)
@@ -633,7 +633,7 @@ async fn identity_pair(
 fn check_identity_binding(complete: &SplitStateTransitionV0, key: &IdentityPublicKey) {
     let normalized = input(complete);
     let accepts = |transition: &StateTransition| {
-        SplitStateTransitionAuthorization(complete)
+        SplitStateTransitionAuthorization::new(complete, VERSION)
             .authorize_identity_signature(transition, key, VERSION)
             .unwrap()
             .is_valid()
@@ -940,7 +940,7 @@ async fn should_commit_shield_with_reduced_script_bound_and_all_address_witness_
                 .find(|slot| matches!(slot, SlotDeclaration::Address(AddressSlot::P2sh { .. })))
                 .unwrap();
             *slot = SlotDeclaration::Address(AddressSlot::P2sh { checks: 3 });
-            assert!(!SplitStateTransitionAuthorization(&changed)
+            assert!(!SplitStateTransitionAuthorization::new(&changed, VERSION)
                 .authorize_shielded_bundles(input(&complete).state_transition(), VERSION)
                 .unwrap()
                 .is_valid());
