@@ -230,7 +230,8 @@ where
                     .saturating_add(additional_fixed_fee_cost);
             }
 
-            let balance_change = individual_fee_result.into_balance_change(payer_id);
+            // Archive fees are zero in this generation, so conversion is infallible.
+            let balance_change = individual_fee_result.into_balance_change(payer_id)?;
 
             let fee_owed_by_identity = if paying_sponsor.is_some() {
                 fee_increase_owed_by_identity
@@ -262,8 +263,9 @@ where
                 let fee_increase_paid = self
                     .drive
                     .apply_balance_change_from_fee_to_identity(
+                        // Processing alone sets archive_fee to zero, so conversion cannot return Err.
                         FeeResult::new_from_processing_fee(fee_increase_owed_by_identity)
-                            .into_balance_change(identity.id),
+                            .into_balance_change(identity.id)?,
                         block_info,
                         Some(transaction),
                         platform_version,

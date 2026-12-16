@@ -153,7 +153,7 @@ pub unsafe extern "C" fn platform_address_wallet_transfer_typed(
 /// - `Explicit`: from the `explicit_inputs_count` addresses in
 ///   `explicit_inputs`, taking `credits` from each; the nonces are fetched.
 ///   The credits taken must add up to the credits of the outputs. No
-///   network below protocol version 16 accepts a P2PQKH input.
+///   network below protocol version 16 accepts a P2PQKH input or output.
 /// - `ExplicitWithNonces` is refused with `ErrorInvalidParameter`.
 ///
 /// A fee-strategy index refers to the inputs or outputs in canonical address
@@ -724,6 +724,17 @@ mod tests {
         signer: &HostSigner,
         resolver: &CountingResolver,
     ) -> PlatformWalletFFIResult {
+        let destination = PlatformAddress::P2pqkh([0x33; 32]);
+        transfer_to_with_resolver(destination, wallet, inputs, signer, resolver)
+    }
+
+    fn transfer_to_with_resolver(
+        destination: PlatformAddress,
+        wallet: &PlatformAddressWallet,
+        inputs: Option<&[PlatformAddress]>,
+        signer: &HostSigner,
+        resolver: &CountingResolver,
+    ) -> PlatformWalletFFIResult {
         let credits = 1_000_000;
         let input_bytes: Vec<Vec<u8>> = inputs
             .unwrap_or_default()
@@ -731,7 +742,7 @@ mod tests {
             .map(PlatformAddress::to_bytes)
             .collect();
         let typed_inputs: Vec<_> = input_bytes.iter().map(|bytes| output(bytes)).collect();
-        let destination = PlatformAddress::P2pqkh([0x33; 32]).to_bytes();
+        let destination = destination.to_bytes();
         let mut paid = output(&destination);
         paid.credits = credits * typed_inputs.len().max(1) as u64;
 
@@ -886,7 +897,10 @@ mod tests {
         assert!(!wallet.p2pqkh_addresses().is_empty());
 
         let resolver = CountingResolver::new(None);
-        let result = transfer_with_resolver(&wallet, None, &HostSigner::default(), &resolver);
+        // Nothing pays to a `P2pqkh` address there either.
+        let destination = PlatformAddress::P2pkh([0x33; 20]);
+        let signer = HostSigner::default();
+        let result = transfer_to_with_resolver(destination, &wallet, None, &signer, &resolver);
         let message = message(&result);
         assert!(message.contains("GetAddressesInfosRequest"), "{message}");
 
