@@ -954,7 +954,7 @@ mod tests {
             json!({
                 "jsonrpc": "2.0",
                 "error": {
-                    "code": -32006,
+                    "code": -32010,
                     "message": "Tx from the same sender already exists in mempool",
                     "data": "tx from the same sender already exists in mempool: sender \"id:1\", pending tx DEADBEEF"
                 }
@@ -1028,13 +1028,13 @@ mod tests {
         let tx = action_bearing_shield_from_identity_bytes();
 
         // 1. Direct broadcast_tx_sync JSON-RPC error objects, including verifying
-        //    that -32006 never triggers unconfirmed_tx, tx, or check_tx.
+        //    that -32010 never triggers unconfirmed_tx, tx, or check_tx.
         let direct_cases = [
             (
                 json!({
                     "jsonrpc": "2.0",
                     "error": {
-                        "code": -32006,
+                        "code": -32010,
                         "message": "Tx from the same sender already exists in mempool",
                         "data": "tx from the same sender already exists in mempool: sender \"id:1\", pending tx DEADBEEF"
                     }
