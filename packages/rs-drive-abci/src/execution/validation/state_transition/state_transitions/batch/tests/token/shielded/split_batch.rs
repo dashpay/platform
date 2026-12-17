@@ -11,7 +11,7 @@ use super::token_shielded_pool_tests::{
 };
 use super::*;
 use crate::execution::validation::state_transition::authorization::{
-    split_authorization_tests::{apply, apply_checked, assert_unpaid, decode, sign},
+    split_authorization_tests::{apply, apply_checked, archive_pair, assert_unpaid, decode, sign},
     tests::WitnessOmitted,
     ExecutionInput, SplitStateTransitionAuthorization, SplitAuthorizationOutcome,
 };
@@ -93,6 +93,7 @@ fn commit_checked(
         assert!(ExecutionInput::from_split_form(&full, version).is_err());
         assert!(ExecutionInput::from_split_form(&pruned, version).is_err());
     }
+    archive_pair(&platforms[0], &full, &pruned, paid.is_none(), false);
     let result = apply_checked(
         &platforms[0],
         &full_input,

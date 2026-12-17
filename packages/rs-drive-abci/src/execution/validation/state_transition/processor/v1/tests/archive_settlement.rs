@@ -1,3 +1,5 @@
+pub(in crate::execution::validation::state_transition) mod split;
+
 use super::super::shielded_tests::{notes, notes_of_value, shield_from_asset_lock};
 use super::*;
 use crate::execution::check_tx::CheckTxResult;
@@ -1556,7 +1558,13 @@ fn gross(st: &mut StateTransition) -> &mut Credits {
     }
 }
 
-fn assert_withdrawal(p: &TestPlatform, st: &StateTransition, net: Credits, pv: &PlatformVersion) {
+fn assert_withdrawal(
+    p: &TestPlatform,
+    st: &StateTransition,
+    net: Credits,
+    bytes: ArchiveBytes,
+    pv: &PlatformVersion,
+) {
     let StateTransition::ShieldedWithdrawal(withdrawal) = st else {
         panic!()
     };
@@ -1568,10 +1576,7 @@ fn assert_withdrawal(p: &TestPlatform, st: &StateTransition, net: Credits, pv: &
         config: &p.config,
     };
     let mut context = StateTransitionExecutionContext::default_for_platform_version(pv).unwrap();
-    context.set_archive_bytes(ArchiveBytes {
-        tx_bytes: st.serialize_to_bytes().unwrap().len() as u64,
-        declared_witness_bytes: 0,
-    });
+    context.set_archive_bytes(bytes);
     let action = withdrawal
         .transform_into_action_for_shielded_withdrawal_transition(
             &platform,
@@ -1675,7 +1680,16 @@ fn should_enforce_shielded_net_bounds_and_spend_whole_notes() {
                 assert_eq!(*gross(&mut st), net + fee);
                 let raw = st.serialize_to_bytes().unwrap();
                 if kind == 2 {
-                    assert_withdrawal(&p, &st, net, pv);
+                    assert_withdrawal(
+                        &p,
+                        &st,
+                        net,
+                        ArchiveBytes {
+                            tx_bytes: raw.len() as u64,
+                            declared_witness_bytes: 0,
+                        },
+                        pv,
+                    );
                 }
                 if request == SpendAmount::Net(min) {
                     let mut bad = st.clone();

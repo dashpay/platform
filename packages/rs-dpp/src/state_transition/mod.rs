@@ -1481,7 +1481,7 @@ impl StateTransition {
         }
     }
 
-    fn check_active_version(
+    pub(crate) fn check_active_version(
         &self,
         platform_version: &PlatformVersion,
     ) -> Result<(), ProtocolError> {

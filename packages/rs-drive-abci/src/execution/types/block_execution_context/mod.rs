@@ -11,6 +11,7 @@ use crate::platform_types::epoch_info::EpochInfo;
 use crate::platform_types::platform_state::PlatformState;
 use crate::platform_types::withdrawal::unsigned_withdrawal_txs::v0::UnsignedWithdrawalTxs;
 use derive_more::From;
+use tenderdash_abci::proto::types::ConsensusParams;
 
 /// The versioned block execution context
 #[derive(Debug, From, Clone)]
@@ -53,6 +54,12 @@ impl BlockExecutionContextV0Getters for BlockExecutionContext {
         }
     }
 
+    fn consensus_params_record(&self) -> Option<&ConsensusParams> {
+        match self {
+            BlockExecutionContext::V0(v0) => v0.consensus_params_record(),
+        }
+    }
+
     fn proposer_results(&self) -> Option<&ProposerResults> {
         match self {
             BlockExecutionContext::V0(v0) => v0.proposer_results.as_ref(),
@@ -82,6 +89,12 @@ impl BlockExecutionContextV0Setters for BlockExecutionContext {
     fn set_block_platform_state(&mut self, state: PlatformState) {
         match self {
             BlockExecutionContext::V0(v0) => v0.block_platform_state = state,
+        }
+    }
+
+    fn set_consensus_params_record(&mut self, params: ConsensusParams) {
+        match self {
+            BlockExecutionContext::V0(v0) => v0.set_consensus_params_record(params),
         }
     }
 

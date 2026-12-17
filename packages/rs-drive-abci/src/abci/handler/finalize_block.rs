@@ -397,7 +397,10 @@ mod tests {
     use super::*;
     use crate::abci::app::{FullAbciApplication, TransactionalApplication};
     use crate::config::{CheckpointStep, PlatformConfig};
-    use crate::execution::types::block_execution_context::v0::BlockExecutionContextV0;
+    use crate::execution::engine::consensus_params_update::activation_consensus_params;
+    use crate::execution::types::block_execution_context::v0::{
+        BlockExecutionContextV0, BlockExecutionContextV0Setters,
+    };
     use crate::execution::types::block_execution_context::BlockExecutionContext;
     use crate::execution::types::block_state_info::v0::BlockStateInfoV0;
     use crate::platform_types::epoch_info::v0::EpochInfoV0;
@@ -409,8 +412,10 @@ mod tests {
     use crate::rpc::core::MockCoreRPCLike;
     use crate::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
     use dpp::block::block_info::BlockInfo;
+    use dpp::version::mocks::v8_test::TEST_PLATFORM_V8;
     use dpp::version::PlatformVersion;
     use dpp::voting::emergency_switch::{EmergencySwitch, EmergencySwitchStatus};
+    use drive::error::{drive::DriveError, Error as StorageError};
     use drive::grovedb::Transaction;
     use std::sync::{Arc, Mutex, RwLock};
     use tenderdash_abci::proto::abci::CommitInfo;
@@ -502,6 +507,7 @@ mod tests {
             block_address_balance_changes: Default::default(),
             block_platform_state: platform_state,
             proposer_results: None,
+            consensus_params_record: None,
         }
         .into()
     }
@@ -652,6 +658,115 @@ mod tests {
         );
 
         finalize_block::<_, MockCoreRPCLike>(app, request)
+    }
+
+    #[test]
+    fn should_leave_votes_uncommitted_when_storing_consensus_params_fails() {
+        let mut config = PlatformConfig::default_testnet();
+        config.testing_configs.block_commit_signature_verification = false;
+        let platform = TestPlatformBuilder::new()
+            .with_config(config)
+            .with_latest_protocol_version()
+            .build_with_mock_rpc()
+            .set_genesis_state();
+        let app = FullAbciApplication::new(&platform.platform);
+        let state = platform.state.load_full();
+        let quorum_hash = state.current_validator_set_quorum_hash().into();
+        let time = 1_700_000_000_000;
+        let mut proposal = block_execution_context((*state).clone(), 1, time, None);
+        // A record on a legacy block forces the storage operation to fail.
+        proposal.set_consensus_params_record(Default::default());
+        app.start_transaction();
+        app.block_execution_context
+            .write()
+            .unwrap()
+            .replace(proposal);
+        let votes = &platform.drive.cache.protocol_versions_counter;
+        let next_version = TEST_PLATFORM_V8.protocol_version;
+        votes.write().set_block_cache_version_count(next_version, 1);
+
+        let request =
+            finalize_block_request(platform.config.abci.chain_id.clone(), quorum_hash, 1, time);
+        let error = finalize_block(&app, request).unwrap_err();
+        assert!(matches!(
+            error,
+            Error::Drive(StorageError::Drive(DriveError::VersionNotActive { method, .. }))
+                if method == "store_consensus_params_bytes"
+        ));
+        assert!(!votes.read().global_cache.contains_key(&next_version));
+    }
+
+    #[test]
+    fn should_persist_only_the_finalized_consensus_params_record_across_restart() {
+        let version = &TEST_PLATFORM_V8;
+        let mut config = PlatformConfig::default_testnet();
+        config.testing_configs.block_commit_signature_verification = false;
+        let platform = TestPlatformBuilder::new()
+            .with_config(config.clone())
+            .with_latest_protocol_version()
+            .build_with_mock_rpc()
+            .set_genesis_state();
+        let params = activation_consensus_params(config.network, version).unwrap();
+        {
+            let app = FullAbciApplication::new(&platform.platform);
+            let state = platform.state.load_full();
+            let quorum_hash = state.current_validator_set_quorum_hash().into();
+            let time = 1_700_000_000_000;
+            // The chain starts on the previous protocol and the selected block activates.
+            assert!(!state.split_form_active_at_height(1).unwrap());
+            let mut block_state = (*state).clone();
+            block_state.set_current_protocol_version_in_consensus(version.protocol_version);
+            block_state.set_next_epoch_protocol_version(version.protocol_version);
+            let mut proposal = block_execution_context(block_state, 1, time, None);
+            let mut discarded = proposal.clone();
+            discarded.set_consensus_params_record(Default::default());
+            app.start_transaction();
+            app.block_execution_context
+                .write()
+                .unwrap()
+                .replace(discarded);
+            let update = platform
+                .consensus_params_update(
+                    state.current_platform_version().unwrap(),
+                    &mut proposal,
+                    app.transaction().read().unwrap().as_ref().unwrap(),
+                    version,
+                )
+                .unwrap();
+            assert_eq!(update.as_ref(), Some(&params));
+            assert_eq!(proposal.consensus_params_record(), Some(&params));
+            app.block_execution_context
+                .write()
+                .unwrap()
+                .replace(proposal);
+            assert_eq!(
+                platform.fetch_consensus_params(None, version).unwrap(),
+                None
+            );
+            let request =
+                finalize_block_request(config.abci.chain_id.clone(), quorum_hash, 1, time);
+            finalize_block(&app, request).unwrap();
+            assert_eq!(
+                platform.fetch_consensus_params(None, version).unwrap(),
+                Some(params.clone())
+            );
+        }
+        drop(platform.platform);
+        let reopened = TempPlatform::open_with_tempdir(platform.tempdir, config);
+        assert!(!reopened
+            .state
+            .load()
+            .split_form_active_at_height(1)
+            .unwrap());
+        assert!(reopened
+            .state
+            .load()
+            .split_form_active_at_height(2)
+            .unwrap());
+        assert_eq!(
+            reopened.fetch_consensus_params(None, version).unwrap(),
+            Some(params)
+        );
     }
 
     /// The data contract block cache is promoted to the global cache by this handler, after
