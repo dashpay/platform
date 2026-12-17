@@ -15,6 +15,7 @@ use crate::execution::validation::state_transition::authorization::TransitionFor
 use crate::platform_types::platform::Platform;
 use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult as Outcome;
 use crate::rpc::core::CoreRPCLike;
+use dpp::balances::credits::MAX_CREDITS;
 use dpp::block::{block_info::BlockInfo, epoch::Epoch};
 use dpp::consensus::state::identity::identity_public_key_budget_exceeded_error::IdentityPublicKeyBudgetExceededError;
 use dpp::consensus::state::identity::IdentityInsufficientBalanceError;
@@ -266,28 +267,33 @@ impl Settlement {
         platform_version: &PlatformVersion,
     ) -> Result<ConsensusValidationResult<ReservedItem<'a>>, Error> {
         if let ExecutionEvent::Paid {
-            user_fee_increase, ..
+            identity,
+            user_fee_increase,
+            ..
         } = &mut event
         {
             *user_fee_increase = 0;
+            if self.admission_requirement.is_some() {
+                // Price each isolated item up to Drive's dry-run ceiling. Otherwise
+                // the first unaffordable action fee stops estimation before the
+                // batch can quote its full cost. Only the signer in this temporary
+                // event changes. The running conditions use the committed balance
+                // and sponsors still have to fund their own items as we go.
+                identity.balance = Some(MAX_CREDITS);
+            }
         }
         let validation = platform.estimate_batch_item(&event, block_info, tx, platform_version)?;
-        let (fees, errors) = validation.into_data_and_errors()?;
-        // An individually unaffordable metered estimate still contributes
-        // to the full admission requirement. A refusal before estimation
-        // (principal or action fees) has no usable estimate.
-        if !errors.is_empty()
-            && !(self.admission_requirement.is_some()
-                && matches!(
-                    errors.as_slice(),
-                    [ConsensusError::StateError(
-                        StateError::IdentityInsufficientBalanceError(_)
-                    )]
-                )
-                && fees.estimated_fee_result.total_base_fee() != 0)
-        {
+        if !validation.is_valid() {
+            let mut errors = validation.errors;
+            if let [ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(error))] =
+                errors.as_mut_slice()
+            {
+                // Even a charge above the dry-run ceiling names the real balance.
+                error.balance = self.balance;
+            }
             return Ok(ConsensusValidationResult::new_with_errors(errors));
         }
+        let fees = validation.into_data()?;
         let ExecutionEvent::Paid {
             mut operations,
             execution_operations,

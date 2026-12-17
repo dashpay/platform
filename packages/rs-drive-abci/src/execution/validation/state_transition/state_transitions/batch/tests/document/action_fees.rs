@@ -27,6 +27,7 @@ mod action_fee_tests {
     use dpp::block::epoch::Epoch;
     use dpp::consensus::codes::ErrorWithCode;
     use dpp::consensus::basic::BasicError;
+    use dpp::consensus::state::state_error::StateError;
     use dpp::consensus::ConsensusError;
     use dpp::data_contract::accessors::v0::DataContractV0Setters;
     use dpp::data_contract::accessors::v1::DataContractV1Getters;
@@ -43,6 +44,7 @@ mod action_fee_tests {
     use dpp::data_contract::document_type::{DocumentType, DocumentTypeRef};
     use dpp::data_contract::DataContract;
     use dpp::document::Document;
+    use dpp::fee::archive_fee::{archive_fee, ArchiveBytes};
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
     use dpp::identity::{Identity, IdentityPublicKey};
     use dpp::platform_value::{platform_value, Value};
@@ -1456,7 +1458,7 @@ mod action_fee_tests {
             "tests/supporting_files/contract/crypto-card-game/crypto-card-game-direct-purchase-documents-mutable.json",
             true, v,
         ).unwrap();
-        let action = 50_000_000;
+        let action = CARD_PRICE + 50_000_000;
         declare_action_fees(
             &mut contract,
             "card",
@@ -1543,18 +1545,27 @@ mod action_fee_tests {
         // Both prices fit the floor. One price plus its action fee fits alone,
         // but both action fees together exceed the constrained balance or key.
         let short = 2 * CARD_PRICE + action;
-        let full = 3 * CARD_PRICE;
+        let full = 3 * CARD_PRICE + 2 * action;
+        let principal_and_processing = 2 * CARD_PRICE
+            + 2 * v
+                .fee_version
+                .state_transition_min_fees
+                .document_batch_sub_transition;
+        let mut requirement = None;
+        // The exact floor depends on the serialized size of the signed purchase pair.
         for (seed, balance, budget, code) in [
-            (411, short, full, Some(IDENTITY_INSUFFICIENT_BALANCE)),
-            (412, full, short, Some(IDENTITY_PUBLIC_KEY_BUDGET_EXCEEDED)),
-            (413, full, full, None),
+            (411, Some(short), full, Some(IDENTITY_INSUFFICIENT_BALANCE)),
+            (414, None, full, Some(IDENTITY_INSUFFICIENT_BALANCE)),
+            (
+                412,
+                Some(full),
+                short,
+                Some(IDENTITY_PUBLIC_KEY_BUDGET_EXCEEDED),
+            ),
+            (413, Some(full), full, None),
         ] {
-            let (mut buyer, signer, key) = setup_identity_without_adding_it(seed, balance);
+            let (mut buyer, signer, key) = setup_identity_without_adding_it(seed, 0);
             buyer.add_public_key(key.clone().with_limits(Some(budget), None));
-            platform
-                .drive
-                .add_new_identity(buyer.clone(), false, &BlockInfo::default(), true, None, v)
-                .unwrap();
             let mut purchases = Vec::new();
             for (index, doc) in cards.iter().enumerate() {
                 purchases.push(
@@ -1577,6 +1588,14 @@ mod action_fee_tests {
             }
             let batch = signed_pair(purchases.remove(0), purchases.remove(0), &signer, &key).await;
             let raw = batch.serialize_to_bytes().unwrap();
+            let floor = principal_and_processing
+                + archive_fee(ArchiveBytes::legacy(raw.len() as u64), v).unwrap();
+            let balance = balance.unwrap_or(floor);
+            buyer.set_balance(balance);
+            platform
+                .drive
+                .add_new_identity(buyer.clone(), false, &BlockInfo::default(), true, None, v)
+                .unwrap();
             for level in [FirstTimeCheck, Recheck] {
                 let result = check(&platform, &raw, &[], level, &batch_version()).unwrap();
                 assert_eq!(
@@ -1584,12 +1603,36 @@ mod action_fee_tests {
                     code,
                     "{result:?}"
                 );
-                assert_eq!(result.data.unwrap().item_index, code.map(|_| 1));
+                if let [ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(
+                    error,
+                ))] = result.errors.as_slice()
+                {
+                    // Even when one action fee alone is out of reach, report
+                    // the same price for retrying the entire batch.
+                    assert_eq!(error.balance, balance);
+                    assert!(
+                        error.required_balance > 2 * (CARD_PRICE + action),
+                        "{error:?}"
+                    );
+                    assert_eq!(
+                        *requirement.get_or_insert(error.required_balance),
+                        error.required_balance
+                    );
+                }
+                assert_eq!(
+                    result.data.unwrap().item_index,
+                    code.map(|_| u32::from(balance != floor))
+                );
             }
             let tx = platform.drive.grove.start_transaction();
             let before = balance_of(&platform, &seller, &tx, v);
             let result = process_batch_pair(&platform, &batch, &tx);
-            if let Some(code) = code {
+            if balance == floor {
+                assert!(
+                    matches!(&result, UnpaidConsensusError(error) if error.code() == IDENTITY_INSUFFICIENT_BALANCE),
+                    "{result:?}"
+                );
+            } else if let Some(code) = code {
                 let PaidConsensusError {
                     item_index: Some(1),
                     error,
