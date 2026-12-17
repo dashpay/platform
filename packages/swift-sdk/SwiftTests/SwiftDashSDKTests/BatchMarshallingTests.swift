@@ -199,6 +199,26 @@ final class BatchMarshallingTests: XCTestCase {
         XCTAssertEqual(intent.wallet?.notesSpentElsewhere, [Self.id(8)])
     }
 
+    func testShouldRefuseAWalletSuccessWithoutItsRecord() {
+        let outcome = Self.outcomeJSON(receipt: Self.receiptJSON)
+        let withoutIdentity = Self.intentJSON(state: Self.unresolved, wallet: true)
+            .replacingOccurrences(of: #""identity_id": "\#(Self.owner)","#, with: "")
+        // The wallet's success carries its record of the batch; without it, or
+        // with a record missing the wallet's fields, the answer cannot be
+        // reconciled and is not read as a success.
+        for intent in [nil, "null", Self.intentJSON(state: Self.unresolved), withoutIdentity] {
+            let json = intent.map { #"{"result": \#(outcome), "intent": \#($0)}"# } ?? #"{"result": \#(outcome)}"#
+            XCTAssertThrowsError(try BatchExecution.run([], shape: .walletEnvelope) { _ in
+                BatchNativeOutput(succeeded: true, resultJSON: json, errorMessage: "", errorJSON: nil)
+            }, intent ?? "no intent") { error in
+                guard case .unreadableOutcome = error as? BatchError else {
+                    return XCTFail("expected an unreadable outcome for \(intent ?? "no intent"), got \(error)")
+                }
+                XCTAssertTrue((error as? BatchError)?.mayStillExecute ?? false)
+            }
+        }
+    }
+
     func testShouldReadANegativeGasUsedAndAGroupSignerPowerWithoutATotal() throws {
         let receipt = try VerifiedTransactionReceipt(BatchJSONObject(
             BatchJSONValue(json: #"{"block_height": 1, "code": 10431, "gas_used": -5}"#), path: "r"))
@@ -207,6 +227,37 @@ final class BatchMarshallingTests: XCTestCase {
         {"type": "group_signer_power", "tag": 5, "member_power": 3, "total_power": null}
         """#), path: "v")
         XCTAssertEqual(power, .groupSignerPower(memberPower: 3, totalPower: nil))
+    }
+
+    func testShouldRefuseADocumentValueWithoutItsDocument() throws {
+        func outcome(_ value: String) -> String {
+            """
+            {"items": [{"item_index": 0, "kind": {"type": "document_create", "tag": 0},
+                        "cells": [{"key": {"type": "document", "tag": 0, "contract_id": "\(Self.contract)",
+                                           "document_type": "note", "document_id": "\(Self.b58(9))", "contested": false},
+                                   "state": {"type": "value", "tag": 0, "value": \(value)}}]}],
+             "batch_cells": [], "guarantee": {"type": "affected_state", "tag": 1}, "owner_balance": null,
+             "metadata": \(Self.metadataJSON), "receipt": null}
+            """
+        }
+        // A known document value whose document is missing, null or not an
+        // object is an answer this SDK cannot read, not a null document.
+        for value in [
+            #"{"type": "document", "tag": 0}"#,
+            #"{"type": "document", "tag": 0, "document": null}"#,
+            #"{"type": "document", "tag": 0, "document": "note"}"#,
+        ] {
+            XCTAssertThrowsError(try BatchExecution.run([], shape: .outcome) { _ in
+                BatchNativeOutput(succeeded: true, resultJSON: outcome(value), errorMessage: "", errorJSON: nil)
+            }, value) { error in
+                guard case .unreadableOutcome = error as? BatchError else {
+                    return XCTFail("expected an unreadable outcome for \(value), got \(error)")
+                }
+            }
+        }
+
+        let stored = try BatchResult.decode(sdkJSON: outcome(#"{"type": "document", "tag": 0, "document": {"title": "a"}}"#))
+        XCTAssertEqual(stored.items[0].cells[0].state, .value(.document(["title": "a"])))
     }
 
     // MARK: Errors and the signed batch

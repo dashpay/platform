@@ -256,10 +256,11 @@ extension BatchError: LocalizedError {
 extension BatchIntent {
     /// A signed batch as both native calls write it: `{"intent_id",
     /// "attempts", "state"}`, with the wallet's fields beside them when the
-    /// wallet wrote it.
-    init(_ o: BatchJSONObject) throws {
+    /// wallet wrote it. `requiringWalletRecord` refuses a record without the
+    /// wallet's fields.
+    init(_ o: BatchJSONObject, requiringWalletRecord: Bool = false) throws {
         let state = try readState(o.value("state"), path: "\(o.path).state")
-        let wallet: WalletRecord? = o.isNull("identity_id") ? nil : try WalletRecord(o)
+        let wallet: WalletRecord? = requiringWalletRecord || !o.isNull("identity_id") ? try WalletRecord(o) : nil
         self.init(
             intentId: try o.hex("intent_id"),
             attempts: try o.objects("attempts").map { attempt in

@@ -402,7 +402,11 @@ public enum StateValue: Sendable, Equatable {
     init(json value: BatchJSONValue, path: String) throws {
         self = try readTagged(value, path: path, known: Self.names, typed: { tag, o in
             switch tag {
-            case 0: return .document(o.value("document"))
+            case 0:
+                guard case .object = o.value("document") else {
+                    throw BatchJSONShapeError(description: "\(path).document: expected an object")
+                }
+                return .document(o.value("document"))
             case 1: return .credits(try o.uint64("credits"))
             case 2: return .tokenAmount(try o.uint64("amount"))
             case 3: return .tokenInfo(frozen: try o.bool("frozen"))
@@ -506,10 +510,12 @@ extension BatchResult {
     }
 
     /// The success JSON of `platform_wallet_batch_execute`:
-    /// `{"result": <outcome>, "intent": <the wallet's record>}`.
+    /// `{"result": <outcome>, "intent": <the wallet's record>}`. The record
+    /// and its wallet fields are required: without them the batch's attempts
+    /// and nonces could not be reconciled.
     static func decode(walletJSON json: String) throws -> BatchResult {
         let envelope = try BatchJSONObject(BatchJSONValue(json: json), path: "$")
-        let intent = try envelope.optionalObject("intent").map(BatchIntent.init)
+        let intent = try BatchIntent(envelope.object("intent"), requiringWalletRecord: true)
         return try BatchResult(envelope.object("result"), intent: intent)
     }
 }
