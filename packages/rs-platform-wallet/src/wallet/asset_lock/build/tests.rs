@@ -27,7 +27,7 @@ use tokio::sync::RwLock;
 use crate::test_support::orchard_address_fixture;
 use crate::{
     broadcaster::{BroadcastError, TransactionBroadcaster},
-    changeset::ClientWalletStartState,
+    changeset::{AssetLockRecipient, ClientWalletStartState},
 };
 use crate::{
     test_support::{
@@ -1699,7 +1699,7 @@ async fn should_not_send_a_shielded_funding_whose_recipient_row_another_flush_dr
             0,
             AssetLockFundingType::AssetLockShieldedAddressTopUp,
             0,
-            Some([7; 43]),
+            Some(AssetLockRecipient::Shielded([7; 43])),
             &signer,
             None,
             None,
@@ -1755,7 +1755,7 @@ async fn should_leave_no_row_on_disk_for_a_shielded_funding_abandoned_after_its_
             0,
             AssetLockFundingType::AssetLockShieldedAddressTopUp,
             0,
-            Some([7; 43]),
+            Some(AssetLockRecipient::Shielded([7; 43])),
             &signer,
             None,
             None,
@@ -1793,7 +1793,7 @@ async fn should_keep_the_inputs_of_an_abandoned_shielded_funding_whose_removal_i
             0,
             AssetLockFundingType::AssetLockShieldedAddressTopUp,
             0,
-            Some([7; 43]),
+            Some(AssetLockRecipient::Shielded([7; 43])),
             &signer,
             None,
             None,
@@ -1854,7 +1854,7 @@ async fn should_keep_the_inputs_of_an_abandoned_shielded_funding_whose_removal_w
             0,
             AssetLockFundingType::AssetLockShieldedAddressTopUp,
             0,
-            Some([7; 43]),
+            Some(AssetLockRecipient::Shielded([7; 43])),
             &signer,
             None,
             None,
@@ -1895,7 +1895,7 @@ async fn expect_an_abandoned_shielded_funding_to_keep_its_inputs(
             0,
             AssetLockFundingType::AssetLockShieldedAddressTopUp,
             0,
-            Some([7; 43]),
+            Some(AssetLockRecipient::Shielded([7; 43])),
             signer,
             None,
             None,

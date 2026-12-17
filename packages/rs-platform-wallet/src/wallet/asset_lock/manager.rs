@@ -36,6 +36,7 @@ pub(super) struct AssetLockOperations {
     /// reuse an exported voucher key after restart. Take before the manager lock; release before
     /// broadcast or proof waits.
     pub(super) build_persist_serial: tokio::sync::Mutex<()>,
+    pub(super) recipient_assignment_serial: tokio::sync::Mutex<()>,
     pub(super) resume_dispatch_claims: std::sync::Mutex<BTreeMap<OutPoint, usize>>,
     pub(super) drain_operations:
         Arc<std::sync::Mutex<BTreeMap<[u8; 16], Arc<super::AssetLockOperationContext>>>>,

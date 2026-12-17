@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::changeset::ShieldedRecipientRaw;
+use crate::changeset::{AssetLockRecipient, ShieldedRecipientRaw};
 use dashcore::OutPoint;
 use dpp::address_funds::{validate_credited_address_types, PlatformAddress};
 use dpp::consensus::basic::state_transition::StateTransitionNotActiveError;
@@ -866,11 +866,37 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             funding,
             funding_type,
             destination_index,
-            shielded_recipient,
+            shielded_recipient.map(AssetLockRecipient::Shielded),
             ExistingLockAuthority::RoleMatch,
             asset_lock_signer,
             on_built,
             on_out_point,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn resolve_funding_with_recipient<AS>(
+        &self,
+        funding: AssetLockFunding,
+        funding_type: AssetLockFundingType,
+        destination_index: u32,
+        recipient: Option<AssetLockRecipient>,
+        asset_lock_signer: &AS,
+        on_built: Option<&AssetLockBuiltObserver<'_>>,
+    ) -> WalletResult<FundingResolution>
+    where
+        AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
+    {
+        self.resolve_funding_with_authority(
+            funding,
+            funding_type,
+            destination_index,
+            recipient,
+            ExistingLockAuthority::RoleMatch,
+            asset_lock_signer,
+            on_built,
+            |_| {},
         )
         .await
     }
@@ -881,7 +907,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         funding: AssetLockFunding,
         funding_type: AssetLockFundingType,
         destination_index: u32,
-        shielded_recipient: Option<ShieldedRecipientRaw>,
+        recipient: Option<AssetLockRecipient>,
         authority: ExistingLockAuthority,
         asset_lock_signer: &AS,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
@@ -904,12 +930,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     None => AssetLockBuildAmount::Exact(amount_duffs),
                 };
                 match self
-                    .create_funded_asset_lock_proof_observed(
+                    .create_funded_asset_lock_proof_observed_with_recipient(
                         amount,
                         account_index,
                         funding_type,
                         destination_index,
-                        shielded_recipient,
+                        recipient,
                         asset_lock_signer,
                         on_built,
                         on_out_point,
@@ -940,12 +966,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     ));
                 }
                 match self
-                    .create_wallet_drain_asset_lock_proof(
+                    .create_wallet_drain_asset_lock_proof_with_recipient(
                         account_index,
                         minimum_lock_duffs,
                         funding_type,
                         destination_index,
-                        shielded_recipient,
+                        recipient,
                         asset_lock_signer,
                         &operation,
                         on_built,
@@ -971,12 +997,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 minimum_lock_duffs,
             } => {
                 match self
-                    .create_funded_asset_lock_proof_with_funding_observed(
+                    .create_funded_asset_lock_proof_with_funding_observed_with_recipient(
                         AssetLockBuildAmount::DrainAll { minimum_lock_duffs },
                         account,
                         funding_type,
                         destination_index,
-                        shielded_recipient,
+                        recipient,
                         asset_lock_signer,
                         on_built,
                         on_out_point,

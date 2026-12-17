@@ -23,8 +23,8 @@ use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
 
 use crate::changeset::{
-    AccountAddressPoolEntry, AccountRegistrationEntry, AssetLockChangeSet, PersistenceCapabilities,
-    PlatformWalletChangeSet,
+    AccountAddressPoolEntry, AccountRegistrationEntry, AssetLockChangeSet, AssetLockRecipient,
+    PersistenceCapabilities, PlatformWalletChangeSet,
 };
 use crate::error::PlatformWalletError;
 use crate::wallet::core::{InBroadcastPin, CORE_FEE_RATE_DUFFS_PER_KB};
@@ -33,6 +33,7 @@ use crate::ASSET_LOCK_FUNDING_SOURCES;
 
 use super::funding_account::funding_account_type;
 use super::manager::AssetLockManager;
+use super::top_up_floor::min_top_up_duffs;
 use super::tracked::{AssetLockStatus, TrackedAssetLock};
 use super::{input_cap_violation, AssetLockOperationContext, AssetLockOperationState};
 
@@ -110,6 +111,19 @@ pub enum AssetLockBuildAmount {
 }
 
 impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
+    pub(crate) fn require_identity_recipient_persistence(&self) -> Result<(), PlatformWalletError> {
+        let required = PersistenceCapabilities::IDENTITY_RECIPIENT_TOP_UP;
+        let capabilities = self.persister.persistence_capabilities();
+        if capabilities.contains(required) {
+            Ok(())
+        } else {
+            Err(PlatformWalletError::Persistence(format!(
+                "an unbound identity top-up requires persistence capabilities {:?}",
+                capabilities.missing(required).names()
+            )))
+        }
+    }
+
     /// Build an asset lock transaction using the key-wallet builder.
     ///
     /// Delegates UTXO selection, fee calculation, and signing to
@@ -205,6 +219,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         Option<key_wallet::ReservationToken>,
         Vec<AccountType>,
     )> {
+        if funding_type == AssetLockFundingType::IdentityTopUpNotBound {
+            return Err(PlatformWalletError::InvalidParameter(
+                "an unbound identity top-up lock must record its recipient; use the funded top-up API".into(),
+            ));
+        }
         if let AssetLockBuildAmount::ExactWithFeeCeiling { .. } = amount {
             return Err(PlatformWalletError::InvalidParameter(
                 "a fee ceiling is enforced only by the funded asset-lock pipeline".to_string(),
@@ -251,6 +270,18 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             } => (v, false),
             AssetLockBuildAmount::DrainAll { .. } => (0, true),
         };
+        if matches!(
+            funding_type,
+            AssetLockFundingType::IdentityTopUp | AssetLockFundingType::IdentityTopUpNotBound
+        ) && !drain
+        {
+            let minimum = min_top_up_duffs()?;
+            if amount_duffs < minimum {
+                return Err(PlatformWalletError::InvalidParameter(format!(
+                    "a top-up of {amount_duffs} duffs is below the minimum top-up asset-lock balance of {minimum} duffs"
+                )));
+            }
+        }
         if amount_duffs == 0 && !drain {
             return Err(PlatformWalletError::AssetLockTransaction(
                 "Amount must be greater than zero".to_string(),
@@ -712,7 +743,35 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             account_index,
             funding_type,
             identity_index,
-            shielded_recipient,
+            shielded_recipient.map(AssetLockRecipient::Shielded),
+            signer,
+            on_built,
+            on_dispatch,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn create_funded_asset_lock_proof_observed_with_recipient<
+        S: ExtendedPubKeySigner,
+    >(
+        &self,
+        amount: AssetLockBuildAmount,
+        account_index: u32,
+        funding_type: AssetLockFundingType,
+        identity_index: u32,
+        recipient: Option<AssetLockRecipient>,
+        signer: &S,
+        on_built: Option<&AssetLockBuiltObserver<'_>>,
+        on_dispatch: impl FnOnce(OutPoint) + Send,
+    ) -> WalletResult<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint)> {
+        self.create_funded_asset_lock_proof_pooled(
+            amount,
+            &ASSET_LOCK_FUNDING_SOURCES,
+            account_index,
+            funding_type,
+            identity_index,
+            recipient,
             signer,
             on_built,
             on_dispatch,
@@ -766,7 +825,35 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             funding_account.account_index().get(),
             funding_type,
             identity_index,
-            shielded_recipient,
+            shielded_recipient.map(AssetLockRecipient::Shielded),
+            signer,
+            on_built,
+            on_dispatch,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn create_funded_asset_lock_proof_with_funding_observed_with_recipient<
+        S: ExtendedPubKeySigner,
+    >(
+        &self,
+        amount: AssetLockBuildAmount,
+        funding_account: AssetLockFundingAccount,
+        funding_type: AssetLockFundingType,
+        identity_index: u32,
+        recipient: Option<AssetLockRecipient>,
+        signer: &S,
+        on_built: Option<&AssetLockBuiltObserver<'_>>,
+        on_dispatch: impl FnOnce(OutPoint) + Send,
+    ) -> WalletResult<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint)> {
+        self.create_funded_asset_lock_proof_pooled(
+            amount,
+            &[AccountTypePreference::from(funding_account)],
+            funding_account.account_index().get(),
+            funding_type,
+            identity_index,
+            recipient,
             signer,
             on_built,
             on_dispatch,
@@ -782,7 +869,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         source_index: u32,
         funding_type: AssetLockFundingType,
         identity_index: u32,
-        shielded_recipient: Option<ShieldedRecipientRaw>,
+        recipient: Option<AssetLockRecipient>,
         signer: &S,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
         on_dispatch: impl FnOnce(OutPoint) + Send,
@@ -794,7 +881,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 source_index,
                 funding_type,
                 identity_index,
-                shielded_recipient,
+                recipient,
                 signer,
                 None,
                 on_built,
@@ -852,13 +939,15 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn create_wallet_drain_asset_lock_proof<S: ExtendedPubKeySigner>(
+    pub(crate) async fn create_wallet_drain_asset_lock_proof_with_recipient<
+        S: ExtendedPubKeySigner,
+    >(
         &self,
         account_index: u32,
         minimum_lock_duffs: Option<u64>,
         funding_type: AssetLockFundingType,
         identity_index: u32,
-        shielded_recipient: Option<ShieldedRecipientRaw>,
+        recipient: Option<AssetLockRecipient>,
         signer: &S,
         operation: &AssetLockOperationContext,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
@@ -872,7 +961,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 account_index,
                 funding_type,
                 identity_index,
-                shielded_recipient,
+                recipient,
                 signer,
                 Some(operation),
                 on_built,
@@ -945,7 +1034,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         source_index: u32,
         funding_type: AssetLockFundingType,
         identity_index: u32,
-        shielded_recipient: Option<ShieldedRecipientRaw>,
+        recipient: Option<AssetLockRecipient>,
         signer: &S,
         operation: Option<&AssetLockOperationContext>,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
@@ -986,6 +1075,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         };
         let _generation = self.core.try_asset_lock_dispatch_guard().await?;
         let build_persist_guard = self.operations.build_persist_serial.lock().await;
+
+        let (shielded_recipient, identity_recipient) =
+            recorded_recipients(funding_type, recipient)?;
+        if identity_recipient.is_some() {
+            self.require_identity_recipient_persistence()?;
+        }
 
         let (tx, path, reservation_token, funding_accounts, in_broadcast_pin, funding_pools, fee) =
             self.build_asset_lock_transaction_fenced(
@@ -1115,12 +1210,13 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             }
         }
 
+        let capabilities = self.persister.persistence_capabilities();
         let recipient_must_be_durable = operation.is_none()
-            && shielded_recipient.is_some()
-            && self
-                .persister
-                .persistence_capabilities()
-                .contains(PersistenceCapabilities::ASSET_LOCK_SHIELDED_RECIPIENTS);
+            && ((identity_recipient.is_some()
+                && capabilities.contains(PersistenceCapabilities::IDENTITY_RECIPIENT_TOP_UP))
+                || (shielded_recipient.is_some()
+                    && capabilities
+                        .contains(PersistenceCapabilities::ASSET_LOCK_SHIELDED_RECIPIENTS)));
         let tracked = TrackedAssetLock {
             operation_id: operation.map(|context| context.operation_id),
             out_point,
@@ -1132,7 +1228,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             status: AssetLockStatus::Built,
             proof: None,
             shielded_recipient,
-            identity_recipient: None,
+            identity_recipient,
         };
         if let Some(operation) = operation {
             operation.retain_checkpoint(tracked.clone());
@@ -1342,6 +1438,31 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             Ok(proof)
         })
         .await
+    }
+}
+
+fn recorded_recipients(
+    funding_type: AssetLockFundingType,
+    recipient: Option<AssetLockRecipient>,
+) -> Result<
+    (
+        Option<ShieldedRecipientRaw>,
+        Option<dpp::prelude::Identifier>,
+    ),
+    PlatformWalletError,
+> {
+    match (funding_type, recipient) {
+        (
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            Some(AssetLockRecipient::Shielded(raw)),
+        ) => Ok((Some(raw), None)),
+        (AssetLockFundingType::IdentityTopUpNotBound, Some(AssetLockRecipient::Identity(id))) => {
+            Ok((None, Some(id)))
+        }
+        (_, None) => Ok((None, None)),
+        (funding_type, Some(recipient)) => Err(PlatformWalletError::InvalidParameter(format!(
+            "a {funding_type:?} asset lock cannot record recipient {recipient:?}"
+        ))),
     }
 }
 

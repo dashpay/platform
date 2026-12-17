@@ -4,12 +4,16 @@ use crate::broadcaster::TransactionBroadcaster;
 use crate::WalletResult;
 use dashcore::OutPoint;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use crate::changeset::changeset::AssetLockChangeSet;
 use crate::changeset::changeset::PlatformWalletChangeSet;
 use crate::changeset::PersistenceCapabilities;
 use crate::error::PlatformWalletError;
+use crate::wallet::core::WalletGeneration;
 use crate::wallet::persister::NotDurable;
+use dpp::prelude::Identifier;
+use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
 use super::super::manager::AssetLockManager;
 use super::super::tracked::{AssetLockStatus, TrackedAssetLock};
@@ -108,6 +112,112 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .registered_info(&wm)
             .and_then(|info| info.tracked_asset_locks.get(out_point))
             .and_then(|lock| lock.operation_id)
+    }
+
+    /// The recipient alone is written, by the backend at once
+    /// ([`PlatformWalletPersistence::assign_asset_lock_identity_recipient`](crate::changeset::PlatformWalletPersistence::assign_asset_lock_identity_recipient)),
+    /// never a snapshot of the row: a proof or status sync recorded meanwhile
+    /// stays, and a lock the backend no longer stores (a sweep) is refused
+    /// rather than written back. Only once it is committed is it recorded in
+    /// memory, where a resume reads it, and only on a lock that is still
+    /// tracked and assignable: a lock swept meanwhile is
+    /// [`PlatformWalletError::AssetLockNotTracked`]. A refused backend write
+    /// ([`PlatformWalletError::Persistence`]) stored nothing of this call, in
+    /// memory or in the backend, but the backend may already record another
+    /// recipient (it refuses to overwrite one). An error after the commit (the
+    /// lock swept, consumed, or recording another recipient by then) leaves
+    /// the recipient stored. After any error the caller reads the tracked lock
+    /// before offering another identity.
+    ///
+    /// `generation` is the caller's handle's wallet generation. A wallet
+    /// removed, or re-created under its id, since the handle was taken is
+    /// refused with [`PlatformWalletError::WalletRemovedBeforeSend`] and
+    /// nothing is assigned or stored.
+    pub(crate) async fn assign_identity_top_up_recipient(
+        &self,
+        out_point: &OutPoint,
+        identity: Identifier,
+        acknowledge_unknown_consumption: bool,
+        generation: &Arc<WalletGeneration>,
+    ) -> Result<(), PlatformWalletError> {
+        self.require_identity_recipient_persistence()?;
+        // The caller may have awaited a Platform lookup since it took its
+        // handle, and a replacement generation can track a lock at the same
+        // outpoint (one it restored from the store): assigning there would make
+        // a later resume pay this caller's identity from the replacement's
+        // lock. The generation's lifecycle gate is held from the check through
+        // the publication, taken before the manager lock as teardown takes
+        // them, so a removal cannot land between them.
+        let _lifecycle = generation.payment_guard().await;
+        let _serial = self.operations.recipient_assignment_serial.lock().await;
+        {
+            let wm = self.core.wallet_manager.read().await;
+            let lock = wm
+                .get_wallet_info(&self.core.wallet_id)
+                .filter(|info| Arc::ptr_eq(&info.generation, generation))
+                .ok_or_else(|| {
+                    PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.core.wallet_id))
+                })?
+                .tracked_asset_locks
+                .get(out_point)
+                .ok_or(PlatformWalletError::AssetLockNotTracked(*out_point))?;
+            check_identity_recipient_assignable(lock, identity, acknowledge_unknown_consumption)?;
+        }
+        self.persister
+            .assign_asset_lock_identity_recipient(*out_point, identity)
+            .map_err(|error| {
+                PlatformWalletError::Persistence(format!(
+                    "asset-lock identity recipient was not assigned, and nothing of it was \
+                     stored: {error}"
+                ))
+            })?;
+        // The backend has committed the recipient, so it is published even if
+        // this call is dropped while it waits for the manager lock: memory
+        // would otherwise show no recipient where the store holds one, and a
+        // resume would refuse the lock until a reload. A spawned task runs to
+        // its end whatever happens to this future. While this call is not
+        // dropped it is still under the lifecycle gate, so the generation
+        // checked above is still the wallet's, and the serial gate keeps any
+        // other assignment out; once dropped, the generation check below
+        // still keeps a replacement wallet from taking the recipient. Nothing
+        // else sets a recipient on a tracked lock but a build, which records
+        // it with the row. Sync may have moved the lock meanwhile, or the row
+        // may have been recreated for another recipient: it is published
+        // only where it still applies.
+        let wallet_manager = Arc::clone(&self.core.wallet_manager);
+        let wallet_id = self.core.wallet_id;
+        let generation = Arc::clone(generation);
+        let out_point = *out_point;
+        tokio::spawn(async move {
+            let mut wm = wallet_manager.write().await;
+            let lock = wm
+                .get_wallet_info_mut(&wallet_id)
+                .filter(|info| Arc::ptr_eq(&info.generation, &generation))
+                .and_then(|info| info.tracked_asset_locks.get_mut(&out_point))
+                .ok_or(PlatformWalletError::AssetLockNotTracked(out_point))?;
+            if lock.status.is_consumed() {
+                return Err(PlatformWalletError::AssetLockAlreadyConsumed(out_point));
+            }
+            // The row may not be the one assigned: rejection cleanup can
+            // remove that one and a build for another identity recreate the
+            // same outpoint (same inputs and key, deterministic signing) with
+            // its own recipient, which the store keeps. Never overwrite it.
+            match lock.identity_recipient {
+                Some(recorded) if recorded != identity => {
+                    Err(assignment_recipient_mismatch(lock, recorded, identity))
+                }
+                _ => {
+                    lock.identity_recipient = Some(identity);
+                    Ok(())
+                }
+            }
+        })
+        .await
+        .map_err(|error| {
+            PlatformWalletError::AssetLockTransaction(format!(
+                "the committed identity recipient of {out_point} was not published: {error}"
+            ))
+        })?
     }
 
     pub(crate) async fn track_asset_lock(&self, lock: TrackedAssetLock) -> AssetLockChangeSet {
@@ -500,5 +610,66 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 );
             }
         }
+    }
+}
+
+fn check_identity_recipient_assignable(
+    lock: &TrackedAssetLock,
+    identity: Identifier,
+    acknowledge_unknown_consumption: bool,
+) -> Result<(), PlatformWalletError> {
+    if lock.funding_type != AssetLockFundingType::IdentityTopUpNotBound {
+        return Err(not_an_unbound_top_up(
+            lock.out_point,
+            lock.funding_type,
+            lock.identity_index,
+        ));
+    }
+    if lock.status.is_consumed() {
+        return Err(PlatformWalletError::AssetLockAlreadyConsumed(
+            lock.out_point,
+        ));
+    }
+    if lock.identity_recipient.is_none() && !acknowledge_unknown_consumption {
+        return Err(PlatformWalletError::AssetLockConsumptionUnknown(
+            lock.out_point,
+        ));
+    }
+    match lock.identity_recipient {
+        Some(recorded) if recorded != identity => {
+            Err(assignment_recipient_mismatch(lock, recorded, identity))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn assignment_recipient_mismatch(
+    lock: &TrackedAssetLock,
+    recorded: Identifier,
+    requested: Identifier,
+) -> PlatformWalletError {
+    let error = PlatformWalletError::AssetLockIdentityRecipientMismatch {
+        out_point: lock.out_point,
+        recorded,
+        requested,
+    };
+    if lock.status.is_resumable() {
+        error
+    } else {
+        error.without_held_lock()
+    }
+}
+
+pub(crate) fn not_an_unbound_top_up(
+    out_point: OutPoint,
+    funding_type: AssetLockFundingType,
+    identity_index: u32,
+) -> PlatformWalletError {
+    PlatformWalletError::AssetLockFundingMismatch {
+        out_point,
+        expected_funding_type: AssetLockFundingType::IdentityTopUpNotBound,
+        expected_identity_index: 0,
+        actual_funding_type: funding_type,
+        actual_identity_index: identity_index,
     }
 }
