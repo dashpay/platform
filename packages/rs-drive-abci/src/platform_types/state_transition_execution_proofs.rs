@@ -86,9 +86,13 @@ pub const PROOF_RETENTION_BLOCKS: u64 = 64;
 pub const BLOCK_PROVING_TIME_BUDGET: Duration = Duration::from_millis(20);
 
 /// How many bytes of proofs the pairs of one block may hold, both sides together. It bounds
-/// what one block's proving allocates, which the time does not: a proof of a large value is
-/// made about as fast as one of a small value. A proof that does not fit in what is left is
-/// not kept, and smaller ones after it in the block still are, while the time lasts.
+/// what one block's proving keeps, which the time does not: a proof of a large value is made
+/// about as fast as one of a small value. A proof that does not fit in what is left is not
+/// kept, and smaller ones after it in the block still are, while the time lasts.
+///
+/// It is not a bound on what proving allocates at one moment: a proof is made whole before
+/// its size is known, so the one being made can be larger than what is left, until it is
+/// dropped.
 ///
 /// The state before the block is proved first, when the pair's size is not known, so each of
 /// those proofs counts twice, as a pair of two sides alike. The pairs themselves are counted
