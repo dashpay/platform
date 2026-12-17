@@ -1,6 +1,10 @@
+use super::identity_create_key_admission_tests::deprecated_address;
 use super::*;
-use crate::{test_support::prelude::*, wallet::shielded::store::InMemoryShieldedStore};
+use crate::{
+    test_support::prelude::*, wallet::shielded::store::InMemoryShieldedStore, PaymentDelivery,
+};
 use dpp::shielded::compute_minimum_shielded_fee;
+use dpp::version::mocks::v9_test::TEST_PLATFORM_V9;
 use grovedb_commitment_tree::ProvingKey;
 
 const NOTE: u64 = 100_000_000_000;
@@ -56,6 +60,72 @@ async fn should_refuse_an_unshield_to_an_address_type_its_version_lacks_before_s
     assert_matches!(&error, PlatformWalletError::ShieldedBuildError(message)
             if message.contains("protocol version 15 does not have"));
     assert_eq!(unspent(&store).await, 0);
+}
+
+async fn unshield_at(
+    version: u32,
+    store: &Arc<RwLock<InMemoryShieldedStore>>,
+    to_address: &PlatformAddress,
+) -> PlatformWalletError {
+    let sdk = Arc::new(
+        dash_sdk::SdkBuilder::new_mock()
+            .with_version(PlatformVersion::get(version).unwrap())
+            .build()
+            .unwrap(),
+    );
+    unshield_with_plan(
+        &sdk,
+        store,
+        &RecordedAnchorCache::new(),
+        None,
+        WALLET_ID,
+        &fixtures::orchard_keys(&[0x42; 32], 0),
+        0,
+        to_address,
+        NOTE,
+        &UnreachableProver,
+        None,
+    )
+    .await
+    .unwrap_err()
+}
+
+#[tokio::test]
+async fn should_refuse_an_unshield_to_a_deprecated_address_before_reserving_notes() {
+    let latest = PlatformVersion::latest().protocol_version;
+    for address in [
+        PlatformAddress::P2pkh([9; 20]),
+        PlatformAddress::P2sh([9; 20]),
+    ] {
+        // No note to select: a refusal made after the selection would name the missing funds.
+        let store = store_with(&[]).await;
+
+        let refused = unshield_at(latest, &store, &address).await;
+
+        assert_eq!(deprecated_address(&refused), Some(&address), "{refused:?}");
+        assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+    }
+}
+
+#[tokio::test]
+async fn should_let_an_unshield_past_the_address_check_to_a_type_its_version_credits() {
+    let latest = PlatformVersion::latest().protocol_version;
+    for (version, address) in [
+        (15, PlatformAddress::P2pkh([9; 20])),
+        (15, PlatformAddress::P2sh([9; 20])),
+        (latest, PlatformAddress::P2pqkh([9; 32])),
+    ] {
+        let store = store_with(&[]).await;
+
+        let error = unshield_at(version, &store, &address).await;
+
+        assert_matches!(
+            &error,
+            PlatformWalletError::ShieldedNoUnspentNotes
+                | PlatformWalletError::ShieldedInsufficientBalance { .. },
+            "{address} at {version} reaches the note selection"
+        );
+    }
 }
 
 async fn store_with(notes: &[ShieldedNote]) -> Arc<RwLock<InMemoryShieldedStore>> {
@@ -612,7 +682,11 @@ impl VersionMovesDuringAnchorFetch {
         store.save_note(ID, &owned).unwrap();
         let store = Arc::new(RwLock::new(store));
 
-        let start = PlatformVersion::get(start_version(kind)).unwrap();
+        let start = if served == TEST_PLATFORM_V9.protocol_version {
+            PlatformVersion::latest()
+        } else {
+            PlatformVersion::get(start_version(kind)).unwrap()
+        };
         let builder = dash_sdk::SdkBuilder::new_mock();
         let mut sdk = if pinned {
             builder.with_version(start)
@@ -1442,5 +1516,112 @@ async fn should_refuse_an_unsupported_network_version_before_any_check_priced_at
             "planned={planned}: got {refused:?}"
         );
         let _ = std::fs::remove_file(&case.path);
+    }
+}
+
+#[tokio::test]
+async fn should_reserve_archive_p2sh_withdrawals_at_the_planned_fee() {
+    // The mock number is outside the spend's active protocol range.
+    let pv = &PlatformVersion {
+        protocol_version: PlatformVersion::latest().protocol_version,
+        ..TEST_PLATFORM_V9
+    };
+    let sdk = sdk();
+    let kind = ShieldedSpendKind::Withdrawal {
+        core_fee_per_byte: 1,
+    };
+    let script = CoreScript::new_p2sh([3; 20]);
+    for amount in [ShieldedSpendAmount::Exact(NOTE), ShieldedSpendAmount::Sweep] {
+        let notes = [note(0, 10 * NOTE)];
+        let store = store_with(&notes).await;
+        let plan = note_selection::plan_withdrawal(&notes, &script, amount, 1, pv).unwrap();
+        let standard = note_selection::plan_spend(&notes, kind, amount, pv).unwrap();
+        assert_eq!(standard.fee, plan.fee + 13_500);
+        assert_ne!(standard.digest, plan.digest);
+        let (_, _, fee, reservation) = reserve_priced_spend(
+            &sdk,
+            &store,
+            ID,
+            plan.amount,
+            kind,
+            Some(note_selection::withdrawal_shape(&script, 1)),
+            Some(&plan.digest),
+            pv,
+        )
+        .await
+        .unwrap();
+        assert_eq!(plan.fee, fee);
+        reservation.cancel().await;
+    }
+}
+
+#[tokio::test]
+async fn should_cancel_archive_document_creation_when_the_anchor_read_moves_the_version() {
+    let case = VersionMovesDuringAnchorFetch::serving(
+        ShieldedSpendKind::Transfer,
+        TEST_PLATFORM_V9.protocol_version,
+    )
+    .await;
+    let error = private_document_create_from_pool_with_metadata(
+        &case.sdk,
+        &case.store,
+        None,
+        WALLET_ID,
+        &fixtures::orchard_keys(&[0x42; 32], 0),
+        0,
+        Identifier::default(),
+        "note",
+        None,
+        vec![BinaryData::from(vec![1; 1024])],
+        PrivateDocumentPurpose::Entry,
+        &PaymentStarted::default(),
+        &UnreachableProver,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        case.sdk.protocol_version_number(),
+        TEST_PLATFORM_V9.protocol_version
+    );
+    assert_matches!(error.dispatched_source(), PlatformWalletError::ShieldedBuildError(message) if message.contains("version moved"));
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert_eq!(
+        case.store.read().await.get_unspent_notes(ID).unwrap().len(),
+        1
+    );
+    let _ = std::fs::remove_file(&case.path);
+}
+
+#[tokio::test]
+async fn should_cancel_a_confirmed_archive_plan_that_now_needs_seventeen_notes() {
+    let pv = &PlatformVersion {
+        protocol_version: PlatformVersion::latest().protocol_version,
+        ..TEST_PLATFORM_V9
+    };
+    let amount = 16 * NOTE;
+    let notes = (0..17).map(|i| note(i, NOTE)).collect::<Vec<_>>();
+    let store = store_with(&notes).await;
+    for kind in [
+        ShieldedSpendKind::Unshield,
+        ShieldedSpendKind::Withdrawal {
+            core_fee_per_byte: 1,
+        },
+    ] {
+        let plan = note_selection::plan_spend(
+            &[note(20, 20 * NOTE)],
+            kind,
+            ShieldedSpendAmount::Exact(amount),
+            pv,
+        )
+        .unwrap();
+        let result =
+            reserve_unspent_notes(&sdk(), &store, ID, amount, kind, Some(&plan.digest), pv).await;
+        assert_matches!(
+            result.map(|_| ()),
+            Err(PlatformWalletError::ShieldedPlanChanged {
+                fresh_selection: None
+            })
+        );
+        assert_eq!(unspent(&store).await, notes.len());
     }
 }

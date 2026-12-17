@@ -20,6 +20,7 @@ use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::CoreRPCLike;
 
 use dpp::consensus::ConsensusError;
+use dpp::fee::archive_fee::ArchiveBytes;
 
 use crate::error::execution::ExecutionError;
 use crate::execution::types::state_transition_container::v0::{
@@ -72,6 +73,10 @@ where
             &platform_ref,
             self.state.load().last_block_info(),
             state_transition,
+            ArchiveBytes {
+                tx_bytes: raw_tx.len() as u64,
+                declared_witness_bytes: 0,
+            },
             Some(transaction),
         )?;
 
@@ -179,6 +184,10 @@ where
         let validation_result = state_transition_to_execution_event_for_check_tx(
             platform_ref,
             &state_transition,
+            ArchiveBytes {
+                tx_bytes: raw_tx.len() as u64,
+                declared_witness_bytes: 0,
+            },
             check_tx_level,
             &self.check_tx_proof_verifier,
             platform_version,
@@ -268,6 +277,8 @@ where
                             platform_version,
                         )?,
                     };
+                    // CheckTx admission is node-local and not consensus, so every
+                    // protocol version uses this path in place.
                     let verification = self
                         .check_tx_proof_verifier
                         .try_acquire_identity_nonce(
@@ -278,9 +289,7 @@ where
                             state_transition.shielded_proof_action_count(),
                             platform_version.protocol_version,
                         )
-                        .ok_or(Error::Execution(
-                            ExecutionError::CheckTxProofVerificationBusy,
-                        ))?;
+                        .map_err(|refusal| Error::Execution(refusal.into()))?;
                     if let IdentityProofVerification::Required(permit) = verification {
                         let proof_result =
                             state_transition.validate_shielded_proof(platform_version)?;

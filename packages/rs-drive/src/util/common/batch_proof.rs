@@ -19,11 +19,9 @@ use dpp::state_transition::batch_transition::batched_transition::{
     BatchedTransition, BatchedTransitionRef, DocumentTransition, TokenTransition,
 };
 use dpp::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
-use dpp::state_transition::batch_transition::document_base_transition::v1::v1_methods::DocumentBaseTransitionV1Methods;
 use dpp::state_transition::batch_transition::token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods;
 use dpp::state_transition::batch_transition::token_mint_transition::v0::v0_methods::TokenMintTransitionV0Methods;
 use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
-use dpp::tokens::token_payment_info::v1::v1_accessors::TokenPaymentInfoAccessorsV1;
 use dpp::version::PlatformVersion;
 use grovedb::PathQuery;
 use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
@@ -41,12 +39,21 @@ fn invalid(reason: &str) -> ProofError {
     ProofError::InvalidTransition(reason.to_owned())
 }
 
+/// Whether `batch` is a V1 batch carrying at least two items, the only batch
+/// wire shape eligible for Drive's merged multi-item proof layout.
+pub(crate) fn is_v1_multi_item_batch(batch: &BatchTransition) -> bool {
+    matches!(batch, BatchTransition::V1(v1) if v1.transitions.len() >= 2)
+}
+
 /// Only protocol versions enabling multi-item proofs set this slot. An out-of-range
 /// count stays on the singleton path, which retains its version-specific refusal.
 pub(crate) fn merged_batch<'a>(
     batch: &'a BatchTransition,
     platform_version: &PlatformVersion,
 ) -> Result<Option<&'a BatchTransitionV1>, Error> {
+    if !is_v1_multi_item_batch(batch) {
+        return Ok(None);
+    }
     let BatchTransition::V1(batch) = batch else {
         return Ok(None);
     };
@@ -60,12 +67,12 @@ pub(crate) fn merged_batch<'a>(
         .drive
         .methods
         .prove
-        .prove_multi_item_batch_state_transition
+        .prove_batch_state_transition
     {
         None => Ok(None),
         Some(0) => Ok(Some(batch)),
         Some(received) => Err(Error::Drive(DriveError::UnknownVersionMismatch {
-            method: "prove_multi_item_batch_state_transition".into(),
+            method: "prove_batch_state_transition".into(),
             known_versions: vec![0],
             received,
         })),
@@ -92,16 +99,11 @@ pub(crate) fn check_wire_bounds(
     let mut expansion = 1 + batch.transitions.len();
     let mut has_bundle = false;
     for item in &batch.transitions {
-        let actions = match item {
+        match item {
             BatchedTransition::Document(DocumentTransition::Erase(_)) => {
                 return Err(invalid("history erase requires a single-item batch"))
             }
-            BatchedTransition::Document(doc) => doc
-                .base()
-                .token_payment_info_ref()
-                .as_ref()
-                .and_then(|info| info.shielded_payment())
-                .map(|payment| payment.actions.as_slice()),
+            BatchedTransition::Document(_) => {}
             BatchedTransition::Token(token) => {
                 if token.base().using_group_info().is_some() {
                     expansion += 2;
@@ -113,10 +115,9 @@ pub(crate) fn check_wire_bounds(
                 {
                     return Err(invalid("a multi-item mint must name its recipient"));
                 }
-                token.shielded_pool_actions()
             }
-        };
-        if let Some(actions) = actions {
+        }
+        if let Some(actions) = item.shielded_actions() {
             if has_bundle
                 || actions.is_empty()
                 || actions.len() > usize::from(limits.max_shielded_transition_actions)

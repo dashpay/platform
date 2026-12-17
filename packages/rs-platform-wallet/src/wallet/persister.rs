@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
-use dashcore::Txid;
+use dashcore::{Address, OutPoint, Txid};
+use key_wallet::account::AccountType;
+use key_wallet::managed_account::address_pool::AddressPoolType;
 use key_wallet::managed_account::transaction_record::TransactionRecord;
 
 use crate::changeset::flush_ledger::{keeps_a_buffer, FlushLedgers};
@@ -568,6 +570,46 @@ impl WalletPersister {
 
     pub(crate) fn flush(&self) -> Result<(), PersistenceError> {
         self.flush_ledger.flush(self.inner.as_ref(), self.wallet_id)
+    }
+
+    /// Record `identity` as the recipient of this wallet's asset lock at
+    /// `out_point`, the recipient alone and at once
+    /// ([`PlatformWalletPersistence::assign_asset_lock_identity_recipient`]):
+    /// `Ok` once committed, and any `Err` leaves nothing to commit later.
+    /// Counted in the flush ledger like a flush: the backend writes what was
+    /// buffered first, so a failure for good there is a loss the others must
+    /// see.
+    pub(crate) fn assign_asset_lock_identity_recipient(
+        &self,
+        out_point: OutPoint,
+        identity: Identifier,
+    ) -> Result<(), PersistenceError> {
+        self.flush_ledger.assign_identity_recipient(
+            self.inner.as_ref(),
+            self.wallet_id,
+            out_point,
+            identity,
+        )
+    }
+
+    /// Clear the stored used mark of this wallet's unsent address
+    /// ([`PlatformWalletPersistence::release_unsent_pool_address`]), at once,
+    /// counted in the flush ledger as a recipient assignment is.
+    pub(crate) fn release_unsent_pool_address(
+        &self,
+        account_type: &AccountType,
+        pool_type: AddressPoolType,
+        index: u32,
+        address: &Address,
+    ) -> Result<(), PersistenceError> {
+        self.flush_ledger.release_unsent_pool_address(
+            self.inner.as_ref(),
+            self.wallet_id,
+            account_type,
+            pool_type,
+            index,
+            address,
+        )
     }
 
     pub(crate) fn store_durably(

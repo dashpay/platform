@@ -1,6 +1,7 @@
 mod v0;
 mod v1;
 mod v2;
+mod v3;
 
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
@@ -90,9 +91,18 @@ where
                 block_credit_mints,
                 platform_version,
             ),
+            3 => self.execute_event_v3(
+                event,
+                consensus_errors,
+                block_info,
+                transaction,
+                address_balances_in_update,
+                block_credit_mints,
+                platform_version,
+            ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "execute_event".to_string(),
-                known_versions: vec![0, 1, 2],
+                known_versions: vec![0, 1, 2, 3],
                 received: version,
             })),
         }

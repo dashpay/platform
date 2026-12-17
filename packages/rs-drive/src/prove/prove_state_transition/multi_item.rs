@@ -9,7 +9,7 @@ use grovedb::TransactionArg;
 use std::sync::Arc;
 
 impl Drive {
-    pub(super) fn prove_multi_item_batch_state_transition_v0(
+    pub(super) fn prove_batch_state_transition_v0(
         &self,
         batch: &BatchTransitionV1,
         transaction: TransactionArg,

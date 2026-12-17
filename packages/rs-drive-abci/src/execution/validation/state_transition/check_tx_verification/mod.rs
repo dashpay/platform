@@ -7,6 +7,7 @@ use crate::execution::types::execution_operation::ValidationOperation;
 use crate::platform_types::check_tx_proof_verifier::CheckTxProofVerifier;
 use crate::platform_types::platform::PlatformRef;
 use crate::rpc::core::CoreRPCLike;
+use dpp::fee::archive_fee::ArchiveBytes;
 use dpp::prelude::ConsensusValidationResult;
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
@@ -43,6 +44,7 @@ pub(in crate::execution) struct CheckTxExecutionEvent<'a> {
 pub(in crate::execution) fn state_transition_to_execution_event_for_check_tx<'a, C: CoreRPCLike>(
     platform: &'a PlatformRef<C>,
     state_transition: &StateTransition,
+    archive_bytes: ArchiveBytes,
     check_tx_level: CheckTxLevel,
     proof_verifier: &CheckTxProofVerifier,
     platform_version: &PlatformVersion,
@@ -55,6 +57,7 @@ pub(in crate::execution) fn state_transition_to_execution_event_for_check_tx<'a,
         0 => v0::state_transition_to_execution_event_for_check_tx_v0(
             platform,
             state_transition,
+            archive_bytes,
             check_tx_level,
             proof_verifier,
             platform_version,

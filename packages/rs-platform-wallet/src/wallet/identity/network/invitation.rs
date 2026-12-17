@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use zeroize::Zeroize;
 
+use dpp::balances::credits::CREDITS_PER_DUFF;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey};
@@ -24,8 +25,11 @@ pub use dash_sdk::platform::dashpay::{
 };
 
 use crate::error::PlatformWalletError;
+use crate::wallet::asset_lock::HeldLifecycleGate;
 use crate::wallet::identity::crypto::{encode_invitation_uri, InviterInfo, ParsedInvitation};
 use crate::wallet::identity::network::contact_requests::ContactCryptoProvider;
+use crate::wallet::identity::network::key_admission::refuse_classical_dashpay_keys_now;
+use crate::wallet::identity::network::new_identity_keys::network_protocol_version_now;
 use crate::wallet::identity::state::manager::NewIdentityKeyOrigin;
 use crate::wallet::persister::NotDurable;
 
@@ -117,6 +121,14 @@ impl IdentityWallet {
 
     /// Create a DashPay invitation: fund a one-time asset-lock voucher at the
     /// DIP-13 invitation path and return a shareable `dashpay://invite` link.
+    ///
+    /// Before anything is funded, a voucher below the wallet's estimate of what a new identity's
+    /// keys need at the network's protocol version ([`new_identity_funding_minimum`], with the
+    /// classical DashPay pair where the network still takes it) is refused as
+    /// [`PlatformWalletError::IdentityFundingBelowMinimum`], not sent. The estimate errs high,
+    /// so this is a conservative minimum for new vouchers, not a limit on claiming one. A wallet
+    /// removed, or loaded again, while the network is asked is refused as
+    /// [`PlatformWalletError::WalletRemovedBeforeSend`] before anything is funded.
     #[allow(clippy::too_many_arguments)]
     pub async fn create_invitation<AS, CP>(
         &self,
@@ -163,14 +175,45 @@ impl IdentityWallet {
             )));
         }
 
+        // A claim registers a new identity's keys at the network's protocol version, paid from
+        // the voucher alone. A new voucher must hold the wallet's estimate for those keys (with
+        // the classical DashPay pair where the network still takes it), rounded up to duffs: a
+        // conservative minimum, as the estimate errs high. Priced at the network's version
+        // alone: the invitee's wallet derives and submits the keys, so this SDK's own version
+        // does not bound it.
+        let network_version = network_protocol_version_now(&self.sdk).await?;
+        let claim_minimum_duffs =
+            new_identity_funding_minimum(self.sdk.network, true, network_version)?
+                .div_ceil(CREDITS_PER_DUFF);
+        if amount_duffs < claim_minimum_duffs {
+            return Err(PlatformWalletError::IdentityFundingBelowMinimum {
+                funding_duffs: amount_duffs,
+                minimum_duffs: claim_minimum_duffs,
+            }
+            .before_dispatch());
+        }
+
+        // The quote awaited the network: the wallet may have been removed meanwhile, or removed
+        // and loaded again under its id. The funding, its broadcast and its record hold this
+        // generation from here, and a generation that is gone funds nothing.
+        let lifecycle = self.generation.payment_guard().await;
+        if !self.is_current_generation().await {
+            return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
+                self.wallet_id,
+            )));
+        }
+
+        // The send runs under this permit: a second take would fail behind a teardown queued
+        // during signing, leaving the signed lock for catch-up with no invitation recorded.
         let (path, out_point) = self
             .asset_locks
-            .broadcast_funded_asset_lock(
+            .broadcast_funded_asset_lock_holding_gate(
                 amount_duffs,
                 funding_account_index,
                 AssetLockFundingType::IdentityInvitation,
                 0,
                 asset_lock_signer,
+                HeldLifecycleGate::new(&self.generation, &lifecycle),
             )
             .await
             .map_err(PlatformWalletError::without_held_lock)?;
@@ -369,6 +412,10 @@ impl IdentityWallet {
 
     /// Claim a DashPay invitation: register a NEW identity for the invitee,
     /// funded by the imported voucher, then record it in this wallet.
+    ///
+    /// Keys that include the classical DashPay pair are refused before
+    /// anything is looked up or broadcast where the network has the key
+    /// exchange contract ([`PlatformWalletError::NewIdentityClassicalDashPayKeys`]).
     pub async fn claim_invitation<S>(
         &self,
         invitation: ParsedInvitation,
@@ -380,6 +427,7 @@ impl IdentityWallet {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
+        refuse_classical_dashpay_keys_now(&self.sdk, keys_map.values()).await?;
         let identity = match self
             .sdk
             .claim_invitation(invitation, keys_map, identity_signer, settings)

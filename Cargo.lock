@@ -2563,6 +2563,7 @@ dependencies = [
  "dpp",
  "drive",
  "grovedb-bincode",
+ "grovedb-merk",
  "hex",
  "indexmap 2.14.2",
  "platform-serialization",
@@ -5696,6 +5697,7 @@ dependencies = [
  "bech32",
  "bimap",
  "bs58",
+ "chacha20poly1305",
  "dash-async",
  "dash-context-provider",
  "dash-sdk",
@@ -5712,6 +5714,7 @@ dependencies = [
  "log",
  "orchard",
  "platform-encryption",
+ "platform-version",
  "rand 0.8.8",
  "rayon",
  "rs-sdk-trusted-context-provider",
@@ -5751,6 +5754,7 @@ dependencies = [
  "once_cell",
  "parking_lot 0.13.0",
  "platform-encryption",
+ "platform-version",
  "platform-wallet",
  "rs-sdk-ffi",
  "secp256k1 0.33.1",
@@ -8013,8 +8017,8 @@ dependencies = [
 
 [[package]]
 name = "tenderdash-abci"
-version = "2.0.0-dev.2"
-source = "git+https://github.com/dashpay/rs-tenderdash-abci?tag=v2.0.0-dev.2#80b946ee9c52913608e0423e9cd885a1b76d25bf"
+version = "2.0.0"
+source = "git+https://github.com/dashpay/rs-tenderdash-abci?rev=45cb8e63512de21649bba219c174416af9be39a4#45cb8e63512de21649bba219c174416af9be39a4"
 dependencies = [
  "bytes",
  "futures",
@@ -8034,8 +8038,8 @@ dependencies = [
 
 [[package]]
 name = "tenderdash-proto"
-version = "2.0.0-dev.2"
-source = "git+https://github.com/dashpay/rs-tenderdash-abci?tag=v2.0.0-dev.2#80b946ee9c52913608e0423e9cd885a1b76d25bf"
+version = "2.0.0"
+source = "git+https://github.com/dashpay/rs-tenderdash-abci?rev=45cb8e63512de21649bba219c174416af9be39a4#45cb8e63512de21649bba219c174416af9be39a4"
 dependencies = [
  "bytes",
  "chrono",
@@ -8054,8 +8058,8 @@ dependencies = [
 
 [[package]]
 name = "tenderdash-proto-compiler"
-version = "2.0.0-dev.2"
-source = "git+https://github.com/dashpay/rs-tenderdash-abci?tag=v2.0.0-dev.2#80b946ee9c52913608e0423e9cd885a1b76d25bf"
+version = "2.0.0"
+source = "git+https://github.com/dashpay/rs-tenderdash-abci?rev=45cb8e63512de21649bba219c174416af9be39a4#45cb8e63512de21649bba219c174416af9be39a4"
 dependencies = [
  "fs_extra",
  "prost-build",

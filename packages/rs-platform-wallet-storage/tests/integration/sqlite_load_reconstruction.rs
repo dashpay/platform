@@ -1397,6 +1397,7 @@ fn tc_p4_005_load_asset_locks_bucketed() {
         identity_index: 0,
         operation_id: None,
         shielded_recipient: None,
+        identity_recipient: None,
         amount_duffs: 1000,
         status: AssetLockStatus::Built,
         proof: None,
@@ -1705,6 +1706,7 @@ fn tc_p4_008c_asset_locks_corruption_is_hard_error() {
             identity_index: 0,
             operation_id: None,
             shielded_recipient: None,
+            identity_recipient: None,
             amount_duffs: 1000,
             status: AssetLockStatus::Built,
             proof: None,
@@ -1858,9 +1860,11 @@ fn tc_p4_012_load_query_count_bounded() {
          (N=1 → {count_one}, N=10 → {count_ten}, delta → {delta})"
     );
     let per_wallet = delta / 9;
-    // Four Platform readers share the wallet transaction with the Core readers.
+    // Four Platform readers share the wallet transaction with the Core readers,
+    // and the identities' key exchange books add their seven (V026): the
+    // cursors, the exchanges, and the five tables of what was read under them.
     assert!(
-        (1..=24).contains(&per_wallet),
+        (1..=31).contains(&per_wallet),
         "per-wallet statement count must be small + bounded, got {per_wallet}"
     );
     // Shared (wallet-count-independent) overhead: the `list_ids` +

@@ -48,8 +48,11 @@ use crate::prelude::IdentityNonce;
 use crate::serialization::JsonConvertible;
 #[cfg(all(feature = "value-conversion", feature = "serde-conversion"))]
 use crate::serialization::ValueConvertible;
+use crate::shielded::SerializedAction;
 use crate::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
 use crate::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
+use crate::state_transition::batch_transition::document_base_transition::v1::v1_methods::DocumentBaseTransitionV1Methods;
+use crate::tokens::token_payment_info::v1::v1_accessors::TokenPaymentInfoAccessorsV1;
 use derive_more::Display;
 pub use document_create_transition::DocumentCreateTransition;
 pub use document_delete_transition::DocumentDeleteTransition;
@@ -179,7 +182,23 @@ pub enum BatchedTransitionMutRef<'a> {
     Token(&'a mut TokenTransition),
 }
 
-impl BatchedTransitionRef<'_> {
+impl<'a> BatchedTransitionRef<'a> {
+    /// Actions of the token pool operation or the document's shielded token payment.
+    /// A document whose token cost is paid from the token's shielded pool
+    /// (`TokenPaymentInfo::V1`) spends pool notes exactly as an unshield does.
+    /// An empty bundle is still present and must be checked by the caller.
+    pub fn shielded_actions(&self) -> Option<&'a [SerializedAction]> {
+        match *self {
+            Self::Token(token) => token.shielded_pool_actions(),
+            Self::Document(doc) => doc
+                .base()
+                .token_payment_info_ref()
+                .as_ref()
+                .and_then(|info| info.shielded_payment())
+                .map(|payment| payment.actions.as_slice()),
+        }
+    }
+
     pub fn to_owned_transition(&self) -> BatchedTransition {
         match self {
             BatchedTransitionRef::Document(doc_ref) => {
@@ -211,6 +230,11 @@ impl BatchedTransitionRef<'_> {
 }
 
 impl BatchedTransition {
+    /// The shielded actions carried by this item, if any.
+    pub fn shielded_actions(&self) -> Option<&[SerializedAction]> {
+        self.borrow_as_ref().shielded_actions()
+    }
+
     pub fn borrow_as_ref(&self) -> BatchedTransitionRef<'_> {
         match self {
             BatchedTransition::Document(doc) => {

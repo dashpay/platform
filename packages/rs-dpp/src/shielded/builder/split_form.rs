@@ -178,6 +178,39 @@ pub(crate) fn prove_and_sign_split<P: OrchardProver>(
     assemble: impl Fn(Vec<SerializedBundle>) -> Result<StateTransition, ProtocolError>,
     platform_version: &PlatformVersion,
 ) -> Result<RawStateTransition, ProtocolError> {
+    let (transition, _) = prove_and_sign_bundles(
+        bundles,
+        prover,
+        assemble,
+        |transition| split_signed_part(transition, platform_version),
+        platform_version,
+    )?;
+    RawStateTransition::split(&transition, None, platform_version)
+}
+
+/// Proves `bundles`, the bundles of one transition in slot order, and signs each of them;
+/// returns the transition with its bundle signatures and without any other signature, together
+/// with its signed part, which its other slots sign afterwards.
+///
+/// `assemble` builds the transition from serialized bundles given in the same order, with every
+/// declaration of its other slots in place: the signing key id, the keys being added, the
+/// address inputs. It is called twice: with the proofs and zeroed signatures, which fixes the
+/// signed part, and then with the bundle signatures. `signed_part_of` computes the signed part
+/// of an assembled transition; the bundle at position `i` is signed over the split sighash of
+/// bundle index `i` of it, and signing must not change it. The protocol version must have the
+/// split form and every bundle an action count it allows; both are checked before anything is
+/// proved.
+///
+/// It is synchronous on purpose: the unproved bundles and their signing steps are not `Send`,
+/// and the async builders drop them here, before they await a signer, so their futures are
+/// `Send`.
+pub(crate) fn prove_and_sign_bundles<P: OrchardProver>(
+    bundles: Vec<UnprovenBundle>,
+    prover: &P,
+    assemble: impl Fn(Vec<SerializedBundle>) -> Result<StateTransition, ProtocolError>,
+    signed_part_of: impl Fn(&StateTransition) -> Result<Vec<u8>, ProtocolError>,
+    platform_version: &PlatformVersion,
+) -> Result<(StateTransition, Vec<u8>), ProtocolError> {
     require_split_form(platform_version)?;
     check_action_counts(&bundles, platform_version)?;
     let proved = bundles
@@ -190,7 +223,7 @@ pub(crate) fn prove_and_sign_split<P: OrchardProver>(
             .map(|bundle| bundle.unsigned.clone())
             .collect(),
     )?;
-    let signed_part = split_signed_part(&unsigned, platform_version)?;
+    let signed_part = signed_part_of(&unsigned)?;
     let mut signed = Vec::with_capacity(proved.len());
     for (bundle_index, bundle) in proved.into_iter().enumerate() {
         let bundle_index = u8::try_from(bundle_index).map_err(|_| {
@@ -200,12 +233,12 @@ pub(crate) fn prove_and_sign_split<P: OrchardProver>(
         signed.push(serialize_authorized_bundle(&authorized));
     }
     let transition = assemble(signed)?;
-    if split_signed_part(&transition, platform_version)? != signed_part {
+    if signed_part_of(&transition)? != signed_part {
         return Err(ProtocolError::ShieldedBuildError(
             "signing changed the signed part of the split form".to_string(),
         ));
     }
-    RawStateTransition::split(&transition, None, platform_version)
+    Ok((transition, signed_part))
 }
 
 /// The one bundle of a single-bundle transition, from what [`prove_and_sign_split`] passes to

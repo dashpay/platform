@@ -92,6 +92,7 @@ pub const DRIVE_ABCI_METHOD_VERSIONS_V9: DriveAbciMethodVersions = DriveAbciMeth
     },
     fee_pool_inwards_distribution: DriveAbciFeePoolInwardsDistributionMethodVersions {
         add_distribute_block_fees_into_pools_operations: 0,
+        add_distribute_archive_fee_to_epochs_operations: None,
         add_distribute_storage_fee_to_epochs_operations: 0,
     },
     fee_pool_outwards_distribution: DriveAbciFeePoolOutwardsDistributionMethodVersions {
@@ -132,6 +133,7 @@ pub const DRIVE_ABCI_METHOD_VERSIONS_V9: DriveAbciMethodVersions = DriveAbciMeth
         evaluate_emergency_switches: None,
     },
     state_transition_processing: DriveAbciStateTransitionProcessingMethodVersions {
+        process_batch: None,
         execute_event: 0,
         // Unchanged: the outer processing loop did not change at v13, so it stays at v0. Only the
         // `process_validation_result` helper it dispatches to changed (below).

@@ -95,6 +95,8 @@ impl<C> Platform<C> {
         Ok(FeesInPoolsV0 {
             processing_fees: total_processing_fees,
             storage_fees: total_storage_fees,
+            // In-memory result only. The legacy generations never touch the archive pool.
+            archive_fees: 0,
         })
     }
 }

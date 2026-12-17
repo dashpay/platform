@@ -9,6 +9,7 @@ mod gas_sponsored_bundle;
 mod minimum_pool_notes;
 mod nullifier_batch_guard;
 mod pool_nullifier_admission;
+mod split_batch;
 mod token_pool_paid_fee_binding;
 
 /// Token shielded pool transitions: shield, unshield and shielded transfer inside a batch.
@@ -3738,7 +3739,7 @@ mod document_shielded_token_payment_tests {
 
     /// The card game contract with an in-game currency: creating a `card` costs `CARD_COST` of
     /// token 0, burned (`burn`) or paid to the contract owner. `pool` gives token 0 a shielded pool.
-    fn card_game_contract(
+    pub(super) fn card_game_contract(
         platform: &TempPlatform<MockCoreRPCLike>,
         owner_id: Identifier,
         burn: bool,
@@ -4272,13 +4273,13 @@ mod document_shielded_token_payment_tests {
         assert_tokens_conserved(&platform);
     }
 
-    #[tokio::test]
-    async fn should_charge_only_the_moderation_refusal_before_batch_bundle_authorization() {
+    pub(super) async fn banned_card_writer(
+        platform: &mut TempPlatform<MockCoreRPCLike>,
+    ) -> (DataContract, Identity, SimpleSigner, IdentityPublicKey) {
         let version = PlatformVersion::latest();
-        let mut platform = platform_with_latest_version();
         let (owner, owner_signer, owner_key) =
-            setup_identity(&mut platform, 9381, dash_to_credits!(1.0));
-        let (writer, signer, key) = setup_identity(&mut platform, 9382, dash_to_credits!(1.0));
+            setup_identity(platform, 9381, dash_to_credits!(1.0));
+        let (writer, signer, key) = setup_identity(platform, 9382, dash_to_credits!(1.0));
         let contract_id = DataContract::generate_data_contract_id_v0(owner.id(), 1);
         let contract = setup_contract(
             &platform.drive,
@@ -4311,9 +4312,17 @@ mod document_shielded_token_payment_tests {
         .await
         .unwrap();
         assert_matches!(
-            process(&platform, &ban).execution_results().as_slice(),
+            process(platform, &ban).execution_results().as_slice(),
             [StateTransitionExecutionResult::SuccessfulExecution { .. }]
         );
+        (contract, writer, signer, key)
+    }
+
+    #[tokio::test]
+    async fn should_charge_only_the_moderation_refusal_before_batch_bundle_authorization() {
+        let version = PlatformVersion::latest();
+        let mut platform = platform_with_latest_version();
+        let (contract, writer, signer, key) = banned_card_writer(&mut platform).await;
         let card = contract.document_type_for_name("card").unwrap();
         let (document, entropy) = random_card(
             &mut StdRng::seed_from_u64(9383),
@@ -5452,6 +5461,10 @@ mod token_pool_outputs_only_copy_tests {
         OWNER_INITIAL_BALANCE,
     };
     use super::*;
+    use crate::error::execution::ExecutionError;
+    use crate::error::Error;
+    use crate::execution::check_tx::CheckTxLevel;
+    use crate::platform_types::platform::PlatformRef;
     use crate::platform_types::state_transitions_processing_result::StateTransitionsProcessingResult;
     use crate::rpc::core::MockCoreRPCLike;
     use crate::test::helpers::fast_forward_to_block::fast_forward_to_block;
@@ -5493,6 +5506,7 @@ mod token_pool_outputs_only_copy_tests {
     use dpp::state_transition::StateTransition;
     use dpp::tokens::token_pricing_schedule::TokenPricingSchedule;
     use platform_version::version::PlatformVersion;
+    use std::time::Duration;
 
     fn total_supply(platform: &TempPlatform<MockCoreRPCLike>, token_id: Identifier) -> u64 {
         platform
@@ -5874,6 +5888,128 @@ mod token_pool_outputs_only_copy_tests {
         assert_eq!(pool_balance(&platform, token_id), 2 * amount);
         assert_dummy_nullifiers_recorded(&platform, token_id, &proven_bundle(&own_shield));
         assert_tokens_conserved(&platform);
+    }
+
+    #[tokio::test]
+    async fn should_admit_a_valid_token_shield_batch_after_a_failed_one_at_the_same_nonce() {
+        let platform_version = PlatformVersion::latest();
+        let mut platform = platform_with_latest_version();
+        let mut rng = StdRng::seed_from_u64(9502);
+        let amount = 4_200;
+
+        let (owner, signer, key) = setup_identity(&mut platform, rng.gen(), dash_to_credits!(0.5));
+        let (contract, token_id) = create_token_contract_with_owner_identity(
+            &mut platform,
+            owner.id(),
+            Some(enable_shielded_pool),
+            None,
+            None,
+            None,
+            platform_version,
+        );
+
+        let valid_shield = build_token_shield_transition(
+            token_id,
+            owner.id(),
+            contract.id(),
+            0,
+            &wallet_address(),
+            amount,
+            [0u8; 36],
+            None,
+            &key,
+            2,
+            0,
+            &signer,
+            &Prover,
+            platform_version,
+        )
+        .await
+        .expect("client-built token shield");
+
+        let mut invalid_bundle = proven_bundle(&valid_shield);
+        invalid_bundle.proof[0] ^= 0xFF;
+        let invalid_shield = BatchTransition::new_token_shield_transition(
+            token_id,
+            owner.id(),
+            contract.id(),
+            0,
+            amount,
+            invalid_bundle,
+            &key,
+            2,
+            0,
+            &signer,
+            platform_version,
+            None,
+        )
+        .await
+        .expect("invalid token shield transition");
+
+        let invalid_bytes = invalid_shield
+            .serialize_to_bytes()
+            .expect("serialize invalid batch");
+        let valid_bytes = valid_shield
+            .serialize_to_bytes()
+            .expect("serialize valid batch");
+
+        let state = platform.state.load();
+        let platform_ref = PlatformRef {
+            drive: &platform.drive,
+            state: &state,
+            config: &platform.config,
+            core_rpc: &platform.core_rpc,
+        };
+
+        let first = platform
+            .check_tx(
+                &invalid_bytes,
+                CheckTxLevel::FirstTimeCheck,
+                &platform_ref,
+                platform_version,
+            )
+            .expect("first token shield check_tx");
+        assert_matches!(
+            first.errors.as_slice(),
+            [ConsensusError::StateError(
+                StateError::InvalidShieldedProofError(_)
+            )]
+        );
+
+        let during_cooldown = platform.check_tx(
+            &valid_bytes,
+            CheckTxLevel::FirstTimeCheck,
+            &platform_ref,
+            platform_version,
+        );
+        assert_matches!(
+            during_cooldown,
+            Err(Error::Execution(
+                ExecutionError::CheckTxIdentityNonceCooldown {
+                    started: 1,
+                    previously_verified: false,
+                    ..
+                }
+            ))
+        );
+
+        platform
+            .check_tx_proof_verifier
+            .age_identity_nonce_attempts(Duration::from_secs(60));
+
+        let after_cooldown = platform
+            .check_tx(
+                &valid_bytes,
+                CheckTxLevel::FirstTimeCheck,
+                &platform_ref,
+                platform_version,
+            )
+            .expect("valid token shield batch must be admitted once cooldown passes");
+        assert!(
+            after_cooldown.errors.is_empty(),
+            "expected code 0 after cooldown, got errors: {:?}",
+            after_cooldown.errors
+        );
     }
 
     /// A repeat submitted before its original has landed reaches the same block. CheckTx admits

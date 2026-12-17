@@ -20,7 +20,9 @@ use dpp::withdrawal::{
     max_withdrawal_amount_with_core_fee, min_withdrawal_amount_with_core_fee, Pooling,
 };
 
-use super::transfer::{candidates_by_witness_kind, counts_per_kind, AutoSelectCandidates};
+use super::transfer::{
+    candidates_by_witness_kind, counts_per_kind, names_a_p2pqkh_input, AutoSelectCandidates,
+};
 use super::{address_lookup_batches, checked_sum_credits, saturating_sum_credits, InputSelection};
 use crate::error::promote_address_nonce_error_or_sdk;
 use crate::wallet::identity::network::NoStoredKeyAddressSigner;
@@ -109,6 +111,15 @@ impl PlatformAddressWallet {
             return Err(PlatformWalletError::AddressOperation(
                 "Output script must be P2PKH or P2SH".to_string(),
             ));
+        }
+
+        // Refused before anything is asked, as in a transfer: a node of a network without the
+        // address type refuses even the nonce lookup of such an input.
+        if names_a_p2pqkh_input(&input_selection) {
+            self.require_p2pqkh_addresses_active(
+                "the withdrawal names a P2PQKH address and was not built",
+            )
+            .await?;
         }
 
         let (address_infos, proof_height) = match input_selection {

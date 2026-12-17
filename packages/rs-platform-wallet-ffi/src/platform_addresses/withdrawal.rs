@@ -3,15 +3,17 @@
 use crate::check_ptr;
 use crate::error::*;
 use crate::handle::*;
+use crate::identity_keys_from_mnemonic::resolve_seed_from_resolver;
 use crate::platform_address_types::*;
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
 use dash_sdk::dapi_client::CanRetry;
 use dashcore::address::NetworkUnchecked;
 use dpp::address_funds::AddressFundsFeeStrategy;
 use dpp::identity::core_script::CoreScript;
+use platform_wallet::panicked_payment_class;
 use platform_wallet::wallet::platform_addresses::{InputSelection, WithdrawalPlan};
 use platform_wallet::PlatformWalletError;
-use rs_sdk_ffi::{SignerHandle, VTableSigner};
+use rs_sdk_ffi::{MnemonicResolverHandle, SignerHandle, VTableSigner};
 use std::os::raw::c_char;
 use std::str::FromStr;
 
@@ -166,6 +168,7 @@ pub unsafe extern "C" fn platform_address_wallet_withdraw_to_address(
         core_fee_per_byte,
         fee,
         signer_address_handle,
+        None,
         out_changeset,
     )
 }
@@ -218,16 +221,217 @@ pub unsafe extern "C" fn platform_address_wallet_withdraw_amount_to_address(
         // The planner owns the fee strategy for a wallet-chosen input set.
         parse_fee_strategy(std::ptr::null(), 0),
         signer_address_handle,
+        None,
         out_changeset,
     )
 }
 
+/// Withdraw platform credits to a Core L1 address, spending from the wallet's
+/// own P2PQKH addresses as well as its P2PKH ones.
+///
+/// [`platform_address_wallet_withdraw_to_address`] with typed inputs, signing
+/// for both kinds: `signer_address_handle` signs for P2PKH addresses as
+/// there, and the P2PQKH addresses the wallet holds are signed for in Rust,
+/// with keys derived from the wallet's seed, which is read through
+/// `mnemonic_resolver_handle` for this call and wiped after it.
+///
+/// `input_type` says where the credits come from:
+/// - `Auto`: everything the account can withdraw, from its addresses of both
+///   kinds. [`platform_address_wallet_preflight_withdrawal_with_p2pqkh`]
+///   reports what that is. The wallet chooses the address that pays the fee;
+///   `fee_strategy` is not read. While the network is below protocol version
+///   16, which has no P2PQKH addresses, only the P2PKH ones are withdrawn from.
+/// - `Explicit`: from the `explicit_inputs_count` addresses in
+///   `explicit_inputs`, taking `credits` from each; the nonces are fetched.
+///   A fee-strategy index refers to the inputs in canonical address order, in
+///   which P2PKH addresses sort before P2PQKH ones. Without a fee strategy
+///   input 0 in that order pays, and must hold the fee on top of the credits
+///   taken from it.
+/// - `ExplicitWithNonces` is refused with `ErrorInvalidParameter`.
+///
+/// The mnemonic is read only when the withdrawal may spend from a P2PQKH
+/// address the wallet holds: one is named in `explicit_inputs`, or under
+/// `Auto` the account has any and the network has the address type.
+///
+/// On success `out_changeset` lists the wallet's P2PKH addresses the
+/// withdrawal changed, and is empty when it changed none. It never lists a
+/// P2PQKH address, which does not fit its rows: read the new balances of
+/// those with `platform_address_wallet_p2pqkh_addresses`.
+///
+/// What is refused with nothing sent, and with which code, is as on
+/// [`platform_address_wallet_transfer_typed_with_mnemonic_resolver`](super::platform_address_wallet_transfer_typed_with_mnemonic_resolver):
+/// among others `ErrorProtocolVersionNotActive` (70) and
+/// `ErrorSdkPinnedBelowProtocolVersion` (75) for a named P2PQKH input where
+/// the address type is missing. A Core address of another network is refused
+/// with `ErrorInvalidNetwork` before the mnemonic is read.
+///
+/// Both input handles stay the caller's: this function destroys neither.
+/// Free `out_changeset` with `platform_address_wallet_free_changeset` and
+/// the returned result with `platform_wallet_ffi_result_free`.
+///
+/// # Safety
+/// - `explicit_inputs` must point to `explicit_inputs_count` valid
+///   [`PlatformAddressDestinationCreditFFI`] values (or be null when the
+///   count is 0), each address's bytes readable for its length for the
+///   duration of the call.
+/// - `mnemonic_resolver_handle` must come from
+///   `dash_sdk_mnemonic_resolver_create` and stay valid for the duration of
+///   the call.
+/// - `core_address`, the fee strategy, the signer and `out_changeset` follow
+///   [`platform_address_wallet_withdraw_to_address`].
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_address_wallet_withdraw_to_address_with_mnemonic_resolver(
+    handle: Handle,
+    account_index: u32,
+    input_type: InputSelectionType,
+    explicit_inputs: *const PlatformAddressDestinationCreditFFI,
+    explicit_inputs_count: usize,
+    core_address: *const c_char,
+    core_fee_per_byte: u32,
+    fee_strategy: *const FeeStrategyStepFFI,
+    fee_strategy_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out_changeset);
+    *out_changeset = PlatformAddressChangeSetFFI::empty();
+
+    let decode_inputs = || match input_type {
+        InputSelectionType::Auto => Ok(InputSelection::Auto),
+        InputSelectionType::Explicit => {
+            parse_typed_explicit_inputs(explicit_inputs, explicit_inputs_count)
+                .map(InputSelection::Explicit)
+                .map_err(PlatformWalletFFIResult::from)
+        }
+        InputSelectionType::ExplicitWithNonces => Err(PlatformWalletFFIResult::err(
+            PlatformWalletFFIResultCode::ErrorInvalidParameter,
+            "this withdrawal fetches the nonces of its inputs: use Explicit or Auto",
+        )),
+    };
+
+    withdraw_with_mnemonic_resolver(
+        handle,
+        account_index,
+        decode_inputs,
+        core_address,
+        core_fee_per_byte,
+        fee_strategy,
+        fee_strategy_count,
+        signer_address_handle,
+        mnemonic_resolver_handle,
+        out_changeset,
+    )
+}
+
+/// Withdraw exactly `amount` credits to a Core L1 address, with the wallet
+/// choosing among the account's P2PQKH addresses as well as its P2PKH ones.
+///
+/// [`platform_address_wallet_withdraw_amount_to_address`] over the addresses
+/// of both kinds, signed for, and refused, as on
+/// [`platform_address_wallet_withdraw_to_address_with_mnemonic_resolver`]
+/// with `Auto`.
+/// [`platform_address_wallet_preflight_withdrawal_amount_with_p2pqkh`]
+/// reports the fee and the range that would work.
+///
+/// # Safety
+/// As [`platform_address_wallet_withdraw_to_address_with_mnemonic_resolver`].
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_address_wallet_withdraw_amount_to_address_with_mnemonic_resolver(
+    handle: Handle,
+    account_index: u32,
+    amount: u64,
+    core_address: *const c_char,
+    core_fee_per_byte: u32,
+    signer_address_handle: *mut SignerHandle,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out_changeset);
+    *out_changeset = PlatformAddressChangeSetFFI::empty();
+
+    withdraw_with_mnemonic_resolver(
+        handle,
+        account_index,
+        || Ok(InputSelection::AutoForAmount(amount)),
+        core_address,
+        core_fee_per_byte,
+        // The planner owns the fee strategy for a wallet-chosen input set.
+        std::ptr::null(),
+        0,
+        signer_address_handle,
+        mnemonic_resolver_handle,
+        out_changeset,
+    )
+}
+
+/// What a host does after a withdrawal panicked: the panic may have come
+/// after the broadcast.
+const WITHDRAWAL_PANIC_GUIDANCE: &str = "The withdrawal may have been sent. Do not retry it: \
+     sync the platform addresses and check their balances first.";
+
+/// The part the withdrawals through a mnemonic resolver share. `out_changeset`
+/// holds the empty sentinel already; `decode_inputs` marshals the export's
+/// inputs into what the wallet takes.
+///
+/// # Safety
+/// As [`platform_address_wallet_withdraw_to_address_with_mnemonic_resolver`].
+#[allow(clippy::too_many_arguments)]
+unsafe fn withdraw_with_mnemonic_resolver(
+    handle: Handle,
+    account_index: u32,
+    decode_inputs: impl FnOnce() -> Result<InputSelection, PlatformWalletFFIResult>,
+    core_address: *const c_char,
+    core_fee_per_byte: u32,
+    fee_strategy: *const FeeStrategyStepFFI,
+    fee_strategy_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+) -> PlatformWalletFFIResult {
+    check_ptr!(core_address);
+    check_ptr!(signer_address_handle);
+    check_ptr!(mnemonic_resolver_handle);
+
+    // `block_on_worker` re-raises a worker's panic here, inside the
+    // `extern "C"` frame, where it would abort the host.
+    catch_panic_to_code(
+        "platform address withdrawal",
+        PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
+        Some(panicked_payment_class()),
+        WITHDRAWAL_PANIC_GUIDANCE,
+        || {
+            let input_selection = unwrap_result_or_return!(decode_inputs());
+            let address_str =
+                unwrap_result_or_return!(std::ffi::CStr::from_ptr(core_address).to_str());
+            let unchecked_address =
+                unwrap_result_or_return!(dashcore::Address::from_str(address_str));
+            withdraw_to_checked_address(
+                handle,
+                account_index,
+                input_selection,
+                unchecked_address,
+                core_fee_per_byte,
+                parse_fee_strategy(fee_strategy, fee_strategy_count),
+                signer_address_handle,
+                Some(mnemonic_resolver_handle),
+                out_changeset,
+            )
+        },
+    )
+}
+
 /// The part every withdrawal to a Core address shares: check the address
-/// against the wallet's network, run the withdrawal, write the changeset.
+/// against the wallet's network, run the withdrawal, write the changeset. With
+/// a `mnemonic_resolver_handle` the withdrawal also signs for the `P2pqkh`
+/// addresses the wallet holds.
 ///
 /// # Safety
 /// - `signer_address_handle` must be a valid, non-destroyed
-///   `*mut SignerHandle` that outlives this call.
+///   `*mut SignerHandle` that outlives this call, and so must a
+///   `mnemonic_resolver_handle` be.
 /// - `out_changeset` must be a valid, writable pointer.
 #[allow(clippy::too_many_arguments)]
 unsafe fn withdraw_to_checked_address(
@@ -238,6 +442,7 @@ unsafe fn withdraw_to_checked_address(
     core_fee_per_byte: u32,
     fee: AddressFundsFeeStrategy,
     signer_address_handle: *mut SignerHandle,
+    mnemonic_resolver_handle: Option<*mut MnemonicResolverHandle>,
     out_changeset: *mut PlatformAddressChangeSetFFI,
 ) -> PlatformWalletFFIResult {
     if let Err(result) = ensure_not_on_runtime("platform address withdrawal") {
@@ -270,6 +475,31 @@ unsafe fn withdraw_to_checked_address(
     };
     let core_script = CoreScript::new(checked_address.script_pubkey());
 
+    let signs_for_p2pqkh = mnemonic_resolver_handle.is_some();
+    let (input_selection, seed) = match mnemonic_resolver_handle {
+        None => (input_selection, None),
+        Some(resolver) => {
+            // Before the seed is read: a withdrawal that needs none, or is
+            // refused, leaves the host's keychain alone.
+            let asked = wallet.clone();
+            let (needed, input_selection) = block_on_worker(async move {
+                let needed = asked
+                    .withdrawal_needs_p2pqkh_seed(account_index, &input_selection)
+                    .await;
+                (needed, input_selection)
+            });
+            let seed = if unwrap_result_or_return!(needed) {
+                Some(unwrap_result_or_return!(resolve_seed_from_resolver(
+                    resolver,
+                    &wallet.wallet_id()
+                )))
+            } else {
+                None
+            };
+            (input_selection, seed)
+        }
+    };
+
     // Poll on a worker thread (8 MB stack): the withdraw future verifies
     // the execution proof, and GroveDB proof verification recurses past
     // the ~512 KB stacks of iOS dispatch / Swift-concurrency threads (see
@@ -281,6 +511,19 @@ unsafe fn withdraw_to_checked_address(
     let signer_addr = signer_address_handle as usize;
     let result = block_on_worker(async move {
         let address_signer: &VTableSigner = unsafe { &*(signer_addr as *const VTableSigner) };
+        if signs_for_p2pqkh {
+            return wallet
+                .withdraw_with_p2pqkh_seed(
+                    account_index,
+                    input_selection,
+                    core_script,
+                    core_fee_per_byte,
+                    fee,
+                    seed,
+                    address_signer,
+                )
+                .await;
+        }
         wallet
             .withdraw(
                 account_index,
@@ -426,6 +669,139 @@ pub unsafe extern "C" fn platform_address_wallet_preflight_withdrawal(
             .await
     });
 
+    write_withdrawal_preflight(result, out)
+}
+
+/// Preflight the withdrawal of everything
+/// [`platform_address_wallet_withdraw_to_address_with_mnemonic_resolver`]
+/// makes with `Auto`: [`platform_address_wallet_preflight_withdrawal`] with
+/// the account's P2PQKH addresses counted beside its P2PKH ones, and the fee
+/// of the inputs of both kinds.
+///
+/// No mnemonic is read: the wallet knows which P2PQKH addresses its seed signs
+/// for. `signer_address_handle` is the signer the withdrawal will be given. It
+/// is asked which P2PKH addresses it can sign for, since the withdrawal leaves
+/// the others out when the account has P2PQKH addresses, and signs nothing.
+///
+/// While the network is below protocol version 16 no P2PQKH address is
+/// counted, as none is withdrawn from. More P2PQKH inputs than one transition
+/// has room for (their witnesses are kilobytes each) are a "can't fund"
+/// outcome with the reason; withdraw an amount then.
+///
+/// Outcomes follow [`platform_address_wallet_preflight_withdrawal_amount`],
+/// the refusal from inside a wallet callback included.
+///
+/// # Safety
+/// - `signer_address_handle` must be a valid, non-destroyed
+///   `*mut SignerHandle` that outlives this call.
+/// - `out` must be a valid, non-null, writable `*mut WithdrawalPreflightFFI`.
+#[no_mangle]
+pub unsafe extern "C" fn platform_address_wallet_preflight_withdrawal_with_p2pqkh(
+    handle: Handle,
+    account_index: u32,
+    core_fee_per_byte: u32,
+    signer_address_handle: *mut SignerHandle,
+    out: *mut WithdrawalPreflightFFI,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out);
+    preflight_with_p2pqkh(
+        handle,
+        account_index,
+        None,
+        core_fee_per_byte,
+        signer_address_handle,
+        |result| write_withdrawal_preflight(result, out),
+    )
+}
+
+/// Preflight the withdrawal of exactly `amount` credits
+/// [`platform_address_wallet_withdraw_amount_to_address_with_mnemonic_resolver`]
+/// makes: [`platform_address_wallet_preflight_withdrawal_amount`] with the
+/// account's P2PQKH addresses counted, as on
+/// [`platform_address_wallet_preflight_withdrawal_with_p2pqkh`].
+///
+/// # Safety
+/// - `signer_address_handle` must be a valid, non-destroyed
+///   `*mut SignerHandle` that outlives this call.
+/// - `out` must be a valid, non-null, writable
+///   `*mut WithdrawalAmountPreflightFFI`.
+#[no_mangle]
+pub unsafe extern "C" fn platform_address_wallet_preflight_withdrawal_amount_with_p2pqkh(
+    handle: Handle,
+    account_index: u32,
+    amount: u64,
+    core_fee_per_byte: u32,
+    signer_address_handle: *mut SignerHandle,
+    out: *mut WithdrawalAmountPreflightFFI,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out);
+    preflight_with_p2pqkh(
+        handle,
+        account_index,
+        Some(amount),
+        core_fee_per_byte,
+        signer_address_handle,
+        |result| write_withdrawal_amount_preflight(result, out),
+    )
+}
+
+/// Body of the preflights that count P2PQKH addresses: plans the withdrawal of
+/// everything, or of `amount`, and hands the planner's answer to `write`. A
+/// call that could not be made, a panic included, is an error and writes
+/// nothing.
+///
+/// # Safety
+/// `signer_address_handle` must be null or a valid, non-destroyed
+/// `*mut SignerHandle` that outlives this call.
+unsafe fn preflight_with_p2pqkh(
+    handle: Handle,
+    account_index: u32,
+    amount: Option<u64>,
+    core_fee_per_byte: u32,
+    signer_address_handle: *mut SignerHandle,
+    write: impl FnOnce(Result<WithdrawalPlan, PlatformWalletError>) -> PlatformWalletFFIResult,
+) -> PlatformWalletFFIResult {
+    check_ptr!(signer_address_handle);
+
+    // As for the withdrawal: `block_on_worker` re-raises a worker's panic here.
+    catch_panic_to_code(
+        "platform address withdrawal preflight",
+        PlatformWalletFFIResultCode::ErrorWalletOperation,
+        None,
+        "Nothing was signed or sent; the preflight can be retried.",
+        || {
+            if let Err(result) = ensure_not_on_runtime("withdrawal preflight") {
+                return result;
+            }
+            let option = PLATFORM_ADDRESS_WALLET_STORAGE.with_item(handle, |wallet| wallet.clone());
+            let wallet = unwrap_option_or_return!(option);
+            // Worker thread for the same reason as the preflight above: the
+            // balance read verifies a GroveDB proof.
+            let signer_addr = signer_address_handle as usize;
+            write(block_on_worker(async move {
+                let address_signer: &VTableSigner =
+                    unsafe { &*(signer_addr as *const VTableSigner) };
+                wallet
+                    .preflight_withdrawal_with_held_p2pqkh(
+                        account_index,
+                        amount,
+                        core_fee_per_byte,
+                        address_signer,
+                    )
+                    .await
+            }))
+        },
+    )
+}
+
+/// Writes the planner's answer for a withdrawal of everything into `out`.
+///
+/// # Safety
+/// `out` must be valid and writable.
+unsafe fn write_withdrawal_preflight(
+    result: Result<WithdrawalPlan, PlatformWalletError>,
+    out: *mut WithdrawalPreflightFFI,
+) -> PlatformWalletFFIResult {
     match result {
         Ok(plan) => {
             *out = WithdrawalPreflightFFI {
@@ -512,6 +888,17 @@ pub unsafe extern "C" fn platform_address_wallet_preflight_withdrawal_amount(
             .await
     });
 
+    write_withdrawal_amount_preflight(result, out)
+}
+
+/// Writes the planner's answer for a requested amount into `out`.
+///
+/// # Safety
+/// `out` must be valid and writable.
+unsafe fn write_withdrawal_amount_preflight(
+    result: Result<WithdrawalPlan, PlatformWalletError>,
+    out: *mut WithdrawalAmountPreflightFFI,
+) -> PlatformWalletFFIResult {
     match withdrawal_amount_preflight(result) {
         Ok((preflight, reason)) => {
             *out = preflight;
@@ -565,6 +952,9 @@ fn withdrawal_amount_preflight(
         },
     }
 }
+
+#[cfg(test)]
+mod p2pqkh_tests;
 
 #[cfg(test)]
 mod tests {

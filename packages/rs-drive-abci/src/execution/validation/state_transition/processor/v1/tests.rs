@@ -8,6 +8,8 @@
 //! after it. Processing a block's transitions writes no epoch record, so the state root covers
 //! every write the transitions make and nothing that holds the protocol version number.
 
+pub(in crate::execution::validation::state_transition) mod archive_settlement;
+
 use super::execute_state_transition;
 use crate::config::{PlatformConfig, PlatformTestConfig};
 use crate::execution::check_tx::CheckTxLevel;
@@ -79,6 +81,7 @@ use dpp::voting::vote_choices::resource_vote_choice::ResourceVoteChoice;
 use dpp::withdrawal::Pooling;
 use drive::util::test_helpers::setup_contract;
 use platform_version::version::mocks::v7_test::{TEST_PLATFORM_V7, TEST_PROTOCOL_VERSION_7};
+use platform_version::version::mocks::{v10_test::TEST_PLATFORM_V10, v9_test::TEST_PLATFORM_V9};
 use rand::prelude::StdRng;
 use rand::SeedableRng;
 use simple_signer::signer::SimpleSigner;
@@ -196,6 +199,44 @@ impl Twins {
         twins
     }
 
+    /// Repeat the differential on the same pre-block state with byte fees enabled.
+    /// Neither transaction commits, so later fixtures still see the fee-off chain.
+    fn compare_archive_settlement(&self, raw: &[Vec<u8>]) {
+        let run = |p: &TempPlatform<MockCoreRPCLike>, pv: &PlatformVersion| {
+            let state = state_at(p, pv.protocol_version);
+            let mut checks = Vec::new();
+            for tx in raw {
+                for level in [CheckTxLevel::FirstTimeCheck, CheckTxLevel::Recheck] {
+                    checks.push(check_tx(p, &state, tx, level, pv));
+                }
+            }
+            let tx = p.drive.grove.start_transaction();
+            let result = p
+                .platform
+                .process_raw_state_transitions(
+                    raw,
+                    &state,
+                    &BlockInfo::default(),
+                    &tx,
+                    pv,
+                    false,
+                    None,
+                )
+                .unwrap();
+            let root = p
+                .drive
+                .grove
+                .root_hash(Some(&tx), &pv.drive.grove_version)
+                .value
+                .unwrap();
+            (checks, format!("{result:?}"), root)
+        };
+        assert_eq!(
+            run(&self.latest, &TEST_PLATFORM_V9),
+            run(&self.split, &TEST_PLATFORM_V10)
+        );
+    }
+
     fn assert_alike(&self) {
         assert_eq!(
             state_root(&self.latest),
@@ -231,6 +272,7 @@ impl Twins {
                     .expect("expected to serialize")
             })
             .collect::<Vec<_>>();
+        self.compare_archive_settlement(&raw_transitions);
         let latest_version = PlatformVersion::latest();
         let latest_state = state_at(&self.latest, latest_version.protocol_version);
         let split_state = state_at(&self.split, TEST_PROTOCOL_VERSION_7);
@@ -522,7 +564,7 @@ async fn should_process_identity_signed_transitions_alike_under_both_generations
 }
 
 /// The note contract, owned by `owner_id`, written to the state
-fn note_contract(
+pub(in crate::execution::validation::state_transition) fn note_contract(
     platform: &mut TempPlatform<MockCoreRPCLike>,
     owner_id: Identifier,
 ) -> DataContract {
@@ -538,7 +580,7 @@ fn note_contract(
 }
 
 /// A create of a contract owned by `owner`, at identity nonce 1, signed with `key`
-async fn contract_create(
+pub(in crate::execution::validation::state_transition) async fn contract_create(
     owner: &Identity,
     key: &IdentityPublicKey,
     signer: &SimpleSigner,
@@ -569,7 +611,7 @@ async fn contract_create(
 }
 
 /// A create of a random note of `owner_id`, signed with `key`
-async fn note_create(
+pub(in crate::execution::validation::state_transition) async fn note_create(
     note_contract: &DataContract,
     owner_id: Identifier,
     key: &IdentityPublicKey,
@@ -812,8 +854,15 @@ pub(in crate::execution::validation::state_transition) async fn identity_create(
     seed: u64,
     key_type: KeyType,
 ) -> StateTransition {
+    identity_create_with_lock(seed, key_type, asset_lock(seed)).await
+}
+
+async fn identity_create_with_lock(
+    seed: u64,
+    key_type: KeyType,
+    (proof, private_key): (dpp::prelude::AssetLockProof, Vec<u8>),
+) -> StateTransition {
     let platform_version = PlatformVersion::latest();
-    let (proof, private_key) = asset_lock(seed);
     let mut rng = StdRng::seed_from_u64(seed + 1);
     let mut signer = SimpleSigner::default();
     let mut public_keys = BTreeMap::new();
@@ -1078,7 +1127,7 @@ async fn should_refuse_a_witness_of_another_transition() {
         execute_state_transition(
             &platform_ref,
             &BlockInfo::default(),
-            &ExecutionInput::from_legacy_form(transition, &TEST_PLATFORM_V7)
+            &ExecutionInput::from_legacy_form(transition, 0, &TEST_PLATFORM_V7)
                 .expect("expected the execution input"),
             authorization,
             None,

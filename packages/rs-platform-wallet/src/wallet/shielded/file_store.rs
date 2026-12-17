@@ -222,16 +222,11 @@ impl FileBackedShieldedStore {
                 .map_err(|e| FileShieldedStoreError::Storage(format!("begin redrive: {e}")))?;
             let nullifier_blob: Vec<u8> = redrive.nullifiers.iter().flatten().copied().collect();
             let spend_context = match redrive.spend_context {
-                Some(context) => Some(
-                    context
-                        .to_bytes()
-                        .ok_or_else(|| {
-                            FileShieldedStoreError::Storage(
-                                "the spend's protocol context has no stored form".to_string(),
-                            )
-                        })?
-                        .to_vec(),
-                ),
+                Some(context) => Some(context.to_bytes().ok_or_else(|| {
+                    FileShieldedStoreError::Storage(
+                        "the spend's protocol context has no stored form".to_string(),
+                    )
+                })?),
                 None => None,
             };
             tx.execute(
@@ -1129,6 +1124,15 @@ impl ShieldedStore for FileBackedShieldedStore {
             .map_err(|e| FileShieldedStoreError::Storage(format!("pending_conn mutex: {e}")))?;
         super::token_pool::raise_sweep_height(&conn, height)
             .map(|_| ())
+            .map_err(|e| FileShieldedStoreError::Storage(e.to_string()))
+    }
+
+    fn spend_scan_height(&self) -> Result<u64, Self::Error> {
+        let conn = self
+            .pending_conn
+            .lock()
+            .map_err(|e| FileShieldedStoreError::Storage(format!("pending_conn mutex: {e}")))?;
+        super::token_pool::sweep_height(&conn)
             .map_err(|e| FileShieldedStoreError::Storage(e.to_string()))
     }
 

@@ -362,13 +362,7 @@ impl Fixture {
         else {
             panic!("expected batch")
         };
-        assert_eq!(
-            result.batch_cells,
-            vec![StateCell {
-                key: StateKey::IdentityCreditBalance { identity_id: OWNER },
-                state: CellState::Value(StateValue::Credits(1234))
-            }]
-        );
+        assert!(result.batch_cells.is_empty());
         let StateTransition::Batch(BatchTransition::V1(batch)) = st else {
             unreachable!()
         };
@@ -517,10 +511,7 @@ fn should_prove_the_final_state_of_every_item_in_wire_order() {
     let max = widest(&f, 16);
     assert!(batch(max.clone()).serialize_to_bytes().unwrap().len() <= 65535);
     let wide = f.snapshot(max);
-    assert_eq!(
-        wide.items.iter().map(|i| i.cells.len()).sum::<usize>() + wide.batch_cells.len(),
-        46
-    );
+    assert_eq!(wide.items.iter().map(|i| i.cells.len()).sum::<usize>(), 45);
     let frozen = f.snapshot(vec![f.item("freeze", 1), f.item("unfreeze", 1)]);
     assert_eq!(frozen.items[0].cells, frozen.items[1].cells);
     let token_id = f.contract.token_id(0).unwrap();
@@ -1194,11 +1185,7 @@ fn should_refuse_multi_item_proof_and_verify_when_cap_is_one() {
     assert_eq!(version.system_limits.max_transitions_in_documents_batch, 1);
     refused(&f, &st, version);
     let mut disabled = f.version.clone();
-    disabled
-        .drive
-        .methods
-        .prove
-        .prove_multi_item_batch_state_transition = None;
+    disabled.drive.methods.prove.prove_batch_state_transition = None;
     refused(&f, &st, &disabled);
     let shipped = PlatformVersion::get(15).unwrap();
     assert!(f
@@ -1284,6 +1271,7 @@ fn should_verify_single_item_proofs_exactly_as_unmodified_generation_2() {
             Drive::proof_document_history_layout(producer).unwrap(),
             Drive::producer_registers_contracts_from_definitions(producer).unwrap(),
             true,
+            written_document_as_stored,
             &f.version,
         )
         .unwrap();

@@ -47,9 +47,11 @@ mod new_identity_keys;
 #[cfg(feature = "shielded")]
 pub(crate) use new_identity_keys::seed_verified_key_ids;
 pub use new_identity_keys::{
-    classical_new_identity_keys, new_identity_funding_minimum, new_identity_funding_minimum_now,
-    new_identity_keys, new_identity_keys_now, IdentityKeySeedResolver, NewIdentityKey,
-    NewIdentityKeys, PersistedNewIdentityKey, CLASSICAL_NEW_IDENTITY_KEY_COUNT,
+    classical_new_identity_keys, key_exchange_key, key_exchange_signing_key,
+    new_identity_funding_minimum, new_identity_funding_minimum_now, new_identity_keys,
+    new_identity_keys_now, new_identity_takes_classical_dashpay_keys, IdentityKeySeedResolver,
+    KeyExchangeKeySlot, NewIdentityKey, NewIdentityKeys, PersistedNewIdentityKey,
+    CLASSICAL_NEW_IDENTITY_KEY_COUNT,
 };
 mod register_from_addresses;
 pub use register_from_addresses::IdentityFundingInputs;
@@ -58,6 +60,7 @@ pub(crate) use register_from_addresses::{
     NoStoredKeyAddressSigner,
 };
 mod registration;
+pub use crate::wallet::asset_lock::min_top_up_duffs;
 mod state_transition_summary;
 mod top_up;
 mod top_up_from_addresses;
@@ -90,6 +93,28 @@ pub use invitation::{
     Invitation, InvitationClaimStatus, MAX_INVITATION_DUFFS, MAX_INVITATION_TTL_SECS,
     MIN_INVITATION_DUFFS,
 };
+// Private key exchanges: found in the key exchange contract's buckets, kept, and opened in
+// the signer.
+mod key_exchanges;
+pub use key_exchanges::{
+    KeyExchangeCryptoProvider, KeyExchangeDecapsulation, KeyExchangeSent, KeyExchangeSyncReport,
+    KeyExchangeWrappingKey,
+};
+// Writing one: everything up to the sealed entry, which `PlatformWallet` pays for.
+mod key_exchange_send;
+pub use key_exchange_send::{
+    KeyExchangeSendOutcome, KeyExchangeSignature, KeyExchangeWriterCryptoProvider,
+    KEY_EXCHANGE_SEND_MAX_PROOF_AGE_MS,
+};
+#[cfg(feature = "shielded")]
+pub(crate) use key_exchange_send::{KeyExchangeToSend, KeyExchangeWriteSource};
+#[cfg(feature = "shielded")]
+pub(crate) use key_exchanges::KeyExchangeSource;
+// The wrap of a key exchange's secret the wallet keeps.
+mod key_exchange_wrap;
+// DashPay's private contact requests through a key exchange, read under the kept exchanges.
+mod private_contact_requests_v2;
+pub use private_contact_requests_v2::PrivateContactRequestV2SyncReport;
 mod payment_handler;
 #[cfg(test)]
 pub(crate) use payment_handler::run_dashpay_payment_hooks;

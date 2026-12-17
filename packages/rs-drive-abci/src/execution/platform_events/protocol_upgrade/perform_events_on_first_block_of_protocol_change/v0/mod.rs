@@ -1077,6 +1077,9 @@ where
         self.drive
             .insert_address_public_keys_tree(Some(transaction), platform_version)?;
 
+        self.drive
+            .insert_archive_fee_pool(Some(transaction), platform_version)?;
+
         // Contracts stored as typed definitions (v16 note 6): from this version a contract
         // registered or updated is stored as its definitions alone, and this rewrites every
         // contract already in state, each revision of a contract keeping its history
@@ -1103,6 +1106,7 @@ mod tests {
     use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
     use dpp::version::PlatformVersion;
     use drive::drive::credit_pools::epochs::epochs_root_tree_key_constants::KEY_LIFETIME_STORAGE_FEE_POOLS;
+    use drive::drive::credit_pools::epochs::operations_factory::EpochOperations;
     use drive::drive::credit_pools::pools_path;
     use drive::drive::document::expiration::paths::DOCUMENTS_EXPIRATIONS_KEY;
     use drive::drive::identity::withdrawals::paths::{
@@ -1116,6 +1120,8 @@ mod tests {
     use drive::drive::tokens::paths::TOKEN_SHIELDED_POOLS_KEY;
     use drive::grovedb::operations::proof::{GroveDBProof, ProofBytes};
     use drive::grovedb::{PathQuery, Query};
+    use drive::util::batch::grovedb_op_batch::GroveDbOpBatchV0Methods;
+    use drive::util::batch::GroveDbOpBatch;
     use drive::util::grove_operations::DirectQueryType;
 
     /// The hash the root tree `root` authenticates to in committed state: the value hash of
@@ -3823,6 +3829,84 @@ mod tests {
             "the trees of the decision proposals contract differ between a chain born at \
              version 15 and one upgraded to it:\n{}",
             diffs.join("\n"),
+        );
+    }
+
+    #[test]
+    fn should_build_the_same_pools_at_genesis_and_on_transition_to_version_16() {
+        let version = PlatformVersion::latest();
+        let genesis = |protocol_version| {
+            TestPlatformBuilder::new()
+                .with_initial_protocol_version(protocol_version)
+                .build_with_mock_rpc()
+                .with_no_core_masternodes()
+                .set_genesis_state()
+        };
+        let fresh = genesis(version.protocol_version);
+        let upgraded = genesis(15);
+        let root = RootTree::Pools as u8;
+        assert_eq!(
+            fresh
+                .drive
+                .get_archive_fees_from_distribution_pool(None, version)
+                .unwrap(),
+            0
+        );
+        assert!(upgraded
+            .drive
+            .get_archive_fees_from_distribution_pool(None, version)
+            .is_err());
+        // Genesis records its own protocol version under [Pools, epoch 0, v].
+        // Give the fresh fixture the same history without touching the upgrade result.
+        let epoch = Epoch::new(0).unwrap();
+        assert_eq!(
+            fresh
+                .drive
+                .get_epoch_protocol_version(&epoch, None, version)
+                .unwrap(),
+            version.protocol_version
+        );
+        fresh
+            .drive
+            .grove_apply_batch(
+                GroveDbOpBatch::from_operations(vec![epoch.update_protocol_version_operation(15)]),
+                false,
+                None,
+                &version.drive,
+            )
+            .unwrap();
+        assert_ne!(
+            committed_subtree_hash(&fresh, root, version),
+            committed_subtree_hash(&upgraded, root, version),
+        );
+
+        let transaction = upgraded.drive.grove.start_transaction();
+        upgraded
+            .transition_to_version_16(&BlockInfo::default(), &transaction, version)
+            .expect("expected the protocol upgrade to succeed");
+        upgraded
+            .drive
+            .grove
+            .commit_transaction(transaction)
+            .value
+            .expect("expected to commit the upgrade");
+        assert_eq!(
+            upgraded
+                .drive
+                .get_archive_fees_from_distribution_pool(None, version)
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            upgraded
+                .drive
+                .get_epoch_protocol_version(&epoch, None, version)
+                .unwrap(),
+            15
+        );
+        assert_eq!(
+            committed_subtree_hash(&fresh, root, version),
+            committed_subtree_hash(&upgraded, root, version),
         );
     }
 

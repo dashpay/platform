@@ -25,10 +25,18 @@ inputs:
   platform:
     description: Platform to build for. i.e linux/amd64 or linux/arm64
     required: true
-  dockerhub_username:
-    description: User name to use when pushing images to Docker Hub
-  dockerhub_token:
-    description: Docker Hub token to use
+  dockerhub_oidc_connection_id:
+    description: |
+      ID of the Docker Hub OIDC connection to sign in with. Not a secret.
+      Leave empty to skip the Docker Hub sign-in (images pushed elsewhere).
+      The calling job needs `id-token: write` and the environment that the
+      connection's rule on Docker Hub names.
+  dockerhub_organization:
+    description: Docker Hub organization that owns the OIDC connection
+    default: dashpay
+  dockerhub_oidc_expire_in:
+    description: Lifetime of the Docker Hub token in seconds (300 to 21600)
+    default: "3600"
   cargo_profile:
     description: Cargo build profile, i.e release or dev
     default: dev
@@ -64,12 +72,18 @@ outputs:
 runs:
   using: composite
   steps:
+    # No Docker credential is stored: Docker Hub checks the job's GitHub identity
+    # and issues a token for this run. OIDC needs docker/login-action v4.5.0 or
+    # later. The token is issued here and the image is pushed at the end of the
+    # build, so it has to outlive the build.
     - name: Login to DockerHub
-      uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+      uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
       with:
-        username: ${{ inputs.dockerhub_username }}
-        password: ${{ inputs.dockerhub_token }}
-      if: ${{ inputs.dockerhub_token != '' }}
+        username: ${{ inputs.dockerhub_organization }}
+      env:
+        DOCKERHUB_OIDC_CONNECTIONID: ${{ inputs.dockerhub_oidc_connection_id }}
+        DOCKERHUB_OIDC_EXPIREIN: ${{ inputs.dockerhub_oidc_expire_in }}
+      if: ${{ inputs.dockerhub_oidc_connection_id != '' }}
 
     - name: Set up Docker BuildX
       id: buildx

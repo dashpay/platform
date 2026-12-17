@@ -1168,6 +1168,115 @@ class DashSdkErrorTest {
         }
     }
 
+    /**
+     * A new identity's registration carrying the classical DashPay pair on a
+     * network with key exchanges has its own code (105), with the key ids and
+     * the network's version decoded from Rust's JSON detail. Not sent and not
+     * retryable as it is, both Rust's. A detail that does not decode keeps the
+     * code in Generic.
+     */
+    @Test
+    fun shouldReportANewIdentityCarryingTheClassicalDashPayPairWithItsKeyIds() {
+        val native = DashSDKException(
+            DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 105,
+            """{"keyIds":[4,5],"networkVersion":16}""",
+            0,
+            0,
+            NOT_SENT,
+            false,
+        )
+        val mapped = DashSdkError.fromNative(native)
+        assertTrue("$mapped", mapped is DashSdkError.PlatformWallet.NewIdentityClassicalDashPayKeys)
+        mapped as DashSdkError.PlatformWallet.NewIdentityClassicalDashPayKeys
+        assertEquals(listOf(4L, 5L), mapped.keyIds)
+        assertEquals(16L, mapped.networkVersion)
+        assertEquals(PaymentDelivery.NOT_SENT, mapped.delivery)
+        assertFalse("register without the pair, not a retry", mapped.isRetryable)
+        assertSame(native, mapped.native)
+        // The type does not claim what was paid: Rust's class does.
+        assertFalse(mapped.message!!.contains("nothing was sent"))
+
+        // The resume of a funded lock refused for the pair keeps the lock: the
+        // typed error carries Rust's LOCK_HELD class and the lock.
+        val held = DashSdkError.fromNative(
+            DashSDKException(
+                DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 105,
+                """{"keyIds":[4,5],"networkVersion":16}""",
+                0,
+                0,
+                LOCK_HELD,
+                false,
+                heldOutPoint,
+            ),
+        )
+        assertTrue("$held", held is DashSdkError.PlatformWallet.NewIdentityClassicalDashPayKeys)
+        assertEquals(PaymentDelivery.LOCK_HELD, held.delivery)
+        assertFalse(held.isRetryable)
+        assertArrayEquals(ByteArray(32) { 7 }, held.heldAssetLock!!.txid)
+
+        // The largest u32 key id decodes exactly.
+        val large = DashSdkError.fromNative(
+            DashSDKException(
+                DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 105,
+                """{"keyIds":[4294967295],"networkVersion":4294967295}""",
+            ),
+        )
+        large as DashSdkError.PlatformWallet.NewIdentityClassicalDashPayKeys
+        assertEquals(listOf(4_294_967_295L), large.keyIds)
+
+        for (detail in listOf(
+            "not-json",
+            """{"keyIds":[4,5]}""",
+            """{"keyIds":[-1],"networkVersion":16}""",
+            """{"keyIds":[4294967296],"networkVersion":16}""",
+            """{"keyIds":["4"],"networkVersion":16}""",
+            """{"keyIds":4,"networkVersion":16}""",
+        )) {
+            val unread = DashSdkError.fromNative(
+                DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 105, detail),
+            )
+            assertTrue(detail, unread is DashSdkError.PlatformWallet.Generic)
+            assertEquals(105, (unread as DashSdkError.PlatformWallet.Generic).nativeCode)
+        }
+    }
+
+    /**
+     * An identity update adding a key the identity already holds has its own
+     * code (106), with the identity and the key ids decoded from Rust's JSON
+     * detail. Not sent and not retryable as it is.
+     */
+    @Test
+    fun shouldReportAnIdentityUpdateAddingKeysAlreadyHeldWithTheKeyIds() {
+        val identityId = "8ZqEXnsrfpQwXu7Rn7x3E9QKtSqBGAmZNAGdS7DmqQGj"
+        val native = DashSDKException(
+            DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 106,
+            """{"identityId":"$identityId","keyIds":[3]}""",
+            0,
+            0,
+            NOT_SENT,
+            false,
+        )
+        val mapped = DashSdkError.fromNative(native)
+        assertTrue("$mapped", mapped is DashSdkError.PlatformWallet.IdentityUpdateKeysAlreadyHeld)
+        mapped as DashSdkError.PlatformWallet.IdentityUpdateKeysAlreadyHeld
+        assertEquals(identityId, mapped.identityId)
+        assertEquals(listOf(3L), mapped.keyIds)
+        assertEquals(PaymentDelivery.NOT_SENT, mapped.delivery)
+        assertFalse("plan the keys again, not a retry", mapped.isRetryable)
+
+        for (detail in listOf(
+            "not-json",
+            """{"keyIds":[3]}""",
+            """{"identityId":7,"keyIds":[3]}""",
+        )) {
+            val unread = DashSdkError.fromNative(
+                DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 106, detail),
+            )
+            assertTrue(detail, unread is DashSdkError.PlatformWallet.Generic)
+            assertEquals(106, (unread as DashSdkError.PlatformWallet.Generic).nativeCode)
+        }
+    }
+
     @Test
     fun shouldHaveNoConsensusErrorForAnSdkFailureThatWasNotARejection() {
         val plain = DashSdkError.fromNative(

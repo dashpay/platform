@@ -1381,7 +1381,9 @@ public class Addresses: @unchecked Sendable {
     ///   - output: Optional output address with amount (for change)
     ///   - identityPrivateKey: Private key for the identity (32 bytes) - used to create signer
     /// - Returns: Tuple of (created identity handle, updated address infos)
-    /// - Throws: SDKError if the operation fails
+    /// - Throws: SDKError if the operation fails;
+    ///   `SDKError.identityCreateKeysRefused` when the identity's keys are
+    ///   refused before anything is signed or sent (nothing was paid)
     /// - Note: The returned identity handle must be freed using dash_sdk_identity_destroy
     @MainActor
     public func createIdentityFromAddresses(
