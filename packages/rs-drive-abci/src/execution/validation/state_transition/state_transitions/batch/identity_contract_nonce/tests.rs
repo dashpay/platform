@@ -135,7 +135,7 @@ fn should_check_batch_order_with_and_without_the_execution_digest_map() {
         false,
         &[2, 1],
     );
-    let input = ExecutionInput::from_legacy_form(&batch.clone().into(), &version).unwrap();
+    let input = ExecutionInput::from_legacy_form(&batch.clone().into(), 0, &version).unwrap();
     let StateTransition::Batch(content) = input.state_transition() else {
         panic!("expected batch content")
     };
@@ -192,7 +192,7 @@ fn should_use_the_wire_index_for_a_group_mint_after_a_document() {
         .transitions
         .push(TokenTransition::MintToPool(mint.into()).into());
     let batch = BatchTransition::V1(batch);
-    let input = ExecutionInput::from_legacy_form(&batch.clone().into(), &version).unwrap();
+    let input = ExecutionInput::from_legacy_form(&batch.clone().into(), 0, &version).unwrap();
     let StateTransition::Batch(content) = input.state_transition() else {
         panic!("expected batch content")
     };
