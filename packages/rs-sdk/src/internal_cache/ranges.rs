@@ -1,6 +1,6 @@
 //! Reservations survive expiry and LRU eviction. Reuse requires proof that
 //! the batch cannot execute again and that each returned nonce is still usable.
-use super::persisted::UnreadSource;
+use super::persisted::{RestoredSources, UnreadSource};
 use super::{IdentityContractPair, NonceCache, IDENTITY_NONCE_VALUE_FILTER};
 use crate::platform::transition::outcome::batch_nonce_taken;
 use crate::platform::Fetch;
@@ -10,7 +10,7 @@ use dpp::prelude::Identifier;
 use drive_proof_verifier::types::IdentityContractNonceFetcher;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 #[derive(Clone, Copy, Default)]
 struct ProvedWindow {
@@ -71,8 +71,10 @@ impl Window {
 
 /// The reservation windows, and the pinned batches already settled on each window: a
 /// settlement returns a batch's nonces once, so settling it again, or pinning it again from a
-/// record not yet removed, returns and holds nothing. Lock order: the singleton entries, then
-/// windows, then settled or the registered persisted-batch sources.
+/// record not yet removed, returns and holds nothing. Lock order: the persisted-batch reading
+/// lock, then the singleton entries, then windows, then settled or the registered
+/// persisted-batch sources. No lock is taken under the last two, and no std lock is held
+/// across an await.
 #[derive(Default)]
 pub(super) struct Reservations(
     Mutex<BTreeMap<IdentityContractPair, Window>>,
@@ -431,17 +433,39 @@ impl Sdk {
     }
 }
 
+/// What an identity-contract nonce is handed out under, after the singleton entries: the
+/// reservation windows, which pins are written under, and the registered persisted-batch
+/// sources, every one of them read. Held until the nonce is handed out, so a source registered
+/// meanwhile waits until it is, and one registered before is read first.
+pub(super) struct AllocationLocks<'a> {
+    windows: MutexGuard<'a, BTreeMap<IdentityContractPair, Window>>,
+    _sources: RestoredSources<'a>,
+}
+
 impl NonceCache {
+    /// The locks to hand an identity-contract nonce out under, taken in order. Refused,
+    /// holding nothing, while a registered source of persisted batches is unread
+    /// ([`Self::lock_restored_persisted_sources`]): its batches may hold the nonce about to be
+    /// handed out.
+    fn allocation_locks(&self) -> Result<AllocationLocks<'_>, UnreadSource> {
+        let windows = self.reservations.0.lock().unwrap();
+        let sources = self.lock_restored_persisted_sources().ok_or(UnreadSource)?;
+        Ok(AllocationLocks {
+            windows,
+            _sources: sources,
+        })
+    }
+
     /// The highest nonce the reservations of `key` hold, which a single nonce handed out must
-    /// exceed, read under the lock pins are written under. Refused while a registered source
-    /// of persisted batches is unread ([`Self::has_unread_persisted_sources`]): its batches
-    /// may hold the nonce about to be handed out.
-    pub(super) fn reservation_floor(&self, key: IdentityContractPair) -> Result<u64, UnreadSource> {
-        let reservations = self.reservations.0.lock().unwrap();
-        if self.has_unread_persisted_sources() {
-            return Err(UnreadSource);
-        }
-        Ok(reservations.get(&key).map_or(0, |window| window.highest))
+    /// exceed, with the locks to hold until that nonce is handed out
+    /// ([`Self::allocation_locks`]).
+    pub(super) fn reservation_floor(
+        &self,
+        key: IdentityContractPair,
+    ) -> Result<(u64, AllocationLocks<'_>), UnreadSource> {
+        let locks = self.allocation_locks()?;
+        let floor = locks.windows.get(&key).map_or(0, |window| window.highest);
+        Ok((floor, locks))
     }
 
     pub(crate) async fn reserve_range(
@@ -453,19 +477,20 @@ impl NonceCache {
         if count == 0 {
             return Err(Error::InvalidRequest("empty nonce range".into()));
         }
-        let (proof, entries, mut reservations) = loop {
+        let (proof, entries, mut locks) = loop {
             self.restore_persisted_batches().await?;
             let proof = read_window(sdk, key).await?;
             // No network or signer calls under either lock. Singleton allocations
             // take the LRU lock first as well, including after a cache miss.
             let entries = self.contract_nonces.lock().await;
-            let reservations = self.reservations.0.lock().unwrap();
             // A source registered since the restore may hold some of the nonces about to be
-            // reserved: read it, and start again.
-            if !self.has_unread_persisted_sources() {
-                break (proof, entries, reservations);
+            // reserved: read it, and start again. One registered from here on waits until the
+            // range is reserved.
+            if let Ok(locks) = self.allocation_locks() {
+                break (proof, entries, locks);
             }
         };
+        let reservations = &mut locks.windows;
         let window = reservations.entry(key).or_default();
         window.update(key, proof);
         let stored = window.proof.stored;

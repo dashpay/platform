@@ -533,7 +533,7 @@ impl NonceCache {
             bump_first,
             settings,
             default_stale_time_s,
-            || Ok::<_, Infallible>(0),
+            || Ok::<_, Infallible>((0, ())),
             fetch_from_platform,
         )
         .await
@@ -541,15 +541,16 @@ impl NonceCache {
     }
 
     // Read the reservation floor while holding the same lock as a range allocation.
-    // A stale refresh or LRU eviction must never reopen a pending batch. A floor that
+    // A stale refresh or LRU eviction must never reopen a pending batch. The floor comes
+    // with what it holds, kept until the nonce above it is in the entry. A floor that
     // cannot be read yet changes nothing, and its refusal is returned in `Ok`.
-    async fn get_or_fetch_above<K: Hash + Eq + Copy + Debug, F, Fut, E>(
+    async fn get_or_fetch_above<K: Hash + Eq + Copy + Debug, F, Fut, E, G>(
         cache: &Mutex<LruCache<K, NonceCacheEntry>>,
         key: K,
         bump_first: bool,
         settings: &PutSettings,
         default_stale_time_s: u64,
-        floor: impl Fn() -> Result<u64, E>,
+        floor: impl Fn() -> Result<(u64, G), E>,
         fetch_from_platform: F,
     ) -> Result<Result<(IdentityNonce, Option<NonceReservation>), E>, Error>
     where
@@ -576,7 +577,7 @@ impl NonceCache {
                 if !stale_by_time && !drifted {
                     // Fresh hit — serve from cache, mutate in place.
                     if bump_first {
-                        let floor = match floor() {
+                        let (floor, held) = match floor() {
                             Ok(floor) => floor,
                             Err(refused) => return Ok(Err(refused)),
                         };
@@ -591,6 +592,7 @@ impl NonceCache {
                         // Inside the window, as `drifted` is false.
                         entry.last_reservation = Some(Instant::now());
                         // Do NOT update last_fetch_timestamp on cache-only bumps
+                        drop(held);
                         return Ok(Ok((insert_nonce, Some(reservation))));
                     } else {
                         return Ok(Ok((entry.current_nonce, None)));
@@ -655,14 +657,14 @@ impl NonceCache {
             // Nothing handed out yet.
             None => (platform_nonce, platform_nonce, None),
         };
-        let insert_nonce = if bump_first {
-            let floor = match floor() {
+        let (insert_nonce, held) = if bump_first {
+            let (floor, held) = match floor() {
                 Ok(floor) => floor,
                 Err(refused) => return Ok(Err(refused)),
             };
-            bump_nonce(base_nonce.max(floor))?
+            (bump_nonce(base_nonce.max(floor))?, Some(held))
         } else {
-            base_nonce
+            (base_nonce, None)
         };
         let reservation = bump_first.then(|| NonceReservation {
             nonce: insert_nonce,
@@ -689,6 +691,7 @@ impl NonceCache {
                 releasable: reservation.map_or(0, |reservation| reservation.id),
             },
         );
+        drop(held);
         Ok(Ok((insert_nonce, reservation)))
     }
 }
