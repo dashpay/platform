@@ -21,9 +21,9 @@ struct ProvedWindow {
 #[derive(Default)]
 struct Window {
     active_leases: usize,
-    /// Batches signed earlier, by intent id, whose ranges this window holds without a lease:
-    /// a batch restored from storage that may still execute.
-    pinned: BTreeSet<[u8; 32]>,
+    /// Batches signed earlier, by intent id, with the range of this window each holds
+    /// without a lease: a batch restored from storage that may still execute.
+    pinned: BTreeMap<[u8; 32], RangeInclusive<u64>>,
     highest: u64,
     reusable: BTreeSet<u64>,
     proof: ProvedWindow,
@@ -68,8 +68,14 @@ impl Window {
     }
 }
 
+/// The reservation windows, and the pinned batches already settled on each window: a
+/// settlement returns a batch's nonces once, so settling it again, or pinning it again from a
+/// record not yet removed, returns and holds nothing. Lock order: windows, then settled.
 #[derive(Default)]
-pub(super) struct Reservations(Mutex<BTreeMap<IdentityContractPair, Window>>);
+pub(super) struct Reservations(
+    Mutex<BTreeMap<IdentityContractPair, Window>>,
+    Mutex<BTreeSet<([u8; 32], IdentityContractPair)>>,
+);
 
 impl Reservations {
     pub(super) fn highest(&self, key: IdentityContractPair) -> u64 {
@@ -225,7 +231,8 @@ pub enum PersistedBatchNonceResolution {
 impl NonceCache {
     /// Hold `ranges` for the batch `intent_id` of `identity_id` without a lease, so neither
     /// allocator hands out any of their nonces: a batch restored from storage may still
-    /// execute. Pinning the same batch again changes nothing.
+    /// execute. Pinning the same batch again changes nothing, and a range this SDK already
+    /// settled for the batch is not held again.
     pub(crate) fn pin_persisted_batch(
         &self,
         intent_id: [u8; 32],
@@ -233,13 +240,17 @@ impl NonceCache {
         ranges: &BTreeMap<Identifier, RangeInclusive<u64>>,
     ) {
         let mut reservations = self.reservations.0.lock().unwrap();
+        let settled = self.reservations.1.lock().unwrap();
         for (contract_id, range) in ranges {
             let key = IdentityContractPair {
                 identity_id,
                 contract_id: *contract_id,
             };
+            if settled.contains(&(intent_id, key)) {
+                continue;
+            }
             let window = reservations.entry(key).or_default();
-            window.pinned.insert(intent_id);
+            window.pinned.insert(intent_id, range.clone());
             window.highest = window.highest.max(*range.end());
             for nonce in range.clone() {
                 window.reusable.remove(&nonce);
@@ -247,8 +258,9 @@ impl NonceCache {
         }
     }
 
-    /// Stop holding the ranges of `intent_id` on `contracts`, returning no nonce: the
-    /// batch's own reconciliation decides what is usable again.
+    /// Stop holding the ranges of `intent_id` on `contracts`, returning no nonce, and record
+    /// them settled: the batch's own reconciliation decided what is usable again, so they are
+    /// not held again.
     pub(crate) fn unpin_persisted_batch(
         &self,
         intent_id: [u8; 32],
@@ -256,11 +268,13 @@ impl NonceCache {
         contracts: impl IntoIterator<Item = Identifier>,
     ) {
         let mut reservations = self.reservations.0.lock().unwrap();
+        let mut settled = self.reservations.1.lock().unwrap();
         for contract_id in contracts {
             let key = IdentityContractPair {
                 identity_id,
                 contract_id,
             };
+            settled.insert((intent_id, key));
             if let Some(window) = reservations.get_mut(&key) {
                 window.pinned.remove(&intent_id);
                 if window.idle() {
@@ -274,7 +288,9 @@ impl NonceCache {
     /// height and result code of an attempt, when one is proved included. Without it, the
     /// first nonce of `first_contract` is read: while it is usable nothing changes. A paid
     /// refusal or a consumed first nonce returns the proved usable nonces after the first
-    /// one, read at or above that height, and unpins the batch.
+    /// one, read at or above that height, and unpins the batch. Each range is settled once:
+    /// one already settled is skipped, so a settlement that failed part way, or a record kept
+    /// after its settlement, can be settled again without returning a nonce twice.
     pub(crate) async fn reconcile_persisted_batch(
         &self,
         sdk: &Sdk,
@@ -313,10 +329,24 @@ impl NonceCache {
         };
         for (contract_id, range) in ranges {
             let key = pair(*contract_id);
+            if self
+                .reservations
+                .1
+                .lock()
+                .unwrap()
+                .contains(&(intent_id, key))
+            {
+                continue;
+            }
             let proof = read_window(sdk, key).await?;
             let entries = self.contract_nonces.lock().await;
             let singleton = entries.peek(&key).map_or(0, |entry| entry.current_nonce);
             let mut reservations = self.reservations.0.lock().unwrap();
+            let mut settled = self.reservations.1.lock().unwrap();
+            // Settled by a concurrent call while the proof was read.
+            if settled.contains(&(intent_id, key)) {
+                continue;
+            }
             let window = reservations.entry(key).or_default();
             window.update(key, proof);
             let proof = window.proof;
@@ -326,20 +356,19 @@ impl NonceCache {
                 ));
             }
             window.pinned.remove(&intent_id);
-            window.release(
-                range
-                    .clone()
-                    .skip(usize::from(*contract_id == first_contract))
-                    .filter(|n| {
-                        validate_identity_contract_nonce_against_stored(
-                            proof.stored,
-                            *n,
-                            identity_id,
-                        )
+            settled.insert((intent_id, key));
+            // A nonce another restored batch holds stays held: it may have been signed with a
+            // nonce this one gave back before a restart.
+            let usable: Vec<u64> = range
+                .clone()
+                .skip(usize::from(*contract_id == first_contract))
+                .filter(|n| {
+                    validate_identity_contract_nonce_against_stored(proof.stored, *n, identity_id)
                         .is_valid()
-                    }),
-                Some(singleton),
-            );
+                        && !window.pinned.values().any(|held| held.contains(n))
+                })
+                .collect();
+            window.release(usable, Some(singleton));
             if window.idle() {
                 reservations.remove(&key);
             }
@@ -416,6 +445,7 @@ impl NonceCache {
         if count == 0 {
             return Err(Error::InvalidRequest("empty nonce range".into()));
         }
+        self.restore_persisted_batches().await?;
         let proof = read_window(sdk, key).await?;
         // No network or signer calls under either lock. Singleton allocations
         // take the LRU lock first as well, including after a cache miss.
@@ -583,6 +613,85 @@ mod tests {
             let next = sdk.nonce_cache.reserve_range(&sdk, key, 1).await.unwrap();
             assert_eq!(next.nonces == (2..=2), hole, "code {code}");
         }
+    }
+
+    #[tokio::test]
+    async fn should_return_the_nonces_of_a_restored_batch_once() {
+        let sdk = SdkBuilder::new_mock().build().unwrap();
+        let key = IdentityContractPair {
+            identity_id: Identifier::new([31; 32]),
+            contract_id: Identifier::new([32; 32]),
+        };
+        let ranges = BTreeMap::from([(key.contract_id, 1..=3)]);
+        // A paid refusal at height 50 consumed nonce 1 only.
+        tip_at(&sdk, key, 1, 50).await;
+        let settle = || {
+            sdk.reconcile_persisted_batch_nonces(
+                [10; 32],
+                key.identity_id,
+                key.contract_id,
+                &ranges,
+                Some((50, 10431)),
+            )
+        };
+        assert_eq!(
+            settle().await.unwrap(),
+            PersistedBatchNonceResolution::Included
+        );
+        let mut taken = sdk.nonce_cache.reserve_range(&sdk, key, 1).await.unwrap();
+        taken.expose();
+        assert_eq!(taken.nonces, 2..=2);
+        // Settled again, as after a write of the resolved record failed: nonce 2 now
+        // belongs to another batch and is not handed out a second time.
+        assert_eq!(
+            settle().await.unwrap(),
+            PersistedBatchNonceResolution::Included
+        );
+        assert_eq!(
+            sdk.nonce_cache
+                .reserve_range(&sdk, key, 1)
+                .await
+                .unwrap()
+                .nonces,
+            3..=3
+        );
+    }
+
+    #[tokio::test]
+    async fn should_keep_a_nonce_another_restored_batch_holds() {
+        let sdk = SdkBuilder::new_mock().build().unwrap();
+        let key = IdentityContractPair {
+            identity_id: Identifier::new([33; 32]),
+            contract_id: Identifier::new([34; 32]),
+        };
+        // Restored after a restart: batch 11 holds 1..=3, and batch 12 was signed with
+        // nonce 2, which batch 11 had given back before the restart.
+        let first = BTreeMap::from([(key.contract_id, 1..=3)]);
+        sdk.pin_persisted_batch_nonces([11; 32], key.identity_id, &first);
+        sdk.pin_persisted_batch_nonces(
+            [12; 32],
+            key.identity_id,
+            &BTreeMap::from([(key.contract_id, 2..=2)]),
+        );
+        tip_at(&sdk, key, 1, 60).await;
+        sdk.reconcile_persisted_batch_nonces(
+            [11; 32],
+            key.identity_id,
+            key.contract_id,
+            &first,
+            Some((60, 10431)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            sdk.nonce_cache
+                .reserve_range(&sdk, key, 1)
+                .await
+                .unwrap()
+                .nonces,
+            3..=3,
+            "nonce 2 stays with batch 12"
+        );
     }
 
     #[tokio::test]

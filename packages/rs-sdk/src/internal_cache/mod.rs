@@ -1,3 +1,4 @@
+mod persisted;
 mod ranges;
 use crate::error::Error;
 use crate::platform::transition::put_settings::PutSettings;
@@ -7,6 +8,8 @@ use dpp::identity::identity_nonce::{IDENTITY_NONCE_VALUE_FILTER, MAX_MISSING_IDE
 use dpp::prelude::IdentityNonce;
 use drive_proof_verifier::types::{IdentityContractNonceFetcher, IdentityNonceFetcher};
 use lru::LruCache;
+use persisted::PersistedBatchSources;
+pub use persisted::{PersistedBatchNonceSource, PersistedBatchNonces};
 pub(crate) use ranges::NonceRange;
 pub use ranges::PersistedBatchNonceResolution;
 use ranges::Reservations;
@@ -150,6 +153,9 @@ pub(crate) struct IdentityContractPair {
 /// `None` from Platform → nonce `0` (matches Drive's `unwrap_or_default()`).
 pub(crate) struct NonceCache {
     reservations: Reservations,
+    /// Where callers keep batches signed earlier, read before an identity-contract nonce is
+    /// handed out.
+    persisted_sources: PersistedBatchSources,
     identity_nonces: Mutex<LruCache<Identifier, NonceCacheEntry>>,
     contract_nonces: Mutex<LruCache<IdentityContractPair, NonceCacheEntry>>,
     default_stale_time_s: u64,
@@ -167,6 +173,7 @@ impl Default for NonceCache {
     fn default() -> Self {
         Self {
             reservations: Default::default(),
+            persisted_sources: Default::default(),
             identity_nonces: Mutex::new(LruCache::new(DEFAULT_NONCE_CACHE_SIZE)),
             contract_nonces: Mutex::new(LruCache::new(DEFAULT_NONCE_CACHE_SIZE)),
             default_stale_time_s: DEFAULT_IDENTITY_NONCE_STALE_TIME_S,
@@ -357,6 +364,7 @@ impl NonceCache {
         bump_first: bool,
         settings: &PutSettings,
     ) -> Result<(IdentityNonce, Option<NonceReservation>), Error> {
+        self.restore_persisted_batches().await?;
         let request_settings = settings.request_settings;
         let key = IdentityContractPair {
             identity_id,

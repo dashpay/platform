@@ -1,0 +1,226 @@
+//! Batches a caller keeps across restarts, read back before this SDK hands out an
+//! identity-contract nonce, so none of a batch that may still execute is handed out again.
+use super::NonceCache;
+use crate::{Error, Sdk};
+use async_trait::async_trait;
+use dpp::prelude::Identifier;
+use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+/// The nonces a batch signed earlier reserved, as its caller keeps them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersistedBatchNonces {
+    /// The batch's intent id, the id of its first attempt.
+    pub intent_id: [u8; 32],
+    /// The identity that signed the batch.
+    pub identity_id: Identifier,
+    /// The nonces the batch reserved, per contract.
+    pub ranges: BTreeMap<Identifier, RangeInclusive<u64>>,
+}
+
+/// Where a caller keeps the batches it signed until proofs resolve them, read by this SDK
+/// before it hands out an identity-contract nonce ([`Sdk::register_persisted_batch_source`]).
+#[async_trait]
+pub trait PersistedBatchNonceSource: Send + Sync {
+    /// Every batch kept here that is not resolved yet.
+    async fn unresolved_batch_nonces(&self) -> Result<Vec<PersistedBatchNonces>, Error>;
+}
+
+struct RegisteredSource {
+    source: Arc<dyn PersistedBatchNonceSource>,
+    restored: bool,
+}
+
+/// The registered sources, and whether every one of them was read.
+#[derive(Default)]
+pub(super) struct PersistedBatchSources {
+    /// Set while a registered source has not been read; changed only under `sources`.
+    unread: AtomicBool,
+    sources: Mutex<Vec<RegisteredSource>>,
+    /// One reading at a time, so concurrent allocations wait for it instead of reading the
+    /// same source again.
+    reading: tokio::sync::Mutex<()>,
+}
+
+/// The data address of `source`, the same for every `Arc` of one source.
+fn address(source: &Arc<dyn PersistedBatchNonceSource>) -> *const () {
+    Arc::as_ptr(source) as *const ()
+}
+
+impl PersistedBatchSources {
+    /// The sources. A change under the lock is a single push or flag, so a holder that
+    /// panicked left the list whole and its lock is taken over.
+    fn lock(&self) -> MutexGuard<'_, Vec<RegisteredSource>> {
+        self.sources.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl NonceCache {
+    pub(crate) fn register_persisted_batch_source(
+        &self,
+        source: Arc<dyn PersistedBatchNonceSource>,
+    ) {
+        let mut sources = self.persisted_sources.lock();
+        if sources
+            .iter()
+            .any(|registered| address(&registered.source) == address(&source))
+        {
+            return;
+        }
+        sources.push(RegisteredSource {
+            source,
+            restored: false,
+        });
+        self.persisted_sources.unread.store(true, Ordering::Release);
+    }
+
+    /// Pin the unresolved batches of every registered source not read yet. A source that
+    /// cannot be read fails the call and is read again by the next one.
+    pub(crate) async fn restore_persisted_batches(&self) -> Result<(), Error> {
+        if !self.persisted_sources.unread.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let _reading = self.persisted_sources.reading.lock().await;
+        let unread: Vec<_> = self
+            .persisted_sources
+            .lock()
+            .iter()
+            .filter(|registered| !registered.restored)
+            .map(|registered| Arc::clone(&registered.source))
+            .collect();
+        for source in unread {
+            for batch in source.unresolved_batch_nonces().await? {
+                self.pin_persisted_batch(batch.intent_id, batch.identity_id, &batch.ranges);
+            }
+            let mut sources = self.persisted_sources.lock();
+            if let Some(registered) = sources
+                .iter_mut()
+                .find(|registered| address(&registered.source) == address(&source))
+            {
+                registered.restored = true;
+            }
+            if sources.iter().all(|registered| registered.restored) {
+                self.persisted_sources
+                    .unread
+                    .store(false, Ordering::Release);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Sdk {
+    /// Read `source` before this SDK hands out the next identity-contract nonce, to a batch
+    /// or to a single transition, and pin the nonces of every unresolved batch it keeps
+    /// ([`Sdk::pin_persisted_batch_nonces`]): after a restart a batch that may still execute
+    /// keeps its nonces whatever is signed first. Until the source is read, every such
+    /// allocation reads it and fails with its error. Registering a source again changes
+    /// nothing; the SDK keeps it for its own life.
+    pub fn register_persisted_batch_source(&self, source: Arc<dyn PersistedBatchNonceSource>) {
+        self.nonce_cache.register_persisted_batch_source(source);
+    }
+
+    /// Read every registered source not read yet now, instead of at the next allocation.
+    pub async fn restore_persisted_batch_nonces(&self) -> Result<(), Error> {
+        self.nonce_cache.restore_persisted_batches().await
+    }
+}
+
+#[cfg(all(test, feature = "mocks"))]
+mod tests {
+    use super::*;
+    use crate::SdkBuilder;
+    use drive_proof_verifier::types::IdentityContractNonceFetcher;
+    use std::sync::atomic::AtomicUsize;
+
+    const IDENTITY: Identifier = Identifier::new([41; 32]);
+    const CONTRACT: Identifier = Identifier::new([42; 32]);
+
+    /// A store holding one unresolved batch with nonces 1 and 2 of `CONTRACT`, which fails its
+    /// first `failures` reads.
+    #[derive(Default)]
+    struct Store {
+        failures: AtomicUsize,
+        reads: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl PersistedBatchNonceSource for Store {
+        async fn unresolved_batch_nonces(&self) -> Result<Vec<PersistedBatchNonces>, Error> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            if self
+                .failures
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok()
+            {
+                return Err(Error::Generic("the store is busy".into()));
+            }
+            Ok(vec![PersistedBatchNonces {
+                intent_id: [43; 32],
+                identity_id: IDENTITY,
+                ranges: BTreeMap::from([(CONTRACT, 1..=2)]),
+            }])
+        }
+    }
+
+    /// A fresh SDK, as after a restart: Platform has stored no nonce of the pair yet.
+    async fn restarted() -> Sdk {
+        let sdk = SdkBuilder::new_mock().build().unwrap();
+        let mut mock = sdk.clone();
+        mock.mock()
+            .expect_fetch(
+                (IDENTITY, CONTRACT),
+                Option::<IdentityContractNonceFetcher>::None,
+            )
+            .await
+            .unwrap();
+        sdk
+    }
+
+    #[tokio::test]
+    async fn should_hold_a_kept_batch_from_the_first_single_nonce_after_a_restart() {
+        let sdk = restarted().await;
+        sdk.register_persisted_batch_source(Arc::new(Store::default()));
+        // The first allocation after the restart is a single transition, not a batch.
+        let nonce = sdk
+            .get_identity_contract_nonce(IDENTITY, CONTRACT, true, None)
+            .await
+            .unwrap();
+        assert_eq!(nonce, 3, "nonces 1 and 2 belong to the kept batch");
+    }
+
+    #[tokio::test]
+    async fn should_hand_out_no_nonce_until_a_registered_store_is_read() {
+        let sdk = restarted().await;
+        let store = Arc::new(Store {
+            failures: AtomicUsize::new(1),
+            ..Default::default()
+        });
+        sdk.register_persisted_batch_source(store.clone());
+        assert!(sdk
+            .get_identity_contract_nonce(IDENTITY, CONTRACT, true, None)
+            .await
+            .is_err());
+        assert_eq!(
+            sdk.get_identity_contract_nonce(IDENTITY, CONTRACT, true, None)
+                .await
+                .unwrap(),
+            3
+        );
+    }
+
+    #[tokio::test]
+    async fn should_read_a_registered_store_once() {
+        let sdk = restarted().await;
+        let store = Arc::new(Store::default());
+        sdk.register_persisted_batch_source(store.clone());
+        sdk.register_persisted_batch_source(store.clone());
+        sdk.restore_persisted_batch_nonces().await.unwrap();
+        sdk.get_identity_contract_nonce(IDENTITY, CONTRACT, true, None)
+            .await
+            .unwrap();
+        assert_eq!(store.reads.load(Ordering::SeqCst), 1);
+    }
+}

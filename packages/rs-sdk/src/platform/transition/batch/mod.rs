@@ -5,7 +5,9 @@ mod intent;
 mod item;
 mod resolve;
 mod result;
-pub use crate::internal_cache::PersistedBatchNonceResolution;
+pub use crate::internal_cache::{
+    PersistedBatchNonceResolution, PersistedBatchNonceSource, PersistedBatchNonces,
+};
 pub use builder::BatchBuilder;
 pub use bundle::{BatchBundleSigner, BundleSignatures};
 pub use intent::{BatchAttempt, BatchIntent, SplitBatchTransport};
