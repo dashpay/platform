@@ -1247,7 +1247,7 @@ fn mirror_backed_identity_wallet_with_sdk(
         document_erase_gate: Default::default(),
         dpns_operation_gate: Default::default(),
         dpns_sync_progress: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
-        pending_batches: Default::default(),
+        attached_batch_store: Default::default(),
         #[cfg(feature = "shielded")]
         contact_shielded_addresses: Default::default(),
     }

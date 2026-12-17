@@ -15,10 +15,13 @@ use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel
 use dpp::platform_value::{platform_value, BinaryData};
 use dpp::version::PlatformVersion;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-use platform_wallet::wallet::identity::network::{PendingBatchAttempt, ReservedNonces};
+use platform_wallet::wallet::identity::network::{
+    InMemoryPendingBatchStore, PendingBatch, PendingBatchAttempt, PendingBatchStore, ReservedNonces,
+};
 use platform_wallet::PlatformWalletError;
 use rs_sdk_ffi::batch_failure_to_json;
 use std::ffi::c_void;
+use std::sync::Arc;
 
 const OWNER: [u8; 32] = [0xB2; 32];
 const CONTRACT: Identifier = Identifier::new([3; 32]);
@@ -197,6 +200,58 @@ fn signing_signer() -> *mut SignerHandle {
         true
     }
     unsafe { rs_sdk_ffi::dash_sdk_signer_create(sign, can_sign, None) }
+}
+
+/// Memory standing in for a database that outlives the process.
+#[derive(Default)]
+struct DurableStore(InMemoryPendingBatchStore);
+
+#[async_trait::async_trait]
+impl PendingBatchStore for DurableStore {
+    fn is_durable(&self) -> bool {
+        true
+    }
+
+    fn supports_pool_deposits(&self) -> bool {
+        false
+    }
+
+    async fn unresolved_batches(&self) -> Result<Vec<PendingBatch>, PlatformWalletError> {
+        self.0.unresolved_batches().await
+    }
+
+    async fn store_pending_batch(&self, batch: &PendingBatch) -> Result<(), PlatformWalletError> {
+        self.0.store_pending_batch(batch).await
+    }
+
+    async fn pending_batches(
+        &self,
+        wallet_id: [u8; 32],
+        identity_id: Identifier,
+    ) -> Result<Vec<PendingBatch>, PlatformWalletError> {
+        self.0.pending_batches(wallet_id, identity_id).await
+    }
+
+    async fn store_signed_batch(
+        &self,
+        batch: &PendingBatch,
+        transitions: &[&dpp::state_transition::StateTransition],
+    ) -> Result<(), PlatformWalletError> {
+        self.0.store_signed_batch(batch, transitions).await
+    }
+}
+
+/// A wallet with a durable store for its batches.
+fn durable_wallet_handle(sdk: dash_sdk::Sdk) -> Handle {
+    let handle = wallet_handle(sdk);
+    PLATFORM_WALLET_STORAGE
+        .with_item(handle, |wallet| {
+            crate::runtime::runtime()
+                .block_on(wallet.set_pending_batch_store(Arc::new(DurableStore::default())))
+        })
+        .expect("the wallet")
+        .expect("a durable store is attached");
+    handle
 }
 
 fn wallet_handle(sdk: dash_sdk::Sdk) -> Handle {
@@ -403,7 +458,7 @@ fn should_carry_the_typed_refusal_of_a_batch_above_the_cap() {
             .await
             .unwrap();
     });
-    let handle = wallet_handle(sdk);
+    let handle = durable_wallet_handle(sdk);
     let signer = signing_signer();
     let items = CString::new(json!([mint(&contract_id), mint(&contract_id)]).to_string()).unwrap();
     let mut result_json: *mut c_char = ptr::null_mut();
@@ -517,6 +572,43 @@ fn should_answer_a_host_calling_from_inside_a_tokio_runtime() {
         PlatformWalletFFIResultCode::ErrorWalletOperation
     );
     assert!(unsafe { message(&result) }.contains("Tokio runtime"));
+    unsafe { rs_sdk_ffi::dash_sdk_signer_destroy(signer) };
+    PLATFORM_WALLET_STORAGE.remove(handle);
+}
+
+#[test]
+fn should_sign_nothing_for_a_wallet_without_a_durable_store() {
+    // No shielded store bound and none attached: the batch is refused before its items are
+    // read from the network, a nonce is reserved or anything is signed.
+    let handle = wallet_handle(dash_sdk::Sdk::new_mock());
+    let signer = refusing_signer();
+    let contract = CONTRACT.to_string(Encoding::Base58);
+    let items = CString::new(json!([mint(&contract), mint(&contract)]).to_string()).unwrap();
+    let mut result_json: *mut c_char = ptr::null_mut();
+    let mut error_json: *mut c_char = ptr::null_mut();
+    let result = unsafe {
+        platform_wallet_batch_execute(
+            handle,
+            OWNER.as_ptr(),
+            items.as_ptr(),
+            0,
+            signer,
+            &mut result_json,
+            &mut error_json,
+        )
+    };
+    assert!(
+        unsafe { message(&result) }.contains("durable pending-batch store"),
+        "{}",
+        unsafe { message(&result) }
+    );
+    assert_eq!(
+        result.payment_delivery,
+        PlatformWalletFFIPaymentDelivery::NotSent
+    );
+    assert!(!result.retryable);
+    assert!(result_json.is_null());
+    assert!(error_json.is_null(), "nothing was signed: no envelope");
     unsafe { rs_sdk_ffi::dash_sdk_signer_destroy(signer) };
     PLATFORM_WALLET_STORAGE.remove(handle);
 }

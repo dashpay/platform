@@ -16,8 +16,21 @@ use dash_sdk::dapi_grpc::platform::v0::wait_for_state_transition_result_response
     },
     WaitForStateTransitionResultResponseV1,
 };
+use dash_sdk::dapi_grpc::platform::v0::get_blocks_request::{self, GetBlocksRequestV0};
+use dash_sdk::dapi_grpc::platform::v0::get_blocks_response::{self, GetBlocksResponseV0};
+use dash_sdk::dapi_grpc::platform::v0::get_recent_state_transition_status_request::{
+    GetRecentStateTransitionStatusRequestV0, Version as StatusRequestVersion,
+};
+use dash_sdk::dapi_grpc::platform::v0::get_recent_state_transition_status_response::get_recent_state_transition_status_response_v0::{
+    Committed, Status as TransitionStatus,
+};
+use dash_sdk::dapi_grpc::platform::v0::get_recent_state_transition_status_response::{
+    GetRecentStateTransitionStatusResponseV0, Version as StatusResponseVersion,
+};
 use dash_sdk::dapi_grpc::platform::v0::{
-    BroadcastStateTransitionRequest, BroadcastStateTransitionResponse,
+    BroadcastStateTransitionRequest, BroadcastStateTransitionResponse, GetBlocksRequest,
+    GetBlocksResponse, GetRecentStateTransitionStatusRequest,
+    GetRecentStateTransitionStatusResponse, ResponseMetadata,
     WaitForStateTransitionResultRequest, WaitForStateTransitionResultResponse,
 };
 use dash_sdk::dapi_grpc::tonic::{Code, Status};
@@ -61,7 +74,7 @@ use dpp::tokens::calculate_token_id;
 use dpp::version::fee::v5::FEE_VERSION5;
 use dpp::version::{FeatureVersionBounds, PlatformVersion};
 use dpp::ProtocolError;
-use drive_proof_verifier::block_proof::fixtures::{owner_answer, TestQuorum};
+use drive_proof_verifier::block_proof::fixtures::{block_answer, owner_answer, TestQuorum};
 use platform_version::version::mocks::TEST_PROTOCOL_VERSION_SHIFT_BYTES;
 use platform_version::version::PLATFORM_TEST_VERSIONS;
 use secp256k1::{PublicKey, SecretKey};
@@ -372,6 +385,52 @@ impl Answers {
         };
         let answer: WaitForStateTransitionResultResponse = answer.into();
         self.save(&request, &Ok(response(answer)));
+        self
+    }
+
+    /// The node reports `attempt` committed at `height`, and the block at `height` proves it
+    /// there with result `code`.
+    fn included(&self, attempt: &PendingBatchAttempt, height: u64, code: u32) -> &Self {
+        self.save(
+            &GetRecentStateTransitionStatusRequest {
+                version: Some(StatusRequestVersion::V0(
+                    GetRecentStateTransitionStatusRequestV0 {
+                        state_transition_hash: attempt.id.to_vec(),
+                    },
+                )),
+            },
+            &Ok(response(GetRecentStateTransitionStatusResponse {
+                version: Some(StatusResponseVersion::V0(
+                    GetRecentStateTransitionStatusResponseV0 {
+                        status: Some(TransitionStatus::Committed(Committed {
+                            height,
+                            error: None,
+                        })),
+                        metadata: Some(ResponseMetadata {
+                            height: height + 1,
+                            ..Default::default()
+                        }),
+                    },
+                )),
+            })),
+        );
+        self.save(
+            &GetBlocksRequest {
+                version: Some(get_blocks_request::Version::V0(GetBlocksRequestV0 {
+                    start_height: height,
+                    count: 1,
+                    prove: true,
+                })),
+            },
+            &Ok(response(GetBlocksResponse {
+                version: Some(get_blocks_response::Version::V0(GetBlocksResponseV0 {
+                    blocks: vec![block_answer(
+                        height,
+                        &[(attempt.transaction.clone(), code, vec![], 5)],
+                    )],
+                })),
+            })),
+        );
         self
     }
 
@@ -1058,6 +1117,18 @@ impl ProbeStore {
 
 #[async_trait]
 impl PendingBatchStore for ProbeStore {
+    fn is_durable(&self) -> bool {
+        true
+    }
+
+    fn supports_pool_deposits(&self) -> bool {
+        false
+    }
+
+    async fn unresolved_batches(&self) -> Result<Vec<PendingBatch>, PlatformWalletError> {
+        self.inner.unresolved_batches().await
+    }
+
     async fn store_pending_batch(&self, batch: &PendingBatch) -> Result<(), PlatformWalletError> {
         if self.refuse_updates.load(Ordering::SeqCst) {
             return Err(PlatformWalletError::ShieldedStoreError("refused".into()));
@@ -1340,4 +1411,217 @@ async fn should_report_a_reconciliation_that_did_not_complete() {
         .await;
     assert!(batch.reconcile().await.is_err());
     assert_eq!(batch.record().state, PendingBatchState::Unresolved);
+}
+
+/// Memory standing in for a database that outlives the process: the same store is handed to
+/// the wallet before and after a restart.
+#[derive(Default)]
+struct DurableStore(InMemoryPendingBatchStore);
+
+#[async_trait]
+impl PendingBatchStore for DurableStore {
+    fn is_durable(&self) -> bool {
+        true
+    }
+
+    fn supports_pool_deposits(&self) -> bool {
+        false
+    }
+
+    async fn unresolved_batches(&self) -> Result<Vec<PendingBatch>, PlatformWalletError> {
+        self.0.unresolved_batches().await
+    }
+
+    async fn store_pending_batch(&self, batch: &PendingBatch) -> Result<(), PlatformWalletError> {
+        self.0.store_pending_batch(batch).await
+    }
+
+    async fn pending_batches(
+        &self,
+        wallet_id: crate::wallet::platform_wallet::WalletId,
+        identity_id: Identifier,
+    ) -> Result<Vec<PendingBatch>, PlatformWalletError> {
+        self.0.pending_batches(wallet_id, identity_id).await
+    }
+
+    async fn store_signed_batch(
+        &self,
+        batch: &PendingBatch,
+        transitions: &[&dpp::state_transition::StateTransition],
+    ) -> Result<(), PlatformWalletError> {
+        self.0.store_signed_batch(batch, transitions).await
+    }
+}
+
+#[tokio::test]
+async fn should_hold_a_kept_batch_from_the_first_single_nonce_after_a_restart() {
+    let durable = Arc::new(DurableStore::default());
+    let sdk = batch_sdk(0).await;
+    let wallet = wallet_on(&sdk).await;
+    wallet
+        .set_pending_batch_store(durable.clone())
+        .await
+        .unwrap();
+    let store = wallet.pending_batch_store().unwrap();
+    let kept = wallet
+        .identity()
+        .prepare_batch(
+            &OWNER,
+            two_mints(),
+            &TestSigner,
+            Default::default(),
+            &*store,
+        )
+        .await
+        .unwrap()
+        .into_record();
+    assert_eq!(kept.held_nonces(), reserved(1, 2).as_slice());
+
+    // A restart: a fresh SDK and wallet over the same durable store. The first thing signed
+    // is a single transition, not a batch.
+    let restarted = batch_sdk(0).await;
+    let wallet = wallet_on(&restarted).await;
+    wallet.set_pending_batch_store(durable).await.unwrap();
+    assert_eq!(
+        next_singleton_nonce(&restarted).await,
+        3,
+        "nonces 1 and 2 belong to the kept batch"
+    );
+}
+
+#[tokio::test]
+async fn should_sign_no_batch_without_a_durable_store() {
+    let sdk = batch_sdk(0).await;
+    let wallet = wallet_on(&sdk).await;
+    assert!(matches!(
+        wallet.pending_batch_store(),
+        Err(PlatformWalletError::PendingBatchStoreUnavailable)
+    ));
+    // Memory does not outlive the process, so it is no wallet's store.
+    assert!(wallet
+        .set_pending_batch_store(Arc::new(InMemoryPendingBatchStore::default()))
+        .await
+        .is_err());
+    assert!(wallet.pending_batch_store().is_err());
+    wallet
+        .set_pending_batch_store(Arc::new(DurableStore::default()))
+        .await
+        .unwrap();
+    assert!(wallet.pending_batch_store().unwrap().is_durable());
+}
+
+#[tokio::test]
+async fn should_keep_a_stored_batch_until_its_nonces_are_settled() {
+    let store = InMemoryPendingBatchStore::default();
+    let sdk = batch_sdk(0).await;
+    let wallet = wallet_on(&sdk).await;
+    let earlier = wallet
+        .identity()
+        .prepare_batch(&OWNER, two_mints(), &TestSigner, Default::default(), &store)
+        .await
+        .unwrap()
+        .into_record();
+
+    // After a restart the batch is proved in block 50, refused and paid. The node's nonce
+    // proof is still at block 49, before the inclusion, so nothing can be settled yet.
+    let restarted = batch_sdk(0).await;
+    Answers::new()
+        .included(&earlier.attempts[0], 50, 10431)
+        .load(&restarted);
+    set_stored_nonce(&restarted, 1, 49).await;
+    let wallet = wallet_on(&restarted).await;
+    let identity = wallet.identity();
+    assert!(identity
+        .resolve_pending_batch(earlier.clone(), &store)
+        .await
+        .is_err());
+    assert_eq!(
+        store
+            .pending_batches(earlier.wallet_id, OWNER)
+            .await
+            .unwrap(),
+        vec![earlier.clone()],
+        "the record is kept until its nonces are settled"
+    );
+
+    // A proof that reaches the inclusion settles the batch, which only then leaves the store.
+    set_stored_nonce(&restarted, 1, 50).await;
+    let settled = identity
+        .resolve_pending_batch(earlier.clone(), &store)
+        .await
+        .unwrap();
+    assert!(matches!(
+        settled.state,
+        PendingBatchState::Included { receipt, .. } if receipt.code == 10431
+    ));
+    assert!(store
+        .pending_batches(earlier.wallet_id, OWNER)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+/// A mint into the token's pool by the signer alone: a pool deposit.
+fn deposit() -> BatchItem<'static> {
+    BatchItem::Token(TokenTransition::MintToPool(
+        TokenMintToPoolTransitionV0 {
+            base: base(),
+            amount: 1000,
+            actions: vec![action()],
+            anchor: [9; 32],
+            proof: vec![7; 4992],
+            ..Default::default()
+        }
+        .into(),
+    ))
+}
+
+#[tokio::test]
+async fn should_refuse_a_pool_deposit_its_store_cannot_record() {
+    let sdk = batch_sdk(0).await;
+    let wallet = wallet_on(&sdk).await;
+    let store = InMemoryPendingBatchStore::default();
+    let bundles = Bundles::default();
+    let error = wallet
+        .identity()
+        .prepare_batch(
+            &OWNER,
+            vec![deposit(), mint(OTHER)],
+            &TestSigner,
+            BatchSubmitOptions {
+                bundle_signer: Some(&bundles),
+                ..Default::default()
+            },
+            &store,
+        )
+        .await
+        .err()
+        .expect("a deposit the store cannot record is refused");
+    assert!(matches!(
+        error,
+        WalletBatchError::Wallet(PlatformWalletError::InvalidParameter(_))
+    ));
+    assert!(error.signed_intent().is_none());
+    assert!(bundles.0.lock().unwrap().is_empty(), "nothing was signed");
+    assert_eq!(next_singleton_nonce(&sdk).await, 1, "no nonce was reserved");
+
+    // The store refuses such a batch too, rather than keeping it without its deposit.
+    let twin = batch_sdk(0).await;
+    let intent = BatchBuilder::new(OWNER, BALANCE)
+        .with_item(deposit())
+        .with_item(mint(OTHER))
+        .build(
+            &twin,
+            &key(17, Purpose::AUTHENTICATION, SecurityLevel::CRITICAL),
+            &TestSigner,
+            Some(&Bundles::default()),
+        )
+        .await
+        .unwrap();
+    let record = PendingBatch::of_intent(wallet.wallet_id(), OWNER, &intent).unwrap();
+    assert!(store
+        .store_signed_batch(&record, &[intent.attempts()[0].transition()])
+        .await
+        .is_err());
+    assert!(store.unresolved_batches().await.unwrap().is_empty());
 }

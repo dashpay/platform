@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::ops::{Deref, DerefMut};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use dashcore::{OutPoint, Txid};
 use dpp::prelude::CoreBlockHeight;
@@ -25,6 +25,7 @@ use super::identity::network::{
     refuse_keys_the_network_refuses_now, stored_input_key_refusal, top_up_fee_for_selection,
     top_up_size_for_inputs, IdentityFundingInputs, NoStoredKeyAddressSigner, TopUpScope,
 };
+use super::identity::network::{PendingBatchStore, StoreBatchNonces};
 #[cfg(feature = "shielded")]
 use super::identity::state::manager::NewIdentityKeyOrigin;
 use super::identity::{IdentityManager, IdentityWallet};
@@ -503,23 +504,61 @@ impl PlatformWallet {
         &self.core
     }
 
-    /// Where this wallet keeps the batches it signed until proofs resolve them: the shielded
-    /// store's database while the wallet is bound to a shielded coordinator, and memory shared
-    /// by every handle of the wallet otherwise. The database rows outlive the process: before
-    /// it signs another batch of an identity the wallet pins their nonces in the SDK
-    /// (`IdentityWallet::restore_pending_batch_nonces`), and
-    /// `IdentityWallet::resolve_pending_batch` settles them by proof.
-    pub fn pending_batch_store(
-        &self,
-    ) -> Arc<dyn crate::wallet::identity::network::PendingBatchStore> {
+    /// Where this wallet keeps the batches it signs until proofs resolve them: the durable
+    /// store attached with [`Self::set_pending_batch_store`], or else the database of the
+    /// shielded store the wallet is bound to. Both outlive the process, and the SDK reads the
+    /// unresolved batches each keeps before it hands out an identity-contract nonce, so a
+    /// batch kept before a restart keeps its nonces whatever the wallet signs first;
+    /// `IdentityWallet::resolve_pending_batch` settles them by proof. With neither, the
+    /// wallet has nowhere to keep a batch across a restart and signs none
+    /// ([`PlatformWalletError::PendingBatchStoreUnavailable`]).
+    pub fn pending_batch_store(&self) -> Result<Arc<dyn PendingBatchStore>, PlatformWalletError> {
+        if let Some(store) = self
+            .identity
+            .attached_batch_store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        {
+            return Ok(store);
+        }
         #[cfg(feature = "shielded")]
         if let Some(coordinator) = self
             .shielded_binding()
             .and_then(|binding| binding.coordinator.upgrade())
         {
-            return coordinator.store().clone();
+            return Ok(coordinator.store().clone());
         }
-        self.identity.pending_batches.clone()
+        Err(PlatformWalletError::PendingBatchStoreUnavailable)
+    }
+
+    /// Keep the batches this wallet signs in `store`, a durable store, instead of the
+    /// shielded store or for a wallet without one. The SDK reads the unresolved batches
+    /// `store` already keeps and pins their nonces before this returns, and from then on
+    /// before every identity-contract nonce it hands out until a read succeeds. A store that
+    /// does not outlive the process is refused, and so is one that cannot be read: then it is
+    /// not attached, and the SDK keeps reading it before each nonce until it can.
+    pub async fn set_pending_batch_store(
+        &self,
+        store: Arc<dyn PendingBatchStore>,
+    ) -> Result<(), PlatformWalletError> {
+        if !store.is_durable() {
+            return Err(PlatformWalletError::InvalidParameter(
+                "a pending-batch store attached to a wallet must outlive the process".into(),
+            ));
+        }
+        self.sdk
+            .register_persisted_batch_source(Arc::new(StoreBatchNonces::of(&store)));
+        self.sdk
+            .restore_persisted_batch_nonces()
+            .await
+            .map_err(PlatformWalletError::Sdk)?;
+        *self
+            .identity
+            .attached_batch_store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(store);
+        Ok(())
     }
 
     /// Access the identity wallet.
@@ -1118,7 +1157,7 @@ impl PlatformWallet {
             document_erase_gate: Default::default(),
             dpns_operation_gate: Default::default(),
             dpns_sync_progress: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
-            pending_batches: Default::default(),
+            attached_batch_store: Default::default(),
             #[cfg(feature = "shielded")]
             contact_shielded_addresses: super::shielded::ContactShieldedAddresses::new(Arc::clone(
                 &shielded_keys,
@@ -1504,7 +1543,8 @@ impl PlatformWallet {
     /// Once installed, the reservations of the private contact requests the
     /// store holds unconfirmed payments for are restored into this wallet's
     /// identities ([`Self::restore_private_contact_payments`]), with no host
-    /// call and no crypto provider.
+    /// call and no crypto provider, and the wallet's SDK reads the batches the
+    /// store keeps before it hands out an identity-contract nonce.
     #[cfg(feature = "shielded")]
     async fn install_shielded_views(
         &self,
@@ -1520,6 +1560,10 @@ impl PlatformWallet {
             snapshot_generation,
         )
         .await?;
+        // Before this wallet's SDK hands out an identity-contract nonce it reads the batches
+        // the store keeps, without waiting for the store here.
+        self.sdk
+            .register_persisted_batch_source(coordinator.batch_nonce_source());
         // After the install transaction: the restore takes the store and
         // wallet locks on its own.
         self.restore_private_payments_or_defer(coordinator).await;

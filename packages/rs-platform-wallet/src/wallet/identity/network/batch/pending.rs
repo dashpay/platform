@@ -17,6 +17,11 @@ use dash_sdk::platform::transition::batch::{
 };
 use dpp::prelude::Identifier;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
+use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
+use dpp::state_transition::batch_transition::batched_transition::{
+    BatchedTransitionRef, TokenTransition,
+};
+use dpp::state_transition::batch_transition::token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods;
 use dpp::state_transition::split_form::{RawStateTransition, StateTransitionForm};
 use dpp::state_transition::StateTransition;
 
@@ -25,6 +30,29 @@ use crate::wallet::platform_wallet::WalletId;
 
 /// The most attempts one intent has: the first signature and one legacy-form fallback.
 pub const MAX_BATCH_ATTEMPTS: usize = 2;
+
+/// Whether `token` deposits into its token's shielded pool on behalf of the signer alone: a
+/// shield, a direct purchase into the pool, or a mint into the pool outside a group action.
+/// Such a deposit is recorded under the nonce it was signed with, so a deposit sent on its
+/// own does not take that nonce while the batch may still execute.
+pub(crate) fn is_pool_deposit(token: &TokenTransition) -> bool {
+    match token {
+        TokenTransition::Shield(_) | TokenTransition::DirectPurchaseToPool(_) => true,
+        TokenTransition::MintToPool(_) => token.base().using_group_info().is_none(),
+        _ => false,
+    }
+}
+
+/// Whether `transition` is a batch with an item that [`is_pool_deposit`].
+fn carries_pool_deposit(transition: &StateTransition) -> bool {
+    let StateTransition::Batch(batch) = transition else {
+        return false;
+    };
+    batch.transitions_iter().any(|item| match item {
+        BatchedTransitionRef::Token(token) => is_pool_deposit(token),
+        BatchedTransitionRef::Document(_) => false,
+    })
+}
 
 /// One signed attempt of a batch, as the exact bytes that were sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -270,6 +298,19 @@ impl PendingBatch {
 /// Where the wallet keeps the batches it signed until they are resolved.
 #[async_trait]
 pub trait PendingBatchStore: Send + Sync {
+    /// Whether what this store keeps outlives the process. Only a durable store holds a
+    /// signed batch, and so its nonces, across a restart; a wallet signs a batch on its own
+    /// store only with a durable one (`PlatformWallet::pending_batch_store`).
+    fn is_durable(&self) -> bool;
+
+    /// Whether this store keeps, with a signed batch, the shielded pool deposits its attempts
+    /// carry ([`Self::store_signed_batch`]). A batch with a pool deposit is refused before it
+    /// is signed when its store does not.
+    fn supports_pool_deposits(&self) -> bool;
+
+    /// Every unresolved batch this store keeps, of every wallet and identity, oldest first.
+    async fn unresolved_batches(&self) -> Result<Vec<PendingBatch>, PlatformWalletError>;
+
     /// Keep `batch` as it now stands, replacing the record of the same intent. A resolved
     /// batch is removed instead: nothing about it is left to wait for.
     async fn store_pending_batch(&self, batch: &PendingBatch) -> Result<(), PlatformWalletError>;
@@ -297,7 +338,9 @@ pub trait PendingBatchStore: Send + Sync {
 /// was first kept in.
 type HeldBatches = BTreeMap<[u8; 32], (u64, PendingBatch)>;
 
-/// A [`PendingBatchStore`] that keeps batches for the life of the process.
+/// A [`PendingBatchStore`] that keeps batches for the life of the process only: not durable,
+/// and without pool deposits. For a caller that passes its store to each batch call and keeps
+/// what it needs across restarts itself, and for tests.
 #[derive(Debug, Default)]
 pub struct InMemoryPendingBatchStore {
     batches: Mutex<HeldBatches>,
@@ -313,6 +356,21 @@ impl InMemoryPendingBatchStore {
 
 #[async_trait]
 impl PendingBatchStore for InMemoryPendingBatchStore {
+    fn is_durable(&self) -> bool {
+        false
+    }
+
+    fn supports_pool_deposits(&self) -> bool {
+        false
+    }
+
+    async fn unresolved_batches(&self) -> Result<Vec<PendingBatch>, PlatformWalletError> {
+        let batches = self.lock();
+        let mut held: Vec<&(u64, PendingBatch)> = batches.values().collect();
+        held.sort_by_key(|(order, _)| *order);
+        Ok(held.into_iter().map(|(_, b)| b.clone()).collect())
+    }
+
     async fn store_pending_batch(&self, batch: &PendingBatch) -> Result<(), PlatformWalletError> {
         let mut batches = self.lock();
         if batch.is_resolved() {
@@ -334,12 +392,20 @@ impl PendingBatchStore for InMemoryPendingBatchStore {
     }
 
     /// Memory holds no token pools: a deposit is recorded only where the pool's notes are
-    /// kept, the shielded store, so there is nothing to write beside the batch.
+    /// kept, the shielded store. A batch carrying one is refused rather than kept without its
+    /// deposit.
     async fn store_signed_batch(
         &self,
         batch: &PendingBatch,
-        _transitions: &[&StateTransition],
+        transitions: &[&StateTransition],
     ) -> Result<(), PlatformWalletError> {
+        if transitions.iter().any(|t| carries_pool_deposit(t)) {
+            return Err(PlatformWalletError::InvalidParameter(
+                "a batch with a shielded pool deposit is kept only by the shielded store, \
+                 which records the deposit under its nonce"
+                    .into(),
+            ));
+        }
         self.store_pending_batch(batch).await
     }
 

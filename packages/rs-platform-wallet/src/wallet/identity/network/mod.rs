@@ -12,6 +12,9 @@ pub(crate) const DPNS_USERNAMES_MAX_PAGES: usize = 10;
 
 mod balance;
 mod batch;
+#[cfg(feature = "shielded")]
+pub(crate) use batch::is_pool_deposit;
+pub(crate) use batch::StoreBatchNonces;
 pub use batch::{
     BatchSubmitOptions, InMemoryPendingBatchStore, PendingBatch, PendingBatchAttempt,
     PendingBatchState, PendingBatchStore, ReservedNonces, SplitBatchRelay, WalletBatch,

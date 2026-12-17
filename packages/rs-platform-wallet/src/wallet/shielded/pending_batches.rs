@@ -5,9 +5,9 @@
 //! between its signature and its send. A resolved batch has no rows: nothing about it is left
 //! to wait for.
 //!
-//! After a restart the wallet reads the unresolved rows back and pins their nonces in the
-//! SDK before it signs another batch of the identity, and resolves them by a proved
-//! inclusion of either attempt or a proved consumed first nonce.
+//! After a restart the SDK reads the unresolved rows back and pins their nonces before it
+//! hands out an identity-contract nonce, and the wallet resolves them by a proved inclusion
+//! of either attempt or a proved consumed first nonce.
 
 use dpp::prelude::Identifier;
 use dpp::state_transition::StateTransition;
@@ -203,23 +203,47 @@ pub(super) fn load(
     wallet_id: WalletId,
     identity_id: Identifier,
 ) -> Result<Vec<PendingBatch>, PlatformWalletError> {
+    read(
+        conn,
+        "WHERE wallet_id = ?1 AND identity_id = ?2",
+        params![wallet_id.as_slice(), identity_id.as_slice()],
+    )
+}
+
+/// Every unresolved batch kept, of every wallet and identity, oldest first.
+pub(super) fn load_all(conn: &Connection) -> Result<Vec<PendingBatch>, PlatformWalletError> {
+    read(conn, "", params![])
+}
+
+/// The batches the `filter` clause selects, oldest first.
+fn read(
+    conn: &Connection,
+    filter: &str,
+    filter_params: &[&dyn rusqlite::ToSql],
+) -> Result<Vec<PendingBatch>, PlatformWalletError> {
     let mut statement = conn
-        .prepare(
-            "SELECT intent_id, first_contract FROM shielded_pending_batches \
-             WHERE wallet_id = ?1 AND identity_id = ?2 ORDER BY sequence",
-        )
+        .prepare(&format!(
+            "SELECT intent_id, wallet_id, identity_id, first_contract \
+             FROM shielded_pending_batches {filter} ORDER BY sequence"
+        ))
         .map_err(storage("read"))?;
     let intents = statement
-        .query_map(
-            params![wallet_id.as_slice(), identity_id.as_slice()],
-            |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?)),
-        )
+        .query_map(filter_params, |row| {
+            Ok((
+                row.get::<_, Vec<u8>>(0)?,
+                row.get::<_, Vec<u8>>(1)?,
+                row.get::<_, Vec<u8>>(2)?,
+                row.get::<_, Vec<u8>>(3)?,
+            ))
+        })
         .map_err(storage("read"))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(storage("read"))?;
     let mut batches = Vec::with_capacity(intents.len());
-    for (intent_id, first_contract) in intents {
+    for (intent_id, wallet_id, identity_id, first_contract) in intents {
         let intent_id = bytes32(intent_id, "intent id")?;
+        let wallet_id: WalletId = bytes32(wallet_id, "wallet id")?;
+        let identity_id = Identifier::new(bytes32(identity_id, "identity id")?);
         let first_contract = Identifier::new(bytes32(first_contract, "first contract")?);
         let attempts = conn
             .prepare(

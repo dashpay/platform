@@ -2361,6 +2361,7 @@ impl PlatformWalletFFIResult {
             | PlatformWalletError::ShieldedStoreError(..)
             | PlatformWalletError::ShieldedKeyDerivation(..)
             | PlatformWalletError::ShieldedNotBound
+            | PlatformWalletError::PendingBatchStoreUnavailable
             | PlatformWalletError::ShieldedTooManyNotes { .. }
             | PlatformWalletError::ShieldedProtocolVersionMismatch { .. }
             // Key exchanges: no C entry point writes one yet; the class

@@ -133,6 +133,10 @@ unsafe fn write_json(out: *mut *mut c_char, json: &Value) -> Result<(), Platform
 /// token item) whose bounds cover every item; a `TRANSFER` key never signs a batch of
 /// several items. `user_fee_increase` applies to the whole batch, 0 for none.
 ///
+/// The wallet keeps the batch in its durable store, the shielded store it is bound to, until
+/// a proof resolves it. A wallet with no such store signs nothing and returns the error of
+/// `PlatformWalletError::PendingBatchStoreUnavailable`, with no envelope.
+///
 /// On success `*out_result_json` is `{"result": <outcome>, "intent": <record>}`: the
 /// outcome in the JSON of `dash_sdk_batch_execute`, the final state and, when the node sent
 /// one, the receipt that proves execution, and the wallet's record of the batch. On failure
@@ -202,6 +206,9 @@ pub unsafe extern "C" fn platform_wallet_batch_execute(
     let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
         let wallet = wallet.clone();
         block_on_worker(async move {
+            // Before anything is read, reserved or signed: a wallet with nowhere durable to
+            // keep the batch signs none.
+            let store = wallet.pending_batch_store()?;
             let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
             let resolved = ResolvedBatch::resolve(wallet.sdk(), identity_id, items)
                 .await
@@ -215,7 +222,6 @@ pub unsafe extern "C" fn platform_wallet_batch_execute(
                     error: error.into(),
                     intent: None,
                 })?;
-            let store = wallet.pending_batch_store();
             wallet
                 .identity()
                 .submit_batch(

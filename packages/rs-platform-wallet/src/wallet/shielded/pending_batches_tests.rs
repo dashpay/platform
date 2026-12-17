@@ -1,8 +1,10 @@
 use super::super::file_store::FileBackedShieldedStore;
 use super::super::token_pool::TokenPoolConnection;
+use super::super::NetworkShieldedCoordinator;
 use crate::wallet::identity::network::{
     PendingBatch, PendingBatchAttempt, PendingBatchState, PendingBatchStore, ReservedNonces,
 };
+use dash_sdk::query_types::IdentityContractNonceFetcher;
 use dpp::prelude::Identifier;
 use dpp::shielded::SerializedAction;
 use dpp::state_transition::batch_transition::batched_transition::token_mint_transition::TokenMintTransitionV0;
@@ -14,6 +16,7 @@ use dpp::state_transition::batch_transition::token_base_transition::v0::TokenBas
 use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
 use dpp::state_transition::StateTransition;
 use dpp::tokens::calculate_token_id;
+use std::sync::Arc;
 use tokio::sync::RwLock;
 
 const WALLET: [u8; 32] = [5; 32];
@@ -220,4 +223,77 @@ async fn should_keep_neither_a_batch_nor_its_deposits_when_one_cannot_be_written
         .unwrap()
         .is_empty());
     assert!(deposit_rows(&store).await.is_empty());
+}
+
+#[tokio::test]
+async fn should_read_every_unresolved_batch_of_every_wallet() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(&directory.path().join("shielded.sqlite"));
+    assert!(store.is_durable() && store.supports_pool_deposits());
+    let mine = batch(1, true);
+    let mut theirs = batch(20, false);
+    theirs.wallet_id = [6; 32];
+    theirs.identity_id = OTHER;
+    let mut settled = batch(40, false);
+    store.store_pending_batch(&mine).await.unwrap();
+    store.store_pending_batch(&theirs).await.unwrap();
+    store.store_pending_batch(&settled).await.unwrap();
+    settled.record_first_nonce_consumed();
+    store.store_pending_batch(&settled).await.unwrap();
+    assert_eq!(
+        store.unresolved_batches().await.unwrap(),
+        vec![mine, theirs]
+    );
+}
+
+#[tokio::test]
+async fn should_hold_a_kept_batch_from_the_first_nonce_once_the_store_is_opened() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("shielded.sqlite");
+    // Kept before the restart: nonces 1 to 3 of CONTRACT.
+    open(&path)
+        .store_pending_batch(&batch(1, true))
+        .await
+        .unwrap();
+
+    // A restart: a fresh SDK, and the shielded store opened again for the network. The
+    // first identity-contract nonce handed out goes to a single transition.
+    let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+    sdk.mock()
+        .expect_fetch(
+            (OWNER, CONTRACT),
+            Option::<IdentityContractNonceFetcher>::None,
+        )
+        .await
+        .unwrap();
+    let sdk = Arc::new(sdk);
+    let _coordinator = NetworkShieldedCoordinator::new(
+        Arc::clone(&sdk),
+        sdk.network,
+        path.clone(),
+        FileBackedShieldedStore::open_path(&path, 100).unwrap(),
+    );
+    assert_eq!(
+        sdk.get_identity_contract_nonce(OWNER, CONTRACT, true, None)
+            .await
+            .unwrap(),
+        4
+    );
+}
+
+#[tokio::test]
+async fn should_not_keep_a_closed_store_open_for_its_batches() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("shielded.sqlite");
+    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    drop(NetworkShieldedCoordinator::new(
+        Arc::clone(&sdk),
+        sdk.network,
+        path.clone(),
+        FileBackedShieldedStore::open_path(&path, 100).unwrap(),
+    ));
+    // The SDK still has the store registered, yet the database opens again, and the closed
+    // store is read as keeping nothing.
+    let _reopened = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    sdk.restore_persisted_batch_nonces().await.unwrap();
 }

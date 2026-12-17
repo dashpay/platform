@@ -23,7 +23,7 @@ use tracing::warn;
 
 use super::super::document::SignerRef;
 use super::super::key_selection::{batch_signing_key, SigningScope, WALLET_SIGNING_KEY_TYPES};
-use super::pending::{PendingBatch, PendingBatchState, PendingBatchStore};
+use super::pending::{is_pool_deposit, PendingBatch, PendingBatchState, PendingBatchStore};
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::network::IdentityWallet;
 
@@ -212,6 +212,21 @@ impl IdentityWallet {
             ))
             .into());
         }
+        // A pool deposit is recorded with the batch under the nonce it is signed with, which
+        // holds that nonce against a deposit sent on its own: a store that cannot record it
+        // does not get such a batch.
+        if !store.supports_pool_deposits()
+            && items
+                .iter()
+                .any(|item| matches!(item, BatchItem::Token(token) if is_pool_deposit(token)))
+        {
+            return Err(PlatformWalletError::InvalidParameter(
+                "a batch with a shielded pool deposit is kept only by the shielded store, which \
+                 records the deposit under its nonce"
+                    .into(),
+            )
+            .into());
+        }
         // A batch kept before a restart still holds its nonces: none is handed out again.
         self.restore_pending_batch_nonces(identity_id, store)
             .await?;
@@ -334,6 +349,10 @@ impl IdentityWallet {
     /// nothing. When the barrier does not resolve the batch and a lookup by hash failed, that
     /// failure is returned, since an inclusion may have been missed.
     ///
+    /// The record leaves `store` only once its nonces are settled: a nonce proof that fails
+    /// or is older than the inclusion returns its error with the record still kept, and a
+    /// later call settles it, returning no nonce twice.
+    ///
     /// For a record read back after the [`WalletBatch`] that signed it is gone. While that
     /// handle is still in use, settle through it instead: its next step writes its own record
     /// back over this one.
@@ -379,8 +398,6 @@ impl IdentityWallet {
         }
         let inclusion = match batch.state {
             PendingBatchState::Included { receipt, .. } => {
-                // A proved inclusion is kept before the nonces are settled.
-                store.store_pending_batch(&batch).await?;
                 Some((receipt.block_height, receipt.code))
             }
             _ => None,
@@ -398,14 +415,17 @@ impl IdentityWallet {
         match resolution {
             PersistedBatchNonceResolution::FirstNonceConsumed => {
                 batch.record_first_nonce_consumed();
-                store.store_pending_batch(&batch).await?;
             }
             PersistedBatchNonceResolution::StillPending => {
                 if let Some(error) = lookup_failure {
                     return Err(error.into());
                 }
             }
-            _ => {}
+            PersistedBatchNonceResolution::Included => {}
+        }
+        // Settled: a resolved record leaves the store now, and never before.
+        if batch.is_resolved() {
+            store.store_pending_batch(&batch).await?;
         }
         Ok(batch)
     }
@@ -619,9 +639,10 @@ impl WalletBatch<'_> {
 
     /// Bring the record in line with what the intent proved, and keep it: a proved inclusion
     /// resolves it, and so does a first nonce proved consumed. Only proved usable nonces
-    /// return to the SDK's allocator, which the SDK's reconciliation decides; a resolved
-    /// batch's pin is then dropped. After a send or a wait the outcome is reported whatever
-    /// this finds, so a failure is logged and the record left behind holds more, never less.
+    /// return to the SDK's allocator, which the SDK's reconciliation decides; only then is a
+    /// resolved batch's pin dropped and its record removed. After a send or a wait the
+    /// outcome is reported whatever this finds, so a failure is logged and the record left
+    /// behind holds more, never less.
     async fn settle(&mut self) {
         if let Err(e) = self.try_settle().await {
             warn!(error = %e, "a sent batch could not be settled; it stays held");
@@ -637,11 +658,15 @@ impl WalletBatch<'_> {
             self.record.record_first_nonce_consumed();
         }
         if self.record.is_resolved() {
+            // A resolved record leaves the store, and its pin the SDK, only once its nonces
+            // are settled: until then the stored record still holds them.
+            reconciled.map_err(wallet_error)?;
             self.wallet.sdk.unpin_persisted_batch_nonces(
                 self.record.intent_id,
                 self.record.identity_id,
                 self.record.nonces.iter().map(|range| range.contract_id),
             );
+            return self.store.store_pending_batch(&self.record).await;
         }
         let kept = self.store.store_pending_batch(&self.record).await;
         reconciled.map_err(wallet_error)?;

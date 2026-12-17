@@ -1930,6 +1930,22 @@ impl ShieldedStore for FileBackedShieldedStore {
 /// store's read lock only while it touches the database.
 #[async_trait::async_trait]
 impl PendingBatchStore for tokio::sync::RwLock<FileBackedShieldedStore> {
+    fn is_durable(&self) -> bool {
+        true
+    }
+
+    fn supports_pool_deposits(&self) -> bool {
+        true
+    }
+
+    async fn unresolved_batches(&self) -> Result<Vec<PendingBatch>, PlatformWalletError> {
+        let store = self.read().await;
+        let conn = store.pending_conn.lock().map_err(|e| {
+            PlatformWalletError::ShieldedStoreError(format!("pending_conn mutex: {e}"))
+        })?;
+        super::pending_batches::load_all(&conn)
+    }
+
     async fn store_pending_batch(&self, batch: &PendingBatch) -> Result<(), PlatformWalletError> {
         let store = self.read().await;
         let mut conn = store.pending_conn.lock().map_err(|e| {

@@ -26,9 +26,7 @@ use dpp::shielded::builder::{
 use dpp::shielded::compute_shielded_verification_fee;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
-use dpp::state_transition::batch_transition::batched_transition::{
-    BatchedTransitionRef, TokenTransition,
-};
+use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
 use dpp::state_transition::batch_transition::token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::state_transition::StateTransition;
@@ -49,6 +47,7 @@ use super::token_pool::{
     from_sql_u64, insert_watch, storage, to_sql_u64, ShieldedTokenPoolWatch, TokenPoolConnection,
 };
 use crate::error::PlatformWalletError;
+use crate::wallet::identity::network::is_pool_deposit;
 use crate::wallet::platform_wallet::WalletId;
 
 const TOKEN_SHIELD_OPERATION: &str = "token shield from identity";
@@ -431,11 +430,7 @@ pub(crate) fn record_batch_deposits(
         let BatchedTransitionRef::Token(token) = item else {
             continue;
         };
-        let deposit = match token {
-            TokenTransition::Shield(_) | TokenTransition::DirectPurchaseToPool(_) => true,
-            TokenTransition::MintToPool(_) => token.base().using_group_info().is_none(),
-            _ => false,
-        };
+        let deposit = is_pool_deposit(token);
         let Some(cmx) = deposit
             .then(|| token.shielded_pool_actions())
             .flatten()
