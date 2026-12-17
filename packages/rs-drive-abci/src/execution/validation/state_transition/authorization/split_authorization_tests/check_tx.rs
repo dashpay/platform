@@ -21,6 +21,7 @@ use dpp::shielded::builder::build_split_shield_from_identity_transition;
 use dpp::state_transition::shield_from_identity_transition::ShieldFromIdentityTransition;
 use dpp::util::hash::hash_single;
 use dpp::version::mocks::{v11_test::TEST_PLATFORM_V11, v7_test::TEST_PLATFORM_V7};
+use std::time::{Duration, Instant};
 use tenderdash_abci::proto::abci::{RequestCheckTx, ResponseCheckTx};
 use tenderdash_abci::proto::types::{BlockParams, ConsensusParams};
 
@@ -263,17 +264,25 @@ async fn should_recheck_evicted_shield_and_release_its_reservation_on_internal_e
         Ok(IdentityProofVerification::Cached)
     ));
     verifier.evict_split_admission(raw.id(), version);
-    verifier.release_split(key, 1, raw.id(), version);
+    let shortened = Instant::now() + Duration::from_secs(60);
+    verifier.set_split_expiry(key, 1, shortened);
     let before = SignedBundles::verification_counts();
     let identity_checks = IDENTITY_CHECKS.get();
+    let capacity = verifier.try_acquire(usize::MAX).unwrap();
     assert_eq!(check(&p, &raw, Recheck, VERSION).code, 0);
     assert_eq!(IDENTITY_CHECKS.get(), identity_checks + 1);
-    assert!(matches!(
-        reservation(),
-        Ok(IdentityProofVerification::Cached)
-    ));
+    assert!(verifier.admitted_keys(raw.id(), version).is_none());
+
+    let expired = Instant::now();
+    assert!(verifier.set_split_expiry(key, 1, expired) > shortened);
+    assert_eq!(check(&p, &raw, Recheck, VERSION).code, 0);
+    drop(capacity);
+    assert_eq!(verifier.set_split_expiry(key, 1, expired), expired);
+    assert!(verifier.admitted_keys(raw.id(), version).is_none());
     assert_eq!(SignedBundles::verification_counts(), before);
 
+    assert_eq!(check(&p, &raw, FirstTimeCheck, VERSION).code, 0);
+    assert_eq!(SignedBundles::verification_counts().1, before.1 + 1);
     let tx = p.drive.grove.start_transaction();
     p.store_consensus_params(&ConsensusParams::default(), &tx, VERSION)
         .unwrap();

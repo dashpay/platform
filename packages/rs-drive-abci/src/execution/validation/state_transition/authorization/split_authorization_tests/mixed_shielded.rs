@@ -23,7 +23,9 @@ use crate::execution::validation::state_transition::authorization::{
 use crate::execution::validation::state_transition::processor::v1::address_witness_and_proof_tests::{
     with_tampered_witness, Addresses,
 };
-use crate::execution::validation::state_transition::shielded_common::ShieldedBundleVerificationFailure;
+use crate::execution::validation::state_transition::shielded_common::{
+    ShieldedBundleVerificationFailure, SignedBundles,
+};
 use crate::execution::validation::state_transition::test_helpers::{
     create_output_address_for, get_proving_key, insert_nullifier_into_state, test_orchard_recipient,
     TestOrchardProver,
@@ -825,7 +827,7 @@ fn check_identity_binding(complete: &SplitStateTransitionV0, key: &IdentityPubli
 async fn should_check_tx_refuse_a_signed_bad_proof_without_charging_the_owner() {
     let mut p = platform();
     let owner = sender(&mut p, 919, dash_to_credits!(5.0));
-    let (complete, _) = identity_pair(&owner, dash_to_credits!(0.01), 0).await;
+    let (complete, _) = identity_pair(&owner, dash_to_credits!(0.01), 0, VERSION).await;
     let honest = RawStateTransition::split(
         &complete.transition,
         Some(owner.transfer_key.key_type()),
@@ -840,8 +842,16 @@ async fn should_check_tx_refuse_a_signed_bad_proof_without_charging_the_owner() 
     .await;
     let raw =
         RawStateTransition::split(&bad, Some(owner.transfer_key.key_type()), VERSION).unwrap();
+    let before = SignedBundles::verification_counts();
+    assert_eq!(check(&p, &raw, Recheck, VERSION).code, 0);
+    assert_eq!(SignedBundles::verification_counts(), before);
+    let admitted = p
+        .check_tx_proof_verifier
+        .admitted_keys(raw.id(), VERSION.protocol_version);
     let result = check(&p, &raw, FirstTimeCheck, VERSION);
     assert_eq!(result.code, 40902);
+    assert!(admitted.is_none());
+    assert_eq!(SignedBundles::verification_counts().1, before.1 + 1);
     unpaid(result);
     assert!(p
         .check_tx_proof_verifier

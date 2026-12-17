@@ -251,7 +251,9 @@ impl<C: CoreRPCLike> Platform<C> {
             .total_base_fee()
             .saturating_sub(reserved.total_base_fee());
         result.fee_result = Some(estimate);
-        verifier.admit_split(id, keys, version);
+        if matches!(level, CheckTxLevel::FirstTimeCheck) {
+            verifier.admit_split(id, keys, version);
+        }
         Ok(accepted(result))
     }
 
@@ -266,14 +268,22 @@ impl<C: CoreRPCLike> Platform<C> {
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error> {
         let verifier = &self.check_tx_proof_verifier;
-        // A recheck renews a replay reservation even after local eviction.
-        // Only first-time checks spend proof capacity for a pool-paid bundle.
-        let pending = match level {
-            CheckTxLevel::FirstTimeCheck => pending,
-            CheckTxLevel::Recheck => None,
-        };
+        let key = st.shielded_proof_identity_nonce_admission_key();
+        if matches!(level, CheckTxLevel::Recheck) {
+            // Tenderdash rechecks mempool pairs. Skipping Halo 2 here cannot
+            // establish a new proof result, even after eviction or an upgrade.
+            if let Some(key) = key {
+                verifier.renew_verified_split(
+                    key.cache_key(),
+                    key.nonce(),
+                    id,
+                    platform_version.protocol_version,
+                );
+            }
+            return Ok(SimpleConsensusValidationResult::new());
+        }
         let count = st.shielded_proof_action_count();
-        let permit = if let Some(key) = st.shielded_proof_identity_nonce_admission_key() {
+        let permit = if let Some(key) = key {
             let committed = match key {
                 ShieldedProofAdmissionKey::Identity { identity_id, .. } => self
                     .drive

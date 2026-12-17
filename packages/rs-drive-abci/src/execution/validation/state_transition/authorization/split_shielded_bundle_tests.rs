@@ -765,6 +765,9 @@ fn should_check_tx_recheck_evicted_pool_spend_without_proof_capacity() {
     let before = SignedBundles::verification_counts();
     assert!(before.0 > 0 && before.1 > 0);
     assert_eq!(check(&platform, &TRANSFER, Recheck, VERSION).code, 0);
+    assert!(verifier
+        .admitted_keys(TRANSFER.id(), VERSION.protocol_version)
+        .is_none());
     assert_eq!(SignedBundles::verification_counts(), before);
 }
 
