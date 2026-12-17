@@ -33,10 +33,7 @@ impl BatchTransition {
             .validate_base_structure
         {
             0 => self.validate_base_structure_v0(platform_version),
-            1 => match group_actions_digests {
-                Some(digests) => self.validate_base_structure_v1(digests, platform_version),
-                None => self.validate_base_structure_v0(platform_version),
-            },
+            1 => self.validate_base_structure_v1(group_actions_digests, platform_version),
             version => Err(ProtocolError::UnknownVersionMismatch {
                 method: "DocumentsBatchTransition::validate_base_structure".to_string(),
                 known_versions: vec![0, 1],

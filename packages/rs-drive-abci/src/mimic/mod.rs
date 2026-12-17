@@ -148,6 +148,8 @@ impl<C: CoreRPCLike> FullAbciApplication<'_, C> {
         // PREPARE (also processes internally)
 
         let request_prepare_proposal = RequestPrepareProposal {
+            witnesses: vec![],
+            max_witness_bytes: 0,
             max_tx_bytes: options.max_tx_bytes_per_block as i64,
             txs: serialized_state_transitions.clone(),
             local_last_commit: None,
@@ -283,6 +285,9 @@ impl<C: CoreRPCLike> FullAbciApplication<'_, C> {
             .expect("cannot hash block id");
 
         let request_process_proposal = RequestProcessProposal {
+            witnesses: vec![],
+            witnesses_omitted: false,
+            witness_part_set_header: None,
             txs: state_transactions_to_process.clone(),
             proposed_last_commit: None,
             misbehavior: vec![],
@@ -601,6 +606,7 @@ impl<C: CoreRPCLike> FullAbciApplication<'_, C> {
             .unwrap_or(current_quorum.quorum_hash.to_byte_array().to_vec());
 
         let block = Block {
+            witness_part_set_header: None,
             header: Some(Header {
                 version: Some(Consensus {
                     block: 0, //todo

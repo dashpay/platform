@@ -1,9 +1,16 @@
 //! Orchestrated shielded funding from a Core asset lock.
 
+pub(crate) use crate::wallet::asset_lock::shielded_fee::shield_from_asset_lock_num_actions;
+use crate::wallet::asset_lock::shielded_fee::{
+    drain_lock_floor, ensure_shield_batch_fits, price_lock,
+};
 use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dashcore::OutPoint;
 use dpp::address_funds::{OrchardAddress, PlatformAddress, ORCHARD_ADDRESS_SIZE};
+use dpp::serialization::PlatformSerializable;
+use dpp::state_transition::shield_from_asset_lock_transition::accessors::ShieldFromAssetLockTransitionAccessorsV0;
+use dpp::state_transition::StateTransition;
 
 use crate::changeset::{AssetLockRecipient, ShieldedRecipientRaw, SHIELDED_RECIPIENT_SIZE};
 use dpp::asset_lock::StoredAssetLockInfo;
@@ -11,10 +18,7 @@ use dpp::balances::credits::CREDITS_PER_DUFF;
 use dpp::fee::Credits;
 use dpp::prelude::AssetLockProof;
 use dpp::shielded::builder::{OrchardProver, ProvedShieldFromAssetLockBundle};
-use dpp::shielded::{
-    compute_minimum_shielded_fee, max_shield_from_asset_lock_actions,
-    max_shielded_actions_per_transition,
-};
+use dpp::shielded::max_shield_from_asset_lock_actions;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::state_transition::StateTransitionType;
 use dpp::version::PlatformVersion;
@@ -33,7 +37,8 @@ use crate::broadcaster::TransactionBroadcaster;
 use crate::error::is_asset_lock_already_consumed;
 use crate::wallet::asset_lock::manager::AssetLockManager;
 use crate::wallet::asset_lock::orchestration::{
-    out_point_from_proof, AssetLockFunding, FundingResolution, ResolvedFunding,
+    out_point_from_proof, verified_network_version, AssetLockFunding, FundingResolution,
+    ResolvedFunding,
 };
 use crate::wallet::asset_lock::AssetLockBuiltObserver;
 use crate::wallet::shielded::activity::{
@@ -46,30 +51,6 @@ use crate::wallet::shielded::operations::queue_shielded_activity;
 use crate::wallet::shielded::SubwalletId;
 use crate::wallet::PlatformWallet;
 use crate::PlatformWalletError;
-
-pub(crate) fn shield_from_asset_lock_num_actions(dummy_outputs: usize) -> usize {
-    dummy_outputs.saturating_add(1).max(2)
-}
-
-/// Refuse a `ShieldFromAssetLock` batch of `num_actions` that no proof can carry: above
-/// [`max_shielded_actions_per_transition`] even the ChainLock proof's transition exceeds
-/// `max_state_transition_size`, or, from protocol version 16, the bundle exceeds
-/// `max_shielded_transition_actions`. The batch is never shrunk to fit (that would change the fee
-/// and the payout); it is refused before any Core funds are committed or any proof is awaited.
-pub(crate) fn ensure_shield_batch_fits(
-    num_actions: usize,
-    platform_version: &dpp::version::PlatformVersion,
-) -> Result<(), PlatformWalletError> {
-    let max_actions = max_shielded_actions_per_transition(platform_version);
-    if num_actions > usize::from(max_actions) {
-        return Err(PlatformWalletError::ShieldedBuildError(format!(
-            "a ShieldFromAssetLock of {num_actions} actions does not fit one transition at \
-             protocol version {} (at most {max_actions}); request fewer anonymity fillers",
-            platform_version.protocol_version
-        )));
-    }
-    Ok(())
-}
 
 /// What the funded phase of [`PlatformWallet::shielded_fund_from_asset_lock`]
 /// hands to the bookkeeping that follows Platform's acceptance.
@@ -115,8 +96,10 @@ impl PlatformWallet {
     /// lock, `on_asset_lock_built` receives its outpoint before persistence or broadcast; resume
     /// does not call it.
     ///
-    /// Pass exactly one recipient with `None` credits. Its proof commits to the lock value less the
-    /// versioned pool fee, so `surplus_output` receives zero even on resume and can be `None`.
+    /// Pass exactly one recipient with `None` credits. The wallet shields the largest amount
+    /// that fits after fees. With archive pricing a wider amount encoding can leave a
+    /// small residual. It joins the fee within the implicit cap. The optional surplus
+    /// address is checked before funding but cannot change this payout on resume.
     /// There is no separate address fee strategy. The ChainLock-height retry bumps
     /// `settings.user_fee_increase` on consensus error 10506.
     ///
@@ -177,19 +160,18 @@ impl PlatformWallet {
         } else {
             funding
         };
-        let result = self
-            .shielded_fund_from_asset_lock_inner(
-                funding,
-                recipients,
-                asset_lock_signer,
-                prover,
-                surplus_output,
-                dummy_outputs,
-                settings,
-                cl_wait,
-                on_asset_lock_built,
-            )
-            .await;
+        let result = Box::pin(self.shielded_fund_from_asset_lock_inner(
+            funding,
+            recipients,
+            asset_lock_signer,
+            prover,
+            surplus_output,
+            dummy_outputs,
+            settings,
+            cl_wait,
+            on_asset_lock_built,
+        ))
+        .await;
         if let Some(operation) = operation {
             let snapshot = operation.snapshot();
             match result {
@@ -289,15 +271,6 @@ impl PlatformWallet {
                 surplus_output.as_ref(),
             )
             .await?;
-        // `pool_fee = compute_minimum_shielded_fee(num_actions) + asset_lock_base_cost` — the
-        // SAME flat fee consensus charges (`transform_into_action` Step 3b).
-        // The initial protocol-version snapshot sizes a fresh lock and prices
-        // the speculative proof. After the lock resolves, the version is
-        // checked again and any ratchet refreshes the fee and proof before
-        // submission.
-        let mut platform_version = self.sdk.version();
-        let mut pool_fee_credits =
-            Self::shield_from_asset_lock_pool_fee(num_actions, platform_version)?;
         let (requested_recipient, _) = *recipients.first().expect("preflight enforces len() == 1");
 
         // A resume pays the recipient its lock was built for. The row recorded
@@ -325,35 +298,8 @@ impl PlatformWallet {
             _ => requested_recipient,
         };
 
-        // Pre-broadcast sizing guard for the `FromWalletBalance` path:
-        // refuse to build an L1 asset-lock that can't even cover the
-        // protocol min-fee for Type 18. Without this check the lock
-        // gets broadcast in Step 2, then Step 3's `checked_sub`
-        // underflows and we return an error with the L1 outpoint
-        // already on-chain — a Resume on the orphaned lock
-        // deterministically hits the same underflow, so the funds
-        // can't be recovered through this code path.
-        //
-        // The Step 3 check (after `resolve_funding_*`) is still the
-        // authoritative safety net for the `FromExistingAssetLock`
-        // resume path, where the lock is already on-chain and the
-        // sizing decision was made by a prior caller. Here we only
-        // protect the fresh-build path.
-        //
-        // Nothing is built yet, so the refusal is `NotSent`: the requested
-        // amount is below the smallest whole-duff lock whose value clears the
-        // pool fee (the floor the drain paths below use), compared in duffs so
-        // no credits conversion can overflow. It is a refusal of the requested
-        // amount, not a coin-selection shortfall: no funds were measured.
-        if let AssetLockFunding::FromWalletBalance { amount_duffs, .. } = &funding {
-            let required = pool_fee_credits / CREDITS_PER_DUFF + 1;
-            if *amount_duffs < required {
-                return Err(PlatformWalletError::InvalidParameter(format!(
-                    "shield amount {amount_duffs} duffs is below the minimum {required} duffs \
-                     that covers the ShieldFromAssetLock pool fee"
-                )));
-            }
-        }
+        let (mut platform_version, floor_fee) =
+            self.shield_lock_floor(&funding, num_actions).await?;
 
         let funding = match funding {
             AssetLockFunding::DrainAccountBalance {
@@ -361,7 +307,7 @@ impl PlatformWallet {
                 minimum_lock_duffs,
             } => AssetLockFunding::DrainAccountBalance {
                 account,
-                minimum_lock_duffs: Some(drain_lock_floor(minimum_lock_duffs, pool_fee_credits)),
+                minimum_lock_duffs: Some(drain_lock_floor(minimum_lock_duffs, floor_fee)),
             },
             AssetLockFunding::DrainWalletBalance {
                 account_index,
@@ -391,16 +337,10 @@ impl PlatformWallet {
                 if !registered {
                     return Err(PlatformWalletError::ShieldedNotBound);
                 }
-                platform_version = self.sdk.version();
-                pool_fee_credits =
-                    Self::shield_from_asset_lock_pool_fee(num_actions, platform_version)?;
                 AssetLockFunding::DrainWalletBalance {
                     account_index,
                     operation,
-                    minimum_lock_duffs: Some(drain_lock_floor(
-                        minimum_lock_duffs,
-                        pool_fee_credits,
-                    )),
+                    minimum_lock_duffs: Some(drain_lock_floor(minimum_lock_duffs, floor_fee)),
                 }
             }
             other => other,
@@ -470,7 +410,11 @@ impl PlatformWallet {
             let out_point = out_point_rx.await.ok()?;
             let value_duffs = tracked_lock_value_duffs(self, &out_point).await.ok()?;
             let value_credits = value_duffs.checked_mul(CREDITS_PER_DUFF)?;
-            let shield_amount = shield_amount_after_fee(value_credits, pool_fee_credits).ok()?;
+            // Wait for the actual proof when its length determines the amount.
+            if platform_version.dpp.methods.archive_fee.is_some() {
+                return None;
+            }
+            let shield_amount = shield_amount_after_fee(value_credits, floor_fee).ok()?;
             Some((
                 out_point,
                 shield_amount,
@@ -525,6 +469,10 @@ impl PlatformWallet {
                 let asset_lock_value_credits =
                     lookup_asset_lock_value_credits(self, &proof, tracked_out_point.as_ref()).await?;
 
+                let drain_operation_id = self
+                    .asset_locks
+                    .tracked_operation_id(&out_point_from_proof(&proof))
+                    .await;
                 // The SDK can learn a newer protocol version while the lock's
                 // InstantSend / ChainLock proof is resolving. The lock is already on
                 // chain by this point, so do not strand it by rejecting a bundle
@@ -532,21 +480,19 @@ impl PlatformWallet {
                 // deriving the shield amount. A new fee changes the amount, so the
                 // reuse guard below re-proves; a new binding is caught by the first
                 // attempt, which re-proves a bundle no longer bound to the lock.
-                let current_platform_version = self.sdk.version();
-                let version_changed =
-                    current_platform_version.protocol_version != platform_version.protocol_version;
-                if version_changed {
-                    platform_version = current_platform_version;
-                    pool_fee_credits =
-                        Self::shield_from_asset_lock_pool_fee(num_actions, platform_version)?;
-                }
-                let proof = if instant_proof_cannot_carry_batch(dummy_outputs, &proof, platform_version)
+                platform_version = self.sdk.version();
+                let quote = |proof: &AssetLockProof, pv: &PlatformVersion| {
+                    Self::solve_lock(asset_lock_value_credits, num_actions, proof, surplus_output, pv)
+                };
+                let proof = if requires_chain_proof(dummy_outputs, &proof, drain_operation_id.is_some(), platform_version)
+                    || (matches!(proof, AssetLockProof::Instant(_))
+                        && platform_version.dpp.methods.archive_fee.is_some()
+                        && quote(&proof, platform_version).is_err())
                 {
                     tracing::warn!(
-                        "IS-lock proof leaves no room for {} actions in shielded \
-                         fund-from-asset-lock (tx {}); using the ChainLock proof",
+                        outpoint = %out_point_from_proof(&proof),
                         num_actions,
-                        out_point_from_proof(&proof).txid
+                        "Using ChainLock to preserve shield size and payout"
                     );
                     self.asset_locks
                         .upgrade_to_persisted_chain_lock_proof(&out_point_from_proof(&proof), cl_wait)
@@ -554,31 +500,9 @@ impl PlatformWallet {
                 } else {
                     proof
                 };
-                let shield_amount = shield_amount_after_fee(asset_lock_value_credits, pool_fee_credits)?;
-
-                // Surplus is structurally zero in this remainder flow (`shield_amount == lock_value −
-                // pool_fee`), so `None` is always consensus-valid. Defensively assert the cap invariant
-                // and surface a clear error rather than building a transition consensus would reject —
-                // this guards future code paths that might leave a non-zero residual.
-                let surplus = asset_lock_value_credits
-                    .checked_sub(shield_amount)
-                    .and_then(|v| v.checked_sub(pool_fee_credits))
-                    .unwrap_or(0);
-                if surplus_output.is_none() {
-                    let implicit_fee_cap = platform_version
-                        .drive_abci
-                        .validation_and_processing
-                        .event_constants
-                        .shielded_implicit_fee_cap;
-                    if surplus > implicit_fee_cap {
-                        return Err(PlatformWalletError::ShieldedBuildError(format!(
-                            "ShieldFromAssetLock surplus ({surplus} credits) exceeds the implicit fee cap \
-                             ({implicit_fee_cap} credits) and no surplus_output address was supplied — \
-                             consensus would reject this transition; pass a surplus_output to receive the \
-                             remainder"
-                        )));
-                    }
-                }
+                platform_version = self.sdk.version();
+                let initial_quote = quote(&proof, platform_version)?;
+                let shield_amount = initial_quote.amount;
 
                 let proof_out_point = out_point_from_proof(&proof);
                 let proving = match speculative {
@@ -596,15 +520,10 @@ impl PlatformWallet {
                 let bundle_state = Arc::new(tokio::sync::Mutex::new(ShieldBundleState {
                     bundle,
                     platform_version,
-                    pool_fee_credits,
-                    shield_amount,
+                    quote: initial_quote,
                 }));
                 let sdk = self.sdk.clone();
-                let recipient_for_retry = recipient;
-                let sender_ovk_for_retry = sender_ovk.clone();
-                let prover_for_retry = prover;
-                let asset_lock_value_for_retry = asset_lock_value_credits;
-                let num_actions_for_retry = num_actions;
+                let prove = &spawn_proof;
                 let bundle_state_for_submit = Arc::clone(&bundle_state);
                 let path_for_retry = path.clone();
                 let (submit_result, effective_proof) = self
@@ -617,57 +536,27 @@ impl PlatformWallet {
                         move |proof, s| {
                             let bundle_state = Arc::clone(&bundle_state_for_submit);
                             let sdk = sdk.clone();
-                            let sender_ovk_for_retry = sender_ovk_for_retry.clone();
                             let path = path_for_retry.clone();
                             async move {
                                 let mut version_retry = false;
                                 loop {
                                     let mut state = bundle_state.lock().await;
-                                    let current_platform_version = sdk.version();
-                                    let current_pool_fee = Self::shield_from_asset_lock_pool_fee(
-                                        num_actions_for_retry,
-                                        current_platform_version,
-                                    )
-                                    .map_err(|e| dash_sdk::Error::Generic(e.to_string()))?;
-                                    let still_bound =
-                                        state.bundle.is_bound_to(&proof, current_platform_version)?;
-                                    if current_pool_fee != state.pool_fee_credits || !still_bound {
-                                        let shield_amount = shield_amount_after_fee(
-                                            asset_lock_value_for_retry,
-                                            current_pool_fee,
-                                        )
-                                        .map_err(|e| dash_sdk::Error::Generic(e.to_string()))?;
-                                        let out_point = out_point_from_proof(&proof);
-                                        let sender_ovk = sender_ovk_for_retry.clone();
-                                        state.bundle = join_proof(AbortOnDropHandle::new(
-                                            tokio::task::spawn_blocking(move || {
-                                                ProvedShieldFromAssetLockBundle::prove(
-                                                    &recipient_for_retry,
-                                                    shield_amount,
-                                                    out_point,
-                                                    &prover_for_retry,
-                                                    [0u8; 36],
-                                                    sender_ovk,
-                                                    dummy_outputs,
-                                                    current_platform_version,
-                                                )
-                                            }),
-                                        ))
-                                        .await
-                                        .map_err(|e| dash_sdk::Error::Generic(e.to_string()))?;
-                                        state.pool_fee_credits = current_pool_fee;
-                                        state.shield_amount = shield_amount;
-                                    }
-                                    state.platform_version = current_platform_version;
+                                    state.reprice(
+                                        asset_lock_value_credits,
+                                        num_actions,
+                                        &proof,
+                                        surplus_output,
+                                        prove,
+                                        sdk.version(),
+                                    ).await?;
                                     let result = build_and_broadcast_shielded(
                                         sdk.clone(),
                                         &state.bundle,
                                         proof.clone(),
                                         path.clone(),
                                         asset_lock_signer,
-                                        surplus_output,
                                         s,
-                                        state.shield_amount,
+                                        state.quote,
                                         state.platform_version,
                                     )
                                     .await;
@@ -683,13 +572,9 @@ impl PlatformWallet {
                         },
                     )
                     .await?;
-                let submitted_pool_fee_credits = bundle_state.lock().await.pool_fee_credits;
+                let submitted_pool_fee_credits = bundle_state.lock().await.quote.fee;
                 drop(bundle_state);
 
-                let drain_operation_id = self
-                    .asset_locks
-                    .tracked_operation_id(&proof_out_point)
-                    .await;
                 let Some(landed) = self
                     .asset_locks
                     .settle_asset_lock_submit_result(
@@ -801,54 +686,115 @@ impl PlatformWallet {
         Ok(())
     }
 
-    /// The flat pool fee for a `ShieldFromAssetLock` (Type 18) state
-    /// transition, in credits.
-    ///
-    /// Mirrors the consensus fee (`transform_into_action` Step 3b):
-    ///
-    /// ```text
-    /// pool_fee = compute_minimum_shielded_fee(num_actions)  [Halo2 proof + per-action]
-    ///          + asset_lock_base_cost                        [L1 asset-lock processing]
-    /// ```
-    ///
-    /// `num_actions` is the on-wire Orchard action count of the bundle
-    /// (`shield_from_asset_lock_num_actions(dummy_outputs)` — `2` for the
-    /// classic single-output bundle, up to `max_shielded_actions_per_transition`
-    /// (in dpp) for a pool-seeding batch: the 16 of the consensus cap from
-    /// protocol version 16, and the `6` that fit the 20 KiB
-    /// `max_state_transition_size` before it).
-    /// `asset_lock_base_cost` (`albc`) is the same constant Type 14 (address
-    /// funding) uses, read from `dpp.state_transitions.identities.asset_locks`
-    /// and converted duffs→credits.
-    pub(crate) fn shield_from_asset_lock_pool_fee(
+    pub(super) async fn shield_lock_floor(
+        &self,
+        funding: &AssetLockFunding,
         num_actions: usize,
-        platform_version: &PlatformVersion,
-    ) -> Result<Credits, PlatformWalletError> {
-        ensure_shield_batch_fits(num_actions, platform_version)?;
-        let albc_duffs = platform_version
-            .dpp
-            .state_transitions
-            .identities
-            .asset_locks
-            .required_asset_lock_duff_balance_for_processing_start_for_address_funding;
-        let albc = albc_duffs.checked_mul(CREDITS_PER_DUFF).ok_or_else(|| {
-            PlatformWalletError::ShieldedBuildError(format!(
-                "asset_lock_base_cost constant overflowed credits conversion \
-                 ({albc_duffs} duffs * {CREDITS_PER_DUFF} credits/duff > u64::MAX)"
-            ))
-        })?;
-        let shielded_fee =
-            compute_minimum_shielded_fee(num_actions, platform_version).map_err(|e| {
-                PlatformWalletError::ShieldedBuildError(format!(
-                    "failed to compute minimum shielded fee for ShieldFromAssetLock: {e}"
-                ))
-            })?;
-        shielded_fee.checked_add(albc).ok_or_else(|| {
-            PlatformWalletError::ShieldedBuildError(format!(
-                "ShieldFromAssetLock pool fee overflowed credits conversion \
-                 (shielded_fee {shielded_fee} + asset_lock_base_cost {albc} > u64::MAX)"
-            ))
-        })
+    ) -> Result<(&'static PlatformVersion, Credits), PlatformWalletError> {
+        // A Built or Broadcast row may still need a Core relay. Once finality
+        // is proven, allow recovery from the actual proof even below today's
+        // conservative floor for a newly broadcast lock.
+        let (may_send, amount) = match funding {
+            AssetLockFunding::FromExistingAssetLock { out_point, .. } => {
+                let amount = self
+                    .asset_locks
+                    .amount_of_a_lock_a_resume_would_send(out_point)
+                    .await;
+                (amount.is_some(), amount)
+            }
+            AssetLockFunding::FromWalletBalance { amount_duffs, .. } => (true, Some(*amount_duffs)),
+            AssetLockFunding::DrainAccountBalance { .. }
+            | AssetLockFunding::DrainWalletBalance { .. } => (true, None),
+        };
+        // An empty address list needs no address-version check. The lock fee
+        // still depends on the verified schedule, including on a pinned SDK.
+        let platform_version = if may_send {
+            verified_network_version(|| self.sdk.network_protocol_version_now())
+                .await
+                .map_err(|e| funding.refused_before_funding(e))?
+        } else {
+            self.sdk.version()
+        };
+        let floor_fee = Self::checked_lock_floor_fee(num_actions, amount, platform_version)
+            .map_err(|e| funding.refused_before_funding(e))?;
+        let sdk_version = self.sdk.version();
+        if may_send
+            && sdk_version.protocol_version != platform_version.protocol_version
+            && (sdk_version.dpp.methods.archive_fee.is_some()
+                || platform_version.dpp.methods.archive_fee.is_some()
+                || Self::lock_floor_fee(num_actions, None, sdk_version)
+                    .map_err(|e| funding.refused_before_funding(e))?
+                    != floor_fee)
+        {
+            return Err(funding.refused_before_funding(
+                PlatformWalletError::ShieldedProtocolVersionMismatch {
+                    sdk_version: sdk_version.protocol_version,
+                    network_version: platform_version.protocol_version,
+                },
+            ));
+        }
+
+        Ok((platform_version, floor_fee))
+    }
+
+    /// The encoded amount shrinks as its byte charge grows. Solve within each
+    /// bincode varint class so a boundary cannot make the price oscillate.
+    pub(super) fn solve_lock(
+        value: Credits,
+        n: usize,
+        proof: &AssetLockProof,
+        surplus: Option<PlatformAddress>,
+        pv: &PlatformVersion,
+    ) -> Result<LockQuote, PlatformWalletError> {
+        let flat = Self::shield_from_asset_lock_pool_fee(n, pv)?;
+        if pv.dpp.methods.archive_fee.is_none() {
+            return Ok(LockQuote {
+                amount: shield_amount_after_fee(value, flat)?,
+                fee: flat,
+                output: surplus,
+                tx_bytes: None,
+            });
+        }
+        for (lo, hi) in [
+            (1 << 32, u64::MAX),
+            (1 << 16, u32::MAX as u64),
+            (251, u16::MAX as u64),
+            (1, 250),
+        ] {
+            if value.saturating_sub(flat) < lo {
+                continue;
+            }
+            // Only the Orchard recipient is durable. Never serialize a second
+            // destination that the caller could change on a retry.
+            let quote = lock_quote(flat, proof, n, lo, None, pv)?;
+            let Some(available) = value.checked_sub(quote.fee) else {
+                continue;
+            };
+            let amount = available.min(hi);
+            if amount < lo {
+                continue;
+            }
+            let residual = available - amount;
+            if residual
+                > pv.drive_abci
+                    .validation_and_processing
+                    .event_constants
+                    .shielded_implicit_fee_cap
+            {
+                return Err(PlatformWalletError::ShieldedBuildError(
+                    "shield residual exceeds the implicit fee cap".into(),
+                ));
+            }
+            return Ok(LockQuote {
+                amount,
+                fee: value - amount,
+                output: None,
+                tx_bytes: quote.tx_bytes,
+            });
+        }
+        Err(PlatformWalletError::ShieldedBuildError(
+            "asset lock cannot fund a positive shield after archive storage".into(),
+        ))
     }
 
     /// Record a confirmed `ShieldFromAssetLock` (Type 18) activity entry
@@ -1074,8 +1020,37 @@ struct LandedShield {
 struct ShieldBundleState {
     bundle: ProvedShieldFromAssetLockBundle,
     platform_version: &'static PlatformVersion,
-    pool_fee_credits: Credits,
-    shield_amount: Credits,
+    quote: LockQuote,
+}
+
+impl ShieldBundleState {
+    /// A different proof of the same outpoint preserves the Orchard binding but
+    /// can change the wire fee. Only reuse a bundle if both still match.
+    async fn reprice(
+        &mut self,
+        lock_value: Credits,
+        actions: usize,
+        proof: &AssetLockProof,
+        surplus: Option<PlatformAddress>,
+        prove: impl FnOnce(
+            OutPoint,
+            Credits,
+            &'static PlatformVersion,
+        )
+            -> AbortOnDropHandle<Result<ProvedShieldFromAssetLockBundle, ProtocolError>>,
+        pv: &'static PlatformVersion,
+    ) -> Result<(), dash_sdk::Error> {
+        let quote = PlatformWallet::solve_lock(lock_value, actions, proof, surplus, pv)
+            .map_err(|e| dash_sdk::Error::Generic(e.to_string()))?;
+        if quote.amount != self.quote.amount || !self.bundle.is_bound_to(proof, pv)? {
+            self.bundle = join_proof(prove(out_point_from_proof(proof), quote.amount, pv))
+                .await
+                .map_err(|e| dash_sdk::Error::Generic(e.to_string()))?;
+        }
+        self.quote = quote;
+        self.platform_version = pv;
+        Ok(())
+    }
 }
 
 /// Why one Type 18 submission attempt did not land.
@@ -1131,26 +1106,24 @@ async fn build_and_broadcast_shielded<AS>(
     proof: AssetLockProof,
     path: ::key_wallet::bip32::DerivationPath,
     asset_lock_signer: &AS,
-    surplus_output: Option<PlatformAddress>,
     settings: Option<PutSettings>,
-    shield_amount: Credits,
+    quote: LockQuote,
     platform_version: &PlatformVersion,
 ) -> Result<LandedShield, ShieldAttemptError>
 where
     AS: ::key_wallet::signer::Signer,
 {
-    use dpp::state_transition::shield_from_asset_lock_transition::accessors::ShieldFromAssetLockTransitionAccessorsV0;
-    use dpp::state_transition::StateTransition;
-
     let st = bundle
         .build_transition_with_signer(
             proof,
             &path,
             asset_lock_signer,
-            surplus_output,
+            quote.output,
             platform_version,
         )
         .await?;
+
+    quote.verify_length(&st)?;
 
     let actions = match &st {
         StateTransition::ShieldFromAssetLock(transition) => transition.actions().to_vec(),
@@ -1170,9 +1143,24 @@ where
         .await?;
     Ok(LandedShield {
         actions,
-        shield_amount,
+        shield_amount: quote.amount,
         fully_consumed: proof_attests_full_consumption(&result),
     })
+}
+
+/// Drain previews use a ChainLock at the largest encoded height. An
+/// InstantSend proof embeds the transaction and would charge the recipient
+/// more for storage, even when it fits. Use the preview policy on resume too.
+pub(super) fn requires_chain_proof(
+    dummy_outputs: usize,
+    proof: &AssetLockProof,
+    wallet_drain: bool,
+    pv: &PlatformVersion,
+) -> bool {
+    (wallet_drain
+        && pv.dpp.methods.archive_fee.is_some()
+        && matches!(proof, AssetLockProof::Instant(_)))
+        || instant_proof_cannot_carry_batch(dummy_outputs, proof, pv)
 }
 
 /// Whether `proof` is an InstantSend proof that leaves no room, under
@@ -1190,9 +1178,43 @@ fn instant_proof_cannot_carry_batch(
             < shield_from_asset_lock_num_actions(dummy_outputs)
 }
 
-fn drain_lock_floor(caller_minimum: Option<u64>, pool_fee_credits: u64) -> u64 {
-    let pool_floor = pool_fee_credits / CREDITS_PER_DUFF + 1;
-    caller_minimum.map_or(pool_floor, |minimum| minimum.max(pool_floor))
+#[derive(Clone, Copy)]
+pub(super) struct LockQuote {
+    pub(super) amount: Credits,
+    pub(super) fee: Credits,
+    output: Option<PlatformAddress>,
+    tx_bytes: Option<u64>,
+}
+
+impl LockQuote {
+    fn verify_length(self, signed: &StateTransition) -> Result<(), ProtocolError> {
+        if let Some(expected) = self.tx_bytes {
+            let actual = signed.serialize_to_bytes()?.len() as u64;
+            if actual != expected {
+                return Err(ProtocolError::ShieldedBuildError(format!(
+                    "signed shield has {actual} bytes, priced for {expected}"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn lock_quote(
+    flat: Credits,
+    proof: &AssetLockProof,
+    n: usize,
+    amount: Credits,
+    surplus: Option<PlatformAddress>,
+    pv: &PlatformVersion,
+) -> Result<LockQuote, PlatformWalletError> {
+    let (fee, tx_bytes) = price_lock(flat, proof, n, amount, surplus, pv)?;
+    Ok(LockQuote {
+        amount,
+        fee,
+        output: surplus,
+        tx_bytes,
+    })
 }
 
 fn shield_amount_after_fee(

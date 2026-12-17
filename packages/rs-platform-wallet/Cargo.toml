@@ -103,6 +103,7 @@ name = "shielded_chunk_timing_bench"
 required-features = ["shielded"]
 
 [dev-dependencies]
+platform-version = { path = "../rs-platform-version", features = ["mock-versions"] }
 # Builds address strings with a legacy Bech32 checksum, which the profile
 # payment address parser must refuse.
 bech32 = "0.11"

@@ -15,9 +15,11 @@ use key_wallet::transaction_checking::TransactionContext;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 
+use super::super::orchestration::verified_network_version;
 use crate::changeset::changeset::AssetLockChangeSet;
 use crate::error::PlatformWalletError;
 use crate::wallet::platform_wallet::PlatformWalletInfo;
+use crate::wallet::{asset_lock::shielded_fee::shield_from_asset_lock_num_actions, PlatformWallet};
 
 use super::super::input_cap_violation;
 use super::super::manager::AssetLockManager;
@@ -867,7 +869,15 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         tracing::info!(outpoint = %out_point, ?timeout, "resume_asset_lock: entered");
 
         // 1. Look up the tracked lock — snapshot the fields we need.
-        let (tx, status, existing_proof, account_index, input_conflict, mut dispatch_claim) = {
+        let (
+            tx,
+            status,
+            existing_proof,
+            account_index,
+            input_conflict,
+            mut dispatch_claim,
+            shield_amount,
+        ) = {
             let wm = self.wallet_manager.read().await;
             let info = wm
                 .get_wallet_info(&self.wallet_id)
@@ -940,6 +950,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 lock.account_index,
                 input_conflict,
                 dispatch_claim,
+                (lock.funding_type == AssetLockFundingType::AssetLockShieldedAddressTopUp
+                    || lock.shielded_recipient.is_some())
+                .then_some(lock.amount),
             )
         };
 
@@ -990,10 +1003,13 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         // here for the same reason it outranks one at every other point in
         // this function: the transaction is final, so no sibling can take it.
         let local_finality = match status {
-            AssetLockStatus::Built | AssetLockStatus::Broadcast => self
-                .wait_for_proof(out_point, Some(Duration::ZERO))
-                .await
-                .ok(),
+            AssetLockStatus::Built | AssetLockStatus::Broadcast => match &existing_proof {
+                Some(proof) => Some(proof.clone()),
+                None => self
+                    .wait_for_proof(out_point, Some(Duration::ZERO))
+                    .await
+                    .ok(),
+            },
             AssetLockStatus::InstantSendLocked
             | AssetLockStatus::ChainLocked
             | AssetLockStatus::RecoveredFromChain
@@ -1037,6 +1053,20 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 );
                 return Err(cap_error);
             }
+        }
+
+        // Generic resume can relay a shield without going through the funding
+        // planner. Only proofless rows need to fund a new Core send.
+        if let (AssetLockStatus::Built | AssetLockStatus::Broadcast, None, Some(amount)) =
+            (&status, &local_finality, shield_amount)
+        {
+            let version =
+                verified_network_version(|| self.sdk.network_protocol_version_now()).await?;
+            PlatformWallet::checked_lock_floor_fee(
+                shield_from_asset_lock_num_actions(0),
+                Some(amount),
+                version,
+            )?;
         }
 
         // 2. Resume from the current status.

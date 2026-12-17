@@ -1,3 +1,5 @@
+use super::pricing::{PoolSpend, Quote, SpendAmount};
+use crate::state_transition::split_form::StateTransitionForm;
 use grovedb_commitment_tree::{Anchor, FullViewingKey, SpendAuthorizingKey};
 
 use crate::address_funds::{OrchardAddress, PlatformAddress};
@@ -60,16 +62,14 @@ pub fn check_unshield_output_address(
 /// - `memo` - 36-byte structured memo for the change output (4-byte type tag + 32-byte payload)
 /// - `platform_version` - Protocol version
 ///
-/// The fee is not a parameter: consensus always charges exactly
-/// `compute_shielded_unshield_fee` (the base shielded minimum fee PLUS the flat storage cost of the
-/// single `AddBalanceToAddress` write this transition performs crediting the net to the output
-/// address) and ignores any surplus. Returns the built transition together with the fee (in
-/// credits) that was applied.
+/// A credit amount requests a net payment. With `SpendAmount::Gross` the entire
+/// selected value leaves the pool and the fee is carved from it. The returned
+/// fee includes the flat charge and the archive cost of the encoded transition.
 #[allow(clippy::too_many_arguments)]
 pub fn build_unshield_transition<P: OrchardProver>(
     spends: Vec<SpendableNote>,
     output_address: PlatformAddress,
-    unshield_amount: u64,
+    unshield_amount: impl Into<SpendAmount>,
     change_address: &OrchardAddress,
     fvk: &FullViewingKey,
     ask: &SpendAuthorizingKey,
@@ -78,8 +78,13 @@ pub fn build_unshield_transition<P: OrchardProver>(
     memo: [u8; 36],
     platform_version: &PlatformVersion,
 ) -> Result<(StateTransition, Credits), ProtocolError> {
-    let (fee, required, change_amount) =
-        unshield_amounts(&spends, &output_address, unshield_amount, platform_version)?;
+    let (quote, required, change_amount) = unshield_amounts(
+        &spends,
+        &output_address,
+        unshield_amount.into(),
+        StateTransitionForm::Legacy,
+        platform_version,
+    )?;
 
     // Bind the transparent fields (output_address, unshielding_amount == required) into the
     // Orchard sighash. Shared with the consensus verifier in shielded_proof.rs so the signed
@@ -113,7 +118,8 @@ pub fn build_unshield_transition<P: OrchardProver>(
         sb.binding_signature,
         platform_version,
     )?;
-    Ok((state_transition, fee))
+    quote.verify_legacy(&state_transition)?;
+    Ok((state_transition, quote.fee))
 }
 
 /// Builds the split form of an Unshield: the transaction and its witness, with the bundle
@@ -128,7 +134,7 @@ pub fn build_unshield_transition<P: OrchardProver>(
 pub fn build_split_unshield_transition<P: OrchardProver>(
     spends: Vec<SpendableNote>,
     output_address: PlatformAddress,
-    unshield_amount: u64,
+    unshield_amount: impl Into<SpendAmount>,
     change_address: &OrchardAddress,
     fvk: &FullViewingKey,
     ask: &SpendAuthorizingKey,
@@ -137,8 +143,13 @@ pub fn build_split_unshield_transition<P: OrchardProver>(
     memo: [u8; 36],
     platform_version: &PlatformVersion,
 ) -> Result<(RawStateTransition, Credits), ProtocolError> {
-    let (fee, _, change_amount) =
-        unshield_amounts(&spends, &output_address, unshield_amount, platform_version)?;
+    let (quote, _, change_amount) = unshield_amounts(
+        &spends,
+        &output_address,
+        unshield_amount.into(),
+        StateTransitionForm::Split,
+        platform_version,
+    )?;
     let builder = spend_builder(spends, change_address, change_amount, memo, fvk, anchor)?;
     let bundle = UnprovenBundle::build(builder, std::slice::from_ref(ask))?;
     let raw = prove_and_sign_split(
@@ -158,7 +169,8 @@ pub fn build_split_unshield_transition<P: OrchardProver>(
         },
         platform_version,
     )?;
-    Ok((raw, fee))
+    quote.verify_split(&raw, platform_version)?;
+    Ok((raw, quote.fee))
 }
 
 /// Checks an unshield of `unshield_amount` to `output_address` paid from `spends`, and returns
@@ -166,9 +178,13 @@ pub fn build_split_unshield_transition<P: OrchardProver>(
 fn unshield_amounts(
     spends: &[SpendableNote],
     output_address: &PlatformAddress,
-    unshield_amount: u64,
+    request: SpendAmount,
+    form: StateTransitionForm,
     platform_version: &PlatformVersion,
-) -> Result<(Credits, u64, u64), ProtocolError> {
+) -> Result<(Quote, u64, u64), ProtocolError> {
+    let unshield_amount = match request {
+        SpendAmount::Net(x) | SpendAmount::Gross(x) => x,
+    };
     if unshield_amount > i64::MAX as u64 {
         return Err(ProtocolError::ShieldedBuildError(format!(
             "unshield amount {} exceeds maximum allowed value {}",
@@ -179,7 +195,10 @@ fn unshield_amounts(
 
     check_unshield_output_address(output_address, platform_version)?;
 
-    let total_spent: u64 = spends.iter().map(|s| s.note.value().inner()).sum();
+    let total_spent = spends
+        .iter()
+        .try_fold(0u64, |total, s| total.checked_add(s.note.value().inner()))
+        .ok_or(ProtocolError::Overflow("shielded notes total"))?;
 
     // Orchard's BundleType::DEFAULT pads every bundle to a 2-action minimum
     // (MIN_ACTIONS), so even a single-spend unshield is serialized and proven with 2
@@ -187,15 +206,27 @@ fn unshield_amounts(
     // otherwise consensus recomputes min_fee from the on-wire actions.len() == 2 and
     // rejects an honest single-spend unshield with InsufficientShieldedFeeError.
     let num_actions = spends.len().max(2);
-    // The fee is fixed at the unshield minimum: consensus always carves exactly
-    // `compute_shielded_unshield_fee` from the pool — the base shielded minimum fee PLUS the flat
-    // storage cost of the single `AddBalanceToAddress` write this transition performs — and the net
-    // (`unshield_amount`) is credited to the output address.
     let fee = compute_shielded_unshield_fee(num_actions, platform_version)?;
 
-    let required = unshield_amount.checked_add(fee).ok_or_else(|| {
-        ProtocolError::ShieldedBuildError("fee + unshield_amount overflows u64".to_string())
-    })?;
+    if matches!(request, SpendAmount::Gross(value) if value != total_spent) {
+        return Err(ProtocolError::ShieldedBuildError(
+            "whole-note gross must equal the selected notes".into(),
+        ));
+    }
+    let quote = PoolSpend::Unshield(*output_address).quote(
+        num_actions,
+        fee,
+        request,
+        form,
+        platform_version,
+    )?;
+    let fee = quote.fee;
+    let required = quote.gross;
+    if required < fee {
+        return Err(ProtocolError::ShieldedBuildError(
+            "pool amount below fee".into(),
+        ));
+    }
     if required > total_spent {
         return Err(ProtocolError::ShieldedBuildError(format!(
             "unshield amount {} + fee {} = {} exceeds total spendable value {}",
@@ -205,7 +236,7 @@ fn unshield_amounts(
 
     let change_amount = total_spent - required;
 
-    Ok((fee, required, change_amount))
+    Ok((quote, required, change_amount))
 }
 
 #[cfg(test)]

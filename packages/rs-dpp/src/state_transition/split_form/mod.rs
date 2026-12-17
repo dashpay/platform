@@ -1,6 +1,7 @@
 //! Transaction and witness codecs for the split form of a state transition.
 
 mod address;
+mod batch_bundle;
 mod bundle;
 mod codec;
 mod sighash;
@@ -13,6 +14,8 @@ mod wire;
 mod witness_bytes;
 
 pub use address::AddressSlot;
+pub use batch_bundle::{split_batch_bundle, SplitBatchBundle};
+pub(crate) use bundle::fill_proof_lengths;
 #[cfg(feature = "shielded-client")]
 pub(crate) use codec::require_split_form;
 pub use codec::split_signed_part;

@@ -3,7 +3,12 @@
 //! covered at the manager level in `fund_from_asset_lock.rs`.
 
 use crate::test_support::prelude::*;
-
+use dpp::balances::credits::CREDITS_PER_DUFF;
+use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
+use dpp::tests::fixtures::{
+    instant_asset_lock_is_lock_fixture, instant_asset_lock_proof_transaction_fixture,
+};
+use dpp::version::mocks::v9_test::TEST_PLATFORM_V9;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Mutex,
@@ -35,7 +40,7 @@ use tokio::sync::Notify;
 use crate::{
     broadcast_outcome::test_sdks::cold_sdk_refusing_connections,
     broadcaster::{BroadcastError, SpvBroadcaster, SpvChannel},
-    changeset::{AssetLockEntry, ClientWalletStartState},
+    changeset::{AssetLockEntry, AssetLockRecipient, ClientWalletStartState},
     error::PaymentDelivery,
     events::PlatformEventManager,
     spv::SpvRuntime,
@@ -44,6 +49,7 @@ use crate::{
         WalletSigner,
     },
     wallet::asset_lock::{
+        orchestration::FundingResolution,
         tracked::{AssetLockStatus, TrackedAssetLock},
         AssetLockFunding, AssetLockOperationContext, AssetLockOperationState,
     },
@@ -54,6 +60,10 @@ use super::{keys::AccountViewingKeys, NetworkShieldedCoordinator};
 const OPERATION_ID: [u8; 16] = [0x33; 16];
 
 fn drain_lock_fixture() -> (TrackedAssetLock, BTreeMap<u32, AccountViewingKeys>) {
+    drain_lock_worth(10_000)
+}
+
+fn drain_lock_worth(amount: u64) -> (TrackedAssetLock, BTreeMap<u32, AccountViewingKeys>) {
     let keys = fixtures::orchard_keys(&[0x42; 32], 0).viewing_keys();
     let secret = dpp::dashcore::crypto::ecdsa::EcdsaSecretKey::from_bytes(&[0x11; 32]).unwrap();
     let public = dashcore::PublicKey::new(secret.public_key());
@@ -66,7 +76,7 @@ fn drain_lock_fixture() -> (TrackedAssetLock, BTreeMap<u32, AccountViewingKeys>)
             AssetLockPayload {
                 version: 1,
                 credit_outputs: vec![TxOut {
-                    value: 10_000,
+                    value: amount,
                     script_pubkey: ScriptBuf::new_p2pkh(&public.pubkey_hash()),
                 }],
             },
@@ -85,7 +95,7 @@ fn drain_lock_fixture() -> (TrackedAssetLock, BTreeMap<u32, AccountViewingKeys>)
             account_index: 0,
             funding_type: AssetLockFundingType::AssetLockShieldedAddressTopUp,
             identity_index: 0,
-            amount: 10_000,
+            amount,
             status: AssetLockStatus::RecoveredFromChain,
             proof: Some(proof),
             shielded_recipient: None,
@@ -340,13 +350,35 @@ async fn signed_wallet_fixture_with(
 
 /// A mock SDK on testnet pinned to the latest protocol version.
 fn latest_mock_sdk() -> Arc<dash_sdk::Sdk> {
-    Arc::new(
-        dash_sdk::SdkBuilder::new_mock()
-            .with_network(Network::Testnet)
-            .with_version(PlatformVersion::latest())
-            .build()
-            .unwrap(),
-    )
+    mock_sdk_at(PlatformVersion::latest())
+}
+
+/// A mock SDK on testnet pinned to `platform_version`, which the network
+/// also verifiably reports.
+fn mock_sdk_at(platform_version: &'static PlatformVersion) -> Arc<dash_sdk::Sdk> {
+    let sdk = dash_sdk::SdkBuilder::new_mock()
+        .with_network(Network::Testnet)
+        .with_version(platform_version)
+        .build()
+        .unwrap();
+    sdk.mock_verified_protocol_version(platform_version.protocol_version)
+        .unwrap();
+    Arc::new(sdk)
+}
+
+async fn signed_wallet_fixture_at(
+    lock: &TrackedAssetLock,
+    keys: BTreeMap<u32, AccountViewingKeys>,
+    instant_send: bool,
+    platform_version: &'static PlatformVersion,
+) -> (
+    PlatformWallet,
+    Arc<RecoveryPersistence>,
+    Arc<NetworkShieldedCoordinator>,
+    TestDirectory,
+    WalletSigner,
+) {
+    signed_wallet_fixture_on(lock, keys, instant_send, mock_sdk_at(platform_version)).await
 }
 
 async fn signed_wallet_fixture_on(
@@ -995,44 +1027,8 @@ async fn should_name_no_held_lock_when_a_resumed_shield_fails_to_prove() {
     let (fixture_lock, keys) = drain_lock_fixture();
     let recipient = dpp::address_funds::OrchardAddress::from(keys[&0].default_address);
     let (wallet, persistence, _, _dir, signer) = signed_wallet_fixture(&fixture_lock, keys).await;
-    let lock = {
-        let mut manager = wallet.wallet_manager().write().await;
-        let info = manager.info_mut(&wallet.wallet_id());
-        let credit_address = info
-            .core_wallet
-            .accounts
-            .asset_lock_shielded_address_topup
-            .as_mut()
-            .unwrap()
-            .next_address(None)
-            .unwrap();
-        let mut lock = fixture_lock.clone();
-        lock.transaction.special_transaction_payload =
-            Some(TransactionPayload::AssetLockPayloadType(AssetLockPayload {
-                version: 1,
-                credit_outputs: vec![TxOut {
-                    value: 50_000_000,
-                    script_pubkey: credit_address.script_pubkey(),
-                }],
-            }));
-        lock.out_point = OutPoint::new(lock.transaction.txid(), 0);
-        lock.proof = Some(AssetLockProof::Chain(ChainAssetLockProof {
-            core_chain_locked_height: 42,
-            out_point: lock.out_point,
-        }));
-        lock.amount = 50_000_000;
-        lock.operation_id = None;
-        lock.status = AssetLockStatus::ChainLocked;
-        lock.shielded_recipient = Some(recipient.to_raw_bytes());
-        info.tracked_asset_locks
-            .insert(lock.out_point, lock.clone());
-        lock
-    };
-    persistence
-        .committed
-        .lock()
-        .unwrap()
-        .insert(lock.out_point, (&lock).into());
+    let lock =
+        track_finalized_shield(&wallet, &persistence, &fixture_lock, recipient, 50_000_000).await;
     let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
     wallet
         .fail_shield_from_asset_lock_proof
@@ -1391,10 +1387,30 @@ async fn should_build_the_shield_lock_for_a_post_quantum_surplus_output_from_an_
 async fn resume_built_shield_lock_on_a_network_at(
     network: u32,
 ) -> (WalletResult<()>, bool, AssetLockStatus, AssetLockStatus) {
-    let (mut lock, keys) = drain_lock_fixture();
+    resume_shield_lock(
+        network,
+        AssetLockStatus::Built,
+        200_000,
+        Some(P2PKH_SURPLUS_OUTPUT),
+    )
+    .await
+}
+
+async fn resume_shield_lock(
+    network: u32,
+    status: AssetLockStatus,
+    amount: u64,
+    surplus: Option<PlatformAddress>,
+) -> (WalletResult<()>, bool, AssetLockStatus, AssetLockStatus) {
+    let (mut lock, keys) = drain_lock_worth(amount);
     lock.operation_id = None;
-    lock.status = AssetLockStatus::Built;
-    lock.proof = None;
+    lock.status = status;
+    if matches!(
+        lock.status,
+        AssetLockStatus::Built | AssetLockStatus::Broadcast
+    ) {
+        lock.proof = None;
+    }
     let recipient = dpp::address_funds::OrchardAddress::from(keys[&0].default_address);
     let (wallet, persistence, _coordinator, _dir, signer) = signed_wallet_fixture_on(
         &lock,
@@ -1416,7 +1432,7 @@ async fn resume_built_shield_lock_on_a_network_at(
         vec![(recipient, None)],
         &signer,
         prover,
-        Some(P2PKH_SURPLUS_OUTPUT),
+        surplus,
         0,
         None,
         None,
@@ -2305,6 +2321,83 @@ async fn should_refuse_a_pending_drain_retry_on_a_handle_kept_past_its_removal()
 }
 
 #[tokio::test]
+async fn should_apply_the_archive_floor_before_building_fresh_and_drain_locks() {
+    for drain in [false, true] {
+        for amount_duffs in [220_111, 220_112] {
+            let (mut lock, keys) = drain_lock_fixture();
+            lock.operation_id = None;
+            let recipient = dpp::address_funds::OrchardAddress::from(keys[&0].default_address);
+            let (wallet, _, _, _dir, signer) =
+                signed_wallet_fixture_at(&lock, keys, false, &TEST_PLATFORM_V9).await;
+            let operation = Arc::new(AssetLockOperationContext::new([0x6b; 16]));
+            let _registration = wallet.register_wallet_drain_operation(operation.clone());
+            let funding = if drain {
+                let preview = wallet.shielded_wallet_drain_preview(0, 0).await.unwrap();
+                let fee = preview.estimated_l1_fee_duffs.unwrap();
+                {
+                    let mut manager = wallet.wallet_manager().write().await;
+                    let account = manager
+                        .info_mut(&wallet.wallet_id())
+                        .core_wallet
+                        .accounts
+                        .standard_bip44_accounts
+                        .get_mut(&ChildIndex::ZERO)
+                        .unwrap();
+                    assert_eq!(account.utxos.len(), 1);
+                    account.utxos.values_mut().next().unwrap().txout.value = amount_duffs + fee;
+                }
+                let preview = wallet.shielded_wallet_drain_preview(0, 0).await.unwrap();
+                assert_eq!(preview.estimated_lock_duffs, Some(amount_duffs));
+                assert_eq!(
+                    preview.estimated_recipient_credits,
+                    if amount_duffs == 220_112 {
+                        Some(250)
+                    } else {
+                        None
+                    }
+                );
+                AssetLockFunding::DrainWalletBalance {
+                    account_index: 0,
+                    minimum_lock_duffs: None,
+                    operation,
+                }
+            } else {
+                AssetLockFunding::FromWalletBalance {
+                    account_index: 0,
+                    amount_duffs,
+                    max_fee_duffs: None,
+                }
+            };
+            let seen = Mutex::new(vec![]);
+            let observe = |point: OutPoint| seen.lock().unwrap().push(point);
+            let prover: &'static super::prover::CachedOrchardProver =
+                &super::prover::CachedOrchardProver;
+            let error = Box::pin(wallet.shielded_fund_from_asset_lock(
+                funding,
+                vec![(recipient, None)],
+                &signer,
+                prover,
+                None,
+                0,
+                None,
+                None,
+                Some(&observe),
+            ))
+            .await
+            .expect_err("the fixture has no live SPV channel");
+            assert_eq!(
+                seen.into_inner().unwrap().len(),
+                usize::from(amount_duffs == 220_112),
+                "drain={drain} {amount_duffs}: {error:?}"
+            );
+            if amount_duffs == 220_111 {
+                assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn should_refuse_a_batch_no_proof_can_carry_before_any_core_funding() {
     let dummy_outputs = 16;
     let (mut lock, keys) = drain_lock_fixture();
@@ -2424,4 +2517,264 @@ async fn should_class_a_failed_spend_plan_as_never_sent() {
         PlatformWalletError::ShieldedKeyDerivation(_)
     );
     assert_eq!(unbound.payment_delivery(), PaymentDelivery::NotSent);
+}
+
+#[tokio::test]
+async fn should_refuse_archive_funding_before_any_core_send() {
+    let version = TEST_PLATFORM_V9.protocol_version;
+    for (sdk, amount_duffs) in [
+        (cold_mock_sdk_on_network_at(version), 200_000),
+        (pinned_mock_sdk_on_network_at(version), 5_000_000),
+        (cold_mock_sdk_on_network_at(u32::MAX), 5_000_000),
+    ] {
+        let (lock, keys) = drain_lock_fixture();
+        let recipient = dpp::address_funds::OrchardAddress::from(keys[&0].default_address);
+        let (wallet, persistence, _, _dir, signer) =
+            signed_wallet_fixture_on(&lock, keys, true, Arc::new(sdk)).await;
+        wallet
+            .fail_shield_from_asset_lock_proof
+            .store(true, Ordering::SeqCst);
+        let seen = Mutex::new(Vec::new());
+        let observer = |point: OutPoint| seen.lock().unwrap().push(point);
+        let error = Box::pin(wallet.shielded_fund_from_asset_lock(
+            AssetLockFunding::FromWalletBalance {
+                amount_duffs,
+                account_index: 0,
+                max_fee_duffs: None,
+            },
+            vec![(recipient, None)],
+            &signer,
+            &super::prover::CachedOrchardProver,
+            None,
+            0,
+            None,
+            None,
+            Some(&observer),
+        ))
+        .await
+        .unwrap_err();
+        match error.dispatched_source() {
+            PlatformWalletError::InvalidParameter(msg) => {
+                assert_eq!(amount_duffs, 200_000);
+                assert!(msg.contains("minimum 220112"));
+            }
+            PlatformWalletError::ShieldedProtocolVersionMismatch {
+                network_version, ..
+            } => {
+                assert_eq!(amount_duffs, 5_000_000);
+                assert_eq!(*network_version, version);
+            }
+            PlatformWalletError::NetworkProtocolVersionUnsupported { network, .. } => {
+                assert_eq!(*network, u32::MAX)
+            }
+            other => panic!("unexpected preflight refusal: {other:?}"),
+        }
+        assert!(seen.lock().unwrap().is_empty(), "{error:?}");
+        assert!(persistence.instant_locked.lock().unwrap().is_empty());
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    }
+}
+
+#[tokio::test]
+async fn should_preserve_archive_drain_preview_when_instant_send_is_available() {
+    let pv = &TEST_PLATFORM_V9;
+    let (lock, keys) = drain_lock_fixture();
+    let (wallet, _, _, _dir, _) = signed_wallet_fixture_at(&lock, keys, true, pv).await;
+    let preview = wallet.shielded_wallet_drain_preview(0, 0).await.unwrap();
+    let credits = preview.estimated_lock_duffs.unwrap() * CREDITS_PER_DUFF;
+    let tx = instant_asset_lock_proof_transaction_fixture(None, None);
+    let instant = AssetLockProof::Instant(InstantAssetLockProof::new(
+        instant_asset_lock_is_lock_fixture(tx.txid()),
+        tx,
+        0,
+    ));
+    let chain = PlatformWallet::fallback_proof();
+    let quote = |proof| {
+        PlatformWallet::solve_lock(credits, 2, proof, None, pv)
+            .unwrap()
+            .amount
+    };
+    assert!(quote(&instant) < quote(&chain));
+    let proof = if super::fund_from_asset_lock::requires_chain_proof(0, &instant, true, pv) {
+        &chain
+    } else {
+        &instant
+    };
+    assert!(quote(proof) >= preview.estimated_recipient_credits.unwrap());
+}
+
+#[tokio::test]
+async fn should_refuse_archive_relay_of_an_underfunded_lock_without_finality() {
+    for status in [AssetLockStatus::Built, AssetLockStatus::Broadcast] {
+        let (result, broadcast, live, stored) = resume_shield_lock(
+            TEST_PLATFORM_V9.protocol_version,
+            status.clone(),
+            200_000,
+            None,
+        )
+        .await;
+        let error = result.unwrap_err();
+        assert_matches!(error.dispatched_source(),PlatformWalletError::InvalidParameter(message) if message.contains("minimum 220112"));
+        assert!(!broadcast);
+        assert_eq!(live, status);
+        assert_eq!(stored, status);
+    }
+}
+
+#[tokio::test]
+async fn should_check_the_shield_floor_on_generic_asset_lock_resume() {
+    for (status, finalized) in [
+        (AssetLockStatus::Built, false),
+        (AssetLockStatus::Broadcast, false),
+        (AssetLockStatus::Built, true),
+        (AssetLockStatus::Broadcast, true),
+        (AssetLockStatus::ChainLocked, true),
+    ] {
+        for shielded in [false, true] {
+            let (fixture, keys) = drain_lock_worth(200_000);
+            let (wallet, persistence, _, _dir, _) = signed_wallet_fixture_on(
+                &fixture,
+                keys,
+                true,
+                Arc::new(cold_mock_sdk_on_network_at(
+                    TEST_PLATFORM_V9.protocol_version,
+                )),
+            )
+            .await;
+            let mut lock = fixture;
+            lock.operation_id = None;
+            lock.status = status.clone();
+            if !shielded {
+                lock.funding_type = AssetLockFundingType::AssetLockAddressTopUp;
+            }
+            {
+                let mut manager = wallet.wallet_manager().write().await;
+                let info = manager.info_mut(&wallet.wallet_id());
+                let accounts = &mut info.core_wallet.accounts;
+                let account = if shielded {
+                    &mut accounts.asset_lock_shielded_address_topup
+                } else {
+                    &mut accounts.asset_lock_address_topup
+                };
+                let address = account.as_mut().unwrap().next_address(None).unwrap();
+                let Some(TransactionPayload::AssetLockPayloadType(payload)) =
+                    &mut lock.transaction.special_transaction_payload
+                else {
+                    unreachable!()
+                };
+                payload.credit_outputs[0].script_pubkey = address.script_pubkey();
+                lock.out_point = OutPoint::new(lock.transaction.txid(), 0);
+                lock.proof = finalized.then_some(AssetLockProof::Chain(ChainAssetLockProof {
+                    core_chain_locked_height: 42,
+                    out_point: lock.out_point,
+                }));
+                info.tracked_asset_locks
+                    .insert(lock.out_point, lock.clone());
+            }
+            let result = wallet
+                .asset_locks()
+                .resume_asset_lock(&lock.out_point, Some(Duration::from_secs(1)))
+                .await;
+            let sent = persistence
+                .instant_locked
+                .lock()
+                .unwrap()
+                .contains_key(&lock.transaction.txid());
+            assert_eq!(
+                sent,
+                !shielded && !finalized,
+                "{status:?} {shielded} {result:?}"
+            );
+            if shielded && !finalized {
+                let error = result.unwrap_err();
+                assert_matches!(error.dispatched_source(), PlatformWalletError::InvalidParameter(message) if message.contains("minimum 220112"));
+                assert_eq!(live_status(&wallet, &lock.out_point).await, status);
+            } else {
+                result.unwrap();
+            }
+        }
+    }
+}
+
+async fn track_finalized_shield(
+    wallet: &PlatformWallet,
+    persistence: &RecoveryPersistence,
+    fixture_lock: &TrackedAssetLock,
+    recipient: dpp::address_funds::OrchardAddress,
+    amount: u64,
+) -> TrackedAssetLock {
+    let lock = {
+        let mut manager = wallet.wallet_manager().write().await;
+        let info = manager.info_mut(&wallet.wallet_id());
+        let credit_address = info
+            .core_wallet
+            .accounts
+            .asset_lock_shielded_address_topup
+            .as_mut()
+            .unwrap()
+            .next_address(None)
+            .unwrap();
+        let mut lock = fixture_lock.clone();
+        lock.transaction.special_transaction_payload =
+            Some(TransactionPayload::AssetLockPayloadType(AssetLockPayload {
+                version: 1,
+                credit_outputs: vec![TxOut {
+                    value: amount,
+                    script_pubkey: credit_address.script_pubkey(),
+                }],
+            }));
+        lock.out_point = OutPoint::new(lock.transaction.txid(), 0);
+        lock.proof = Some(AssetLockProof::Chain(ChainAssetLockProof {
+            core_chain_locked_height: 42,
+            out_point: lock.out_point,
+        }));
+        lock.amount = amount;
+        lock.operation_id = None;
+        lock.status = AssetLockStatus::ChainLocked;
+        lock.shielded_recipient = Some(recipient.to_raw_bytes());
+        info.tracked_asset_locks
+            .insert(lock.out_point, lock.clone());
+        lock
+    };
+    persistence
+        .committed
+        .lock()
+        .unwrap()
+        .insert(lock.out_point, (&lock).into());
+    lock
+}
+
+#[tokio::test]
+async fn should_resolve_a_finalized_shield_below_the_new_lock_floor_without_relay() {
+    let (fixture, keys) = drain_lock_fixture();
+    let recipient = dpp::address_funds::OrchardAddress::from(keys[&0].default_address);
+    let (wallet, persistence, _, _dir, signer) =
+        signed_wallet_fixture_at(&fixture, keys, false, &TEST_PLATFORM_V9).await;
+    let lock = track_finalized_shield(&wallet, &persistence, &fixture, recipient, 220_098).await;
+    let funding = AssetLockFunding::FromExistingAssetLock {
+        out_point: lock.out_point,
+        consume_invitation_voucher: false,
+    };
+    let (pv, fee) = wallet.shield_lock_floor(&funding, 2).await.unwrap();
+    assert!(lock.amount * CREDITS_PER_DUFF < fee);
+    let FundingResolution::Resolved(resolved) = wallet
+        .asset_locks()
+        .resolve_funding_with_is_timeout_fallback(
+            funding,
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            0,
+            lock.shielded_recipient.map(AssetLockRecipient::Shielded),
+            &signer,
+            None,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected a persisted chain proof")
+    };
+    let quote =
+        PlatformWallet::solve_lock(lock.amount * CREDITS_PER_DUFF, 2, &resolved.proof, None, pv)
+            .unwrap();
+    assert!(quote.amount > 0);
+    assert!(persistence.instant_locked.lock().unwrap().is_empty());
 }

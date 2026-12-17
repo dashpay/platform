@@ -67,7 +67,7 @@ use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
 use std::collections::{BTreeMap, BTreeSet};
 
 fn execution_input(transition: &StateTransition) -> ExecutionInput {
-    ExecutionInput::from_legacy_form(transition, &TEST_PLATFORM_V7)
+    ExecutionInput::from_legacy_form(transition, 0, &TEST_PLATFORM_V7)
         .expect("expected the execution input")
 }
 
@@ -567,6 +567,7 @@ fn describe(event: &ExecutionEvent) -> String {
             execution_operations,
             additional_fixed_fee_cost,
             user_fee_increase,
+            ..
         } => format!(
             "{input_current_balances:?} {added_to_balance_outputs:?} {fee_strategy:?} \
              {operations:?} {execution_operations:?} {additional_fixed_fee_cost:?} \
@@ -591,6 +592,7 @@ fn describe(event: &ExecutionEvent) -> String {
             operations,
             execution_operations,
             user_fee_increase,
+            ..
         } => format!(
             "{identity:?} {added_balance:?} {operations:?} {execution_operations:?} \
              {user_fee_increase:?}"

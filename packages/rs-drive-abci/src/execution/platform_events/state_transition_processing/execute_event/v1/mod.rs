@@ -146,6 +146,7 @@ where
             signing_key_limits,
             gas_sponsor: _,
             action_fees,
+            ..
         } = event
         else {
             return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(

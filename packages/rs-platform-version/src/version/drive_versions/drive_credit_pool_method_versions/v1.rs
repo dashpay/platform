@@ -7,6 +7,7 @@ use crate::version::drive_versions::drive_credit_pool_method_versions::{
 
 pub const CREDIT_POOL_METHOD_VERSIONS_V1: DriveCreditPoolMethodVersions =
     DriveCreditPoolMethodVersions {
+        add_update_epoch_storage_fee_pools_sequence_operations: 0,
         archive_fee_distribution_pool: DriveCreditPoolArchiveFeeDistributionPoolMethodVersions {
             get_archive_fees_from_distribution_pool: None,
         },

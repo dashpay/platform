@@ -136,10 +136,10 @@ impl StateTransitionBasicStructureValidationV0 for IdentityCreateTransition {
 pub trait StateTransitionStructureKnownInStateValidationForIdentityCreateTransitionV0 {
     /// Validation of the advanced structure. From generation 3 `authorization` verifies the
     /// proofs of possession of the keys; the earlier generations read them from `self`.
-    fn validate_advanced_structure_from_state_for_identity_create_transition(
+    fn validate_advanced_structure_from_state_for_identity_create_transition<'a>(
         &self,
         action: &IdentityCreateTransitionAction,
-        message: impl Into<ProofOfPossessionMessage>,
+        message: impl Into<ProofOfPossessionMessage<'a>>,
         authorization: &dyn StateTransitionAuthorization,
         execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
@@ -149,10 +149,10 @@ pub trait StateTransitionStructureKnownInStateValidationForIdentityCreateTransit
 impl StateTransitionStructureKnownInStateValidationForIdentityCreateTransitionV0
     for IdentityCreateTransition
 {
-    fn validate_advanced_structure_from_state_for_identity_create_transition(
+    fn validate_advanced_structure_from_state_for_identity_create_transition<'a>(
         &self,
         action: &IdentityCreateTransitionAction,
-        message: impl Into<ProofOfPossessionMessage>,
+        message: impl Into<ProofOfPossessionMessage<'a>>,
         authorization: &dyn StateTransitionAuthorization,
         execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
@@ -170,25 +170,25 @@ impl StateTransitionStructureKnownInStateValidationForIdentityCreateTransitionV0
         {
             Some(0) => self.validate_advanced_structure_from_state_v0(
                 action,
-                signable_bytes,
+                signable_bytes.into_owned(),
                 execution_context,
                 platform_version,
             ),
             Some(1) => self.validate_advanced_structure_from_state_v1(
                 action,
-                signable_bytes,
+                signable_bytes.into_owned(),
                 execution_context,
                 platform_version,
             ),
             Some(2) => self.validate_advanced_structure_from_state_v2(
                 action,
-                signable_bytes,
+                signable_bytes.into_owned(),
                 execution_context,
                 platform_version,
             ),
             Some(3) => self.validate_advanced_structure_from_state_v3(
                 action,
-                signable_bytes,
+                &signable_bytes,
                 form,
                 authorization,
                 execution_context,

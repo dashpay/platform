@@ -9779,6 +9779,8 @@ typedef GPB_ENUM(GetFinalizedEpochInfosResponse_GetFinalizedEpochInfosResponseV0
   GetFinalizedEpochInfosResponse_GetFinalizedEpochInfosResponseV0_FinalizedEpochInfo_FieldNumber_TotalCreatedStorageFees = 11,
   GetFinalizedEpochInfosResponse_GetFinalizedEpochInfosResponseV0_FinalizedEpochInfo_FieldNumber_CoreBlockRewards = 12,
   GetFinalizedEpochInfosResponse_GetFinalizedEpochInfosResponseV0_FinalizedEpochInfo_FieldNumber_BlockProposersArray = 13,
+  GetFinalizedEpochInfosResponse_GetFinalizedEpochInfosResponseV0_FinalizedEpochInfo_FieldNumber_TotalDistributedArchiveFees = 14,
+  GetFinalizedEpochInfosResponse_GetFinalizedEpochInfosResponseV0_FinalizedEpochInfo_FieldNumber_TotalCreatedArchiveFees = 15,
 };
 
 /**
@@ -9827,6 +9829,14 @@ GPB_FINAL @interface GetFinalizedEpochInfosResponse_GetFinalizedEpochInfosRespon
 /** The number of items in @c blockProposersArray without causing the array to be created. */
 @property(nonatomic, readonly) NSUInteger blockProposersArray_Count;
 
+/** V0 omits both archive totals. V1 includes both even when zero. */
+@property(nonatomic, readwrite) uint64_t totalDistributedArchiveFees;
+
+@property(nonatomic, readwrite) BOOL hasTotalDistributedArchiveFees;
+/** Archive fees spread or retained at payout */
+@property(nonatomic, readwrite) uint64_t totalCreatedArchiveFees;
+
+@property(nonatomic, readwrite) BOOL hasTotalCreatedArchiveFees;
 @end
 
 #pragma mark - GetFinalizedEpochInfosResponse_GetFinalizedEpochInfosResponseV0_BlockProposer

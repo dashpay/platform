@@ -1045,78 +1045,84 @@ async fn should_refuse_restorations_until_a_failed_host_wipe_is_retried() {
     assert!(!wallet.private_payments_held().await);
 }
 
-/// A spend preview answers from the wallet's state, never from a store a
-/// Clear emptied under keys the handle kept: a never-bound wallet is not
-/// bound even before shielded setup, a failed host wipe asks for the retry,
-/// a successful Clear leaves the wallet unbound until it binds again, and a
-/// preview waits out its wallet's removal and is then refused.
+/// A spend preview, a withdrawal's included, answers from the wallet's
+/// state, never from a store a Clear emptied under keys the handle kept: a
+/// never-bound wallet is not bound even before shielded setup, a failed host
+/// wipe asks for the retry, a successful Clear leaves the wallet unbound
+/// until it binds again, and a preview waits out its wallet's removal and is
+/// then refused.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn should_refuse_a_spend_preview_the_store_cannot_answer() {
     use crate::wallet::shielded::note_selection::{ShieldedSpendAmount, ShieldedSpendKind};
-    let preview = |wallet: Arc<PlatformWallet>| async move {
-        wallet
-            .shielded_plan_spend(
-                0,
-                ShieldedSpendKind::Transfer,
-                ShieldedSpendAmount::Exact(1_000),
-            )
-            .await
+    for withdrawal in [false, true] {
+        let preview = move |wallet: Arc<PlatformWallet>| async move {
+            let amount = ShieldedSpendAmount::Exact(1_000);
+            if withdrawal {
+                wallet
+                    .shielded_plan_withdrawal(0, "yStxXHHzhAx58JhaPBNhn3xsH93UwBM2nd", amount, 1)
+                    .await
+            } else {
+                wallet
+                    .shielded_plan_spend(0, ShieldedSpendKind::Transfer, amount)
+                    .await
+            }
             .map(|_| ())
-    };
+        };
 
-    let (_unconfigured, never_bound) = unconfigured(&BoundaryHost::new()).await;
-    let result = preview(never_bound).await;
-    assert!(
-        matches!(result, Err(PlatformWalletError::ShieldedNotBound)),
-        "{result:?}"
-    );
+        let (_unconfigured, never_bound) = unconfigured(&BoundaryHost::new()).await;
+        let result = preview(never_bound).await;
+        assert!(
+            matches!(result, Err(PlatformWalletError::ShieldedNotBound)),
+            "{result:?}"
+        );
 
-    let dir = tempfile::tempdir().unwrap();
-    let host = BoundaryHost::new();
-    let (manager, wallet, _coordinator) = configured(&host, &dir).await;
-    wallet.bind_shielded(&SEED, &[0]).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let host = BoundaryHost::new();
+        let (manager, wallet, _coordinator) = configured(&host, &dir).await;
+        wallet.bind_shielded(&SEED, &[0]).await.unwrap();
 
-    host.fail_wipe.store(true, Ordering::SeqCst);
-    manager
-        .clear_shielded()
-        .await
-        .expect_err("the host wipe fails");
-    let result = preview(Arc::clone(&wallet)).await;
-    assert!(
-        matches!(result, Err(PlatformWalletError::ShieldedClearIncomplete)),
-        "{result:?}"
-    );
+        host.fail_wipe.store(true, Ordering::SeqCst);
+        manager
+            .clear_shielded()
+            .await
+            .expect_err("the host wipe fails");
+        let result = preview(Arc::clone(&wallet)).await;
+        assert!(
+            matches!(result, Err(PlatformWalletError::ShieldedClearIncomplete)),
+            "{result:?}"
+        );
 
-    host.fail_wipe.store(false, Ordering::SeqCst);
-    manager
-        .clear_shielded()
-        .await
-        .expect("the retry wipes the host");
-    let result = preview(Arc::clone(&wallet)).await;
-    assert!(
-        matches!(result, Err(PlatformWalletError::ShieldedNotBound)),
-        "{result:?}"
-    );
+        host.fail_wipe.store(false, Ordering::SeqCst);
+        manager
+            .clear_shielded()
+            .await
+            .expect("the retry wipes the host");
+        let result = preview(Arc::clone(&wallet)).await;
+        assert!(
+            matches!(result, Err(PlatformWalletError::ShieldedNotBound)),
+            "{result:?}"
+        );
 
-    // A preview started while its wallet's removal holds the generation waits
-    // for it, and is refused once it is detached, even while the id is
-    // registered again, as a same-seed re-import registers it.
-    wallet.bind_shielded(&SEED, &[0]).await.unwrap();
-    let removal = wallet.generation().teardown_guard().await;
-    let mut pending = Box::pin(preview(Arc::clone(&wallet)));
-    assert!(futures::poll!(pending.as_mut()).is_pending());
-    wallet.mark_shielded_detached();
-    drop(removal);
-    let result = pending.await;
-    assert!(
-        matches!(
-            result
-                .as_ref()
-                .map_err(PlatformWalletError::dispatched_source),
-            Err(PlatformWalletError::WalletNotFound(_))
-        ),
-        "{result:?}"
-    );
+        // A preview started while its wallet's removal holds the generation waits
+        // for it, and is refused once it is detached, even while the id is
+        // registered again, as a same-seed re-import registers it.
+        wallet.bind_shielded(&SEED, &[0]).await.unwrap();
+        let removal = wallet.generation().teardown_guard().await;
+        let mut pending = Box::pin(preview(Arc::clone(&wallet)));
+        assert!(futures::poll!(pending.as_mut()).is_pending());
+        wallet.mark_shielded_detached();
+        drop(removal);
+        let result = pending.await;
+        assert!(
+            matches!(
+                result
+                    .as_ref()
+                    .map_err(PlatformWalletError::dispatched_source),
+                Err(PlatformWalletError::WalletNotFound(_))
+            ),
+            "{result:?}"
+        );
+    }
 }
 
 /// A bind parked inside its admission refuses a Clear requested meanwhile
@@ -1742,18 +1748,17 @@ async fn should_complete_a_removal_while_an_identity_create_waits_for_its_signer
         store.save_note(id, &note).unwrap();
         store.tree_anchor().unwrap()
     };
+    let version = wallet.sdk.version().protocol_version;
     let mut sdk = wallet.sdk.as_ref().clone();
     sdk.mock()
         .expect_fetch(NoParamQuery {}, Some(ShieldedAnchors(vec![anchor])))
         .await
         .unwrap();
     // The network is proved at the SDK's own version, where a classical
-    // master key is accepted, so the create gets past its key check to the
-    // signer.
-    wallet
-        .sdk
-        .mock_verified_protocol_version(wallet.sdk.version().protocol_version)
-        .unwrap();
+    // master key is accepted, and the anchor read reports it too, so the
+    // version holds and the create gets past its key check to the signer.
+    sdk.mock().set_response_protocol_version(version);
+    wallet.sdk.mock_verified_protocol_version(version).unwrap();
     let (identity_key, _) = IdentityPublicKey::random_ecdsa_master_authentication_key(
         0,
         Some(1),

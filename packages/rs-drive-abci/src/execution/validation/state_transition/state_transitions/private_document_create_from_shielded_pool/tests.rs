@@ -1,3 +1,5 @@
+use crate::execution::validation::state_transition::processor::v1::shielded_tests::notes;
+use crate::execution::validation::state_transition::processor::v1::tests::archive_settlement::assert_pool_spend;
 use crate::execution::validation::state_transition::state_transitions::shielded_common::compute_platform_sighash;
 use crate::execution::validation::state_transition::state_transitions::test_helpers::{
     create_dummy_serialized_action, get_proving_key, insert_anchor_into_state,
@@ -27,6 +29,7 @@ use dpp::serialization::PlatformSerializable;
 use dpp::shielded::builder::{
     build_private_document_create_from_shielded_pool_transition, OrchardProver, SpendableNote,
 };
+use dpp::shielded::max_shielded_actions_per_transition;
 use dpp::shielded::{
     compute_private_document_create_from_shielded_pool_fee,
     private_document_create_from_shielded_pool_extra_sighash_data_v0,
@@ -46,6 +49,7 @@ use grovedb_commitment_tree::{
     FullViewingKey, Note, NoteValue, Position, ProvingKey, RandomSeed, Retention, Rho, Scope,
     SpendAuthorizingKey, SpendingKey,
 };
+use platform_version::version::mocks::v9_test::TEST_PLATFORM_V9;
 use platform_version::version::PlatformVersion;
 use rand::rngs::StdRng;
 use rand::SeedableRng;
@@ -725,7 +729,37 @@ impl OrchardProver for Prover {
 /// appended.
 #[test]
 fn should_execute_the_transition_the_sdk_builder_builds() {
-    let platform_version = PlatformVersion::latest();
+    execute_sdk_builder(PlatformVersion::latest());
+}
+
+#[test]
+fn should_settle_shielded_document_archive_fee() {
+    let pv = &TEST_PLATFORM_V9;
+    execute_sdk_builder(pv);
+    let p = setup_platform();
+    let contract = register_contract(&p);
+    let n = max_shielded_actions_per_transition(pv) as usize;
+    let inputs = notes(n as u8);
+    inputs.record_in(&p);
+    let (st, _) = build_private_document_create_from_shielded_pool_transition(
+        (0..n).map(|i| inputs.note(i)).collect(),
+        contract.id(),
+        "secret".into(),
+        entries(2, ENTRY_SIZE),
+        &inputs.change_address(),
+        &inputs.full_viewing_key,
+        &inputs.spend_authorizing_key,
+        inputs.anchor,
+        &Prover,
+        pv,
+    )
+    .unwrap();
+    let flat =
+        compute_private_document_create_from_shielded_pool_fee(n, 2, ENTRY_SIZE, pv).unwrap();
+    assert_pool_spend(&p, st, flat, 0, true, pv);
+}
+
+fn execute_sdk_builder(platform_version: &PlatformVersion) {
     let platform = setup_platform();
     let contract = register_contract(&platform);
 
@@ -768,6 +802,18 @@ fn should_execute_the_transition_the_sdk_builder_builds() {
         panic!("expected a private document create");
     };
     assert_eq!(v0.value_balance, fee, "the value balance is the fee");
+    if platform_version.dpp.methods.archive_fee.is_some() {
+        seed_pool(&platform, &anchor.to_bytes());
+        let flat = compute_private_document_create_from_shielded_pool_fee(
+            v0.actions.len(),
+            2,
+            ENTRY_SIZE,
+            platform_version,
+        )
+        .unwrap();
+        assert_pool_spend(&platform, st, flat, 0, true, platform_version);
+        return;
+    }
     assert_eq!(
         fee,
         compute_private_document_create_from_shielded_pool_fee(

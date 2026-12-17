@@ -20350,6 +20350,8 @@ typedef struct GetFinalizedEpochInfosResponse_GetFinalizedEpochInfosResponseV0_F
 @dynamic totalCreatedStorageFees;
 @dynamic coreBlockRewards;
 @dynamic blockProposersArray, blockProposersArray_Count;
+@dynamic hasTotalDistributedArchiveFees, totalDistributedArchiveFees;
+@dynamic hasTotalCreatedArchiveFees, totalCreatedArchiveFees;
 
 typedef struct GetFinalizedEpochInfosResponse_GetFinalizedEpochInfosResponseV0_FinalizedEpochInfo__storage_ {
   uint32_t _has_storage_[1];
@@ -20366,6 +20368,8 @@ typedef struct GetFinalizedEpochInfosResponse_GetFinalizedEpochInfosResponseV0_F
   uint64_t totalDistributedStorageFees;
   uint64_t totalCreatedStorageFees;
   uint64_t coreBlockRewards;
+  uint64_t totalDistributedArchiveFees;
+  uint64_t totalCreatedArchiveFees;
 } GetFinalizedEpochInfosResponse_GetFinalizedEpochInfosResponseV0_FinalizedEpochInfo__storage_;
 
 // This method is threadsafe because it is initially called
@@ -20490,6 +20494,24 @@ typedef struct GetFinalizedEpochInfosResponse_GetFinalizedEpochInfosResponseV0_F
         .offset = (uint32_t)offsetof(GetFinalizedEpochInfosResponse_GetFinalizedEpochInfosResponseV0_FinalizedEpochInfo__storage_, blockProposersArray),
         .flags = GPBFieldRepeated,
         .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "totalDistributedArchiveFees",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetFinalizedEpochInfosResponse_GetFinalizedEpochInfosResponseV0_FinalizedEpochInfo_FieldNumber_TotalDistributedArchiveFees,
+        .hasIndex = 12,
+        .offset = (uint32_t)offsetof(GetFinalizedEpochInfosResponse_GetFinalizedEpochInfosResponseV0_FinalizedEpochInfo__storage_, totalDistributedArchiveFees),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeUInt64,
+      },
+      {
+        .name = "totalCreatedArchiveFees",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetFinalizedEpochInfosResponse_GetFinalizedEpochInfosResponseV0_FinalizedEpochInfo_FieldNumber_TotalCreatedArchiveFees,
+        .hasIndex = 13,
+        .offset = (uint32_t)offsetof(GetFinalizedEpochInfosResponse_GetFinalizedEpochInfosResponseV0_FinalizedEpochInfo__storage_, totalCreatedArchiveFees),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeUInt64,
       },
     };
     GPBDescriptor *localDescriptor =

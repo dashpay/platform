@@ -506,7 +506,7 @@ fn expected_group_sighash(
     proof: &[u8],
 ) -> [u8; 32] {
     let commitment = orchard_bundle_commitment(actions, flags, value_balance, anchor).unwrap();
-    let mut preimage = b"DashPlatformSplitGroupSighash".to_vec();
+    let mut preimage = b"DashPlatformSplitGroupSighashV0".to_vec();
     preimage.extend_from_slice(&commitment);
     preimage.extend_from_slice(action_id);
     preimage.extend_from_slice(&hash_single(proof));

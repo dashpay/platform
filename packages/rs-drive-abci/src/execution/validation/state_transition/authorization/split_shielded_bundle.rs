@@ -45,7 +45,7 @@ impl SplitStateTransitionAuthorization<'_> {
         transition: &StateTransition,
         platform_version: &PlatformVersion,
     ) -> Result<SplitAuthorizationOutcome, Error> {
-        let split = self.0;
+        let split = self.split();
         let bound = match transition {
             StateTransition::Batch(_) => self.binds_transition(transition, platform_version)?,
             _ => self
