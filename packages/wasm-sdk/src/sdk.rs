@@ -44,6 +44,7 @@ fn default_local_addresses() -> Vec<Address> {
 }
 
 #[wasm_bindgen]
+#[derive(Clone)]
 pub struct WasmSdk {
     sdk: Sdk,
     context: Option<QuorumContext>,

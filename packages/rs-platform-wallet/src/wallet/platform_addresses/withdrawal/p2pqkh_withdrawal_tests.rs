@@ -443,3 +443,29 @@ async fn should_plan_no_p2pqkh_input_where_the_type_does_not_exist() {
             "{case}: {error}");
     }
 }
+
+#[tokio::test]
+async fn should_refuse_a_named_p2pqkh_input_where_the_type_does_not_exist() {
+    let since = POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION;
+    let (platform, addresses) = wallet_on(|_| cold_mock_sdk_on_network_at(since - 1)).await;
+    for inputs in [
+        InputSelection::Explicit([(addresses[0], DASH)].into()),
+        InputSelection::ExplicitWithNonces([(addresses[0], (1, DASH))].into()),
+    ] {
+        let error = platform
+            .withdraw(
+                0,
+                inputs,
+                CoreScript::new_p2pkh([7; 20]),
+                CORE_FEE_PER_BYTE,
+                vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
+                None,
+                &SignsP2pqkhOnly,
+            )
+            .await
+            .unwrap_err();
+        std::assert_matches!(&error, PlatformWalletError::AddressOperation(message)
+                if message.contains("P2PQKH addresses exist from protocol version"),
+            "{error}");
+    }
+}

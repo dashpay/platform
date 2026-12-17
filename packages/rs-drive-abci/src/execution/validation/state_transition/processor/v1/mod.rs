@@ -52,10 +52,11 @@ use dpp::address_funds::PlatformAddress;
 use dpp::block::block_info::BlockInfo;
 use dpp::dashcore::Network;
 use dpp::fee::Credits;
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::PartialIdentity;
 use dpp::prelude::{AddressNonce, ConsensusValidationResult};
 use dpp::serialization::Signable;
-use dpp::state_transition::split_form::split_signed_part;
+use dpp::state_transition::split_form::{split_signed_part, DeclaredWitnessBytes};
 use dpp::state_transition::StateTransition;
 use dpp::version::{DefaultForPlatformVersion, PlatformVersion};
 use dpp::ProtocolError;
@@ -128,9 +129,10 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
     let state_transition = execution_input.state_transition();
     let mut state_transition_execution_context =
         StateTransitionExecutionContext::default_for_platform_version(platform_version)?;
+    let declared = execution_input.declared_witness_bytes();
     state_transition_execution_context.set_archive_bytes(ArchiveBytes {
         tx_bytes: execution_input.tx_bytes(),
-        declared_witness_bytes: 0,
+        declared_witness_bytes: declared.without_identity_key,
     });
 
     if state_transition.has_is_allowed_validation()? {
@@ -172,6 +174,27 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
     } else {
         None
     };
+
+    // The signing key fixes the one witness entry length the declarations leave open.
+    // Bill the whole entry, including its length prefix, before any paid refusal.
+    if declared.has_identity_key_slot {
+        let signing_key = maybe_identity
+            .as_ref()
+            .and_then(|identity| {
+                identity
+                    .loaded_public_keys
+                    .get(&state_transition.signature_public_key_id()?)
+            })
+            .ok_or(ExecutionError::CorruptedCodeExecution(
+                "missing signing key for split identity slot",
+            ))?;
+        let identity_slot = DeclaredWitnessBytes {
+            without_identity_key: 0,
+            ..declared
+        };
+        state_transition_execution_context
+            .add_declared_witness_bytes(identity_slot.total(Some(signing_key.key_type()))?)?;
+    }
 
     // A paused or switched-off emergency switch refuses what it gates, without a fee. It reads
     // the type of the signing key the identity-signed check loaded.
@@ -303,7 +326,11 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
 
     // The minimum fee of a shielded spend, cheaper than its proof, so checked first
     if state_transition.has_shielded_minimum_fee_validation() {
-        let result = state_transition.validate_minimum_shielded_fee(platform_version)?;
+        // Shipped generations discard the byte charge, which is zero there.
+        let result = state_transition.validate_minimum_shielded_fee(
+            state_transition_execution_context.archive_fee(platform_version)?,
+            platform_version,
+        )?;
         if !result.is_valid() {
             return Ok(ConsensusValidationResult::<ExecutionEvent>::new_with_errors(result.errors));
         }

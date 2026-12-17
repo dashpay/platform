@@ -118,7 +118,7 @@ impl Drive {
             StateTransition::Batch(st) => {
                 // Protocol versions through 15 have no merged prover slot.
                 if let Some(batch) = merged_batch(st, platform_version)? {
-                    return self.prove_multi_item_batch_state_transition_v0(
+                    return self.prove_batch_state_transition_v0(
                         batch,
                         transaction,
                         platform_version,

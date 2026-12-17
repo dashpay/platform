@@ -25,13 +25,15 @@ export class StateTransitionsFacade {
     stateTransition: wasm.StateTransition,
     settings?: wasm.PutSettings,
   ): Promise<wasm.StateTransitionProofResultType> {
+    wasm.WasmSdk.guardStrictWait(stateTransition);
     const w = await this.sdk.getWasmSdkConnected();
     return w.waitForResponse(stateTransition, settings);
   }
 
   /**
-   * Broadcasts, then strictly verifies execution of this transition.
-   * `ExecutionNotProved` means the accepted broadcast was followed by an
+   * Rejects merged batches with ExecutionNotProved before connecting or sending.
+   * Other transitions are broadcast and checked for proved execution.
+   * For those transitions, `ExecutionNotProved` means the broadcast was followed by an
    * authenticated snapshot, which establishes neither execution nor failure
    * of this transition. To wait for an authenticated snapshot, call
    * `waitForAffectedState` on the submitted transition without broadcasting
@@ -41,6 +43,7 @@ export class StateTransitionsFacade {
     stateTransition: wasm.StateTransition,
     settings?: wasm.PutSettings,
   ): Promise<wasm.StateTransitionProofResultType> {
+    wasm.WasmSdk.guardStrictWait(stateTransition);
     const w = await this.sdk.getWasmSdkConnected();
     return w.broadcastAndWait(stateTransition, settings);
   }
@@ -53,12 +56,13 @@ export class StateTransitionsFacade {
    * and fee claims, and creates and deletes of indexOnly documents).
    * Execution-proved outcomes are accepted too. A snapshot authenticates
    * state at the proof's block; it does not prove this transition executed.
-   * This generic JavaScript result does not expose the proof height.
+   * For a merged batch the BatchResult preserves the guarantee, proof height,
+   * owner balance and optional verified receipt.
    */
   async waitForAffectedState(
     stateTransition: wasm.StateTransition,
     settings?: wasm.PutSettings,
-  ): Promise<wasm.StateTransitionProofResultType> {
+  ): Promise<wasm.StateTransitionProofResultType | wasm.BatchResult> {
     const w = await this.sdk.getWasmSdkConnected();
     return w.waitForAffectedState(stateTransition, settings);
   }
@@ -70,7 +74,7 @@ export class StateTransitionsFacade {
   async broadcastAndWaitForAffectedState(
     stateTransition: wasm.StateTransition,
     settings?: wasm.PutSettings,
-  ): Promise<wasm.StateTransitionProofResultType> {
+  ): Promise<wasm.StateTransitionProofResultType | wasm.BatchResult> {
     const w = await this.sdk.getWasmSdkConnected();
     return w.broadcastAndWaitForAffectedState(stateTransition, settings);
   }

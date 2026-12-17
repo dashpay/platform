@@ -1,0 +1,118 @@
+import { expect } from 'chai';
+import init, * as wasm from '@dashevo/wasm-sdk';
+import { EvoSDK, BatchBuilder } from '../../../dist/sdk.js';
+import type { BatchItem, BatchOptions, BatchResult } from '../../../dist/sdk.js';
+
+function mint(nonce: bigint): wasm.TokenTransition {
+  return new wasm.TokenTransition(new wasm.TokenMintTransition({
+    base: new wasm.TokenBaseTransition({
+      identityContractNonce: nonce,
+      tokenContractPosition: 0,
+      dataContractId: new Uint8Array(32),
+      tokenId: new Uint8Array(32),
+    }),
+    amount: 1n,
+    issuedToIdentityId: new Uint8Array(32),
+  }));
+}
+
+function batch(...nonces: bigint[]): wasm.StateTransition {
+  return wasm.BatchTransition.fromBatchedTransitions(
+    nonces.map((nonce) => new wasm.BatchedTransition(mint(nonce))),
+    new Uint8Array(32),
+    0,
+  ).toStateTransition();
+}
+
+describe('BatchFacade', () => {
+  let binding: wasm.WasmSdk;
+  let sdk: EvoSDK;
+  let options: BatchOptions;
+  let items: BatchItem[];
+
+  beforeEach(async () => {
+    await init();
+    binding = wasm.WasmSdkBuilder.testnet().build();
+    sdk = EvoSDK.fromWasm(binding);
+    options = {
+      ownerId: new Uint8Array(32),
+      identityKey: new wasm.IdentityPublicKey({
+        keyId: 1, purpose: 'authentication', keyType: 'ecdsa_hash160', securityLevel: 'critical', data: new Uint8Array(20),
+      }),
+      signer: new wasm.IdentitySigner(),
+      balance: 1n,
+    };
+    items = [mint(0n), mint(0n)].map((transition) => ({ type: 'token', transition }));
+  });
+
+  it('should reject a strict wait before connecting or broadcasting', async function test() {
+    const connect = this.sinon.spy(sdk, 'getWasmSdkConnected');
+    const send = this.sinon.spy(binding, 'broadcastAndWait');
+    const transition = batch(1n, 2n);
+    for (const method of ['broadcastAndWait', 'waitForResponse'] as const) {
+      const error = await sdk.stateTransitions[method](transition).catch((e) => e);
+      expect(error.kind).to.equal(wasm.WasmSdkErrorKind.ExecutionNotProved);
+    }
+    expect(connect.callCount).to.equal(0);
+    expect(send.callCount).to.equal(0);
+  });
+
+  it('should propagate a typed Rust count refusal while the protocol cap is one', async () => {
+    const error = await sdk.batch.build(items, options).catch((e) => e);
+    expect(error).to.be.instanceOf(wasm.BatchError);
+    expect(error.kind).to.equal('Refused');
+    expect(error.refusal.consensusError).to.be.instanceOf(wasm.ConsensusError);
+    expect(error.refusal.provedIncludedPaid).to.equal(false);
+    expect(error.refusal.receipt).to.equal(undefined);
+  });
+
+  it('should_fail_locally_below_the_floor_and_never_split_a_batch', async function test() {
+    const failure = { kind: 'InsufficientBalance', required: 53n, found: 1n };
+    const build = this.sinon.stub(binding, 'buildBatch').rejects(failure);
+    const send = this.sinon.spy(binding, 'broadcastStateTransition');
+    const builder = sdk.batch.builder(options);
+    expect(builder).to.be.instanceOf(BatchBuilder);
+    const error = await builder.add(items[0]).add(items[1]).build().catch((e) => e);
+    expect(error).to.equal(failure);
+    expect(build).to.be.calledOnceWithExactly({ ...options, items });
+    expect(send.callCount).to.equal(0);
+  });
+
+  it('should_return_the_outcome_in_two_parts', async function test() {
+    const transition = batch(1n, 2n);
+    const wait = this.sinon.stub(binding, 'waitForAffectedState');
+    const combined = this.sinon.stub(binding, 'broadcastAndWaitForAffectedState');
+    for (const receipt of [undefined, { blockHeight: 41n, code: 0, gasUsed: 500n }]) {
+      const result = {
+        guarantee: 'AffectedState',
+        items: ['tokenMint', 'tokenMint'].map((type, itemIndex) => ({
+          itemIndex, kind: { type }, cells: [{ state: { type: 'absent' } }],
+        })),
+        batchCells: [],
+        ownerBalance: 100n,
+        metadata: { height: 42n },
+        receipt,
+      } as unknown as BatchResult;
+      wait.resolves(result);
+      combined.resolves(result);
+      expect(await sdk.stateTransitions.waitForAffectedState(transition)).to.equal(result);
+      expect(await sdk.stateTransitions.broadcastAndWaitForAffectedState(transition)).to.equal(result);
+    }
+  });
+
+  it('should_deliver_a_kind_the_sdk_does_not_model_as_other', async function test() {
+    const item = {
+      kind: { type: 'other', tag: 201 },
+      cells: [{
+        key: { type: 'other', path: [new Uint8Array([3])], key: new Uint8Array([4]) },
+        state: { type: 'present', value: { type: 'other', tag: 202, bytes: new Uint8Array([5]) } },
+      }],
+    };
+    const result = { items: [item] } as unknown as BatchResult;
+    this.sinon.stub(binding, 'waitForAffectedState').resolves(result);
+    const outcome = await sdk.stateTransitions.waitForAffectedState(batch(1n, 2n)) as BatchResult;
+    expect(outcome.items[0].kind.tag).to.equal(201);
+    expect(outcome.items[0].cells[0].key.type).to.equal('other');
+    expect(outcome.items[0].cells[0].state.value?.tag).to.equal(202);
+  });
+});

@@ -13,6 +13,7 @@ use dpp::consensus::state::address_funds::AddressesNotEnoughFundsError;
 use dpp::consensus::state::identity::gas_sponsor_insufficient_balance_error::GasSponsorInsufficientBalanceError;
 use dpp::consensus::state::identity::identity_public_key_budget_exceeded_error::IdentityPublicKeyBudgetExceededError;
 use dpp::consensus::state::identity::IdentityInsufficientBalanceError;
+use dpp::consensus::state::shielded::invalid_shielded_proof_error::InvalidShieldedProofError;
 use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
 use dpp::fee::fee_result::FeeResult;
@@ -26,6 +27,24 @@ use drive::state_transition_action::batch::{
     action_fee_operations, action_fees_total, ResolvedDocumentActionFee, ResolvedGasSponsor,
 };
 use drive::util::batch::DriveOperation;
+
+/// Reserve the byte charge first. Storage comes out of the remaining flat fee.
+pub(in crate::execution::platform_events::state_transition_processing) fn pool_fees(
+    total: Credits,
+    archive_fee: Credits,
+    storage: Credits,
+) -> Result<FeeResult, Error> {
+    let rest = total.checked_sub(archive_fee).ok_or(Error::Execution(
+        ExecutionError::CorruptedCodeExecution("pool fee does not cover the archive fee"),
+    ))?;
+    let storage_fee = storage.min(rest);
+    Ok(FeeResult {
+        archive_fee,
+        storage_fee,
+        processing_fee: rest - storage_fee,
+        ..Default::default()
+    })
+}
 
 /// What a state transition needs to find in the budget of the key that signed it.
 ///
@@ -502,10 +521,67 @@ where
                     ],
                 ))
             }
-            ExecutionEvent::PaidFromShieldedPool { .. }
-            | ExecutionEvent::PaidFromAssetLockToPool { .. } => {
-                // The pool transforms price flat fees.
-                self.validate_fees_of_event_v0(event, block_info, transaction, platform_version)
+            ExecutionEvent::PaidFromAssetLockToPool {
+                fees_to_add_to_pool,
+                archive_fee,
+                operations,
+                execution_operations,
+                ..
+            } => {
+                let mut estimated_fee_result = self
+                    .drive
+                    .apply_drive_operations(
+                        operations.clone(),
+                        false,
+                        block_info,
+                        transaction,
+                        platform_version,
+                    )
+                    .map_err(Error::Drive)?;
+
+                ValidationOperation::add_many_to_fee_result(
+                    execution_operations,
+                    &mut estimated_fee_result,
+                    platform_version,
+                )?;
+
+                let required_fee = estimated_fee_result
+                    .total_base_fee()
+                    .saturating_add(*archive_fee);
+                if *fees_to_add_to_pool >= required_fee {
+                    Ok(ConsensusValidationResult::new_with_data(pool_fees(
+                        *fees_to_add_to_pool,
+                        *archive_fee,
+                        0,
+                    )?))
+                } else {
+                    // CheckTx still needs the offered total for gas, even on an unpaid refusal.
+                    Ok(ConsensusValidationResult::new_with_data_and_errors(
+                        FeeResult {
+                            processing_fee: *fees_to_add_to_pool,
+                            ..Default::default()
+                        },
+                        vec![StateError::InvalidShieldedProofError(
+                            InvalidShieldedProofError::new(format!(
+                                "shield_from_asset_lock fee insufficient: provided {} but minimum required {}",
+                                fees_to_add_to_pool, required_fee
+                            )),
+                        )
+                        .into()],
+                    ))
+                }
+            }
+            ExecutionEvent::PaidFromShieldedPool {
+                fees_to_add_to_pool,
+                archive_fee,
+                ..
+            } => {
+                // The disabled schedule dispatches to generation one, which advertises zero.
+                Ok(ConsensusValidationResult::new_with_data(pool_fees(
+                    *fees_to_add_to_pool,
+                    *archive_fee,
+                    0,
+                )?))
             }
             ExecutionEvent::PaidFixedCost { .. } | ExecutionEvent::Free { .. } => Ok(
                 ConsensusValidationResult::new_with_data(FeeResult::default()),

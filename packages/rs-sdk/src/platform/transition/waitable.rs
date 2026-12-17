@@ -1,3 +1,4 @@
+use super::batch::VerifiedWait;
 use std::collections::BTreeMap;
 
 use super::broadcast::{
@@ -18,6 +19,18 @@ use dpp::state_transition::StateTransition;
 use dpp::state_transition::StateTransitionLike;
 use dpp::voting::votes::Vote;
 use dpp::ProtocolError;
+
+/// Opt in to the V1 response, including a verified receipt when available.
+/// A split submission must wait through its intent to use its own transaction id.
+pub async fn wait_for_result_v1(
+    sdk: &Sdk,
+    transition: &StateTransition,
+    settings: Option<PutSettings>,
+) -> Result<VerifiedWait, Error> {
+    TransitionSubmission::for_legacy_wait(transition)?
+        .wait_verified(sdk, settings, true)
+        .await
+}
 
 /// Waitable trait provides a way to wait for a response of a state transition after it has been broadcast and
 /// receive altered objects. The transition must have been sent in the legacy form.

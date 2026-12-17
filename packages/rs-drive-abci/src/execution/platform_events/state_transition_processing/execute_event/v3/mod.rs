@@ -1,7 +1,9 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::platform_events::state_transition_processing::record_added_balance_outputs::AddedBalanceOutputsOrigin;
-use crate::execution::platform_events::state_transition_processing::validate_fees_of_event::v2::SettledFees;
+use crate::execution::platform_events::state_transition_processing::validate_fees_of_event::v2::{
+    pool_fees, SettledFees,
+};
 use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::execution_operation::ValidationOperation;
 use crate::platform_types::event_execution_result::EventExecutionResult;
@@ -391,10 +393,7 @@ where
         if platform_version.dpp.methods.archive_fee.is_none()
             || matches!(
                 &event,
-                ExecutionEvent::PaidFromShieldedPool { .. }
-                    | ExecutionEvent::PaidFromAssetLockToPool { .. }
-                    | ExecutionEvent::PaidFixedCost { .. }
-                    | ExecutionEvent::Free { .. }
+                ExecutionEvent::PaidFixedCost { .. } | ExecutionEvent::Free { .. }
             )
         {
             return self.execute_event_v2(
@@ -426,6 +425,26 @@ where
 
         let mut fee_validation_result =
             self.validate_fees_of_event(&event, block_info, Some(transaction), platform_version)?;
+        match &event {
+            ExecutionEvent::PaidFromAssetLockToPool { .. } => {
+                fee_validation_result.errors.append(&mut consensus_errors);
+                if !fee_validation_result.errors.is_empty() {
+                    return Ok(UnpaidConsensusExecutionError(fee_validation_result.errors));
+                }
+            }
+            // Only the duplicate-key fallback commits the spend on a failed create.
+            ExecutionEvent::PaidFromShieldedPool {
+                chargeable_failure: false,
+                ..
+            } if !consensus_errors.is_empty() => {
+                tracing::error!(
+                    "a non-fallback PaidFromShieldedPool carried consensus errors, rejecting \
+                     unpaid (no spend committed, proposer not paid)"
+                );
+                return Ok(UnpaidConsensusExecutionError(consensus_errors));
+            }
+            _ => {}
+        }
         match event {
             ExecutionEvent::PaidFromAssetLock {
                 archive_fee,
@@ -541,6 +560,42 @@ where
                 block_credit_mints,
                 platform_version,
             ),
+            ExecutionEvent::PaidFromShieldedPool {
+                operations,
+                fees_to_add_to_pool,
+                archive_fee,
+                added_to_balance_outputs,
+                ..
+            }
+            | ExecutionEvent::PaidFromAssetLockToPool {
+                operations,
+                fees_to_add_to_pool,
+                archive_fee,
+                added_to_balance_outputs,
+                ..
+            } => {
+                let credit_mints = DriveOperation::credit_mints(&operations);
+                let applied = self.drive.apply_drive_operations(
+                    operations,
+                    true,
+                    block_info,
+                    Some(transaction),
+                    platform_version,
+                )?;
+                *block_credit_mints = block_credit_mints.saturating_add(credit_mints);
+                self.record_added_balance_outputs(
+                    address_balances_in_update,
+                    added_to_balance_outputs,
+                    AddedBalanceOutputsOrigin::ShieldedSpend,
+                    platform_version,
+                )?;
+                let fees = pool_fees(fees_to_add_to_pool, archive_fee, applied.storage_fee)?;
+                if consensus_errors.is_empty() {
+                    Ok(SuccessfulPaidExecution(None, fees))
+                } else {
+                    Ok(UnsuccessfulPaidExecution(None, fees, consensus_errors))
+                }
+            }
             _ => Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
                 "unexpected event after fee settlement",
             ))),

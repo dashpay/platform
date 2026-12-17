@@ -662,12 +662,17 @@ fn names_a_p2pqkh_address(
     input_selection: &InputSelection,
     outputs: &BTreeMap<PlatformAddress, Credits>,
 ) -> bool {
-    let among_inputs = match input_selection {
+    names_a_p2pqkh_input(input_selection) || outputs.keys().any(PlatformAddress::is_p2pqkh)
+}
+
+/// Whether the caller chose a `P2pqkh` address as an input. Inputs the wallet is to choose name
+/// none.
+pub(super) fn names_a_p2pqkh_input(input_selection: &InputSelection) -> bool {
+    match input_selection {
         InputSelection::Explicit(inputs) => inputs.keys().any(PlatformAddress::is_p2pqkh),
         InputSelection::ExplicitWithNonces(inputs) => inputs.keys().any(PlatformAddress::is_p2pqkh),
         InputSelection::Auto | InputSelection::AutoForAmount(_) => false,
-    };
-    among_inputs || outputs.keys().any(PlatformAddress::is_p2pqkh)
+    }
 }
 
 fn explicit_version_is_below(
