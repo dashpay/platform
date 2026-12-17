@@ -55,7 +55,7 @@ mod batch_transition_tests {
     use crate::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
     use crate::state_transition::batch_transition::resolvers::v0::BatchTransitionResolversV0;
     use crate::state_transition::batch_transition::{
-        BatchTransition, BatchTransitionV0, BatchTransitionV1,
+        BatchTransition, BatchTransitionV0, BatchTransitionV1, TokenClaimToPoolTransition,
     };
     use crate::state_transition::StateTransitionLike;
     use crate::state_transition::StateTransition;
@@ -1669,6 +1669,35 @@ mod batch_transition_tests {
         )
         .unwrap();
         (key, BatchSigner(secret))
+    }
+
+    #[tokio::test]
+    async fn should_check_legacy_claim_version_before_signing() {
+        let (key, signer) = batch_signer(Purpose::AUTHENTICATION);
+        let item = TokenTransition::ClaimToPool(TokenClaimToPoolTransition::V1(Default::default()));
+        for form in [StateTransitionForm::Legacy, StateTransitionForm::Split] {
+            let result = sign_batch_from_transitions(
+                vec![item.clone().into()],
+                &signer,
+                &key,
+                form,
+                PlatformVersion::get(15).unwrap(),
+            )
+            .await;
+            assert!(
+                matches!(result, Err(ProtocolError::StateTransitionError(_))),
+                "{result:?}"
+            );
+        }
+        sign_batch_from_transitions(
+            vec![item.into()],
+            &signer,
+            &key,
+            StateTransitionForm::Legacy,
+            PlatformVersion::latest(),
+        )
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

@@ -62,6 +62,7 @@ fn derived_identity_id(create: &IdentityCreateTransition) -> Result<Identifier, 
 }
 
 enum EncodeMode<'a> {
+    Measure,
     Signing,
     Bind(&'a [SlotDeclaration]),
     Complete { signing_key_type: Option<KeyType> },
@@ -154,8 +155,13 @@ fn encode_parts(
         .checked_add(pending_address_bytes)
         .ok_or_else(|| invalid_write("witness size overflow"))?;
     for bundle in &slots.bundles {
+        let len = if matches!(mode, EncodeMode::Measure) {
+            bundle.declared_entry_len()
+        } else {
+            bundle.entry_len()?
+        };
         witness_len = witness_len
-            .checked_add(bundle.entry_len()?)
+            .checked_add(len)
             .ok_or_else(|| invalid_write("witness size overflow"))?;
     }
     let declaration_len = slots
@@ -233,6 +239,17 @@ pub(crate) fn split_signed_part_with_p2sh_checks(
         platform_version,
     )?;
     Ok(signed_part(&body))
+}
+
+/// Wire length including the envelope and witness hash, before signing or
+/// proving. Proof hashes occupy fixed-width slots regardless of their values.
+/// Like [split_signed_part], this uses the full P2SH check bound.
+pub fn split_transaction_len(
+    transition: &StateTransition,
+    platform_version: &PlatformVersion,
+) -> Result<usize, ProtocolError> {
+    let (body, _) = encode_parts(transition, EncodeMode::Measure, None, platform_version)?;
+    Ok(ENVELOPE_LEN + body.len())
 }
 
 impl SplitStateTransitionV0 {
