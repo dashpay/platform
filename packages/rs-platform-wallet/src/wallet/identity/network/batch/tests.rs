@@ -1414,9 +1414,12 @@ async fn should_report_a_reconciliation_that_did_not_complete() {
 }
 
 /// Memory standing in for a database that outlives the process: the same store is handed to
-/// the wallet before and after a restart.
+/// the wallet before and after a restart. An unreadable one fails every read of what it keeps.
 #[derive(Default)]
-struct DurableStore(InMemoryPendingBatchStore);
+struct DurableStore {
+    held: InMemoryPendingBatchStore,
+    unreadable: std::sync::atomic::AtomicBool,
+}
 
 #[async_trait]
 impl PendingBatchStore for DurableStore {
@@ -1429,11 +1432,16 @@ impl PendingBatchStore for DurableStore {
     }
 
     async fn unresolved_batches(&self) -> Result<Vec<PendingBatch>, PlatformWalletError> {
-        self.0.unresolved_batches().await
+        if self.unreadable.load(Ordering::SeqCst) {
+            return Err(PlatformWalletError::InvalidParameter(
+                "the store cannot be read".into(),
+            ));
+        }
+        self.held.unresolved_batches().await
     }
 
     async fn store_pending_batch(&self, batch: &PendingBatch) -> Result<(), PlatformWalletError> {
-        self.0.store_pending_batch(batch).await
+        self.held.store_pending_batch(batch).await
     }
 
     async fn pending_batches(
@@ -1441,7 +1449,7 @@ impl PendingBatchStore for DurableStore {
         wallet_id: crate::wallet::platform_wallet::WalletId,
         identity_id: Identifier,
     ) -> Result<Vec<PendingBatch>, PlatformWalletError> {
-        self.0.pending_batches(wallet_id, identity_id).await
+        self.held.pending_batches(wallet_id, identity_id).await
     }
 
     async fn store_signed_batch(
@@ -1449,7 +1457,7 @@ impl PendingBatchStore for DurableStore {
         batch: &PendingBatch,
         transitions: &[&dpp::state_transition::StateTransition],
     ) -> Result<(), PlatformWalletError> {
-        self.0.store_signed_batch(batch, transitions).await
+        self.held.store_signed_batch(batch, transitions).await
     }
 }
 
@@ -1508,6 +1516,24 @@ async fn should_sign_no_batch_without_a_durable_store() {
         .await
         .unwrap();
     assert!(wallet.pending_batch_store().unwrap().is_durable());
+}
+
+#[tokio::test]
+async fn should_hand_out_no_nonce_once_a_store_closed_unread() {
+    let sdk = batch_sdk(0).await;
+    let wallet = wallet_on(&sdk).await;
+    // The store cannot be read, and the caller's only handle on it goes with the refusal.
+    let store = DurableStore::default();
+    store.unreadable.store(true, Ordering::SeqCst);
+    assert!(wallet
+        .set_pending_batch_store(Arc::new(store))
+        .await
+        .is_err());
+    // What it kept was never read: any nonce may belong to a batch it holds.
+    assert!(sdk
+        .get_identity_contract_nonce(OWNER, CONTRACT, true, None)
+        .await
+        .is_err());
 }
 
 #[tokio::test]

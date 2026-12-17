@@ -11,8 +11,10 @@ use super::PendingBatchStore;
 
 /// The unresolved batches of a store, as the nonces they reserved. The SDK keeps what it
 /// registers for its own life, so this holds the store weakly: the SDK never keeps a store
-/// open. A store already closed is read as keeping nothing; one opened again on the same
-/// database is registered on its own.
+/// open. The SDK reads a source only until a read succeeds, so a store found closed is one
+/// that SDK never read: its batches were never pinned and any nonce may be one of theirs,
+/// so the read fails, and every allocation with it. A store closed after it was read is
+/// never read again.
 pub(crate) struct StoreBatchNonces(Weak<dyn PendingBatchStore>);
 
 impl StoreBatchNonces {
@@ -25,7 +27,9 @@ impl StoreBatchNonces {
 impl PersistedBatchNonceSource for StoreBatchNonces {
     async fn unresolved_batch_nonces(&self) -> Result<Vec<PersistedBatchNonces>, dash_sdk::Error> {
         let Some(store) = self.0.upgrade() else {
-            return Ok(Vec::new());
+            return Err(dash_sdk::Error::Generic(
+                "the pending-batch store was closed before its unresolved batches were read".into(),
+            ));
         };
         let batches = store.unresolved_batches().await.map_err(|error| {
             dash_sdk::Error::Generic(format!("the kept batches could not be read: {error}"))

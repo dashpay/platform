@@ -286,14 +286,28 @@ async fn should_not_keep_a_closed_store_open_for_its_batches() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("shielded.sqlite");
     let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    // A store read before it is closed: the SDK holds what it kept and never reads it again.
+    let read = directory.path().join("read.sqlite");
+    let coordinator = NetworkShieldedCoordinator::new(
+        Arc::clone(&sdk),
+        sdk.network,
+        read.clone(),
+        FileBackedShieldedStore::open_path(&read, 100).unwrap(),
+    );
+    sdk.restore_persisted_batch_nonces().await.unwrap();
+    drop(coordinator);
+    let _reopened = FileBackedShieldedStore::open_path(&read, 100).unwrap();
+    sdk.restore_persisted_batch_nonces().await.unwrap();
+
+    // A store closed before it was read: the SDK still has it registered, yet the database
+    // opens again. What it kept was never read, so the SDK hands out no identity-contract
+    // nonce: any may belong to a batch it kept.
     drop(NetworkShieldedCoordinator::new(
         Arc::clone(&sdk),
         sdk.network,
         path.clone(),
         FileBackedShieldedStore::open_path(&path, 100).unwrap(),
     ));
-    // The SDK still has the store registered, yet the database opens again, and the closed
-    // store is read as keeping nothing.
     let _reopened = FileBackedShieldedStore::open_path(&path, 100).unwrap();
-    sdk.restore_persisted_batch_nonces().await.unwrap();
+    assert!(sdk.restore_persisted_batch_nonces().await.is_err());
 }
