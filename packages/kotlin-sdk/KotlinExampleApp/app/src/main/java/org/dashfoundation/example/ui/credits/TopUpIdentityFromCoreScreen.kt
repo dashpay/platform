@@ -105,17 +105,24 @@ fun TopUpIdentityFromCoreScreen(identityIdHex: String, navController: NavHostCon
     var unassignedLocks by remember { mutableStateOf(emptyList<TrackedAssetLock>()) }
     var selectedUnassignedLock by remember { mutableStateOf<TrackedAssetLock?>(null) }
     var assignIdentityHex by rememberSaveable(identityIdHex) { mutableStateOf(identityIdHex) }
+    // True only while the assignment call runs.
     var isAssigning by remember { mutableStateOf(false) }
     var spentRiskAcknowledged by remember { mutableStateOf(false) }
     var paidIdentityHex by remember { mutableStateOf<String?>(null) }
     // Bumped after an assignment so the tracked-lock snapshot is re-read.
     var reloadKey by remember { mutableStateOf(0) }
+    // The reload an assignment started when it finished. Until that reload
+    // (or a later one) has shown its snapshot, the shown unassigned lock may
+    // already be assigned, so assigning stays off. A reload begun earlier
+    // (a mode switch while the call ran) does not count.
+    var awaitedReloadKey by remember { mutableStateOf<Int?>(null) }
     // The last failed top-up, presented by its payment class: it decides
     // whether anything may be submitted again (a new lock only after a
     // NOT_SENT failure, a resume only of the lock it holds).
     var failure by remember { mutableStateOf<PaymentFailure?>(null) }
 
     LaunchedEffect(manager, wallet, identity?.identityIndex, mode, reloadKey) {
+        val loadKey = reloadKey
         recoveryLoadError = null
         val rows = try {
             val mgr = manager
@@ -133,9 +140,9 @@ fun TopUpIdentityFromCoreScreen(identityIdHex: String, navController: NavHostCon
         }
         unassignedLocks = IdentityAssetLockRecovery.unassignedTopUps(rows)
         selectedUnassignedLock = unassignedLocks.firstOrNull()
-        // An assignment keeps its button off until this fresh snapshot is
-        // shown, so a lock it may already have assigned is never offered again.
-        isAssigning = false
+        // Only a reload started after the assignment finished turns assigning
+        // back on, so a lock it may already have assigned is never offered again.
+        awaitedReloadKey?.let { if (loadKey >= it) awaitedReloadKey = null }
         // A failure holding a lock preselects that lock for its resume.
         val held = failure?.heldLock
         selectedRecoveryLock = recoveryLocks.firstOrNull {
@@ -231,7 +238,7 @@ fun TopUpIdentityFromCoreScreen(identityIdHex: String, navController: NavHostCon
                             onSelected = { selectedUnassignedLock = it },
                             identityHex = assignIdentityHex,
                             onIdentityHexChange = { assignIdentityHex = it },
-                            isAssigning = isAssigning,
+                            isAssigning = isAssigning || awaitedReloadKey != null,
                             spentRiskAcknowledged = spentRiskAcknowledged,
                             onSpentRiskAcknowledgedChange = { spentRiskAcknowledged = it },
                             onAssign = assign@{
@@ -255,11 +262,13 @@ fun TopUpIdentityFromCoreScreen(identityIdHex: String, navController: NavHostCon
                                         // may already be stored, so re-read the
                                         // locks rather than offer a stale one
                                         // with the acknowledgement still ticked.
-                                        // The error stays shown. The reload,
-                                        // not this block, turns isAssigning
-                                        // off once the fresh snapshot is in.
+                                        // The error stays shown. Assigning
+                                        // stays off until the reload started
+                                        // here has shown its snapshot.
                                         spentRiskAcknowledged = false
                                         reloadKey++
+                                        awaitedReloadKey = reloadKey
+                                        isAssigning = false
                                     }
                                 }
                             },
