@@ -1050,7 +1050,8 @@ async fn should_refuse_restorations_until_a_failed_host_wipe_is_retried() {
 /// never-bound wallet is not bound even before shielded setup, a failed host
 /// wipe asks for the retry, a successful Clear leaves the wallet unbound
 /// until it binds again, and a preview waits out its wallet's removal and is
-/// then refused.
+/// then refused. Each refusal comes before the withdrawal's destination is
+/// read, here a mainnet address the testnet wallet would refuse.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn should_refuse_a_spend_preview_the_store_cannot_answer() {
     use crate::wallet::shielded::note_selection::{ShieldedSpendAmount, ShieldedSpendKind};
@@ -1059,7 +1060,7 @@ async fn should_refuse_a_spend_preview_the_store_cannot_answer() {
             let amount = ShieldedSpendAmount::Exact(1_000);
             if withdrawal {
                 wallet
-                    .shielded_plan_withdrawal(0, "yStxXHHzhAx58JhaPBNhn3xsH93UwBM2nd", amount, 1)
+                    .shielded_plan_withdrawal(0, "XoJA8qE3N2Y3jMLEtZ3vcN42qseZ8LvFf5", amount, 1)
                     .await
             } else {
                 wallet

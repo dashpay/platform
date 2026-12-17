@@ -2288,9 +2288,9 @@ impl PlatformWallet {
     ) -> Result<ShieldedSpendPlan, PlatformWalletError> {
         async {
             self.ensure_planning_account(account).await?;
-            let address = self.withdrawal_address(to_core_address)?;
             let locks = self.lock_for_shielded_operation(false).await?;
             let _admission = locks.admit_planning(self).await?;
+            let address = self.withdrawal_address(to_core_address)?;
             operations::plan_withdrawal(
                 &self.sdk,
                 locks.coordinator.store(),
