@@ -5006,6 +5006,7 @@ mod commit_reveal_lookup_tests {
         } = state_transition_to_execution_event_for_check_tx(
             &platform_ref,
             transition,
+            Default::default(),
             level,
             &fixture.platform.check_tx_proof_verifier,
             platform_version,

@@ -1,8 +1,8 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
-use crate::execution::validation::state_transition::batch::{validate_batch_basic_structure, validate_batch_state};
+use crate::execution::validation::state_transition::batch::{transform_batch_into_action, validate_batch_basic_structure, validate_batch_state};
 use crate::execution::types::execution_event::ExecutionEvent;
-use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
+use crate::execution::types::state_transition_execution_context::{StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0};
 use crate::execution::validation::state_transition::address_funding_from_asset_lock::StateTransitionAddressFundingFromAssetLockTransitionActionTransformer;
 use crate::execution::validation::state_transition::authorization::{
     ExecutionInput, ProofOfPossessionMessage, StateTransitionAuthorization, TransitionForm,
@@ -47,6 +47,7 @@ use crate::execution::validation::state_transition::ValidationMode;
 use crate::platform_types::platform::PlatformRef;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::CoreRPCLike;
+use dpp::fee::archive_fee::ArchiveBytes;
 use dpp::address_funds::PlatformAddress;
 use dpp::block::block_info::BlockInfo;
 use dpp::dashcore::Network;
@@ -61,6 +62,7 @@ use dpp::ProtocolError;
 use drive::drive::Drive;
 use drive::grovedb::TransactionArg;
 use drive::state_transition_action::StateTransitionAction;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 #[cfg(test)]
@@ -77,10 +79,15 @@ pub(super) fn process_state_transition_v1<'a, C: CoreRPCLike>(
     platform: &'a PlatformRef<C>,
     block_info: &BlockInfo,
     state_transition: StateTransition,
+    archive_bytes: ArchiveBytes,
     transaction: TransactionArg,
     platform_version: &PlatformVersion,
 ) -> Result<ConsensusValidationResult<ExecutionEvent<'a>>, Error> {
-    let execution_input = ExecutionInput::from_legacy_form(&state_transition, platform_version)?;
+    let execution_input = ExecutionInput::from_legacy_form(
+        &state_transition,
+        archive_bytes.tx_bytes,
+        platform_version,
+    )?;
     execute_state_transition(
         platform,
         block_info,
@@ -121,6 +128,10 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
     let state_transition = execution_input.state_transition();
     let mut state_transition_execution_context =
         StateTransitionExecutionContext::default_for_platform_version(platform_version)?;
+    state_transition_execution_context.set_archive_bytes(ArchiveBytes {
+        tx_bytes: execution_input.tx_bytes(),
+        declared_witness_bytes: 0,
+    });
 
     if state_transition.has_is_allowed_validation()? {
         let result = state_transition.validate_is_allowed(platform_version)?;
@@ -517,18 +528,18 @@ fn validate_identity_signed_state_transition(
 
 /// Bind proofs to the transition execution reads. Address inputs need the original
 /// signed part because a joined P2SH witness cannot express a reduced check bound.
-fn possession_message(
-    execution_input: &ExecutionInput,
+fn possession_message<'a>(
+    execution_input: &'a ExecutionInput,
     platform_version: &PlatformVersion,
-) -> Result<ProofOfPossessionMessage, Error> {
+) -> Result<ProofOfPossessionMessage<'a>, Error> {
     let transition = execution_input.state_transition();
     let form = execution_input.form();
     let bytes = match form {
-        TransitionForm::Legacy => transition.signable_bytes()?,
+        TransitionForm::Legacy => Cow::Owned(transition.signable_bytes()?),
         TransitionForm::Split if transition.inputs().is_some() => {
-            execution_input.split_signed_part()?.to_vec()
+            Cow::Borrowed(execution_input.split_signed_part()?)
         }
-        TransitionForm::Split => split_signed_part(transition, platform_version)?,
+        TransitionForm::Split => Cow::Owned(split_signed_part(transition, platform_version)?),
     };
     Ok(ProofOfPossessionMessage { form, bytes })
 }
@@ -684,6 +695,16 @@ fn transform_into_action<C: CoreRPCLike>(
             block_info,
             execution_context,
             None,
+            transaction,
+        ),
+        StateTransition::Batch(batch) => transform_batch_into_action(
+            batch,
+            execution_input.form(),
+            platform,
+            block_info,
+            signer_identity,
+            ValidationMode::Validator,
+            execution_context,
             transaction,
         ),
         _ => state_transition.transform_into_action_for_signer(

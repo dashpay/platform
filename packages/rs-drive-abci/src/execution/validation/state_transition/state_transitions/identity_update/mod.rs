@@ -79,9 +79,9 @@ pub(in crate::execution::validation::state_transition) trait StateTransitionAdva
     /// The revision the update moves the identity to, and the proofs of possession of the keys
     /// it adds, over the message for the transition form. From generation 2
     /// `authorization` verifies the proofs; the earlier generations read them from `self`.
-    fn validate_advanced_structure_for_identity_update_transition(
+    fn validate_advanced_structure_for_identity_update_transition<'a>(
         &self,
-        message: impl Into<ProofOfPossessionMessage>,
+        message: impl Into<ProofOfPossessionMessage<'a>>,
         identity: &PartialIdentity,
         authorization: &dyn StateTransitionAuthorization,
         execution_context: &mut StateTransitionExecutionContext,
@@ -92,9 +92,9 @@ pub(in crate::execution::validation::state_transition) trait StateTransitionAdva
 impl StateTransitionAdvancedStructureValidationForIdentityUpdateTransition
     for IdentityUpdateTransition
 {
-    fn validate_advanced_structure_for_identity_update_transition(
+    fn validate_advanced_structure_for_identity_update_transition<'a>(
         &self,
-        message: impl Into<ProofOfPossessionMessage>,
+        message: impl Into<ProofOfPossessionMessage<'a>>,
         identity: &PartialIdentity,
         authorization: &dyn StateTransitionAuthorization,
         execution_context: &mut StateTransitionExecutionContext,
@@ -112,17 +112,17 @@ impl StateTransitionAdvancedStructureValidationForIdentityUpdateTransition
             .advanced_structure
         {
             Some(0) => self.validate_identity_update_state_transition_signatures_v0(
-                signable_bytes,
+                signable_bytes.into_owned(),
                 identity,
                 execution_context,
             ),
             Some(1) => self.validate_identity_update_state_transition_signatures_v1(
-                signable_bytes,
+                signable_bytes.into_owned(),
                 identity,
                 execution_context,
             ),
             Some(2) => self.validate_identity_update_state_transition_signatures_v2(
-                signable_bytes,
+                &signable_bytes,
                 identity,
                 form,
                 authorization,
@@ -8793,6 +8793,7 @@ mod tests {
                 let event = state_transition_to_execution_event_for_check_tx(
                     &platform_ref,
                     &update(&owner, None, 1, 1).await,
+                    Default::default(),
                     CheckTxLevel::FirstTimeCheck,
                     &platform.check_tx_proof_verifier,
                     platform_version,

@@ -112,16 +112,16 @@ impl ShieldedProofAdmissionKey {
 
 /// A trait for checking whether a state transition requires shielded ZK proof validation.
 pub(crate) trait StateTransitionHasShieldedProofValidationV0 {
-    /// Returns true if this state transition has a ZK proof that must be verified
-    /// during validation.
+    /// Whether both forms use the processor's stateless shielded proof check.
+    /// A false result can mean the form or the funding path determines when to verify.
     fn has_shielded_proof_validation(&self) -> bool;
 
     /// Returns the number of Orchard actions whose proof work must be admitted.
     fn shielded_proof_action_count(&self) -> usize;
 
-    /// Returns the admission key that must not start repeated Orchard verification attempts
-    /// in CheckTx: `ShieldFromIdentity` (identity nonce) and batches carrying token shielded
-    /// transitions (identity contract nonce). Pool-paid shielded spends are already
+    /// Returns the admission key used to rate-limit repeated Orchard verification attempts
+    /// per nonce in CheckTx: `ShieldFromIdentity` (identity nonce) and batches carrying token
+    /// shielded transitions (identity contract nonce). Pool-paid shielded spends are already
     /// replay-protected by their nullifiers and return `None`.
     fn shielded_proof_identity_nonce_admission_key(&self) -> Option<ShieldedProofAdmissionKey>;
 
@@ -147,11 +147,15 @@ pub(crate) trait StateTransitionShieldedProofValidationV0 {
 
 impl StateTransitionHasShieldedProofValidationV0 for StateTransition {
     fn has_shielded_proof_validation(&self) -> bool {
-        // ShieldFromAssetLock verifies the bundle after funding checks in the transform.
-        // Only legacy failures consume the lock. Legacy ShieldFromIdentity also verifies
-        // in the transform, with a nonce bump and penalty on failure. The processor
-        // explicitly includes split ShieldFromIdentity here so a failed bundle is unpaid
-        // before any nullifier refusal. CheckTx checks the legacy proof after fee admission.
+        // ShieldFromAssetLock waits for funding checks in the transform. A bad
+        // legacy proof must partially consume the lock so it cannot be retried
+        // for free. Split proof failures are unpaid. A legacy ShieldFromIdentity waits
+        // for the transform so a spent nullifier can be refused before proof work
+        // and an invalid proof can incur a nonce bump and penalty. CheckTx admits
+        // that proof work only after checking fees. Legacy batches verify per member.
+        // The processor separately selects split ShieldFromIdentity and shielded
+        // batches before any paid refusal, since the identity signature does not
+        // cover the bundle signatures.
         matches!(
             self,
             StateTransition::Shield(_)
@@ -821,7 +825,7 @@ pub(crate) fn validate_shielded_proof(
             // The legacy form is its own authorization, and execution reads it without the
             // witness of its bundles, as generation 1 of the processing does
             ShieldedProofToCheck::LegacyForm(state_transition) => validate_shielded_proof_v3(
-                &ExecutionInput::from_legacy_form(state_transition, platform_version)?,
+                &ExecutionInput::from_legacy_form(state_transition, 0, platform_version)?,
                 state_transition,
                 platform_version,
             ),

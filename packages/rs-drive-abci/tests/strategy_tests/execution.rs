@@ -47,7 +47,6 @@ use tenderdash_abci::proto::abci::{ResponseInitChain, ValidatorSetUpdate};
 use tenderdash_abci::proto::crypto::public_key::Sum::Bls12381;
 use tenderdash_abci::proto::google::protobuf::Timestamp;
 use tenderdash_abci::proto::FromMillis;
-use tenderdash_abci::Application;
 
 pub const GENESIS_TIME_MS: u64 = 1681094380000;
 
@@ -930,7 +929,7 @@ pub(crate) async fn start_chain_for_strategy<'a>(
         consensus_params,
         ..
     } = abci_application
-        .init_chain(init_chain_request)
+        .mimic_init_chain(init_chain_request)
         .expect("should init chain");
 
     // initialization will change the current quorum hash

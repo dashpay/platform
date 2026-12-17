@@ -60,6 +60,7 @@ use dpp::voting::votes::yes_no_vote::v0::YesNoVoteV0;
 use dpp::voting::votes::yes_no_vote::YesNoVote;
 use dpp::voting::votes::Vote;
 use dpp::withdrawal::Pooling;
+use platform_version::version::mocks::v9_test::TEST_PLATFORM_V9;
 use rand::prelude::StdRng;
 use rand::SeedableRng;
 use simple_signer::signer::SimpleSigner;
@@ -1276,4 +1277,50 @@ async fn should_do_nothing_before_the_switches_exist() {
         .expect("expected to commit transaction");
     assert_eq!(root_hash(), before);
     assert!(block_platform_state.emergency_switch_statuses().is_empty());
+}
+
+#[tokio::test]
+async fn should_exempt_an_emergency_flip_from_archive_settlement() {
+    let mut fees = vec![];
+    for pv in [PlatformVersion::latest(), &TEST_PLATFORM_V9] {
+        let mut p = setup_platform();
+        let voters = add_voters(&mut p, 1, true, 10);
+        let voter = &voters[0];
+        let mut state = PlatformState::clone(&p.state.load());
+        state.set_current_protocol_version_in_consensus(pv.protocol_version);
+        p.state.store(Arc::new(state));
+        let raw = MasternodeVoteTransition::try_from_vote_with_signer(
+            Vote::EmergencySwitchVote(EmergencySwitchVote::new(SWITCH, true)),
+            &voter.signer,
+            voter.pro_tx_hash,
+            &voter.voting_key,
+            voter.nonce,
+            pv,
+            None,
+        )
+        .await
+        .unwrap()
+        .serialize_to_bytes()
+        .unwrap();
+        for (_, answer) in check_tx_at_all_levels(&p, &raw) {
+            assert!(answer.unwrap().is_valid());
+        }
+        let tx = p.drive.grove.start_transaction();
+        let block = p
+            .platform
+            .process_raw_state_transitions(
+                &[raw],
+                &p.state.load(),
+                &BlockInfo::default_with_time(now(&p)),
+                &tx,
+                pv,
+                false,
+                None,
+            )
+            .unwrap();
+        assert_eq!(block.valid_count(), 1);
+        assert_eq!(block.aggregated_fees().archive_fee, 0);
+        fees.push(block.aggregated_fees().clone());
+    }
+    assert_eq!(fees[0], fees[1]);
 }

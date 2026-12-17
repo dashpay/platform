@@ -78849,7 +78849,9 @@ proto.org.dash.platform.dapi.v0.GetFinalizedEpochInfosResponse.GetFinalizedEpoch
     totalCreatedStorageFees: jspb.Message.getFieldWithDefault(msg, 11, "0"),
     coreBlockRewards: jspb.Message.getFieldWithDefault(msg, 12, "0"),
     blockProposersList: jspb.Message.toObjectList(msg.getBlockProposersList(),
-    proto.org.dash.platform.dapi.v0.GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.BlockProposer.toObject, includeInstance)
+    proto.org.dash.platform.dapi.v0.GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.BlockProposer.toObject, includeInstance),
+    totalDistributedArchiveFees: jspb.Message.getFieldWithDefault(msg, 14, "0"),
+    totalCreatedArchiveFees: jspb.Message.getFieldWithDefault(msg, 15, "0")
   };
 
   if (includeInstance) {
@@ -78938,6 +78940,14 @@ proto.org.dash.platform.dapi.v0.GetFinalizedEpochInfosResponse.GetFinalizedEpoch
       var value = new proto.org.dash.platform.dapi.v0.GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.BlockProposer;
       reader.readMessage(value,proto.org.dash.platform.dapi.v0.GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.BlockProposer.deserializeBinaryFromReader);
       msg.addBlockProposers(value);
+      break;
+    case 14:
+      var value = /** @type {string} */ (reader.readUint64String());
+      msg.setTotalDistributedArchiveFees(value);
+      break;
+    case 15:
+      var value = /** @type {string} */ (reader.readUint64String());
+      msg.setTotalCreatedArchiveFees(value);
       break;
     default:
       reader.skipField();
@@ -79058,6 +79068,20 @@ proto.org.dash.platform.dapi.v0.GetFinalizedEpochInfosResponse.GetFinalizedEpoch
       13,
       f,
       proto.org.dash.platform.dapi.v0.GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.BlockProposer.serializeBinaryToWriter
+    );
+  }
+  f = /** @type {string} */ (jspb.Message.getField(message, 14));
+  if (f != null) {
+    writer.writeUint64String(
+      14,
+      f
+    );
+  }
+  f = /** @type {string} */ (jspb.Message.getField(message, 15));
+  if (f != null) {
+    writer.writeUint64String(
+      15,
+      f
     );
   }
 };
@@ -79314,6 +79338,78 @@ proto.org.dash.platform.dapi.v0.GetFinalizedEpochInfosResponse.GetFinalizedEpoch
  */
 proto.org.dash.platform.dapi.v0.GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.FinalizedEpochInfo.prototype.clearBlockProposersList = function() {
   return this.setBlockProposersList([]);
+};
+
+
+/**
+ * optional uint64 total_distributed_archive_fees = 14;
+ * @return {string}
+ */
+proto.org.dash.platform.dapi.v0.GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.FinalizedEpochInfo.prototype.getTotalDistributedArchiveFees = function() {
+  return /** @type {string} */ (jspb.Message.getFieldWithDefault(this, 14, "0"));
+};
+
+
+/**
+ * @param {string} value
+ * @return {!proto.org.dash.platform.dapi.v0.GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.FinalizedEpochInfo} returns this
+ */
+proto.org.dash.platform.dapi.v0.GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.FinalizedEpochInfo.prototype.setTotalDistributedArchiveFees = function(value) {
+  return jspb.Message.setField(this, 14, value);
+};
+
+
+/**
+ * Clears the field making it undefined.
+ * @return {!proto.org.dash.platform.dapi.v0.GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.FinalizedEpochInfo} returns this
+ */
+proto.org.dash.platform.dapi.v0.GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.FinalizedEpochInfo.prototype.clearTotalDistributedArchiveFees = function() {
+  return jspb.Message.setField(this, 14, undefined);
+};
+
+
+/**
+ * Returns whether this field is set.
+ * @return {boolean}
+ */
+proto.org.dash.platform.dapi.v0.GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.FinalizedEpochInfo.prototype.hasTotalDistributedArchiveFees = function() {
+  return jspb.Message.getField(this, 14) != null;
+};
+
+
+/**
+ * optional uint64 total_created_archive_fees = 15;
+ * @return {string}
+ */
+proto.org.dash.platform.dapi.v0.GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.FinalizedEpochInfo.prototype.getTotalCreatedArchiveFees = function() {
+  return /** @type {string} */ (jspb.Message.getFieldWithDefault(this, 15, "0"));
+};
+
+
+/**
+ * @param {string} value
+ * @return {!proto.org.dash.platform.dapi.v0.GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.FinalizedEpochInfo} returns this
+ */
+proto.org.dash.platform.dapi.v0.GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.FinalizedEpochInfo.prototype.setTotalCreatedArchiveFees = function(value) {
+  return jspb.Message.setField(this, 15, value);
+};
+
+
+/**
+ * Clears the field making it undefined.
+ * @return {!proto.org.dash.platform.dapi.v0.GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.FinalizedEpochInfo} returns this
+ */
+proto.org.dash.platform.dapi.v0.GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.FinalizedEpochInfo.prototype.clearTotalCreatedArchiveFees = function() {
+  return jspb.Message.setField(this, 15, undefined);
+};
+
+
+/**
+ * Returns whether this field is set.
+ * @return {boolean}
+ */
+proto.org.dash.platform.dapi.v0.GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.FinalizedEpochInfo.prototype.hasTotalCreatedArchiveFees = function() {
+  return jspb.Message.getField(this, 15) != null;
 };
 
 

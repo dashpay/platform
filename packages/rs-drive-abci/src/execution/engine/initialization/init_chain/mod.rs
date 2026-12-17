@@ -1,14 +1,12 @@
+mod initial_platform_version;
 mod v0;
 
+use self::initial_platform_version::initial_platform_version;
+use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::platform_types::platform::Platform;
-
 use crate::rpc::core::CoreRPCLike;
-
-use crate::abci::AbciError;
-use crate::error::execution::ExecutionError;
-use dpp::version::PlatformVersion;
-use dpp::version::ProtocolVersion;
+use dpp::dashcore::Network;
 use drive::grovedb::Transaction;
 use tenderdash_abci::proto::abci::{RequestInitChain, ResponseInitChain};
 
@@ -22,33 +20,16 @@ where
         request: RequestInitChain,
         transaction: &Transaction,
     ) -> Result<ResponseInitChain, Error> {
-        // We don't have platform state at this point, so we should
-        // use initial protocol version from genesis
-        let consensus_params = request
-            .consensus_params
-            .as_ref()
-            .ok_or(AbciError::BadRequest(
-                "consensus params are required in init chain".to_string(),
-            ))?;
+        self.init_chain_for_network(request, transaction, self.config.network)
+    }
 
-        let tenderdash_abci::proto::types::VersionParams {
-            app_version: protocol_version,
-            ..
-        } = consensus_params
-            .version
-            .as_ref()
-            .ok_or(AbciError::BadRequest(
-                "consensus params version is required in init chain".to_string(),
-            ))?;
-
-        let platform_version = if *protocol_version == 0 {
-            // Protocol version is not set.
-            // We are starting the chain with the desired version
-            PlatformVersion::desired()
-        } else {
-            // Use the version from the genesis
-            PlatformVersion::get(*protocol_version as ProtocolVersion)?
-        };
+    pub(crate) fn init_chain_for_network(
+        &self,
+        request: RequestInitChain,
+        transaction: &Transaction,
+        genesis_network: Network,
+    ) -> Result<ResponseInitChain, Error> {
+        let platform_version = initial_platform_version(genesis_network, &request.app_state_bytes)?;
 
         match platform_version.drive_abci.methods.engine.init_chain {
             0 => self.init_chain_v0(request, transaction, platform_version),
