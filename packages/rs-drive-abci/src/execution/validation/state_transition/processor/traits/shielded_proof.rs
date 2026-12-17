@@ -119,9 +119,9 @@ pub(crate) trait StateTransitionHasShieldedProofValidationV0 {
     /// Returns the number of Orchard actions whose proof work must be admitted.
     fn shielded_proof_action_count(&self) -> usize;
 
-    /// Returns the admission key that must not start repeated Orchard verification attempts
-    /// in CheckTx: `ShieldFromIdentity` (identity nonce) and batches carrying token shielded
-    /// transitions (identity contract nonce). Pool-paid shielded spends are already
+    /// Returns the admission key used to rate-limit repeated Orchard verification attempts
+    /// per nonce in CheckTx: `ShieldFromIdentity` (identity nonce) and batches carrying token
+    /// shielded transitions (identity contract nonce). Pool-paid shielded spends are already
     /// replay-protected by their nullifiers and return `None`.
     fn shielded_proof_identity_nonce_admission_key(&self) -> Option<ShieldedProofAdmissionKey>;
 

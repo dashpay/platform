@@ -788,6 +788,7 @@ mod address_nonce_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dapi_grpc::mock::Mockable;
     use dapi_grpc::tonic::Status;
     use dpp::consensus::signature::IdentityNotFoundError;
     #[cfg(feature = "mocks")]
@@ -801,9 +802,14 @@ mod tests {
     #[cfg(feature = "mocks")]
     use dpp::version::PlatformVersion;
     use dpp::ProtocolError;
-    use rs_dapi_client::transport::TransportError;
-    use rs_dapi_client::DapiClientError;
+    use rs_dapi_client::transport::{
+        AppliedRequestSettings, BoxFuture, RequestErrorClassification, TransportClient,
+        TransportError, TransportRequest,
+    };
+    use rs_dapi_client::{ConnectionPool, DapiClient, DapiClientError, DapiRequestExecutor, Uri};
+    use std::collections::VecDeque;
     use std::future::ready;
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     #[tokio::test]
@@ -910,6 +916,135 @@ mod tests {
                 result.expect_err("original rejection").to_string(),
                 expected
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn should_return_failed_precondition_without_polling_result_wait() {
+        for message in [
+            "not accepted: another state transition with the same unique identifier, such as the same identity nonce, is already pending on this node; check the result of the earlier submission before retrying",
+            "not accepted: verification for this identity nonce started on this node recently; check the result of the earlier submission and retry after 42 seconds if it did not succeed",
+        ] {
+            let error = Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(
+                Status::failed_precondition(message),
+            )));
+            let expected = error.to_string();
+            let result: Result<(), Error> = wait_after_broadcast(Err(error), async {
+                panic!("a lone FailedPrecondition refusal must not poll the wait future")
+            })
+            .await;
+            assert_eq!(
+                result.expect_err("FailedPrecondition returned as is").to_string(),
+                expected
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn should_wait_for_original_hash_after_uncertain_attempt_then_failed_precondition() {
+        struct DummyClient;
+
+        impl TransportClient for DummyClient {
+            fn with_uri(_uri: Uri, _pool: &ConnectionPool) -> Result<Self, TransportError> {
+                Ok(Self)
+            }
+
+            fn with_uri_and_settings(
+                _uri: Uri,
+                _settings: &AppliedRequestSettings,
+                _pool: &ConnectionPool,
+            ) -> Result<Self, TransportError> {
+                Ok(Self)
+            }
+        }
+
+        #[derive(Clone, Debug)]
+        struct ScriptedBroadcast {
+            outcomes:
+                Arc<Mutex<VecDeque<Result<BroadcastStateTransitionResponse, TransportError>>>>,
+        }
+
+        impl Mockable for ScriptedBroadcast {}
+
+        impl TransportRequest for ScriptedBroadcast {
+            type Client = DummyClient;
+            type Response = BroadcastStateTransitionResponse;
+            const SETTINGS_OVERRIDES: RequestSettings = RequestSettings::default();
+
+            fn method_name(&self) -> &'static str {
+                "broadcast_state_transition"
+            }
+
+            fn classify_error(&self, error: &TransportError) -> RequestErrorClassification {
+                BroadcastStateTransitionRequest::default().classify_error(error)
+            }
+
+            fn execute_transport<'c>(
+                self,
+                _client: &'c mut Self::Client,
+                _settings: &AppliedRequestSettings,
+            ) -> BoxFuture<'c, Result<Self::Response, TransportError>> {
+                let outcome = self
+                    .outcomes
+                    .lock()
+                    .expect("outcomes lock")
+                    .pop_front()
+                    .expect("scripted broadcast outcome");
+                Box::pin(ready(outcome))
+            }
+        }
+
+        for refusal_message in [
+            "not accepted: another state transition with the same unique identifier, such as the same identity nonce, is already pending on this node; check the result of the earlier submission before retrying",
+            "not accepted: verification for this identity nonce started on this node recently; check the result of the earlier submission and retry after 42 seconds if it did not succeed",
+        ] {
+            let client = DapiClient::new(addresses(), RequestSettings::default());
+            let scripted = ScriptedBroadcast {
+                outcomes: Arc::new(Mutex::new(VecDeque::from([
+                    Err(TransportError::Grpc(Status::deadline_exceeded(
+                        "node A timed out",
+                    ))),
+                    Err(TransportError::Grpc(Status::failed_precondition(
+                        refusal_message,
+                    ))),
+                ]))),
+            };
+            let execution_result = client
+                .execute(
+                    scripted,
+                    RequestSettings {
+                        retries: Some(3),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .inner_into();
+
+            let exec_err = execution_result
+                .as_ref()
+                .expect_err("second attempt refused after first timed out");
+            assert!(
+                exec_err.is_possibly_accepted(),
+                "earlier uncertain attempt must keep possibly_accepted set"
+            );
+            assert_eq!(exec_err.retries, 1);
+
+            let broadcast_err = finish_broadcast(execution_result)
+                .expect_err("finish_broadcast must preserve unconfirmed status");
+            assert!(
+                matches!(broadcast_err, Error::StateTransitionResultUnconfirmed(_)),
+                "expected StateTransitionResultUnconfirmed, got: {broadcast_err:?}"
+            );
+
+            let mut waited_for_original = false;
+            let waited = wait_after_broadcast(Err(broadcast_err), async {
+                waited_for_original = true;
+                Ok::<_, Error>("original-hash-result")
+            })
+            .await
+            .expect("wait_after_broadcast must wait for the original hash");
+            assert!(waited_for_original);
+            assert_eq!(waited, "original-hash-result");
         }
     }
 
