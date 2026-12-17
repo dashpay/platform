@@ -258,6 +258,8 @@ where
                             platform_version,
                         )?,
                     };
+                    // CheckTx admission is node-local and not consensus, so every
+                    // protocol version uses this path in place.
                     let verification = self
                         .check_tx_proof_verifier
                         .try_acquire_identity_nonce(
@@ -268,9 +270,7 @@ where
                             state_transition.shielded_proof_action_count(),
                             platform_version.protocol_version,
                         )
-                        .ok_or(Error::Execution(
-                            ExecutionError::CheckTxProofVerificationBusy,
-                        ))?;
+                        .map_err(|refusal| Error::Execution(refusal.into()))?;
                     if let IdentityProofVerification::Required(permit) = verification {
                         let proof_result =
                             state_transition.validate_shielded_proof(platform_version)?;
