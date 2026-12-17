@@ -73,6 +73,14 @@
     "on_persist_shielded_viewing_keys_fn": "packages/rs-platform-wallet-ffi/src/persistence.rs",
     "platform_address_wallet_addresses_with_balances": "packages/rs-platform-wallet-ffi/src/platform_addresses/wallet.rs",
     "platform_address_wallet_balance_history": "packages/rs-platform-wallet-ffi/src/platform_addresses/balance_history.rs",
+    "platform_address_wallet_p2pqkh_addresses": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh.rs",
+    "platform_address_wallet_p2pqkh_balance": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh.rs",
+    "platform_address_wallet_p2pqkh_receive_address": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh.rs",
+    "platform_address_wallet_p2pqkh_address_forms": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh.rs",
+    "platform_address_wallet_p2pqkh_addresses_to_derive": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh.rs",
+    "platform_address_wallet_derive_p2pqkh_addresses": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh.rs",
+    "platform_address_wallet_p2pqkh_addresses_awaiting_storage": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh.rs",
+    "platform_address_wallet_refresh_p2pqkh_addresses": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh.rs",
     "platform_wallet_claim_invitation": "packages/rs-platform-wallet-ffi/src/invitation.rs",
     "platform_wallet_contract_fee_claim": "packages/rs-platform-wallet-ffi/src/contract_fee_claim.rs",
     "platform_wallet_contract_fee_claim_eligibility": "packages/rs-platform-wallet-ffi/src/contract_fee_claim.rs",
@@ -4957,6 +4965,88 @@
           "kind": "manual",
           "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
           "id": "ADDR-10",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "addresses.own_p2pqkh",
+      "title": "The wallet's own post-quantum (P2PQKH) Platform addresses: list, balance, receive, derive, refresh",
+      "area": "shared_policy",
+      "shared_apis": [
+        "platform_address_wallet_p2pqkh_addresses",
+        "platform_address_wallet_p2pqkh_balance",
+        "platform_address_wallet_p2pqkh_receive_address",
+        "platform_address_wallet_p2pqkh_address_forms",
+        "platform_address_wallet_p2pqkh_addresses_to_derive",
+        "platform_address_wallet_derive_p2pqkh_addresses",
+        "platform_address_wallet_p2pqkh_addresses_awaiting_storage",
+        "platform_address_wallet_refresh_p2pqkh_addresses"
+      ],
+      "required_persistence_capabilities": [
+        "atomic_changesets",
+        "wallet_restore"
+      ],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "tested",
+          "reason": "ManagedPlatformAddressWallet's P2PQKH calls copy what Rust returns; which addresses exist, which is offered and how many are missing is platform-wallet's. The storage is off unless the host asks for it (configure(sdk:modelContainer:storesP2pqkhAddresses:)); SwiftExampleApp does. No public network runs protocol version 16, so PostQuantumAddressesView (TEST_PLAN ADDR-13) has not been run against one."
+        },
+        "kotlin": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "reason": "The JNI exposes neither the storage callbacks for these addresses nor the exports that read them, so an Android wallet holds none. Bridge both together."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh.rs",
+          "id": "should_list_the_addresses_a_storing_host_s_wallet_holds",
+          "command": "cargo test -p platform-wallet-ffi --lib p2pqkh",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh.rs",
+          "id": "should_write_an_address_out_as_a_payer_and_the_typed_exports_take_it",
+          "command": "cargo test -p platform-wallet-ffi --lib p2pqkh",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/P2pqkhAddressWalletTests.swift",
+          "id": "testShouldListTheAddressesInTheFormsAPayerAndTheTypedCallsTake",
+          "command": "swift test --package-path packages/swift-sdk --filter P2pqkhAddressWalletTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/P2pqkhAddressWalletTests.swift",
+          "id": "testShouldDeriveTheMissingAddressesFromTheMnemonicAndReadItOnlyThen",
+          "command": "swift test --package-path packages/swift-sdk --filter P2pqkhAddressWalletTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/P2pqkhAddressPersistenceTests.swift",
+          "id": "testShouldStoreWhatANativeWalletDerivesAndRestoreIt",
+          "command": "swift test --package-path packages/swift-sdk --filter P2pqkhAddressPersistenceTests",
+          "covers_restart": true
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "ADDR-13",
           "covers_restart": false
         }
       ]

@@ -54,6 +54,7 @@ tracing-subscriber = { version = "0.3.22", default-features = false, features = 
 ], optional = false }
 tenderdash-abci = { git = "https://github.com/dashpay/rs-tenderdash-abci", rev = "45cb8e63512de21649bba219c174416af9be39a4", features = [
   "grpc",
+  "crypto",
 ] }
 time = { version = "0.3", optional = true, features = [
   "macros",

@@ -1383,7 +1383,12 @@ public class PlatformWalletManager: ObservableObject {
     /// and behaves as it did before these addresses existed.
     ///
     /// Turning it on derives nothing for a wallet that is already stored:
-    /// `loadFromPersistor` restores the rows there are, without a seed.
+    /// `loadFromPersistor` restores the rows there are, without a seed. Once
+    /// the mnemonic can be read, such as after the user unlocked the app,
+    /// ask each wallet's
+    /// `ManagedPlatformAddressWallet.p2pqkhAddressesToDerive(keyType:)` and,
+    /// above zero, call `deriveP2pqkhAddresses(keyType:storage:)`. Do the
+    /// same later on, as used addresses call for further ones.
     ///
     /// `resetPlatformAddressSyncState()` does not reach these rows: see there
     /// what the host has to clear.

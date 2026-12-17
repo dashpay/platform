@@ -11,7 +11,7 @@ use crate::block_proof::{
     verify_transaction_proof, BlockProofError,
 };
 use crate::types::blocks::{Block, BlockTransaction, Blocks, OwnerTransactionsInBlock};
-use crate::{ContextProvider, Error};
+use crate::{ContextProvider, Error, VerifiedTransactionReceipt};
 use dapi_grpc::platform::v0::get_blocks_response::get_blocks_response_v0::{
     Block as BlockProto, Transaction as TransactionProto,
 };
@@ -324,11 +324,11 @@ fn wrong_block(requested: u64, proved: u64) -> Error {
 }
 
 /// Verify one block of a proved answer, which must be the block at `height`.
-fn proved_block(
+fn verify_block<'a>(
     height: u64,
-    block: &BlockProto,
+    block: &'a BlockProto,
     provider: &dyn ContextProvider,
-) -> Result<Block, Error> {
+) -> Result<(&'a Header, Vec<[u8; 32]>), Error> {
     let proof = block.proof.as_ref().ok_or(Error::NoProofInResult)?;
     let header = verify_block_proof(proof, provider)?;
     if header.height != height {
@@ -354,10 +354,20 @@ fn proved_block(
         .map(AnsweredTransaction::result_leaf)
         .collect::<Vec<_>>();
     check_block_contents(header, &hashes, &result_leaves)?;
+    Ok((header, hashes))
+}
 
+fn proved_block(
+    height: u64,
+    block: &BlockProto,
+    provider: &dyn ContextProvider,
+) -> Result<Block, Error> {
+    let (header, hashes) = verify_block(height, block, provider)?;
     let platform_version = block_platform_version(header)?;
-    let transactions = transactions
+    let transactions = block
+        .transactions
         .iter()
+        .map(AnsweredTransaction::from)
         .zip(hashes)
         .enumerate()
         .map(|(position, (transaction, hash))| {
@@ -388,6 +398,47 @@ fn block_summary(
 }
 
 impl Blocks {
+    /// Recover a receipt for the exact submitted bytes from a single proved block.
+    /// Both roots must hold for the entire block. No transaction needs to be
+    /// decoded, so a split envelope can be matched after its witness is pruned.
+    pub fn transaction_receipt(
+        request: &GetBlocksRequest,
+        response: &GetBlocksResponse,
+        tx_bytes: &[u8],
+        provider: &dyn ContextProvider,
+    ) -> Result<Option<VerifiedTransactionReceipt>, Error> {
+        let (height, count, blocks) = blocks_of_response(request, response)?;
+        if count != 1 {
+            return Err(Error::RequestError {
+                error: "a receipt needs a single block request".into(),
+            });
+        }
+        let block = match blocks {
+            [] => return Ok(None),
+            [block] => block,
+            _ => {
+                return Err(BlockProofError::TooManyBlocks {
+                    requested: count,
+                    returned: blocks.len(),
+                }
+                .into())
+            }
+        };
+        let (header, _) = verify_block(height, block, provider)?;
+        Ok(block
+            .transactions
+            .iter()
+            .find(|tx| tx.state_transition == tx_bytes)
+            .map(|tx| VerifiedTransactionReceipt {
+                chain_id: header.chain_id.clone(),
+                height,
+                block_time_ms: block.time_ms,
+                code: tx.code,
+                result_data: tx.result_data.clone(),
+                gas_used: tx.gas_used,
+            }))
+    }
+
     /// Verify the answer to a `request` that asked to prove.
     ///
     /// The blocks must be consecutive from the requested start height and no more than
@@ -889,6 +940,34 @@ mod tests {
             },
             &TestQuorum::new(),
         )
+    }
+
+    #[test]
+    fn should_bind_a_receipt_to_exact_bytes_and_verify_the_whole_block() {
+        let mut transactions = block_transactions();
+        let bytes = vec![0xff, 1, 2, 3];
+        transactions[1].0 = bytes.clone();
+        let mut block = block_answer(HEIGHT, &transactions);
+        let verify = |block: BlockProto, tx: &[u8]| {
+            Blocks::transaction_receipt(
+                &blocks_request(HEIGHT, 1),
+                &GetBlocksResponse {
+                    version: Some(get_blocks_response::Version::V0(GetBlocksResponseV0 {
+                        blocks: vec![block],
+                    })),
+                },
+                tx,
+                &TestQuorum::new(),
+            )
+        };
+        let receipt = verify(block.clone(), &bytes).unwrap().unwrap();
+        assert_eq!(
+            (receipt.height, receipt.code, receipt.gas_used),
+            (HEIGHT, 100, 2)
+        );
+        assert!(verify(block.clone(), &bytes[1..]).unwrap().is_none());
+        block.transactions[0].gas_used += 1;
+        block_proof_error(verify(block, &bytes));
     }
 
     #[test]

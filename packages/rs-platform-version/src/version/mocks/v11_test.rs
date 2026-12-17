@@ -1,6 +1,7 @@
 use crate::version::dpp_versions::dpp_method_versions::DPPMethodVersions;
 use crate::version::dpp_versions::DPPVersion;
 use crate::version::fee::v5::FEE_VERSION5;
+use crate::version::mocks::v7_test::TEST_PLATFORM_V7;
 use crate::version::mocks::v8_test::TEST_PLATFORM_V8;
 use crate::version::mocks::TEST_PROTOCOL_VERSION_SHIFT_BYTES;
 use crate::version::PlatformVersion;
@@ -18,5 +19,5 @@ pub const TEST_PLATFORM_V11: PlatformVersion = PlatformVersion {
         },
         ..TEST_PLATFORM_V8.dpp
     },
-    ..TEST_PLATFORM_V8
+    ..TEST_PLATFORM_V7
 };

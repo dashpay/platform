@@ -436,7 +436,7 @@ impl From<dash_platform_queries::Error> for Error {
 }
 
 /// State transition broadcast error
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 #[error("state transition broadcast error: {message}")]
 pub struct StateTransitionBroadcastError {
     /// Error code

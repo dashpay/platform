@@ -60,7 +60,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             builder = builder.with_state_transition_creation_options(opts);
         }
 
-        self.sdk.token_transfer(builder, signing_key, signer).await
+        let result = self.sdk.token_transfer(builder, signing_key, signer).await;
+        self.refresh_balance_after_operation(&from_identity_id, result.is_ok())
+            .await;
+        result
     }
 
     /// Transfer tokens using an external signer. The contract is fetched internally and the signing
