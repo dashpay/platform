@@ -1,10 +1,13 @@
 import SwiftDashSDK
 import SwiftUI
 
-/// Describes one batch item with the inputs its single-item call takes and
-/// hands it to the batch. Only the typed text is read here (identifiers,
-/// numbers, JSON); whether the item is valid is Rust's and Platform's to say
-/// when the batch is sent.
+/// Describes one batch item from the direct inputs of its kind and hands it
+/// to the batch. It composes what one identity signs alone at one price: no
+/// group action (`BatchItem.GroupActionInfo`), no price tiers
+/// (`BatchItem.TokenPricing.setPrices`), and no token payment, entropy or
+/// contest fund for a document; `BatchItem` itself takes all of them. Only
+/// the typed text is read here (identifiers, numbers, JSON); whether the item
+/// is valid is Rust's and Platform's to say when the batch is sent.
 struct BatchItemComposerView: View {
     let onAdd: (BatchItem) -> Void
 
@@ -23,7 +26,7 @@ struct BatchItemComposerView: View {
                     }
                     .accessibilityIdentifier("batch.composer.kind")
                 }
-                Section("Inputs") {
+                Section {
                     TextField("Contract id (base58)", text: $draft.contractId)
                         .accessibilityIdentifier("batch.composer.contractId")
                     if draft.kind.isDocument {
@@ -76,6 +79,10 @@ struct BatchItemComposerView: View {
                         TextField("Public note (optional)", text: $draft.publicNote)
                             .accessibilityIdentifier("batch.composer.publicNote")
                     }
+                } header: {
+                    Text("Inputs")
+                } footer: {
+                    Text("Items signed by one identity alone, at one price. Group actions, price tiers and token payments are not composed here.")
                 }
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
