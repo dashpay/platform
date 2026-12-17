@@ -59,12 +59,12 @@ class BatchTransactionsViewModel : ViewModel() {
         private set
     var result by mutableStateOf<BatchResult?>(null)
         private set
-    var failure by mutableStateOf<BatchError?>(null)
+    var failure by mutableStateOf<BatchException?>(null)
         private set
     var unknown by mutableStateOf<String?>(null)
         private set
 
-    val editable get() = !busy && result == null && failure?.intent == null && unknown == null
+    val editable get() = !busy && result == null && failure?.error?.intent == null && unknown == null
 
     fun submit(manager: PlatformWalletManager, route: BatchTransactions) {
         if (!editable) return
@@ -81,9 +81,13 @@ class BatchTransactionsViewModel : ViewModel() {
                 unknown = "Submission was interrupted."
                 throw e
             } catch (e: BatchException) {
-                failure = e.error
+                failure = e
                 if (e.underlying.delivery == PaymentDelivery.MAYBE_SENT && e.error.intent == null) {
-                    unknown = e.message.orEmpty()
+                    unknown = if (e.error is BatchError.Other) {
+                        "The batch may already have been sent."
+                    } else {
+                        e.message.orEmpty()
+                    }
                 }
             } catch (e: Exception) {
                 unknown = e.message.orEmpty()
@@ -104,7 +108,7 @@ fun BatchTransactionsScreen(route: BatchTransactions, navController: NavHostCont
     var position by rememberSaveable { mutableStateOf("0") }
     var recipient by rememberSaveable { mutableStateOf("") }
     var amount by rememberSaveable { mutableStateOf("") }
-    val intent = model.result?.intent ?: model.failure?.intent
+    val intent = model.result?.intent ?: model.failure?.error?.intent
     val warning = when {
         model.unknown != null -> "Outcome unknown. ${model.unknown}"
         intent?.state is BatchIntent.State.Unresolved || intent?.state is BatchIntent.State.Other ->
@@ -176,7 +180,7 @@ fun BatchTransactionsScreen(route: BatchTransactions, navController: NavHostCont
                     it.attempts.forEach { attempt -> Text("${attempt.form} · ${attempt.id}") }
                 }
             }
-            model.failure?.let { Failure(it) }
+            model.failure?.let { BatchFailure(it.error, it.message) }
             model.result?.let { result ->
                 FormSection("Final state at height ${result.metadata.height}", Modifier.testTag("batch.result")) {
                     Text("Guarantee ${result.guarantee}")
@@ -252,7 +256,7 @@ private fun Receipt(receipt: VerifiedTransactionReceipt?) {
 }
 
 @Composable
-private fun Failure(error: BatchError) {
+internal fun BatchFailure(error: BatchError, nativeMessage: String?) {
     FormSection("Batch error", Modifier.testTag("batch.error")) {
         when (error) {
             is BatchError.InsufficientBalance -> Text("Insufficient balance. Required ${error.required}, found ${error.found}.")
@@ -269,8 +273,24 @@ private fun Failure(error: BatchError) {
             }
             is BatchError.ExecutionNotProved -> Text("Execution not proved. ${error.message}")
             is BatchError.FailedAfterSigning -> Text(error.underlyingMessage)
-            is BatchError.Other -> Text("Unknown batch error (tag ${error.tag})")
+            is BatchError.Other -> {
+                Text("Unknown batch error (tag ${error.tag})")
+                val message = nativeMessage.orEmpty().trim()
+                if (message.isNotEmpty()) Text(message.preview())
+                if (error.payload.isNotEmpty()) {
+                    Text(error.payload.toString().preview())
+                } else if (message.isEmpty()) {
+                    Text("No further details.")
+                }
+            }
             is BatchError.SdkError -> Text(error.message)
         }
     }
+}
+
+private fun String.preview(): String {
+    val limit = 256
+    if (length <= limit) return this
+    val end = if (this[limit - 1].isHighSurrogate()) limit - 1 else limit
+    return take(end) + "…"
 }
