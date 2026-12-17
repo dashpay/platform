@@ -263,6 +263,19 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         Vec<AccountAddressPoolEntry>,
         u64,
     )> {
+        let amount = match (funding_type, amount) {
+            (
+                AssetLockFundingType::IdentityTopUp | AssetLockFundingType::IdentityTopUpNotBound,
+                AssetLockBuildAmount::DrainAll { minimum_lock_duffs },
+            ) => AssetLockBuildAmount::DrainAll {
+                minimum_lock_duffs: Some(
+                    minimum_lock_duffs
+                        .unwrap_or_default()
+                        .max(min_top_up_duffs()?),
+                ),
+            },
+            (_, amount) => amount,
+        };
         let (amount_duffs, drain) = match amount {
             AssetLockBuildAmount::Exact(v)
             | AssetLockBuildAmount::ExactWithFeeCeiling {
@@ -1458,6 +1471,11 @@ fn recorded_recipients(
         ) => Ok((Some(raw), None)),
         (AssetLockFundingType::IdentityTopUpNotBound, Some(AssetLockRecipient::Identity(id))) => {
             Ok((None, Some(id)))
+        }
+        (AssetLockFundingType::IdentityTopUpNotBound, None) => {
+            Err(PlatformWalletError::InvalidParameter(
+                "an unbound identity top-up lock must record its recipient".to_string(),
+            ))
         }
         (_, None) => Ok((None, None)),
         (funding_type, Some(recipient)) => Err(PlatformWalletError::InvalidParameter(format!(

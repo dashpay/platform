@@ -867,6 +867,12 @@ impl IdentityWallet {
     where
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
+        let recipient = match funding_type {
+            AssetLockFundingType::IdentityTopUpNotBound => {
+                Some(AssetLockRecipient::Identity(identity.id()))
+            }
+            _ => None,
+        };
         let ResolvedFunding {
             proof,
             path,
@@ -877,7 +883,7 @@ impl IdentityWallet {
                 funding,
                 funding_type,
                 identity_index,
-                Some(AssetLockRecipient::Identity(identity.id())),
+                recipient,
                 asset_lock_signer,
                 on_built,
             )
