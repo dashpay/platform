@@ -2,9 +2,10 @@ use super::builder::SigningPlan;
 use super::bundle::confirming;
 use super::{BatchBundleSigner, BatchError, BatchResult, VerifiedTransactionReceipt, VerifiedWait};
 use crate::internal_cache::NonceRange;
+use crate::platform::transition::broadcast::use_batch_wait_v1;
 use crate::platform::transition::broadcast_request::TransitionSubmission;
+use crate::platform::transition::node_status::NodeTransitionStatus;
 use crate::platform::transition::put_settings::PutSettings;
-use crate::platform::transition::status_by_hash::TransitionStatusByHash;
 use crate::{Error, Sdk};
 use async_trait::async_trait;
 use dapi_grpc::platform::v0::BroadcastStateTransitionRequest;
@@ -13,7 +14,6 @@ use dpp::identity::{signer::Signer, IdentityPublicKey};
 use dpp::prelude::Identifier;
 use dpp::state_transition::split_form::{RawStateTransition, StateTransitionForm};
 use dpp::state_transition::StateTransition;
-use dpp::version::v16::PROTOCOL_VERSION_16;
 use rs_dapi_client::transport::TransportError;
 use rs_dapi_client::DapiClientError;
 use std::collections::BTreeMap;
@@ -200,7 +200,7 @@ impl<'a> BatchIntent<'a> {
             .wait_verified(
                 self.sdk,
                 Some(self.settings),
-                self.plan.platform_version.protocol_version >= PROTOCOL_VERSION_16,
+                use_batch_wait_v1(&attempt.transition, self.plan.platform_version),
             )
             .await?;
         self.record_wait(index, &wait);
@@ -220,6 +220,29 @@ impl<'a> BatchIntent<'a> {
             .into_batch_result()
     }
 
+    async fn proved_receipt(
+        &self,
+        attempt: &BatchAttempt,
+    ) -> Result<Option<VerifiedTransactionReceipt>, Error> {
+        let settings = self.settings.request_settings;
+        let view = self
+            .sdk
+            .recent_state_transition_status(attempt.id(), Some(settings))
+            .await?;
+        let NodeTransitionStatus::Committed { height, .. } = view.status else {
+            return Ok(None);
+        };
+        match self
+            .sdk
+            .fetch_block_receipt(height, &attempt.raw.transaction, settings)
+            .await
+        {
+            Ok(receipt) => Ok(receipt.map(Into::into)),
+            Err(error) if error.is_not_found() => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Recover after an inconclusive wait. A node's status alone cannot settle an intent.
     pub async fn resolve_by_hash(
         &mut self,
@@ -229,26 +252,15 @@ impl<'a> BatchIntent<'a> {
         }
         let mut failure = None;
         for attempt in &self.attempts {
-            match self
-                .sdk
-                .state_transition_status_by_hash(attempt.id(), Some(self.settings.request_settings))
-                .await
-            {
-                Ok(TransitionStatusByHash::InBlock {
-                    block_height,
-                    transaction,
-                    ..
-                }) => {
-                    let receipt = VerifiedTransactionReceipt {
-                        block_height,
-                        code: transaction.code,
-                        gas_used: transaction.gas_used,
-                    };
+            match self.proved_receipt(attempt).await {
+                Ok(Some(receipt)) => {
                     self.resolution = Some(Resolution::Included(attempt.id(), receipt));
                     return Ok(Some(receipt));
                 }
-                Ok(_) => continue,
-                Err(error) => failure = Some(error),
+                Ok(None) => continue,
+                Err(error) => {
+                    failure.get_or_insert(error);
+                }
             }
         }
         match failure {

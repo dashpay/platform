@@ -56,7 +56,9 @@ needs to recover across restarts.
 Use `wait` for multiple items and `wait_for_attempt` for a singleton or a particular attempt.
 The snapshot describes affected state at the metadata height. Only a verified receipt
 authenticates inclusion and the result code. Without one, retain the intent and wait again
-or use `resolve_by_hash`. Call `reconcile_nonces` after a paid refusal or an inconclusive wait.
+or use `resolve_by_hash`. It checks the retained transaction bytes against a proved block
+even when the split witness has been pruned. Treat refusal messages and item indices as
+unverified node hints. Call `reconcile_nonces` after a paid refusal or an inconclusive wait.
 If a proved contract window shows the first nonce is permanently unavailable, neither attempt
 can land again. In that case `is_resolved()` is true even if `resolution()` has no receipt.
 Only proved usable holes at or after the refusal or nonce barrier return to the cache.

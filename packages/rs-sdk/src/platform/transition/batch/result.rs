@@ -65,9 +65,11 @@ pub enum BatchError {
     #[error("batch refused: {0:?}")]
     Refused(Box<BatchRefusal>),
     /// A V1 refusal whose consensus detail is missing or undecodable.
-    #[error("batch refused with code {code} and no readable consensus detail")]
+    #[error("batch refused with code {code} and no readable consensus detail (unverified node hint: {message})")]
     MissingDetail {
         code: u32,
+        /// Unverified node hint. The receipt does not authenticate this text.
+        message: String,
         item_index: Option<u32>,
         receipt: Option<VerifiedTransactionReceipt>,
     },
@@ -162,6 +164,7 @@ impl VerifiedWait {
                 Some(cause) => Err(BatchError::refusal(cause, item_index, receipt)),
                 None => Err(BatchError::MissingDetail {
                     code: error.code,
+                    message: error.message,
                     item_index,
                     receipt,
                 }),

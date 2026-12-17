@@ -1,6 +1,6 @@
 use super::*;
 use crate::internal_cache::IdentityContractPair;
-use crate::platform::transition::broadcast::{batch_broadcast_error, BroadcastStateTransition};
+use crate::platform::transition::broadcast::{batch_broadcast_error, use_batch_wait_v1, BroadcastStateTransition};
 use crate::platform::transition::broadcast_request::{
     BroadcastRequestForStateTransition, TransitionSubmission,
 };
@@ -462,6 +462,14 @@ async fn should_price_the_chosen_form_and_reject_strict_wait_before_dispatch() {
         .await
         .unwrap();
     let st = intent.attempts()[0].transition();
+    assert!(use_batch_wait_v1(st, &version));
+    let mut without_proof = version.clone();
+    without_proof
+        .drive
+        .methods
+        .prove
+        .prove_batch_state_transition = None;
+    assert!(!use_batch_wait_v1(st, &without_proof));
     let request = st.broadcast_request_for_state_transition().unwrap();
     assert!(matches!(
         st.broadcast_and_wait::<StateTransitionProofResult>(&sdk, None)
@@ -750,9 +758,15 @@ async fn should_sign_only_one_legacy_fallback_and_resend_it_after_witnesses_forb
         .unwrap();
     let split = intent.attempts()[0].raw().clone();
     let relay = Forbidden(AtomicUsize::new(0));
+    assert!(intent
+        .submit(&BatchSigner([0; 32]), None, Some(&relay))
+        .await
+        .is_err());
+    assert_eq!(intent.attempts().len(), 1);
+    assert_eq!(sdk.mock_dapi().lock().await.request_count(&expected), 0);
     intent.submit(&signer, None, Some(&relay)).await.unwrap();
     intent.submit(&signer, None, None).await.unwrap();
-    assert_eq!(relay.0.load(Ordering::SeqCst), 1);
+    assert_eq!(relay.0.load(Ordering::SeqCst), 2);
     assert_eq!(sdk.mock_dapi().lock().await.request_count(&expected), 2);
     assert_eq!(intent.attempts().len(), 2);
     assert_eq!(intent.attempts()[0].raw(), &split);
@@ -924,52 +938,15 @@ async fn should_fall_back_for_a_plain_group_confirmation() {
     assert!(intent.resolution().is_none());
 
     // A malformed status for the split attempt must not hide a proved legacy inclusion.
-    let status_request = |attempt: &BatchAttempt| GetRecentStateTransitionStatusRequest {
-        version: Some(StatusRequestVersion::V0(
-            GetRecentStateTransitionStatusRequestV0 {
-                state_transition_hash: attempt.id().to_vec(),
-            },
-        )),
-    };
-    let committed = GetRecentStateTransitionStatusResponse {
-        version: Some(StatusResponseVersion::V0(
-            GetRecentStateTransitionStatusResponseV0 {
-                status: Some(NodeStatus::Committed(Committed {
-                    height: 42,
-                    error: None,
-                })),
-                metadata: None,
-            },
-        )),
-    };
-    let block = block_answer(42, &[(request.state_transition, 0, vec![], 5)]);
-    let mut dapi = sdk.mock_dapi().lock().await;
-    dapi.expect(
-        &status_request(&intent.attempts()[0]),
-        &Ok(response(GetRecentStateTransitionStatusResponse::default())),
-    )
-    .unwrap();
-    dapi.expect(
-        &status_request(&intent.attempts()[1]),
-        &Ok(response(committed)),
-    )
-    .unwrap();
-    dapi.expect(
-        &GetBlocksRequest {
-            version: Some(get_blocks_request::Version::V0(GetBlocksRequestV0 {
-                start_height: 42,
-                count: 1,
-                prove: true,
-            })),
-        },
-        &Ok(response(GetBlocksResponse {
-            version: Some(get_blocks_response::Version::V0(GetBlocksResponseV0 {
-                blocks: vec![block],
-            })),
-        })),
-    )
-    .unwrap();
-    drop(dapi);
+    sdk.mock_dapi()
+        .lock()
+        .await
+        .expect(
+            &status_request(&intent.attempts()[0]),
+            &Ok(response(GetRecentStateTransitionStatusResponse::default())),
+        )
+        .unwrap();
+    expect_inclusion(&sdk, &intent.attempts()[1]).await;
     assert_eq!(intent.resolve_by_hash().await.unwrap().unwrap().code, 0);
     assert_eq!(intent.resolution().unwrap().0, legacy.attempts()[0].id());
 }
@@ -1261,13 +1238,18 @@ async fn should_preserve_inclusion_even_when_the_node_hint_cannot_be_decoded() {
     error.data = vec![0xff];
     error.item_index = None;
     answer(&sdk, attempt, wire).await;
+    let error = intent.wait().await.unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("unverified node hint: node hint"));
     assert!(matches!(
-        intent.wait().await,
-        Err(BatchError::MissingDetail {
+        error,
+        BatchError::MissingDetail {
             code: 10431,
             item_index: None,
-            receipt: Some(_)
-        })
+            receipt: Some(_),
+            message,
+        } if message == "node hint"
     ));
     assert_eq!(intent.resolution().unwrap().1.code, 10431);
 }
@@ -1409,4 +1391,65 @@ async fn should_price_a_bundle_before_proving_and_return_the_unsigned_range() {
         )
         .unwrap()
     );
+}
+
+fn status_request(attempt: &BatchAttempt) -> GetRecentStateTransitionStatusRequest {
+    GetRecentStateTransitionStatusRequest {
+        version: Some(StatusRequestVersion::V0(
+            GetRecentStateTransitionStatusRequestV0 {
+                state_transition_hash: attempt.id().to_vec(),
+            },
+        )),
+    }
+}
+
+async fn expect_inclusion(sdk: &Sdk, attempt: &BatchAttempt) {
+    let committed = GetRecentStateTransitionStatusResponse {
+        version: Some(StatusResponseVersion::V0(
+            GetRecentStateTransitionStatusResponseV0 {
+                status: Some(NodeStatus::Committed(Committed {
+                    height: 42,
+                    error: None,
+                })),
+                metadata: None,
+            },
+        )),
+    };
+    let block = block_answer(42, &[(attempt.raw().transaction.clone(), 0, vec![], 5)]);
+    let mut dapi = sdk.mock_dapi().lock().await;
+    dapi.expect(&status_request(attempt), &Ok(response(committed)))
+        .unwrap();
+    dapi.expect(
+        &GetBlocksRequest {
+            version: Some(get_blocks_request::Version::V0(GetBlocksRequestV0 {
+                start_height: 42,
+                count: 1,
+                prove: true,
+            })),
+        },
+        &Ok(response(GetBlocksResponse {
+            version: Some(get_blocks_response::Version::V0(GetBlocksResponseV0 {
+                blocks: vec![block],
+            })),
+        })),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn should_resolve_an_included_split_attempt_by_hash() {
+    let sdk = sdk(0).await;
+    let version = version();
+    let (key, signer) = signer();
+    let mut intent = two(u64::MAX)
+        .with_verified_max_witness_bytes(1024)
+        .build_at(&sdk, &key, &signer, None, &version)
+        .await
+        .unwrap();
+    let attempt = &intent.attempts()[0];
+    assert_eq!(attempt.raw().form(), StateTransitionForm::Split);
+    let id = attempt.id();
+    expect_inclusion(&sdk, attempt).await;
+    assert_eq!(intent.resolve_by_hash().await.unwrap().unwrap().code, 0);
+    assert_eq!(intent.resolution().unwrap().0, id);
 }

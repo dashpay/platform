@@ -31,7 +31,7 @@ use dpp::version::feature_initial_protocol_versions::{
     PRIVATE_DOCUMENT_CREATE_FROM_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
     SHIELD_FROM_IDENTITY_INITIAL_PROTOCOL_VERSION, TOKEN_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
 };
-use dpp::version::v16::PROTOCOL_VERSION_16;
+use dpp::version::PlatformVersion;
 use drive::drive::Drive;
 use drive_proof_verifier::verify_wait_transaction_receipt;
 use rs_dapi_client::transport::TransportError;
@@ -46,6 +46,19 @@ use std::future::Future;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use tracing::{debug, trace, warn};
+
+pub(super) fn use_batch_wait_v1(
+    transition: &StateTransition,
+    platform_version: &PlatformVersion,
+) -> bool {
+    matches!(transition, StateTransition::Batch(_))
+        && platform_version
+            .drive
+            .methods
+            .prove
+            .prove_batch_state_transition
+            .is_some()
+}
 
 const DPNS_REGISTRATION_BROADCAST_RETRIES: usize = 2;
 
@@ -691,8 +704,7 @@ impl TransitionSubmission<'_> {
         sdk: &Sdk,
         settings: Option<PutSettings>,
     ) -> Result<(StateTransitionProofOutcome, ResponseMetadata), Error> {
-        let v1 = matches!(self.transition, StateTransition::Batch(_))
-            && sdk.version().protocol_version >= PROTOCOL_VERSION_16;
+        let v1 = use_batch_wait_v1(self.transition, sdk.version());
         match self.wait_verified(sdk, settings, v1).await? {
             VerifiedWait::State {
                 outcome, metadata, ..
