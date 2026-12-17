@@ -4,8 +4,8 @@ use crate::clients::tenderdash_client::{
     ResultBlockResults, ResultBlockchainInfo, ResultCommit,
 };
 use crate::services::platform_service::block_proof::tenderdash_commit_json_at;
-use crate::services::platform_service::subscribe_to_state_transitions::TenderdashBlocks;
-use crate::services::platform_service::subscribe_to_state_transitions::block_source::{
+use crate::services::platform_service::subscribe_to_events::TenderdashBlocks;
+use crate::services::platform_service::subscribe_to_events::block_source::{
     BLOCK_READ_TIMEOUT, MAX_CONCURRENT_FETCHES,
 };
 use async_trait::async_trait;
@@ -398,7 +398,7 @@ async fn should_send_a_match_sharing_the_cached_transaction_bytes() {
     let mut stream = harness.subscribe(7, Some(height)).await;
     expect_checkpoint(&mut stream, height - 1).await;
     let response = stream.next().await.unwrap().unwrap();
-    let Some(Version::V0(SubscribeToStateTransitionsResponseV0 {
+    let Some(Version::V0(SubscribeToEventsResponseV0 {
         responses: Some(Responses::StateTransition(matched)),
     })) = response.version
     else {
