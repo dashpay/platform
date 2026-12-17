@@ -64,8 +64,14 @@ pub const PROOF_RETENTION_BLOCKS: u64 = 64;
 /// transactions, decoding the registered ones and proving their keys. It bounds what
 /// registrations add to finalizing a block. Once it is spent, the rest of the block is not
 /// proved, in block order. It is read between two transactions, so the proof being made when
-/// it runs out is finished. The state after the block is proved for the same transitions with
-/// no time budget of its own, which takes about as long again.
+/// it runs out is finished.
+///
+/// Proving the state after the block, for the transitions the first pass admitted, may take
+/// this long again. It has less to do, with nothing to hash or decode, so it ends in time
+/// unless the node reads more slowly after the commit than before it. A transition it does
+/// not reach gets no pair, and the proof made of the state before it is dropped. The two
+/// passes together add at most twice this to finalizing a block, and the proof each was making
+/// when its time ran out.
 ///
 /// It is counted on this node's clock, which like the rest of the registry is outside
 /// consensus: it only decides which pairs the node makes. A transition counts whoever
@@ -105,7 +111,8 @@ pub const MAX_RETAINED_PROOF_BYTES: usize = 64 * 1024 * 1024;
 /// What proving the registered state transitions of one block may cost this node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BlockProvingBudget {
-    /// How long finding and proving the state before the block may take.
+    /// How long finding and proving the state before the block may take, and how long proving
+    /// the state after it may take.
     pub(crate) time: Duration,
     /// How many bytes the block's pairs may hold, both sides together.
     pub(crate) bytes: usize,
@@ -722,10 +729,12 @@ impl<C> Platform<C> {
     /// It must be called before the next block is committed, so that each proof is of the
     /// state the block at `height` left.
     ///
-    /// Every transition in `pending` is proved again, whatever time that takes: stopping
-    /// early would throw away proofs already made. A pair that does not fit in what is left of
-    /// [`MAX_PROVED_BYTES_PER_BLOCK`] is not kept: the state after a block can hold a value the
-    /// state before it did not, so a pair can be far larger than its first side.
+    /// The transitions in `pending` are proved again in their order, for as long as
+    /// [`BLOCK_PROVING_TIME_BUDGET`] lasts, counted anew from this call. One that is not
+    /// reached gets no pair, and stays registered until its client releases it. A pair that
+    /// does not fit in what is left of [`MAX_PROVED_BYTES_PER_BLOCK`] is not kept: the state
+    /// after a block can hold a value the state before it did not, so a pair can be far larger
+    /// than its first side.
     pub(crate) fn prove_registered_state_transitions_after_block(
         &self,
         pending: Vec<PendingStateTransitionExecutionProof>,
@@ -734,28 +743,43 @@ impl<C> Platform<C> {
         self.prove_registered_state_transitions_after_block_within(
             pending,
             height,
-            BlockProvingBudget::NODE.bytes,
+            BlockProvingBudget::NODE,
+            Instant::now,
         )
     }
 
     /// [`prove_registered_state_transitions_after_block`](Self::prove_registered_state_transitions_after_block)
-    /// with the block's pairs held to `max_bytes`.
+    /// within `budget`, with the time read from `now`.
     pub(crate) fn prove_registered_state_transitions_after_block_within(
         &self,
         pending: Vec<PendingStateTransitionExecutionProof>,
         height: u64,
-        max_bytes: usize,
+        budget: BlockProvingBudget,
+        mut now: impl FnMut() -> Instant,
     ) {
+        let started = now();
         let platform_state = self.state.load();
         let mut proved = Vec::new();
         if platform_state.last_committed_block_height() == height {
             let mut bytes = 0;
+            let mut not_reached = pending.len();
             for PendingStateTransitionExecutionProof {
                 hash,
                 state_transition,
                 before,
             } in pending
             {
+                if now().saturating_duration_since(started) >= budget.time {
+                    tracing::debug!(
+                        height,
+                        proved = proved.len(),
+                        not_reached,
+                        "the block's time for the state after it is spent; the registered \
+                         state transitions not reached get no pair"
+                    );
+                    break;
+                }
+                not_reached -= 1;
                 let Some(after) = self.prove_state_at_last_committed_block(
                     &state_transition,
                     &hash,
@@ -765,7 +789,7 @@ impl<C> Platform<C> {
                 };
                 let pair = StateTransitionExecutionProof { before, after };
                 let pair_bytes = pair.retained_bytes();
-                if !fits_in_block(&mut bytes, pair_bytes, max_bytes) {
+                if !fits_in_block(&mut bytes, pair_bytes, budget.bytes) {
                     tracing::debug!(
                         state_transition_hash = hex::encode(hash),
                         pair_bytes,

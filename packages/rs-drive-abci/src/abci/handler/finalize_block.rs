@@ -1980,7 +1980,11 @@ mod tests {
             platform.prove_registered_state_transitions_after_block_within(
                 pending,
                 2,
-                two_pairs + side,
+                BlockProvingBudget {
+                    bytes: two_pairs + side,
+                    ..BlockProvingBudget::NODE
+                },
+                || started,
             );
 
             assert!(proofs.get(&hash_single(&transfers[0])).is_some());
@@ -1988,6 +1992,56 @@ mod tests {
             let not_kept = hash_single(&transfers[2]);
             assert_eq!(proofs.get(&not_kept), None);
             assert!(proofs.is_registered(&not_kept));
+        }
+
+        #[tokio::test]
+        async fn should_stop_proving_the_state_after_a_block_when_its_time_is_spent() {
+            let mut platform = platform();
+            let alice = sender(&mut platform, 234);
+            let bob = sender(&mut platform, 235);
+            let app = FullAbciApplication::new(&platform.platform);
+            let proofs = &platform.state_transition_execution_proofs;
+
+            finalize_real_block(&platform, &app, 1, FIRST_BLOCK_TIME_MS, None)
+                .expect("the first block must finalize");
+
+            let transfers = registered_transfers(&platform, &alice, bob.identity.id(), 3).await;
+            let started = Instant::now();
+            let pending = platform.prove_registered_state_transitions_before_block_within(
+                &transfers,
+                BlockProvingBudget::NODE,
+                || started,
+            );
+            assert_eq!(pending.len(), 3);
+            finalize_real_block(
+                &platform,
+                &app,
+                2,
+                SECOND_BLOCK_TIME_MS,
+                Some(FIRST_BLOCK_TIME_MS),
+            )
+            .expect("the second block must finalize");
+
+            // The clock is read when the pass starts and before each transition, a millisecond
+            // later each time: the second one is reached with the time spent
+            platform.prove_registered_state_transitions_after_block_within(
+                pending,
+                2,
+                BlockProvingBudget {
+                    time: Duration::from_millis(2),
+                    ..BlockProvingBudget::NODE
+                },
+                stepping_clock(Instant::now(), Duration::from_millis(1)),
+            );
+
+            // The first has its pair. The ones not reached have none, though the state before
+            // the block was proved for them, and stay registered for their clients
+            assert!(proofs.get(&hash_single(&transfers[0])).is_some());
+            for raw in &transfers[1..] {
+                let hash = hash_single(raw);
+                assert_eq!(proofs.get(&hash), None);
+                assert!(proofs.is_registered(&hash));
+            }
         }
 
         #[tokio::test]
