@@ -1,4 +1,4 @@
-mod v0;
+pub(crate) mod v0;
 
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
@@ -22,17 +22,24 @@ pub(super) struct BatchRewinds {
     owners: BTreeSet<Identifier>,
 }
 
-pub(super) fn eligible(transition: &StateTransition, platform_version: &PlatformVersion) -> bool {
-    let cap = platform_version
-        .system_limits
-        .max_transitions_in_documents_batch;
+pub(crate) fn enabled(platform_version: &PlatformVersion) -> bool {
     platform_version
         .drive_abci
         .methods
         .state_transition_processing
         .process_batch
         .is_some()
-        && cap > 1
+        && platform_version
+            .system_limits
+            .max_transitions_in_documents_batch
+            > 1
+}
+
+pub(crate) fn eligible(transition: &StateTransition, platform_version: &PlatformVersion) -> bool {
+    let cap = platform_version
+        .system_limits
+        .max_transitions_in_documents_batch;
+    enabled(platform_version)
         && matches!(transition, StateTransition::Batch(BatchTransition::V1(batch))
             if (2..=usize::from(cap)).contains(&batch.transitions.len()))
 }

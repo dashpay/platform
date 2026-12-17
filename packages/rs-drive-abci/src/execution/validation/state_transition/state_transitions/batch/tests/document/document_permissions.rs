@@ -26,7 +26,9 @@ mod document_permissions_tests {
         process_and_commit_at,
     };
     use super::*;
+    use super::super::gas_sponsorship::gas_sponsorship_tests::signed_pair;
     use crate::execution::check_tx::CheckTxLevel;
+    use crate::execution::platform_events::state_transition_processing::process_batch::v0::tests::{check_tx::check, version as batch_version};
     use crate::execution::types::state_transition_execution_context::{
         StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
     };
@@ -1840,6 +1842,116 @@ mod document_permissions_tests {
             fees.expect("expected an estimated fee").1,
             allowance,
             "the lookup of @editors' one leaf is reserved"
+        );
+    }
+
+    async fn two_memo_edits() -> (Setup, Vec<u8>) {
+        let mut setup = Setup::new().await;
+        let mut edits = vec![];
+        for text in ["hello", "world"] {
+            let (memo, result) = setup
+                .create(Who::Author, "memo", &[("text", text.into())])
+                .await;
+            assert_successful(&result, "anyoneWrites");
+            edits.push(
+                setup
+                    .replace_transition(Who::Stranger, "memo", &memo, &[("text", "hi".into())])
+                    .await,
+            );
+        }
+        let st = signed_pair(
+            edits.remove(0),
+            edits.remove(0),
+            &setup.stranger.signer,
+            &setup.stranger.key,
+        )
+        .await;
+        (setup, st.serialize_to_bytes().unwrap())
+    }
+
+    #[tokio::test]
+    async fn should_hold_the_signer_to_every_items_reservation_at_admission() {
+        let (setup, raw) = two_memo_edits().await;
+        let v = batch_version();
+        let mut control = v.clone();
+        control
+            .fee_version
+            .document_reference
+            .lookup_query_credits_reserved = 0;
+        for level in [CheckTxLevel::FirstTimeCheck, CheckTxLevel::Recheck] {
+            let result = check(&setup.platform, &raw, &[], level, &v).unwrap();
+            assert!(result.is_valid(), "{result:?}");
+            let checked = result.into_data().unwrap();
+            let estimate = checked.fee_result.unwrap().total_base_fee();
+            let without_bounds = check(&setup.platform, &raw, &[], level, &control)
+                .unwrap()
+                .into_data()
+                .unwrap();
+            assert_eq!(
+                estimate - checked.gas_wanted,
+                2 * v
+                    .fee_version
+                    .document_reference
+                    .lookup_query_credits_reserved
+            );
+            assert_eq!(
+                checked.gas_wanted,
+                without_bounds.fee_result.unwrap().total_base_fee()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn should_report_the_nodes_requirement_between_the_floor_and_the_reserve() {
+        let (mut setup, raw) = two_memo_edits().await;
+        let v = batch_version();
+        let admitted = check(&setup.platform, &raw, &[], CheckTxLevel::FirstTimeCheck, &v).unwrap();
+        assert!(admitted.is_valid(), "{admitted:?}");
+        let estimate = admitted
+            .into_data()
+            .unwrap()
+            .fee_result
+            .unwrap()
+            .total_base_fee();
+        // Even a balance below the first item's estimate must yield the
+        // complete amount, not a series of ever larger retry amounts.
+        let mut required = None;
+        for amount in [
+            2 * v
+                .fee_version
+                .state_transition_min_fees
+                .document_batch_sub_transition,
+            estimate - 1,
+        ] {
+            setup.set_balance(Who::Stranger, amount);
+            for level in [CheckTxLevel::FirstTimeCheck, CheckTxLevel::Recheck] {
+                let result = check(&setup.platform, &raw, &[], level, &v).unwrap();
+                let [ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(error))] =
+                    result.errors.as_slice()
+                else {
+                    panic!("{result:?}")
+                };
+                assert!(error.required_balance >= estimate);
+                assert_eq!(
+                    *required.get_or_insert(error.required_balance),
+                    error.required_balance
+                );
+                assert_eq!(
+                    result.data.unwrap().item_index,
+                    Some(if amount == estimate - 1 { 1 } else { 0 })
+                );
+            }
+        }
+        setup.set_balance(Who::Stranger, required.unwrap());
+        assert!(
+            check(&setup.platform, &raw, &[], CheckTxLevel::FirstTimeCheck, &v)
+                .unwrap()
+                .is_valid()
+        );
+        setup.set_balance(Who::Stranger, required.unwrap() - 1);
+        let result = check(&setup.platform, &raw, &[], CheckTxLevel::Recheck, &v).unwrap();
+        assert!(
+            matches!(result.errors.as_slice(), [ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(error))] if error.required_balance == required.unwrap())
         );
     }
 

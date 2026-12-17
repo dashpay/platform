@@ -1,9 +1,12 @@
 use super::{CheckTxInput, CheckTxLevel, CheckTxResult};
 use crate::error::{execution::ExecutionError, Error};
+use crate::execution::platform_events::state_transition_processing::process_batch::{
+    eligible, enabled,
+};
 use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::execution_operation::ValidationOperation;
 use crate::execution::validation::state_transition::authorization::{
-    CheckTxAuthorization, ExecutionInput, SplitAuthorizationOutcome,
+    CheckTxAuthorization, ExecutionInput, ShieldedBundleAuthorization, SplitAuthorizationOutcome,
 };
 use crate::execution::validation::state_transition::check_tx_verification::split_check_tx_event;
 use crate::execution::validation::state_transition::processor::traits::shielded_proof::{
@@ -16,6 +19,7 @@ use crate::platform_types::platform::{Platform, PlatformRef};
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::CoreRPCLike;
 use dpp::consensus::basic::{decode::SerializedObjectParsingError, UnsupportedFeatureError};
+use dpp::consensus::{signature::SignatureError, ConsensusError};
 use dpp::fee::fee_result::FeeResult;
 use dpp::state_transition::split_form::{
     DecodedStateTransition, SlotDeclaration, SplitStateTransition, SplitStateTransitionV0,
@@ -28,6 +32,12 @@ use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 
 const PRIORITY_USER_FEE_INCREASE_PER_BYTE_SCALE: u64 = 1_000_000;
+
+fn priority(st: &StateTransition, split: &SplitStateTransitionV0) -> u32 {
+    ((u64::from(st.user_fee_increase()) * PRIORITY_USER_FEE_INCREASE_PER_BYTE_SCALE)
+        / (split.transaction_len() as u64).max(1))
+    .min(u64::from(u32::MAX)) as u32
+}
 
 impl<C: CoreRPCLike> Platform<C> {
     pub(super) fn check_tx_v1(
@@ -49,6 +59,7 @@ impl<C: CoreRPCLike> Platform<C> {
         let id = hash_single(tx);
         let result = CheckTxResult {
             level,
+            item_index: None,
             fee_result: None,
             gas_wanted: 0,
             unique_identifiers: vec![],
@@ -73,6 +84,22 @@ impl<C: CoreRPCLike> Platform<C> {
                 SerializedObjectParsingError::new("missing split witness".into()).into(),
             );
         };
+        // Only a committed witness can populate or hit a negative entry.
+        // This cache holds no nonce and never grants admission.
+        let verifier = &self.check_tx_proof_verifier;
+        let cache_failures =
+            enabled(platform_version) && matches!(level, CheckTxLevel::FirstTimeCheck);
+        let committed = || {
+            tx.get(2..)
+                .is_some_and(|body| body.starts_with(&hash_single(witness)))
+        };
+        if cache_failures {
+            if let Some(error) = verifier.rejected_split(id, platform_version.protocol_version) {
+                if committed() {
+                    return refuse(error);
+                }
+            }
+        }
         // Never look up an admission by id before the decoder has matched the
         // sidecar to its commitment, even when Tenderdash marks this a recheck.
         let split = match raw.decode(None, platform_version) {
@@ -85,9 +112,19 @@ impl<C: CoreRPCLike> Platform<C> {
             }
             Err(ProtocolError::ConsensusError(error)) => return refuse(*error),
             Err(error) => {
-                return refuse(SerializedObjectParsingError::new(error.to_string()).into())
+                let error: ConsensusError =
+                    SerializedObjectParsingError::new(error.to_string()).into();
+                if cache_failures && committed() {
+                    verifier.reject_split(id, platform_version.protocol_version, error.clone());
+                }
+                return refuse(error);
             }
         };
+        if platform_version.drive_abci.methods.engine.check_tx == 0
+            && !eligible(&split.transition, platform_version)
+        {
+            return self.check_tx_v0(tx, level, platform, platform_version);
+        }
         let checked = self.check_split(&split, id, result, level, platform, platform_version);
         // Tenderdash retains a busy pair, but evicts a refusal or an internal error.
         let evicted = match &checked {
@@ -159,51 +196,84 @@ impl<C: CoreRPCLike> Platform<C> {
         let verifier = &self.check_tx_proof_verifier;
         let admitted = verifier.admitted_keys(id, version);
         let auth = CheckTxAuthorization::new(split, admitted, level, platform_version);
-        let event = split_check_tx_event(platform, &input, &auth, level, platform_version)?;
-        if !event.is_valid() {
-            return Ok(ConsensusValidationResult::new_with_data_and_errors(
-                result,
-                event.errors,
-            ));
-        }
         let increase = st.user_fee_increase();
         let accepted = |mut result: CheckTxResult| {
             result.unique_identifiers = st.unique_identifiers();
-            result.priority = ((u64::from(increase) * PRIORITY_USER_FEE_INCREASE_PER_BYTE_SCALE)
-                / (split.transaction_len() as u64).max(1))
-            .min(u64::from(u32::MAX)) as u32;
+            result.priority = priority(st, split);
             ConsensusValidationResult::new_with_data(result)
         };
-        let Some(event) = event.into_data()? else {
-            // Asset lock rechecks have no execution event or new fee estimate.
-            return Ok(accepted(result));
-        };
-        let fees = self.validate_fees_of_event(
-            &event.event,
-            platform.state.last_block_info(),
-            None,
-            platform_version,
-        )?;
-        if !fees.is_valid() {
-            return Ok(ConsensusValidationResult::new_with_data_and_errors(
-                result,
-                fees.errors,
-            ));
-        }
-        let estimate = fees.into_data()?;
-        if let StateTransition::Batch(batch) = st {
-            let nullifiers = validate_batch_token_pool_nullifiers_unspent(
-                batch,
-                platform.drive,
-                platform_version,
-            )?;
-            if !nullifiers.is_valid() {
+        // Both admission paths finish with the same signed bundles, proof permits
+        // and nonce lifetime. Only ordinary transitions have a single event to bill.
+        let priced_event = if eligible(st, platform_version) {
+            result.unique_identifiers = st.unique_identifiers();
+            result.priority = priority(st, split);
+            let mut errors =
+                self.check_batch(&input, &auth, &mut result, platform, platform_version)?;
+            if errors.is_empty() && input.has_split_batch_bundles() {
+                // Bind every RedPallas signature before taking a nonce or a weighted permit.
+                errors = auth
+                    .authorize_shielded_bundles(st, platform_version)?
+                    .errors;
+                if let Some(error) = errors
+                    .first()
+                    .filter(|_| matches!(level, CheckTxLevel::FirstTimeCheck))
+                {
+                    verifier.reject_split(id, version, error.clone());
+                }
+            } else if matches!(level, CheckTxLevel::FirstTimeCheck) {
+                if let [error @ ConsensusError::SignatureError(
+                    SignatureError::InvalidStateTransitionSignatureError(_),
+                )] = errors.as_slice()
+                {
+                    verifier.reject_split(id, version, error.clone());
+                }
+            }
+            if !errors.is_empty() {
                 return Ok(ConsensusValidationResult::new_with_data_and_errors(
-                    result,
-                    nullifiers.errors,
+                    result, errors,
                 ));
             }
-        }
+            None
+        } else {
+            let event = split_check_tx_event(platform, &input, &auth, level, platform_version)?;
+            if !event.is_valid() {
+                return Ok(ConsensusValidationResult::new_with_data_and_errors(
+                    result,
+                    event.errors,
+                ));
+            }
+            let Some(event) = event.into_data()? else {
+                // Asset lock rechecks have no execution event or new fee estimate.
+                return Ok(accepted(result));
+            };
+            let fees = self.validate_fees_of_event(
+                &event.event,
+                platform.state.last_block_info(),
+                None,
+                platform_version,
+            )?;
+            if !fees.is_valid() {
+                return Ok(ConsensusValidationResult::new_with_data_and_errors(
+                    result,
+                    fees.errors,
+                ));
+            }
+            let estimate = fees.into_data()?;
+            if let StateTransition::Batch(batch) = st {
+                let nullifiers = validate_batch_token_pool_nullifiers_unspent(
+                    batch,
+                    platform.drive,
+                    platform_version,
+                )?;
+                if !nullifiers.is_valid() {
+                    return Ok(ConsensusValidationResult::new_with_data_and_errors(
+                        result,
+                        nullifiers.errors,
+                    ));
+                }
+            }
+            Some((event, estimate))
+        };
         let (keys, pending) = auth.into_parts();
         if split
             .slots
@@ -228,38 +298,40 @@ impl<C: CoreRPCLike> Platform<C> {
             }
         }
 
-        let mut reserved = FeeResult::default();
-        ValidationOperation::add_many_to_fee_result(
-            &event.reserved_bounds,
-            &mut reserved,
-            platform_version,
-        )?;
-        reserved.apply_user_fee_increase(increase);
-        result.gas_wanted = estimate
-            .total_base_fee()
-            .saturating_sub(reserved.total_base_fee());
-        // Registration prices the right to register a contract, independently of
-        // block resources. Fee validation generations from v2 include it in the
-        // funding estimate; keep the full estimate for settlement.
-        if let (
-            2..,
-            StateTransition::DataContractCreate(_) | StateTransition::DataContractUpdate(_),
-            ExecutionEvent::Paid {
-                additional_fixed_fee_cost: Some(registration),
-                ..
-            },
-        ) = (
-            platform_version
-                .drive_abci
-                .methods
-                .state_transition_processing
-                .validate_fees_of_event,
-            st,
-            &event.event,
-        ) {
-            result.gas_wanted = result.gas_wanted.saturating_sub(*registration);
+        if let Some((event, estimate)) = priced_event {
+            let mut reserved = FeeResult::default();
+            ValidationOperation::add_many_to_fee_result(
+                &event.reserved_bounds,
+                &mut reserved,
+                platform_version,
+            )?;
+            reserved.apply_user_fee_increase(increase);
+            result.gas_wanted = estimate
+                .total_base_fee()
+                .saturating_sub(reserved.total_base_fee());
+            // Registration prices the right to register a contract, independently of
+            // block resources. Fee validation generations from v2 include it in the
+            // funding estimate; keep the full estimate for settlement.
+            if let (
+                2..,
+                StateTransition::DataContractCreate(_) | StateTransition::DataContractUpdate(_),
+                ExecutionEvent::Paid {
+                    additional_fixed_fee_cost: Some(registration),
+                    ..
+                },
+            ) = (
+                platform_version
+                    .drive_abci
+                    .methods
+                    .state_transition_processing
+                    .validate_fees_of_event,
+                st,
+                &event.event,
+            ) {
+                result.gas_wanted = result.gas_wanted.saturating_sub(*registration);
+            }
+            result.fee_result = Some(estimate);
         }
-        result.fee_result = Some(estimate);
         if matches!(level, CheckTxLevel::FirstTimeCheck) {
             verifier.admit_split(id, keys, version);
         }

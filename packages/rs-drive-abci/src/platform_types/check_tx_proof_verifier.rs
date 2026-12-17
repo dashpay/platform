@@ -1,4 +1,5 @@
 use crate::execution::validation::state_transition::authorization::ResolvedKeys;
+use dpp::consensus::ConsensusError;
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -72,6 +73,8 @@ struct IdentityNonceAttempts {
 
 #[derive(Default)]
 struct IdentityNonceCache {
+    // Invalid signatures are attributable only to these exact bytes.
+    rejected: HashMap<(u32, [u8; 32]), (Instant, ConsensusError)>,
     identities: HashMap<[u8; 32], IdentityNonceAttempts>,
     next_attempt: u64,
     #[cfg(test)]
@@ -348,6 +351,29 @@ impl CheckTxProofVerifier {
                 }
             },
         )
+    }
+
+    pub(crate) fn rejected_split(&self, hash: [u8; 32], version: u32) -> Option<ConsensusError> {
+        let cache = self
+            .identity_nonce_attempts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (at, error) = cache.rejected.get(&(version, hash))?;
+        (at.elapsed() < SPLIT_RESERVATION_LIFETIME).then(|| error.clone())
+    }
+
+    pub(crate) fn reject_split(&self, hash: [u8; 32], version: u32, error: ConsensusError) {
+        let mut cache = self
+            .identity_nonce_attempts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if cache.rejected.len() >= self.identity_cache_limit {
+            // A bounded negative cache, independent of the nonce reservations.
+            cache.rejected.clear();
+        }
+        cache
+            .rejected
+            .insert((version, hash), (Instant::now(), error));
     }
 
     #[cfg(test)]

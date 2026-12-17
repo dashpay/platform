@@ -14,6 +14,9 @@ use crate::execution::validation::state_transition::authorization::{
 use dpp::consensus::basic::UnsupportedFeatureError;
 use dpp::consensus::signature::InvalidStateTransitionSignatureError;
 use dpp::consensus::ConsensusError;
+use dpp::fee::archive_fee::ArchiveBytes;
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use dpp::identity::PartialIdentity;
 use dpp::platform_value::{BinaryData, Bytes32};
 use dpp::serialization::Signable;
 use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
@@ -352,7 +355,7 @@ impl ExecutionInput {
     }
 
     /// The unsliced declarations are identical on authorized and pruned replay.
-    pub(crate) fn batch_witness(&self) -> Option<DeclaredWitnessBytes> {
+    fn batch_witness(&self) -> Option<DeclaredWitnessBytes> {
         match &self.state_transition {
             StateTransition::Batch(BatchTransition::V1(batch))
                 if batch.transitions.len() > 1 && self.form() == TransitionForm::Split =>
@@ -361,6 +364,30 @@ impl ExecutionInput {
             }
             _ => None,
         }
+    }
+
+    /// The unsliced declarations and signing key fix the same witness length
+    /// on admission, authorized execution and pruned replay.
+    pub(crate) fn identity_archive_bytes(
+        &self,
+        identity: &PartialIdentity,
+    ) -> Result<ArchiveBytes, Error> {
+        let declared_witness_bytes = if let Some(declared) = self.batch_witness() {
+            let key = self
+                .state_transition
+                .signature_public_key_id()
+                .and_then(|id| identity.loaded_public_keys.get(&id))
+                .ok_or(ExecutionError::CorruptedCodeExecution(
+                    "missing validated batch signing key",
+                ))?;
+            declared.total(Some(key.key_type()))?
+        } else {
+            0
+        };
+        Ok(ArchiveBytes {
+            tx_bytes: self.tx_bytes(),
+            declared_witness_bytes,
+        })
     }
 
     /// Transaction length before authorization stripped the witness.

@@ -1,5 +1,6 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::execution::validation::state_transition::batch::validate_token_pool_anchor_exists;
 use crate::execution::validation::state_transition::authorization::{
     ExecutionInput, StateTransitionAuthorization,
 };
@@ -1060,6 +1061,51 @@ fn key_not_allowed_in_shielded_creation(
                     .into()
             })
         })
+}
+
+/// Only spending bundles need a live anchor. Output-only proofs can use
+/// the empty tree and have no freshness dependency on committed state.
+pub(crate) fn check_batch_anchors(
+    batch: &BatchTransition,
+    drive: &Drive,
+    platform_version: &PlatformVersion,
+) -> Result<SimpleConsensusValidationResult, Error> {
+    for member in batch.transitions_iter() {
+        let (token, anchor) = match member {
+            BatchedTransitionRef::Token(TokenTransition::Unshield(t)) => {
+                (t.base().token_id(), t.anchor())
+            }
+            BatchedTransitionRef::Token(TokenTransition::ShieldedTransfer(t)) => {
+                (t.base().token_id(), t.anchor())
+            }
+            BatchedTransitionRef::Token(TokenTransition::BurnFromPool(t)) => {
+                (t.base().token_id(), t.anchor())
+            }
+            BatchedTransitionRef::Document(t) => {
+                let base = t.base();
+                let Some(info) = base.token_payment_info_ref() else {
+                    continue;
+                };
+                let Some(payment) = info.shielded_payment() else {
+                    continue;
+                };
+                (info.token_id(base.data_contract_id()), &payment.anchor)
+            }
+            _ => continue,
+        };
+        let result = validate_token_pool_anchor_exists(
+            drive,
+            &token.to_buffer(),
+            anchor,
+            None,
+            &mut vec![],
+            platform_version,
+        )?;
+        if !result.is_valid() {
+            return Ok(result);
+        }
+    }
+    Ok(SimpleConsensusValidationResult::new())
 }
 
 /// Refuses a batch that names a token shielded pool nullifier the pool has already recorded.

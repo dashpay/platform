@@ -1,0 +1,290 @@
+use super::*;
+use crate::execution::check_tx::CheckTxLevel::{FirstTimeCheck, Recheck};
+use crate::execution::check_tx::{CheckTxInput, CheckTxLevel, CheckTxResult};
+use crate::test::helpers::fast_forward_to_block::fast_forward_to_block;
+use dpp::serialization::PlatformDeserializableUntrusted;
+use dpp::validation::ValidationResult;
+use std::cell::RefCell;
+
+thread_local! {
+    pub(crate) static ITEM_HEIGHTS: RefCell<Vec<u64>> = const { RefCell::new(vec![]) };
+}
+
+pub(crate) fn check(
+    platform: &TempPlatform<MockCoreRPCLike>,
+    raw: &[u8],
+    witness: &[u8],
+    level: CheckTxLevel,
+    v: &PlatformVersion,
+) -> Result<ValidationResult<CheckTxResult, ConsensusError>, Error> {
+    let state = state_at(platform, v.protocol_version);
+    let reference = PlatformRef {
+        drive: &platform.drive,
+        state: &state,
+        config: &platform.config,
+        core_rpc: &platform.core_rpc,
+    };
+    let pair = RawStateTransition {
+        transaction: raw.to_vec(),
+        witness: Some(witness.to_vec()),
+    };
+    platform.check_tx(CheckTxInput::Pair(&pair), level, &reference, v)
+}
+
+#[tokio::test]
+async fn should_estimate_repeated_writes_individually_and_leave_conflicts_to_the_block() {
+    let f = Fixture::new();
+    let v = version();
+    for amounts in [[1, 2], [50_001, 50_000]] {
+        let raw = f.batch(amounts, 2).await;
+        for level in [FirstTimeCheck, Recheck] {
+            let result = check(&f.platform, &raw, &[], level, &v).unwrap();
+            assert!(result.is_valid(), "{level:?}: {result:?}");
+            assert!(result.into_data().unwrap().gas_wanted > 0);
+        }
+        let tx = f.platform.drive.grove.start_transaction();
+        let results = f.run(&[raw], &tx, true.into(), &v).unwrap();
+        if amounts == [1, 2] {
+            assert!(matches!(
+                results.as_slice(),
+                [Outcome::SuccessfulExecution { .. }]
+            ));
+            assert_eq!(f.received(&tx), 3);
+        } else {
+            assert!(matches!(
+                results.as_slice(),
+                [Outcome::PaidConsensusError {
+                    item_index: Some(1),
+                    ..
+                }]
+            ));
+            assert_eq!(f.received(&tx), 0);
+        }
+    }
+}
+
+#[tokio::test]
+async fn should_price_priority_per_transaction_byte_in_both_forms() {
+    let f = Fixture::new();
+    let v = version();
+    let mut st = f.pair(f.transfer(1, 2).await, f.transfer(2, 3).await).await;
+    let StateTransition::Batch(BatchTransition::V1(batch)) = &mut st else {
+        panic!()
+    };
+    batch.user_fee_increase = 37;
+    let legacy = signed_with(st.clone(), &f.signer, &f.key)
+        .await
+        .serialize_to_bytes()
+        .unwrap();
+    let pair = RawStateTransition::split(&sign(st, &f.signer, &f.key).await, None, &v).unwrap();
+    for (tx, witness) in [
+        (&legacy, &[][..]),
+        (&pair.transaction, pair.witness.as_deref().unwrap()),
+    ] {
+        for level in [FirstTimeCheck, Recheck] {
+            let result = check(&f.platform, tx, witness, level, &v).unwrap();
+            assert!(result.is_valid(), "{result:?}");
+            assert_eq!(result.data.unwrap().priority, 37_000_000 / tx.len() as u32);
+        }
+    }
+}
+
+#[tokio::test]
+async fn should_refuse_an_expired_or_spent_key_on_recheck() {
+    for expired in [false, true] {
+        let f = Fixture::limited(
+            100_000_000_000,
+            Some(1_000_000_000),
+            expired.then_some(2_000_000_000_000),
+        );
+        let v = version();
+        let st = f.pair(f.transfer(1, 2).await, f.transfer(2, 3).await).await;
+        let legacy = st.serialize_to_bytes().unwrap();
+        let pair = RawStateTransition::split(&sign(st, &f.signer, &f.key).await, None, &v).unwrap();
+        let forms = [
+            (&legacy, &[][..]),
+            (&pair.transaction, pair.witness.as_deref().unwrap()),
+        ];
+        for (tx, witness) in forms {
+            let result = check(&f.platform, tx, witness, FirstTimeCheck, &v).unwrap();
+            assert!(result.is_valid(), "{result:?}");
+        }
+        if expired {
+            fast_forward_to_block(&f.platform, 2_000_000_000_000, 2, 0, 0, false);
+        } else {
+            f.platform
+                .drive
+                .deduct_from_identity_key_budget(
+                    f.owner.to_buffer(),
+                    f.key.id(),
+                    1_000_000_000,
+                    None,
+                    &v,
+                )
+                .unwrap();
+        }
+        for (tx, witness) in forms {
+            for level in [FirstTimeCheck, Recheck] {
+                let result = check(&f.platform, tx, witness, level, &v).unwrap();
+                assert!(
+                    matches!(
+                        (expired, result.errors.as_slice()),
+                        (
+                            true,
+                            [ConsensusError::SignatureError(
+                                SignatureError::PublicKeyExpiredError(_)
+                            )]
+                        ) | (
+                            false,
+                            [ConsensusError::SignatureError(
+                                SignatureError::PublicKeyBudgetExhaustedError(_)
+                            )]
+                        )
+                    ),
+                    "{level:?} {result:?}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn should_judge_an_items_key_level_and_bounds_with_that_item() {
+    let f = Fixture::new();
+    let v = version();
+    let st = f.pair(f.transfer(1, 2).await, f.transfer(2, 3).await).await;
+    let legacy = st.serialize_to_bytes().unwrap();
+    let pair = RawStateTransition::split(&sign(st, &f.signer, &f.key).await, None, &v).unwrap();
+    let split = |level| {
+        check(
+            &f.platform,
+            &pair.transaction,
+            pair.witness.as_deref().unwrap(),
+            level,
+            &v,
+        )
+        .unwrap()
+    };
+    assert!(split(FirstTimeCheck).is_valid());
+    f.platform
+        .drive
+        .disable_identity_keys(
+            f.owner.to_buffer(),
+            vec![f.key.id()],
+            1,
+            &BlockInfo::default(),
+            true,
+            None,
+            &v,
+        )
+        .unwrap();
+    for level in [FirstTimeCheck, Recheck] {
+        let result = split(level);
+        assert!(
+            matches!(
+                result.errors.as_slice(),
+                [ConsensusError::SignatureError(
+                    SignatureError::PublicKeyIsDisabledError(_)
+                )]
+            ),
+            "{result:?}"
+        );
+    }
+    assert!(check(&f.platform, &legacy, &[], Recheck, &v)
+        .unwrap()
+        .is_valid());
+}
+
+#[tokio::test]
+async fn should_keep_protocol_version_16_at_cap_one_inert() {
+    let f = Fixture::new();
+    let mut capped = version();
+    capped.system_limits.max_transitions_in_documents_batch = 1;
+    let mut unset = version();
+    unset
+        .drive_abci
+        .methods
+        .state_transition_processing
+        .process_batch = None;
+    let raw = f.batch([1, 2], 2).await;
+    let st = StateTransition::deserialize_from_bytes_untrusted(&raw).unwrap();
+    let pair =
+        RawStateTransition::split(&sign(st, &f.signer, &f.key).await, None, &version()).unwrap();
+    for v in [
+        PlatformVersion::get(15).unwrap(),
+        PlatformVersion::latest(),
+        &capped,
+        &unset,
+    ] {
+        for level in [FirstTimeCheck, Recheck] {
+            let split = check(
+                &f.platform,
+                &pair.transaction,
+                pair.witness.as_deref().unwrap(),
+                level,
+                v,
+            )
+            .unwrap();
+            assert!(!split.is_valid());
+            assert_eq!(split.data.unwrap().item_index, None);
+            // PV15 rechecks only previously admitted transactions. Its basic
+            // count guard runs at first admission, after nonce validation.
+            if v.system_limits.max_transitions_in_documents_batch == 1
+                && (v.protocol_version != 15 || matches!(level, FirstTimeCheck))
+            {
+                let oversized = check(&f.platform, &raw, &[], level, v).unwrap();
+                assert!(
+                    matches!(
+                        oversized.errors.as_slice(),
+                        [ConsensusError::BasicError(
+                            BasicError::MaxDocumentsTransitionsExceededError(_)
+                        )]
+                    ),
+                    "{level:?} {oversized:?}"
+                );
+            }
+        }
+    }
+    f.platform
+        .drive
+        .merge_identity_contract_nonce(
+            f.owner.to_buffer(),
+            f.contract.to_buffer(),
+            2,
+            &BlockInfo::default(),
+            true,
+            None,
+            &mut vec![],
+            &version(),
+        )
+        .unwrap();
+    for level in [FirstTimeCheck, Recheck] {
+        let old = check(
+            &f.platform,
+            &raw,
+            &[],
+            level,
+            PlatformVersion::get(15).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            matches!(
+                old.errors.as_slice(),
+                [ConsensusError::StateError(
+                    StateError::InvalidIdentityNonceError(_)
+                )]
+            ),
+            "{old:?}"
+        );
+        let new = check(&f.platform, &raw, &[], level, &capped).unwrap();
+        assert!(
+            matches!(
+                new.errors.as_slice(),
+                [ConsensusError::BasicError(
+                    BasicError::MaxDocumentsTransitionsExceededError(_)
+                )]
+            ),
+            "{new:?}"
+        );
+    }
+}

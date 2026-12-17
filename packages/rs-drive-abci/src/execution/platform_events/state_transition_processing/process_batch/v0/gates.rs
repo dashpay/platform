@@ -1,26 +1,29 @@
 use super::item::BatchItemView;
+use super::settlement::Settlement;
 use crate::error::{execution::ExecutionError, Error};
 use crate::execution::types::execution_operation::ValidationOperation;
 use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
 };
 use crate::execution::validation::state_transition::authorization::{
-    ExecutionInput, IdentitySignatureAuthorization,
+    ExecutionInput, IdentitySignatureAuthorization, TransitionForm,
 };
 use crate::execution::validation::state_transition::batch::validate_batch_basic_structure;
 use crate::execution::validation::state_transition::processor::emergency_switches::StateTransitionEmergencySwitchValidationV0;
+use crate::execution::validation::state_transition::processor::identity_balance::StateTransitionIdentityBalanceValidationV0;
 use crate::execution::validation::state_transition::processor::identity_nonces::StateTransitionIdentityNonceValidationV0;
 use crate::execution::validation::state_transition::processor::is_allowed::StateTransitionIsAllowedValidationV0;
-use crate::execution::validation::state_transition::ValidateStateTransitionIdentitySignature;
+use crate::execution::validation::state_transition::{
+    recheck_batch_key, ValidateStateTransitionIdentitySignature, ValidationMode,
+};
 use crate::platform_types::platform::PlatformRef;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::CoreRPCLike;
 use dpp::block::block_info::BlockInfo;
 use dpp::consensus::signature::PublicKeyExpiredError;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
-use dpp::fee::{archive_fee::ArchiveBytes, fee_result::FeeResult, Credits};
+use dpp::fee::{fee_result::FeeResult, Credits};
 use dpp::identifier::Identifier;
-use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::{IdentityPublicKey, PartialIdentity};
 use dpp::state_transition::batch_transition::{
     accessors::DocumentsBatchTransitionAccessorsV0, BatchTransition,
@@ -28,7 +31,7 @@ use dpp::state_transition::batch_transition::{
 use dpp::state_transition::{StateTransition, StateTransitionOwned};
 use dpp::validation::{ConsensusValidationResult, SimpleConsensusValidationResult};
 use dpp::version::PlatformVersion;
-use drive::grovedb::Transaction;
+use drive::grovedb::TransactionArg;
 use std::collections::BTreeMap;
 
 /// A decided split transition still loads and meters its key. Only the signature
@@ -47,30 +50,35 @@ impl IdentitySignatureAuthorization for DecidedSignature {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn validate<C: CoreRPCLike>(
+pub(crate) fn validate<C: CoreRPCLike>(
     platform: &PlatformRef<C>,
     batch: &BatchTransition,
     input: &ExecutionInput,
+    mode: ValidationMode,
     signature: Option<&dyn IdentitySignatureAuthorization>,
     block_info: &BlockInfo,
     context: &mut StateTransitionExecutionContext,
-    tx: &Transaction,
+    tx: TransactionArg,
     platform_version: &PlatformVersion,
 ) -> Result<ConsensusValidationResult<PartialIdentity>, Error> {
     let st = input.state_transition();
-    let allowed = st.validate_is_allowed(platform_version)?;
-    if !allowed.is_valid() {
-        return Ok(ConsensusValidationResult::new_with_errors(allowed.errors));
-    }
-    let signed = st.validate_state_transition_identity_signed(
-        platform.drive,
-        true,
-        false,
-        signature.unwrap_or(&DecidedSignature),
-        Some(tx),
-        context,
-        platform_version,
-    )?;
+    let signed = if mode == ValidationMode::RecheckTx && input.form() == TransitionForm::Legacy {
+        recheck_batch_key(st, platform.drive, context, platform_version)?
+    } else {
+        let allowed = st.validate_is_allowed(platform_version)?;
+        if !allowed.is_valid() {
+            return Ok(ConsensusValidationResult::new_with_errors(allowed.errors));
+        }
+        st.validate_state_transition_identity_signed(
+            platform.drive,
+            true,
+            false,
+            signature.unwrap_or(&DecidedSignature),
+            tx,
+            context,
+            platform_version,
+        )?
+    };
     if !signed.is_valid() {
         return Ok(signed);
     }
@@ -97,32 +105,20 @@ pub(super) fn validate<C: CoreRPCLike>(
     let nonces = st.validate_identity_nonces(
         &platform.into(),
         platform.state.last_block_info(),
-        Some(tx),
+        tx,
         context,
         platform_version,
     )?;
     if !nonces.is_valid() {
         return Ok(ConsensusValidationResult::new_with_errors(nonces.errors));
     }
-    let basic = validate_batch_basic_structure(batch, Some(input), platform_version)?;
-    if !basic.is_valid() {
-        return Ok(ConsensusValidationResult::new_with_errors(basic.errors));
+    if mode != ValidationMode::RecheckTx {
+        let basic = validate_batch_basic_structure(batch, Some(input), platform_version)?;
+        if !basic.is_valid() {
+            return Ok(ConsensusValidationResult::new_with_errors(basic.errors));
+        }
     }
-    let declared_witness_bytes = if let Some(declared) = input.batch_witness() {
-        let key = st
-            .signature_public_key_id()
-            .and_then(|id| identity.loaded_public_keys.get(&id))
-            .ok_or(ExecutionError::CorruptedCodeExecution(
-                "missing validated batch signing key",
-            ))?;
-        declared.total(Some(key.key_type()))?
-    } else {
-        0
-    };
-    let bytes = ArchiveBytes {
-        tx_bytes: input.tx_bytes(),
-        declared_witness_bytes,
-    };
+    let bytes = input.identity_archive_bytes(&identity)?;
     context.set_archive_bytes(bytes);
     let witness_fee = BatchTransition::witness_processing_fee(bytes, platform_version)?;
     if witness_fee != 0 {
@@ -130,40 +126,59 @@ pub(super) fn validate<C: CoreRPCLike>(
             FeeResult::new_from_processing_fee(witness_fee),
         ));
     }
-    let funds = identity
-        .balance
-        .ok_or(ExecutionError::CorruptedCodeExecution(
-            "missing batch balance",
-        ))?;
-    let balance = match platform_version
-        .drive_abci
-        .validation_and_processing
-        .state_transitions
-        .batch_state_transition
-        .identity_minimum_balance_pre_check
-    {
-        2 => batch.validate_batch_fee_floor_v2(funds, bytes, platform_version)?,
-        version => {
-            return Err(ExecutionError::UnknownVersionMismatch {
-                method: "batch signer floor".into(),
-                known_versions: vec![2],
-                received: version,
-            }
-            .into())
-        }
-    };
+    let balance =
+        st.validate_identity_minimum_balance_pre_check(&identity, bytes, platform_version)?;
     if !balance.is_valid() {
         return Ok(ConsensusValidationResult::new_with_errors(balance.errors));
     }
     Ok(ConsensusValidationResult::new_with_data(identity))
 }
 
-pub(super) fn opening_balances<C: CoreRPCLike>(
+/// Build the same one-item views and price the same opening reads for
+/// admission and execution, before any member can change the balances.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn open<C: CoreRPCLike>(
+    platform: &PlatformRef<C>,
+    batch: &BatchTransition,
+    input: &ExecutionInput,
+    identity: &PartialIdentity,
+    mut overhead: StateTransitionExecutionContext,
+    block_info: &BlockInfo,
+    tx: TransactionArg,
+    platform_version: &PlatformVersion,
+) -> Result<(Vec<BatchItemView>, Settlement), Error> {
+    let views = (0..batch.transitions_len())
+        .map(|i| BatchItemView::new(input, i))
+        .collect::<Result<Vec<_>, _>>()?;
+    let sponsors = opening_balances(
+        platform,
+        &views,
+        block_info,
+        &mut overhead,
+        tx,
+        platform_version,
+    )?;
+    let settlement = Settlement::new(
+        sponsors,
+        batch,
+        input.form(),
+        identity,
+        platform.state.last_committed_block_epoch_ref(),
+        overhead,
+        platform.drive,
+        tx,
+        block_info,
+        platform_version,
+    )?;
+    Ok((views, settlement))
+}
+
+pub(crate) fn opening_balances<C: CoreRPCLike>(
     platform: &PlatformRef<C>,
     views: &[BatchItemView],
     block_info: &BlockInfo,
     context: &mut StateTransitionExecutionContext,
-    tx: &Transaction,
+    tx: TransactionArg,
     platform_version: &PlatformVersion,
 ) -> Result<BTreeMap<Identifier, Credits>, Error> {
     let mut sponsors = BTreeMap::new();
@@ -181,7 +196,7 @@ pub(super) fn opening_balances<C: CoreRPCLike>(
             member.data_contract_id().to_buffer(),
             Some(&block_info.epoch),
             false,
-            Some(tx),
+            tx,
             platform_version,
         )?;
         context.add_operation(ValidationOperation::PrecalculatedOperation(fee.ok_or(
@@ -199,7 +214,7 @@ pub(super) fn opening_balances<C: CoreRPCLike>(
                 owner.to_buffer(),
                 block_info,
                 true,
-                Some(tx),
+                tx,
                 platform_version,
             )?;
             context.add_operation(ValidationOperation::PrecalculatedOperation(fee));

@@ -1,5 +1,7 @@
+mod batch;
 use crate::error::Error;
 use crate::execution::check_tx::{CheckTxLevel, CheckTxResult};
+use crate::execution::platform_events::state_transition_processing::process_batch::eligible;
 use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::execution_operation::ValidationOperation;
 use crate::execution::validation::state_transition::check_tx_verification::{
@@ -129,6 +131,7 @@ where
 
         let mut check_tx_result = CheckTxResult {
             level: check_tx_level,
+            item_index: None,
             fee_result: None,
             gas_wanted: 0,
             unique_identifiers: vec![],
@@ -181,6 +184,20 @@ where
         check_tx_result.state_transition_name = Some(state_transition.name().to_string());
 
         check_tx_result.unique_identifiers = state_transition.unique_identifiers();
+
+        if eligible(&state_transition, platform_version) {
+            let errors = self.check_legacy_batch(
+                &state_transition,
+                raw_tx,
+                &mut check_tx_result,
+                platform_ref,
+                platform_version,
+            )?;
+            return Ok(ValidationResult::new_with_data_and_errors(
+                check_tx_result,
+                errors,
+            ));
+        }
 
         let validation_result = state_transition_to_execution_event_for_check_tx(
             platform_ref,
@@ -285,22 +302,8 @@ where
                 if let Some(admission_key) =
                     state_transition.shielded_proof_identity_nonce_admission_key()
                 {
-                    let committed_nonce = match admission_key {
-                        ShieldedProofAdmissionKey::Identity { identity_id, .. } => platform_ref
-                            .drive
-                            .fetch_identity_nonce(identity_id, true, None, platform_version)?,
-                        ShieldedProofAdmissionKey::IdentityContract {
-                            identity_id,
-                            contract_id,
-                            ..
-                        } => platform_ref.drive.fetch_identity_contract_nonce(
-                            identity_id,
-                            contract_id,
-                            true,
-                            None,
-                            platform_version,
-                        )?,
-                    };
+                    let committed_nonce =
+                        committed_nonce(admission_key, platform_ref, platform_version)?;
                     // CheckTx admission is node-local and not consensus, so every
                     // protocol version uses this path in place.
                     let verification = self
@@ -335,6 +338,30 @@ where
             Ok(ValidationResult::new_with_data(check_tx_result))
         }
     }
+}
+
+fn committed_nonce<C: CoreRPCLike>(
+    admission_key: ShieldedProofAdmissionKey,
+    platform_ref: &PlatformRef<C>,
+    platform_version: &PlatformVersion,
+) -> Result<Option<u64>, Error> {
+    let committed_nonce = match admission_key {
+        ShieldedProofAdmissionKey::Identity { identity_id, .. } => platform_ref
+            .drive
+            .fetch_identity_nonce(identity_id, true, None, platform_version)?,
+        ShieldedProofAdmissionKey::IdentityContract {
+            identity_id,
+            contract_id,
+            ..
+        } => platform_ref.drive.fetch_identity_contract_nonce(
+            identity_id,
+            contract_id,
+            true,
+            None,
+            platform_version,
+        )?,
+    };
+    Ok(committed_nonce)
 }
 
 /// The `gas_wanted` check tx reports for a transition whose estimate, raised by its

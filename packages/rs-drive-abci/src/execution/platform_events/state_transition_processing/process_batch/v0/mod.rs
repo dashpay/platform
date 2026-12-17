@@ -1,10 +1,10 @@
-mod gates;
+pub(crate) mod gates;
 mod item;
 mod scopes;
 mod settlement;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use super::BatchRewinds;
 use crate::error::{execution::ExecutionError, Error};
@@ -18,6 +18,7 @@ use crate::execution::validation::state_transition::batch::validate_batch_state;
 use crate::execution::validation::state_transition::processor::shielded_proof::{
     validate_shielded_proof, ShieldedProofToCheck,
 };
+use crate::execution::validation::state_transition::ValidationMode;
 use crate::platform_types::platform::{Platform, PlatformRef};
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::platform_types::state_transitions_processing_result::{
@@ -26,16 +27,13 @@ use crate::platform_types::state_transitions_processing_result::{
 use crate::rpc::core::CoreRPCLike;
 use dpp::block::block_info::BlockInfo;
 use dpp::consensus::basic::document::MaxDocumentsTransitionsExceededError;
-use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use dpp::state_transition::split_form::SplitStateTransitionV0;
 use dpp::state_transition::{StateTransition, StateTransitionOwned};
 use dpp::validation::ConsensusValidationResult;
 use dpp::version::{DefaultForPlatformVersion, PlatformVersion};
 use dpp::ProtocolError;
 use drive::grovedb::Transaction;
-use item::BatchItemView;
 use scopes::Trial;
-use settlement::Settlement;
 
 impl<C: CoreRPCLike> Platform<C> {
     #[allow(clippy::too_many_arguments)]
@@ -183,39 +181,28 @@ impl<C: CoreRPCLike> Platform<C> {
             platform,
             batch,
             input,
+            ValidationMode::Validator,
             if authorize { Some(authorization) } else { None },
             block_info,
             &mut overhead,
-            trial.tx,
+            Some(trial.tx),
             platform_version,
         )?;
         if let Some(error) = gates.errors.first() {
             return Ok(Outcome::UnpaidConsensusError(error.clone()));
         }
         let identity = gates.into_data()?;
-        let views = (0..batch.transitions_len())
-            .map(|i| BatchItemView::new(input, i))
-            .collect::<Result<Vec<_>, _>>()?;
-        let sponsors = gates::opening_balances(
+        let (views, mut settlement) = gates::open(
             platform,
-            &views,
+            batch,
+            input,
+            &identity,
+            overhead,
             block_info,
-            &mut overhead,
-            trial.tx,
+            Some(trial.tx),
             platform_version,
         )?;
         let epoch = platform.state.last_committed_block_epoch_ref();
-        let mut settlement = Settlement::new(
-            sponsors,
-            batch,
-            input.form(),
-            &identity,
-            epoch,
-            overhead,
-            trial,
-            block_info,
-            platform_version,
-        )?;
 
         for view in views {
             let mut item =
@@ -230,9 +217,10 @@ impl<C: CoreRPCLike> Platform<C> {
                     platform,
                     &identity,
                     &settlement.sponsors,
+                    ValidationMode::Validator,
                     block_info,
                     &mut item,
-                    trial.tx,
+                    Some(trial.tx),
                     platform_version,
                 )?
             };

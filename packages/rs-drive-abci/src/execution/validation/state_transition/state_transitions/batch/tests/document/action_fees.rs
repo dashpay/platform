@@ -15,7 +15,10 @@ mod action_fee_tests {
     use super::*;
     use crate::execution::validation::state_transition::tests::setup_identity_without_adding_it;
     use dpp::identity::accessors::IdentitySettersV0;
-    use crate::execution::check_tx::CheckTxLevel::Recheck;
+    use crate::execution::check_tx::CheckTxLevel::{FirstTimeCheck, Recheck};
+    use crate::execution::platform_events::state_transition_processing::process_batch::v0::tests::{
+        check_tx::check, version as batch_version,
+    };
     use crate::test::helpers::state_mutation_guard::assert_check_tx_valid_at_all_levels;
     use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult::{
         PaidConsensusError, SuccessfulExecution, UnpaidConsensusError,
@@ -1573,6 +1576,16 @@ mod action_fee_tests {
                 );
             }
             let batch = signed_pair(purchases.remove(0), purchases.remove(0), &signer, &key).await;
+            let raw = batch.serialize_to_bytes().unwrap();
+            for level in [FirstTimeCheck, Recheck] {
+                let result = check(&platform, &raw, &[], level, &batch_version()).unwrap();
+                assert_eq!(
+                    result.errors.first().map(ErrorWithCode::code),
+                    code,
+                    "{result:?}"
+                );
+                assert_eq!(result.data.unwrap().item_index, code.map(|_| 1));
+            }
             let tx = platform.drive.grove.start_transaction();
             let before = balance_of(&platform, &seller, &tx, v);
             let result = process_batch_pair(&platform, &batch, &tx);

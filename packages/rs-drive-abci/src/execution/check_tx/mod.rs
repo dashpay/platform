@@ -1,6 +1,8 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::execution::platform_events::state_transition_processing::process_batch::enabled;
 use crate::platform_types::platform::{Platform, PlatformRef};
+use dpp::state_transition::split_form::ENVELOPE_MARKER;
 
 use crate::abci::AbciError;
 use crate::rpc::core::CoreRPCLike;
@@ -78,6 +80,8 @@ impl TryFrom<i32> for CheckTxLevel {
 /// The result of a check tx
 #[derive(Clone, Debug)]
 pub struct CheckTxResult {
+    /// Wire position of a refused batch item, absent for envelope errors.
+    pub item_index: Option<u32>,
     /// The level used when checking the transaction
     pub level: CheckTxLevel,
     /// The fee_result if there was one
@@ -143,6 +147,13 @@ where
 
         let raw_tx = raw_tx.into();
         let result = match platform_version.drive_abci.methods.engine.check_tx {
+            // A batch-enabled legacy dispatcher must retain the sidecar until
+            // the pair decoder can decide eligibility. Shipped tables disable batches.
+            0 if enabled(platform_version)
+                && raw_tx.transaction().first() == Some(&ENVELOPE_MARKER) =>
+            {
+                self.check_tx_v1(raw_tx, check_tx_level, platform_ref, platform_version)
+            }
             0 => self.check_tx_v0(
                 raw_tx.transaction(),
                 check_tx_level,

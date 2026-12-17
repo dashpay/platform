@@ -740,9 +740,7 @@ async fn should_refuse_a_split_batch_unpaid_when_the_strict_sponsor_is_one_credi
     }
 }
 
-// Prove a different set of outputs and sign it for an existing action. The witness is
-// authorized, so only the digest saved in state can reject this confirmation.
-fn replacement_mints(amount: u64, action_id: Identifier) -> [OrchardBundleParams; 2] {
+fn output_bundle(amount: u64) -> ([u8; 32], impl FnMut([u8; 32]) -> OrchardBundleParams) {
     let mut rng = StdRng::seed_from_u64(255);
     let mut builder = Builder::<DashMemo>::new(
         BundleType::Transactional {
@@ -761,7 +759,8 @@ fn replacement_mints(amount: u64, action_id: Identifier) -> [OrchardBundleParams
         .0
         .create_proof(get_proving_key(), &mut rng)
         .unwrap();
-    let mut sign = |hash| {
+    let commitment = proved.commitment().into();
+    let sign = move |hash| {
         bundle_params(
             &proved
                 .clone()
@@ -770,17 +769,21 @@ fn replacement_mints(amount: u64, action_id: Identifier) -> [OrchardBundleParams
         )
         .0
     };
+    (commitment, sign)
+}
+
+// Prove a different set of outputs and sign it for an existing action. The witness is
+// authorized, so only the digest saved in state can reject this confirmation.
+fn replacement_mints(amount: u64, action_id: Identifier) -> [OrchardBundleParams; 2] {
+    let (commitment, mut sign) = output_bundle(amount);
     let proof = sign([0; 32]).proof;
     [true, false].map(|corrupt| {
         let mut proof = proof.clone();
         if corrupt {
             proof[0] ^= 1;
         }
-        let hash = split_group_bundle_sighash(
-            &proved.commitment().into(),
-            action_id.as_bytes(),
-            &hash_single(&proof),
-        );
+        let hash =
+            split_group_bundle_sighash(&commitment, action_id.as_bytes(), &hash_single(&proof));
         OrchardBundleParams {
             proof,
             ..sign(hash)
@@ -1946,3 +1949,5 @@ async fn should_charge_the_bundles_compute_fee_only_once_its_item_is_built() {
     );
     assert_eq!(BUNDLE_CHECKS.get(), 0);
 }
+
+mod check_tx;

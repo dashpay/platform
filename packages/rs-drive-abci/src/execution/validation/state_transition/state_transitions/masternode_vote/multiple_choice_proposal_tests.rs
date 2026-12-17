@@ -2691,7 +2691,11 @@ async fn should_hold_a_proposal_signer_to_the_processing_fee_in_the_minimum_bala
                 not_found_public_keys: BTreeSet::new(),
             };
             transition
-                .validate_identity_minimum_balance_pre_check(&identity, platform_version)
+                .validate_identity_minimum_balance_pre_check(
+                    &identity,
+                    Default::default(),
+                    platform_version,
+                )
                 .expect("expected the pre-check to run")
                 .is_valid()
         };

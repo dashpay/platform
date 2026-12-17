@@ -1,4 +1,7 @@
+use super::item::BatchItemView;
+use super::settlement::Settlement;
 use super::*;
+use crate::execution::check_tx::CheckTxLevel::FirstTimeCheck;
 use crate::execution::platform_events::state_transition_processing::execute_event::BatchSettlement;
 use crate::execution::platform_events::state_transition_processing::test_fault_injection::with_metered_overrun;
 use crate::execution::types::execution_operation::ValidationOperation;
@@ -72,7 +75,7 @@ thread_local! {
     pub(super) static FAIL_INNER_REWIND: Cell<bool> = const { Cell::new(false) };
 }
 
-fn version() -> PlatformVersion {
+pub(crate) fn version() -> PlatformVersion {
     let mut v = TEST_PLATFORM_V8;
     v.system_limits.max_transitions_in_documents_batch = 4;
     v.system_limits.max_paid_rewinds_per_block = Some(1);
@@ -99,13 +102,17 @@ impl Fixture {
     }
 
     fn funded(balance: u64, budget: Option<u64>) -> Self {
+        Self::limited(balance, budget, None)
+    }
+
+    fn limited(balance: u64, budget: Option<u64>, expiry: Option<u64>) -> Self {
         let mut platform = TestPlatformBuilder::new()
             .with_latest_protocol_version()
             .build_with_mock_rpc()
             .set_genesis_state();
         let (mut identity, signer, key) = setup_identity_without_adding_it(721, balance);
-        if budget.is_some() {
-            identity.add_public_key(key.clone().with_limits(budget, None));
+        if budget.is_some() || expiry.is_some() {
+            identity.add_public_key(key.clone().with_limits(budget, expiry));
         }
         platform
             .drive
@@ -1013,9 +1020,23 @@ async fn should_check_key_limits_once_and_contract_bounds_at_the_item() {
             .await
             .serialize_to_bytes()
             .unwrap();
+        let checked = check_tx::check(&f.platform, &raw, &[], FirstTimeCheck, &version()).unwrap();
         let tx = f.platform.drive.grove.start_transaction();
         let before = f.root(&tx);
         let results = f.run(&[raw], &tx, true.into(), &version()).unwrap();
+        match &results[0] {
+            Outcome::PaidConsensusError {
+                error, item_index, ..
+            } => {
+                assert_eq!(checked.errors, vec![error.clone()]);
+                assert_eq!(checked.data.unwrap().item_index, *item_index);
+            }
+            Outcome::UnpaidConsensusError(error) => {
+                assert_eq!(checked.errors, vec![error.clone()]);
+                assert_eq!(checked.data.unwrap().item_index, None);
+            }
+            other => panic!("{other:?}"),
+        }
         if signing_key == &high {
             assert!(
                 matches!(
@@ -1164,7 +1185,8 @@ async fn should_reserve_the_flat_proposal_fee_once_for_two_sponsored_items() {
             identity,
             &block.epoch,
             StateTransitionExecutionContext::default_for_platform_version(&v).unwrap(),
-            &trial,
+            trial.drive,
+            Some(trial.tx),
             &block,
             &v,
         )
@@ -1264,7 +1286,7 @@ async fn should_meter_the_sponsored_contract_read_in_batch_overhead() {
         &[BatchItemView::new(&input, 0).unwrap()],
         &block,
         &mut context,
-        &tx,
+        Some(&tx),
         &v,
     )
     .unwrap();
@@ -1564,3 +1586,5 @@ fn should_settle_payers_in_wire_order_when_one_refunds_another() {
         );
     }
 }
+
+pub(crate) mod check_tx;

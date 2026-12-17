@@ -28,7 +28,10 @@ use dpp::state_transition::batch_transition::{
     accessors::DocumentsBatchTransitionAccessorsV0, BatchTransition,
 };
 use dpp::state_transition::{StateTransitionHasUserFeeIncrease, StateTransitionOwned};
+use dpp::validation::ConsensusValidationResult;
 use dpp::version::PlatformVersion;
+use drive::drive::Drive;
+use drive::grovedb::TransactionArg;
 use drive::state_transition_action::batch::{
     action_fee_operations, action_fees_total, record_gas_sponsor_as_storage_owner,
 };
@@ -46,7 +49,18 @@ struct Payer {
     fixed: Credits,
 }
 
-pub(super) struct Settlement {
+#[derive(Clone)]
+struct ReservedItem<'a> {
+    operations: Vec<DriveOperation<'a>>,
+    execution_operations: Vec<ValidationOperation>,
+    payer: Identifier,
+    fixed: Credits,
+}
+
+pub(crate) struct Settlement {
+    // Admission can price the entire batch without writing. Hold the maximum
+    // over every prefix so the reported shortfall covers a complete retry.
+    admission_requirement: Option<Credits>,
     /// Opening balance less the estimates and transfers already assigned to this sponsor.
     pub sponsors: BTreeMap<Identifier, Credits>,
     sponsor_order: Vec<Identifier>,
@@ -79,7 +93,8 @@ impl Settlement {
         identity: &PartialIdentity,
         epoch: &Epoch,
         context: StateTransitionExecutionContext,
-        trial: &Trial,
+        drive: &Drive,
+        tx: TransactionArg,
         block_info: &BlockInfo,
         platform_version: &PlatformVersion,
     ) -> Result<Self, Error> {
@@ -107,14 +122,15 @@ impl Settlement {
             return Err(ExecutionError::CorruptedCodeExecution("missing batch nonce bump").into());
         };
         // Estimate against the state to which a refusal will rewind, before any write.
-        let bump_estimate = trial.drive.apply_drive_operations(
+        let bump_estimate = drive.apply_drive_operations(
             operations.clone(),
             false,
             block_info,
-            Some(trial.tx),
+            tx,
             platform_version,
         )?;
         Ok(Self {
+            admission_requirement: tx.is_none().then_some(0),
             sponsors,
             sponsor_order: vec![],
             payers: BTreeMap::new(),
@@ -146,8 +162,10 @@ impl Settlement {
         fee.processing_fee.saturating_sub(processing)
     }
 
-    fn shortfall(&self, balance: Credits, budget: Credits) -> Option<ConsensusError> {
-        if self.balance < balance {
+    fn shortfall(&mut self, balance: Credits, budget: Credits) -> Option<ConsensusError> {
+        if let Some(required) = &mut self.admission_requirement {
+            *required = (*required).max(balance);
+        } else if self.balance < balance {
             return Some(
                 IdentityInsufficientBalanceError::new(self.signer, self.balance, balance).into(),
             );
@@ -169,7 +187,7 @@ impl Settlement {
 
     /// The key must cover known charges and the bid. Only metered processing
     /// itself may overrun a budget. The nonce estimate belongs to refusal alone.
-    fn refusal_condition(&self, next: Credits, rewind: Credits) -> Option<ConsensusError> {
+    fn refusal_condition(&mut self, next: Credits, rewind: Credits) -> Option<ConsensusError> {
         let processing = self
             .overhead
             .processing_fee
@@ -218,7 +236,7 @@ impl Settlement {
         Ok(error)
     }
 
-    fn success_condition(&self) -> Option<ConsensusError> {
+    fn success_condition(&mut self) -> Option<ConsensusError> {
         let signer = self.payers.get(&self.signer);
         let bid = self.bid(
             self.estimated
@@ -239,26 +257,37 @@ impl Settlement {
         self.shortfall(balance, budget)
     }
 
-    pub fn apply<C: CoreRPCLike>(
+    fn reserve<'a, C: CoreRPCLike>(
         &mut self,
         platform: &Platform<C>,
-        mut event: ExecutionEvent,
-        trial: &mut Trial,
+        mut event: ExecutionEvent<'a>,
+        tx: TransactionArg,
         block_info: &BlockInfo,
         platform_version: &PlatformVersion,
-    ) -> Result<Option<ConsensusError>, Error> {
+    ) -> Result<ConsensusValidationResult<ReservedItem<'a>>, Error> {
         if let ExecutionEvent::Paid {
             user_fee_increase, ..
         } = &mut event
         {
             *user_fee_increase = 0;
         }
-        let validation =
-            platform.estimate_batch_item(&event, block_info, Some(trial.tx), platform_version)?;
-        if let Some(error) = validation.errors.first() {
-            return Ok(Some(error.clone()));
+        let validation = platform.estimate_batch_item(&event, block_info, tx, platform_version)?;
+        let (fees, errors) = validation.into_data_and_errors()?;
+        // An individually unaffordable metered estimate still contributes
+        // to the full admission requirement. A refusal before estimation
+        // (principal or action fees) has no usable estimate.
+        if !errors.is_empty()
+            && !(self.admission_requirement.is_some()
+                && matches!(
+                    errors.as_slice(),
+                    [ConsensusError::StateError(
+                        StateError::IdentityInsufficientBalanceError(_)
+                    )]
+                )
+                && fees.estimated_fee_result.total_base_fee() != 0)
+        {
+            return Ok(ConsensusValidationResult::new_with_errors(errors));
         }
-        let fees = validation.into_data()?;
         let ExecutionEvent::Paid {
             mut operations,
             execution_operations,
@@ -321,9 +350,65 @@ impl Settlement {
             .success_condition()
             .or_else(|| self.refusal_condition(raw, platform_version.fee_version.batch_rewind_fee))
         {
+            return Ok(ConsensusValidationResult::new_with_error(error));
+        }
+        Ok(ConsensusValidationResult::new_with_data(ReservedItem {
+            operations,
+            execution_operations,
+            payer,
+            fixed,
+        }))
+    }
+
+    pub(crate) fn admit<C: CoreRPCLike>(
+        &mut self,
+        platform: &Platform<C>,
+        event: ExecutionEvent,
+        block_info: &BlockInfo,
+        platform_version: &PlatformVersion,
+    ) -> Result<Option<ConsensusError>, Error> {
+        let validation = self.reserve(platform, event, None, block_info, platform_version)?;
+        // Admission has only the estimates of the prefix, including all
+        // validation reservations. A block uses measured processing instead.
+        self.measured = self.estimated;
+        Ok(validation.errors.into_iter().next())
+    }
+
+    pub(crate) fn admission_shortfall(&self) -> Option<ConsensusError> {
+        let required = self.admission_requirement?;
+        (required > self.balance).then(|| {
+            IdentityInsufficientBalanceError::new(self.signer, self.balance, required).into()
+        })
+    }
+
+    pub(super) fn apply<C: CoreRPCLike>(
+        &mut self,
+        platform: &Platform<C>,
+        event: ExecutionEvent,
+        trial: &mut Trial,
+        block_info: &BlockInfo,
+        platform_version: &PlatformVersion,
+    ) -> Result<Option<ConsensusError>, Error> {
+        let validation = self.reserve(
+            platform,
+            event,
+            Some(trial.tx),
+            block_info,
+            platform_version,
+        )?;
+        if let Some(error) = validation.errors.into_iter().next() {
             return Ok(Some(error));
         }
-
+        let ReservedItem {
+            operations,
+            execution_operations,
+            payer,
+            fixed,
+        } = validation
+            .data
+            .ok_or(ExecutionError::CorruptedCodeExecution(
+                "missing reserved batch item",
+            ))?;
         trial.begin_writes()?;
         let mut gross = platform.drive.apply_drive_operations(
             operations,
@@ -355,20 +440,36 @@ impl Settlement {
         Ok(None)
     }
 
-    pub fn success<C: CoreRPCLike>(
+    pub(crate) fn estimate(&self) -> Result<FeeResult, Error> {
+        let mut estimate = self.overhead.clone();
+        let bid = self.bid(sum(self.estimated, self.overhead.processing_fee)?);
+        estimate.processing_fee = sum(estimate.processing_fee, bid)?;
+        if let Some(signer) = self.payers.get(&self.signer) {
+            estimate.checked_add_assign(signer.estimate.clone())?;
+        }
+        for id in &self.sponsor_order {
+            let sponsor = self
+                .payers
+                .get(id)
+                .ok_or(ExecutionError::CorruptedCodeExecution(
+                    "missing batch sponsor",
+                ))?;
+            estimate.checked_add_assign(sponsor.estimate.clone())?;
+        }
+        Ok(estimate)
+    }
+
+    pub(super) fn success<C: CoreRPCLike>(
         mut self,
         platform: &Platform<C>,
         trial: &Trial,
         block_info: &BlockInfo,
         platform_version: &PlatformVersion,
     ) -> Result<Outcome, Error> {
-        let mut estimate = self.overhead.clone();
+        let estimate = self.estimate()?;
         let all_sponsored = !self.payers.contains_key(&self.signer);
-        let estimated_bid = self.bid(sum(self.estimated, self.overhead.processing_fee)?);
         let measured_bid = self.bid(sum(self.measured, self.overhead.processing_fee)?);
-        estimate.processing_fee = sum(estimate.processing_fee, estimated_bid)?;
         let mut signer = self.payers.remove(&self.signer).unwrap_or_default();
-        estimate.checked_add_assign(signer.estimate)?;
         // The signer always reserves the envelope. Only a sole sponsor can
         // absorb the shared processing, never the archive fee or the bid.
         let signer_processing = match self.sponsor_order.as_slice() {
@@ -403,7 +504,6 @@ impl Settlement {
                 .ok_or(ExecutionError::CorruptedCodeExecution(
                     "missing batch sponsor",
                 ))?;
-            estimate.checked_add_assign(payer.estimate)?;
             sponsors.push((id, payer.gross));
         }
         signer.gross.checked_add_assign(charged_overhead)?;
@@ -428,7 +528,7 @@ impl Settlement {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn refuse<C: CoreRPCLike>(
+    pub(super) fn refuse<C: CoreRPCLike>(
         self,
         platform: &Platform<C>,
         item: StateTransitionExecutionContext,
