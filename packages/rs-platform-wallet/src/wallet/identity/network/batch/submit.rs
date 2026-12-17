@@ -19,10 +19,12 @@ use dpp::identity::{IdentityPublicKey, Purpose, SecurityLevel};
 use dpp::prelude::Identifier;
 use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
 use dpp::state_transition::batch_transition::token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods;
+use dpp::state_transition::StateTransition;
 use tracing::warn;
 
 use super::super::document::SignerRef;
 use super::super::key_selection::{batch_signing_key, SigningScope, WALLET_SIGNING_KEY_TYPES};
+use super::attached::replaced_store_error;
 use super::pending::{is_pool_deposit, PendingBatch, PendingBatchState, PendingBatchStore};
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::network::IdentityWallet;
@@ -227,6 +229,11 @@ impl IdentityWallet {
             )
             .into());
         }
+        // A store the wallet's batches moved away from keeps no new one: refused before
+        // anything is signed.
+        if self.attached_batch_store.is_replaced(store) {
+            return Err(replaced_store_error().into());
+        }
         // A batch kept before a restart still holds its nonces: none is handed out again.
         self.restore_pending_batch_nonces(identity_id, store)
             .await?;
@@ -269,7 +276,7 @@ impl IdentityWallet {
             .iter()
             .map(|attempt| attempt.transition())
             .collect();
-        if let Err(error) = store.store_signed_batch(&record, &signed).await {
+        if let Err(error) = self.write_record(store, &record, Some(&signed)).await {
             return Err(WalletBatchError::NotStored {
                 error,
                 intent: Box::new(record),
@@ -430,6 +437,23 @@ impl IdentityWallet {
         Ok(batch)
     }
 
+    /// Write `record` into `store`, with the signed `transitions` it gained when there are
+    /// any. An unresolved record is written under the shared side of the gate a replacement
+    /// of the wallet's store holds exclusively, and is refused in a store a replacement moved
+    /// this wallet's batches away from, where nothing reads it after a restart.
+    async fn write_record(
+        &self,
+        store: &dyn PendingBatchStore,
+        record: &PendingBatch,
+        transitions: Option<&[&StateTransition]>,
+    ) -> Result<(), PlatformWalletError> {
+        let _admitted = self.attached_batch_store.admit(store, record).await?;
+        match transitions {
+            Some(transitions) => store.store_signed_batch(record, transitions).await,
+            None => store.store_pending_batch(record).await,
+        }
+    }
+
     pub(super) async fn select_batch_signing_key<S>(
         &self,
         identity_id: &Identifier,
@@ -500,11 +524,12 @@ impl WalletBatch<'_> {
         self.keep_unlinked_attempts().await?;
         let mut not_stored = None;
         let Self {
+            wallet,
             intent,
             record,
             store,
-            ..
         } = self;
+        let (wallet, store) = (*wallet, *store);
         let submitted = intent
             .submit_with_before_fallback_send(
                 &SignerRef(signer),
@@ -519,7 +544,11 @@ impl WalletBatch<'_> {
                     let not_stored = &mut not_stored;
                     async move {
                         let kept = match linking {
-                            Ok(_) => store.store_signed_batch(&linked, &[&transition]).await,
+                            Ok(_) => {
+                                wallet
+                                    .write_record(store, &linked, Some(&[&transition]))
+                                    .await
+                            }
                             Err(error) => Err(error),
                         };
                         match kept {
@@ -607,7 +636,9 @@ impl WalletBatch<'_> {
         nullifier: [u8; 32],
     ) -> Result<(), PlatformWalletError> {
         self.record.record_note_spent_elsewhere(nullifier);
-        self.store.store_pending_batch(&self.record).await
+        self.wallet
+            .write_record(self.store, &self.record, None)
+            .await
     }
 
     /// Link and keep the attempts the intent signed that the record does not hold yet: a
@@ -627,7 +658,11 @@ impl WalletBatch<'_> {
             .iter()
             .map(|attempt| attempt.transition())
             .collect();
-        if let Err(error) = self.store.store_signed_batch(&linked, &unlinked).await {
+        if let Err(error) = self
+            .wallet
+            .write_record(self.store, &linked, Some(&unlinked))
+            .await
+        {
             return Err(WalletBatchError::NotStored {
                 error,
                 intent: Box::new(linked),
@@ -666,9 +701,15 @@ impl WalletBatch<'_> {
                 self.record.identity_id,
                 self.record.nonces.iter().map(|range| range.contract_id),
             );
-            return self.store.store_pending_batch(&self.record).await;
+            return self
+                .wallet
+                .write_record(self.store, &self.record, None)
+                .await;
         }
-        let kept = self.store.store_pending_batch(&self.record).await;
+        let kept = self
+            .wallet
+            .write_record(self.store, &self.record, None)
+            .await;
         reconciled.map_err(wallet_error)?;
         kept
     }

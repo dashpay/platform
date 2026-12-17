@@ -1,11 +1,13 @@
 //! Atomic batches of several document and token items, signed by one identity.
 
+mod attached;
 mod nonce_source;
 mod pending;
 mod submit;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use attached::AttachedBatchStore;
 pub(crate) use nonce_source::StoreBatchNonces;
 #[cfg(feature = "shielded")]
 pub(crate) use pending::is_pool_deposit;

@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::ops::{Deref, DerefMut};
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 
 use dashcore::{OutPoint, Txid};
 use dpp::prelude::CoreBlockHeight;
@@ -513,13 +513,7 @@ impl PlatformWallet {
     /// wallet has nowhere to keep a batch across a restart and signs none
     /// ([`PlatformWalletError::PendingBatchStoreUnavailable`]).
     pub fn pending_batch_store(&self) -> Result<Arc<dyn PendingBatchStore>, PlatformWalletError> {
-        if let Some(store) = self
-            .identity
-            .attached_batch_store
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-        {
+        if let Some(store) = self.identity.attached_batch_store.get() {
             return Ok(store);
         }
         #[cfg(feature = "shielded")]
@@ -537,7 +531,15 @@ impl PlatformWallet {
     /// `store` already keeps and pins their nonces before this returns, and from then on
     /// before every identity-contract nonce it hands out until a read succeeds. A store that
     /// does not outlive the process is refused, and so is one that cannot be read: then it is
-    /// not attached, and the SDK keeps reading it before each nonce until it can.
+    /// not attached, and the SDK keeps reading it before each nonce until it can; once the
+    /// store is closed unread, every such nonce fails. Attaching the attached store again
+    /// changes nothing.
+    ///
+    /// The store the wallet keeps its batches in now is replaced only while it keeps no
+    /// unresolved batch of this wallet: after a restart nothing would read one there, and its
+    /// nonces could be handed out again. Otherwise this is refused and the store stays; once
+    /// its batches are resolved ([`IdentityWallet::resolve_pending_batch`]) it can be replaced.
+    /// No batch of this wallet is kept in the replaced store from then on.
     pub async fn set_pending_batch_store(
         &self,
         store: Arc<dyn PendingBatchStore>,
@@ -547,17 +549,38 @@ impl PlatformWallet {
                 "a pending-batch store attached to a wallet must outlive the process".into(),
             ));
         }
+        let attached = &self.identity.attached_batch_store;
+        let _replacing = attached.replacing().await;
+        if attached
+            .get()
+            .is_some_and(|current| Arc::ptr_eq(&current, &store))
+        {
+            return Ok(());
+        }
+        let previous = self.pending_batch_store().ok();
+        if let Some(previous) = previous
+            .as_ref()
+            .filter(|previous| !Arc::ptr_eq(previous, &store))
+        {
+            let held = previous.unresolved_batches().await?;
+            if held
+                .iter()
+                .any(|batch| batch.wallet_id == self.wallet_id && !batch.is_resolved())
+            {
+                return Err(PlatformWalletError::InvalidParameter(
+                    "the wallet's pending-batch store still keeps unresolved batches of the \
+                     wallet; it is replaced only once they are resolved"
+                        .into(),
+                ));
+            }
+        }
         self.sdk
             .register_persisted_batch_source(Arc::new(StoreBatchNonces::of(&store)));
         self.sdk
             .restore_persisted_batch_nonces()
             .await
             .map_err(PlatformWalletError::Sdk)?;
-        *self
-            .identity
-            .attached_batch_store
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(store);
+        attached.attach(store, previous.as_ref());
         Ok(())
     }
 

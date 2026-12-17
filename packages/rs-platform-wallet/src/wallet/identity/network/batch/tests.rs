@@ -1537,6 +1537,137 @@ async fn should_hand_out_no_nonce_once_a_store_closed_unread() {
 }
 
 #[tokio::test]
+async fn should_keep_a_store_with_an_unresolved_batch_attached() {
+    let sdk = batch_sdk(0).await;
+    let wallet = wallet_on(&sdk).await;
+    let first = Arc::new(DurableStore::default());
+    wallet.set_pending_batch_store(first.clone()).await.unwrap();
+    let kept = wallet
+        .identity()
+        .prepare_batch(
+            &OWNER,
+            two_mints(),
+            &TestSigner,
+            Default::default(),
+            &*first,
+        )
+        .await
+        .unwrap()
+        .into_record();
+
+    // A replacement would leave the batch in a store nothing reads after a restart.
+    let second: Arc<dyn PendingBatchStore> = Arc::new(DurableStore::default());
+    assert!(wallet
+        .set_pending_batch_store(Arc::clone(&second))
+        .await
+        .is_err());
+    let attached: Arc<dyn PendingBatchStore> = first.clone();
+    assert!(Arc::ptr_eq(
+        &wallet.pending_batch_store().unwrap(),
+        &attached
+    ));
+
+    // Once the batch is resolved and leaves the store, the replacement is taken. The store it
+    // replaced was read, so closing it stops no nonce.
+    let mut resolved = kept;
+    resolved.record_first_nonce_consumed();
+    first.store_pending_batch(&resolved).await.unwrap();
+    wallet
+        .set_pending_batch_store(Arc::clone(&second))
+        .await
+        .unwrap();
+    assert!(Arc::ptr_eq(&wallet.pending_batch_store().unwrap(), &second));
+    let closed = Arc::downgrade(&first);
+    drop((first, attached));
+    assert!(
+        closed.upgrade().is_none(),
+        "nothing holds the replaced store open"
+    );
+    assert_eq!(
+        next_singleton_nonce(&sdk).await,
+        3,
+        "the batch's nonces stay pinned"
+    );
+}
+
+/// Signs as [`TestSigner`], and before its first signature attaches `replacement` to `wallet`:
+/// a replacement made while a batch prepared with the store it replaces is signed.
+struct ReplacingSigner<'w> {
+    wallet: &'w PlatformWallet,
+    replacement: Mutex<Option<Arc<dyn PendingBatchStore>>>,
+}
+
+impl std::fmt::Debug for ReplacingSigner<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReplacingSigner").finish_non_exhaustive()
+    }
+}
+
+#[async_trait]
+impl Signer<IdentityPublicKey> for ReplacingSigner<'_> {
+    async fn sign(
+        &self,
+        key: &IdentityPublicKey,
+        data: &[u8],
+    ) -> Result<BinaryData, ProtocolError> {
+        let replacement = self.replacement.lock().unwrap().take();
+        if let Some(store) = replacement {
+            self.wallet.set_pending_batch_store(store).await.unwrap();
+        }
+        TestSigner.sign(key, data).await
+    }
+    async fn sign_create_witness(
+        &self,
+        key: &IdentityPublicKey,
+        data: &[u8],
+    ) -> Result<AddressWitness, ProtocolError> {
+        TestSigner.sign_create_witness(key, data).await
+    }
+    fn can_sign_with(&self, key: &IdentityPublicKey) -> bool {
+        TestSigner.can_sign_with(key)
+    }
+}
+
+#[tokio::test]
+async fn should_keep_no_new_batch_in_a_store_replaced_while_it_was_signed() {
+    let sdk = batch_sdk(0).await;
+    let wallet = wallet_on(&sdk).await;
+    let first = Arc::new(DurableStore::default());
+    wallet.set_pending_batch_store(first.clone()).await.unwrap();
+    let store = wallet.pending_batch_store().unwrap();
+    let second: Arc<dyn PendingBatchStore> = Arc::new(DurableStore::default());
+    let signer = ReplacingSigner {
+        wallet: &wallet,
+        replacement: Mutex::new(Some(Arc::clone(&second))),
+    };
+    let error = wallet
+        .identity()
+        .prepare_batch(&OWNER, two_mints(), &signer, Default::default(), &*store)
+        .await
+        .err()
+        .expect("the replaced store keeps no new batch");
+    assert!(matches!(error, WalletBatchError::NotStored { .. }));
+    assert!(first.unresolved_batches().await.unwrap().is_empty());
+    assert!(Arc::ptr_eq(&wallet.pending_batch_store().unwrap(), &second));
+
+    // Prepared with that store again, a batch is refused before anything is signed.
+    let error = wallet
+        .identity()
+        .prepare_batch(
+            &OWNER,
+            two_mints(),
+            &TestSigner,
+            Default::default(),
+            &*store,
+        )
+        .await
+        .err()
+        .expect("the replaced store keeps no new batch");
+    assert!(error.signed_intent().is_none());
+    assert!(first.unresolved_batches().await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn should_keep_a_stored_batch_until_its_nonces_are_settled() {
     let store = InMemoryPendingBatchStore::default();
     let sdk = batch_sdk(0).await;

@@ -14,7 +14,7 @@ mod balance;
 mod batch;
 #[cfg(feature = "shielded")]
 pub(crate) use batch::is_pool_deposit;
-pub(crate) use batch::StoreBatchNonces;
+pub(crate) use batch::{AttachedBatchStore, StoreBatchNonces};
 pub use batch::{
     BatchSubmitOptions, InMemoryPendingBatchStore, PendingBatch, PendingBatchAttempt,
     PendingBatchState, PendingBatchStore, ReservedNonces, SplitBatchRelay, WalletBatch,

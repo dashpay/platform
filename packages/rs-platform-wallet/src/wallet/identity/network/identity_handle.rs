@@ -682,7 +682,7 @@ pub struct IdentityWallet<B: TransactionBroadcaster + ?Sized = SpvBroadcaster> {
     /// The durable store a caller attached for the batches this wallet signs
     /// (`PlatformWallet::set_pending_batch_store`), preferred to the shielded store. Every
     /// cloned handle shares it.
-    pub(crate) attached_batch_store: Arc<StdMutex<Option<Arc<dyn super::PendingBatchStore>>>>,
+    pub(crate) attached_batch_store: Arc<super::AttachedBatchStore>,
     #[cfg(feature = "shielded")]
     pub(crate) contact_shielded_addresses: crate::wallet::shielded::ContactShieldedAddresses,
 }
