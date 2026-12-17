@@ -630,12 +630,16 @@ impl WalletBatch<'_> {
 
     /// Record that a note of the batch's bundle was proved spent by another transaction.
     /// The batch stays unresolved, with every attempt and nonce: it can still be included as
-    /// a paid refusal.
+    /// a paid refusal. A batch already resolved keeps its stored record as it is: that record
+    /// leaves the store only once its nonces are settled, and until then it still holds them.
     pub async fn record_note_spent_elsewhere(
         &mut self,
         nullifier: [u8; 32],
     ) -> Result<(), PlatformWalletError> {
         self.record.record_note_spent_elsewhere(nullifier);
+        if self.record.is_resolved() {
+            return Ok(());
+        }
         self.wallet
             .write_record(self.store, &self.record, None)
             .await

@@ -851,6 +851,48 @@ async fn should_keep_a_batch_unresolved_when_only_its_bundles_note_is_spent() {
 }
 
 #[tokio::test]
+async fn should_keep_the_stored_record_of_an_inclusion_whose_nonces_are_not_settled() {
+    let sdk = batch_sdk(0).await;
+    let wallet = wallet_on(&sdk).await;
+    let store = InMemoryPendingBatchStore::default();
+    let [legacy] = attempts_of(two_mints(), 0, None).await.try_into().unwrap();
+    Answers::new()
+        .accept(&legacy)
+        .wait(&legacy, refusal(&legacy, true))
+        .load(&sdk);
+    let identity = wallet.identity();
+    let mut batch = identity
+        .prepare_batch(&OWNER, two_mints(), &TestSigner, Default::default(), &store)
+        .await
+        .unwrap();
+    batch.submit(&TestSigner, None, None).await.unwrap();
+    // The paid refusal is proved but the nonce window cannot be read: the batch is resolved,
+    // its nonces are not settled, and the store keeps its record.
+    let mut network = sdk.clone();
+    network
+        .mock()
+        .remove_fetch_expectation::<IdentityContractNonceFetcher, _>((OWNER, CONTRACT))
+        .await;
+    assert!(matches!(batch.wait().await, Err(BatchError::Refused(_))));
+    assert!(batch.record().is_resolved());
+    let wallet_id = batch.record().wallet_id;
+    assert_eq!(
+        store.pending_batches(wallet_id, OWNER).await.unwrap().len(),
+        1
+    );
+
+    // A note of the bundle proved spent then leaves that record where it is.
+    batch
+        .record_note_spent_elsewhere(SPENT_NULLIFIER)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.pending_batches(wallet_id, OWNER).await.unwrap().len(),
+        1
+    );
+}
+
+#[tokio::test]
 async fn should_refuse_fewer_than_two_items_before_anything_is_signed() {
     let sdk = SdkBuilder::new_mock()
         .with_version(batch_version())
