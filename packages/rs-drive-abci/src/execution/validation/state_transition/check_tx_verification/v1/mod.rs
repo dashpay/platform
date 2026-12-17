@@ -33,7 +33,8 @@ impl IdentitySignatureAuthorization for AdmittedLegacySignature {
     }
 }
 
-pub(super) fn legacy_event<'a, C: CoreRPCLike>(
+#[inline(always)]
+pub(super) fn state_transition_to_execution_event_for_check_tx_v1<'a, C: CoreRPCLike>(
     platform: &'a PlatformRef<C>,
     transition: &StateTransition,
     archive_bytes: ArchiveBytes,

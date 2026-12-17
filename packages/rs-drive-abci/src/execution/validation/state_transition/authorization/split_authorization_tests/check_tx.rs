@@ -8,9 +8,12 @@ use crate::execution::check_tx::CheckTxLevel::{self, FirstTimeCheck, Recheck};
 use crate::execution::validation::state_transition::processor::v1::address_witness_and_proof_tests::{
     transfer as address_transfer, with_tampered_witness, Addresses,
 };
+use crate::execution::validation::state_transition::processor::v1::tests::address_funding;
 use crate::execution::validation::state_transition::test_helpers::{
     insert_nullifier_into_state, test_orchard_recipient, TestOrchardProver,
 };
+use crate::execution::validation::state_transition::shielded_common::SignedBundles;
+use crate::platform_types::check_tx_proof_verifier::IdentityProofVerification;
 use dpp::address_funds::P2pqkhWitnessForm;
 use dpp::consensus::codes::ErrorWithCode;
 use dpp::serialization::PlatformSerializable;
@@ -84,10 +87,6 @@ async fn should_retry_the_same_pair_after_activation_and_pause() {
         unpaid(check(&p, &split, FirstTimeCheck, version));
         assert_eq!(check(&p, &legacy, FirstTimeCheck, version).code, 0);
     }
-    assert!(p
-        .check_tx_proof_verifier
-        .admitted_keys(split.id(), VERSION.protocol_version)
-        .is_none());
     let enabled = VERSION.consensus.max_witness_bytes;
     for max_witness_bytes in [0, enabled, 0, enabled] {
         let tx = p.drive.grove.start_transaction();
@@ -111,6 +110,7 @@ async fn should_retry_the_same_pair_after_activation_and_pause() {
         for level in [FirstTimeCheck, Recheck] {
             let result = check(&p, &split, level, VERSION);
             if max_witness_bytes == 0 {
+                assert_eq!(result.code, 10006);
                 unpaid(result);
                 assert_eq!(
                     p.check_tx_proof_verifier
@@ -227,11 +227,62 @@ async fn should_verify_again_if_the_material_at_the_same_key_id_changes() {
     let (other, _) = identity_with_keys(91, KeyType::ECDSA_SECP256K1);
     let different = other.get_public_key_by_id(key_id).unwrap();
     let before = IDENTITY_CHECKS.with(|checks| checks.get());
-    let checked = CheckTxAuthorization::new(&split, admitted, VERSION)
+    let checked = CheckTxAuthorization::new(&split, admitted, Recheck, VERSION)
         .authorize_identity_signature(input(&split).state_transition(), different, VERSION)
         .unwrap();
     assert!(!checked.is_valid());
     assert_eq!(IDENTITY_CHECKS.with(|checks| checks.get()), before + 1);
+}
+
+#[tokio::test]
+async fn should_recheck_evicted_shield_and_release_its_reservation_on_internal_error() {
+    let mut p = platform();
+    let owner = sender(&mut p, 921, dash_to_credits!(5.0));
+    let raw = build_split_shield_from_identity_transition(
+        &owner.identity,
+        &test_orchard_recipient(),
+        dash_to_credits!(0.01),
+        1,
+        &owner.signer,
+        Some(&owner.transfer_key),
+        0,
+        &TestOrchardProver,
+        [0; 36],
+        None,
+        VERSION,
+    )
+    .await
+    .unwrap();
+    assert_eq!(check(&p, &raw, FirstTimeCheck, VERSION).code, 0);
+    let verifier = &p.check_tx_proof_verifier;
+    let key = owner.identity.id().to_buffer();
+    let version = VERSION.protocol_version;
+    let reservation = || verifier.try_acquire_identity_nonce(key, None, 1, raw.id(), 1, version);
+    assert!(matches!(
+        reservation(),
+        Ok(IdentityProofVerification::Cached)
+    ));
+    verifier.evict_split_admission(raw.id(), version);
+    verifier.release_split(key, 1, raw.id(), version);
+    let before = SignedBundles::verification_counts();
+    let identity_checks = IDENTITY_CHECKS.get();
+    assert_eq!(check(&p, &raw, Recheck, VERSION).code, 0);
+    assert_eq!(IDENTITY_CHECKS.get(), identity_checks + 1);
+    assert!(matches!(
+        reservation(),
+        Ok(IdentityProofVerification::Cached)
+    ));
+    assert_eq!(SignedBundles::verification_counts(), before);
+
+    let tx = p.drive.grove.start_transaction();
+    p.store_consensus_params(&ConsensusParams::default(), &tx, VERSION)
+        .unwrap();
+    p.drive.grove.commit_transaction(tx).value.unwrap();
+    assert_eq!(check(&p, &raw, Recheck, VERSION).code, 13);
+    assert!(matches!(
+        reservation(),
+        Ok(IdentityProofVerification::Required(_))
+    ));
 }
 
 #[tokio::test]
@@ -254,10 +305,6 @@ async fn should_not_reserve_the_honest_nonce_for_a_mutated_bundle_signature() {
     .await
     .unwrap();
     unpaid(check(&p, &honest, FirstTimeCheck, &TEST_PLATFORM_V7));
-    assert!(p
-        .check_tx_proof_verifier
-        .admitted_keys(honest.id(), VERSION.protocol_version)
-        .is_none());
     let mut copy = honest.clone();
     let witness = copy.witness.as_mut().unwrap();
     *witness.last_mut().unwrap() ^= 1;
@@ -280,6 +327,10 @@ async fn should_not_reserve_the_honest_nonce_for_a_mutated_bundle_signature() {
     assert_eq!(refusal.code, 40902);
     unpaid(refusal);
     unpaid(check(&p, &copy, FirstTimeCheck, VERSION));
+    assert!(p
+        .check_tx_proof_verifier
+        .admitted_keys(copy.id(), VERSION.protocol_version)
+        .is_none());
     assert_eq!(check(&p, &honest, FirstTimeCheck, VERSION).code, 0);
     let occupied = p.check_tx_proof_verifier.try_acquire(usize::MAX).unwrap();
     for level in [Recheck, FirstTimeCheck] {
@@ -354,19 +405,45 @@ async fn should_check_address_witnesses_and_recheck_the_input_after_a_spend() {
 }
 
 #[tokio::test]
+async fn should_recheck_top_up_and_address_funding_without_the_instant_lock_quorum() {
+    let mut p = platform();
+    let owner = sender(&mut p, 922, dash_to_credits!(1.0));
+    for transition in [
+        sign_lock(top_up(&owner.identity, 923), 923),
+        sign_lock(address_funding(924).await, 924),
+    ] {
+        let raw = RawStateTransition::split(&transition, None, VERSION).unwrap();
+        p.config
+            .testing_configs
+            .disable_instant_lock_signature_verification = true;
+        assert_eq!(check(&p, &raw, FirstTimeCheck, VERSION).code, 0);
+        p.check_tx_proof_verifier
+            .evict_split_admission(raw.id(), VERSION.protocol_version);
+        // The fixture has no recent signing quorum. Only a fresh admission needs it.
+        p.config
+            .testing_configs
+            .disable_instant_lock_signature_verification = false;
+        let rechecked = check(&p, &raw, Recheck, VERSION);
+        assert_eq!(rechecked.code, 0);
+        assert_eq!(rechecked.gas_wanted, 0);
+        unpaid(check(&p, &raw, FirstTimeCheck, VERSION));
+    }
+}
+
+#[tokio::test]
 async fn should_recheck_asset_lock_consumption_and_refuse_bad_possession_proofs() {
     let p = platform();
     let st = create(902, KeyType::ML_DSA_65).await;
     let bad = RawStateTransition::split(&with_tampered_proof(st.clone()), None, VERSION).unwrap();
-    unpaid(check(&p, &bad, FirstTimeCheck, VERSION));
+    for level in [FirstTimeCheck, Recheck] {
+        unpaid(check(&p, &bad, level, VERSION));
+    }
     let mut invalid = st.clone();
     invalid.set_signature(vec![0; 65].into());
-    unpaid(check(
-        &p,
-        &RawStateTransition::split(&invalid, None, VERSION).unwrap(),
-        FirstTimeCheck,
-        VERSION,
-    ));
+    let invalid = RawStateTransition::split(&invalid, None, VERSION).unwrap();
+    for level in [FirstTimeCheck, Recheck] {
+        unpaid(check(&p, &invalid, level, VERSION));
+    }
     let raw = RawStateTransition::split(&st, None, VERSION).unwrap();
     assert_eq!(check(&p, &raw, FirstTimeCheck, VERSION).code, 0);
     assert_eq!(check(&p, &raw, Recheck, VERSION).code, 0);

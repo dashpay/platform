@@ -72,33 +72,6 @@ impl<C: CoreRPCLike> Platform<C> {
                 SerializedObjectParsingError::new("missing split witness".into()).into(),
             );
         };
-        let height = platform
-            .state
-            .last_committed_block_height()
-            .saturating_add(1);
-        let inactive = || {
-            UnsupportedFeatureError::new(
-                "split state transition".to_owned(),
-                platform_version.protocol_version,
-            )
-            .into()
-        };
-        if !platform.state.split_form_active_at_height(height)? {
-            return refuse(inactive());
-        }
-        let limit = match self.fetch_consensus_params(None, platform_version)? {
-            Some(params) => {
-                params
-                    .block
-                    .ok_or_else(|| {
-                        ExecutionError::CorruptedCachedState(
-                            "effective consensus parameters have no block group".into(),
-                        )
-                    })?
-                    .max_witness_bytes
-            }
-            None => platform_version.consensus.max_witness_bytes,
-        };
         // Never look up an admission by id before the decoder has matched the
         // sidecar to its commitment, even when Tenderdash marks this a recheck.
         let split = match raw.decode(None, platform_version) {
@@ -114,16 +87,20 @@ impl<C: CoreRPCLike> Platform<C> {
                 return refuse(SerializedObjectParsingError::new(error.to_string()).into())
             }
         };
-        let key = split
-            .transition
-            .shielded_proof_identity_nonce_admission_key();
-        let checked = if limit <= 0 {
-            refuse(inactive())?
-        } else {
-            self.check_split(&split, id, result, platform, platform_version)?
+        let checked = self.check_split(&split, id, result, level, platform, platform_version);
+        // Tenderdash retains a busy pair, but evicts a refusal or an internal error.
+        let evicted = match &checked {
+            Ok(validation) => !validation.is_valid(),
+            Err(error) => !matches!(
+                error,
+                Error::Execution(ExecutionError::CheckTxProofVerificationBusy)
+            ),
         };
-        if matches!(level, CheckTxLevel::Recheck) && !checked.is_valid() {
-            if let Some(key) = key {
+        if matches!(level, CheckTxLevel::Recheck) && evicted {
+            if let Some(key) = split
+                .transition
+                .shielded_proof_identity_nonce_admission_key()
+            {
                 self.check_tx_proof_verifier.release_split(
                     key.cache_key(),
                     key.nonce(),
@@ -132,7 +109,7 @@ impl<C: CoreRPCLike> Platform<C> {
                 );
             }
         }
-        Ok(checked)
+        checked
     }
 
     fn check_split(
@@ -140,9 +117,44 @@ impl<C: CoreRPCLike> Platform<C> {
         split: &SplitStateTransitionV0,
         id: [u8; 32],
         mut result: CheckTxResult,
+        level: CheckTxLevel,
         platform: &PlatformRef<C>,
         platform_version: &PlatformVersion,
     ) -> Result<ConsensusValidationResult<CheckTxResult>, Error> {
+        let height = platform
+            .state
+            .last_committed_block_height()
+            .saturating_add(1);
+        let inactive = || {
+            let error = UnsupportedFeatureError::new(
+                "split state transition".to_owned(),
+                platform_version.protocol_version,
+            )
+            .into();
+            Ok(ConsensusValidationResult::new_with_data_and_errors(
+                result.clone(),
+                vec![error],
+            ))
+        };
+        if !platform.state.split_form_active_at_height(height)? {
+            return inactive();
+        }
+        let limit = match self.fetch_consensus_params(None, platform_version)? {
+            Some(params) => {
+                params
+                    .block
+                    .ok_or_else(|| {
+                        ExecutionError::CorruptedCachedState(
+                            "effective consensus parameters have no block group".into(),
+                        )
+                    })?
+                    .max_witness_bytes
+            }
+            None => platform_version.consensus.max_witness_bytes,
+        };
+        if limit <= 0 {
+            return inactive();
+        }
         let input = match ExecutionInput::from_split_form(split, platform_version) {
             Ok(input) => input,
             Err(ProtocolError::ConsensusError(error)) => {
@@ -158,15 +170,26 @@ impl<C: CoreRPCLike> Platform<C> {
         let version = platform_version.protocol_version;
         let verifier = &self.check_tx_proof_verifier;
         let admitted = verifier.admitted_keys(id, version);
-        let auth = CheckTxAuthorization::new(split, admitted, platform_version);
-        let event = split_check_tx_event(platform, &input, &auth, platform_version)?;
+        let auth = CheckTxAuthorization::new(split, admitted, level, platform_version);
+        let event = split_check_tx_event(platform, &input, &auth, level, platform_version)?;
         if !event.is_valid() {
             return Ok(ConsensusValidationResult::new_with_data_and_errors(
                 result,
                 event.errors,
             ));
         }
-        let event = event.into_data()?;
+        let increase = st.user_fee_increase();
+        let accepted = |mut result: CheckTxResult| {
+            result.unique_identifiers = st.unique_identifiers();
+            result.priority = ((u64::from(increase) * PRIORITY_USER_FEE_INCREASE_PER_BYTE_SCALE)
+                / (split.transaction_len() as u64).max(1))
+            .min(u64::from(u32::MAX)) as u32;
+            ConsensusValidationResult::new_with_data(result)
+        };
+        let Some(event) = event.into_data()? else {
+            // Asset lock rechecks have no execution event or new fee estimate.
+            return Ok(accepted(result));
+        };
         let fees = self.validate_fees_of_event(
             &event.event,
             platform.state.last_block_info(),
@@ -199,13 +222,16 @@ impl<C: CoreRPCLike> Platform<C> {
             .iter()
             .any(|s| matches!(s, SlotDeclaration::ShieldedBundle { .. }))
         {
-            if pending.is_none() && admitted.is_none() {
+            if matches!(level, CheckTxLevel::FirstTimeCheck)
+                && pending.is_none()
+                && admitted.is_none()
+            {
                 return Err(ExecutionError::CorruptedCodeExecution(
                     "split bundle signatures were not checked",
                 )
                 .into());
             }
-            let proof = self.check_split_proofs(st, id, pending, platform_version)?;
+            let proof = self.check_split_proofs(st, id, pending, level, platform_version)?;
             if !proof.is_valid() {
                 return Ok(ConsensusValidationResult::new_with_data_and_errors(
                     result,
@@ -214,7 +240,6 @@ impl<C: CoreRPCLike> Platform<C> {
             }
         }
 
-        let increase = st.user_fee_increase();
         let mut reserved = FeeResult::default();
         ValidationOperation::add_many_to_fee_result(
             &event.reserved_bounds,
@@ -226,24 +251,27 @@ impl<C: CoreRPCLike> Platform<C> {
             .total_base_fee()
             .saturating_sub(reserved.total_base_fee());
         result.fee_result = Some(estimate);
-        result.unique_identifiers = st.unique_identifiers();
-        result.priority = ((u64::from(increase) * PRIORITY_USER_FEE_INCREASE_PER_BYTE_SCALE)
-            / (split.transaction_len() as u64).max(1))
-        .min(u64::from(u32::MAX)) as u32;
         verifier.admit_split(id, keys, version);
-        Ok(ConsensusValidationResult::new_with_data(result))
+        Ok(accepted(result))
     }
 
-    /// Only reached after every signature and every unpaid admission check.
+    /// First-time checks reach this point after all signatures and unpaid checks.
     /// The replay key comes from the same nonce domain as the legacy attempt.
     fn check_split_proofs(
         &self,
         st: &StateTransition,
         id: [u8; 32],
         pending: Option<SignedBundles>,
+        level: CheckTxLevel,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error> {
         let verifier = &self.check_tx_proof_verifier;
+        // A recheck renews a replay reservation even after local eviction.
+        // Only first-time checks spend proof capacity for a pool-paid bundle.
+        let pending = match level {
+            CheckTxLevel::FirstTimeCheck => pending,
+            CheckTxLevel::Recheck => None,
+        };
         let count = st.shielded_proof_action_count();
         let permit = if let Some(key) = st.shielded_proof_identity_nonce_admission_key() {
             let committed = match key {

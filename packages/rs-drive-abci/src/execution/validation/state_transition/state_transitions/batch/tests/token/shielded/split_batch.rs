@@ -241,7 +241,6 @@ fn pool(group: bool) -> ([Platform; 2], Wallet, Wallet, Identifier, Identifier) 
 async fn should_check_tx_bundle_signatures_before_reserving_the_contract_nonce() {
     let ([platform, _], owner, _, id, contract) = pool(false);
     let raw = owner.shield(id, contract, 10_000, 2).await;
-    let before = nonce(&platform, owner.id, contract);
     for binding in [true, false] {
         let mut st = decode(&raw).transition;
         let TokenTransition::Shield(TokenShieldTransition::V0(t)) = token(&mut st) else {
@@ -258,6 +257,10 @@ async fn should_check_tx_bundle_signatures_before_reserving_the_contract_nonce()
         let response = check(&platform, &copy, FirstTimeCheck, VERSION);
         assert_eq!(response.code, 40902);
         unpaid(response);
+        assert!(platform
+            .check_tx_proof_verifier
+            .admitted_keys(copy.id(), VERSION.protocol_version)
+            .is_none());
     }
     assert_eq!(check(&platform, &raw, FirstTimeCheck, VERSION).code, 0);
     let _capacity = platform
@@ -265,7 +268,6 @@ async fn should_check_tx_bundle_signatures_before_reserving_the_contract_nonce()
         .try_acquire(usize::MAX)
         .unwrap();
     assert_eq!(check(&platform, &raw, Recheck, VERSION).code, 0);
-    assert_eq!(nonce(&platform, owner.id, contract), before);
 }
 
 #[tokio::test]

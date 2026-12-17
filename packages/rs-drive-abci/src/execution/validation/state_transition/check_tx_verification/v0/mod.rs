@@ -1,6 +1,6 @@
 mod asset_lock_recheck;
 
-use asset_lock_recheck::recheck_asset_lock;
+pub(super) use asset_lock_recheck::recheck_asset_lock;
 use crate::execution::validation::state_transition::address_funding_from_asset_lock::StateTransitionStructureKnownInStateValidationForAddressFundingFromAssetLockTransition;
 use crate::error::Error;
 use dpp::fee::archive_fee::ArchiveBytes;
@@ -274,6 +274,8 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
     let mut state_transition_execution_context =
         StateTransitionExecutionContext::default_for_platform_version(platform_version)?;
     state_transition_execution_context.set_archive_bytes(archive_bytes);
+    // Generation 0 keeps the default context with only the archive byte counts
+    // and passes no preloaded signer, preserving its state reads and fees.
     legacy_event(
         platform,
         state_transition,
@@ -863,6 +865,7 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
             // without that, a transition signed with a key of a gated type would stay in every
             // mempool until a proposer tried it.
             let last_block_time_ms = platform.state.last_block_info().time_ms;
+            // Generation 0 always passes None and performs its original switch lookup.
             let switch_identity = if rechecked_identity.is_none() {
                 state_transition.emergency_switch_signing_identity_for_recheck(
                     platform.drive,
@@ -975,6 +978,7 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
                     }
                 }
 
+                // Generation 0 always passes None and still fetches the identity with its balance.
                 let maybe_identity = if rechecked_identity.is_some() {
                     rechecked_identity
                 } else if state_transition.uses_identity_in_state() {

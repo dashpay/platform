@@ -65,7 +65,7 @@ pub(in crate::execution) fn state_transition_to_execution_event_for_check_tx<'a,
             proof_verifier,
             platform_version,
         ),
-        1 => v1::legacy_event(
+        1 => v1::state_transition_to_execution_event_for_check_tx_v1(
             platform,
             state_transition,
             archive_bytes,

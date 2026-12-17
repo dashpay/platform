@@ -1,6 +1,8 @@
 use super::{get_verifying_key, reconstruct_bundle};
 use dpp::shielded::SerializedAction;
 use grovedb_commitment_tree::{Authorized, Bundle, DashMemo};
+#[cfg(test)]
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use thiserror::Error;
 
@@ -52,10 +54,23 @@ type OrchardBundle = Bundle<Authorized, i64, DashMemo>;
 /// key and wait until fee validation succeeds before doing any proof work.
 pub(crate) struct SignedBundles(Vec<OrchardBundle>);
 
+#[cfg(test)]
+thread_local! {
+    static SIGNATURE_CHECKS: Cell<usize> = const { Cell::new(0) };
+    static PROOF_CHECKS: Cell<usize> = const { Cell::new(0) };
+}
+
 impl SignedBundles {
+    #[cfg(test)]
+    pub(crate) fn verification_counts() -> (usize, usize) {
+        (SIGNATURE_CHECKS.get(), PROOF_CHECKS.get())
+    }
+
     pub(crate) fn verify_signatures(
         inputs: &[ShieldedBundleInput<'_>],
     ) -> Result<Self, ShieldedBundleVerificationFailure> {
+        #[cfg(test)]
+        SIGNATURE_CHECKS.set(SIGNATURE_CHECKS.get() + 1);
         if inputs.is_empty() {
             return Err(SignatureInvalid);
         }
@@ -67,6 +82,8 @@ impl SignedBundles {
     }
 
     pub(crate) fn verify_proofs(self) -> Result<(), ShieldedBundleVerificationFailure> {
+        #[cfg(test)]
+        PROOF_CHECKS.set(PROOF_CHECKS.get() + 1);
         self.verify_with(|bundle| bundle.verify_proof(get_verifying_key()).is_ok())
     }
 

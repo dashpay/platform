@@ -10,6 +10,7 @@ use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::validation::state_transition::processor::v1::{
     execute_state_transition, tests::{platform, state_at},
 };
+use crate::execution::validation::state_transition::shielded_common::SignedBundles;
 use crate::execution::validation::state_transition::shielded_common::ShieldedBundleVerificationFailure::{ProofInvalid, SignatureInvalid};
 use crate::execution::validation::state_transition::test_helpers::{
     create_output_address_for, get_proving_key, insert_anchor_into_state, insert_nullifier_into_state,
@@ -755,6 +756,19 @@ fn apply(
 }
 
 #[test]
+fn should_check_tx_recheck_evicted_pool_spend_without_proof_capacity() {
+    let platform = funded_platform(false);
+    assert_eq!(check(&platform, &TRANSFER, FirstTimeCheck, VERSION).code, 0);
+    let verifier = &platform.check_tx_proof_verifier;
+    verifier.evict_split_admission(TRANSFER.id(), VERSION.protocol_version);
+    let _capacity = verifier.try_acquire(usize::MAX).unwrap();
+    let before = SignedBundles::verification_counts();
+    assert!(before.0 > 0 && before.1 > 0);
+    assert_eq!(check(&platform, &TRANSFER, Recheck, VERSION).code, 0);
+    assert_eq!(SignedBundles::verification_counts(), before);
+}
+
+#[test]
 fn should_check_tx_standalone_bundles_once_and_still_refuse_consumed_nullifiers() {
     let empty = platform();
     let capacity = empty
@@ -768,12 +782,9 @@ fn should_check_tx_standalone_bundles_once_and_still_refuse_consumed_nullifiers(
         let platform = funded_platform(false);
         if raw == &CREATIONS.split[0] {
             let bad_pop = corrupt_creation(raw, change_recovery_header);
-            unpaid(check(
-                &platform,
-                &pair(&bad_pop.transition),
-                FirstTimeCheck,
-                VERSION,
-            ));
+            for level in [FirstTimeCheck, Recheck] {
+                unpaid(check(&platform, &pair(&bad_pop.transition), level, VERSION));
+            }
             let failed_proof = check(&platform, &CREATIONS.split[1], FirstTimeCheck, VERSION);
             assert_eq!(failed_proof.code, 40902);
             unpaid(failed_proof);

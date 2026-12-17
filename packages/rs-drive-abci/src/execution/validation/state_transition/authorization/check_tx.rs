@@ -2,13 +2,15 @@ use super::{
     AddressInputDeclaration, AddressWitnessAuthorization, AssetLockSignatureAuthorization,
     AssetLockTransitionRef, BatchBundleToCheck, BatchShieldedBundleAuthorization,
     IdentitySignatureAuthorization, ProofOfPossessionAuthorization, ShieldedBundleAuthorization,
-    SplitStateTransitionAuthorization, StateTransitionAuthorization,
+    SplitAuthorizationOutcome, SplitStateTransitionAuthorization, StateTransitionAuthorization,
 };
 use crate::error::Error;
+use crate::execution::check_tx::CheckTxLevel;
 use crate::execution::validation::state_transition::shielded_common::SignedBundles;
 use dpp::address_funds::{AddressPublicKey, PlatformAddress};
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::{IdentityPublicKey, KeyType};
+use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Getters;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::state_transition::split_form::SplitStateTransitionV0;
 use dpp::state_transition::StateTransition;
@@ -32,6 +34,7 @@ pub(crate) struct ResolvedKeys {
 pub(crate) struct CheckTxAuthorization<'a> {
     strict: SplitStateTransitionAuthorization<'a>,
     admitted: Option<ResolvedKeys>,
+    level: CheckTxLevel,
     resolved: Cell<ResolvedKeys>,
     pending: Cell<Option<SignedBundles>>,
 }
@@ -40,11 +43,13 @@ impl<'a> CheckTxAuthorization<'a> {
     pub(crate) fn new(
         split: &'a SplitStateTransitionV0,
         admitted: Option<ResolvedKeys>,
+        level: CheckTxLevel,
         platform_version: &'a PlatformVersion,
     ) -> Self {
         Self {
             strict: SplitStateTransitionAuthorization::new(split, platform_version),
             admitted,
+            level,
             resolved: Cell::default(),
             pending: Cell::default(),
         }
@@ -167,10 +172,24 @@ impl ShieldedBundleAuthorization for CheckTxAuthorization<'_> {
         transition: &StateTransition,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error> {
-        if self.admitted.is_none() {
-            match self.strict.signed_bundles(transition, platform_version)? {
-                Ok(bundles) => self.pending.set(Some(bundles)),
-                Err(failure) => return Ok(failure.validation_result()),
+        if self.admitted.is_some() {
+            return Ok(SimpleConsensusValidationResult::new());
+        }
+        match self.level {
+            CheckTxLevel::FirstTimeCheck => {
+                match self.strict.signed_bundles(transition, platform_version)? {
+                    Ok(bundles) => self.pending.set(Some(bundles)),
+                    Err(failure) => return Ok(failure.validation_result()),
+                }
+            }
+            CheckTxLevel::Recheck => {
+                // A pool-funded identity creation carries its key proofs alongside the bundle.
+                if let Some(key) = self.strict.invalid_possession() {
+                    return Ok(
+                        SplitAuthorizationOutcome::InvalidProofOfPossession(key.id())
+                            .validation_result(),
+                    );
+                }
             }
         }
         Ok(SimpleConsensusValidationResult::new())

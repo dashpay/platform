@@ -1,12 +1,18 @@
 use super::v0::{
-    next_block_info, reserve_unvalidated_state_work, validate_public_key_hashes_not_in_state_for_check_tx,
+    next_block_info, recheck_asset_lock, reserve_unvalidated_state_work,
+    validate_public_key_hashes_not_in_state_for_check_tx,
 };
 use super::CheckTxExecutionEvent;
 use crate::error::{execution::ExecutionError, Error};
+use crate::execution::check_tx::CheckTxLevel;
 use crate::execution::types::execution_event::ExecutionEvent;
-use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContextMethodsV0;
+use crate::execution::types::state_transition_execution_context::{
+    StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
+};
+use crate::execution::validation::state_transition::common::asset_lock::proof::verify_is_not_spent::AssetLockProofVerifyIsNotSpent;
+use crate::execution::validation::state_transition::shielded_common::validate_nullifiers;
 use crate::execution::validation::state_transition::authorization::{
-    ExecutionInput, StateTransitionAuthorization,
+    AssetLockTransitionRef, ExecutionInput, StateTransitionAuthorization,
 };
 use crate::execution::validation::state_transition::batch::{
     validate_batch_state, BatchTransitionCheckTxStateValidatingTransformer,
@@ -20,26 +26,140 @@ use crate::execution::validation::state_transition::processor::traits::shielded_
     validate_shielded_proof, ShieldedProofToCheck, StateTransitionHasShieldedProofValidationV0,
 };
 use crate::execution::validation::state_transition::processor::v1::{
-    transform_into_action, validate_advanced_structure, validate_advanced_structure_from_state, validate_before_proofs, PreExecution,
+    transform_into_action, validate_advanced_structure, validate_advanced_structure_from_state,
+    validate_before_proofs, PreExecution,
 };
 use crate::execution::validation::state_transition::state_transitions::data_contract_common::check_tx_schema_patterns::validate_contract_schema_patterns_for_check_tx;
 use crate::execution::validation::state_transition::ValidationMode;
 use crate::platform_types::platform::PlatformRef;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::CoreRPCLike;
-use dpp::prelude::ConsensusValidationResult;
+use dpp::asset_lock::reduced_asset_lock_value::AssetLockValueGettersV0;
+use dpp::dashcore::ScriptBuf;
+use dpp::identity::state_transition::OptionallyAssetLockProved;
+use dpp::prelude::{AssetLockProof, ConsensusValidationResult};
+use dpp::state_transition::address_funding_from_asset_lock_transition::accessors::AddressFundingFromAssetLockTransitionAccessorsV0;
+use dpp::state_transition::identity_create_transition::accessors::IdentityCreateTransitionAccessorsV0;
+use dpp::state_transition::shield_from_asset_lock_transition::accessors::ShieldFromAssetLockTransitionAccessorsV0;
 use dpp::state_transition::identity_update_transition::accessors::IdentityUpdateTransitionAccessorsV0;
 use dpp::state_transition::StateTransition;
+use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersion;
 
-/// Both admission levels read current state and estimate the fee. Only cryptographic
-/// verification is reusable, and only for the same pair and resolved keys.
+/// Recheck an admitted lock against Drive without fetching a chain transaction
+/// or verifying an instant lock against a different quorum set.
+fn recheck_split_asset_lock<C: CoreRPCLike>(
+    platform: &PlatformRef<C>,
+    input: &ExecutionInput,
+    proof: &AssetLockProof,
+    authorization: &dyn StateTransitionAuthorization,
+    context: &mut StateTransitionExecutionContext,
+    platform_version: &PlatformVersion,
+) -> Result<SimpleConsensusValidationResult, Error> {
+    let st = input.state_transition();
+    let (mut hasher, _) = input
+        .asset_lock_signing_message()?
+        .into_hasher_and_fee_length();
+    let minimum = st.required_asset_lock_balance_for_processing_start(platform_version)?;
+    let checked = proof.verify_is_not_spent_and_has_enough_balance(
+        platform,
+        &mut hasher,
+        minimum,
+        None,
+        platform_version,
+    )?;
+    if !checked.is_valid() {
+        return Ok(SimpleConsensusValidationResult::new_with_errors(
+            checked.errors,
+        ));
+    }
+    let stored = checked.data.as_ref();
+    if platform_version.dpp.methods.archive_fee.is_some() {
+        let result = recheck_asset_lock(
+            platform,
+            st,
+            proof,
+            stored,
+            minimum,
+            context,
+            platform_version,
+        )?;
+        if !result.is_valid() {
+            return Ok(result);
+        }
+    }
+
+    // A partially consumed lock has a state-resolved key. An instant proof
+    // carries its output. Only Core knows a fresh chain lock's immutable key.
+    let script = match (stored, proof) {
+        (Some(value), _) => Some(ScriptBuf(value.tx_out_script().clone())),
+        (None, AssetLockProof::Instant(instant)) => Some(
+            instant
+                .output()
+                .ok_or(ExecutionError::CorruptedCodeExecution(
+                    "instant lock without its output",
+                ))?
+                .script_pubkey
+                .clone(),
+        ),
+        (None, AssetLockProof::Chain(_)) => None,
+    };
+    if let Some(script) = script {
+        let hash = script.p2pkh_public_key_hash_bytes().ok_or_else(|| {
+            ExecutionError::CorruptedCachedState("expected a P2PKH asset lock output".into())
+        })?;
+        let executed = AssetLockTransitionRef::from_transition(st).ok_or(
+            ExecutionError::CorruptedCodeExecution("expected an asset lock transition on recheck"),
+        )?;
+        let result = authorization.authorize_asset_lock_signature(
+            executed,
+            hasher.hash_bytes().as_slice(),
+            hash,
+            platform_version,
+        )?;
+        if !result.is_valid() {
+            return Ok(result);
+        }
+    }
+    if let StateTransition::IdentityCreate(create) = st {
+        let result = authorization.authorize_proofs_of_possession(
+            create.public_keys(),
+            input.split_signed_part()?,
+            platform_version,
+        )?;
+        if !result.is_valid() {
+            return Ok(result);
+        }
+        return validate_public_key_hashes_not_in_state_for_check_tx(
+            create.public_keys(),
+            platform.drive,
+            platform_version,
+        );
+    }
+    if let StateTransition::ShieldFromAssetLock(shield) = st {
+        if let Some(refusal) = validate_nullifiers(
+            platform.drive,
+            &shield.nullifiers(),
+            None,
+            &mut vec![],
+            platform_version,
+        )? {
+            return Ok(SimpleConsensusValidationResult::new_with_errors(
+                refusal.errors,
+            ));
+        }
+    }
+    Ok(SimpleConsensusValidationResult::new())
+}
+
+/// Both levels read current state. An asset lock recheck needs no execution event.
 pub(in crate::execution) fn split_check_tx_event<'a, C: CoreRPCLike>(
     platform: &'a PlatformRef<C>,
     execution_input: &ExecutionInput,
     authorization: &dyn StateTransitionAuthorization,
+    level: CheckTxLevel,
     platform_version: &PlatformVersion,
-) -> Result<ConsensusValidationResult<CheckTxExecutionEvent<'a>>, Error> {
+) -> Result<ConsensusValidationResult<Option<CheckTxExecutionEvent<'a>>>, Error> {
     let st = execution_input.state_transition();
     let last = platform.state.last_block_info();
     let next = next_block_info(last);
@@ -59,6 +179,29 @@ pub(in crate::execution) fn split_check_tx_event<'a, C: CoreRPCLike>(
         remaining_address_balances,
         state_transition_execution_context: mut context,
     } = checked.into_data()?;
+    if matches!(level, CheckTxLevel::Recheck) {
+        // Address funding exposes its proof separately from the transition enum.
+        let proof = match st {
+            StateTransition::AddressFundingFromAssetLock(funding) => {
+                Some(funding.asset_lock_proof())
+            }
+            _ => st.optional_asset_lock_proof(),
+        };
+        if let Some(proof) = proof {
+            let result = recheck_split_asset_lock(
+                platform,
+                execution_input,
+                proof,
+                authorization,
+                &mut context,
+                platform_version,
+            )?;
+            return Ok(ConsensusValidationResult::new_with_data_and_errors(
+                None,
+                result.errors,
+            ));
+        }
+    }
     let identity = maybe_identity.as_ref();
     let result = validate_contract_schema_patterns_for_check_tx(st, platform_version)?;
     if !result.is_valid() {
@@ -231,10 +374,10 @@ pub(in crate::execution) fn split_check_tx_event<'a, C: CoreRPCLike>(
         context,
         platform_version,
     )?;
-    Ok(ConsensusValidationResult::new_with_data(
+    Ok(ConsensusValidationResult::new_with_data(Some(
         CheckTxExecutionEvent {
             event,
             reserved_bounds,
         },
-    ))
+    )))
 }

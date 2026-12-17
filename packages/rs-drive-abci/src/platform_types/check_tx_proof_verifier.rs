@@ -154,6 +154,17 @@ impl CheckTxProofVerifier {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn evict_split_admission(&self, id: [u8; 32], version: u32) {
+        assert!(self.admitted_keys(id, version).is_some());
+        for index in 0..self.identity_cache_limit {
+            let mut other = [0; 32];
+            other[..8].copy_from_slice(&(index as u64).to_le_bytes());
+            self.admit_split(other, ResolvedKeys::default(), version);
+        }
+        assert!(self.admitted_keys(id, version).is_none());
+    }
+
     pub(crate) fn admitted_keys(&self, id: [u8; 32], version: u32) -> Option<ResolvedKeys> {
         let cache = self
             .split_admissions
@@ -473,8 +484,11 @@ impl CheckTxProofVerifierPermit<'_> {
         self.split_verified = Some(Cell::new(false));
     }
 
-    /// Call only after Orchard verification succeeded. Dropping an unmarked
-    /// permit retains a failed attempt, never a successful cached result.
+    /// Mark a successful Orchard verification. A split admission hit already
+    /// passed first-time verification at this version. Tenderdash rechecks only
+    /// previously admitted pairs, even if the local admission entry has expired.
+    /// A split permit publishes success and its expiry together on drop. Dropping
+    /// it unmarked starts the failure cooldown. Legacy success is visible immediately.
     pub(crate) fn mark_verified(&self) {
         if let Some(verified) = &self.split_verified {
             verified.set(true);
