@@ -22,10 +22,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.tokens.InvitationAmountCheck
 import org.dashfoundation.dashsdk.tokens.InvitationPreview
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
@@ -38,8 +40,9 @@ import org.dashfoundation.example.util.toHex
 /**
  * Claim-invitation sheet — port of `ClaimInvitationSheet.swift`. Paste (or
  * deep-link-seed) a `dashpay://invite` link, preview it off-chain
- * ([InvitationPreview] — the only gate is structural validity; the amount
- * shows "—" because the legacy link doesn't carry it), then register a
+ * ([InvitationPreview] — the only gate is structural validity; the legacy link
+ * doesn't carry the amount, so the sheet asks the network for it and only warns
+ * when Rust says it may be too small), then register a
  * brand-new identity for the invitee funded by the imported voucher — the
  * fresh-onboarding path: works with **no** pre-existing identity and no L1
  * Dash on this side.
@@ -124,6 +127,29 @@ fun ClaimInvitationSheet(
         previewedUri = trimmed.takeIf { parsed.structurallyValid }
     }
 
+    // Shown only: no answer here ever stops a claim.
+    var amount by remember { mutableStateOf<InvitationAmount>(InvitationAmount.Loading) }
+    LaunchedEffect(previewedUri, claimWallet) {
+        amount = InvitationAmount.Loading
+        val uri = previewedUri ?: return@LaunchedEffect
+        val dashpay = claimWallet?.dashpay ?: return@LaunchedEffect
+        amount = try {
+            val duffs = dashpay.invitationClaimStatus(uri).amountDuffs
+            val check = try {
+                dashpay.invitationAmountCheck(duffs)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            InvitationAmount.Known(duffs, check)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            InvitationAmount.Unavailable
+        }
+    }
+
     val canClaim = !isClaiming && claimWallet != null &&
         previewedUri != null && previewedUri == uriText.trim()
 
@@ -206,6 +232,8 @@ fun ClaimInvitationSheet(
                     is DashSdkError.PlatformWallet.InvitationClaimedByThisWallet ->
                         "This invitation already created identity ${t.identityId} in this wallet. " +
                             "Run Search Wallets for Identities to load it."
+                    is DashSdkError.PlatformWallet.InvitationVoucherTooSmall ->
+                        invitationTooSmallMessage(t.amountDuffs.toLong(), t.requiredDuffs.toLong())
                     else -> t.message ?: "Claiming the invitation failed."
                 }
             } finally {
@@ -285,8 +313,18 @@ fun ClaimInvitationSheet(
         }
         if (uriText.isNotBlank()) {
             if (preview.structurallyValid) {
-                // The legacy link carries neither amount nor expiry.
-                Text("Amount: — (shown after the funding transaction is fetched)")
+                Text(
+                    "Amount: ${invitationAmountText(amount)}",
+                    modifier = Modifier.testTag("dashpay.invite.claim.amount"),
+                )
+                invitationAmountWarning(amount)?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.testTag("dashpay.invite.claim.amountWarning"),
+                    )
+                }
                 preview.inviterUsername?.let { Text("From: $it") }
                 if (!preview.isInstant) {
                     Text(
@@ -345,3 +383,35 @@ fun ClaimInvitationSheet(
         )
     }
 }
+
+/** What the network said about the pasted invitation's amount. */
+internal sealed interface InvitationAmount {
+    /** Not asked, or not answered yet. */
+    data object Loading : InvitationAmount
+
+    /** The voucher's amount, and Rust's [check] of it (null when it could not be made). */
+    data class Known(val duffs: Long, val check: InvitationAmountCheck?) : InvitationAmount
+
+    /** The amount could not be read. */
+    data object Unavailable : InvitationAmount
+}
+
+/** The amount row's value. */
+internal fun invitationAmountText(amount: InvitationAmount): String = when (amount) {
+    InvitationAmount.Loading -> "asking the network…"
+    is InvitationAmount.Known -> "${bareDash(amount.duffs)} DASH"
+    InvitationAmount.Unavailable -> "could not be read"
+}
+
+/** The warning for a voucher Rust says may be too small, else null. */
+internal fun invitationAmountWarning(amount: InvitationAmount): String? {
+    val check = (amount as? InvitationAmount.Known)?.check?.takeIf { it.mayBeTooSmall } ?: return null
+    return "This invitation may be too small: creating an identity can take up to " +
+        "${bareDash(check.estimatedDuffs)} DASH. You can still try to claim it. If Platform " +
+        "refuses, the invitation is not used up."
+}
+
+/** What to show when Platform refused a claim because the voucher is too small. */
+internal fun invitationTooSmallMessage(amountDuffs: Long, requiredDuffs: Long): String =
+    "This invitation holds ${bareDash(amountDuffs)} DASH, but a new identity needs " +
+        "${bareDash(requiredDuffs)} DASH. It was not used up. Ask the sender for a larger invitation."

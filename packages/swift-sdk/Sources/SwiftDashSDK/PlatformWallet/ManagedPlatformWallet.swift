@@ -3697,6 +3697,9 @@ extension ManagedPlatformWallet {
     /// preflight found the identity and `.maybeSent` when Platform refused
     /// the claim; neither is retryable.
     ///
+    /// `.invitationVoucherTooSmall` is Platform's refusal of a voucher that
+    /// does not pay for the new identity: it was neither charged nor consumed.
+    ///
     /// Returns the freshly-registered invitee `ManagedIdentity`.
     public func claimInvitation(
         uri: String,
@@ -3835,6 +3838,46 @@ extension ManagedPlatformWallet {
                 }
                 try result.check()
                 return InvitationClaimStatus(out)
+            }
+        }.value
+    }
+
+    /// Whether an invitation's voucher looks large enough to claim now, from
+    /// ``invitationAmountCheck(amountDuffs:)``.
+    public struct InvitationAmountCheck: Equatable, Sendable {
+        /// Rust's estimate, in duffs, of what a claim takes from the voucher
+        /// at the network's protocol version.
+        public let estimatedDuffs: UInt64
+        /// The voucher is below the estimate. The estimate errs high, so the
+        /// claim may still succeed: warn, never refuse it or drop the link.
+        public let mayBeTooSmall: Bool
+
+        public init(estimatedDuffs: UInt64, mayBeTooSmall: Bool) {
+            self.estimatedDuffs = estimatedDuffs
+            self.mayBeTooSmall = mayBeTooSmall
+        }
+    }
+
+    /// Whether an invitation holding `amountDuffs`
+    /// (``InvitationClaimStatus/amountDuffs``) looks large enough to claim
+    /// now, for a screen to warn first. Advice only: Platform decides, and its
+    /// refusal (`.invitationVoucherTooSmall`) does not consume the voucher.
+    /// Bridges `platform_wallet_invitation_amount_check`.
+    ///
+    /// The call blocks on the network, so it runs on a detached task, off the
+    /// caller's actor. Throws as ``invitationMinimumDuffs()`` does.
+    public func invitationAmountCheck(amountDuffs: UInt64) async throws -> InvitationAmountCheck {
+        let handle = self.handle
+        return try await Task.detached(priority: .userInitiated) { [self] () -> InvitationAmountCheck in
+            // Pins the wallet, whose `deinit` destroys `handle`, for the call.
+            try withExtendedLifetime(self) {
+                var estimatedDuffs: UInt64 = 0
+                var mayBeTooSmall = false
+                try platform_wallet_invitation_amount_check(
+                    handle, amountDuffs, &estimatedDuffs, &mayBeTooSmall
+                ).check()
+                return InvitationAmountCheck(
+                    estimatedDuffs: estimatedDuffs, mayBeTooSmall: mayBeTooSmall)
             }
         }.value
     }

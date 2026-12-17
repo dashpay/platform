@@ -2,13 +2,52 @@ import SwiftDashSDK
 import SwiftData
 import SwiftUI
 
+/// What the network said about the pasted invitation's amount. Shown only: no
+/// answer here ever stops a claim.
+enum InvitationAmount: Equatable {
+    /// Not asked, or not answered yet.
+    case loading
+    /// The voucher's amount, and Rust's check of it (`nil` when the check
+    /// could not be made).
+    case loaded(duffs: UInt64, check: ManagedPlatformWallet.InvitationAmountCheck?)
+    /// The amount could not be read.
+    case unavailable
+
+    /// The amount row's value.
+    var text: String {
+        switch self {
+        case .loading: return "Asking the network…"
+        case .loaded(let duffs, _): return "\(IdentityRegistrationFunding.dashText(duffs: duffs)) DASH"
+        case .unavailable: return "Could not be read"
+        }
+    }
+
+    /// The warning for a voucher Rust says may be too small, else `nil`.
+    var warning: String? {
+        guard case .loaded(_, let check?) = self, check.mayBeTooSmall else { return nil }
+        let estimate = IdentityRegistrationFunding.dashText(duffs: check.estimatedDuffs)
+        return "This invitation may be too small: creating an identity can take up to "
+            + "\(estimate) DASH. You can still try to claim it. If Platform refuses, the "
+            + "invitation is not used up."
+    }
+
+    /// What to show when Platform refused the claim of a voucher holding
+    /// `amountDuffs` because the identity needs `requiredDuffs`.
+    static func refusal(amountDuffs: UInt64, requiredDuffs: UInt64) -> String {
+        "This invitation holds \(IdentityRegistrationFunding.dashText(duffs: amountDuffs)) DASH, "
+            + "but a new identity needs \(IdentityRegistrationFunding.dashText(duffs: requiredDuffs)) "
+            + "DASH. It was not used up. Ask the sender for a larger invitation."
+    }
+}
+
 /// Claim a DashPay invitation (DIP-13): register a NEW identity for the invitee,
 /// funded by the imported voucher, then optionally send a contact request back
 /// to the inviter.
 ///
 /// The invitee pastes an invitation link; a read-only preview (sender, if the
-/// link carries one) is shown before they commit — the amount isn't in the link
-/// and is only known once the funding tx is fetched during the claim. Claiming
+/// link carries one) is shown before they commit. The amount isn't in the link:
+/// the sheet asks the network for it and warns, without blocking the claim, when
+/// Rust says the voucher may be too small. Claiming
 /// derives the invitee's own identity keys exactly like a normal registration,
 /// the set Rust decides, and adds the classical DashPay Encryption/Decryption
 /// pair after them only where Rust's `takesClassicalDashPayKeys` says the
@@ -34,6 +73,8 @@ struct ClaimInvitationSheet: View {
 
     @State private var uri: String
     @State private var preview: ManagedPlatformWallet.InvitationPreview?
+    /// What the network said about the previewed link's amount.
+    @State private var amount: InvitationAmount = .loading
     @State private var isClaiming = false
     @State private var errorMessage: String?
     @State private var contactPrompt: ContactPrompt?
@@ -94,6 +135,7 @@ struct ClaimInvitationSheet: View {
             }
             .onChange(of: uri) { _, _ in refreshPreview() }
             .onAppear { refreshPreview() }
+            .task(id: amountRequest) { await loadAmount(uri: amountRequest) }
             // Swipe-to-dismiss is gated for the same reason as Cancel above.
             .interactiveDismissDisabled(isClaiming)
             .alert(
@@ -119,10 +161,10 @@ struct ClaimInvitationSheet: View {
     private var canClaim: Bool {
         guard let preview, !isClaiming, !trimmedURI.isEmpty else { return false }
         // The legacy link carries only the funding txid — the amount, proof type,
-        // and (for a chainlock invite) the instant lock are resolved at claim time
-        // by fetching the tx on-chain. So the only pre-claim gate is a
-        // structurally valid link; instant-vs-chainlock and the exact amount are
-        // no longer known here, and there is no expiry to check.
+        // and (for a chainlock invite) the instant lock are resolved by fetching
+        // the tx on-chain. The only pre-claim gate is a structurally valid link:
+        // a small `amount` only warns, since Platform decides and its refusal
+        // costs the voucher nothing, and there is no expiry to check.
         return preview.structurallyValid
     }
 
@@ -150,9 +192,14 @@ struct ClaimInvitationSheet: View {
                 Label("This link isn't a valid invitation.", systemImage: "xmark.octagon")
                     .foregroundColor(.red)
             } else {
-                // The amount isn't in the link — it's read from the funding tx
-                // during the claim — so show a placeholder until then.
-                LabeledContent("Amount", value: "—")
+                LabeledContent("Amount", value: amount.text)
+                    .accessibilityIdentifier("dashpay.invite.claim.amount")
+                if let warning = amount.warning {
+                    Label(warning, systemImage: "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                        .accessibilityIdentifier("dashpay.invite.claim.amountWarning")
+                }
                 if p.hasInviter, let name = p.inviterUsername {
                     LabeledContent("From", value: name)
                 }
@@ -161,6 +208,32 @@ struct ClaimInvitationSheet: View {
     }
 
     // MARK: - Actions
+
+    /// The link whose amount is asked for: the previewed one, once it parses.
+    private var amountRequest: String? {
+        preview?.structurallyValid == true ? trimmedURI : nil
+    }
+
+    /// Asks the network what the link holds, then Rust whether that looks
+    /// enough. An answer that comes after the link changed is dropped: its
+    /// task was cancelled. A failure is shown in the row, not as an error.
+    private func loadAmount(uri: String?) async {
+        amount = .loading
+        guard let uri, let wallet = walletManager.wallet(for: walletId) else { return }
+        let answer: InvitationAmount
+        do {
+            let status = try await wallet.invitationClaimStatusForThisWallet(uri: uri)
+            guard !Task.isCancelled else { return }
+            answer = .loaded(
+                duffs: status.amountDuffs,
+                check: try? await wallet.invitationAmountCheck(amountDuffs: status.amountDuffs)
+            )
+        } catch {
+            answer = .unavailable
+        }
+        guard !Task.isCancelled else { return }
+        amount = answer
+    }
 
     private func refreshPreview() {
         let trimmed = trimmedURI
@@ -273,6 +346,11 @@ struct ClaimInvitationSheet: View {
                 } else {
                     dismiss()
                 }
+            } catch PlatformWalletError.invitationVoucherTooSmall(
+                let amountDuffs, let requiredDuffs, _, _
+            ) {
+                errorMessage = InvitationAmount.refusal(
+                    amountDuffs: amountDuffs, requiredDuffs: requiredDuffs)
             } catch {
                 errorMessage = error.localizedDescription
             }

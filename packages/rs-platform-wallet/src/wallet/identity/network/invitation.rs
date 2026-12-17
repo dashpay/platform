@@ -25,7 +25,7 @@ pub use dash_sdk::platform::dashpay::{
     InvitationClaimStatus, MAX_INVITATION_DUFFS, MAX_INVITATION_TTL_SECS, MIN_INVITATION_DUFFS,
 };
 
-use crate::error::PlatformWalletError;
+use crate::error::{invitation_claim_sdk_error, PlatformWalletError};
 use crate::wallet::asset_lock::HeldLifecycleGate;
 use crate::wallet::identity::crypto::{encode_invitation_uri, InviterInfo, ParsedInvitation};
 use crate::wallet::identity::network::contact_requests::ContactCryptoProvider;
@@ -94,6 +94,37 @@ pub fn invitation_minimum_duffs(
         .max(claim_duffs(PlatformVersion::latest().protocol_version)?))
 }
 
+/// Whether an invitation's voucher looks large enough to claim now. Advice for a screen to show
+/// before a claim, never a reason to refuse one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvitationAmountCheck {
+    /// The wallet's estimate, in duffs, of what a claim takes from the voucher at the network's
+    /// protocol version.
+    pub estimated_duffs: u64,
+    /// The voucher is below the estimate. The estimate errs high, so a claim of it may still
+    /// succeed; Platform alone decides, and its refusal costs the voucher nothing
+    /// ([`PlatformWalletError::InvitationVoucherTooSmall`]).
+    pub may_be_too_small: bool,
+}
+
+/// [`InvitationAmountCheck`] for a voucher of `amount_duffs` when the network runs protocol
+/// version `network_version`.
+///
+/// Unlike [`invitation_minimum_duffs`] it looks at that version only: the voucher exists and is
+/// claimed now. Errors as [`new_identity_funding_minimum`] does.
+pub fn invitation_amount_check(
+    network: key_wallet::Network,
+    amount_duffs: u64,
+    network_version: u32,
+) -> Result<InvitationAmountCheck, PlatformWalletError> {
+    let estimated_duffs =
+        new_identity_funding_minimum(network, true, network_version)?.div_ceil(CREDITS_PER_DUFF);
+    Ok(InvitationAmountCheck {
+        estimated_duffs,
+        may_be_too_small: amount_duffs < estimated_duffs,
+    })
+}
+
 impl IdentityWallet {
     /// Record the inviter-side row of a voucher that is already funded, and
     /// answer `Ok` only once it is on disk.
@@ -153,6 +184,17 @@ impl IdentityWallet {
     pub async fn invitation_minimum_duffs_now(&self) -> Result<u64, PlatformWalletError> {
         let network_version = network_protocol_version_now(&self.sdk).await?;
         invitation_minimum_duffs(self.sdk.network, network_version)
+    }
+
+    /// [`invitation_amount_check`] at the protocol version the network proves now (one query), for
+    /// the amount [`Self::invitation_claim_status`] gives. Fails as
+    /// [`Self::invitation_minimum_duffs_now`] does; a claim does not depend on it.
+    pub async fn invitation_amount_check_now(
+        &self,
+        amount_duffs: u64,
+    ) -> Result<InvitationAmountCheck, PlatformWalletError> {
+        let network_version = network_protocol_version_now(&self.sdk).await?;
+        invitation_amount_check(self.sdk.network, amount_duffs, network_version)
     }
 
     /// Create a DashPay invitation: fund a one-time asset-lock voucher at the
@@ -394,6 +436,7 @@ impl IdentityWallet {
             {
                 PlatformWalletError::InvitationClaimedByThisWallet { identity_id }
             }
+            InvitationError::Sdk(error) => invitation_claim_sdk_error(error),
             error => error.into(),
         };
         let refusal = match refusal {
@@ -433,6 +476,10 @@ impl IdentityWallet {
     /// Keys that include the classical DashPay pair are refused before
     /// anything is looked up or broadcast where the network has the key
     /// exchange contract ([`PlatformWalletError::NewIdentityClassicalDashPayKeys`]).
+    ///
+    /// A voucher that does not pay for the identity is Platform's to refuse, as
+    /// [`PlatformWalletError::InvitationVoucherTooSmall`]; the claim does not check its amount
+    /// first.
     pub async fn claim_invitation<S>(
         &self,
         invitation: ParsedInvitation,

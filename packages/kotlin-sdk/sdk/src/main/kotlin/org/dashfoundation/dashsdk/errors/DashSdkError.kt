@@ -375,6 +375,29 @@ sealed class DashSdkError(
         )
 
         /**
+         * Code 109: Platform refused the invitation claim because the
+         * voucher, holding [amountDuffs], does not pay for the identity it
+         * would create, which needs [requiredDuffs] (both Platform's
+         * figures). Platform charges nothing for this refusal and does not
+         * consume the voucher: its sender can still reclaim it as a top-up,
+         * and the invitee needs a larger one. Not retryable; Rust classes it
+         * [PaymentDelivery.MAYBE_SENT], as every refusal a node answers is.
+         * Both figures come from the native message, the stable JSON
+         * `{"amountDuffs":<u64>,"requiredDuffs":<u64>}`; a message that does
+         * not decode maps to [Generic] with code 109.
+         * ← Swift `PlatformWalletError.invitationVoucherTooSmall`.
+         */
+        class InvitationVoucherTooSmall(
+            val amountDuffs: ULong,
+            val requiredDuffs: ULong,
+            cause: Throwable? = null,
+        ) : PlatformWallet(
+            "The invitation holds $amountDuffs duffs, but the identity it would create needs " +
+                "$requiredDuffs duffs. It was not used up.",
+            cause,
+        )
+
+        /**
          * Code 65: the invitation claim could not verify Platform's answers
          * yet. Nothing was broadcast; retry once synced (Rust classes it
          * [PaymentDelivery.NOT_SENT] and retryable).
@@ -1573,6 +1596,17 @@ sealed class DashSdkError(
                     PlatformWallet.IdentityUpdateKeysAlreadyHeld(
                         identityId = detail.requiredString("identityId"),
                         keyIds = detail.requiredU32List("keyIds"),
+                        cause = cause,
+                    )
+                }.getOrNull()
+            } ?: PlatformWallet.Generic(code, message, cause)
+            // ErrorInvitationVoucherTooSmall: 108 is held by an open branch
+            // (ERROR_CODE_REGISTRY.md).
+            109 -> parseErrorDetail(message)?.let { detail ->
+                runCatching {
+                    PlatformWallet.InvitationVoucherTooSmall(
+                        amountDuffs = detail.requiredULong("amountDuffs"),
+                        requiredDuffs = detail.requiredULong("requiredDuffs"),
                         cause = cause,
                     )
                 }.getOrNull()

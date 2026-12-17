@@ -3,6 +3,7 @@ use dash_sdk::platform::dashpay::InvitationError;
 use dash_sdk::platform::private_document_seal::PrivateDocumentSealError;
 use dashcore::sml::llmq_entry_verification::LLMQEntryVerificationStatus;
 use dpp::address_funds::PlatformAddress;
+use dpp::balances::credits::CREDITS_PER_DUFF;
 use dpp::consensus::state::address_funds::AddressInvalidNonceError;
 use dpp::consensus::state::identity::invalid_identity_revision_error::InvalidIdentityRevisionError;
 use dpp::consensus::ConsensusError;
@@ -147,6 +148,22 @@ pub enum PlatformWalletError {
         identity_id: Option<Identifier>,
         #[source]
         rejection: Option<dash_sdk::Error>,
+    },
+
+    /// Platform refused the claim because the voucher does not pay for the identity it would
+    /// create: it holds `amount_duffs` and the create needs `required_duffs`, both Platform's
+    /// figures (rounded down and up to whole duffs). Platform charges nothing for this refusal
+    /// and does not consume the voucher, so its sender can still reclaim it as a top-up; the
+    /// invitee needs a larger one. `rejection` is the refusal, kept for its consensus code.
+    #[error(
+        "the invitation holds {amount_duffs} duffs but the identity it would create needs \
+         {required_duffs} duffs"
+    )]
+    InvitationVoucherTooSmall {
+        amount_duffs: u64,
+        required_duffs: u64,
+        #[source]
+        rejection: dash_sdk::Error,
     },
 
     /// The claim's identity lookups could not be verified yet (the trusted
@@ -1869,6 +1886,9 @@ impl PlatformWalletError {
             Self::InvitationKeysAlreadyRegistered {
                 rejection: Some(source),
                 ..
+            }
+            | Self::InvitationVoucherTooSmall {
+                rejection: source, ..
             } => source.consensus_error(),
             _ => None,
         }
@@ -2079,6 +2099,7 @@ impl PlatformWalletError {
             | Self::DocumentNotForSale { .. }
             | Self::DocumentPriceChanged { .. }
             | Self::InsufficientIdentityCredits { .. }
+            | Self::InvitationVoucherTooSmall { .. }
             | Self::InvitationKeysAlreadyRegistered {
                 rejection: Some(_), ..
             } => MaybeSent,
@@ -2252,6 +2273,7 @@ impl PlatformWalletError {
                 | Self::NoUsableSigningKey { .. }
                 | Self::InvitationNetworkMismatch { .. }
                 | Self::InvitationKeysAlreadyRegistered { .. }
+                | Self::InvitationVoucherTooSmall { .. }
                 | Self::ContactRequestNotFound(_)
                 | Self::IdentityIndexNotSet(_)
                 | Self::IdentityDiscoveryIncomplete { .. }
@@ -2612,6 +2634,37 @@ pub fn promote_identity_insufficient_balance(
             })
         }
         _ => None,
+    }
+}
+
+/// The wallet error for an invitation claim the SDK could not land: Platform's refusal of a
+/// voucher that does not pay for the new identity as
+/// [`PlatformWalletError::InvitationVoucherTooSmall`], anything else unchanged.
+///
+/// Platform says so in two ways: the voucher is below the flat floor of an identity create
+/// (`IdentityAssetLockTransactionOutPointNotEnoughBalanceError`), or covers that and not the
+/// metered fee (`IdentityInsufficientBalanceError`, whose balance is the voucher's, as the
+/// identity does not exist yet).
+pub(crate) fn invitation_claim_sdk_error(error: dash_sdk::Error) -> PlatformWalletError {
+    use dpp::consensus::basic::BasicError;
+    use dpp::consensus::state::state_error::StateError;
+
+    let credits = match error.consensus_error() {
+        Some(ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(e))) => {
+            Some((e.balance(), e.required_balance()))
+        }
+        Some(ConsensusError::BasicError(
+            BasicError::IdentityAssetLockTransactionOutPointNotEnoughBalanceError(e),
+        )) => Some((e.credits_left(), e.credits_required())),
+        _ => None,
+    };
+    match credits {
+        Some((held, required)) => PlatformWalletError::InvitationVoucherTooSmall {
+            amount_duffs: held / CREDITS_PER_DUFF,
+            required_duffs: required.div_ceil(CREDITS_PER_DUFF),
+            rejection: error,
+        },
+        None => PlatformWalletError::Sdk(error),
     }
 }
 

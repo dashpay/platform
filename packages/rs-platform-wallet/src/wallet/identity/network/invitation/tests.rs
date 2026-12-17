@@ -43,7 +43,15 @@ mod claimant {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
+    use dash_sdk::error::StateTransitionBroadcastError;
     use dash_sdk::platform::dashpay::{InvitationClaimStatus, InvitationError};
+    use dpp::consensus::basic::identity::{
+        IdentityAssetLockTransactionOutPointAlreadyConsumedError,
+        IdentityAssetLockTransactionOutPointNotEnoughBalanceError,
+    };
+    use dpp::consensus::codes::ErrorWithCode;
+    use dpp::consensus::state::identity::IdentityInsufficientBalanceError;
+    use dpp::consensus::ConsensusError;
     use dpp::identity::accessors::IdentityGettersV0;
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 
@@ -280,6 +288,82 @@ mod claimant {
         }
     }
 
+    fn broadcast_rejection(cause: ConsensusError) -> dash_sdk::Error {
+        dash_sdk::Error::StateTransitionBroadcastError(StateTransitionBroadcastError {
+            code: cause.code(),
+            message: cause.to_string(),
+            cause: Some(cause),
+        })
+    }
+
+    /// Platform refuses a voucher under the flat floor of an identity create, or under its
+    /// metered fee, with a different error each. Both reach the host as one, with Platform's
+    /// figures in duffs, the required one rounded up, and the consensus error kept.
+    #[tokio::test]
+    async fn should_report_a_voucher_platform_found_too_small() {
+        let wallet = wallet().await;
+        let refusals: [(ConsensusError, u64, u64); 2] = [
+            (
+                IdentityInsufficientBalanceError::new(
+                    Identifier::new([9; 32]),
+                    300_000_000,
+                    465_676_660,
+                )
+                .into(),
+                300_000,
+                465_677,
+            ),
+            (
+                IdentityAssetLockTransactionOutPointNotEnoughBalanceError::new(
+                    dashcore::Txid::all_zeros(),
+                    0,
+                    300_000_000,
+                    150_000_000,
+                    228_000_000,
+                )
+                .into(),
+                150_000,
+                228_000,
+            ),
+        ];
+        for (refusal, amount, required) in refusals {
+            let code = refusal.code();
+            let error = wallet
+                .claim_refusal(InvitationError::Sdk(broadcast_rejection(refusal)))
+                .await;
+            std::assert_matches!(
+                error,
+                PlatformWalletError::InvitationVoucherTooSmall {
+                    amount_duffs,
+                    required_duffs,
+                    ..
+                } if amount_duffs == amount && required_duffs == required
+            );
+            assert_eq!(error.consensus_error().map(|e| e.code()), Some(code));
+            assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+            assert!(!error.is_retryable());
+        }
+    }
+
+    /// Any other failure of a claim stays the SDK's error.
+    #[tokio::test]
+    async fn should_leave_other_claim_failures_unchanged() {
+        let wallet = wallet().await;
+        let consumed = IdentityAssetLockTransactionOutPointAlreadyConsumedError::new(
+            dashcore::Txid::all_zeros(),
+            0,
+        );
+        for failure in [
+            broadcast_rejection(consumed.into()),
+            dash_sdk::Error::Generic("offline".into()),
+        ] {
+            std::assert_matches!(
+                wallet.claim_refusal(InvitationError::Sdk(failure)).await,
+                PlatformWalletError::Sdk(_)
+            );
+        }
+    }
+
     #[tokio::test]
     async fn should_not_read_a_replacement_wallets_identities_through_a_stale_handle() {
         let (manager, old) = wallet_in_manager().await;
@@ -326,8 +410,8 @@ mod durability_gate {
     use crate::wallet::identity::network::contact_requests::SeedCryptoProvider;
     use crate::wallet::persister::NoPlatformPersistence;
     use crate::{
-        invitation_minimum_duffs, new_identity_funding_minimum, PaymentDelivery,
-        PlatformWalletError,
+        invitation_amount_check, invitation_minimum_duffs, new_identity_funding_minimum,
+        PaymentDelivery, PlatformWalletError,
     };
     use dash_sdk::platform::dashpay::{MAX_INVITATION_DUFFS, MIN_INVITATION_DUFFS};
     use dpp::balances::credits::CREDITS_PER_DUFF;
@@ -453,6 +537,29 @@ mod durability_gate {
         let unknown = PlatformVersion::latest().protocol_version + 1;
         let error = invitation_minimum_duffs(Network::Testnet, unknown).expect_err("refused");
         assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    }
+
+    /// An existing voucher is judged at the version the network runs now: the old 300,000-duff
+    /// ones pass before the upgrade and draw a warning after it, as does one the real fee may
+    /// well fit. The check is advice and fails only when it has no estimate.
+    #[test]
+    fn should_warn_about_an_existing_voucher_at_the_networks_own_version() {
+        let check = |amount, version| {
+            invitation_amount_check(Network::Testnet, amount, version).expect("a check")
+        };
+        assert!(!check(MIN_INVITATION_DUFFS, 15).may_be_too_small);
+        for (amount, too_small) in [
+            (MIN_INVITATION_DUFFS, true),
+            (480_000, true),
+            (514_610, true),
+            (514_611, false),
+        ] {
+            let check = check(amount, 16);
+            assert_eq!(check.estimated_duffs, 514_611);
+            assert_eq!(check.may_be_too_small, too_small, "{amount} duffs");
+        }
+        let unknown = PlatformVersion::latest().protocol_version + 1;
+        assert!(invitation_amount_check(Network::Testnet, 514_611, unknown).is_err());
     }
 
     /// Before and after the upgrade, every amount below the minimum a screen shows is refused
