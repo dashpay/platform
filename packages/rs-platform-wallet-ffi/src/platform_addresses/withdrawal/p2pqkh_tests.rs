@@ -33,9 +33,17 @@ fn sdk_at(version: u32) -> dash_sdk::Sdk {
     sdk
 }
 
-fn fee_of(inputs: usize) -> Credits {
+/// A preflight of everything on addresses holding `held`: all of it less the fee, which is the
+/// estimate for that many inputs and, where the version charges for bytes, what they cost.
+fn assert_leaves_the_fee(preflight: &WithdrawalPreflightFFI, inputs: usize, held: Credits) {
     let version = PlatformVersion::get(SINCE).expect("a known version");
-    AddressCreditWithdrawalTransition::estimate_min_fee(inputs, false, version)
+    let by_count = AddressCreditWithdrawalTransition::estimate_min_fee(inputs, false, version);
+    if version.dpp.methods.archive_fee.is_none() {
+        assert_eq!(preflight.estimated_fee, by_count);
+    } else {
+        assert!(preflight.estimated_fee >= by_count);
+    }
+    assert_eq!(preflight.net_withdrawable, held - preflight.estimated_fee);
 }
 
 /// The `P2pkh` addresses a withdrawal of the test wallet chooses among: those a host signer is
@@ -248,8 +256,7 @@ fn should_withdraw_from_p2pqkh_addresses_alone_what_the_preflight_promised() {
     let (result, everything) = preflight(&wallet, &signer);
     assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
     assert!(everything.can_withdraw);
-    assert_eq!(everything.estimated_fee, fee_of(1));
-    assert_eq!(everything.net_withdrawable, FUNDED - fee_of(1));
+    assert_leaves_the_fee(&everything, 1, FUNDED);
 
     let most = preflight_amount(&wallet, everything.net_withdrawable, &signer);
     assert!(most.can_withdraw);
@@ -292,12 +299,11 @@ fn should_withdraw_from_addresses_of_both_kinds_what_the_preflight_promised() {
 
     let (_, everything) = preflight(&wallet, &HostSigner::holding_every_key());
     assert!(everything.can_withdraw);
-    assert_eq!(everything.estimated_fee, fee_of(2));
-    assert_eq!(everything.net_withdrawable, 2 * FUNDED - fee_of(2));
+    assert_leaves_the_fee(&everything, 2, 2 * FUNDED);
     let amount = FUNDED + FUNDED / 2;
     let some = preflight_amount(&wallet, amount, &HostSigner::holding_every_key());
     assert!(some.can_withdraw);
-    assert_eq!(some.estimated_fee, fee_of(2));
+    assert_eq!(some.estimated_fee, everything.estimated_fee);
     assert_eq!(some.input_count, 2);
     assert_eq!(some.max_withdrawable, everything.net_withdrawable);
 
@@ -329,7 +335,7 @@ fn should_not_promise_credits_the_host_cannot_sign_for() {
 
     let signer = HostSigner::default();
     let (_, everything) = preflight(&wallet, &signer);
-    assert_eq!(everything.net_withdrawable, FUNDED - fee_of(1));
+    assert_leaves_the_fee(&everything, 1, FUNDED);
     let resolver = CountingResolver::new(Some(TEST_PLATFORM_WALLET_MNEMONIC));
     assert_signed_and_broadcast(&withdraw(&wallet, Take::Everything, &signer, &resolver));
     assert!(signer.asked().is_empty());
@@ -346,7 +352,7 @@ fn should_read_no_mnemonic_for_a_withdrawal_from_p2pkh_addresses_alone() {
     let wallet = wallet_over(sdk.clone(), noop_persister());
     fund(&sdk, &classical, &named, &named);
     let (_, everything) = preflight(&wallet, &HostSigner::default());
-    assert_eq!(everything.net_withdrawable, FUNDED - fee_of(1));
+    assert_leaves_the_fee(&everything, 1, FUNDED);
     let amount = preflight_amount(&wallet, FUNDED / 2, &HostSigner::default());
     assert!(amount.can_withdraw);
     for take in [
@@ -387,7 +393,7 @@ fn should_leave_p2pqkh_addresses_alone_below_protocol_version_16() {
     // goes by here.
     let (_, everything) = preflight(&wallet, &HostSigner::default());
     assert!(everything.can_withdraw);
-    assert_eq!(everything.net_withdrawable, FUNDED - fee_of(1));
+    assert_leaves_the_fee(&everything, 1, FUNDED);
     for take in [Take::Everything, Take::Amount(FUNDED / 2)] {
         let signer = HostSigner::default();
         let resolver = CountingResolver::new(None);

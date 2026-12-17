@@ -20,6 +20,7 @@ use dpp::withdrawal::{
     max_withdrawal_amount_with_core_fee, min_withdrawal_amount_with_core_fee, Pooling,
 };
 
+use super::archive_reserve::archive_fee_of_size;
 use super::transfer::{
     candidates_by_witness_kind, counts_per_kind, names_a_p2pqkh_input, AutoSelectCandidates,
 };
@@ -70,7 +71,8 @@ pub struct WithdrawalPlan {
     pub net_withdrawable: Credits,
     /// The estimated address-credit-withdrawal transition fee reserved on the
     /// fee-source input, sized from the selected input count (no change
-    /// output) and the active platform version's fee schedule.
+    /// output), the bytes of the transition where the version charges for them, and the active
+    /// platform version's fee schedule.
     pub estimated_fee: Credits,
     /// The smallest amount a withdrawal may carry at the chosen Core fee
     /// rate (see `min_withdrawal_amount_for`).
@@ -542,11 +544,7 @@ fn reserve_withdrawal_fee_on_largest_input(
         .copied()
         .fold(0, |acc, b| acc.saturating_add(b));
 
-    let estimated_fee = AddressCreditWithdrawalTransition::estimate_min_fee(
-        selected.len(),
-        false, // no change output
-        platform_version,
-    );
+    let estimated_fee = withdrawal_fee(selected.len(), size, platform_version);
 
     let (fee_source_index, fee_source_addr, fee_source_balance) = selected
         .iter()
@@ -633,6 +631,14 @@ fn reserve_withdrawal_fee_on_largest_input(
         net_withdrawable: withdraw_total,
         estimated_fee,
     })
+}
+
+/// The fee a withdrawal of `input_count` inputs and `size` bytes, without a change output, leaves
+/// on its fee source: the version's estimate, which counts the inputs alone, and the archive fee
+/// of its bytes.
+fn withdrawal_fee(input_count: usize, size: usize, platform_version: &PlatformVersion) -> Credits {
+    AddressCreditWithdrawalTransition::estimate_min_fee(input_count, false, platform_version)
+        .saturating_add(archive_fee_of_size(size as u64, platform_version))
 }
 
 fn withdrawal_size_with_full_witnesses(
@@ -732,14 +738,6 @@ fn reachable_selections(
         let Some(&(_, fee_source_balance)) = inputs.first() else {
             continue;
         };
-        let fee = AddressCreditWithdrawalTransition::estimate_min_fee(
-            inputs.len(),
-            false,
-            platform_version,
-        );
-        if fee_source_balance.saturating_sub(fee) < min_input_amount {
-            continue;
-        }
         let size = withdrawal_size_with_full_witnesses(
             &inputs.iter().copied().collect(),
             p2pqkh_key_types,
@@ -747,6 +745,10 @@ fn reachable_selections(
             platform_version,
         )?;
         if validate_state_transition_size(size as u64, platform_version).is_err() {
+            continue;
+        }
+        let fee = withdrawal_fee(inputs.len(), size, platform_version);
+        if fee_source_balance.saturating_sub(fee) < min_input_amount {
             continue;
         }
         let covered = saturating_sum_credits(inputs.iter().map(|(_, balance)| *balance));
@@ -783,7 +785,11 @@ fn plan_withdrawal_of_amount(
         .min_input_amount;
     let min_withdrawable = min_withdrawal_amount_for(core_fee_per_byte, platform_version);
 
-    let Some(largest_balance) = withdrawable.values().copied().max() else {
+    let Some((largest_address, largest_balance)) = withdrawable
+        .iter()
+        .map(|(address, balance)| (*address, *balance))
+        .max_by_key(|(_, balance)| *balance)
+    else {
         return Err(PlatformWalletError::AddressOperation(
             "No funded addresses available for withdrawal".to_string(),
         ));
@@ -796,7 +802,13 @@ fn plan_withdrawal_of_amount(
         platform_version,
     )?;
     if reachable.is_empty() {
-        let fee = AddressCreditWithdrawalTransition::estimate_min_fee(1, false, platform_version);
+        let size = withdrawal_size_with_full_witnesses(
+            &BTreeMap::from([(largest_address, largest_balance)]),
+            p2pqkh_key_types,
+            core_fee_per_byte,
+            platform_version,
+        )?;
+        let fee = withdrawal_fee(1, size, platform_version);
         return Err(PlatformWalletError::AddressOperation(format!(
             "Cannot reserve the withdrawal fee: the largest address holds {} credits, and it \
              must keep the fee of {} on top of giving at least {}. Consolidate funds onto one \
