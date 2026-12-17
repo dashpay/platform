@@ -34,6 +34,29 @@ In order to build application that uses Dash Platform SDK, you need to:
 
    See [GrpcContextProvider](../rs-sdk/src/mock/provider.rs) for an example implementation.
 
+### Atomic document and token batches
+
+Use [BatchBuilder](src/platform/transition/batch/builder.rs) with the signing identity and its
+known credit balance. Add one `BatchItem` per operation in execution order. A token nonce
+of zero asks the SDK to assign it. A nonzero value asserts the exact reservation.
+The active protocol limits the item count. A balance below the local floor or the node's
+higher admission reserve returns `BatchError::InsufficientBalance` with `required` and
+`found`. The SDK never sends items separately.
+
+Call `build` and keep the returned `BatchIntent` across submission and waits. Supply a verified
+positive witness limit for the target height only when a `SplitBatchTransport` is available.
+The legacy DAPI broadcast accepts only transaction bytes. A wallet with shielded actions
+implements `BatchBundleSigner` to prove and sign them for the selected form.
+`submit` can fall back once on a witness refusal. Persist both attempts' raw bytes, witnesses
+and IDs together if the wallet needs to recover across restarts.
+
+Use `wait` for multiple items and `wait_for_attempt` for a singleton or a particular attempt.
+The snapshot describes affected state at the metadata height. Only a verified receipt
+authenticates inclusion and the result code. Without one, retain the intent and wait again
+or use `resolve_by_hash`. After a proved paid refusal, `reconcile_nonces` checks the proved
+contract windows before returning unused nonces to the cache. A spent nullifier alone
+cannot rule out a paid refusal.
+
 ### Mocking
 
 Dash Platform SDK supports mocking with `mocks` feature which provides a

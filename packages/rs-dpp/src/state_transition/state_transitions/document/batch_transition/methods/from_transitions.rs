@@ -34,6 +34,7 @@ impl BatchTransition {
             identity_public_key,
             platform_version,
         )?;
+        transition.check_active_version(platform_version)?;
         transition
             .sign_external(identity_public_key, signer, document_requirement)
             .await?;

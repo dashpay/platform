@@ -3,6 +3,9 @@ use super::{SdkBuilder, SdkInstance};
 use crate::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::{Error, Sdk};
+use dapi_grpc::platform::v0::wait_for_state_transition_result_request::{
+    Version, WaitForStateTransitionResultRequestV1,
+};
 use dapi_grpc::platform::v0::{
     BroadcastStateTransitionRequest, WaitForStateTransitionResultRequest,
     WaitForStateTransitionResultResponse,
@@ -19,6 +22,7 @@ use dpp::platform_value::BinaryData;
 use dpp::prelude::{DataContract, Identifier};
 use dpp::state_transition::StateTransition;
 use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
+use dpp::util::hash::hash_single;
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use drive_proof_verifier::types::{IdentityContractNonceFetcher, IdentityNonceFetcher};
@@ -120,9 +124,19 @@ impl PutFixture {
         self.sdk = Self::new().await.sdk;
         self.signer.0.store(0, Ordering::SeqCst);
         let broadcast = transition.broadcast_request_for_state_transition().unwrap();
-        let wait = transition
-            .wait_for_state_transition_result_request()
-            .unwrap();
+        let wait = if matches!(transition, StateTransition::Batch(_)) {
+            WaitForStateTransitionResultRequest {
+                version: Some(Version::V1(WaitForStateTransitionResultRequestV1 {
+                    state_transition_hash: hash_single(&broadcast.state_transition).to_vec(),
+                    prove: true,
+                    ..Default::default()
+                })),
+            }
+        } else {
+            transition
+                .wait_for_state_transition_result_request()
+                .unwrap()
+        };
         let SdkInstance::Mock { dapi, .. } = &self.sdk.inner else {
             unreachable!()
         };
