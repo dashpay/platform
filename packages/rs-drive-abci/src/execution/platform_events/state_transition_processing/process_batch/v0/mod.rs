@@ -268,7 +268,9 @@ impl<C: CoreRPCLike> Platform<C> {
             // Only an authorized, executable candidate can be delayed for space.
             // Decide before opening the first write scope or settling a paid refusal.
             if trial.witness_budget_exceeded && result.data.is_some() {
-                return Ok(Outcome::NotExecuted(NotExecutedReason::WitnessBudgetExceeded));
+                return Ok(Outcome::NotExecuted(
+                    NotExecutedReason::WitnessBudgetExceeded,
+                ));
             }
             let refusal = if let Some(error) = result.errors.first() {
                 if index == 0 && result.data.is_none() {

@@ -82,9 +82,10 @@ impl<C: CoreRPCLike> Platform<C> {
                 known_versions: vec![0],
                 received: version,
             })),
-            None => Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
-                "batch executor is inactive",
-            ))),
+            None => Err(Error::Execution(ExecutionError::VersionNotActive {
+                method: "process_batch".to_string(),
+                known_versions: vec![0],
+            })),
         }
     }
 }
