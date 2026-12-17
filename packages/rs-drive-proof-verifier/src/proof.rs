@@ -2251,6 +2251,20 @@ impl FromProof<platform::GetFinalizedEpochInfosRequest> for FinalizedEpochInfos 
     type Request = platform::GetFinalizedEpochInfosRequest;
     type Response = platform::GetFinalizedEpochInfosResponse;
 
+    fn check_request(
+        request: &Self::Request,
+        _platform_version: &PlatformVersion,
+    ) -> Result<(), Error> {
+        let get_finalized_epoch_infos_request::Version::V0(request) =
+            request.version.as_ref().ok_or(Error::EmptyVersion)?;
+        if !request.prove {
+            return Err(Error::RequestError {
+                error: "a finalized epoch proof requires prove=true".to_string(),
+            });
+        }
+        Ok(())
+    }
+
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,

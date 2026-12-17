@@ -75938,6 +75938,8 @@ $root.org = (function() {
                                  * @property {number|Long|null} [totalCreatedStorageFees] FinalizedEpochInfo totalCreatedStorageFees
                                  * @property {number|Long|null} [coreBlockRewards] FinalizedEpochInfo coreBlockRewards
                                  * @property {Array.<org.dash.platform.dapi.v0.GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.IBlockProposer>|null} [blockProposers] FinalizedEpochInfo blockProposers
+                                 * @property {number|Long|null} [totalDistributedArchiveFees] FinalizedEpochInfo totalDistributedArchiveFees
+                                 * @property {number|Long|null} [totalCreatedArchiveFees] FinalizedEpochInfo totalCreatedArchiveFees
                                  */
 
                                 /**
@@ -76061,6 +76063,22 @@ $root.org = (function() {
                                 FinalizedEpochInfo.prototype.blockProposers = $util.emptyArray;
 
                                 /**
+                                 * FinalizedEpochInfo totalDistributedArchiveFees.
+                                 * @member {number|Long} totalDistributedArchiveFees
+                                 * @memberof org.dash.platform.dapi.v0.GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.FinalizedEpochInfo
+                                 * @instance
+                                 */
+                                FinalizedEpochInfo.prototype.totalDistributedArchiveFees = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+                                /**
+                                 * FinalizedEpochInfo totalCreatedArchiveFees.
+                                 * @member {number|Long} totalCreatedArchiveFees
+                                 * @memberof org.dash.platform.dapi.v0.GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.FinalizedEpochInfo
+                                 * @instance
+                                 */
+                                FinalizedEpochInfo.prototype.totalCreatedArchiveFees = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+                                /**
                                  * Creates a new FinalizedEpochInfo instance using the specified properties.
                                  * @function create
                                  * @memberof org.dash.platform.dapi.v0.GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.FinalizedEpochInfo
@@ -76111,6 +76129,10 @@ $root.org = (function() {
                                     if (message.blockProposers != null && message.blockProposers.length)
                                         for (var i = 0; i < message.blockProposers.length; ++i)
                                             $root.org.dash.platform.dapi.v0.GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.BlockProposer.encode(message.blockProposers[i], writer.uint32(/* id 13, wireType 2 =*/106).fork()).ldelim();
+                                    if (message.totalDistributedArchiveFees != null && Object.hasOwnProperty.call(message, "totalDistributedArchiveFees"))
+                                        writer.uint32(/* id 14, wireType 0 =*/112).uint64(message.totalDistributedArchiveFees);
+                                    if (message.totalCreatedArchiveFees != null && Object.hasOwnProperty.call(message, "totalCreatedArchiveFees"))
+                                        writer.uint32(/* id 15, wireType 0 =*/120).uint64(message.totalCreatedArchiveFees);
                                     return writer;
                                 };
 
@@ -76185,6 +76207,12 @@ $root.org = (function() {
                                             if (!(message.blockProposers && message.blockProposers.length))
                                                 message.blockProposers = [];
                                             message.blockProposers.push($root.org.dash.platform.dapi.v0.GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.BlockProposer.decode(reader, reader.uint32()));
+                                            break;
+                                        case 14:
+                                            message.totalDistributedArchiveFees = reader.uint64();
+                                            break;
+                                        case 15:
+                                            message.totalCreatedArchiveFees = reader.uint64();
                                             break;
                                         default:
                                             reader.skipType(tag & 7);
@@ -76266,6 +76294,12 @@ $root.org = (function() {
                                                 return "blockProposers." + error;
                                         }
                                     }
+                                    if (message.totalDistributedArchiveFees != null && message.hasOwnProperty("totalDistributedArchiveFees"))
+                                        if (!$util.isInteger(message.totalDistributedArchiveFees) && !(message.totalDistributedArchiveFees && $util.isInteger(message.totalDistributedArchiveFees.low) && $util.isInteger(message.totalDistributedArchiveFees.high)))
+                                            return "totalDistributedArchiveFees: integer|Long expected";
+                                    if (message.totalCreatedArchiveFees != null && message.hasOwnProperty("totalCreatedArchiveFees"))
+                                        if (!$util.isInteger(message.totalCreatedArchiveFees) && !(message.totalCreatedArchiveFees && $util.isInteger(message.totalCreatedArchiveFees.low) && $util.isInteger(message.totalCreatedArchiveFees.high)))
+                                            return "totalCreatedArchiveFees: integer|Long expected";
                                     return null;
                                 };
 
@@ -76364,6 +76398,24 @@ $root.org = (function() {
                                             message.blockProposers[i] = $root.org.dash.platform.dapi.v0.GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.BlockProposer.fromObject(object.blockProposers[i]);
                                         }
                                     }
+                                    if (object.totalDistributedArchiveFees != null)
+                                        if ($util.Long)
+                                            (message.totalDistributedArchiveFees = $util.Long.fromValue(object.totalDistributedArchiveFees)).unsigned = true;
+                                        else if (typeof object.totalDistributedArchiveFees === "string")
+                                            message.totalDistributedArchiveFees = parseInt(object.totalDistributedArchiveFees, 10);
+                                        else if (typeof object.totalDistributedArchiveFees === "number")
+                                            message.totalDistributedArchiveFees = object.totalDistributedArchiveFees;
+                                        else if (typeof object.totalDistributedArchiveFees === "object")
+                                            message.totalDistributedArchiveFees = new $util.LongBits(object.totalDistributedArchiveFees.low >>> 0, object.totalDistributedArchiveFees.high >>> 0).toNumber(true);
+                                    if (object.totalCreatedArchiveFees != null)
+                                        if ($util.Long)
+                                            (message.totalCreatedArchiveFees = $util.Long.fromValue(object.totalCreatedArchiveFees)).unsigned = true;
+                                        else if (typeof object.totalCreatedArchiveFees === "string")
+                                            message.totalCreatedArchiveFees = parseInt(object.totalCreatedArchiveFees, 10);
+                                        else if (typeof object.totalCreatedArchiveFees === "number")
+                                            message.totalCreatedArchiveFees = object.totalCreatedArchiveFees;
+                                        else if (typeof object.totalCreatedArchiveFees === "object")
+                                            message.totalCreatedArchiveFees = new $util.LongBits(object.totalCreatedArchiveFees.low >>> 0, object.totalCreatedArchiveFees.high >>> 0).toNumber(true);
                                     return message;
                                 };
 
@@ -76423,6 +76475,16 @@ $root.org = (function() {
                                             object.coreBlockRewards = options.longs === String ? long.toString() : options.longs === Number ? long.toNumber() : long;
                                         } else
                                             object.coreBlockRewards = options.longs === String ? "0" : 0;
+                                        if ($util.Long) {
+                                            var long = new $util.Long(0, 0, true);
+                                            object.totalDistributedArchiveFees = options.longs === String ? long.toString() : options.longs === Number ? long.toNumber() : long;
+                                        } else
+                                            object.totalDistributedArchiveFees = options.longs === String ? "0" : 0;
+                                        if ($util.Long) {
+                                            var long = new $util.Long(0, 0, true);
+                                            object.totalCreatedArchiveFees = options.longs === String ? long.toString() : options.longs === Number ? long.toNumber() : long;
+                                        } else
+                                            object.totalCreatedArchiveFees = options.longs === String ? "0" : 0;
                                     }
                                     if (message.number != null && message.hasOwnProperty("number"))
                                         object.number = message.number;
@@ -76474,6 +76536,16 @@ $root.org = (function() {
                                         for (var j = 0; j < message.blockProposers.length; ++j)
                                             object.blockProposers[j] = $root.org.dash.platform.dapi.v0.GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.BlockProposer.toObject(message.blockProposers[j], options);
                                     }
+                                    if (message.totalDistributedArchiveFees != null && message.hasOwnProperty("totalDistributedArchiveFees"))
+                                        if (typeof message.totalDistributedArchiveFees === "number")
+                                            object.totalDistributedArchiveFees = options.longs === String ? String(message.totalDistributedArchiveFees) : message.totalDistributedArchiveFees;
+                                        else
+                                            object.totalDistributedArchiveFees = options.longs === String ? $util.Long.prototype.toString.call(message.totalDistributedArchiveFees) : options.longs === Number ? new $util.LongBits(message.totalDistributedArchiveFees.low >>> 0, message.totalDistributedArchiveFees.high >>> 0).toNumber(true) : message.totalDistributedArchiveFees;
+                                    if (message.totalCreatedArchiveFees != null && message.hasOwnProperty("totalCreatedArchiveFees"))
+                                        if (typeof message.totalCreatedArchiveFees === "number")
+                                            object.totalCreatedArchiveFees = options.longs === String ? String(message.totalCreatedArchiveFees) : message.totalCreatedArchiveFees;
+                                        else
+                                            object.totalCreatedArchiveFees = options.longs === String ? $util.Long.prototype.toString.call(message.totalCreatedArchiveFees) : options.longs === Number ? new $util.LongBits(message.totalCreatedArchiveFees.low >>> 0, message.totalCreatedArchiveFees.high >>> 0).toNumber(true) : message.totalCreatedArchiveFees;
                                     return object;
                                 };
 
