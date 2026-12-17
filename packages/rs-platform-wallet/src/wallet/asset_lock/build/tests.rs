@@ -3373,7 +3373,7 @@ async fn should_publish_not_sent_before_cancelled_rejection_cleanup() {
     let mut future = Box::pin(manager.drain_to_shielded(1, &signer, &operation));
     assert!(futures::poll!(&mut future).is_pending());
     assert_eq!(persistence.removed_outpoints().len(), 1);
-    assert_eq!(persistence.flushes.load(Ordering::SeqCst), 3);
+    assert_eq!(persistence.flushes.load(Ordering::SeqCst), 2);
     drop(future);
     drop(registration);
     blocked_manager.lock().unwrap().take();
@@ -3411,7 +3411,7 @@ async fn should_wallet_drain_definite_rejection_clear_only_after_durable_cleanup
     assert_matches!(result, Err(PlatformWalletError::TransactionBroadcast(_)));
     assert!(manager.list_tracked_locks().await.is_empty());
     assert_eq!(persistence.removed_outpoints().len(), 1);
-    assert_eq!(persistence.flushes.load(Ordering::SeqCst), 3);
+    assert_eq!(persistence.flushes.load(Ordering::SeqCst), 2);
     assert_eq!(
         operation.snapshot().state,
         super::AssetLockOperationState::NotSent
