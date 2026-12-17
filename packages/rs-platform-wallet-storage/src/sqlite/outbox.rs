@@ -14,6 +14,8 @@
 //! move a record out of the WAL later, are synced through to the drive on
 //! every connection that can write (`sqlite::conn::open_conn`).
 //!
+//! An operation's attempts and gates go with its row, by foreign key.
+//!
 //! [`SqlitePersister`]: crate::sqlite::persister::SqlitePersister
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,7 +26,7 @@ use dpp::util::hash::hash_single;
 use platform_wallet::outbox::kind::OperationKind;
 use platform_wallet::outbox::record::{
     Attempt, DispatchState, Gate, IntentKey, NewOperation, NotAllowed, OperationId, OperationState,
-    PendingOperation, STATE_RECORDED,
+    PendingOperation, StoredState, STATE_RECORDED,
 };
 use platform_wallet::outbox::store::{
     InsertOutcome, OutboxStore, OutboxStoreError, CLOSED_RETENTION,
@@ -76,6 +78,14 @@ fn as_i64(value: u64, what: &'static str) -> Result<i64, OutboxStoreError> {
         .map_err(|_| OutboxStoreError::Storage(format!("{what} {value} is out of range")))
 }
 
+/// The height column of a stored state.
+fn height(state: StoredState) -> Result<Option<i64>, OutboxStoreError> {
+    state
+        .height
+        .map(|height| as_i64(height, "height"))
+        .transpose()
+}
+
 fn operation_id(bytes: &[u8]) -> Result<OperationId, OutboxStoreError> {
     <[u8; 16]>::try_from(bytes)
         .map(OperationId)
@@ -112,7 +122,7 @@ fn with_power_loss_durability<T>(
         Synchronous::Off | Synchronous::Normal | Synchronous::Full => true,
         Synchronous::Extra => false,
     };
-    let fullfsync: i64 = conn
+    let steady_fullfsync: i64 = conn
         .pragma_query_value(None, "fullfsync", |row| row.get(0))
         .map_err(storage("read fullfsync"))?;
     // From the first setting changed, every way out puts both back.
@@ -123,19 +133,19 @@ fn with_power_loss_durability<T>(
             conn.pragma_update(None, "synchronous", "EXTRA")
                 .map_err(storage("set synchronous"))?;
         }
-        let synchronous = conn
+        let raised_synchronous = conn
             .pragma_query_value(None, "synchronous", |row| row.get::<_, i64>(0))
             .map_err(storage("read synchronous"))?;
-        let fullfsync = conn
+        let raised_fullfsync = conn
             .pragma_query_value(None, "fullfsync", |row| row.get::<_, i64>(0))
             .map_err(storage("read fullfsync"))?;
-        Ok((synchronous, fullfsync))
+        Ok((raised_synchronous, raised_fullfsync))
     })();
     let result = match raised {
-        Ok((synchronous, 1)) if synchronous >= SYNCHRONOUS_EXTRA => work(conn),
-        Ok((synchronous, fullfsync)) => Err(OutboxStoreError::Storage(format!(
-            "synchronous is {synchronous} and fullfsync is {fullfsync}, so a commit would not be \
-             synced to disk"
+        Ok((raised_synchronous, 1)) if raised_synchronous >= SYNCHRONOUS_EXTRA => work(conn),
+        Ok((raised_synchronous, raised_fullfsync)) => Err(OutboxStoreError::Storage(format!(
+            "synchronous is {raised_synchronous} and fullfsync is {raised_fullfsync}, so a commit \
+             would not be synced to disk"
         ))),
         Err(error) => Err(error),
     };
@@ -145,7 +155,7 @@ fn with_power_loss_durability<T>(
             tracing::warn!(%error, "synchronous could not be put back after a pending operation write");
         }
     }
-    if fullfsync == 0 {
+    if steady_fullfsync == 0 {
         if let Err(error) = conn.pragma_update(None, "fullfsync", "OFF") {
             tracing::warn!(%error, "fullfsync could not be put back after a pending operation write");
         }
@@ -180,20 +190,10 @@ impl SqliteOutboxStore {
     /// so nothing of them left the wallet), and closed operations past their
     /// retention: those closed before `horizon`.
     fn clean_up(tx: &Transaction<'_>, horizon: u64) -> Result<(), OutboxStoreError> {
-        let horizon = as_i64(horizon, "time")?;
-        let dropped = "SELECT op_id FROM outbox_operations
-             WHERE state = ?1 OR (open = 0 AND closed_at IS NOT NULL AND closed_at < ?2)";
-        for table in ["outbox_attempts", "outbox_gates"] {
-            tx.execute(
-                &format!("DELETE FROM {table} WHERE op_id IN ({dropped})"),
-                params![STATE_RECORDED, horizon],
-            )
-            .map_err(storage("clean up"))?;
-        }
         tx.execute(
             "DELETE FROM outbox_operations
              WHERE state = ?1 OR (open = 0 AND closed_at IS NOT NULL AND closed_at < ?2)",
-            params![STATE_RECORDED, horizon],
+            params![STATE_RECORDED, as_i64(horizon, "time")?],
         )
         .map_err(storage("clean up"))?;
         Ok(())
@@ -278,7 +278,8 @@ impl SqliteOutboxStore {
             Vec<u8>,
             String,
             i64,
-            Vec<u8>,
+            Option<i64>,
+            Option<i64>,
             bool,
             i64,
             Option<i64>,
@@ -287,8 +288,9 @@ impl SqliteOutboxStore {
         );
         let row: Option<Row> = conn
             .query_row(
-                "SELECT wallet_id, kind, payload, intent_key, state, state_data, applied,
-                        created_at, last_attempt_at, rebroadcasts, closed_at
+                "SELECT wallet_id, kind, payload, intent_key, state, state_height,
+                        state_detail, applied, created_at, last_attempt_at, rebroadcasts,
+                        closed_at
                  FROM outbox_operations WHERE op_id = ?1",
                 params![id.0.as_slice()],
                 |row| {
@@ -304,6 +306,7 @@ impl SqliteOutboxStore {
                         row.get(8)?,
                         row.get(9)?,
                         row.get(10)?,
+                        row.get(11)?,
                     ))
                 },
             )
@@ -388,7 +391,8 @@ impl SqliteOutboxStore {
             payload,
             intent_key,
             state,
-            state_data,
+            state_height,
+            state_detail,
             applied,
             created_at,
             last_attempt_at,
@@ -399,9 +403,17 @@ impl SqliteOutboxStore {
             if !gates_read || !attempts_read {
                 return None;
             }
-            let optional_time = |time: Option<i64>| match time {
-                Some(time) => u64::try_from(time).ok().map(Some),
+            let optional = |value: Option<i64>| match value {
+                Some(value) => u64::try_from(value).ok().map(Some),
                 None => Some(None),
+            };
+            let state = StoredState {
+                tag: u8::try_from(state).ok()?,
+                height: optional(state_height)?,
+                detail: match state_detail {
+                    Some(detail) => Some(u32::try_from(detail).ok()?),
+                    None => None,
+                },
             };
             Some(PendingOperation {
                 id,
@@ -410,12 +422,12 @@ impl SqliteOutboxStore {
                 intent_key: IntentKey::new(intent_key),
                 gates,
                 attempts,
-                state: OperationState::decode(u8::try_from(state).ok()?, &state_data)?,
+                state: OperationState::decode(state)?,
                 applied,
                 created_at: u64::try_from(created_at).ok()?,
-                last_attempt_at: optional_time(last_attempt_at)?,
+                last_attempt_at: optional(last_attempt_at)?,
                 rebroadcasts: u32::try_from(rebroadcasts).ok()?,
-                closed_at: optional_time(closed_at)?,
+                closed_at: optional(closed_at)?,
             })
         })();
         Ok(Some(match operation {
@@ -447,17 +459,18 @@ impl SqliteOutboxStore {
             let stored_attempts = operation.attempts.len();
             change(&mut operation).map_err(|refused| OutboxStoreError::not_allowed(id, refused))?;
 
-            let (state, state_data) = operation.state.encode();
+            let state = operation.state.encode();
             let time = |time: Option<u64>| time.map(|time| as_i64(time, "time")).transpose();
             tx.execute(
                 "UPDATE outbox_operations
-                 SET state = ?2, state_data = ?3, applied = ?4, open = ?5,
-                     last_attempt_at = ?6, rebroadcasts = ?7, closed_at = ?8
+                 SET state = ?2, state_height = ?3, state_detail = ?4, applied = ?5, open = ?6,
+                     last_attempt_at = ?7, rebroadcasts = ?8, closed_at = ?9
                  WHERE op_id = ?1",
                 params![
                     id.0.as_slice(),
-                    state,
-                    state_data,
+                    state.tag,
+                    height(state)?,
+                    state.detail,
                     operation.applied,
                     operation.is_open(),
                     time(operation.last_attempt_at)?,
@@ -550,22 +563,24 @@ impl OutboxStore for SqliteOutboxStore {
                 .query_row("SELECT randomblob(16)", [], |row| row.get(0))
                 .map_err(storage("mint id"))?;
             let id = operation_id(&id)?;
-            let (state, state_data) = OperationState::Recorded.encode();
+            let state = OperationState::Recorded.encode();
             // The partial unique index on open intent keys and the primary
             // key of the gates refuse what the reads above let through.
             tx.execute(
                 "INSERT INTO outbox_operations
-                     (op_id, wallet_id, kind, payload, intent_key, state, state_data, applied,
-                      open, created_at, last_attempt_at, rebroadcasts, closed_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, 1, ?8, NULL, 0, NULL)",
+                     (op_id, wallet_id, kind, payload, intent_key, state, state_height,
+                      state_detail, applied, open, created_at, last_attempt_at, rebroadcasts,
+                      closed_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, 1, ?9, NULL, 0, NULL)",
                 params![
                     id.0.as_slice(),
                     new.wallet_id.as_slice(),
                     new.kind.tag(),
                     new.kind.payload(),
                     new.intent_key.as_str(),
-                    state,
-                    state_data,
+                    state.tag,
+                    height(state)?,
+                    state.detail,
                     as_i64(new.created_at, "time")?,
                 ],
             )
@@ -608,13 +623,11 @@ impl OutboxStore for SqliteOutboxStore {
             Self::read_to_change(tx, id)?
                 .check_withdraw()
                 .map_err(|refused| OutboxStoreError::not_allowed(id, refused))?;
-            for table in ["outbox_attempts", "outbox_gates", "outbox_operations"] {
-                tx.execute(
-                    &format!("DELETE FROM {table} WHERE op_id = ?1"),
-                    params![id.0.as_slice()],
-                )
-                .map_err(storage("withdraw"))?;
-            }
+            tx.execute(
+                "DELETE FROM outbox_operations WHERE op_id = ?1",
+                params![id.0.as_slice()],
+            )
+            .map_err(storage("withdraw"))?;
             Ok(())
         })
     }
@@ -710,28 +723,18 @@ impl SqliteOutboxStore {
     }
 }
 
-/// Whether the wallet has rows in the pending operation tables.
+/// Whether the wallet has pending operations.
 pub(crate) fn wallet_has_rows(conn: &Connection, wallet_id: WalletId) -> rusqlite::Result<bool> {
     conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM outbox_operations WHERE wallet_id = ?1)
-             OR EXISTS (SELECT 1 FROM outbox_gates WHERE wallet_id = ?1)",
+        "SELECT EXISTS (SELECT 1 FROM outbox_operations WHERE wallet_id = ?1)",
         params![wallet_id.as_slice()],
         |row| row.get(0),
     )
 }
 
-/// Delete the wallet's rows from the pending operation tables; the number
-/// of operations removed.
+/// Delete the wallet's pending operations, and with them their attempts and
+/// gates; the number of operations removed.
 pub(crate) fn purge_wallet_rows(conn: &Connection, wallet_id: WalletId) -> rusqlite::Result<usize> {
-    conn.execute(
-        "DELETE FROM outbox_attempts WHERE op_id IN
-             (SELECT op_id FROM outbox_operations WHERE wallet_id = ?1)",
-        params![wallet_id.as_slice()],
-    )?;
-    conn.execute(
-        "DELETE FROM outbox_gates WHERE wallet_id = ?1",
-        params![wallet_id.as_slice()],
-    )?;
     conn.execute(
         "DELETE FROM outbox_operations WHERE wallet_id = ?1",
         params![wallet_id.as_slice()],

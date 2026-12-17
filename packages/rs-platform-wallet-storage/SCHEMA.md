@@ -741,14 +741,17 @@ wallet manager built over this database is given
 `load()`: the wallet reads them through that store.
 
 `outbox_operations` has one row per operation. `kind` / `payload` and
-`state` / `state_data` are the stored forms `platform-wallet` defines
-(`OperationKind::tag` / `payload`, `OperationState::encode`). A row whose
-kind or state this build does not know is kept and still holds its intent
-key and its gates, which is why those are plain columns. `open` is 1 until
-the operation's outcome is in the wallet's state; `closed_at` is set then,
-and a closed row is dropped 30 days later, when the store is next opened.
-A row whose state is still "recorded" when the store is opened is dropped
-too: its dispatch was never claimed, so nothing of it left the wallet.
+`state` / `state_height` / `state_detail` are the stored forms
+`platform-wallet` defines (`OperationKind::tag` / `payload`,
+`OperationState::encode`); `payload` is the kind's own fields after a
+version byte, and `state_height` / `state_detail` are NULL for a state that
+has none. A row whose kind or state this build does not know is kept and
+still holds its intent key and its gates, which is why those are plain
+columns. `open` is 1 until the operation's outcome is in the wallet's state;
+`closed_at` is set then, and a closed row is dropped 30 days later, when the
+store is next opened. A row whose state is still "recorded" when the store
+is opened is dropped too: its dispatch was never claimed, so nothing of it
+left the wallet.
 
 `outbox_attempts` holds the signed transitions of an operation, byte for
 byte as they are broadcast (`bytes`), with the hash the network knows them
@@ -767,10 +770,12 @@ that guarantee.
 - PK: `outbox_operations(op_id)`, `outbox_attempts(op_id, seq)`,
   `outbox_gates(wallet_id, gate_kind, resource)`.
 - UNIQUE: `outbox_operations(wallet_id, intent_key) WHERE open = 1`.
+- FK: `outbox_attempts.op_id` and `outbox_gates.op_id` →
+  `outbox_operations(op_id)`, ON DELETE CASCADE.
 - No FK to `wallets`: an operation is recorded before it is signed, and
   under `FlushMode::Manual` its wallet's row can still be in the buffer
   then. The `cascade_outbox_on_wallet_delete` trigger removes a deleted
-  wallet's rows from all three tables.
+  wallet's operations.
 
 ### `platform_address_sync`
 
@@ -1074,4 +1079,4 @@ table-rebuild migration, as V004 does.
 | V024 | `V024__contact_request_columns.rs` | Adds one nullable column per `ContactRequest` field for each of a row's two requests (`contacts.outgoing_<field>`, `contacts.incoming_<field>`; 22 columns), including `encrypted_shielded_address` (the DashPay v3 `encryptedShieldedAddress` of a contact request), which no stored request has. A typed step (`sqlite::migrations::v024`) then moves each bincode record in `outgoing_request` / `incoming_request` into the columns and sets the record column NULL. A record that does not decode fails the migration under `Strict`; under `Recovery` it is skipped and stays in its record column, and that side of the row reads as having no request. The two record columns are retired, not dropped. |
 | V025 | `V025__platform_p2pqkh_addresses.rs` | Adds `platform_p2pqkh_addresses`, one row per `P2pqkh` platform address a wallet derived, keyed by `(wallet_id, account_index, key_class, key_type, address_index)` with the 32-byte address hash and the address's proven `balance` / `nonce` / `as_of_height` (all NULL until a proof has spoken for it), and a `used` marker that is only ever set. A table of its own rather than rows of `platform_addresses`, whose address is a 20-byte HASH160 and whose index is one of the account's BIP32 pool. Purely additive; an upgraded database starts with no such address. |
 | V027 | `V027__asset_lock_identity_recipient.rs` | Adds the nullable `asset_locks.identity_recipient BLOB` column (CHECK: NULL or exactly 32 bytes, the identity id) recording the identity an unbound identity top-up (`IdentityTopUpNotBound`) was built, or later assigned, to pay, so a resume after restart pays that identity and refuses another; the lifecycle blob is untouched. Adds the `asset_locks_identity_recipient_immutable` BEFORE UPDATE trigger, which aborts any change to a non-NULL `identity_recipient`. Purely additive; existing rows read back NULL, and an unbound top-up row without a recipient is unassigned until one is assigned. |
-| V028 | `V028__pending_operations.rs` | Adds the pending operation store: `outbox_operations` (one row per operation a wallet sent, or is about to send, and does not know the outcome of), `outbox_attempts` (its signed transitions, byte for byte) and `outbox_gates` (the resources it holds while open), with a partial unique index that allows one open operation per `(wallet_id, intent_key)` and a trigger that removes a deleted wallet's rows. No foreign key to `wallets`, because an operation can be recorded before its wallet's row is flushed. Purely additive; an upgraded database starts with no pending operation. |
+| V028 | `V028__pending_operations.rs` | Adds the pending operation store: `outbox_operations` (one row per operation a wallet sent, or is about to send, and does not know the outcome of), `outbox_attempts` (its signed transitions, byte for byte) and `outbox_gates` (the resources it holds while open), with a partial unique index that allows one open operation per `(wallet_id, intent_key)` and a trigger that removes a deleted wallet's operations. Attempts and gates are deleted with their operation, by foreign key. No foreign key to `wallets`, because an operation can be recorded before its wallet's row is flushed. Purely additive; an upgraded database starts with no pending operation. |

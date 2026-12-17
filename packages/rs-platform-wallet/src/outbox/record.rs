@@ -201,75 +201,86 @@ impl OperationState {
         !matches!(self, OperationState::Recorded | OperationState::Dispatched)
     }
 
-    /// The stored tag and data.
-    pub fn encode(&self) -> (u8, Vec<u8>) {
-        match *self {
-            OperationState::Recorded => (STATE_RECORDED, Vec::new()),
-            OperationState::Dispatched => (STATE_DISPATCHED, Vec::new()),
-            OperationState::Landed { height, by } => {
-                let mut data = height.to_le_bytes().to_vec();
-                data.push(match by {
+    /// The stored form.
+    pub fn encode(&self) -> StoredState {
+        let (tag, height, detail) = match *self {
+            OperationState::Recorded => (STATE_RECORDED, None, None),
+            OperationState::Dispatched => (STATE_DISPATCHED, None, None),
+            OperationState::Landed { height, by } => (
+                STATE_LANDED,
+                Some(height),
+                Some(match by {
                     LandedBy::Hash => 0,
                     LandedBy::Handler => 1,
-                });
-                (STATE_LANDED, data)
-            }
+                }),
+            ),
             OperationState::FailedPaid { height, code } => {
-                let mut data = height.to_le_bytes().to_vec();
-                data.extend_from_slice(&code.to_le_bytes());
-                (STATE_FAILED_PAID, data)
+                (STATE_FAILED_PAID, Some(height), Some(code))
             }
             OperationState::CannotLand { reason } => (
                 STATE_CANNOT_LAND,
-                vec![match reason {
+                None,
+                Some(match reason {
                     CannotLandReason::AnchorExpired => 0,
                     CannotLandReason::InputUsed => 1,
                     CannotLandReason::EffectAbsent => 2,
-                }],
+                }),
             ),
-            OperationState::Unattributed { consumed_by_height } => (
-                STATE_UNATTRIBUTED,
-                consumed_by_height.to_le_bytes().to_vec(),
-            ),
+            OperationState::Unattributed { consumed_by_height } => {
+                (STATE_UNATTRIBUTED, Some(consumed_by_height), None)
+            }
+        };
+        StoredState {
+            tag,
+            height,
+            detail,
         }
     }
 
-    /// The state stored as `tag` and `data`, or `None` when it does not read.
-    pub fn decode(tag: u8, data: &[u8]) -> Option<Self> {
-        let height = || {
-            data.get(..8)
-                .and_then(|bytes| <[u8; 8]>::try_from(bytes).ok())
-                .map(u64::from_le_bytes)
-        };
-        match tag {
-            STATE_RECORDED if data.is_empty() => Some(OperationState::Recorded),
-            STATE_DISPATCHED if data.is_empty() => Some(OperationState::Dispatched),
-            STATE_LANDED if data.len() == 9 => Some(OperationState::Landed {
-                height: height()?,
-                by: match data[8] {
+    /// The state stored as `stored`, or `None` when this build does not know
+    /// its tag, or its fields are not the ones the tag has.
+    pub fn decode(stored: StoredState) -> Option<Self> {
+        match (stored.tag, stored.height, stored.detail) {
+            (STATE_RECORDED, None, None) => Some(OperationState::Recorded),
+            (STATE_DISPATCHED, None, None) => Some(OperationState::Dispatched),
+            (STATE_LANDED, Some(height), Some(by)) => Some(OperationState::Landed {
+                height,
+                by: match by {
                     0 => LandedBy::Hash,
                     1 => LandedBy::Handler,
                     _ => return None,
                 },
             }),
-            STATE_FAILED_PAID if data.len() == 12 => Some(OperationState::FailedPaid {
-                height: height()?,
-                code: u32::from_le_bytes(<[u8; 4]>::try_from(&data[8..12]).ok()?),
-            }),
-            STATE_CANNOT_LAND if data.len() == 1 => Some(OperationState::CannotLand {
-                reason: match data[0] {
+            (STATE_FAILED_PAID, Some(height), Some(code)) => {
+                Some(OperationState::FailedPaid { height, code })
+            }
+            (STATE_CANNOT_LAND, None, Some(reason)) => Some(OperationState::CannotLand {
+                reason: match reason {
                     0 => CannotLandReason::AnchorExpired,
                     1 => CannotLandReason::InputUsed,
                     2 => CannotLandReason::EffectAbsent,
                     _ => return None,
                 },
             }),
-            STATE_UNATTRIBUTED if data.len() == 8 => Some(OperationState::Unattributed {
-                consumed_by_height: height()?,
-            }),
+            (STATE_UNATTRIBUTED, Some(consumed_by_height), None) => {
+                Some(OperationState::Unattributed { consumed_by_height })
+            }
             _ => None,
         }
     }
+}
+
+/// The stored form of an [`OperationState`]: plain values, each for a column
+/// of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoredState {
+    /// Which state it is.
+    pub tag: u8,
+    /// The height of a state that has one.
+    pub height: Option<u64>,
+    /// What else the state holds: what showed that the operation landed, the
+    /// code of the error it paid for, or why it cannot land.
+    pub detail: Option<u32>,
 }
 
 /// The stored tag of [`OperationState::Recorded`], which a store reads to
@@ -480,5 +491,31 @@ impl PendingOperation {
         self.rebroadcasts = self.rebroadcasts.saturating_add(1);
         self.last_attempt_at = Some(at);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_not_decode_a_state_whose_fields_are_not_the_ones_its_tag_has() {
+        let stored = |tag, height, detail| StoredState {
+            tag,
+            height,
+            detail,
+        };
+        for unreadable in [
+            stored(STATE_RECORDED, Some(1), None),
+            stored(STATE_DISPATCHED, None, Some(0)),
+            stored(STATE_LANDED, None, Some(0)),
+            stored(STATE_LANDED, Some(1), Some(2)),
+            stored(STATE_FAILED_PAID, Some(1), None),
+            stored(STATE_CANNOT_LAND, None, Some(3)),
+            stored(STATE_UNATTRIBUTED, None, None),
+            stored(STATE_UNATTRIBUTED + 1, None, None),
+        ] {
+            assert_eq!(OperationState::decode(unreadable), None, "{unreadable:?}");
+        }
     }
 }

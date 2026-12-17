@@ -19,8 +19,8 @@ use dpp::util::hash::hash_single;
 
 use super::kind::{Attribution, OperationKind, Probe};
 use super::record::{
-    Attempt, DispatchState, Gate, IntentKey, LandedBy, NewOperation, OperationId, OperationState,
-    PendingOperation,
+    Attempt, CannotLandReason, DispatchState, Gate, IntentKey, LandedBy, NewOperation, OperationId,
+    OperationState, PendingOperation,
 };
 use super::store::{InsertOutcome, OutboxStore, OutboxStoreError};
 use crate::wallet::platform_wallet::WalletId;
@@ -370,6 +370,33 @@ pub fn should_refuse_a_change_the_state_of_an_operation_does_not_allow(store: &d
     assert_eq!(stored(store, id).state, LANDED);
 }
 
+pub fn should_read_back_each_outcome_as_it_was_set(store: &dyn OutboxStore) {
+    let cannot_land = |reason| OperationState::CannotLand { reason };
+    for outcome in [
+        LANDED,
+        OperationState::Landed {
+            height: 101,
+            by: LandedBy::Handler,
+        },
+        OperationState::FailedPaid {
+            height: 102,
+            code: u32::MAX,
+        },
+        cannot_land(CannotLandReason::AnchorExpired),
+        cannot_land(CannotLandReason::InputUsed),
+        cannot_land(CannotLandReason::EffectAbsent),
+        OperationState::Unattributed {
+            consumed_by_height: 103,
+        },
+    ] {
+        let id = dispatched(store, WALLET, probe(Attribution::Unknown));
+        store.set_outcome(id, outcome).expect("set outcome");
+        assert_eq!(stored(store, id).state, outcome);
+        // Closed, so the next one can take the intent key and the gate.
+        store.mark_applied(id, CREATED_AT).expect("mark applied");
+    }
+}
+
 pub fn should_answer_not_found_for_a_write_to_a_purged_operation(store: &dyn OutboxStore) {
     let recorded = inserted(store, operation(WALLET, "recorded", &[]));
     let id = dispatched(store, WALLET, probe(Attribution::Unknown));
@@ -453,6 +480,7 @@ macro_rules! outbox_store_contract_tests {
             should_refuse_an_attempt_that_is_already_dispatched,
             should_keep_an_operation_a_node_admitted,
             should_refuse_a_change_the_state_of_an_operation_does_not_allow,
+            should_read_back_each_outcome_as_it_was_set,
             should_answer_not_found_for_a_write_to_a_purged_operation,
             should_purge_one_wallets_operations_and_leave_another_wallets,
             should_list_the_open_operations_of_a_wallet_oldest_first,
