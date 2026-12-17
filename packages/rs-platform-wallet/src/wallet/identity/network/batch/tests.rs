@@ -1,0 +1,1012 @@
+use super::super::signing_key::tests::wallet_with_identity_on;
+use super::submit::BatchKeyRequirement;
+use super::*;
+use crate::error::PlatformWalletError;
+use crate::wallet::platform_wallet::PlatformWallet;
+use async_trait::async_trait;
+use dash_sdk::dapi_client::mock::MockResult;
+use dash_sdk::dapi_client::transport::{TransportError, TransportRequest};
+use dash_sdk::dapi_client::{DapiClientError, DumpData, ExecutionResponse};
+use dash_sdk::dapi_grpc::platform::v0::wait_for_state_transition_result_request::{
+    Version as WaitRequestVersion, WaitForStateTransitionResultRequestV1,
+};
+use dash_sdk::dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
+    wait_for_state_transition_result_response_v1::{
+        Error as WaitError, Result as WaitResult, TransactionReceipt,
+    },
+    WaitForStateTransitionResultResponseV1,
+};
+use dash_sdk::dapi_grpc::platform::v0::{
+    BroadcastStateTransitionRequest, BroadcastStateTransitionResponse,
+    WaitForStateTransitionResultRequest, WaitForStateTransitionResultResponse,
+};
+use dash_sdk::dapi_grpc::tonic::{Code, Status};
+use dash_sdk::platform::transition::batch::{
+    BatchAttempt, BatchBuilder, BatchBundleSigner, BatchError, BatchItem, BundleSignatures,
+    DocumentAction, SplitBatchTransport, VerifiedTransactionReceipt,
+};
+use dash_sdk::platform::transition::put_settings::PutSettings;
+use dash_sdk::query_types::{IdentityBalance, IdentityContractNonceFetcher};
+use dash_sdk::{Error, Sdk, SdkBuilder};
+use dpp::address_funds::AddressWitness;
+use dpp::consensus::basic::document::BatchDocumentEraseError;
+use dpp::consensus::codes::ErrorWithCode;
+use dpp::consensus::ConsensusError;
+use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::document_type::DocumentTypeRef;
+use dpp::data_contract::factory::DataContractFactory;
+use dpp::data_contract::DataContract;
+use dpp::group::GroupStateTransitionInfo;
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+use dpp::identity::signer::Signer;
+use dpp::identity::v0::IdentityV0;
+use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
+use dpp::platform_value::{platform_value, BinaryData};
+use dpp::prelude::Identifier;
+use dpp::serialization::PlatformSerializableWithPlatformVersion;
+use dpp::shielded::SerializedAction;
+use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransition;
+use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
+use dpp::state_transition::batch_transition::token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods;
+use dpp::state_transition::batch_transition::token_base_transition::v0::TokenBaseTransitionV0;
+use dpp::state_transition::batch_transition::token_base_transition::TokenBaseTransition;
+use dpp::state_transition::batch_transition::token_mint_to_pool_transition::TokenMintToPoolTransitionV0;
+use dpp::state_transition::batch_transition::token_mint_transition::TokenMintTransitionV0;
+use dpp::state_transition::batch_transition::token_transfer_transition::TokenTransferTransitionV0;
+use dpp::state_transition::batch_transition::token_unshield_transition::TokenUnshieldTransitionV0;
+use dpp::state_transition::batch_transition::BatchTransitionV1;
+use dpp::state_transition::split_form::{RawStateTransition, StateTransitionForm};
+use dpp::tokens::calculate_token_id;
+use dpp::version::fee::v5::FEE_VERSION5;
+use dpp::version::{FeatureVersionBounds, PlatformVersion};
+use dpp::ProtocolError;
+use drive_proof_verifier::block_proof::fixtures::{owner_answer, TestQuorum};
+use platform_version::version::mocks::TEST_PROTOCOL_VERSION_SHIFT_BYTES;
+use platform_version::version::PLATFORM_TEST_VERSIONS;
+use secp256k1::{PublicKey, SecretKey};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+const OWNER: Identifier = Identifier::new([2; 32]);
+const CONTRACT: Identifier = Identifier::new([3; 32]);
+const OTHER: Identifier = Identifier::new([4; 32]);
+const SECRET: [u8; 32] = [43; 32];
+const BALANCE: u64 = u64::MAX / 2;
+
+/// Signs deterministically, so a batch built twice is the same bytes.
+#[derive(Debug)]
+struct TestSigner;
+
+#[async_trait]
+impl Signer<IdentityPublicKey> for TestSigner {
+    async fn sign(&self, _: &IdentityPublicKey, data: &[u8]) -> Result<BinaryData, ProtocolError> {
+        Ok(dpp::dashcore::signer::sign(data, &SECRET)?.to_vec().into())
+    }
+    async fn sign_create_witness(
+        &self,
+        _: &IdentityPublicKey,
+        _: &[u8],
+    ) -> Result<AddressWitness, ProtocolError> {
+        Err(ProtocolError::Generic(
+            "a batch has no address witness".into(),
+        ))
+    }
+    fn can_sign_with(&self, _: &IdentityPublicKey) -> bool {
+        true
+    }
+}
+
+fn key(id: u32, purpose: Purpose, security_level: SecurityLevel) -> IdentityPublicKey {
+    IdentityPublicKeyV0 {
+        id,
+        purpose,
+        security_level,
+        contract_bounds: None,
+        key_type: KeyType::ECDSA_SECP256K1,
+        read_only: false,
+        data: PublicKey::from_secret_key(&SecretKey::from_secret_bytes(SECRET).unwrap())
+            .serialize()
+            .to_vec()
+            .into(),
+        disabled_at: None,
+    }
+    .into()
+}
+
+fn owner(keys: Vec<IdentityPublicKey>) -> Identity {
+    IdentityV0 {
+        id: OWNER,
+        public_keys: keys.into_iter().map(|key| (key.id(), key)).collect(),
+        balance: 0,
+        revision: 0,
+    }
+    .into()
+}
+
+/// A test protocol version: the latest one with room for a few items and the split codec, as
+/// the cap and the segregated witness will be once they are raised. The SDK reads its version
+/// tables by number, so the version is registered with the test versions.
+fn batch_version() -> &'static PlatformVersion {
+    const BATCH_TEST_PROTOCOL_VERSION: u32 = (1 << TEST_PROTOCOL_VERSION_SHIFT_BYTES) + 0xBA7C;
+    let versions = PLATFORM_TEST_VERSIONS.get_or_init(|| {
+        let mut version = PlatformVersion::latest().clone();
+        version.protocol_version = BATCH_TEST_PROTOCOL_VERSION;
+        version.system_limits.max_transitions_in_documents_batch = 6;
+        version
+            .dpp
+            .state_transition_serialization_versions
+            .split_form = Some(FeatureVersionBounds {
+            min_version: 0,
+            max_version: 0,
+            default_current_version: 0,
+        });
+        version.dpp.methods.archive_fee = Some(0);
+        version.fee_version = FEE_VERSION5;
+        vec![version]
+    });
+    versions
+        .iter()
+        .find(|version| version.protocol_version == BATCH_TEST_PROTOCOL_VERSION)
+        .expect("the batch test version is registered before any other test version")
+}
+
+async fn batch_sdk(stored: u64) -> Sdk {
+    let mut sdk = SdkBuilder::new_mock()
+        .with_version(batch_version())
+        .build()
+        .unwrap();
+    sdk.set_context_provider(TestQuorum::new()).unwrap();
+    sdk.mock()
+        .expect_fetch(
+            (OWNER, CONTRACT),
+            Some(IdentityContractNonceFetcher(stored)),
+        )
+        .await
+        .unwrap();
+    sdk.mock()
+        .expect_fetch(OWNER, Some(BALANCE as IdentityBalance))
+        .await
+        .unwrap();
+    sdk.mock().set_response_height(42);
+    sdk
+}
+
+async fn set_stored_nonce(sdk: &Sdk, stored: u64, height: u64) {
+    let mut sdk = sdk.clone();
+    sdk.mock()
+        .remove_fetch_expectation::<IdentityContractNonceFetcher, _>((OWNER, CONTRACT))
+        .await;
+    sdk.mock()
+        .expect_fetch(
+            (OWNER, CONTRACT),
+            Some(IdentityContractNonceFetcher(stored)),
+        )
+        .await
+        .unwrap();
+    sdk.mock().set_response_height(height);
+}
+
+async fn next_singleton_nonce(sdk: &Sdk) -> u64 {
+    sdk.get_identity_contract_nonce(OWNER, CONTRACT, true, None)
+        .await
+        .unwrap()
+}
+
+fn base() -> TokenBaseTransition {
+    TokenBaseTransitionV0 {
+        identity_contract_nonce: 0,
+        token_contract_position: 0,
+        data_contract_id: CONTRACT,
+        token_id: calculate_token_id(CONTRACT.as_bytes(), 0).into(),
+        using_group_info: None,
+    }
+    .into()
+}
+
+fn mint(recipient: Identifier) -> BatchItem<'static> {
+    BatchItem::Token(TokenTransition::Mint(
+        TokenMintTransitionV0 {
+            base: base(),
+            issued_to_identity_id: Some(recipient),
+            amount: 100,
+            public_note: None,
+        }
+        .into(),
+    ))
+}
+
+fn transfer(recipient: Identifier) -> BatchItem<'static> {
+    BatchItem::Token(TokenTransition::Transfer(
+        TokenTransferTransitionV0 {
+            base: base(),
+            amount: 10,
+            recipient_id: recipient,
+            public_note: None,
+            shared_encrypted_note: None,
+            private_encrypted_note: None,
+        }
+        .into(),
+    ))
+}
+
+const SPENT_NULLIFIER: [u8; 32] = [1; 32];
+
+fn action() -> SerializedAction {
+    SerializedAction {
+        nullifier: SPENT_NULLIFIER,
+        rk: [17; 32],
+        cmx: [34; 32],
+        encrypted_note: vec![51; 216],
+        cv_net: [68; 32],
+        spend_auth_sig: [0; 64],
+    }
+}
+
+fn unshield() -> BatchItem<'static> {
+    BatchItem::Token(TokenTransition::Unshield(
+        TokenUnshieldTransitionV0 {
+            base: base(),
+            amount: 1000,
+            recipient_id: OTHER,
+            actions: vec![action()],
+            anchor: [9; 32],
+            ..Default::default()
+        }
+        .into(),
+    ))
+}
+
+fn two_mints() -> Vec<BatchItem<'static>> {
+    vec![mint(OWNER), mint(OTHER)]
+}
+
+/// Proves and signs a bundle with fixed bytes, so its form shows in its signatures.
+#[derive(Default)]
+struct Bundles(Mutex<Vec<bool>>);
+
+impl BatchBundleSigner for Bundles {
+    fn prove(
+        &self,
+        _: &BatchTransitionV1,
+        _: usize,
+        _: StateTransitionForm,
+    ) -> Result<Vec<u8>, Error> {
+        Ok(vec![7; 4992])
+    }
+    fn sign(
+        &self,
+        _: &BatchTransitionV1,
+        _: usize,
+        digest: Option<[u8; 32]>,
+    ) -> Result<BundleSignatures, Error> {
+        self.0.lock().unwrap().push(digest.is_some());
+        let signature = [if digest.is_some() { 3 } else { 7 }; 64];
+        Ok(BundleSignatures {
+            spends: vec![signature],
+            binding: signature,
+        })
+    }
+    fn verify_confirmation(
+        &self,
+        _: &BatchTransitionV1,
+        _: usize,
+        _: StateTransitionForm,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+/// A relay whose node holds the witness limit at zero: every pair is `WitnessesForbidden`.
+struct Forbidden(AtomicUsize);
+
+#[async_trait]
+impl SplitBatchTransport for Forbidden {
+    async fn broadcast_pair(&self, raw: &RawStateTransition, _: PutSettings) -> Result<(), Error> {
+        assert_eq!(raw.form(), StateTransitionForm::Split);
+        self.0.fetch_add(1, Ordering::SeqCst);
+        let mut status = Status::new(Code::InvalidArgument, "WitnessesForbidden");
+        status
+            .metadata_mut()
+            .insert("code", "-32008".parse().unwrap());
+        Err(DapiClientError::Transport(TransportError::Grpc(status)).into())
+    }
+}
+
+fn split(relay: &Forbidden) -> BatchSubmitOptions<'_> {
+    BatchSubmitOptions {
+        split: Some(SplitBatchRelay {
+            relay,
+            verified_max_witness_bytes: 9999,
+        }),
+        ..Default::default()
+    }
+}
+
+fn response<R>(inner: R) -> ExecutionResponse<R> {
+    ExecutionResponse {
+        inner,
+        retries: 0,
+        address: "http://127.0.0.1:9000".parse().unwrap(),
+    }
+}
+
+/// Raw DAPI answers the mock replays, keyed by their requests.
+struct Answers(tempfile::TempDir);
+
+impl Answers {
+    fn new() -> Self {
+        Self(tempfile::tempdir().unwrap())
+    }
+
+    fn save<R: TransportRequest>(&self, request: &R, answer: &MockResult<R>) {
+        let dump = DumpData::new(request, answer);
+        dump.save(&self.0.path().join(dump.filename().unwrap()))
+            .unwrap();
+    }
+
+    fn accept(&self, attempt: &RawStateTransition) -> &Self {
+        self.save(
+            &BroadcastStateTransitionRequest {
+                state_transition: attempt.transaction.clone(),
+            },
+            &Ok(response(BroadcastStateTransitionResponse {})),
+        );
+        self
+    }
+
+    fn wait(
+        &self,
+        attempt: &RawStateTransition,
+        answer: WaitForStateTransitionResultResponseV1,
+    ) -> &Self {
+        let request = WaitForStateTransitionResultRequest {
+            version: Some(WaitRequestVersion::V1(
+                WaitForStateTransitionResultRequestV1 {
+                    state_transition_hash: attempt.id().to_vec(),
+                    prove: true,
+                    request_user_balance: false,
+                    prove_state_before_block: false,
+                },
+            )),
+        };
+        let answer: WaitForStateTransitionResultResponse = answer.into();
+        self.save(&request, &Ok(response(answer)));
+        self
+    }
+
+    fn load(&self, sdk: &Sdk) {
+        sdk.clone()
+            .mock()
+            .load_expectations_sync(self.0.path())
+            .unwrap();
+    }
+}
+
+fn receipt(attempt: &RawStateTransition, code: u32) -> TransactionReceipt {
+    let mut block = owner_answer(
+        42,
+        &[(attempt.transaction.clone(), code, vec![], 123)],
+        &[0],
+    );
+    let tx = block.transactions.pop().unwrap();
+    TransactionReceipt {
+        code,
+        result_data: tx.result_data,
+        gas_used: tx.gas_used,
+        block_proof: block.proof,
+        transaction_proof: tx.proof,
+    }
+}
+
+/// A node's refusal of the second item, paid and proved by a receipt or not.
+fn refusal(attempt: &RawStateTransition, paid: bool) -> WaitForStateTransitionResultResponseV1 {
+    let hint: ConsensusError = BatchDocumentEraseError::new(1).into();
+    let code = hint.code();
+    WaitForStateTransitionResultResponseV1 {
+        result: Some(WaitResult::Error(WaitError {
+            code,
+            item_index: Some(1),
+            message: "node hint".into(),
+            data: hint
+                .serialize_to_bytes_with_platform_version(PlatformVersion::latest())
+                .unwrap(),
+        })),
+        transaction_receipt: paid.then(|| receipt(attempt, code)),
+        ..Default::default()
+    }
+}
+
+/// The attempts the wallet will sign, signed beforehand by a twin SDK in the same state.
+async fn attempts_of(
+    items: Vec<BatchItem<'static>>,
+    form_limit: u64,
+    bundles: Option<&dyn BatchBundleSigner>,
+) -> Vec<RawStateTransition> {
+    let twin = batch_sdk(0).await;
+    let mut builder = BatchBuilder::new(OWNER, BALANCE).with_verified_max_witness_bytes(form_limit);
+    for item in items {
+        builder = builder.with_item(item);
+    }
+    let intent = builder
+        .build(
+            &twin,
+            &key(17, Purpose::AUTHENTICATION, SecurityLevel::CRITICAL),
+            &TestSigner,
+            bundles,
+        )
+        .await
+        .unwrap();
+    intent
+        .attempts()
+        .iter()
+        .map(|attempt: &BatchAttempt| attempt.raw().clone())
+        .collect()
+}
+
+async fn wallet_on(sdk: &Sdk) -> Arc<PlatformWallet> {
+    wallet_with_identity_on(
+        sdk.clone(),
+        owner(vec![key(
+            17,
+            Purpose::AUTHENTICATION,
+            SecurityLevel::CRITICAL,
+        )]),
+    )
+    .await
+}
+
+fn reserved(first: u64, last: u64) -> Vec<ReservedNonces> {
+    vec![ReservedNonces {
+        contract_id: CONTRACT,
+        first,
+        last,
+    }]
+}
+
+#[tokio::test]
+async fn should_release_no_nonce_on_an_unpaid_refusal_and_an_unused_nonce() {
+    let sdk = batch_sdk(0).await;
+    let wallet = wallet_on(&sdk).await;
+    let store = InMemoryPendingBatchStore::default();
+    let [legacy] = attempts_of(two_mints(), 0, None).await.try_into().unwrap();
+    Answers::new()
+        .accept(&legacy)
+        .wait(&legacy, refusal(&legacy, false))
+        .load(&sdk);
+
+    // The node refuses unpaid while the same bytes may still be pending at another node,
+    // and the proved window still shows both nonces unused.
+    let error = wallet
+        .identity()
+        .submit_batch(&OWNER, two_mints(), &TestSigner, Default::default(), &store)
+        .await
+        .unwrap_err();
+    let WalletBatchError::Batch {
+        error: BatchError::Refused(refusal),
+        intent: Some(intent),
+    } = error
+    else {
+        panic!("{error:?}")
+    };
+    assert_eq!(refusal.item_index, Some(1));
+    assert!(!refusal.proved_included_paid());
+    assert_eq!(intent.state, PendingBatchState::Unresolved);
+    assert_eq!(intent.intent_id, legacy.id());
+    assert_eq!(intent.attempts.len(), 1);
+    assert_eq!(intent.attempts[0].raw(), legacy);
+    assert_eq!(intent.held_nonces(), reserved(1, 2).as_slice());
+    assert!(intent.consumed_nonces().is_empty());
+    assert_eq!(
+        store
+            .pending_batches(intent.wallet_id, OWNER)
+            .await
+            .unwrap(),
+        vec![*intent.clone()]
+    );
+    // Nothing went back to the allocator: the next transition takes nonce 3.
+    assert_eq!(next_singleton_nonce(&sdk).await, 3);
+
+    // A batch proved included with a paid failure consumes only its first nonce.
+    let mut paid = *intent.clone();
+    paid.record_inclusion(
+        legacy.id(),
+        VerifiedTransactionReceipt {
+            block_height: 42,
+            code: refusal.error.code(),
+            gas_used: 123,
+        },
+    );
+    assert_eq!(paid.consumed_nonces(), vec![(CONTRACT, 1)]);
+    assert!(paid.held_nonces().is_empty());
+}
+
+#[tokio::test]
+async fn should_resolve_a_batch_only_when_its_first_nonce_is_proved_consumed() {
+    let sdk = batch_sdk(0).await;
+    let wallet = wallet_on(&sdk).await;
+    let store = InMemoryPendingBatchStore::default();
+    let [legacy] = attempts_of(two_mints(), 0, None).await.try_into().unwrap();
+    Answers::new()
+        .accept(&legacy)
+        .wait(&legacy, refusal(&legacy, false))
+        .load(&sdk);
+    let identity = wallet.identity();
+    let mut batch = identity
+        .prepare_batch(&OWNER, two_mints(), &TestSigner, Default::default(), &store)
+        .await
+        .unwrap();
+    batch.submit(&TestSigner, None, None).await.unwrap();
+    assert!(matches!(batch.wait().await, Err(BatchError::Refused(_))));
+
+    // A proved nonce still unused resolves nothing, however often it is read.
+    batch.reconcile().await;
+    assert_eq!(batch.record().state, PendingBatchState::Unresolved);
+    assert_eq!(
+        store
+            .pending_batches(batch.record().wallet_id, OWNER)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // The first nonce proved consumed: no attempt can be included any more.
+    set_stored_nonce(&sdk, 2, 43).await;
+    batch.reconcile().await;
+    assert_eq!(batch.record().state, PendingBatchState::FirstNonceConsumed);
+    assert!(batch.record().held_nonces().is_empty());
+    assert!(store
+        .pending_batches(batch.record().wallet_id, OWNER)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn should_consume_only_the_first_nonce_of_a_proved_paid_refusal() {
+    let sdk = batch_sdk(0).await;
+    let wallet = wallet_on(&sdk).await;
+    let store = InMemoryPendingBatchStore::default();
+    let [legacy] = attempts_of(two_mints(), 0, None).await.try_into().unwrap();
+    Answers::new()
+        .accept(&legacy)
+        .wait(&legacy, refusal(&legacy, true))
+        .load(&sdk);
+    let error = wallet
+        .identity()
+        .submit_batch(&OWNER, two_mints(), &TestSigner, Default::default(), &store)
+        .await
+        .unwrap_err();
+    let WalletBatchError::Batch {
+        error: BatchError::Refused(refusal),
+        intent: Some(intent),
+    } = error
+    else {
+        panic!("{error:?}")
+    };
+    assert!(refusal.proved_included_paid());
+    assert!(matches!(
+        intent.state,
+        PendingBatchState::Included { attempt_id, receipt } if attempt_id == legacy.id() && receipt.code != 0
+    ));
+    assert_eq!(intent.consumed_nonces(), vec![(CONTRACT, 1)]);
+    assert!(store
+        .pending_batches(intent.wallet_id, OWNER)
+        .await
+        .unwrap()
+        .is_empty());
+    // The proved usable hole after the first nonce went back to the allocator.
+    assert_eq!(next_singleton_nonce(&sdk).await, 2);
+}
+
+#[tokio::test]
+async fn should_submit_once_in_the_legacy_form_after_witnesses_forbidden() {
+    let sdk = batch_sdk(0).await;
+    let wallet = wallet_on(&sdk).await;
+    let store = InMemoryPendingBatchStore::default();
+    let [split_attempt] = attempts_of(two_mints(), 9999, None)
+        .await
+        .try_into()
+        .unwrap();
+    let [legacy] = attempts_of(two_mints(), 0, None).await.try_into().unwrap();
+    assert_eq!(split_attempt.form(), StateTransitionForm::Split);
+    Answers::new().accept(&legacy).load(&sdk);
+    let relay = Forbidden(AtomicUsize::new(0));
+    let identity = wallet.identity();
+    let mut batch = identity
+        .prepare_batch(&OWNER, two_mints(), &TestSigner, split(&relay), &store)
+        .await
+        .unwrap();
+    assert_eq!(batch.record().attempts.len(), 1);
+
+    batch
+        .submit(&TestSigner, None, split(&relay).split)
+        .await
+        .unwrap();
+    // A retry sends the legacy bytes again: no second signature, no return to the split form.
+    batch
+        .submit(&TestSigner, None, split(&relay).split)
+        .await
+        .unwrap();
+    assert_eq!(relay.0.load(Ordering::SeqCst), 1);
+    let record = batch.record().clone();
+    assert_eq!(record.intent_id, split_attempt.id());
+    assert_eq!(record.attempts.len(), 2);
+    assert_eq!(record.attempts[0].raw(), split_attempt);
+    assert_eq!(record.attempts[1].raw(), legacy);
+    assert_eq!(record.held_nonces(), reserved(1, 2).as_slice());
+    assert_eq!(
+        store
+            .pending_batches(record.wallet_id, OWNER)
+            .await
+            .unwrap(),
+        vec![record.clone()]
+    );
+    assert_eq!(next_singleton_nonce(&sdk).await, 3);
+}
+
+#[tokio::test]
+async fn should_keep_a_confirming_group_signer_on_the_split_form() {
+    let sdk = batch_sdk(0).await;
+    let wallet = wallet_on(&sdk).await;
+    let store = InMemoryPendingBatchStore::default();
+    let confirmation = || {
+        let mut base = base();
+        base.set_using_group_info(Some(GroupStateTransitionInfo {
+            group_contract_position: 0,
+            action_id: OTHER,
+            action_is_proposer: false,
+        }));
+        BatchItem::Token(TokenTransition::MintToPool(
+            TokenMintToPoolTransitionV0 {
+                base,
+                amount: 1000,
+                actions: vec![action()],
+                anchor: [9; 32],
+                proof: vec![7; 4992],
+                ..Default::default()
+            }
+            .into(),
+        ))
+    };
+    let relay = Forbidden(AtomicUsize::new(0));
+    let bundles = Bundles::default();
+    let options = BatchSubmitOptions {
+        bundle_signer: Some(&bundles),
+        ..split(&relay)
+    };
+    let identity = wallet.identity();
+    let mut batch = identity
+        .prepare_batch(
+            &OWNER,
+            vec![confirmation(), mint(OTHER)],
+            &TestSigner,
+            options,
+            &store,
+        )
+        .await
+        .unwrap();
+    assert!(batch
+        .submit(&TestSigner, Some(&bundles), options.split)
+        .await
+        .is_err());
+    // The confirming signer waits for witnesses to be allowed again: nothing else was signed.
+    assert_eq!(relay.0.load(Ordering::SeqCst), 1);
+    assert_eq!(batch.record().attempts.len(), 1);
+    assert_eq!(batch.record().state, PendingBatchState::Unresolved);
+    assert!(bundles.0.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn should_keep_a_batch_unresolved_when_only_its_bundles_note_is_spent() {
+    let sdk = batch_sdk(0).await;
+    let wallet = wallet_on(&sdk).await;
+    let store = InMemoryPendingBatchStore::default();
+    let bundles = Bundles::default();
+    let items = || vec![unshield(), mint(OTHER)];
+    let [split_attempt] = attempts_of(items(), 9999, Some(&Bundles::default()))
+        .await
+        .try_into()
+        .unwrap();
+    let [legacy] = attempts_of(items(), 0, Some(&Bundles::default()))
+        .await
+        .try_into()
+        .unwrap();
+    Answers::new()
+        .accept(&legacy)
+        .wait(&legacy, refusal(&legacy, false))
+        .wait(&split_attempt, refusal(&split_attempt, true))
+        .load(&sdk);
+    let relay = Forbidden(AtomicUsize::new(0));
+    let options = BatchSubmitOptions {
+        bundle_signer: Some(&bundles),
+        ..split(&relay)
+    };
+    let identity = wallet.identity();
+    let mut batch = identity
+        .prepare_batch(&OWNER, items(), &TestSigner, options, &store)
+        .await
+        .unwrap();
+    batch
+        .submit(&TestSigner, Some(&bundles), options.split)
+        .await
+        .unwrap();
+    assert_eq!(batch.record().attempts.len(), 2);
+    assert!(matches!(
+        batch.wait_for_attempt(1).await,
+        Ok(dash_sdk::platform::transition::batch::VerifiedWait::Refusal { receipt: None, .. })
+    ));
+
+    // A note of the bundle is proved spent by another transaction while the first nonce is
+    // still usable: a fact about the note, which leaves the batch as it was.
+    batch
+        .record_note_spent_elsewhere(SPENT_NULLIFIER)
+        .await
+        .unwrap();
+    batch.reconcile().await;
+    let record = batch.record().clone();
+    assert_eq!(record.notes_spent_elsewhere, vec![SPENT_NULLIFIER]);
+    assert_eq!(record.state, PendingBatchState::Unresolved);
+    assert_eq!(record.attempts.len(), 2);
+    assert_eq!(record.held_nonces(), reserved(1, 2).as_slice());
+    assert_eq!(
+        store
+            .pending_batches(record.wallet_id, OWNER)
+            .await
+            .unwrap(),
+        vec![record.clone()]
+    );
+    assert_eq!(next_singleton_nonce(&sdk).await, 3);
+
+    // The split attempt is then included as a paid refusal: its first nonce is consumed and
+    // only now is the rest released.
+    assert!(matches!(
+        batch.wait_for_attempt(0).await,
+        Ok(
+            dash_sdk::platform::transition::batch::VerifiedWait::Refusal {
+                receipt: Some(_),
+                ..
+            }
+        )
+    ));
+    let record = batch.into_record();
+    assert!(matches!(
+        record.state,
+        PendingBatchState::Included { attempt_id, .. } if attempt_id == split_attempt.id()
+    ));
+    assert_eq!(record.consumed_nonces(), vec![(CONTRACT, 1)]);
+    assert!(store
+        .pending_batches(record.wallet_id, OWNER)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn should_refuse_fewer_than_two_items_before_anything_is_signed() {
+    let sdk = SdkBuilder::new_mock()
+        .with_version(batch_version())
+        .build()
+        .unwrap();
+    let wallet = wallet_on(&sdk).await;
+    let store = InMemoryPendingBatchStore::default();
+    for items in [vec![], vec![mint(OTHER)]] {
+        let error = wallet
+            .identity()
+            .submit_batch(&OWNER, items, &TestSigner, Default::default(), &store)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                error,
+                WalletBatchError::Wallet(PlatformWalletError::InvalidParameter(_))
+            ),
+            "{error:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn should_refuse_a_batch_above_the_active_cap_before_any_nonce_read() {
+    // The latest protocol version still holds a batch to one item: refused before signing.
+    let sdk = SdkBuilder::new_mock()
+        .with_version(PlatformVersion::latest())
+        .build()
+        .unwrap();
+    let mut mock = sdk.clone();
+    mock.mock()
+        .expect_fetch(OWNER, Some(BALANCE as IdentityBalance))
+        .await
+        .unwrap();
+    let wallet = wallet_on(&sdk).await;
+    let store = InMemoryPendingBatchStore::default();
+    let error = wallet
+        .identity()
+        .submit_batch(&OWNER, two_mints(), &TestSigner, Default::default(), &store)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            WalletBatchError::Batch {
+                error: BatchError::Refused(_),
+                intent: None
+            }
+        ),
+        "{error:?}"
+    );
+    assert!(store
+        .pending_batches(wallet.wallet_id(), OWNER)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+fn contract_requiring(requirement: SecurityLevel) -> DataContract {
+    DataContractFactory::new(PlatformVersion::latest().protocol_version)
+        .unwrap()
+        .create_with_value_config(
+            OWNER,
+            1,
+            platform_value!({
+                "note": {
+                    "type": "object",
+                    "documentsMutable": true,
+                    "canBeDeleted": true,
+                    "signatureSecurityLevelRequirement": requirement as u8,
+                    "properties": {"message": {"type": "string", "maxLength": 64, "position": 0}},
+                    "additionalProperties": false
+                }
+            }),
+            None,
+            None,
+        )
+        .unwrap()
+        .data_contract_owned()
+}
+
+fn document_item(document_type: DocumentTypeRef<'_>) -> BatchItem<'_> {
+    BatchItem::Document {
+        action: DocumentAction::Replace,
+        document: Box::new(dpp::document::Document::V0(Default::default())),
+        document_type,
+        payment: None,
+        options: StateTransitionCreationOptions::default(),
+    }
+}
+
+#[test]
+fn should_take_the_highest_level_any_item_demands() {
+    let high = contract_requiring(SecurityLevel::HIGH);
+    let medium = contract_requiring(SecurityLevel::MEDIUM);
+    let high_type = high.document_type_for_name("note").unwrap();
+    let medium_type = medium.document_type_for_name("note").unwrap();
+
+    let documents = [document_item(high_type), document_item(medium_type)];
+    let requirement = BatchKeyRequirement::of(&documents);
+    assert_eq!(
+        requirement.levels,
+        vec![SecurityLevel::CRITICAL, SecurityLevel::HIGH]
+    );
+    assert_eq!(requirement.scopes.len(), 2);
+
+    let mixed = [document_item(medium_type), mint(OTHER)];
+    let requirement = BatchKeyRequirement::of(&mixed);
+    assert_eq!(requirement.levels, vec![SecurityLevel::CRITICAL]);
+}
+
+async fn selected(
+    wallet: &PlatformWallet,
+    items: &[BatchItem<'_>],
+) -> Result<u32, PlatformWalletError> {
+    wallet
+        .identity()
+        .select_batch_signing_key(&OWNER, items, &TestSigner)
+        .await
+        .map(|key| key.id())
+}
+
+#[tokio::test]
+async fn should_select_one_authentication_key_at_the_highest_level_of_the_items() {
+    let identity = owner(vec![
+        key(1, Purpose::AUTHENTICATION, SecurityLevel::MEDIUM),
+        key(2, Purpose::AUTHENTICATION, SecurityLevel::HIGH),
+        key(3, Purpose::AUTHENTICATION, SecurityLevel::CRITICAL),
+        key(4, Purpose::TRANSFER, SecurityLevel::CRITICAL),
+    ]);
+    let wallet = wallet_with_identity_on(Sdk::new_mock(), identity).await;
+    let high = contract_requiring(SecurityLevel::HIGH);
+    let medium = contract_requiring(SecurityLevel::MEDIUM);
+    let high_type = high.document_type_for_name("note").unwrap();
+    let medium_type = medium.document_type_for_name("note").unwrap();
+    // Two documents: the weakest key at the stronger of the two requirements.
+    assert_eq!(
+        selected(
+            &wallet,
+            &[document_item(high_type), document_item(medium_type)]
+        )
+        .await
+        .unwrap(),
+        2
+    );
+    // A token item lifts the whole batch to CRITICAL.
+    assert_eq!(
+        selected(&wallet, &[document_item(medium_type), mint(OTHER)])
+            .await
+            .unwrap(),
+        3
+    );
+    // A token transfer among several items still signs with AUTHENTICATION, never TRANSFER.
+    assert_eq!(
+        selected(&wallet, &[transfer(OTHER), mint(OTHER)])
+            .await
+            .unwrap(),
+        3
+    );
+}
+
+#[tokio::test]
+async fn should_never_select_a_transfer_key_for_a_batch_of_several_items() {
+    let identity = owner(vec![
+        key(1, Purpose::AUTHENTICATION, SecurityLevel::HIGH),
+        key(4, Purpose::TRANSFER, SecurityLevel::CRITICAL),
+    ]);
+    let wallet = wallet_with_identity_on(Sdk::new_mock(), identity).await;
+    let error = wallet
+        .identity()
+        .select_batch_signing_key(&OWNER, &[transfer(OTHER), mint(OTHER)], &TestSigner)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            PlatformWalletError::NoUsableSigningKey { purposes, security_levels, .. }
+                if purposes == &vec![Purpose::AUTHENTICATION]
+                    && security_levels == &vec![SecurityLevel::CRITICAL]
+        ),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn should_link_at_most_one_fallback_to_an_intent() {
+    let attempt = |n: u8| PendingBatchAttempt {
+        id: [n; 32],
+        transaction: vec![n],
+        witness: None,
+    };
+    let mut record = PendingBatch {
+        intent_id: [1; 32],
+        wallet_id: [0; 32],
+        identity_id: OWNER,
+        attempts: vec![attempt(1), attempt(2)],
+        nonces: reserved(1, 2),
+        notes_spent_elsewhere: vec![],
+        state: PendingBatchState::Unresolved,
+    };
+    record.record_note_spent_elsewhere(SPENT_NULLIFIER);
+    record.record_note_spent_elsewhere(SPENT_NULLIFIER);
+    assert_eq!(record.notes_spent_elsewhere, vec![SPENT_NULLIFIER]);
+    assert_eq!(record.state, PendingBatchState::Unresolved);
+    // An inclusion of an attempt the intent does not hold proves nothing about it.
+    record.record_inclusion(
+        [9; 32],
+        VerifiedTransactionReceipt {
+            block_height: 1,
+            code: 0,
+            gas_used: 1,
+        },
+    );
+    assert_eq!(record.state, PendingBatchState::Unresolved);
+    let receipt = VerifiedTransactionReceipt {
+        block_height: 1,
+        code: 0,
+        gas_used: 1,
+    };
+    record.record_inclusion([2; 32], receipt);
+    assert_eq!(record.consumed_nonces(), vec![(CONTRACT, 1), (CONTRACT, 2)]);
+    // A resolved batch keeps its resolution.
+    record.record_first_nonce_consumed();
+    assert!(matches!(record.state, PendingBatchState::Included { .. }));
+}

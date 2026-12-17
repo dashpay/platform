@@ -24,7 +24,9 @@ use super::store::{
 };
 use super::tip_recipients::{self, ConfirmedTipRecipient};
 use crate::error::PlatformWalletError;
+use crate::wallet::identity::network::{PendingBatch, PendingBatchStore};
 use crate::wallet::platform_wallet::WalletId;
+use dpp::prelude::Identifier;
 
 const PRIVATE_DOCUMENT_CREATE_KIND: &str = "private document create from shielded pool";
 
@@ -615,6 +617,9 @@ impl FileBackedShieldedStore {
         })?;
         tip_recipients::create_table(&pending_conn).map_err(|e| {
             FileShieldedStoreError::Storage(format!("create tip recipients table: {e}"))
+        })?;
+        super::pending_batches::create_tables(&pending_conn).map_err(|e| {
+            FileShieldedStoreError::Storage(format!("create pending batch tables: {e}"))
         })?;
         let mut store = Self {
             tree: Mutex::new(tree),
@@ -1796,6 +1801,9 @@ impl ShieldedStore for FileBackedShieldedStore {
             tip_recipients::purge_wallet(&tx, wallet_id).map_err(|e| {
                 FileShieldedStoreError::Storage(format!("purge tip recipients for wallet: {e}"))
             })?;
+            super::pending_batches::purge_wallet(&tx, wallet_id).map_err(|e| {
+                FileShieldedStoreError::Storage(format!("purge pending batches for wallet: {e}"))
+            })?;
             tx.commit().map_err(|e| {
                 FileShieldedStoreError::Storage(format!("commit wallet purge: {e}"))
             })?;
@@ -1917,6 +1925,45 @@ impl ShieldedStore for FileBackedShieldedStore {
         *tree = ClientPersistentCommitmentTree::open(conn, self.max_checkpoints)
             .map_err(|e| FileShieldedStoreError::Storage(format!("reopen commitment tree: {e}")))?;
         Ok(())
+    }
+}
+
+/// The batches a wallet signed are kept in the shielded store's database, next to the token
+/// pool deposits a batch item records, so a restart forgets neither attempt of an intent.
+/// Every call holds the store's read lock only while it touches the database.
+#[async_trait::async_trait]
+impl PendingBatchStore for tokio::sync::RwLock<FileBackedShieldedStore> {
+    async fn store_pending_batch(&self, batch: &PendingBatch) -> Result<(), PlatformWalletError> {
+        let store = self.read().await;
+        let mut conn = store.pending_conn.lock().map_err(|e| {
+            PlatformWalletError::ShieldedStoreError(format!("pending_conn mutex: {e}"))
+        })?;
+        super::pending_batches::store(&mut conn, batch)
+    }
+
+    async fn pending_batches(
+        &self,
+        wallet_id: WalletId,
+        identity_id: Identifier,
+    ) -> Result<Vec<PendingBatch>, PlatformWalletError> {
+        let store = self.read().await;
+        let conn = store.pending_conn.lock().map_err(|e| {
+            PlatformWalletError::ShieldedStoreError(format!("pending_conn mutex: {e}"))
+        })?;
+        super::pending_batches::load(&conn, wallet_id, identity_id)
+    }
+
+    async fn record_pool_deposits(
+        &self,
+        wallet_id: WalletId,
+        identity_id: Identifier,
+        transition: &StateTransition,
+    ) -> Result<(), PlatformWalletError> {
+        let store = self.read().await;
+        let conn = store.pending_conn.lock().map_err(|e| {
+            PlatformWalletError::ShieldedStoreError(format!("pending_conn mutex: {e}"))
+        })?;
+        super::token_pool_identity::record_batch_deposits(&conn, wallet_id, identity_id, transition)
     }
 }
 

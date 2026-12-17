@@ -679,6 +679,9 @@ pub struct IdentityWallet<B: TransactionBroadcaster + ?Sized = SpvBroadcaster> {
     pub(crate) dpns_operation_gate: Arc<super::dpns_marketplace::DpnsOperationGate>,
     pub(crate) dpns_sync_progress:
         Arc<StdMutex<BTreeMap<Identifier, super::dpns_marketplace::DpnsMarketplaceSyncProgress>>>,
+    /// The batches this wallet signed and has not resolved, kept in memory when the wallet
+    /// has no shielded store to keep them in. Every cloned handle shares it.
+    pub(crate) pending_batches: Arc<super::InMemoryPendingBatchStore>,
     #[cfg(feature = "shielded")]
     pub(crate) contact_shielded_addresses: crate::wallet::shielded::ContactShieldedAddresses,
 }
@@ -705,6 +708,7 @@ impl<B: TransactionBroadcaster + ?Sized> Clone for IdentityWallet<B> {
             document_erase_gate: Arc::clone(&self.document_erase_gate),
             dpns_operation_gate: Arc::clone(&self.dpns_operation_gate),
             dpns_sync_progress: Arc::clone(&self.dpns_sync_progress),
+            pending_batches: Arc::clone(&self.pending_batches),
             #[cfg(feature = "shielded")]
             contact_shielded_addresses: self.contact_shielded_addresses.clone(),
         }

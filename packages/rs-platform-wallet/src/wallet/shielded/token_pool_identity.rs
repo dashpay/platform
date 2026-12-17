@@ -26,7 +26,10 @@ use dpp::shielded::builder::{
 use dpp::shielded::compute_shielded_verification_fee;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
-use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
+use dpp::state_transition::batch_transition::batched_transition::{
+    BatchedTransitionRef, TokenTransition,
+};
+use dpp::state_transition::batch_transition::token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::state_transition::StateTransition;
 use dpp::tokens::calculate_token_id;
@@ -378,6 +381,69 @@ fn deposit_commitment(state_transition: &StateTransition) -> Option<[u8; 32]> {
                 .map(|action| action.cmx),
             BatchedTransitionRef::Document(_) => None,
         })
+}
+
+/// Record the pool deposits a batch of `identity_id` in `wallet_id` carries, each under the
+/// nonce its item was signed with, and watch their tokens' pools: a shield, a mint into the
+/// pool by the identity alone and a direct purchase into the pool. The deposit settlement then
+/// treats each as any unsettled deposit, so a later deposit of the same token reuses its nonce
+/// and at most one of the two executes. A deposit already recorded keeps what was learned of
+/// it since.
+pub(crate) fn record_batch_deposits(
+    conn: &Connection,
+    wallet_id: WalletId,
+    identity_id: Identifier,
+    state_transition: &StateTransition,
+) -> Result<(), PlatformWalletError> {
+    let StateTransition::Batch(batch) = state_transition else {
+        return Ok(());
+    };
+    for item in batch.transitions_iter() {
+        let BatchedTransitionRef::Token(token) = item else {
+            continue;
+        };
+        let deposit = match token {
+            TokenTransition::Shield(_) | TokenTransition::DirectPurchaseToPool(_) => true,
+            TokenTransition::MintToPool(_) => token.base().using_group_info().is_none(),
+            _ => false,
+        };
+        let Some(cmx) = deposit
+            .then(|| token.shielded_pool_actions())
+            .flatten()
+            .and_then(|actions| actions.first())
+            .map(|action| action.cmx)
+        else {
+            continue;
+        };
+        let depositor = TokenPoolDepositor {
+            wallet_id,
+            identity_id,
+            data_contract_id: token.base().data_contract_id(),
+            token_contract_position: token.base().token_contract_position(),
+        };
+        insert_watch(
+            conn,
+            wallet_id,
+            &ShieldedTokenPoolWatch {
+                token_id: depositor.token_id(),
+                data_contract_id: depositor.data_contract_id,
+                token_contract_position: depositor.token_contract_position,
+            },
+        )?;
+        conn.execute(
+            "INSERT OR IGNORE INTO shielded_token_pool_deposits \
+             (wallet_id, token_id, identity_id, cmx, nonce) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                wallet_id.as_slice(),
+                depositor.token_id().as_slice(),
+                identity_id.as_slice(),
+                cmx.as_slice(),
+                to_sql_u64(token.base().identity_contract_nonce(), "deposit nonce")?
+            ],
+        )
+        .map_err(storage("record batch deposit"))?;
+    }
+    Ok(())
 }
 
 /// The admission of a kind of deposit that asks nothing of the token's contract beyond its

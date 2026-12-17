@@ -503,6 +503,23 @@ impl PlatformWallet {
         &self.core
     }
 
+    /// Where this wallet keeps the batches it signed until proofs resolve them: the shielded
+    /// store's database while the wallet is bound to a shielded coordinator, so a restart
+    /// keeps both attempts of an intent, and memory shared by every handle of the wallet
+    /// otherwise.
+    pub fn pending_batch_store(
+        &self,
+    ) -> Arc<dyn crate::wallet::identity::network::PendingBatchStore> {
+        #[cfg(feature = "shielded")]
+        if let Some(coordinator) = self
+            .shielded_binding()
+            .and_then(|binding| binding.coordinator.upgrade())
+        {
+            return coordinator.store().clone();
+        }
+        self.identity.pending_batches.clone()
+    }
+
     /// Access the identity wallet.
     pub fn identity(&self) -> &IdentityWallet<SpvBroadcaster> {
         &self.identity
@@ -1099,6 +1116,7 @@ impl PlatformWallet {
             document_erase_gate: Default::default(),
             dpns_operation_gate: Default::default(),
             dpns_sync_progress: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
+            pending_batches: Default::default(),
             #[cfg(feature = "shielded")]
             contact_shielded_addresses: super::shielded::ContactShieldedAddresses::new(Arc::clone(
                 &shielded_keys,

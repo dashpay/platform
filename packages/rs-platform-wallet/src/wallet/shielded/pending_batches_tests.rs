@@ -1,0 +1,188 @@
+use super::super::file_store::FileBackedShieldedStore;
+use super::super::token_pool::TokenPoolConnection;
+use crate::wallet::identity::network::{
+    PendingBatch, PendingBatchAttempt, PendingBatchState, PendingBatchStore, ReservedNonces,
+};
+use dpp::prelude::Identifier;
+use dpp::shielded::SerializedAction;
+use dpp::state_transition::batch_transition::batched_transition::token_mint_transition::TokenMintTransitionV0;
+use dpp::state_transition::batch_transition::batched_transition::token_shield_transition::TokenShieldTransitionV0;
+use dpp::state_transition::batch_transition::batched_transition::{
+    BatchedTransition, TokenTransition,
+};
+use dpp::state_transition::batch_transition::token_base_transition::v0::TokenBaseTransitionV0;
+use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
+use dpp::state_transition::StateTransition;
+use dpp::tokens::calculate_token_id;
+use tokio::sync::RwLock;
+
+const WALLET: [u8; 32] = [5; 32];
+const OWNER: Identifier = Identifier::new([2; 32]);
+const CONTRACT: Identifier = Identifier::new([3; 32]);
+const OTHER: Identifier = Identifier::new([4; 32]);
+
+fn batch(intent: u8, witness: bool) -> PendingBatch {
+    let attempt = |n: u8, witness: bool| PendingBatchAttempt {
+        id: [n; 32],
+        transaction: vec![n; 3],
+        witness: witness.then(|| vec![n; 5]),
+    };
+    PendingBatch {
+        intent_id: [intent; 32],
+        wallet_id: WALLET,
+        identity_id: OWNER,
+        attempts: vec![attempt(intent, witness), attempt(intent + 1, false)],
+        nonces: vec![
+            ReservedNonces {
+                contract_id: OTHER,
+                first: 7,
+                last: 7,
+            },
+            ReservedNonces {
+                contract_id: CONTRACT,
+                first: 1,
+                last: 3,
+            },
+        ],
+        notes_spent_elsewhere: vec![[9; 32], [8; 32]],
+        state: PendingBatchState::Unresolved,
+    }
+}
+
+fn open(path: &std::path::Path) -> RwLock<FileBackedShieldedStore> {
+    RwLock::new(FileBackedShieldedStore::open_path(path, 100).unwrap())
+}
+
+#[tokio::test]
+async fn should_keep_both_attempts_of_an_unresolved_batch_across_a_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("shielded.sqlite");
+    let first = batch(1, true);
+    let second = batch(20, false);
+    {
+        let store = open(&path);
+        store.store_pending_batch(&second).await.unwrap();
+        store.store_pending_batch(&first).await.unwrap();
+        // Storing an intent again keeps its place in the order.
+        let mut more = second.clone();
+        more.record_note_spent_elsewhere([7; 32]);
+        store.store_pending_batch(&more).await.unwrap();
+        assert_eq!(
+            store.pending_batches(WALLET, OWNER).await.unwrap(),
+            vec![more, first.clone()]
+        );
+    }
+    let store = open(&path);
+    let kept = store.pending_batches(WALLET, OWNER).await.unwrap();
+    assert_eq!(kept.len(), 2);
+    assert_eq!(kept[1], first);
+    assert_eq!(kept[0].attempts[0].witness, None);
+    assert!(store
+        .pending_batches(WALLET, OTHER)
+        .await
+        .unwrap()
+        .is_empty());
+
+    // A resolved batch leaves nothing behind.
+    let mut resolved = first.clone();
+    resolved.record_first_nonce_consumed();
+    store.store_pending_batch(&resolved).await.unwrap();
+    assert_eq!(
+        store.pending_batches(WALLET, OWNER).await.unwrap(),
+        vec![kept[0].clone()]
+    );
+}
+
+#[tokio::test]
+async fn should_drop_a_wallets_pending_batches_with_the_wallet() {
+    use super::super::store::ShieldedStore;
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(&directory.path().join("shielded.sqlite"));
+    store.store_pending_batch(&batch(1, true)).await.unwrap();
+    store.write().await.purge_wallet(WALLET).unwrap();
+    assert!(store
+        .pending_batches(WALLET, OWNER)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn should_record_a_batch_pool_deposit_under_its_signed_nonce() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(&directory.path().join("shielded.sqlite"));
+    let base = |nonce| {
+        TokenBaseTransitionV0 {
+            identity_contract_nonce: nonce,
+            token_contract_position: 0,
+            data_contract_id: CONTRACT,
+            token_id: calculate_token_id(CONTRACT.as_bytes(), 0).into(),
+            using_group_info: None,
+        }
+        .into()
+    };
+    let shield = TokenShieldTransitionV0 {
+        base: base(2),
+        amount: 10,
+        actions: vec![SerializedAction {
+            nullifier: [1; 32],
+            rk: [17; 32],
+            cmx: [34; 32],
+            encrypted_note: vec![51; 216],
+            cv_net: [68; 32],
+            spend_auth_sig: [0; 64],
+        }],
+        anchor: [9; 32],
+        proof: vec![7; 8],
+        binding_signature: [0; 64],
+    };
+    let mint = TokenMintTransitionV0 {
+        base: base(1),
+        issued_to_identity_id: Some(OTHER),
+        amount: 1,
+        public_note: None,
+    };
+    let transition = StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
+        owner_id: OWNER,
+        transitions: vec![
+            BatchedTransition::Token(TokenTransition::Mint(mint.into())),
+            BatchedTransition::Token(TokenTransition::Shield(shield.into())),
+        ],
+        user_fee_increase: 0,
+        signature_public_key_id: 0,
+        signature: Default::default(),
+    }));
+    store
+        .record_pool_deposits(WALLET, OWNER, &transition)
+        .await
+        .unwrap();
+    // Recording the same attempt again keeps what was recorded.
+    store
+        .record_pool_deposits(WALLET, OWNER, &transition)
+        .await
+        .unwrap();
+    let rows = store
+        .read()
+        .await
+        .with_token_pool_conn(|conn| {
+            let mut statement = conn
+                .prepare(
+                    "SELECT identity_id, cmx, nonce FROM shielded_token_pool_deposits \
+                     WHERE wallet_id = ?1",
+                )
+                .unwrap();
+            Ok(statement
+                .query_map(rusqlite::params![WALLET.as_slice()], |row| {
+                    Ok((
+                        row.get::<_, Vec<u8>>(0)?,
+                        row.get::<_, Vec<u8>>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                })
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap())
+        })
+        .unwrap();
+    assert_eq!(rows, vec![(OWNER.to_vec(), vec![34; 32], 2)]);
+}
