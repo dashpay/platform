@@ -4,7 +4,7 @@ use super::scopes::Trial;
 use crate::error::{execution::ExecutionError, Error};
 use crate::execution::platform_events::state_transition_processing::execute_event::BatchSettlement;
 #[cfg(test)]
-use crate::execution::platform_events::state_transition_processing::test_fault_injection::BATCH_ITEM_PROCESSING_OVERRUN;
+use crate::execution::platform_events::state_transition_processing::test_fault_injection::take_batch_item_processing_overrun;
 use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::execution_operation::ValidationOperation;
 use crate::execution::types::signing_key_limits::SigningKeyLimits;
@@ -343,7 +343,7 @@ impl Settlement {
         )?;
         #[cfg(test)]
         {
-            gross.processing_fee = sum(gross.processing_fee, BATCH_ITEM_PROCESSING_OVERRUN.take())?;
+            gross.processing_fee = sum(gross.processing_fee, take_batch_item_processing_overrun())?;
         }
         self.measured = sum(self.measured, gross.processing_fee)?;
         gross.processing_fee = sum(gross.processing_fee, fixed)?;
@@ -371,20 +371,30 @@ impl Settlement {
         estimate.checked_add_assign(signer.estimate)?;
         // The signer always reserves the envelope. Only a sole sponsor can
         // absorb the shared processing, never the archive fee or the bid.
-        if let [only] = self.sponsor_order.as_slice() {
-            if all_sponsored
-                && self
-                    .sponsors
-                    .get(only)
-                    .is_some_and(|left| *left >= self.overhead.processing_fee)
+        let signer_processing = match self.sponsor_order.as_slice() {
+            [only]
+                if all_sponsored
+                    && self
+                        .sponsors
+                        .get(only)
+                        .is_some_and(|left| *left >= self.overhead.processing_fee) =>
             {
-                if let Some(payer) = self.payers.get_mut(only) {
-                    payer.gross.processing_fee =
-                        sum(payer.gross.processing_fee, self.overhead.processing_fee)?;
-                    self.overhead.processing_fee = 0;
-                }
+                let payer =
+                    self.payers
+                        .get_mut(only)
+                        .ok_or(ExecutionError::CorruptedCodeExecution(
+                            "missing batch sponsor",
+                        ))?;
+                payer.gross.processing_fee =
+                    sum(payer.gross.processing_fee, self.overhead.processing_fee)?;
+                0
             }
-        }
+            _ => self.overhead.processing_fee,
+        };
+        let charged_overhead = FeeResult {
+            processing_fee: signer_processing,
+            ..self.overhead
+        };
         let mut sponsors = Vec::with_capacity(self.sponsor_order.len());
         for id in self.sponsor_order {
             let payer = self
@@ -396,7 +406,7 @@ impl Settlement {
             estimate.checked_add_assign(payer.estimate)?;
             sponsors.push((id, payer.gross));
         }
-        signer.gross.checked_add_assign(self.overhead)?;
+        signer.gross.checked_add_assign(charged_overhead)?;
         signer.gross.processing_fee = sum(signer.gross.processing_fee, measured_bid)?;
         let actual = platform.execute_batch_settlement(
             BatchSettlement::Applied {

@@ -57,8 +57,37 @@ pub(crate) mod test_fault_injection {
     thread_local! {
         pub static FAIL_NEXT_SUCCESSFUL_EXECUTION: Cell<bool> = const { Cell::new(false) };
         /// Extra raw processing measured on the next applied batch member.
-        pub(crate) static BATCH_ITEM_PROCESSING_OVERRUN: Cell<Credits> = const { Cell::new(0) };
+        static BATCH_ITEM_PROCESSING_OVERRUN: Cell<Option<Credits>> = const { Cell::new(None) };
         static METERED_OVERRUN: Cell<Option<(Credits, Credits)>> = const { Cell::new(None) };
+    }
+
+    /// Scope the extra processing to the next applied member, even if the trial unwinds.
+    pub(crate) fn with_batch_item_processing_overrun<T>(
+        processing: Credits,
+        execute: impl FnOnce() -> T,
+    ) -> T {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                BATCH_ITEM_PROCESSING_OVERRUN.set(None);
+            }
+        }
+        assert!(
+            BATCH_ITEM_PROCESSING_OVERRUN.get().is_none(),
+            "nested batch overrun"
+        );
+        let _reset = Reset;
+        BATCH_ITEM_PROCESSING_OVERRUN.set(Some(processing));
+        let result = execute();
+        assert!(
+            BATCH_ITEM_PROCESSING_OVERRUN.get().is_none(),
+            "expected an applied batch item"
+        );
+        result
+    }
+
+    pub(crate) fn take_batch_item_processing_overrun() -> Credits {
+        BATCH_ITEM_PROCESSING_OVERRUN.take().unwrap_or_default()
     }
 
     /// Arm one actual charge within a synchronous execution. Clear it even if
@@ -88,6 +117,19 @@ pub(crate) mod test_fault_injection {
             fee.checked_add_assign(FeeResult::default_with_fees(storage, processing))?;
         }
         Ok(())
+    }
+
+    #[test]
+    fn should_disarm_a_process_batch_overrun_after_an_early_exit() {
+        for unwind in [false, true] {
+            let result = std::panic::catch_unwind(|| {
+                with_batch_item_processing_overrun(42, || {
+                    assert!(!unwind, "exit before applying the item");
+                });
+            });
+            assert!(result.is_err());
+            assert_eq!(take_batch_item_processing_overrun(), 0);
+        }
     }
 
     /// If armed, consume the flag and replace a successful execution with the

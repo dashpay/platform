@@ -13,7 +13,7 @@ use super::*;
 use crate::execution::check_tx::CheckTxLevel::{FirstTimeCheck, Recheck};
 use crate::execution::validation::state_transition::authorization::split_authorization_tests::check_tx::{check, unpaid};
 use crate::error::{execution::ExecutionError, Error};
-use crate::execution::platform_events::state_transition_processing::test_fault_injection::BATCH_ITEM_PROCESSING_OVERRUN;
+use crate::execution::platform_events::state_transition_processing::test_fault_injection::with_batch_item_processing_overrun;
 use crate::execution::types::batch_phase::BatchPhase;
 use crate::execution::validation::state_transition::authorization::batch_shielded_bundle_tests::{BUNDLE_CHECKS, PUBLIC_INPUT_MEMBER};
 use crate::execution::validation::state_transition::authorization::{
@@ -59,6 +59,8 @@ use dpp::shielded::{
 };
 use dpp::state_transition::batch_transition::{
     batched_transition::{multi_party_action::AllowedAsMultiPartyAction, token_transition_action_type::TokenTransitionActionType, BatchedTransition, DocumentTransition, TokenTransition},
+    batched_transition::document_transition::DocumentTransitionV0Methods,
+    document_base_transition::v1::v1_methods::DocumentBaseTransitionV1Methods,
     document_create_transition::DocumentCreateTransition,
     token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods,
     BatchTransitionV1, TokenBurnFromPoolTransition, TokenMintToPoolTransition, TokenShieldTransition, TokenMintTransition,
@@ -614,6 +616,73 @@ async fn should_charge_a_split_document_payment_once_on_moderation_refusal() {
         add_tokens_to_identity(p, id, buyer.id, SHIELDED);
     }
     check_document_payment(&platforms, &buyer, &contract, id, CARD_COST, Some(41107)).await;
+}
+
+#[tokio::test]
+async fn should_charge_a_split_batch_document_payment_once_when_moderation_refuses_its_item() {
+    let mut platforms = [
+        platform_with_latest_version(),
+        platform_with_latest_version(),
+    ];
+    let (contract, writer, signer, key) = banned_card_writer(&mut platforms[0]).await;
+    banned_card_writer(&mut platforms[1]).await;
+    let buyer = Wallet {
+        id: writer.id(),
+        signer,
+        key,
+    };
+    let id = calculate_token_id(contract.id().as_bytes(), 0).into();
+    for p in &platforms {
+        add_tokens_to_identity(p, id, buyer.id, SHIELDED);
+    }
+    let raw = split_card_payment(
+        &platforms,
+        &buyer,
+        &contract,
+        id,
+        GasFeesPaidBy::DocumentOwner,
+        CARD_COST,
+    )
+    .await;
+    let recipient = Wallet::new(&mut platforms[0], 253);
+    let next = batch_transfer(&buyer, &recipient, id, contract.id(), 3, 1).await;
+    let mut pair = append_member(decode(&raw).transition, next);
+    // Isolate replay pricing. The single-document witness does not authorize
+    // the extended batch. Neither replay reads it.
+    let mut processing = Vec::new();
+    for payment in [true, false] {
+        if !payment {
+            let StateTransition::Batch(BatchTransition::V1(batch)) = &mut pair else {
+                panic!()
+            };
+            let BatchedTransition::Document(doc) = &mut batch.transitions[0] else {
+                panic!()
+            };
+            doc.base_mut().clear_token_payment_info();
+        }
+        let signed = sign(pair.clone(), &buyer.signer, &buyer.key).await;
+        let tx = RawStateTransition::split(&signed, None, &batch_version()).unwrap();
+        let (result, _) = run_batch(
+            &platforms[0],
+            &tx.transaction,
+            BatchPhase::FinalizeBlock(&[]),
+        );
+        let [PaidConsensusError {
+            item_index: Some(0),
+            actual_fees,
+            error,
+            ..
+        }] = result.as_slice()
+        else {
+            panic!("{result:?}")
+        };
+        assert_eq!(error.code(), 41107);
+        processing.push(actual_fees.processing_fee);
+    }
+    assert_eq!(
+        processing[0] - processing[1],
+        compute_shielded_verification_fee(2, VERSION).unwrap()
+    );
 }
 
 #[tokio::test]
@@ -1739,7 +1808,8 @@ async fn should_reserve_a_bundles_compute_before_verifying_it() {
     // Keep the first transfer affordable, then leave less than the bundle
     // compute available after the prefix has been metered.
     let opening = 500_000_000;
-    let overrun = opening - compute / 2;
+    let archive = archive_fee(ArchiveBytes::legacy(raw.len() as u64), &v).unwrap();
+    let overrun = opening - archive - compute / 2;
     platform
         .drive
         .remove_from_identity_balance(
@@ -1751,8 +1821,8 @@ async fn should_reserve_a_bundles_compute_before_verifying_it() {
             &v,
         )
         .unwrap();
-    BATCH_ITEM_PROCESSING_OVERRUN.set(overrun);
-    let (result, _) = run_batch(&platform, &raw, false.into());
+    let (result, _) =
+        with_batch_item_processing_overrun(overrun, || run_batch(&platform, &raw, false.into()));
     let [PaidConsensusError {
         actual_fees,
         item_index: Some(1),
@@ -1762,9 +1832,11 @@ async fn should_reserve_a_bundles_compute_before_verifying_it() {
     else {
         panic!("{result:?}")
     };
-    assert!((overrun..opening).contains(&actual_fees.processing_fee));
-    BATCH_ITEM_PROCESSING_OVERRUN.set(overrun);
-    assert_eq!(result, run_batch(&platform, &bad, false.into()).0);
+    assert_eq!(actual_fees.archive_fee, archive);
+    assert!((overrun..opening - archive).contains(&actual_fees.processing_fee));
+    let (invalid, _) =
+        with_batch_item_processing_overrun(overrun, || run_batch(&platform, &bad, false.into()));
+    assert_eq!(result, invalid);
 }
 
 #[tokio::test]
@@ -1778,7 +1850,12 @@ async fn should_never_charge_the_bundles_compute_fee_twice() {
         &a.key,
     )
     .await;
-    let raw = RawStateTransition::split(&signed, None, &batch_version()).unwrap();
+    let v = batch_version();
+    let raw = RawStateTransition::split(&signed, None, &v).unwrap();
+    let split_bytes = ArchiveBytes {
+        tx_bytes: raw.transaction.len() as u64,
+        declared_witness_bytes: raw.witness.as_ref().unwrap().len() as u64,
+    };
     let complete = run_batch(
         &platform,
         &raw.transaction,
@@ -1797,11 +1874,8 @@ async fn should_never_charge_the_bundles_compute_fee_twice() {
         panic!("{complete:?}")
     };
     let legacy = signed_with(append_member(legacy, invalid), &a.signer, &a.key).await;
-    let (control, _) = run_batch(
-        &platform,
-        &legacy.serialize_to_bytes().unwrap(),
-        false.into(),
-    );
+    let legacy = legacy.serialize_to_bytes().unwrap();
+    let (control, _) = run_batch(&platform, &legacy, false.into());
     let [PaidConsensusError {
         item_index: Some(1),
         actual_fees: legacy_fees,
@@ -1810,7 +1884,14 @@ async fn should_never_charge_the_bundles_compute_fee_twice() {
     else {
         panic!("{control:?}")
     };
-    assert_eq!(actual_fees, legacy_fees);
+    // The wire forms differ only in how their transaction and witness bytes are priced.
+    assert_eq!(
+        legacy_fees.archive_fee,
+        archive_fee(ArchiveBytes::legacy(legacy.len() as u64), &v).unwrap()
+    );
+    let mut expected = legacy_fees.clone();
+    expected.archive_fee = archive_fee(split_bytes, &v).unwrap();
+    assert_eq!(actual_fees, &expected);
     assert!((62_000_000..124_000_000).contains(&actual_fees.processing_fee));
 }
 
@@ -1840,9 +1921,8 @@ async fn should_charge_the_bundles_compute_fee_only_once_its_item_is_built() {
     .await;
     let raw = RawStateTransition::split(&signed, None, &batch_version()).unwrap();
     let refuse = |bytes: &[u8], phase| {
-        BATCH_ITEM_PROCESSING_OVERRUN.set(960_000_000);
-        let outcome = run_batch(&platform, bytes, phase);
-        assert_eq!(BATCH_ITEM_PROCESSING_OVERRUN.get(), 0, "{outcome:?}");
+        let outcome =
+            with_batch_item_processing_overrun(960_000_000, || run_batch(&platform, bytes, phase));
         let [PaidConsensusError {
             error: ConsensusError::StateError(StateError::IdentityPublicKeyBudgetExceededError(_)),
             actual_fees,

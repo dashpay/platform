@@ -49,6 +49,7 @@ impl<C: CoreRPCLike> Platform<C> {
                 // A refund can reach the next payer. Settle in first-sponsorship order,
                 // followed by the signer even when the first item was unsponsored.
                 for (payer, gross) in sponsors {
+                    // Guard into_balance_change against cross-field overflow when archive is zero.
                     gross.checked_total_fee()?;
                     paid.checked_add_assign(
                         self.drive
@@ -111,6 +112,7 @@ impl<C: CoreRPCLike> Platform<C> {
         };
         // The desired net charge debits the key independently of how much processing
         // the balance actually covers. Drive requires storage and archive in full.
+        // Guard into_balance_change against cross-field overflow when archive is zero.
         fee.checked_total_fee()?;
         let change = fee.into_balance_change(signer)?;
         let debit = match change.change() {
@@ -118,7 +120,7 @@ impl<C: CoreRPCLike> Platform<C> {
                 desired_removed_balance,
                 ..
             } => *desired_removed_balance,
-            _ => 0,
+            BalanceChange::AddToBalance(_) | BalanceChange::NoBalanceChange => 0,
         };
         paid.checked_add_assign(
             self.drive

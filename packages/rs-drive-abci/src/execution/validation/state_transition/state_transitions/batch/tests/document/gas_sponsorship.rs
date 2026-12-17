@@ -1053,12 +1053,13 @@ pub(crate) mod gas_sponsorship_tests {
         assert!(sponsor > 0 && user > 0);
         assert_eq!(sponsor + user, total_fee(&fallback));
         let (covered, sponsor, user) = run(full, full, strict).await;
-        assert!(
-            matches!(&covered, SuccessfulExecution { .. }),
-            "{covered:?}"
-        );
-        assert_eq!(user, 0);
-        assert_eq!(sponsor, total_fee(&covered));
+        let SuccessfulExecution { fee_result, .. } = &covered else {
+            panic!("{covered:?}")
+        };
+        // The signer pays for the envelope even when one sponsor covers every item.
+        assert!(fee_result.archive_fee > 0);
+        assert_eq!(user, fee_result.archive_fee);
+        assert_eq!(sponsor, fee_result.processing_fee + fee_result.storage_fee);
     }
 
     #[tokio::test]
