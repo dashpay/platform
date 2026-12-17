@@ -1,6 +1,6 @@
 //! Signs spends from a wallet's `P2pqkh` addresses with keys derived from its seed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use async_trait::async_trait;
@@ -167,6 +167,48 @@ where
     fn can_sign_with(&self, key: &PlatformAddress) -> bool {
         self.p2pqkh.can_sign_with(key) || self.other.can_sign_with(key)
     }
+}
+
+/// Stands in for a [`WithP2pqkhSigner`] while a spend is planned without the seed: it names
+/// the addresses that signer would sign for, and signs nothing.
+pub(super) struct HeldP2pqkhAddresses<'a, S> {
+    /// The `P2pqkh` addresses the wallet holds, and so its seed signs for.
+    pub(super) held: BTreeSet<PlatformAddress>,
+    /// Signs for every other address.
+    pub(super) other: &'a S,
+}
+
+impl<S> fmt::Debug for HeldP2pqkhAddresses<'_, S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HeldP2pqkhAddresses")
+            .field("held", &self.held.len())
+            .finish_non_exhaustive()
+    }
+}
+
+#[async_trait]
+impl<S: Signer<PlatformAddress>> Signer<PlatformAddress> for HeldP2pqkhAddresses<'_, S> {
+    async fn sign(&self, key: &PlatformAddress, _: &[u8]) -> Result<BinaryData, ProtocolError> {
+        Err(plans_only(key))
+    }
+
+    async fn sign_create_witness(
+        &self,
+        key: &PlatformAddress,
+        _: &[u8],
+    ) -> Result<AddressWitness, ProtocolError> {
+        Err(plans_only(key))
+    }
+
+    fn can_sign_with(&self, key: &PlatformAddress) -> bool {
+        self.held.contains(key) || self.other.can_sign_with(key)
+    }
+}
+
+fn plans_only(address: &PlatformAddress) -> ProtocolError {
+    ProtocolError::AddressWitnessError(format!(
+        "a spend that is only planned is not signed for the address {address}"
+    ))
 }
 
 #[cfg(test)]

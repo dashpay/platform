@@ -1,4 +1,5 @@
 use super::*;
+use crate::wallet::platform_addresses::archive_reserve::version_without_archive_fee;
 use std::assert_matches;
 
 const DASH: Credits = 100_000_000_000;
@@ -14,12 +15,12 @@ fn fee_for(input_count: usize) -> Credits {
     AddressCreditWithdrawalTransition::estimate_min_fee(
         input_count,
         false,
-        PlatformVersion::latest(),
+        version_without_archive_fee(),
     )
 }
 
 fn min_input_amount() -> Credits {
-    PlatformVersion::latest()
+    version_without_archive_fee()
         .dpp
         .state_transitions
         .address_funds
@@ -42,7 +43,7 @@ fn plan(
         &BTreeMap::new(),
         amount,
         CORE_FEE_PER_BYTE,
-        PlatformVersion::latest(),
+        version_without_archive_fee(),
     )
 }
 
@@ -51,7 +52,7 @@ fn assert_plan_is_valid(
     balances: &BTreeMap<PlatformAddress, Credits>,
     amount: Credits,
 ) {
-    let platform_version = PlatformVersion::latest();
+    let platform_version = version_without_archive_fee();
     assert_eq!(plan.net_withdrawable, amount);
     assert_eq!(plan.inputs.values().sum::<Credits>(), amount);
     assert!(
@@ -111,7 +112,7 @@ fn should_plan_the_ceiling_like_a_withdrawal_of_everything() {
         balances.clone(),
         &BTreeMap::new(),
         CORE_FEE_PER_BYTE,
-        PlatformVersion::latest(),
+        version_without_archive_fee(),
     )
     .unwrap();
 
@@ -127,7 +128,7 @@ fn should_plan_the_ceiling_like_a_withdrawal_of_everything() {
 #[test]
 fn should_refuse_an_amount_outside_the_range_with_both_bounds() {
     let balances = balances([(1, 4 * DASH), (2, 3 * DASH), (3, DASH)]);
-    let min = min_withdrawal_amount_for(CORE_FEE_PER_BYTE, PlatformVersion::latest());
+    let min = min_withdrawal_amount_for(CORE_FEE_PER_BYTE, version_without_archive_fee());
     let max = 8 * DASH - fee_for(3);
 
     for requested in [min - 1, max + 1] {
@@ -160,7 +161,7 @@ fn should_keep_the_largest_input_at_the_minimum_when_the_rest_of_the_amount_is_s
 
 #[test]
 fn should_use_no_more_addresses_than_one_transition_may_spend() {
-    let platform_version = PlatformVersion::latest();
+    let platform_version = version_without_archive_fee();
     let max_inputs = platform_version.dpp.state_transitions.max_address_inputs as usize;
     let balances: BTreeMap<PlatformAddress, Credits> = (0..max_inputs as u8 + 4)
         .map(|byte| (addr(byte), DASH))
@@ -202,7 +203,7 @@ fn should_report_the_same_ceiling_for_the_full_balance_as_for_an_amount() {
         balances.clone(),
         &BTreeMap::new(),
         CORE_FEE_PER_BYTE,
-        PlatformVersion::latest(),
+        version_without_archive_fee(),
     )
     .unwrap();
     let amount = plan(&balances, ceiling).unwrap();
@@ -236,10 +237,10 @@ fn should_report_insufficient_balance_when_no_amount_can_be_withdrawn() {
 #[test]
 fn should_cap_the_ceiling_at_the_largest_withdrawal_the_protocol_allows() {
     let protocol_max =
-        max_withdrawal_amount_for(CORE_FEE_PER_BYTE, PlatformVersion::latest()).unwrap();
+        max_withdrawal_amount_for(CORE_FEE_PER_BYTE, version_without_archive_fee()).unwrap();
     assert!(
         protocol_max
-            > PlatformVersion::latest()
+            > version_without_archive_fee()
                 .system_limits
                 .max_withdrawal_amount
     );
@@ -254,7 +255,7 @@ fn should_cap_the_ceiling_at_the_largest_withdrawal_the_protocol_allows() {
         &BTreeMap::new(),
         protocol_max + 1,
         CORE_FEE_PER_BYTE,
-        PlatformVersion::latest(),
+        version_without_archive_fee(),
     )
     .unwrap_err();
     assert_matches!(
@@ -264,7 +265,7 @@ fn should_cap_the_ceiling_at_the_largest_withdrawal_the_protocol_allows() {
 
 #[test]
 fn should_report_the_protocol_maximum_as_the_ceiling_on_both_paths() {
-    let latest = PlatformVersion::latest();
+    let latest = version_without_archive_fee();
     let v15 = PlatformVersion::get(15).unwrap();
     assert_eq!(
         max_withdrawal_amount_for(CORE_FEE_PER_BYTE, v15).unwrap(),

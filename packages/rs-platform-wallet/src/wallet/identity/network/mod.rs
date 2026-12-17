@@ -64,7 +64,9 @@ pub use crate::wallet::asset_lock::min_top_up_duffs;
 mod state_transition_summary;
 mod top_up;
 mod top_up_from_addresses;
-pub(crate) use top_up_from_addresses::{top_up_fee_for_inputs, top_up_size_for_inputs, TopUpScope};
+pub(crate) use top_up_from_addresses::{
+    top_up_fee_for_selection, top_up_size_for_inputs, TopUpScope,
+};
 mod transfer;
 mod transfer_to_addresses;
 mod update;
