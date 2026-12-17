@@ -85,10 +85,13 @@ pub fn invitation_minimum_duffs(
     network: key_wallet::Network,
     network_version: u32,
 ) -> Result<u64, PlatformWalletError> {
-    let latest = PlatformVersion::latest().protocol_version;
-    Ok(MIN_INVITATION_DUFFS
-        .max(claim_estimate_duffs(network, network_version)?)
-        .max(claim_estimate_duffs(network, latest)?))
+    let latest_version = PlatformVersion::latest().protocol_version;
+    let mut minimum = MIN_INVITATION_DUFFS.max(claim_estimate_duffs(network, network_version)?);
+    // Each estimate derives a full key set, so one version is priced once.
+    if network_version != latest_version {
+        minimum = minimum.max(claim_estimate_duffs(network, latest_version)?);
+    }
+    Ok(minimum)
 }
 
 /// The wallet's estimate, in duffs, of what a claim takes from its voucher at `version`.

@@ -80,13 +80,31 @@ pub extern "C" fn platform_wallet_invitation_min_duffs() -> u64 {
 ///
 /// Errors: `ErrorNullPointer`, `NotFound` for an unknown wallet handle, `ErrorWalletOperation`
 /// inside a Tokio runtime, `ErrorNetworkProtocolVersionUnsupported` for a network version this
-/// build has no tables for, and the SDK's error when the network's version cannot be proved.
+/// build has no tables for, and the SDK's error when the network's version cannot be proved. A
+/// panic is `ErrorWalletOperation` too, where panics unwind (see [`catch_panic_to_code`]).
 /// The query pays for nothing.
 ///
 /// # Safety
 /// `out_duffs` must be valid for writes.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_invitation_minimum_duffs(
+    wallet_handle: Handle,
+    out_duffs: *mut u64,
+) -> PlatformWalletFFIResult {
+    catch_panic_to_code(
+        "platform_wallet_invitation_minimum_duffs",
+        PlatformWalletFFIResultCode::ErrorWalletOperation,
+        None,
+        "Nothing was paid; ask again.",
+        || unsafe { invitation_minimum_duffs_inner(wallet_handle, out_duffs) },
+    )
+}
+
+/// [`platform_wallet_invitation_minimum_duffs`] without its panic guard.
+///
+/// # Safety
+/// As [`platform_wallet_invitation_minimum_duffs`].
+unsafe fn invitation_minimum_duffs_inner(
     wallet_handle: Handle,
     out_duffs: *mut u64,
 ) -> PlatformWalletFFIResult {
@@ -122,6 +140,32 @@ pub unsafe extern "C" fn platform_wallet_invitation_minimum_duffs(
 /// `out_estimated_duffs` and `out_may_be_too_small` must be valid for writes.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_invitation_amount_check(
+    wallet_handle: Handle,
+    amount_duffs: u64,
+    out_estimated_duffs: *mut u64,
+    out_may_be_too_small: *mut bool,
+) -> PlatformWalletFFIResult {
+    catch_panic_to_code(
+        "platform_wallet_invitation_amount_check",
+        PlatformWalletFFIResultCode::ErrorWalletOperation,
+        None,
+        "Nothing was paid; ask again.",
+        || unsafe {
+            invitation_amount_check_inner(
+                wallet_handle,
+                amount_duffs,
+                out_estimated_duffs,
+                out_may_be_too_small,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_invitation_amount_check`] without its panic guard.
+///
+/// # Safety
+/// As [`platform_wallet_invitation_amount_check`].
+unsafe fn invitation_amount_check_inner(
     wallet_handle: Handle,
     amount_duffs: u64,
     out_estimated_duffs: *mut u64,
