@@ -46,7 +46,7 @@ use platform_version::version::v16::PLATFORM_V16;
 use simple_signer::signer::SimpleSigner;
 
 fn assert_stripped(transition: &StateTransition) -> ExecutionInput {
-    let input = ExecutionInput::from_legacy_form(transition, &TEST_PLATFORM_V7).unwrap();
+    let input = ExecutionInput::from_legacy_form(transition, 0, &TEST_PLATFORM_V7).unwrap();
     let StateTransition::Batch(original) = transition else {
         panic!("expected a batch")
     };

@@ -146,7 +146,7 @@ pub(in crate::execution) fn transform_shield_from_asset_lock_into_action<C: Core
         (2, ShieldFromAssetLockToTransform::LegacyForm { transition, .. }) => {
             let state_transition = StateTransition::ShieldFromAssetLock(transition.clone());
             transform_into_action_v2(
-                &ExecutionInput::from_legacy_form(&state_transition, platform_version)?,
+                &ExecutionInput::from_legacy_form(&state_transition, 0, platform_version)?,
                 &state_transition,
                 platform,
                 validation_mode,

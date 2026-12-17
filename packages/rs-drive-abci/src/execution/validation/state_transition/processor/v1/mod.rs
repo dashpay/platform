@@ -2,7 +2,7 @@ use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::validation::state_transition::batch::{validate_batch_basic_structure, validate_batch_state};
 use crate::execution::types::execution_event::ExecutionEvent;
-use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
+use crate::execution::types::state_transition_execution_context::{StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0};
 use crate::execution::validation::state_transition::address_funding_from_asset_lock::StateTransitionAddressFundingFromAssetLockTransitionActionTransformer;
 use crate::execution::validation::state_transition::authorization::{
     ExecutionInput, ProofOfPossessionMessage, StateTransitionAuthorization, TransitionForm,
@@ -47,6 +47,7 @@ use crate::execution::validation::state_transition::ValidationMode;
 use crate::platform_types::platform::PlatformRef;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::CoreRPCLike;
+use dpp::fee::archive_fee::ArchiveBytes;
 use dpp::address_funds::PlatformAddress;
 use dpp::block::block_info::BlockInfo;
 use dpp::dashcore::Network;
@@ -77,10 +78,15 @@ pub(super) fn process_state_transition_v1<'a, C: CoreRPCLike>(
     platform: &'a PlatformRef<C>,
     block_info: &BlockInfo,
     state_transition: StateTransition,
+    archive_bytes: ArchiveBytes,
     transaction: TransactionArg,
     platform_version: &PlatformVersion,
 ) -> Result<ConsensusValidationResult<ExecutionEvent<'a>>, Error> {
-    let execution_input = ExecutionInput::from_legacy_form(&state_transition, platform_version)?;
+    let execution_input = ExecutionInput::from_legacy_form(
+        &state_transition,
+        archive_bytes.tx_bytes,
+        platform_version,
+    )?;
     execute_state_transition(
         platform,
         block_info,
@@ -121,6 +127,10 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
     let state_transition = execution_input.state_transition();
     let mut state_transition_execution_context =
         StateTransitionExecutionContext::default_for_platform_version(platform_version)?;
+    state_transition_execution_context.set_archive_bytes(ArchiveBytes {
+        tx_bytes: execution_input.tx_bytes(),
+        declared_witness_bytes: 0,
+    });
 
     if state_transition.has_is_allowed_validation()? {
         let result = state_transition.validate_is_allowed(platform_version)?;

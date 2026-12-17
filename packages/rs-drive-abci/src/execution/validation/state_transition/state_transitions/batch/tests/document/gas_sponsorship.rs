@@ -99,6 +99,8 @@ pub(crate) mod gas_sponsorship_tests {
         pub(crate) user_key: IdentityPublicKey,
     }
 
+    mod archive_settlement;
+
     impl Sponsorship {
         /// A card game whose `card` creation and replacement offer `offered` for the gas, a contract owner
         /// with `owner_credits`, and a user with `user_credits` and `user_gold` gold.

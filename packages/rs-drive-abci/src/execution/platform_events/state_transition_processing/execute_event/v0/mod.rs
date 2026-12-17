@@ -465,6 +465,7 @@ where
                 execution_operations,
                 additional_fixed_fee_cost,
                 user_fee_increase,
+                ..
             } => {
                 // We can unwrap here because we have the match right above
                 let fee_validation_result = maybe_fee_validation_result.unwrap();
@@ -490,6 +491,7 @@ where
             ExecutionEvent::PaidFromAssetLockWithoutIdentity {
                 processing_fees,
                 operations,
+                ..
             } => {
                 let credit_mints = DriveOperation::credit_mints(&operations);
                 self.drive
@@ -548,6 +550,7 @@ where
                 fees_to_add_to_pool,
                 added_to_balance_outputs,
                 chargeable_failure,
+                ..
             } => {
                 // An error-bearing `PaidFromShieldedPool` is legitimate ONLY for the
                 // `IdentityCreateFromShieldedPool` chargeable fallback (`chargeable_failure == true`):
@@ -753,6 +756,7 @@ mod tests {
 
         let output_address = PlatformAddress::P2pkh([0xBB; 20]);
         let event = ExecutionEvent::PaidFromShieldedPool {
+            archive_fee: 0,
             operations: vec![],
             fees_to_add_to_pool: 0,
             added_to_balance_outputs: Some(BTreeMap::from([(output_address, 2500)])),
@@ -797,6 +801,7 @@ mod tests {
         let transaction = platform.drive.grove.start_transaction();
 
         let event = ExecutionEvent::PaidFromShieldedPool {
+            archive_fee: 0,
             operations: vec![],
             fees_to_add_to_pool: 0,
             added_to_balance_outputs: None,
@@ -838,6 +843,7 @@ mod tests {
 
         let surplus_address = PlatformAddress::P2pkh([0x42; 20]);
         let event = ExecutionEvent::PaidFromAssetLockToPool {
+            archive_fee: 0,
             fees_to_add_to_pool: 1_000_000,
             added_to_balance_outputs: Some(BTreeMap::from([(surplus_address, 2000)])),
             operations: vec![],
