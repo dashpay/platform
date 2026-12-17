@@ -77,8 +77,9 @@ impl NonceCache {
     }
 
     /// Pin the unresolved batches of every registered source not read yet, including one
-    /// registered while another is read: this returns only once none is left unread. A source
-    /// that cannot be read fails the call and is read again by the next one.
+    /// registered while another is read: this returns `Ok` only once none is left unread.
+    /// Every unread source is read even when one of them fails; the call then fails with the
+    /// first error, and the sources that failed are read again by the next one.
     pub(crate) async fn restore_persisted_batches(&self) -> Result<(), Error> {
         if !self.persisted_sources.unread.load(Ordering::Acquire) {
             return Ok(());
@@ -102,8 +103,16 @@ impl NonceCache {
                 }
                 unread
             };
+            let mut failure = None;
             for source in unread {
-                for batch in source.unresolved_batch_nonces().await? {
+                let batches = match source.unresolved_batch_nonces().await {
+                    Ok(batches) => batches,
+                    Err(error) => {
+                        failure.get_or_insert(error);
+                        continue;
+                    }
+                };
+                for batch in batches {
                     self.pin_persisted_batch(batch.intent_id, batch.identity_id, &batch.ranges);
                 }
                 let mut sources = self.persisted_sources.lock();
@@ -113,6 +122,9 @@ impl NonceCache {
                 {
                     registered.restored = true;
                 }
+            }
+            if let Some(error) = failure {
+                return Err(error);
             }
         }
     }
@@ -145,12 +157,34 @@ mod tests {
     const IDENTITY: Identifier = Identifier::new([41; 32]);
     const CONTRACT: Identifier = Identifier::new([42; 32]);
 
-    /// A store holding one unresolved batch with nonces 1 and 2 of `CONTRACT`, which fails its
-    /// first `failures` reads.
-    #[derive(Default)]
+    /// A store holding one unresolved batch of `CONTRACT`, which fails its first `failures`
+    /// reads.
     struct Store {
         failures: AtomicUsize,
         reads: AtomicUsize,
+        batch: PersistedBatchNonces,
+    }
+
+    impl Store {
+        /// A store whose batch `intent_id` holds `nonces`.
+        fn holding(intent_id: [u8; 32], nonces: RangeInclusive<u64>) -> Self {
+            Self {
+                failures: AtomicUsize::new(0),
+                reads: AtomicUsize::new(0),
+                batch: PersistedBatchNonces {
+                    intent_id,
+                    identity_id: IDENTITY,
+                    ranges: BTreeMap::from([(CONTRACT, nonces)]),
+                },
+            }
+        }
+    }
+
+    impl Default for Store {
+        /// A store whose batch holds nonces 1 and 2.
+        fn default() -> Self {
+            Self::holding([43; 32], 1..=2)
+        }
     }
 
     #[async_trait]
@@ -164,11 +198,7 @@ mod tests {
             {
                 return Err(Error::Generic("the store is busy".into()));
             }
-            Ok(vec![PersistedBatchNonces {
-                intent_id: [43; 32],
-                identity_id: IDENTITY,
-                ranges: BTreeMap::from([(CONTRACT, 1..=2)]),
-            }])
+            Ok(vec![self.batch.clone()])
         }
     }
 
@@ -257,6 +287,36 @@ mod tests {
             "nonces 1 and 2 belong to the batch of the store registered during the read"
         );
         assert_eq!(store.reads.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn should_read_every_unread_store_when_one_fails() {
+        let sdk = restarted().await;
+        let failing = Arc::new(Store {
+            failures: AtomicUsize::new(1),
+            ..Store::holding([43; 32], 1..=1)
+        });
+        let store = Arc::new(Store::holding([44; 32], 1..=2));
+        sdk.register_persisted_batch_source(failing.clone());
+        sdk.register_persisted_batch_source(store.clone());
+        let error = sdk.restore_persisted_batch_nonces().await.unwrap_err();
+        assert!(
+            matches!(&error, Error::Generic(message) if message == "the store is busy"),
+            "{error:?}"
+        );
+        // The store after the failing one was read all the same.
+        assert_eq!(store.reads.load(Ordering::SeqCst), 1);
+        // Only the store that failed is read again.
+        sdk.restore_persisted_batch_nonces().await.unwrap();
+        assert_eq!(failing.reads.load(Ordering::SeqCst), 2);
+        assert_eq!(store.reads.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            sdk.get_identity_contract_nonce(IDENTITY, CONTRACT, true, None)
+                .await
+                .unwrap(),
+            3,
+            "nonce 2 stays with the batch of the store read beside the failing one"
+        );
     }
 
     #[tokio::test]
