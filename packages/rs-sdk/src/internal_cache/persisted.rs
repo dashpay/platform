@@ -6,7 +6,6 @@ use async_trait::async_trait;
 use dpp::prelude::Identifier;
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// The nonces a batch signed earlier reserved, as its caller keeps them.
@@ -33,16 +32,17 @@ struct RegisteredSource {
     restored: bool,
 }
 
-/// The registered sources, and whether every one of them was read.
+/// The registered sources, and whether each one was read.
 #[derive(Default)]
 pub(super) struct PersistedBatchSources {
-    /// Set while a registered source has not been read; changed only under `sources`.
-    unread: AtomicBool,
     sources: Mutex<Vec<RegisteredSource>>,
     /// One reading at a time, so concurrent allocations wait for it instead of reading the
     /// same source again.
     reading: tokio::sync::Mutex<()>,
 }
+
+/// A registered source not read yet, so no identity-contract nonce may be handed out.
+pub(super) struct UnreadSource;
 
 /// The data address of `source`, the same for every `Arc` of one source.
 fn address(source: &Arc<dyn PersistedBatchNonceSource>) -> *const () {
@@ -51,7 +51,8 @@ fn address(source: &Arc<dyn PersistedBatchNonceSource>) -> *const () {
 
 impl PersistedBatchSources {
     /// The sources. A change under the lock is a single push or flag, so a holder that
-    /// panicked left the list whole and its lock is taken over.
+    /// panicked left the list whole and its lock is taken over. Taken last: no other lock is
+    /// taken under it.
     fn lock(&self) -> MutexGuard<'_, Vec<RegisteredSource>> {
         self.sources.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -73,7 +74,17 @@ impl NonceCache {
             source,
             restored: false,
         });
-        self.persisted_sources.unread.store(true, Ordering::Release);
+    }
+
+    /// Whether a registered source is not read yet. Each allocator asks after its last
+    /// restore, holding both the lock it hands a nonce out under and the one pins are written
+    /// under: a source registered before it asks is read and its batches pinned before any
+    /// nonce is handed out, and one registered after it comes after that allocation.
+    pub(crate) fn has_unread_persisted_sources(&self) -> bool {
+        self.persisted_sources
+            .lock()
+            .iter()
+            .any(|registered| !registered.restored)
     }
 
     /// Pin the unresolved batches of every registered source not read yet, including one
@@ -81,28 +92,18 @@ impl NonceCache {
     /// Every unread source is read even when one of them fails; the call then fails with the
     /// first error, and the sources that failed are read again by the next one.
     pub(crate) async fn restore_persisted_batches(&self) -> Result<(), Error> {
-        if !self.persisted_sources.unread.load(Ordering::Acquire) {
-            return Ok(());
-        }
         let _reading = self.persisted_sources.reading.lock().await;
         loop {
-            // `unread` is cleared under the same lock a registration sets it under, and only
-            // once no source is left unread, so a source registered meanwhile is read first.
-            let unread: Vec<_> = {
-                let sources = self.persisted_sources.lock();
-                let unread: Vec<_> = sources
-                    .iter()
-                    .filter(|registered| !registered.restored)
-                    .map(|registered| Arc::clone(&registered.source))
-                    .collect();
-                if unread.is_empty() {
-                    self.persisted_sources
-                        .unread
-                        .store(false, Ordering::Release);
-                    return Ok(());
-                }
-                unread
-            };
+            let unread: Vec<_> = self
+                .persisted_sources
+                .lock()
+                .iter()
+                .filter(|registered| !registered.restored)
+                .map(|registered| Arc::clone(&registered.source))
+                .collect();
+            if unread.is_empty() {
+                return Ok(());
+            }
             let mut failure = None;
             for source in unread {
                 let batches = match source.unresolved_batch_nonces().await {
@@ -134,9 +135,10 @@ impl Sdk {
     /// Read `source` before this SDK hands out the next identity-contract nonce, to a batch
     /// or to a single transition, and pin the nonces of every unresolved batch it keeps
     /// ([`Sdk::pin_persisted_batch_nonces`]): after a restart a batch that may still execute
-    /// keeps its nonces whatever is signed first. Until the source is read, every such
-    /// allocation reads it and fails with its error. Registering a source again changes
-    /// nothing; the SDK keeps it for its own life.
+    /// keeps its nonces whatever is signed first. An allocation under way reads it too, unless
+    /// it handed its nonce out first. Until the source is read, every such allocation reads it
+    /// and fails with its error. Registering a source again changes nothing; the SDK keeps it
+    /// for its own life.
     pub fn register_persisted_batch_source(&self, source: Arc<dyn PersistedBatchNonceSource>) {
         self.nonce_cache.register_persisted_batch_source(source);
     }
@@ -150,9 +152,10 @@ impl Sdk {
 #[cfg(all(test, feature = "mocks"))]
 mod tests {
     use super::*;
+    use crate::internal_cache::IdentityContractPair;
     use crate::SdkBuilder;
     use drive_proof_verifier::types::IdentityContractNonceFetcher;
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     const IDENTITY: Identifier = Identifier::new([41; 32]);
     const CONTRACT: Identifier = Identifier::new([42; 32]);
@@ -287,6 +290,90 @@ mod tests {
             "nonces 1 and 2 belong to the batch of the store registered during the read"
         );
         assert_eq!(store.reads.load(Ordering::SeqCst), 1);
+    }
+
+    // On the single-threaded test runtime, one yield runs a spawned allocation until it waits
+    // on the lock the test holds: with no store registered its restore returns at once.
+
+    #[tokio::test]
+    async fn should_read_a_store_registered_during_the_nonce_read_before_a_single_nonce() {
+        let sdk = restarted().await;
+        let network = sdk.mock_dapi().lock().await;
+        let allocation = tokio::spawn({
+            let sdk = sdk.clone();
+            async move {
+                sdk.get_identity_contract_nonce(IDENTITY, CONTRACT, true, None)
+                    .await
+            }
+        });
+        // The allocation found no store to read and waits on its nonce read.
+        tokio::task::yield_now().await;
+        assert!(!allocation.is_finished());
+        sdk.register_persisted_batch_source(Arc::new(Store::default()));
+        drop(network);
+        assert_eq!(
+            allocation.await.unwrap().unwrap(),
+            3,
+            "nonces 1 and 2 belong to the batch of the store registered during the read"
+        );
+    }
+
+    #[tokio::test]
+    async fn should_read_a_store_registered_while_a_cached_single_nonce_waits() {
+        let sdk = restarted().await;
+        assert_eq!(
+            sdk.get_identity_contract_nonce(IDENTITY, CONTRACT, true, None)
+                .await
+                .unwrap(),
+            1
+        );
+        let entries = sdk.nonce_cache.contract_nonces.lock().await;
+        let allocation = tokio::spawn({
+            let sdk = sdk.clone();
+            async move {
+                sdk.get_identity_contract_nonce(IDENTITY, CONTRACT, true, None)
+                    .await
+            }
+        });
+        // The allocation found no store to read and waits on the cached nonce.
+        tokio::task::yield_now().await;
+        assert!(!allocation.is_finished());
+        sdk.register_persisted_batch_source(Arc::new(Store::default()));
+        drop(entries);
+        assert_eq!(
+            allocation.await.unwrap().unwrap(),
+            3,
+            "nonce 2 belongs to the batch of the store registered meanwhile"
+        );
+    }
+
+    #[tokio::test]
+    async fn should_read_a_store_registered_during_the_window_read_before_a_range() {
+        let sdk = restarted().await;
+        let network = sdk.mock_dapi().lock().await;
+        let allocation = tokio::spawn({
+            let sdk = sdk.clone();
+            let key = IdentityContractPair {
+                identity_id: IDENTITY,
+                contract_id: CONTRACT,
+            };
+            async move {
+                sdk.nonce_cache
+                    .reserve_range(&sdk, key, 2)
+                    .await
+                    .map(|range| range.nonces.clone())
+            }
+        });
+        // The allocation found no store to read and waits on its window read.
+        tokio::task::yield_now().await;
+        assert!(!allocation.is_finished());
+        sdk.register_persisted_batch_source(Arc::new(Store::default()));
+        drop(network);
+        assert_eq!(
+            allocation.await.unwrap().unwrap(),
+            3..=4,
+            "nonces 1 and 2 belong to the batch of the store registered during the read"
+        );
     }
 
     #[tokio::test]
