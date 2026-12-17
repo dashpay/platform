@@ -31,6 +31,13 @@ use tokio::sync::RwLock;
 
 #[cfg(feature = "shielded")]
 use crate::test_support::orchard_address_fixture;
+use crate::test_support::pinned_mock_sdk_on_network_at;
+use crate::wallet::asset_lock::shielded_fee::{
+    drain_lock_floor, shield_from_asset_lock_num_actions,
+};
+use crate::wallet::platform_addresses::minimum_address_funding_asset_lock_duffs;
+use crate::wallet::PlatformWallet;
+use dpp::version::{PlatformVersion, PLATFORM_VERSIONS};
 
 use crate::wallet::asset_lock::funding_account::funding_account_type;
 
@@ -4874,8 +4881,16 @@ fn asset_lock_manager_over<B: TransactionBroadcaster>(
     wallet_id: WalletId,
     broadcaster: Arc<B>,
 ) -> (Arc<AssetLockManager<B>>, Arc<CapturingPersistence>) {
+    asset_lock_manager_with_sdk(wallet_manager, wallet_id, broadcaster, fixtures::mock_sdk())
+}
+
+fn asset_lock_manager_with_sdk<B: TransactionBroadcaster>(
+    wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
+    wallet_id: WalletId,
+    broadcaster: Arc<B>,
+    sdk: Arc<dash_sdk::Sdk>,
+) -> (Arc<AssetLockManager<B>>, Arc<CapturingPersistence>) {
     let persistence = Arc::new(CapturingPersistence::for_wallet(&wallet_manager, wallet_id));
-    let sdk = fixtures::mock_sdk();
     let generation = crate::test_support::wallet_generation(&wallet_manager, &wallet_id);
     let manager = Arc::new(AssetLockManager::new(
         sdk,
@@ -6755,6 +6770,13 @@ async fn should_fund_an_asset_lock_without_the_masternode_collateral() {
     assert_eq!(inputs, vec![spare]);
 }
 
+fn verify_network_at_sdk_version<B: TransactionBroadcaster>(manager: &AssetLockManager<B>) {
+    manager
+        .sdk
+        .mock_verified_protocol_version(manager.sdk.version().protocol_version)
+        .expect("a mock SDK takes a verified version");
+}
+
 #[derive(Default)]
 struct CapturingRejectedBroadcaster {
     captured: Mutex<Vec<Transaction>>,
@@ -6780,6 +6802,7 @@ async fn should_create_funded_asset_lock_proof_with_sources_drain_pooled_without
     let broadcaster = Arc::new(CapturingRejectedBroadcaster::default());
     let (manager, _persistence) =
         asset_lock_manager_over(wallet_manager, wallet_id, Arc::clone(&broadcaster));
+    verify_network_at_sdk_version(&manager);
 
     let err = manager
         .create_funded_asset_lock_proof_with_sources(
@@ -6883,6 +6906,7 @@ async fn should_refuse_pooled_drain_below_minimum_and_coinjoin_pooling() {
     let broadcaster = Arc::new(CountingOkBroadcaster::default());
     let (manager, _persistence) =
         asset_lock_manager_over(wallet_manager, wallet_id, Arc::clone(&broadcaster));
+    verify_network_at_sdk_version(&manager);
 
     for missing_floor in [None, Some(0)] {
         let refused = manager
@@ -6978,19 +7002,16 @@ async fn should_refuse_small_public_drain_below_protocol_redemption_floor() {
     let broadcaster = Arc::new(CountingOkBroadcaster::default());
     let (manager, _persistence) =
         asset_lock_manager_over(wallet_manager, wallet_id, Arc::clone(&broadcaster));
+    verify_network_at_sdk_version(&manager);
 
-    let shielded_lock_fee = crate::wallet::PlatformWallet::lock_floor_fee(
-        crate::wallet::asset_lock::shielded_fee::shield_from_asset_lock_num_actions(0),
+    let shielded_lock_fee = PlatformWallet::lock_floor_fee(
+        shield_from_asset_lock_num_actions(0),
         None,
         manager.sdk.version(),
     )
     .expect("shielded lock fee");
-    let shielded_floor =
-        crate::wallet::asset_lock::shielded_fee::drain_lock_floor(Some(1), shielded_lock_fee);
-    let address_floor = crate::wallet::platform_addresses::minimum_address_funding_asset_lock_duffs(
-        1,
-        manager.sdk.version(),
-    );
+    let shielded_floor = drain_lock_floor(Some(1), shielded_lock_fee);
+    let address_floor = minimum_address_funding_asset_lock_duffs(1, manager.sdk.version());
     let top_up_floor = super::min_top_up_duffs().expect("identity top-up floor");
 
     let shielded_pooled = manager
@@ -7138,6 +7159,7 @@ async fn should_refuse_small_public_drain_below_protocol_redemption_floor() {
         single_wallet_id,
         Arc::clone(&single_broadcaster),
     );
+    verify_network_at_sdk_version(&single_manager);
     let shielded_single = single_manager
         .create_funded_asset_lock_proof_with_funding(
             super::AssetLockBuildAmount::DrainAll {
@@ -7169,3 +7191,103 @@ async fn should_refuse_small_public_drain_below_protocol_redemption_floor() {
 use dashcore::Address as DashAddress;
 
 use key_wallet::managed_account::address_pool::AddressPoolType;
+
+#[tokio::test]
+async fn should_refuse_public_drain_without_a_verified_network_version() {
+    let (wallet_manager, wallet_id, _generation, signer, _contact_account) =
+        funded_wallet_manager_with_contact(&[500_000], &[500_000]).await;
+    let broadcaster = Arc::new(CountingOkBroadcaster::default());
+    let (manager, _persistence) =
+        asset_lock_manager_over(wallet_manager, wallet_id, Arc::clone(&broadcaster));
+
+    for funding_type in [
+        AssetLockFundingType::AssetLockShieldedAddressTopUp,
+        AssetLockFundingType::AssetLockAddressTopUp,
+    ] {
+        let pooled = manager
+            .create_funded_asset_lock_proof_with_sources(
+                super::AssetLockBuildAmount::DrainAll {
+                    minimum_lock_duffs: Some(1),
+                },
+                &ASSET_LOCK_FUNDING_SOURCES,
+                0,
+                funding_type,
+                0,
+                &signer,
+            )
+            .await;
+        assert!(
+            matches!(pooled, Err(PlatformWalletError::Sdk(_))),
+            "a {funding_type:?} drain must not price its floor without the network's version, got {pooled:?}"
+        );
+        let single = manager
+            .create_funded_asset_lock_proof_with_funding(
+                super::AssetLockBuildAmount::DrainAll {
+                    minimum_lock_duffs: Some(1),
+                },
+                AssetLockFundingAccount::Bip44 {
+                    account_index: ChildIndex::ZERO,
+                },
+                funding_type,
+                0,
+                &signer,
+            )
+            .await;
+        assert!(
+            matches!(single, Err(PlatformWalletError::Sdk(_))),
+            "a single-account {funding_type:?} drain must not price its floor without the network's version, got {single:?}"
+        );
+    }
+    assert_eq!(broadcaster.calls(), 0);
+}
+
+#[tokio::test]
+async fn should_refuse_public_shielded_drain_when_the_sdk_and_network_fee_schedules_differ() {
+    let latest = PlatformVersion::latest();
+    let num_actions = shield_from_asset_lock_num_actions(0);
+    let latest_fee =
+        PlatformWallet::lock_floor_fee(num_actions, None, latest).expect("latest lock fee");
+    let network = PLATFORM_VERSIONS
+        .iter()
+        .find(|version| {
+            version.protocol_version != latest.protocol_version
+                && PlatformWallet::lock_floor_fee(num_actions, None, version)
+                    .is_ok_and(|fee| fee != latest_fee)
+        })
+        .expect("a supported protocol version prices the shield lock differently");
+
+    let (wallet_manager, wallet_id, _generation, signer, _contact_account) =
+        funded_wallet_manager_with_contact(&[500_000], &[500_000]).await;
+    let broadcaster = Arc::new(CountingOkBroadcaster::default());
+    let (manager, _persistence) = asset_lock_manager_with_sdk(
+        wallet_manager,
+        wallet_id,
+        Arc::clone(&broadcaster),
+        Arc::new(pinned_mock_sdk_on_network_at(network.protocol_version)),
+    );
+
+    let refused = manager
+        .create_funded_asset_lock_proof_with_sources(
+            super::AssetLockBuildAmount::DrainAll {
+                minimum_lock_duffs: Some(1),
+            },
+            &ASSET_LOCK_FUNDING_SOURCES,
+            0,
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            0,
+            &signer,
+        )
+        .await;
+    assert!(
+        matches!(
+            refused,
+            Err(PlatformWalletError::ShieldedProtocolVersionMismatch {
+                sdk_version,
+                network_version,
+            }) if sdk_version == latest.protocol_version
+                && network_version == network.protocol_version
+        ),
+        "expected a fee-schedule mismatch refusal, got {refused:?}"
+    );
+    assert_eq!(broadcaster.calls(), 0);
+}

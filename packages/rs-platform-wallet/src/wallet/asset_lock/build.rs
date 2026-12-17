@@ -1,6 +1,7 @@
 //! Asset lock transaction building.
 
 use crate::broadcaster::TransactionBroadcaster;
+use dash_sdk::Sdk;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -32,11 +33,15 @@ use crate::changeset::{
 use crate::error::PlatformWalletError;
 use crate::wallet::core::{InBroadcastPin, WalletGeneration, CORE_FEE_RATE_DUFFS_PER_KB};
 use crate::wallet::persister::NotDurable;
+use crate::wallet::platform_addresses::minimum_address_funding_asset_lock_duffs;
 use crate::wallet::platform_wallet::PlatformWalletInfo;
+use crate::wallet::PlatformWallet;
 use crate::ASSET_LOCK_FUNDING_SOURCES;
 
 use super::funding_account::funding_account_type;
 use super::manager::AssetLockManager;
+use super::orchestration::verified_network_version;
+use super::shielded_fee::{drain_lock_floor, shield_from_asset_lock_num_actions};
 use super::top_up_floor::min_top_up_duffs;
 use super::tracked::{AssetLockStatus, TrackedAssetLock};
 use super::{input_cap_violation, AssetLockOperationContext, AssetLockOperationState};
@@ -925,6 +930,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// actions) must pass a `minimum_lock_duffs` that covers it.
     /// [`AssetLockFundingType::IdentityTopUpNotBound`] is refused here because
     /// these entry points cannot name the identity the lock pays.
+    /// Shielded and Platform-address floors are priced under the network's
+    /// verified protocol version, and a shielded drain whose SDK and network fee
+    /// schedules differ is refused with
+    /// [`PlatformWalletError::ShieldedProtocolVersionMismatch`], both before any
+    /// input is reserved.
     pub async fn create_funded_asset_lock_proof_with_funding<S: ExtendedPubKeySigner>(
         &self,
         amount: AssetLockBuildAmount,
@@ -933,7 +943,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         identity_index: u32,
         signer: &S,
     ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint), PlatformWalletError> {
-        let amount = resolve_public_drain_amount(amount, funding_type, self.sdk.version())?;
+        let amount = resolve_public_drain_amount(amount, funding_type, &self.sdk).await?;
         self.create_funded_asset_lock_proof_with_funding_observed(
             amount,
             funding_account,
@@ -972,6 +982,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     ///   shielded actions) must pass a `minimum_lock_duffs` that covers it.
     ///   [`AssetLockFundingType::IdentityTopUpNotBound`] is refused here because
     ///   these entry points cannot name the identity the lock pays.
+    ///   Shielded and Platform-address floors are priced under the network's
+    ///   verified protocol version, and a shielded drain whose SDK and network fee
+    ///   schedules differ is refused with
+    ///   [`PlatformWalletError::ShieldedProtocolVersionMismatch`], both before any
+    ///   input is reserved.
     /// * An empty `funding_sources` slice does **not** select zero sources:
     ///   key-wallet substitutes [`AccountTypePreference::DEFAULT`] (BIP44 and
     ///   BIP32 at `source_index`, without DashPay or CoinJoin), so `DrainAll`
@@ -1006,7 +1021,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         identity_index: u32,
         signer: &S,
     ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint), PlatformWalletError> {
-        let amount = resolve_public_drain_amount(amount, funding_type, self.sdk.version())?;
+        let amount = resolve_public_drain_amount(amount, funding_type, &self.sdk).await?;
         self.create_funded_asset_lock_proof_pooled(
             amount,
             funding_sources,
@@ -2213,10 +2228,12 @@ fn asset_lock_child_index(index: u32, name: &str) -> Result<ChildIndex, Platform
     })
 }
 
-fn resolve_public_drain_amount(
+/// A public `DrainAll` floor is priced under the network's verified protocol version, not the
+/// SDK's own, so a pinned or lagging SDK cannot lock coins below the active redemption minimum.
+async fn resolve_public_drain_amount(
     amount: AssetLockBuildAmount,
     funding_type: AssetLockFundingType,
-    platform_version: &dpp::version::PlatformVersion,
+    sdk: &Sdk,
 ) -> Result<AssetLockBuildAmount, PlatformWalletError> {
     let AssetLockBuildAmount::DrainAll { minimum_lock_duffs } = amount else {
         return Ok(amount);
@@ -2228,20 +2245,29 @@ fn resolve_public_drain_amount(
     };
     let effective_floor = match funding_type {
         AssetLockFundingType::AssetLockShieldedAddressTopUp => {
-            let lock_fee = crate::wallet::PlatformWallet::lock_floor_fee(
-                super::shielded_fee::shield_from_asset_lock_num_actions(0),
-                None,
-                platform_version,
-            )?;
-            super::shielded_fee::drain_lock_floor(Some(caller_floor), lock_fee)
+            let network_version =
+                verified_network_version(|| sdk.network_protocol_version_now()).await?;
+            let sdk_version = sdk.version();
+            let num_actions = shield_from_asset_lock_num_actions(0);
+            let lock_fee = PlatformWallet::lock_floor_fee(num_actions, None, network_version)?;
+            if sdk_version.protocol_version != network_version.protocol_version
+                && (sdk_version.dpp.methods.archive_fee.is_some()
+                    || network_version.dpp.methods.archive_fee.is_some()
+                    || PlatformWallet::lock_floor_fee(num_actions, None, sdk_version)? != lock_fee)
+            {
+                return Err(PlatformWalletError::ShieldedProtocolVersionMismatch {
+                    sdk_version: sdk_version.protocol_version,
+                    network_version: network_version.protocol_version,
+                });
+            }
+            drain_lock_floor(Some(caller_floor), lock_fee)
         }
         AssetLockFundingType::AssetLockAddressTopUp => {
-            let required =
-                crate::wallet::platform_addresses::minimum_address_funding_asset_lock_duffs(
-                    1,
-                    platform_version,
-                );
-            caller_floor.max(required)
+            let network_version =
+                verified_network_version(|| sdk.network_protocol_version_now()).await?;
+            caller_floor
+                .max(minimum_address_funding_asset_lock_duffs(1, network_version))
+                .max(minimum_address_funding_asset_lock_duffs(1, sdk.version()))
         }
         AssetLockFundingType::IdentityTopUp | AssetLockFundingType::IdentityTopUpNotBound => {
             caller_floor.max(min_top_up_duffs()?)
