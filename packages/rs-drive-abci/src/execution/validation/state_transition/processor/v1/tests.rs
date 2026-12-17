@@ -8,7 +8,7 @@
 //! after it. Processing a block's transitions writes no epoch record, so the state root covers
 //! every write the transitions make and nothing that holds the protocol version number.
 
-mod archive_settlement;
+pub(in crate::execution::validation::state_transition) mod archive_settlement;
 
 use super::execute_state_transition;
 use crate::config::{PlatformConfig, PlatformTestConfig};

@@ -6,6 +6,7 @@
 //! ordinary slot over the signed part, and the Orchard bundle, rebuilt from the decoded fields,
 //! through its proof and every RedPallas signature over the split sighash of its slot.
 
+use super::split_form_tests::{assert_archive_lengths, input_notes};
 use super::split_form_tests::{
     assert_signatures_fail, assert_verifies, decode, keys, platform_version, reconstruct, spend,
     BundleFields, OUTPUTS_ONLY, SPENDS_AND_OUTPUTS,
@@ -26,6 +27,7 @@ use crate::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLev
 use crate::prelude::{AddressNonce, AssetLockProof};
 use crate::serialization::PlatformMessageSignable;
 use crate::shielded::split_bundle_sighash;
+use crate::shielded::{compute_shielded_identity_create_fee, max_shielded_actions_per_transition};
 use crate::state_transition::identity_create_from_shielded_pool_transition::{
     derive_identity_id_from_actions, IdentityCreateFromShieldedPoolTransition,
 };
@@ -49,6 +51,7 @@ use dashcore::{Network, PrivateKey, ScriptBuf};
 use dashcore_crypto::ecdsa::EcdsaSecretKey;
 use grovedb_commitment_tree::ProvingKey;
 use platform_value::{BinaryData, Bytes32};
+use platform_version::version::mocks::v11_test::TEST_PLATFORM_V11;
 use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
 use platform_version::version::PlatformVersion;
 use rand::rngs::StdRng;
@@ -539,50 +542,7 @@ fn build_all() -> Vec<Built> {
         raw,
     });
 
-    let raw = build_split_shield_from_asset_lock_transition(
-        &address,
-        SHIELD_AMOUNT,
-        lock_proof(),
-        &LOCK,
-        &TestProver,
-        [2u8; 36],
-        None,
-        Some(PlatformAddress::P2pkh([9u8; 20])),
-        0,
-        version,
-    )
-    .expect("shield from asset lock");
-    built.push(Built {
-        label: "ShieldFromAssetLock",
-        kind: 18,
-        raw,
-    });
-
-    let (fvk, ask) = keys();
-    let (note, anchor) = spend(NOTE_VALUE);
-    let (public_keys, signer) = identity_create_keys();
-    let (raw, fee) = block_on(build_split_identity_create_from_shielded_pool_transition(
-        public_keys,
-        DENOMINATION,
-        PlatformAddress::P2pkh([8u8; 20]),
-        vec![note],
-        &address,
-        &fvk,
-        &ask,
-        anchor,
-        &TestProver,
-        &signer,
-        [3u8; 36],
-        version,
-    ))
-    .expect("identity create from shielded pool");
-    assert!(fee > 0 && fee < DENOMINATION, "predicted fee {fee}");
-    built.push(Built {
-        label: "IdentityCreateFromShieldedPool",
-        kind: 20,
-        raw,
-    });
-
+    built.extend(build_pool_transitions(version, 1));
     let (identity, _, signer) = shielding_identity();
     let raw = block_on(build_split_shield_from_identity_transition(
         &identity,
@@ -1119,5 +1079,74 @@ fn should_refuse_a_bundle_with_too_many_actions_before_proving() {
             error.to_string().contains("action count"),
             "{label}: {error}"
         );
+    }
+}
+
+fn build_pool_transitions(version: &PlatformVersion, count: usize) -> Vec<Built> {
+    let address = test_orchard_address();
+    let mut built = Vec::new();
+    let raw = build_split_shield_from_asset_lock_transition(
+        &address,
+        SHIELD_AMOUNT,
+        lock_proof(),
+        &LOCK,
+        &TestProver,
+        [2u8; 36],
+        None,
+        Some(PlatformAddress::P2pkh([9u8; 20])),
+        0,
+        version,
+    )
+    .expect("shield from asset lock");
+    built.push(Built {
+        label: "ShieldFromAssetLock",
+        kind: 18,
+        raw,
+    });
+
+    let (fvk, ask) = keys();
+    let (note, anchor) = input_notes(NOTE_VALUE, count);
+    let (public_keys, signer) = identity_create_keys();
+    let key_count = public_keys.len();
+    let (raw, fee) = block_on(build_split_identity_create_from_shielded_pool_transition(
+        public_keys,
+        DENOMINATION,
+        PlatformAddress::P2pkh([8u8; 20]),
+        note,
+        &address,
+        &fvk,
+        &ask,
+        anchor,
+        &TestProver,
+        &signer,
+        [3u8; 36],
+        version,
+    ))
+    .expect("identity create from shielded pool");
+    assert!(fee > 0 && fee < DENOMINATION, "predicted fee {fee}");
+    if version.dpp.methods.archive_fee.is_some() {
+        let archive = assert_archive_lengths(&raw, version);
+        assert_eq!(
+            fee,
+            compute_shielded_identity_create_fee(count.max(2), key_count, version).unwrap()
+                + archive
+        );
+    }
+    built.push(Built {
+        label: "IdentityCreateFromShieldedPool",
+        kind: 20,
+        raw,
+    });
+
+    built
+}
+
+#[test]
+fn should_include_the_asset_lock_key_and_key_proofs_in_archive_storage() {
+    let version = &TEST_PLATFORM_V11;
+    for n in [1, max_shielded_actions_per_transition(version) as usize] {
+        for built in build_pool_transitions(version, n) {
+            assert_archive_lengths(&built.raw, version);
+        }
     }
 }

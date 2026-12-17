@@ -1,9 +1,16 @@
+use super::super::shielded_tests::{notes, notes_of_value, shield_from_asset_lock};
 use super::*;
-use super::super::shielded_tests::{notes, shield_from_asset_lock};
 use crate::execution::check_tx::CheckTxResult;
 use crate::execution::platform_events::state_transition_processing::test_fault_injection::with_metered_overrun;
+use crate::execution::types::execution_event::ExecutionEvent;
+use crate::execution::types::state_transition_execution_context::{
+    StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
+};
+use crate::execution::validation::state_transition::processor::traits::shielded_proof::StateTransitionShieldedMinimumFeeValidationV0;
+use crate::execution::validation::state_transition::shielded_withdrawal::StateTransitionShieldedWithdrawalTransitionActionTransformer;
 use crate::execution::validation::state_transition::spendable_after_top_up;
 use crate::execution::validation::state_transition::state_transitions::data_contract_common::contract_structure_test_harness::{pad_contract, resign_with_contract};
+use crate::execution::validation::state_transition::state_transitions::shielded_common::read_pool_total_balance;
 use crate::execution::validation::state_transition::state_transitions::test_helpers::setup_address_with_balance_and_system_credits;
 use crate::platform_types::event_execution_result::EventExecutionResult;
 use crate::platform_types::state_transitions_processing_result::StateTransitionsProcessingResult;
@@ -12,21 +19,47 @@ use dpp::address_funds::PlatformAddress;
 use dpp::asset_lock::StoredAssetLockInfo;
 use dpp::asset_lock::reduced_asset_lock_value::{AssetLockValue, AssetLockValueGettersV0};
 use dpp::balances::credits::CreditOperation;
+use dpp::block::extended_block_info::v0::ExtendedBlockInfoV0;
 use dpp::dashcore::ScriptBuf;
 use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
+use dpp::document::Document;
+use dpp::fee::archive_fee::ArchiveBytes;
 use dpp::fee::fee_result::FeeResult;
+use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
 use dpp::identity::state_transition::{OptionallyAssetLockProved, asset_lock_proof::InstantAssetLockProof};
 use dpp::platform_value::Bytes36;
-use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
 use dpp::prelude::AssetLockProof;
-use dpp::shielded::{compute_minimum_shielded_fee, compute_shielded_verification_fee};
+use dpp::shielded::builder::pricing::SpendAmount;
+use dpp::shielded::builder::{
+    build_identity_top_up_from_shielded_pool_transition, build_shield_from_asset_lock_transition,
+    build_shielded_transfer_transition, build_shielded_withdrawal_transition,
+    build_unshield_transition,
+};
+use dpp::shielded::{
+    compute_minimum_shielded_fee, compute_shielded_identity_top_up_fee,
+    compute_shielded_unshield_fee, compute_shielded_verification_fee,
+    compute_shielded_withdrawal_fee, max_shielded_actions_per_transition,
+};
 use dpp::state_transition::shield_from_identity_transition::ShieldFromIdentityTransition;
+use dpp::state_transition::StateTransitionStructureValidation;
 use dpp::state_transition::address_funding_from_asset_lock_transition::accessors::AddressFundingFromAssetLockTransitionAccessorsV0;
 use dpp::state_transition::address_funds_transfer_transition::methods::AddressFundsTransferTransitionMethodsV0;
 use dpp::state_transition::address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0;
+use dpp::state_transition::identity_create_from_shielded_pool_transition::IdentityCreateFromShieldedPoolTransition;
+use dpp::state_transition::identity_top_up_from_shielded_pool_transition::IdentityTopUpFromShieldedPoolTransition;
+use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
 use dpp::state_transition::shield_from_asset_lock_transition::ShieldFromAssetLockTransition;
+use dpp::state_transition::shielded_transfer_transition::ShieldedTransferTransition;
+use dpp::state_transition::shielded_withdrawal_transition::ShieldedWithdrawalTransition;
+use dpp::state_transition::token_purchase_from_shielded_pool_transition::TokenPurchaseFromShieldedPoolTransition;
+use dpp::state_transition::token_shielded_transfer_with_shielded_fee_transition::TokenShieldedTransferWithShieldedFeeTransition;
+use dpp::state_transition::token_unshield_with_shielded_fee_transition::TokenUnshieldWithShieldedFeeTransition;
+use dpp::state_transition::unshield_transition::UnshieldTransition;
 use dpp::tests::fixtures::{instant_asset_lock_proof_transaction_fixture, instant_asset_lock_is_lock_fixture};
+use dpp::version::DefaultForPlatformVersion;
 use dpp::version::TryIntoPlatformVersioned;
+use dpp::withdrawal::{max_withdrawal_amount_with_core_fee, min_withdrawal_amount_with_core_fee};
+use drive::state_transition_action::StateTransitionAction;
 use drive::util::batch::{DriveOperation, SystemOperationType};
 use tenderdash_abci::proto::abci::ExecTxResult;
 
@@ -67,7 +100,10 @@ fn execute(p: &TestPlatform, raw: Vec<u8>, pv: &PlatformVersion) -> Outcome {
         .remove(0)
 }
 
-fn balance(p: &TestPlatform, id: Identifier) -> Credits {
+pub(in crate::execution::validation::state_transition) fn balance(
+    p: &TestPlatform,
+    id: Identifier,
+) -> Credits {
     p.drive
         .fetch_identity_balance(id.to_buffer(), None, &TEST_PLATFORM_V9)
         .unwrap()
@@ -1049,6 +1085,338 @@ async fn should_keep_zero_remainder_indices_in_check_recheck_and_both_processors
     }
 }
 
+#[test]
+fn should_evict_shielded_transfer_when_archive_pricing_changes() {
+    let notes = notes(1);
+    let raw = notes.transfer(0).serialize_to_bytes().unwrap();
+    let p = platform();
+    notes.record_in(&p);
+    let closed = PlatformVersion::get(15).unwrap();
+    let first = check(&p, &raw, CheckTxLevel::FirstTimeCheck, closed).unwrap();
+    assert_eq!(first.gas_wanted, 0);
+    check(&p, &raw, CheckTxLevel::Recheck, closed).unwrap();
+    let errors = check(&p, &raw, CheckTxLevel::Recheck, &TEST_PLATFORM_V9).expect_err("old fee");
+    assert_matches!(
+        errors[0],
+        ConsensusError::StateError(StateError::InsufficientShieldedFeeError(_))
+    );
+}
+
+fn exact_amount(st: &mut StateTransition) -> &mut Credits {
+    match st {
+        StateTransition::ShieldedTransfer(ShieldedTransferTransition::V0(t)) => {
+            &mut t.value_balance
+        }
+        StateTransition::PrivateDocumentCreateFromShieldedPool(
+            PrivateDocumentCreateFromShieldedPoolTransition::V0(t),
+        ) => &mut t.value_balance,
+        StateTransition::TokenShieldedTransferWithShieldedFee(
+            TokenShieldedTransferWithShieldedFeeTransition::V0(t),
+        ) => &mut t.credit_amount,
+        StateTransition::TokenUnshieldWithShieldedFee(
+            TokenUnshieldWithShieldedFeeTransition::V0(t),
+        ) => &mut t.credit_amount,
+        StateTransition::TokenPurchaseFromShieldedPool(
+            TokenPurchaseFromShieldedPoolTransition::V0(t),
+        ) => &mut t.credit_amount,
+        _ => panic!("expected an exact-fee transition"),
+    }
+}
+
+pub(in crate::execution::validation::state_transition) fn assert_pool_spend(
+    p: &TestPlatform,
+    mut st: StateTransition,
+    flat: Credits,
+    recipient: Credits,
+    exact: bool,
+    pv: &PlatformVersion,
+) {
+    let raw = st.serialize_to_bytes().unwrap();
+    let archive = if pv.dpp.methods.archive_fee.is_some() {
+        raw.len() as u64 * 6750
+    } else {
+        0
+    };
+    let fee = flat + archive;
+    let pool = || read_pool_total_balance(&p.drive, None, &mut vec![], pv).unwrap();
+    let before = pool();
+    if exact {
+        assert_eq!(*exact_amount(&mut st), fee + recipient);
+        for amount in [fee + recipient - 1, fee + recipient + 1, fee] {
+            if amount == fee + recipient {
+                continue;
+            }
+            *exact_amount(&mut st) = amount;
+            let bad = st.serialize_to_bytes().unwrap();
+            let required = flat
+                + recipient
+                + if pv.dpp.methods.archive_fee.is_some() {
+                    bad.len() as u64 * 6750
+                } else {
+                    0
+                };
+            let errors =
+                check(p, &bad, CheckTxLevel::FirstTimeCheck, pv).expect_err("wrong balance");
+            let Outcome::UnpaidConsensusError(error) = execute(p, bad, pv) else {
+                panic!("expected an unpaid error")
+            };
+            assert_eq!(errors.first(), Some(&error));
+            if amount >= recipient && amount < required {
+                assert_matches!(
+                    error,
+                    ConsensusError::StateError(StateError::InsufficientShieldedFeeError(_))
+                );
+            } else {
+                assert_matches!(
+                    error,
+                    ConsensusError::BasicError(BasicError::ShieldedInvalidValueBalanceError(_))
+                );
+            }
+            assert_eq!(pool(), before);
+        }
+    }
+    let first = check(p, &raw, CheckTxLevel::FirstTimeCheck, pv).unwrap();
+    let enabled = pv.dpp.methods.archive_fee.is_some();
+    match &st {
+        StateTransition::ShieldedTransfer(ShieldedTransferTransition::V0(t))
+            if t.actions.len() == 2 =>
+        {
+            assert_eq!(first.gas_wanted, if enabled { 169_415_750 } else { 0 });
+        }
+        StateTransition::Unshield(UnshieldTransition::V0(t)) if t.actions.len() == 2 => {
+            assert_eq!(first.gas_wanted, if enabled { 176_378_900 } else { 0 });
+        }
+        _ => {}
+    }
+    assert_eq!(first.gas_wanted, if archive == 0 { 0 } else { fee });
+    assert!(first.gas_wanted <= 57_631_392_000);
+    let paid = successful(execute(p, raw, pv), pv);
+    assert_eq!(paid.archive_fee, archive);
+    assert_eq!(paid.storage_fee + paid.processing_fee, flat);
+    assert_eq!(before - pool(), recipient + fee);
+}
+
+#[test]
+fn should_settle_shielded_archive_fees_and_pay_the_exact_net() {
+    for pv in [PlatformVersion::latest(), &TEST_PLATFORM_V9] {
+        for count in [2, max_shielded_actions_per_transition(pv) as usize] {
+            if count > 2 && pv.dpp.methods.archive_fee.is_none() {
+                continue;
+            }
+            let notes = notes(count as u8);
+            let spends = || (0..count).map(|i| notes.note(i)).collect();
+            let change = notes.change_address();
+            let fvk = &notes.full_viewing_key;
+            let ask = &notes.spend_authorizing_key;
+            let new_platform = || {
+                let p = platform();
+                notes.record_in(&p);
+                p
+            };
+            let (transfer, _) = build_shielded_transfer_transition(
+                spends(),
+                &test_orchard_recipient(),
+                1_000_000,
+                &change,
+                fvk,
+                ask,
+                notes.anchor,
+                &TestOrchardProver,
+                [0; 36],
+                pv,
+            )
+            .unwrap();
+            assert_pool_spend(
+                &new_platform(),
+                transfer,
+                compute_minimum_shielded_fee(count, pv).unwrap(),
+                0,
+                true,
+                pv,
+            );
+            let address = PlatformAddress::P2pqkh([7; 32]);
+            let net = 1_000_000_000;
+            let (unshield, _) = build_unshield_transition(
+                spends(),
+                address,
+                net,
+                &change,
+                fvk,
+                ask,
+                notes.anchor,
+                &TestOrchardProver,
+                [0; 36],
+                pv,
+            )
+            .unwrap();
+            let p = new_platform();
+            assert_pool_spend(
+                &p,
+                unshield,
+                compute_shielded_unshield_fee(count, pv).unwrap(),
+                net,
+                false,
+                pv,
+            );
+            assert_eq!(address_balance(&p, address), net);
+            let mut p = new_platform();
+            let id = sender(&mut p, 6124, net).identity.id();
+            let (top_up, _) = build_identity_top_up_from_shielded_pool_transition(
+                spends(),
+                id,
+                net,
+                &change,
+                fvk,
+                ask,
+                notes.anchor,
+                &TestOrchardProver,
+                [0; 36],
+                pv,
+            )
+            .unwrap();
+            assert_pool_spend(
+                &p,
+                top_up,
+                compute_shielded_identity_top_up_fee(count, pv).unwrap(),
+                net,
+                false,
+                pv,
+            );
+            assert_eq!(balance(&p, id), 2 * net);
+            let (withdrawal, _) = build_shielded_withdrawal_transition(
+                spends(),
+                net,
+                CoreScript::new_p2pkh([8; 20]),
+                1,
+                Pooling::Never,
+                &change,
+                fvk,
+                ask,
+                notes.anchor,
+                &TestOrchardProver,
+                [0; 36],
+                pv,
+            )
+            .unwrap();
+            assert_pool_spend(
+                &new_platform(),
+                withdrawal,
+                compute_shielded_withdrawal_fee(count, pv).unwrap(),
+                net,
+                false,
+                pv,
+            );
+        }
+    }
+}
+
+#[test]
+fn should_refuse_a_shielded_lock_fee_below_the_archive_charge() {
+    let event = ExecutionEvent::PaidFromAssetLockToPool {
+        archive_fee: 100,
+        fees_to_add_to_pool: 99,
+        added_to_balance_outputs: None,
+        operations: vec![],
+        execution_operations: vec![],
+    };
+    let result = platform()
+        .validate_fees_of_event(&event, &BlockInfo::default(), None, &TEST_PLATFORM_V9)
+        .expect("a shortfall is a consensus refusal");
+    let (offered, errors) = result.into_data_and_errors().unwrap();
+    assert_eq!(offered.total_base_fee(), 99);
+    assert_matches!(
+        errors.as_slice(),
+        [ConsensusError::StateError(
+            StateError::InvalidShieldedProofError(_)
+        )]
+    );
+}
+
+#[test]
+fn should_price_shielded_lock_surplus_separately_from_archive_storage() {
+    let pv = &TEST_PLATFORM_V9;
+    let flat = compute_minimum_shielded_fee(2, pv).unwrap() + 50_000_000;
+    let (proof, key) = padded_lock(8690, 100_000_000, 0);
+    let x = 80_000_000_000;
+    let shield = |amount, surplus| {
+        build_shield_from_asset_lock_transition(
+            &test_orchard_recipient(),
+            amount,
+            proof.clone(),
+            &key,
+            &TestOrchardProver,
+            [0; 36],
+            None,
+            surplus,
+            0,
+            pv,
+        )
+        .unwrap()
+    };
+    let address = PlatformAddress::P2pqkh([27; 32]);
+    let folded = shield(x, None);
+    let archive = folded.serialize_to_bytes().unwrap().len() as u64 * 6750;
+    let matched = shield(x - archive, None);
+    let cap = pv
+        .drive_abci
+        .validation_and_processing
+        .event_constants
+        .shielded_implicit_fee_cap;
+    let exact = LOCK - flat - archive;
+    let at_cap = shield(exact - cap, None);
+    for amount in [exact + 50_000_000, exact - cap - 1] {
+        let bad = shield(amount, None).serialize_to_bytes().unwrap();
+        let p = platform();
+        assert!(check(&p, &bad, CheckTxLevel::FirstTimeCheck, pv).is_err());
+        let Outcome::UnpaidConsensusError(ConsensusError::BasicError(error)) = execute(&p, bad, pv)
+        else {
+            panic!("expected an unpaid asset lock refusal")
+        };
+        if amount > exact {
+            let BasicError::IdentityAssetLockTransactionOutPointNotEnoughBalanceError(shortfall) =
+                error
+            else {
+                panic!("unexpected error: {error:?}")
+            };
+            assert_eq!(
+                shortfall.credits_required() - shortfall.credits_left(),
+                50_000_000
+            );
+        } else {
+            assert_matches!(error, BasicError::ShieldedImplicitFeeCapExceededError(_));
+        }
+    }
+    let surplus = shield(x, Some(address));
+    for (version, st, paid) in [
+        (PlatformVersion::latest(), &folded, LOCK - x),
+        (pv, &folded, LOCK - x),
+        (pv, &matched, LOCK - x + archive),
+        (pv, &at_cap, flat + archive + cap),
+        (PlatformVersion::latest(), &surplus, flat),
+        (
+            pv,
+            &surplus,
+            flat + 6750 * surplus.serialize_to_bytes().unwrap().len() as u64,
+        ),
+    ] {
+        let p = platform();
+        let raw = st.serialize_to_bytes().unwrap();
+        let first = check(&p, &raw, CheckTxLevel::FirstTimeCheck, version).unwrap();
+        assert_eq!(first.gas_wanted, paid);
+        let expected = if version.dpp.methods.archive_fee.is_some() {
+            6750 * raw.len() as u64
+        } else {
+            0
+        };
+        let fees = successful(execute(&p, raw, version), version);
+        assert_eq!(fees.archive_fee, expected);
+        assert_eq!(fees.total_base_fee(), paid);
+        if st == &surplus {
+            assert_eq!(address_balance(&p, address), LOCK - x - paid);
+        }
+    }
+}
+
 #[tokio::test]
 async fn should_include_fixed_shield_from_identity_fee_once_after_the_processing_bid() {
     let pv = &TEST_PLATFORM_V9;
@@ -1110,4 +1478,322 @@ async fn should_include_fixed_shield_from_identity_fee_once_after_the_processing
     }
     assert_eq!(fees[1].0, fees[0].0 * 2);
     assert_eq!(fees[1].1, fees[0].1 * 2);
+}
+
+#[tokio::test]
+async fn should_meter_shielded_identity_after_the_denomination_floor() {
+    let pv = &TEST_PLATFORM_V9;
+    for n in [2, max_shielded_actions_per_transition(pv) as usize] {
+        let inputs = notes(n as u8);
+        let p = platform();
+        inputs.record_in(&p);
+        let (st, _, _) = inputs.create_with_inputs(0..n, 5110, pv).await;
+        let StateTransition::IdentityCreateFromShieldedPool(
+            IdentityCreateFromShieldedPoolTransition::V0(create),
+        ) = &st
+        else {
+            panic!()
+        };
+        let flat =
+            dpp::shielded::compute_shielded_identity_create_fee(n, create.public_keys.len(), pv)
+                .unwrap();
+        let mut candidate = st.clone();
+        for denomination in pv
+            .drive_abci
+            .validation_and_processing
+            .event_constants
+            .shielded_identity_create_denominations
+            .iter()
+            .copied()
+            .chain([1])
+        {
+            let StateTransition::IdentityCreateFromShieldedPool(
+                IdentityCreateFromShieldedPoolTransition::V0(ref mut fields),
+            ) = candidate
+            else {
+                panic!()
+            };
+            fields.denomination = denomination;
+            assert_eq!(
+                candidate.validate_structure(pv).is_valid(),
+                denomination != 1
+            );
+        }
+        let remaining = create.denomination - flat;
+        assert!(st
+            .validate_minimum_shielded_fee(remaining, pv)
+            .unwrap()
+            .is_valid());
+        assert!(!st
+            .validate_minimum_shielded_fee(remaining + 1, pv)
+            .unwrap()
+            .is_valid());
+        let pool = || read_pool_total_balance(&p.drive, None, &mut vec![], pv).unwrap();
+        let before = pool();
+        let raw = st.serialize_to_bytes().unwrap();
+        let archive = raw.len() as u64 * 6750;
+        check(&p, &raw, CheckTxLevel::FirstTimeCheck, pv).unwrap();
+        let fee = successful(execute(&p, raw, pv), pv);
+        assert_eq!(fee.archive_fee, archive);
+        assert_eq!(before - pool(), create.denomination);
+        assert_eq!(
+            balance(&p, create.identity_id),
+            create.denomination - fee.total_base_fee()
+        );
+    }
+}
+
+fn gross(st: &mut StateTransition) -> &mut Credits {
+    match st {
+        StateTransition::ShieldedWithdrawal(ShieldedWithdrawalTransition::V0(t)) => {
+            &mut t.unshielding_amount
+        }
+        StateTransition::Unshield(UnshieldTransition::V0(t)) => &mut t.unshielding_amount,
+        StateTransition::IdentityTopUpFromShieldedPool(
+            IdentityTopUpFromShieldedPoolTransition::V0(t),
+        ) => &mut t.top_up_amount,
+        _ => panic!(),
+    }
+}
+
+fn assert_withdrawal(p: &TestPlatform, st: &StateTransition, net: Credits, pv: &PlatformVersion) {
+    let StateTransition::ShieldedWithdrawal(withdrawal) = st else {
+        panic!()
+    };
+    let state = state_at(p, pv.protocol_version);
+    let platform = PlatformRef {
+        drive: &p.drive,
+        state: &state,
+        core_rpc: &p.core_rpc,
+        config: &p.config,
+    };
+    let mut context = StateTransitionExecutionContext::default_for_platform_version(pv).unwrap();
+    context.set_archive_bytes(ArchiveBytes {
+        tx_bytes: st.serialize_to_bytes().unwrap().len() as u64,
+        declared_witness_bytes: 0,
+    });
+    let action = withdrawal
+        .transform_into_action_for_shielded_withdrawal_transition(
+            &platform,
+            &BlockInfo::default(),
+            &context,
+            None,
+        )
+        .unwrap()
+        .into_data()
+        .unwrap();
+    let StateTransitionAction::ShieldedWithdrawalAction(action) = action else {
+        panic!()
+    };
+    let Document::V0(doc) = action.prepared_withdrawal_document();
+    assert_eq!(
+        doc.properties["amount"],
+        dpp::platform_value::Value::U64(net)
+    );
+    assert_eq!(
+        doc.contract_version,
+        Some(pv.system_data_contracts.withdrawals as u32)
+    );
+}
+
+#[test]
+fn should_enforce_shielded_net_bounds_and_spend_whole_notes() {
+    for pv in [
+        PlatformVersion::get(15).unwrap(),
+        PlatformVersion::latest(),
+        &TEST_PLATFORM_V9,
+    ] {
+        let inputs = notes_of_value(1, (1 << 32) + 1);
+        let change = inputs.change_address();
+        let address = PlatformAddress::P2pqkh([7; 32]);
+        let fvk = &inputs.full_viewing_key;
+        let ask = &inputs.spend_authorizing_key;
+        for kind in 0..3 {
+            let min = if kind == 2 {
+                min_withdrawal_amount_with_core_fee(1, pv)
+            } else {
+                0
+            };
+            for request in [
+                SpendAmount::Net(min),
+                SpendAmount::Net(min + 1),
+                SpendAmount::Gross((1 << 32) + 1),
+            ] {
+                if pv.protocol_version == 15 && (kind != 2 || request != SpendAmount::Net(min)) {
+                    continue;
+                }
+                let mut p = platform();
+                inputs.record_in(&p);
+                let initial = 1_000_000_000;
+                let id = sender(&mut p, 6134, initial).identity.id();
+                let spend = vec![inputs.note(0)];
+                let (mut st, fee) = match kind {
+                    0 => build_unshield_transition(
+                        spend,
+                        address,
+                        request,
+                        &change,
+                        fvk,
+                        ask,
+                        inputs.anchor,
+                        &TestOrchardProver,
+                        [0; 36],
+                        pv,
+                    ),
+                    1 => build_identity_top_up_from_shielded_pool_transition(
+                        spend,
+                        id,
+                        request,
+                        &change,
+                        fvk,
+                        ask,
+                        inputs.anchor,
+                        &TestOrchardProver,
+                        [0; 36],
+                        pv,
+                    ),
+                    _ => build_shielded_withdrawal_transition(
+                        spend,
+                        request,
+                        CoreScript::new_p2pkh([8; 20]),
+                        1,
+                        Pooling::Never,
+                        &change,
+                        fvk,
+                        ask,
+                        inputs.anchor,
+                        &TestOrchardProver,
+                        [0; 36],
+                        pv,
+                    ),
+                }
+                .unwrap();
+                let net = match request {
+                    SpendAmount::Gross(l) => l - fee,
+                    SpendAmount::Net(n) => n,
+                };
+                assert_eq!(*gross(&mut st), net + fee);
+                let raw = st.serialize_to_bytes().unwrap();
+                if kind == 2 {
+                    assert_withdrawal(&p, &st, net, pv);
+                }
+                if request == SpendAmount::Net(min) {
+                    let mut bad = st.clone();
+                    *gross(&mut bad) -= 1;
+                    let errors = check(
+                        &p,
+                        &bad.serialize_to_bytes().unwrap(),
+                        CheckTxLevel::FirstTimeCheck,
+                        pv,
+                    )
+                    .expect_err("below minimum");
+                    if kind == 2 {
+                        assert_matches!(
+                            errors[0],
+                            ConsensusError::BasicError(BasicError::WithdrawalBelowMinAmountError(
+                                _
+                            ))
+                        );
+                        for delta in [0, 1] {
+                            *gross(&mut bad) =
+                                max_withdrawal_amount_with_core_fee(1, pv).unwrap() + fee + delta;
+                            let archive = if pv.dpp.methods.archive_fee.is_some() {
+                                bad.serialize_to_bytes().unwrap().len() as u64 * 6750
+                            } else {
+                                0
+                            };
+                            *gross(&mut bad) = max_withdrawal_amount_with_core_fee(1, pv).unwrap()
+                                + compute_shielded_withdrawal_fee(2, pv).unwrap()
+                                + archive
+                                + delta;
+                            let result = bad.validate_minimum_shielded_fee(archive, pv).unwrap();
+                            if delta == 0 {
+                                assert!(result.is_valid());
+                                assert!(bad.validate_structure(pv).is_valid());
+                            } else {
+                                assert_matches!(
+                                    result.errors[0],
+                                    ConsensusError::BasicError(
+                                        BasicError::InvalidIdentityCreditWithdrawalTransitionAmountError(_)
+                                    )
+                                );
+                            }
+                        }
+                    } else {
+                        assert_matches!(
+                            errors[0],
+                            ConsensusError::StateError(StateError::InsufficientShieldedFeeError(_))
+                        );
+                    }
+                }
+                check(&p, &raw, CheckTxLevel::FirstTimeCheck, pv).unwrap();
+                let paid = successful(execute(&p, raw, pv), pv);
+                assert_eq!(paid.total_base_fee(), fee);
+                if kind == 0 {
+                    assert_eq!(address_balance(&p, address), net);
+                }
+                if kind == 1 {
+                    assert_eq!(balance(&p, id), initial + net);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn should_accept_the_repriced_shielded_chain_lock_at_both_height_widths() {
+    let pv = &TEST_PLATFORM_V9;
+    let (instant, key) = padded_lock(8770, 220_112, 0);
+    let out_point = instant.out_point().unwrap();
+    let build = |amount, proof| {
+        build_shield_from_asset_lock_transition(
+            &test_orchard_recipient(),
+            amount,
+            proof,
+            &key,
+            &TestOrchardProver,
+            [0; 36],
+            None,
+            None,
+            0,
+            pv,
+        )
+        .unwrap()
+    };
+    let source = build(250, instant);
+    for (height, amount, residual) in [(65535, 1000, 0), (65536, 250, 750)] {
+        let p = platform();
+        record_lock(&p, &source, 220_112_000, 0);
+        let mut state = state_at(&p, pv.protocol_version);
+        state.set_last_committed_block_info(Some(
+            ExtendedBlockInfoV0 {
+                basic_info: BlockInfo {
+                    core_height: height,
+                    ..Default::default()
+                },
+                app_hash: [0; 32],
+                quorum_hash: [0; 32],
+                block_id_hash: [0; 32],
+                proposer_pro_tx_hash: [0; 32],
+                signature: [0; 96],
+                round: 0,
+            }
+            .into(),
+        ));
+        p.state.store(Arc::new(state));
+        let proof = AssetLockProof::Chain(ChainAssetLockProof {
+            core_chain_locked_height: height,
+            out_point,
+        });
+        let raw = build(amount, proof).serialize_to_bytes().unwrap();
+        assert_eq!(raw.len(), 8292);
+        let first = check(&p, &raw, CheckTxLevel::FirstTimeCheck, pv).unwrap();
+        let paid = successful(execute(&p, raw, pv), pv);
+        assert_eq!(paid.archive_fee, 55_971_000);
+        assert_eq!(
+            paid.total_base_fee(),
+            164_140_000 + paid.archive_fee + residual
+        );
+        assert_eq!(first.gas_wanted, paid.total_base_fee());
+    }
 }

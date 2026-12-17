@@ -1,3 +1,5 @@
+mod batch_document_erase_error;
+mod batch_mint_missing_recipient_error;
 mod contested_documents_temporarily_not_allowed_error;
 mod data_contract_not_present_error;
 mod document_creation_not_allowed_error;
@@ -26,7 +28,11 @@ mod missing_document_transition_action_error;
 mod missing_document_transition_type_error;
 mod missing_document_type_error;
 mod missing_positions_in_document_type_properties_error;
+mod multiple_batch_shielded_bundles_error;
+mod non_increasing_batch_nonce_error;
 
+pub use batch_document_erase_error::*;
+pub use batch_mint_missing_recipient_error::*;
 pub use contested_documents_temporarily_not_allowed_error::*;
 pub use data_contract_not_present_error::*;
 pub use document_creation_not_allowed_error::*;
@@ -55,3 +61,5 @@ pub use missing_document_transition_action_error::*;
 pub use missing_document_transition_type_error::*;
 pub use missing_document_type_error::*;
 pub use missing_positions_in_document_type_properties_error::*;
+pub use multiple_batch_shielded_bundles_error::*;
+pub use non_increasing_batch_nonce_error::*;

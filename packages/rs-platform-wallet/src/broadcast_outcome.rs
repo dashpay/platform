@@ -108,6 +108,7 @@ pub(crate) async fn broadcast_tracking_delivery(
 #[derive(Debug)]
 pub(crate) struct DispatchStopped<E> {
     pub(crate) error: E,
+    #[cfg(any(test, feature = "shielded"))]
     pub(crate) may_have_been_delivered: bool,
 }
 
@@ -130,14 +131,17 @@ pub(crate) async fn broadcast_tracking_delivery_checked<E>(
     })
     .await
 }
-pub(crate) async fn broadcast_tracking_endpoint(
+/// Track the admitting node while checking the creation fee schedule before each attempt.
+#[cfg(any(test, feature = "shielded"))]
+pub(crate) async fn broadcast_tracking_endpoint<E>(
     sdk: &dash_sdk::Sdk,
     state_transition: &dpp::state_transition::StateTransition,
-) -> (BroadcastDelivery, Option<dash_sdk::sdk::Address>) {
+    check: impl FnMut() -> Result<(), E>,
+) -> Result<(BroadcastDelivery, Option<dash_sdk::sdk::Address>), DispatchStopped<E>> {
     use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 
     let single_dispatch = single_dispatch_settings(None);
-    track_endpoint(sdk, state_transition, |address| async move {
+    track_endpoint(sdk, state_transition, check, |address| async move {
         match address {
             None => state_transition.broadcast(sdk, Some(single_dispatch)).await,
             Some(address) => {
@@ -150,11 +154,13 @@ pub(crate) async fn broadcast_tracking_endpoint(
     })
     .await
 }
-pub(crate) async fn track_endpoint<F, Fut>(
+#[cfg(any(test, feature = "shielded"))]
+pub(crate) async fn track_endpoint<E, F, Fut>(
     sdk: &dash_sdk::Sdk,
     state_transition: &dpp::state_transition::StateTransition,
+    check: impl FnMut() -> Result<(), E>,
     dispatch: F,
-) -> (BroadcastDelivery, Option<dash_sdk::sdk::Address>)
+) -> Result<(BroadcastDelivery, Option<dash_sdk::sdk::Address>), DispatchStopped<E>>
 where
     F: Fn(Option<dash_sdk::sdk::Address>) -> Fut,
     Fut: std::future::Future<Output = Result<(), dash_sdk::Error>>,
@@ -162,9 +168,10 @@ where
     let reached: std::sync::Mutex<Option<dash_sdk::sdk::Address>> = std::sync::Mutex::new(None);
     let tried: std::sync::Mutex<Vec<dash_sdk::sdk::Address>> = std::sync::Mutex::new(Vec::new());
     let (reached_ref, tried_ref, dispatch_ref) = (&reached, &tried, &dispatch);
-    let delivery = track_delivery(
+    let delivery = track_delivery_checked(
         state_transition,
         spend_broadcast_dispatches(sdk, None),
+        check,
         || async move {
             let address = {
                 let mut tried = tried_ref.lock().unwrap_or_else(|e| e.into_inner());
@@ -193,15 +200,16 @@ where
             result
         },
     )
-    .await;
+    .await?;
     let endpoint = match delivery {
         BroadcastDelivery::NeverDelivered(_) => None,
         BroadcastDelivery::Admitted | BroadcastDelivery::MaybeDelivered(_) => {
             reached.into_inner().ok().flatten()
         }
     };
-    (delivery, endpoint)
+    Ok((delivery, endpoint))
 }
+#[cfg(test)]
 pub(crate) async fn track_delivery<F, Fut>(
     state_transition: &dpp::state_transition::StateTransition,
     dispatches: usize,
@@ -239,6 +247,7 @@ where
         if let Err(error) = check() {
             return Err(DispatchStopped {
                 error,
+                #[cfg(any(test, feature = "shielded"))]
                 may_have_been_delivered: maybe_delivered.is_some(),
             });
         }
@@ -278,6 +287,7 @@ where
         )),
     })
 }
+#[cfg(any(test, feature = "shielded"))]
 pub(crate) fn dispatch_reached_node(result: &Result<(), dash_sdk::Error>) -> bool {
     match result {
         Ok(()) => true,

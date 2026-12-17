@@ -280,7 +280,7 @@ pub fn preflight_shielded_withdrawal(
                 );
             }
         }
-        1 => {
+        1 | 2 => {
             if result.is_valid() {
                 result = validate_core_fee_per_byte_cap(core_fee_per_byte, platform_version);
             }
@@ -294,7 +294,7 @@ pub fn preflight_shielded_withdrawal(
         }
         version => {
             return Err(
-                BasicError::UnsupportedVersionError(UnsupportedVersionError::new(version, 0, 1))
+                BasicError::UnsupportedVersionError(UnsupportedVersionError::new(version, 0, 2))
                     .into(),
             )
         }

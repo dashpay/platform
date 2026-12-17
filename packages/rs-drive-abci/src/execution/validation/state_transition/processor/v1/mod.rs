@@ -303,7 +303,11 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
 
     // The minimum fee of a shielded spend, cheaper than its proof, so checked first
     if state_transition.has_shielded_minimum_fee_validation() {
-        let result = state_transition.validate_minimum_shielded_fee(platform_version)?;
+        // Shipped generations discard the byte charge, which is zero there.
+        let result = state_transition.validate_minimum_shielded_fee(
+            state_transition_execution_context.archive_fee(platform_version)?,
+            platform_version,
+        )?;
         if !result.is_valid() {
             return Ok(ConsensusValidationResult::<ExecutionEvent>::new_with_errors(result.errors));
         }
