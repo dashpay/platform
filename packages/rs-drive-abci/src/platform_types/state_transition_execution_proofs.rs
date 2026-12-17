@@ -159,6 +159,14 @@ pub struct PendingStateTransitionExecutionProof {
     before: ProofOfStateAtBlock,
 }
 
+#[cfg(test)]
+impl PendingStateTransitionExecutionProof {
+    /// The GroveDB proof of the state before the block.
+    pub(crate) fn before_grovedb_proof(&self) -> &[u8] {
+        &self.before.proof.grovedb_proof
+    }
+}
+
 /// Why a state transition could not be registered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RegistrationRefused {

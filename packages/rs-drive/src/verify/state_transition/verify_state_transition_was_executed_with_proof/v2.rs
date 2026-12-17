@@ -20,7 +20,9 @@ use crate::error::Error;
 use crate::error::proof::ProofError;
 use crate::query::{ContractLookupFn, SingleDocumentDriveQueryContestedStatus};
 use crate::query::index_only_synthesis::index_only_proof_index;
-use crate::util::common::batch_proof::{check_wire_bounds, merged_batch, merged_query, Terminal};
+use crate::util::common::batch_proof::{
+    check_wire_bounds, merged_batch, merged_query, BatchQuery, Terminal,
+};
 use crate::verify::grovedb_proof_envelope::require_supported_grovedb_proof_envelope;
 use crate::verify::{with_proved_root_on_budget_exceeded, RootHash};
 use bincode::de::{read::SliceReader, DecodeUntrusted, Decoder, DecoderImpl};
@@ -40,8 +42,10 @@ use dpp::state_transition::StateTransition;
 use dpp::state_transition::batch_transition::batched_transition::document_index_only_delete_transition::v0::v0_methods::DocumentIndexOnlyDeleteTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
+use dpp::fee::Credits;
 use dpp::state_transition::batch_transition::batched_transition::{
     BatchedTransition,
+    BatchedTransitionRef,
     DocumentTransition,
     TokenTransition,
 };
@@ -128,7 +132,47 @@ impl Drive {
         check_wire_bounds(batch, proof.len(), producer)?;
         require_supported_grovedb_proof_envelope(proof, "batch proof")?;
         Self::proof_document_history_layout(producer)?;
-        let mut plan = merged_query(batch, lookup, producer)?;
+        let plan = merged_query(batch, lookup, producer)?;
+        let items: Vec<_> = batch
+            .transitions
+            .iter()
+            .map(BatchedTransition::borrow_as_ref)
+            .collect();
+        let (root, state, balance) = Self::read_batch_items(
+            batch.owner_id,
+            &items,
+            plan,
+            block,
+            proof,
+            producer,
+            platform_version,
+        )?;
+        // A batch that executed was paid for, so its signer has a balance after it
+        let balance = balance.ok_or(ProofError::IncompleteProof("missing batch signer balance"))?;
+        Ok((
+            root,
+            StateTransitionProofOutcome::affected_state(
+                StateTransitionProofResult::VerifiedBatchFinalState(state),
+            )
+            .with_owner_balance(Some(balance)),
+        ))
+    }
+
+    /// Reads from `proof` the state of every key `plan` lists: each of `items`' own keys, as
+    /// a value or as absent, and the credit balance of `owner_id`, `None` when it has none.
+    ///
+    /// Nothing is compared with what an item writes, so the state read is the one the proof
+    /// was made at, whether before the items executed or after. `plan` is the query of
+    /// `items`, built for the producer's version.
+    pub(in crate::verify::state_transition) fn read_batch_items(
+        owner_id: Identifier,
+        items: &[BatchedTransitionRef],
+        mut plan: BatchQuery,
+        block: &BlockInfo,
+        proof: &[u8],
+        producer: &PlatformVersion,
+        platform_version: &PlatformVersion,
+    ) -> Result<(RootHash, VerifiedBatchFinalState, Option<Credits>), Error> {
         // GroveDB needs a finite limit for absence, but hitting a limit could
         // make a prefix look complete. The extra slot must never be consumed.
         plan.query.query.limit =
@@ -150,12 +194,13 @@ impl Drive {
         if !plan.keys.is_empty() {
             return Err(incorrect("missing batch keys"));
         }
-        let signer = batch.owner_id;
+        let signer = owner_id;
         let balance = facts
             .get(&(balance_path_vec(), signer.to_vec()))
-            .and_then(Option::as_ref)
-            .ok_or(ProofError::IncompleteProof("missing batch signer balance"))?;
-        let balance = amount(balance)?;
+            .ok_or(ProofError::IncompleteProof("missing batch signer balance"))?
+            .as_ref()
+            .map(amount)
+            .transpose()?;
         let snapshot = Snapshot {
             proof,
             root,
@@ -163,10 +208,8 @@ impl Drive {
             signer,
             platform_version,
         };
-        let mut items = Vec::with_capacity(batch.transitions.len());
-        for (index, (item, (contract, terminals))) in
-            batch.transitions.iter().zip(plan.items).enumerate()
-        {
+        let mut cells_of_items = Vec::with_capacity(items.len());
+        for (index, (item, (contract, terminals))) in items.iter().zip(plan.items).enumerate() {
             let mut cells = Vec::with_capacity(terminals.len());
             for terminal in terminals {
                 let value = facts
@@ -174,29 +217,29 @@ impl Drive {
                     .ok_or(ProofError::IncompleteProof("missing item key"))?
                     .as_ref();
                 let cell = match item {
-                    BatchedTransition::Document(doc) => {
+                    BatchedTransitionRef::Document(doc) => {
                         snapshot.document_cell(doc, &contract, terminal, value)?
                     }
-                    BatchedTransition::Token(token) => {
+                    BatchedTransitionRef::Token(token) => {
                         snapshot.token_cell(token, terminal, value)?
                     }
                 };
                 cells.push(cell);
             }
-            items.push(BatchItemResult {
+            cells_of_items.push(BatchItemResult {
                 item_index: u16::try_from(index)
                     .map_err(|_| incorrect("batch item index overflow"))?,
-                kind: item.borrow_as_ref().into(),
+                kind: (*item).into(),
                 cells,
             });
         }
-        let result = StateTransitionProofResult::VerifiedBatchFinalState(VerifiedBatchFinalState {
-            items,
-            batch_cells: Vec::new(),
-        });
         Ok((
             root,
-            StateTransitionProofOutcome::affected_state(result).with_owner_balance(Some(balance)),
+            VerifiedBatchFinalState {
+                items: cells_of_items,
+                batch_cells: Vec::new(),
+            },
+            balance,
         ))
     }
 }

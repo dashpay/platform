@@ -11,8 +11,9 @@ use dpp::state_transition::proof_result::StateTransitionProofOutcome;
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 
+// Its fixture is also the one the reader of the state before a batch is tested with
 #[cfg(all(test, feature = "full"))]
-mod multi_item_tests;
+pub(in crate::verify::state_transition) mod multi_item_tests;
 mod v0;
 mod v2;
 
@@ -346,7 +347,7 @@ impl Drive {
     }
 
     /// The producer's document history storage layout, restricted to supported layouts.
-    fn proof_document_history_layout(
+    pub(in crate::verify::state_transition) fn proof_document_history_layout(
         query_platform_version: &PlatformVersion,
     ) -> Result<u16, Error> {
         match query_platform_version
@@ -367,7 +368,7 @@ impl Drive {
     /// Whether a producer at `query_platform_version` proves an owned, fee-paying
     /// transition together with its owner's credit balance: generation 1 of
     /// `prove_state_transition` does, generation 0 does not.
-    fn proof_carries_owner_balance(
+    pub(in crate::verify::state_transition) fn proof_carries_owner_balance(
         query_platform_version: &PlatformVersion,
     ) -> Result<bool, Error> {
         match query_platform_version
