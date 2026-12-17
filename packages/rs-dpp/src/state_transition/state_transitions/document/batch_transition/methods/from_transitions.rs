@@ -34,7 +34,6 @@ impl BatchTransition {
             identity_public_key,
             platform_version,
         )?;
-        transition.check_active_version(platform_version)?;
         transition
             .sign_external(identity_public_key, signer, document_requirement)
             .await?;
@@ -108,13 +107,15 @@ impl BatchTransition {
             )
             .into());
         }
-        Ok(BatchTransitionV1 {
+        let transition: StateTransition = BatchTransitionV1 {
             transitions,
             owner_id,
             user_fee_increase,
             signature_public_key_id: identity_public_key.id(),
             signature: Default::default(),
         }
-        .into())
+        .into();
+        transition.check_active_version(platform_version)?;
+        Ok(transition)
     }
 }

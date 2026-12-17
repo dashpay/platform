@@ -8,6 +8,7 @@ use crate::platform::transition::status_by_hash::TransitionStatusByHash;
 use crate::{Error, Sdk};
 use async_trait::async_trait;
 use dapi_grpc::platform::v0::BroadcastStateTransitionRequest;
+use dapi_grpc::tonic::Status;
 use dpp::identity::{signer::Signer, IdentityPublicKey};
 use dpp::prelude::Identifier;
 use dpp::state_transition::split_form::{RawStateTransition, StateTransitionForm};
@@ -18,7 +19,8 @@ use rs_dapi_client::DapiClientError;
 use std::collections::BTreeMap;
 
 /// Pair-capable relay. Implementations submit exactly one transaction and its
-/// witness, preserving the gRPC status metadata on refusal.
+/// witness. Wrap a gRPC refusal in [Error::DapiClientError] to preserve
+/// the status metadata until the batch reads the item index.
 #[async_trait]
 pub trait SplitBatchTransport: Send + Sync {
     async fn broadcast_pair(
@@ -52,6 +54,12 @@ impl BatchAttempt {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Resolution {
+    Included([u8; 32], VerifiedTransactionReceipt),
+    ExecutedOrSuperseded { height: u64 },
+}
+
 /// Keep this handle across a timeout, node refusal or lost connection. It owns
 /// both signed attempts and the shared nonce ranges. Dropping a signed intent
 /// never returns its nonces to the cache.
@@ -63,19 +71,30 @@ pub struct BatchIntent<'a> {
     ranges: BTreeMap<Identifier, NonceRange>,
     first_contract: Identifier,
     settings: PutSettings,
-    submitted: bool,
-    resolution: Option<([u8; 32], VerifiedTransactionReceipt)>,
+    fallback_signed: bool,
+    resolution: Option<Resolution>,
+}
+
+fn grpc_status(error: &Error) -> Option<&Status> {
+    match error {
+        Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(status))) => {
+            Some(status)
+        }
+        Error::DapiClientError(DapiClientError::NoAvailableAddressesToRetry(inner)) => {
+            let TransportError::Grpc(status) = inner.as_ref();
+            Some(status)
+        }
+        Error::NoAvailableAddressesToRetry(inner)
+        | Error::StateTransitionResultUnconfirmed(inner) => grpc_status(inner),
+        _ => None,
+    }
 }
 
 fn witnesses_forbidden(error: &Error) -> bool {
-    match error {
-        Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(status))) => {
-            status.metadata().get("code").and_then(|v| v.to_str().ok()) == Some("-32008")
-        }
-        Error::NoAvailableAddressesToRetry(inner)
-        | Error::StateTransitionResultUnconfirmed(inner) => witnesses_forbidden(inner),
-        _ => false,
-    }
+    grpc_status(error)
+        .and_then(|status| status.metadata().get("code"))
+        .and_then(|v| v.to_str().ok())
+        == Some("-32008")
 }
 
 impl<'a> BatchIntent<'a> {
@@ -94,7 +113,7 @@ impl<'a> BatchIntent<'a> {
             ranges,
             first_contract,
             settings,
-            submitted: false,
+            fallback_signed: false,
             resolution: None,
         }
     }
@@ -103,35 +122,49 @@ impl<'a> BatchIntent<'a> {
         &self.attempts
     }
 
+    fn current_attempt(&self) -> Result<&BatchAttempt, Error> {
+        self.attempts
+            .last()
+            .ok_or_else(|| Error::InvalidRequest("missing signed batch attempt".into()))
+    }
+
     /// The included transaction and the result authenticated for it. Code zero
     /// consumes every item, any other code consumes just the first.
     pub fn resolution(&self) -> Option<([u8; 32], VerifiedTransactionReceipt)> {
-        self.resolution
+        match self.resolution {
+            Some(Resolution::Included(id, receipt)) => Some((id, receipt)),
+            _ => None,
+        }
     }
 
-    /// Submit once, including at most one legacy fallback. Set the sent flag
-    /// before awaiting the relay so cancellation cannot repeat a fallback.
+    /// A proved nonce barrier also ends retries, without proving inclusion.
+    pub fn is_resolved(&self) -> bool {
+        self.resolution.is_some()
+    }
+
+    /// Resend the latest signed bytes until resolved. Only a witness refusal
+    /// can cause a new signature, and only once, to switch to legacy form.
     pub async fn submit<S: Signer<IdentityPublicKey>>(
         &mut self,
         signer: &S,
         bundle: Option<&dyn BatchBundleSigner>,
         relay: Option<&dyn SplitBatchTransport>,
     ) -> Result<(), BatchError> {
-        if self.submitted || self.resolution.is_some() {
-            return Err(Error::InvalidRequest("batch already submitted or resolved".into()).into());
+        if self.is_resolved() {
+            return Err(Error::InvalidRequest("batch already resolved".into()).into());
         }
-        let first = &self.attempts[0];
+        let attempt = self.current_attempt()?;
         let mut settings = self.settings;
         settings.request_settings.retries = Some(0);
-        if first.raw.form() == StateTransitionForm::Split {
+        if attempt.raw.form() == StateTransitionForm::Split {
             let relay = relay.ok_or_else(|| {
                 Error::Config("split batch requires a witness-capable relay".into())
             })?;
-            self.submitted = true;
-            match relay.broadcast_pair(&first.raw, settings).await {
+            match relay.broadcast_pair(&attempt.raw, settings).await {
                 Ok(()) => return Ok(()),
                 Err(error)
-                    if witnesses_forbidden(&error)
+                    if !self.fallback_signed
+                        && witnesses_forbidden(&error)
                         && !self.plan.batch.transitions.iter().any(confirming) =>
                 {
                     let legacy = self
@@ -139,15 +172,12 @@ impl<'a> BatchIntent<'a> {
                         .sign(StateTransitionForm::Legacy, signer, bundle)
                         .await?;
                     self.attempts.push(legacy);
+                    self.fallback_signed = true;
                 }
                 Err(error) => return Err(broadcast_error(error)),
             }
         }
-        self.submitted = true;
-        let attempt = self
-            .attempts
-            .last()
-            .expect("the signed attempt is retained");
+        let attempt = self.current_attempt()?;
         let (_, result) = TransitionSubmission::submit_request(
             &attempt.transition,
             attempt.request(),
@@ -170,7 +200,7 @@ impl<'a> BatchIntent<'a> {
             .wait_verified(
                 self.sdk,
                 Some(self.settings),
-                self.sdk.version().protocol_version >= PROTOCOL_VERSION_16,
+                self.plan.platform_version.protocol_version >= PROTOCOL_VERSION_16,
             )
             .await?;
         self.record_wait(index, &wait);
@@ -179,7 +209,7 @@ impl<'a> BatchIntent<'a> {
 
     pub(super) fn record_wait(&mut self, index: usize, wait: &VerifiedWait) {
         if let Some(receipt) = wait.receipt() {
-            self.resolution = Some((self.attempts[index].id(), receipt));
+            self.resolution = Some(Resolution::Included(self.attempts[index].id(), receipt));
         }
     }
 
@@ -194,56 +224,86 @@ impl<'a> BatchIntent<'a> {
     pub async fn resolve_by_hash(
         &mut self,
     ) -> Result<Option<VerifiedTransactionReceipt>, BatchError> {
-        if self.resolution.is_none() {
-            for attempt in &self.attempts {
-                if let TransitionStatusByHash::InBlock {
+        if let Some((_, receipt)) = self.resolution() {
+            return Ok(Some(receipt));
+        }
+        let mut failure = None;
+        for attempt in &self.attempts {
+            match self
+                .sdk
+                .state_transition_status_by_hash(attempt.id(), Some(self.settings.request_settings))
+                .await
+            {
+                Ok(TransitionStatusByHash::InBlock {
                     block_height,
                     transaction,
                     ..
-                } = self
-                    .sdk
-                    .state_transition_status_by_hash(
-                        attempt.id(),
-                        Some(self.settings.request_settings),
-                    )
-                    .await?
-                {
-                    self.resolution = Some((
-                        attempt.id(),
-                        VerifiedTransactionReceipt {
-                            block_height,
-                            code: transaction.code,
-                            gas_used: transaction.gas_used,
-                        },
-                    ));
-                    break;
+                }) => {
+                    let receipt = VerifiedTransactionReceipt {
+                        block_height,
+                        code: transaction.code,
+                        gas_used: transaction.gas_used,
+                    };
+                    self.resolution = Some(Resolution::Included(attempt.id(), receipt));
+                    return Ok(Some(receipt));
                 }
+                Ok(_) => continue,
+                Err(error) => failure = Some(error),
             }
         }
-        Ok(self.resolution.map(|(_, receipt)| receipt))
+        match failure {
+            Some(error) => Err(error.into()),
+            None => Ok(None),
+        }
     }
 
-    /// Release only proved usable holes after a proved paid refusal. This
-    /// separate operation keeps inclusion resolution to the wait's own answer.
+    /// Release proved usable holes after a paid refusal or proof that the
+    /// first nonce can no longer be used by either attempt. A nonce barrier
+    /// says nothing about which transaction consumed the nonce.
     pub async fn reconcile_nonces(&mut self) -> Result<(), BatchError> {
-        if let Some((_, receipt)) = self.resolution.filter(|(_, receipt)| receipt.code != 0) {
-            for (contract, range) in &mut self.ranges {
-                range
-                    .reconcile_paid_refusal(
-                        self.sdk,
-                        receipt.block_height,
-                        *contract == self.first_contract,
-                    )
-                    .await?;
+        let height = match self.resolution {
+            Some(Resolution::Included(_, receipt)) if receipt.code == 0 => return Ok(()),
+            Some(Resolution::Included(_, receipt)) => receipt.block_height,
+            Some(Resolution::ExecutedOrSuperseded { height }) => height,
+            None => {
+                let first = self
+                    .ranges
+                    .get_mut(&self.first_contract)
+                    .ok_or_else(|| Error::InvalidRequest("missing first nonce range".into()))?;
+                let Some(height) = first.reconcile_barrier(self.sdk).await? else {
+                    return Ok(());
+                };
+                self.resolution = Some(Resolution::ExecutedOrSuperseded { height });
+                height
             }
+        };
+        for (contract, range) in &mut self.ranges {
+            range
+                .reconcile_paid_refusal(self.sdk, height, *contract == self.first_contract)
+                .await?;
         }
         Ok(())
     }
 }
 
 fn broadcast_error(error: Error) -> BatchError {
-    match error.consensus_error() {
-        Some(cause) => BatchError::refusal(cause.clone(), None, None),
-        None => error.into(),
+    let status = grpc_status(&error);
+    let item_index = status
+        .and_then(|status| status.metadata().get("dash-batch-item-index"))
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u32>().ok());
+    if let Some(cause) = error.consensus_error() {
+        return BatchError::refusal(cause.clone(), item_index, None);
     }
+    if let Some(status) = status {
+        // The ordinary DAPI conversion decodes the consensus cause and drops
+        // gRPC metadata. Use it only after reading the index.
+        let decoded = Error::from(DapiClientError::Transport(TransportError::Grpc(
+            status.clone(),
+        )));
+        if let Some(cause) = decoded.consensus_error() {
+            return BatchError::refusal(cause.clone(), item_index, None);
+        }
+    }
+    error.into()
 }

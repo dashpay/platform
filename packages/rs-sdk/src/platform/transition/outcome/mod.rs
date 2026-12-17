@@ -328,23 +328,8 @@ impl Sdk {
                             read
                         }
                     };
-                    let use_contract_window = batch
-                        && PlatformVersion::get(protocol)?
-                            .drive_abci
-                            .validation_and_processing
-                            .state_transitions
-                            .batch_state_transition
-                            .revision
-                            >= 1;
-                    let consumed = if use_contract_window {
-                        permanently_unavailable(
-                            &validate_identity_contract_nonce_against_stored(
-                                stored,
-                                nonce,
-                                identity_id,
-                            )
-                            .errors,
-                        )
+                    let consumed = if batch {
+                        batch_nonce_taken(stored, nonce, identity_id, protocol)?
                     } else {
                         identity_nonce_taken(stored, nonce, identity_id)
                     };
@@ -672,6 +657,28 @@ fn identity_nonce_taken(
         return false;
     };
     permanently_unavailable(&validate_identity_nonce_update(existing, nonce, identity_id).errors)
+}
+
+/// Use the nonce rule of the block that proved the contract window.
+pub(crate) fn batch_nonce_taken(
+    stored: Option<IdentityNonce>,
+    nonce: IdentityNonce,
+    identity_id: Identifier,
+    protocol: u32,
+) -> Result<bool, Error> {
+    let revision = PlatformVersion::get(protocol)?
+        .drive_abci
+        .validation_and_processing
+        .state_transitions
+        .batch_state_transition
+        .revision;
+    if revision >= 1 {
+        Ok(permanently_unavailable(
+            &validate_identity_contract_nonce_against_stored(stored, nonce, identity_id).errors,
+        ))
+    } else {
+        Ok(identity_nonce_taken(stored, nonce, identity_id))
+    }
 }
 
 fn permanently_unavailable(errors: &[ConsensusError]) -> bool {

@@ -172,7 +172,7 @@ pub(super) struct SigningPlan<'a> {
     balance: Credits,
     requirements: Requirements,
     witness_limit: u64,
-    platform_version: &'a PlatformVersion,
+    pub(super) platform_version: &'a PlatformVersion,
 }
 
 impl SigningPlan<'_> {

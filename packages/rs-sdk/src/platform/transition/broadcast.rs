@@ -32,10 +32,12 @@ use dpp::version::feature_initial_protocol_versions::{
     SHIELD_FROM_IDENTITY_INITIAL_PROTOCOL_VERSION, TOKEN_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
 };
 use dpp::version::v16::PROTOCOL_VERSION_16;
+use drive::drive::Drive;
 use drive_proof_verifier::verify_wait_transaction_receipt;
+use rs_dapi_client::transport::TransportError;
 use rs_dapi_client::AddressList;
 use rs_dapi_client::CanRetry;
-#[cfg(test)]
+use rs_dapi_client::DapiClientError;
 use rs_dapi_client::ExecutionError;
 use rs_dapi_client::ExecutionResult;
 use rs_dapi_client::WrapToExecutionResult;
@@ -374,7 +376,7 @@ impl<'a> TransitionSubmission<'a> {
             }
         };
         let submission = Self::from_request(transition, request);
-        let result = submission.send(sdk, settings).await;
+        let result = submission.send(sdk, settings, Error::from).await;
         Ok((submission, result))
     }
 
@@ -392,13 +394,23 @@ impl<'a> TransitionSubmission<'a> {
         )
         .await?;
         let submission = Self::from_request(transition, request);
-        let result = submission.send(sdk, settings).await;
+        let convert = if matches!(transition, StateTransition::Batch(_)) {
+            batch_broadcast_error
+        } else {
+            Error::from
+        };
+        let result = submission.send(sdk, settings, convert).await;
         Ok((submission, result))
     }
 
     /// Send a checked request. Only `submit` and `submit_request` call it, after the network
     /// check.
-    async fn send(&self, sdk: &Sdk, settings: Option<PutSettings>) -> Result<(), Error> {
+    async fn send(
+        &self,
+        sdk: &Sdk,
+        settings: Option<PutSettings>,
+        convert: fn(DapiClientError) -> Error,
+    ) -> Result<(), Error> {
         let request_settings = settings.map_or(sdk.dapi_client_settings, |settings| {
             sdk.dapi_client_settings
                 .override_by(settings.request_settings)
@@ -407,7 +419,16 @@ impl<'a> TransitionSubmission<'a> {
             self,
             sdk.address_list(),
             request_settings,
-            |request, settings| async move { sdk.execute(request, settings).await.inner_into() },
+            |request, settings| async move {
+                sdk.execute(request, settings)
+                    .await
+                    .map_err(|error| ExecutionError {
+                        inner: convert(error.inner),
+                        possibly_accepted: error.possibly_accepted,
+                        address: error.address,
+                        retries: error.retries,
+                    })
+            },
         )
         .await;
         if let Err(error) = &result {
@@ -435,6 +456,19 @@ impl<'a> TransitionSubmission<'a> {
     ) -> Result<(T, ResponseMetadata), Error> {
         let (outcome, metadata) = self.wait_for_outcome(sdk, settings).await?;
         convert_proof_result::<T>(accept_affected_state(outcome)).map(|c| (c, metadata))
+    }
+}
+
+/// Keep the CheckTx item hint until the batch reads it alongside the
+/// consensus cause. Other errors retain normal SDK conversion.
+pub(super) fn batch_broadcast_error(error: DapiClientError) -> Error {
+    match &error {
+        DapiClientError::Transport(TransportError::Grpc(status))
+            if status.metadata().contains_key("dash-batch-item-index") =>
+        {
+            Error::DapiClientError(error)
+        }
+        _ => Error::from(error),
     }
 }
 
@@ -582,7 +616,7 @@ fn dpns_registration_document_type(transition: &StateTransition) -> Option<&str>
 }
 
 pub(super) fn guard_strict_wait(transition: &StateTransition) -> Result<(), Error> {
-    if matches!(transition, StateTransition::Batch(batch) if batch.transitions_len() > 1) {
+    if Drive::state_transition_may_have_merged_proof(transition) {
         return Err(Error::ExecutionNotProved(
             "a batch proves affected state only, use the batch wait".into(),
         ));

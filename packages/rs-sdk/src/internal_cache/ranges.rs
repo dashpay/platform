@@ -1,6 +1,7 @@
-//! Reservations survive expiry and LRU eviction. Only a verified inclusion can
-//! turn submitted nonces into candidates for reuse.
+//! Reservations survive expiry and LRU eviction. Reuse requires proof that
+//! the batch cannot execute again and that each returned nonce is still usable.
 use super::{IdentityContractPair, NonceCache, IDENTITY_NONCE_VALUE_FILTER};
+use crate::platform::transition::outcome::batch_nonce_taken;
 use crate::platform::Fetch;
 use crate::{Error, Sdk};
 use dpp::identity::identity_nonce::validate_identity_contract_nonce_against_stored;
@@ -9,33 +10,37 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex};
 
+#[derive(Clone, Copy, Default)]
+struct ProvedWindow {
+    stored: Option<u64>,
+    height: u64,
+    protocol: u32,
+}
+
 #[derive(Default)]
 struct Window {
     highest: u64,
     reusable: BTreeSet<u64>,
-    proof_height: u64,
-    proved_tip: u64,
+    proof: ProvedWindow,
 }
 
 impl Window {
-    fn update(
-        &mut self,
-        key: IdentityContractPair,
-        stored: Option<u64>,
-        height: u64,
-    ) -> Result<(), Error> {
-        if height < self.proof_height {
-            return Err(Error::InvalidProvedResponse(
-                "stale contract nonce proof".into(),
-            ));
+    fn proved_tip(&self) -> u64 {
+        self.proof.stored.unwrap_or_default() & IDENTITY_NONCE_VALUE_FILTER
+    }
+
+    fn update(&mut self, key: IdentityContractPair, proof: ProvedWindow) {
+        // Concurrent reads may complete in either order. Keep the bitmap as
+        // well as the tip so a late response cannot reopen a consumed hole.
+        if proof.height < self.proof.height {
+            return;
         }
-        self.proof_height = height;
-        self.proved_tip = stored.unwrap_or_default() & IDENTITY_NONCE_VALUE_FILTER;
-        self.highest = self.highest.max(self.proved_tip);
+        self.proof = proof;
+        self.highest = self.highest.max(self.proved_tip());
         self.reusable.retain(|n| {
-            validate_identity_contract_nonce_against_stored(stored, *n, key.identity_id).is_valid()
+            validate_identity_contract_nonce_against_stored(proof.stored, *n, key.identity_id)
+                .is_valid()
         });
-        Ok(())
     }
 
     /// Give the tail back to both allocators. Only the range allocator can
@@ -45,7 +50,7 @@ impl Window {
         if singleton.is_none_or(|current| current > self.highest) {
             return;
         }
-        while self.highest > self.proved_tip && self.reusable.remove(&self.highest) {
+        while self.highest > self.proved_tip() && self.reusable.remove(&self.highest) {
             self.highest -= 1;
         }
     }
@@ -92,8 +97,12 @@ impl NonceRange {
         self.exposed = true;
     }
 
-    /// The receipt accounts for the first nonce in wire order. For the rest,
-    /// only a proof at or after inclusion can show which holes remain usable.
+    /// Once the first nonce is permanently unavailable, neither form can land
+    /// again. The same proof also tells us which later nonces remain usable.
+    pub(crate) async fn reconcile_barrier(&mut self, sdk: &Sdk) -> Result<Option<u64>, Error> {
+        self.reconcile(sdk, None, true).await
+    }
+
     pub(crate) async fn reconcile_paid_refusal(
         &mut self,
         sdk: &Sdk,
@@ -103,36 +112,61 @@ impl NonceRange {
         if self.reconciled || (first_contract && self.nonces.start() == self.nonces.end()) {
             return Ok(());
         }
-        let (stored, at) = read_window(sdk, self.key).await?;
+        self.reconcile(sdk, Some(height), first_contract).await?;
+        Ok(())
+    }
+
+    /// With no known inclusion or barrier height, establish the barrier on
+    /// the first contract before returning any nonce to either allocator.
+    async fn reconcile(
+        &mut self,
+        sdk: &Sdk,
+        minimum_height: Option<u64>,
+        first_contract: bool,
+    ) -> Result<Option<u64>, Error> {
+        let proof = read_window(sdk, self.key).await?;
         let entries = self.cache.contract_nonces.lock().await;
         let singleton = entries
             .peek(&self.key)
             .map_or(0, |entry| entry.current_nonce);
         let mut reservations = self.cache.reservations.0.lock().unwrap();
         let window = reservations.entry(self.key).or_default();
-        if at < height {
-            return Err(Error::InvalidProvedResponse(
-                "contract nonce proof predates inclusion".into(),
-            ));
+        window.update(self.key, proof);
+        let proof = window.proof;
+        if let Some(height) = minimum_height {
+            if proof.height < height {
+                return Err(Error::InvalidProvedResponse(
+                    "contract nonce proof predates inclusion or nonce barrier".into(),
+                ));
+            }
+        } else if !batch_nonce_taken(
+            proof.stored,
+            *self.nonces.start(),
+            self.key.identity_id,
+            proof.protocol,
+        )? {
+            return Ok(None);
         }
-        window.update(self.key, stored, at)?;
-        let usable = |n| {
-            validate_identity_contract_nonce_against_stored(stored, n, self.key.identity_id)
-                .is_valid()
-        };
         window.release(
             self.nonces
                 .clone()
                 .skip(usize::from(first_contract))
-                .filter(|n| usable(*n)),
+                .filter(|n| {
+                    validate_identity_contract_nonce_against_stored(
+                        proof.stored,
+                        *n,
+                        self.key.identity_id,
+                    )
+                    .is_valid()
+                }),
             Some(singleton),
         );
         self.reconciled = true;
-        Ok(())
+        Ok(Some(proof.height))
     }
 }
 
-async fn read_window(sdk: &Sdk, key: IdentityContractPair) -> Result<(Option<u64>, u64), Error> {
+async fn read_window(sdk: &Sdk, key: IdentityContractPair) -> Result<ProvedWindow, Error> {
     if !sdk.prove() {
         return Err(Error::Config(
             "batch reservations require verified nonce reads".into(),
@@ -144,7 +178,11 @@ async fn read_window(sdk: &Sdk, key: IdentityContractPair) -> Result<(Option<u64
         None,
     )
     .await?;
-    Ok((value.map(|n| n.0), metadata.height))
+    Ok(ProvedWindow {
+        stored: value.map(|n| n.0),
+        height: metadata.height,
+        protocol: metadata.protocol_version,
+    })
 }
 
 impl NonceCache {
@@ -157,13 +195,14 @@ impl NonceCache {
         if count == 0 {
             return Err(Error::InvalidRequest("empty nonce range".into()));
         }
-        let (stored, height) = read_window(sdk, key).await?;
+        let proof = read_window(sdk, key).await?;
         // No network or signer calls under either lock. Singleton allocations
         // take the LRU lock first as well, including after a cache miss.
         let entries = self.contract_nonces.lock().await;
         let mut reservations = self.reservations.0.lock().unwrap();
         let window = reservations.entry(key).or_default();
-        window.update(key, stored, height)?;
+        window.update(key, proof);
+        let stored = window.proof.stored;
         let high = window
             .highest
             .max(entries.peek(&key).map_or(0, |entry| entry.current_nonce));

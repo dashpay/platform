@@ -58,6 +58,7 @@ impl BatchRefusal {
 }
 
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum BatchError {
     #[error("insufficient balance: required {required}, found {found}")]
     InsufficientBalance { required: Credits, found: Credits },
@@ -110,6 +111,7 @@ impl BatchError {
 
 /// A versioned wait also supports the existing single-transition result types.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum VerifiedWait {
     State {
         outcome: Box<StateTransitionProofOutcome>,

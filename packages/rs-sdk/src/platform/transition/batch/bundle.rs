@@ -99,7 +99,8 @@ fn witness(item: &mut BatchedTransition) -> Result<Witness<'_>, Error> {
 }
 
 pub(super) fn confirming(item: &BatchedTransition) -> bool {
-    matches!(item, BatchedTransition::Token(token) if token.base().using_group_info().is_some_and(|g| !g.action_is_proposer))
+    matches!(item, BatchedTransition::Token(token @ (TokenTransition::MintToPool(_) | TokenTransition::BurnFromPool(_)))
+        if token.base().using_group_info().is_some_and(|g| !g.action_is_proposer))
 }
 
 /// Recompute after assigning nonces and again after legacy spend signatures

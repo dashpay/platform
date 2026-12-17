@@ -47,15 +47,20 @@ Call `build` and keep the returned `BatchIntent` across submission and waits. Su
 positive witness limit for the target height only when a `SplitBatchTransport` is available.
 The legacy DAPI broadcast accepts only transaction bytes. A wallet with shielded actions
 implements `BatchBundleSigner` to prove and sign them for the selected form.
-`submit` can fall back once on a witness refusal. Persist both attempts' raw bytes, witnesses
-and IDs together if the wallet needs to recover across restarts.
+Call `submit` again after a timeout or a top-up to resend the current signed bytes and ID
+without reserving new nonces. On `WitnessesForbidden`, the SDK can sign one legacy attempt
+and keeps using it for retries. A signer confirming a group pool mint or burn must keep the
+proposal's form. Persist both attempts' raw bytes, witnesses and IDs together if the wallet
+needs to recover across restarts.
 
 Use `wait` for multiple items and `wait_for_attempt` for a singleton or a particular attempt.
 The snapshot describes affected state at the metadata height. Only a verified receipt
 authenticates inclusion and the result code. Without one, retain the intent and wait again
-or use `resolve_by_hash`. After a proved paid refusal, `reconcile_nonces` checks the proved
-contract windows before returning unused nonces to the cache. A spent nullifier alone
-cannot rule out a paid refusal.
+or use `resolve_by_hash`. Call `reconcile_nonces` after a paid refusal or an inconclusive wait.
+If a proved contract window shows the first nonce is permanently unavailable, neither attempt
+can land again. In that case `is_resolved()` is true even if `resolution()` has no receipt.
+Only proved usable holes at or after the refusal or nonce barrier return to the cache.
+An admission refusal or a spent nullifier alone releases nothing.
 
 ### Mocking
 
