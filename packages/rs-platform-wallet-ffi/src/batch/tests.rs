@@ -1,0 +1,446 @@
+use super::*;
+use crate::test_fixtures::{mock_manager_over, noop_persister, refusing_signer};
+use crate::types::platform_wallet_string_free;
+use dash_sdk::platform::transition::batch::{BatchRefusal, VerifiedTransactionReceipt};
+use dash_sdk::query_types::IdentityBalance;
+use dpp::consensus::basic::document::BatchDocumentEraseError;
+use dpp::consensus::codes::ErrorWithCode;
+use dpp::consensus::ConsensusError;
+use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::DataContractFactory;
+use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+use dpp::identity::v0::IdentityV0;
+use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
+use dpp::platform_value::{platform_value, BinaryData};
+use dpp::version::PlatformVersion;
+use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+use platform_wallet::wallet::identity::network::{PendingBatchAttempt, ReservedNonces};
+use std::ffi::c_void;
+
+const OWNER: [u8; 32] = [0xB2; 32];
+const CONTRACT: Identifier = Identifier::new([3; 32]);
+
+fn record(state: PendingBatchState) -> PendingBatch {
+    PendingBatch {
+        intent_id: [1; 32],
+        wallet_id: [0; 32],
+        identity_id: Identifier::new(OWNER),
+        attempts: vec![
+            PendingBatchAttempt {
+                id: [1; 32],
+                transaction: vec![0xff, 1],
+                witness: Some(vec![2]),
+            },
+            PendingBatchAttempt {
+                id: [2; 32],
+                transaction: vec![0, 1],
+                witness: None,
+            },
+        ],
+        nonces: vec![ReservedNonces {
+            contract_id: CONTRACT,
+            first: 1,
+            last: 2,
+        }],
+        notes_spent_elsewhere: vec![[9; 32]],
+        state,
+    }
+}
+
+const PAID: VerifiedTransactionReceipt = VerifiedTransactionReceipt {
+    block_height: 42,
+    code: 10431,
+    gas_used: 7,
+};
+
+#[test]
+fn should_write_the_wallets_record_of_a_batch() {
+    let contract = CONTRACT.to_string(Encoding::Base58);
+    let unresolved = pending_batch_to_json(&record(PendingBatchState::Unresolved));
+    assert_eq!(unresolved["intent_id"], hex::encode([1u8; 32]));
+    assert_eq!(unresolved["state"], json!({"type": "unresolved", "tag": 0}));
+    assert_eq!(
+        unresolved["attempts"],
+        json!([
+            {"id": hex::encode([1u8; 32]), "form": "split"},
+            {"id": hex::encode([2u8; 32]), "form": "legacy"},
+        ])
+    );
+    assert_eq!(
+        unresolved["held_nonces"],
+        json!([{"contract_id": contract, "first": 1, "last": 2}])
+    );
+    assert_eq!(unresolved["consumed_nonces"], json!([]));
+    assert_eq!(
+        unresolved["notes_spent_elsewhere"],
+        json!([hex::encode([9u8; 32])])
+    );
+
+    let paid = pending_batch_to_json(&record(PendingBatchState::Included {
+        attempt_id: [2; 32],
+        receipt: PAID,
+    }));
+    assert_eq!(
+        paid["state"],
+        json!({"type": "included", "tag": 1, "attempt_id": hex::encode([2u8; 32]),
+               "receipt": {"block_height": 42, "code": 10431, "gas_used": 7}})
+    );
+    assert_eq!(paid["held_nonces"], json!([]));
+    assert_eq!(
+        paid["consumed_nonces"],
+        json!([{"contract_id": contract, "nonce": 1}])
+    );
+    assert_eq!(
+        pending_batch_to_json(&record(PendingBatchState::FirstNonceConsumed))["state"],
+        json!({"type": "first_nonce_consumed", "tag": 2})
+    );
+}
+
+fn refused() -> BatchError {
+    BatchError::Refused(Box::new(BatchRefusal {
+        error: BatchDocumentEraseError::new(1).into(),
+        item_index: Some(1),
+        receipt: None,
+    }))
+}
+
+#[test]
+fn should_write_a_failure_with_its_typed_refusal_and_its_record() {
+    let pending = record(PendingBatchState::Unresolved);
+    let both = batch_failure_to_json(&refused(), Some(&pending)).unwrap();
+    assert_eq!(both["error"]["type"], "refused");
+    assert_eq!(both["error"]["item_index"], 1);
+    assert_eq!(both["intent"]["state"]["type"], "unresolved");
+
+    let before_signing = batch_failure_to_json(&refused(), None).unwrap();
+    assert_eq!(before_signing["intent"], Value::Null);
+
+    // A network failure after the batch was signed has no typed form, and the record says
+    // the batch may still execute.
+    let network = BatchError::from(dash_sdk::Error::Generic("down".into()));
+    let sent = batch_failure_to_json(&network, Some(&pending)).unwrap();
+    assert_eq!(sent["error"], Value::Null);
+    assert_eq!(sent["intent"]["held_nonces"][0]["first"], 1);
+    assert!(batch_failure_to_json(&network, None).is_none());
+}
+
+#[test]
+fn should_classify_a_batch_failure_by_whether_it_was_signed() {
+    let erase: ConsensusError = BatchDocumentEraseError::new(1).into();
+    let sent = PlatformWalletFFIResult::from_batch_error(refused(), true);
+    assert_eq!(sent.code, PlatformWalletFFIResultCode::ErrorWalletOperation);
+    assert_eq!(sent.consensus_code, erase.code());
+    assert_eq!(
+        sent.payment_delivery,
+        PlatformWalletFFIPaymentDelivery::MaybeSent
+    );
+    assert!(!sent.retryable);
+
+    let local = PlatformWalletFFIResult::from_batch_error(
+        BatchError::InsufficientBalance {
+            required: 2,
+            found: 1,
+        },
+        false,
+    );
+    assert_eq!(
+        local.code,
+        PlatformWalletFFIResultCode::ErrorWalletOperation
+    );
+    assert_eq!(
+        local.payment_delivery,
+        PlatformWalletFFIPaymentDelivery::NotSent
+    );
+    assert!(local.retryable);
+
+    let strict = PlatformWalletFFIResult::from_batch_error(
+        BatchError::from(dash_sdk::Error::ExecutionNotProved("batch".into())),
+        false,
+    );
+    assert_eq!(
+        strict.code,
+        PlatformWalletFFIResultCode::ErrorInvalidParameter
+    );
+}
+
+/// A host signer that holds every key and signs with a fixed signature.
+fn signing_signer() -> *mut SignerHandle {
+    unsafe extern "C" fn sign(
+        _signer: *const c_void,
+        _pubkey: *const u8,
+        _pubkey_len: usize,
+        _key_type: u8,
+        _data: *const u8,
+        _data_len: usize,
+        completion_ctx: *mut c_void,
+        completion: rs_sdk_ffi::SignCompletionCallback,
+    ) {
+        let signature = [7u8; 65];
+        completion(
+            completion_ctx,
+            signature.as_ptr(),
+            signature.len(),
+            0,
+            std::ptr::null(),
+        );
+    }
+    unsafe extern "C" fn can_sign(
+        _signer: *const c_void,
+        _pubkey: *const u8,
+        _pubkey_len: usize,
+        _key_type: u8,
+    ) -> bool {
+        true
+    }
+    unsafe { rs_sdk_ffi::dash_sdk_signer_create(sign, can_sign, None) }
+}
+
+fn wallet_handle(sdk: dash_sdk::Sdk) -> Handle {
+    let manager = mock_manager_over(sdk, noop_persister());
+    let wallet = crate::runtime::runtime()
+        .block_on(manager.create_wallet_from_seed_bytes(
+            key_wallet::Network::Testnet,
+            &[9; 64],
+            WalletAccountCreationOptions::Default,
+            Some(0),
+        ))
+        .expect("a wallet");
+    let key = secp256k1::PublicKey::from_secret_key(
+        &secp256k1::SecretKey::from_secret_bytes([4; 32]).expect("a secret key"),
+    );
+    let identity = Identity::V0(IdentityV0 {
+        id: Identifier::new(OWNER),
+        public_keys: [(
+            1,
+            IdentityPublicKey::V0(IdentityPublicKeyV0 {
+                id: 1,
+                purpose: Purpose::AUTHENTICATION,
+                security_level: SecurityLevel::CRITICAL,
+                contract_bounds: None,
+                key_type: KeyType::ECDSA_SECP256K1,
+                read_only: false,
+                data: BinaryData::new(key.serialize().to_vec()),
+                disabled_at: None,
+            }),
+        )]
+        .into_iter()
+        .collect(),
+        balance: 0,
+        revision: 0,
+    });
+    crate::runtime::runtime().block_on(async {
+        let mut wm = wallet.wallet_manager().write().await;
+        wm.get_wallet_info_mut(&wallet.wallet_id())
+            .expect("the wallet's info")
+            .identity_manager
+            .add_identity(identity, 0, wallet.wallet_id(), wallet.persister())
+            .expect("the identity");
+    });
+    PLATFORM_WALLET_STORAGE.insert(wallet)
+}
+
+fn mint(contract: &str) -> Value {
+    json!({
+        "kind": "token_mint",
+        "contract_id": contract,
+        "token_position": 0,
+        "amount": 100,
+        "recipient_id": Identifier::new(OWNER).to_string(Encoding::Base58),
+    })
+}
+
+unsafe fn message(result: &PlatformWalletFFIResult) -> String {
+    CStr::from_ptr(result.message)
+        .to_string_lossy()
+        .into_owned()
+}
+
+#[test]
+fn should_refuse_null_and_malformed_inputs_without_panicking() {
+    let handle = wallet_handle(dash_sdk::Sdk::new_mock());
+    let signer = refusing_signer();
+    let contract = CONTRACT.to_string(Encoding::Base58);
+    let two = CString::new(json!([mint(&contract), mint(&contract)]).to_string()).unwrap();
+    let one = CString::new(json!([mint(&contract)]).to_string()).unwrap();
+    let empty = CString::new("[]").unwrap();
+    let unknown = CString::new(r#"[{"kind": "contract_create"}]"#).unwrap();
+    let invalid_utf8: [u8; 3] = [0xff, 0xfe, 0];
+    let mut result_json: *mut c_char = ptr::null_mut();
+    let mut error_json: *mut c_char = ptr::null_mut();
+    let call = |handle: Handle,
+                identity: *const u8,
+                items: *const c_char,
+                signer: *mut SignerHandle,
+                result_json: *mut *mut c_char,
+                error_json: *mut *mut c_char| unsafe {
+        platform_wallet_batch_execute(handle, identity, items, 0, signer, result_json, error_json)
+    };
+    let nulls = [
+        call(
+            handle,
+            OWNER.as_ptr(),
+            ptr::null(),
+            signer,
+            &mut result_json,
+            &mut error_json,
+        ),
+        call(
+            handle,
+            OWNER.as_ptr(),
+            two.as_ptr(),
+            ptr::null_mut(),
+            &mut result_json,
+            &mut error_json,
+        ),
+        call(
+            handle,
+            OWNER.as_ptr(),
+            two.as_ptr(),
+            signer,
+            ptr::null_mut(),
+            &mut error_json,
+        ),
+        call(
+            handle,
+            OWNER.as_ptr(),
+            two.as_ptr(),
+            signer,
+            &mut result_json,
+            ptr::null_mut(),
+        ),
+    ];
+    for result in nulls {
+        assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
+    }
+    for items in [
+        empty.as_ptr(),
+        unknown.as_ptr(),
+        invalid_utf8.as_ptr() as *const c_char,
+        one.as_ptr(),
+    ] {
+        let result = call(
+            handle,
+            OWNER.as_ptr(),
+            items,
+            signer,
+            &mut result_json,
+            &mut error_json,
+        );
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorInvalidParameter,
+            "{}",
+            unsafe { message(&result) }
+        );
+        assert!(result_json.is_null());
+        assert!(error_json.is_null());
+    }
+    let identity_null = call(
+        handle,
+        ptr::null(),
+        two.as_ptr(),
+        signer,
+        &mut result_json,
+        &mut error_json,
+    );
+    assert_ne!(identity_null.code, PlatformWalletFFIResultCode::Success);
+    let unknown_wallet = call(
+        Handle::MAX,
+        OWNER.as_ptr(),
+        two.as_ptr(),
+        signer,
+        &mut result_json,
+        &mut error_json,
+    );
+    assert_ne!(unknown_wallet.code, PlatformWalletFFIResultCode::Success);
+    assert!(result_json.is_null() && error_json.is_null());
+    unsafe { rs_sdk_ffi::dash_sdk_signer_destroy(signer) };
+    PLATFORM_WALLET_STORAGE.remove(handle);
+}
+
+#[test]
+fn should_carry_the_typed_refusal_of_a_batch_above_the_cap() {
+    // The latest protocol version holds a batch to one item: the wallet's batch is refused
+    // before a nonce is reserved or anything is signed, and the host reads the typed refusal.
+    let sdk = dash_sdk::SdkBuilder::new_mock()
+        .with_network(dashcore::Network::Testnet)
+        .with_version(PlatformVersion::latest())
+        .build()
+        .expect("mock sdk");
+    let contract = DataContractFactory::new(PlatformVersion::latest().protocol_version)
+        .unwrap()
+        .create_with_value_config(
+            Identifier::new([1; 32]),
+            1,
+            platform_value!({
+                "note": {
+                    "type": "object",
+                    "properties": {"message": {"type": "string", "maxLength": 64, "position": 0}},
+                    "additionalProperties": false
+                }
+            }),
+            None,
+            None,
+        )
+        .unwrap()
+        .data_contract_owned();
+    let contract_id = contract.id().to_string(Encoding::Base58);
+    crate::runtime::runtime().block_on(async {
+        let mut mock = sdk.clone();
+        mock.mock()
+            .expect_fetch(contract.id(), Some(contract))
+            .await
+            .unwrap();
+        mock.mock()
+            .expect_fetch(
+                Identifier::new(OWNER),
+                Some(1_000_000_000 as IdentityBalance),
+            )
+            .await
+            .unwrap();
+    });
+    let handle = wallet_handle(sdk);
+    let signer = signing_signer();
+    let items = CString::new(json!([mint(&contract_id), mint(&contract_id)]).to_string()).unwrap();
+    let mut result_json: *mut c_char = ptr::null_mut();
+    let mut error_json: *mut c_char = ptr::null_mut();
+    let result = unsafe {
+        platform_wallet_batch_execute(
+            handle,
+            OWNER.as_ptr(),
+            items.as_ptr(),
+            0,
+            signer,
+            &mut result_json,
+            &mut error_json,
+        )
+    };
+    assert_eq!(
+        result.code,
+        PlatformWalletFFIResultCode::ErrorWalletOperation,
+        "{}",
+        unsafe { message(&result) }
+    );
+    assert_ne!(result.consensus_code, 0);
+    assert_eq!(
+        result.payment_delivery,
+        PlatformWalletFFIPaymentDelivery::NotSent
+    );
+    assert!(result_json.is_null());
+    assert!(!error_json.is_null());
+    let failure: Value =
+        serde_json::from_str(&unsafe { CStr::from_ptr(error_json) }.to_string_lossy()).unwrap();
+    assert_eq!(failure["error"]["type"], "refused");
+    assert_eq!(failure["error"]["consensus_code"], result.consensus_code);
+    assert_eq!(failure["error"]["proved_included_paid"], false);
+    assert_eq!(
+        failure["intent"],
+        Value::Null,
+        "refused before it was signed"
+    );
+    unsafe {
+        platform_wallet_string_free(error_json);
+        rs_sdk_ffi::dash_sdk_signer_destroy(signer);
+    }
+    PLATFORM_WALLET_STORAGE.remove(handle);
+}
