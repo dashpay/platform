@@ -1,3 +1,5 @@
+use super::pricing::verify_lock;
+use crate::state_transition::split_form::StateTransitionForm;
 #[cfg(feature = "core_key_wallet")]
 use dashcore::OutPoint;
 
@@ -5,10 +7,9 @@ use crate::address_funds::{OrchardAddress, PlatformAddress};
 #[cfg(feature = "core_key_wallet")]
 use crate::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
 use crate::prelude::AssetLockProof;
+use crate::shielded::archive_fee::unsigned_shield_from_asset_lock;
 use crate::shielded::shield_from_asset_lock_extra_sighash_data;
 use crate::state_transition::shield_from_asset_lock_transition::methods::ShieldFromAssetLockTransitionMethodsV0;
-use crate::state_transition::shield_from_asset_lock_transition::v0::ShieldFromAssetLockTransitionV0;
-use crate::state_transition::shield_from_asset_lock_transition::v1::ShieldFromAssetLockTransitionV1;
 use crate::state_transition::shield_from_asset_lock_transition::ShieldFromAssetLockTransition;
 use crate::state_transition::split_form::{
     require_split_form, split_signed_part, RawStateTransition,
@@ -136,7 +137,7 @@ impl ProvedShieldFromAssetLockBundle {
         let sb = serialize_authorized_bundle(&(self.sign)(&[])?);
         let value_balance = pool_inflow(&sb)?;
 
-        ShieldFromAssetLockTransition::try_from_asset_lock_with_bundle_and_signer(
+        let transition = ShieldFromAssetLockTransition::try_from_asset_lock_with_bundle_and_signer(
             asset_lock_proof,
             asset_lock_proof_path,
             asset_lock_signer,
@@ -148,7 +149,9 @@ impl ProvedShieldFromAssetLockBundle {
             surplus_output,
             platform_version,
         )
-        .await
+        .await?;
+        verify_lock(&transition, StateTransitionForm::Legacy, platform_version)?;
+        Ok(transition)
     }
 }
 
@@ -201,7 +204,7 @@ pub fn build_shield_from_asset_lock_transition<P: OrchardProver>(
         platform_version,
     )?;
 
-    ShieldFromAssetLockTransition::try_from_asset_lock_with_bundle(
+    let transition = ShieldFromAssetLockTransition::try_from_asset_lock_with_bundle(
         asset_lock_proof,
         asset_lock_private_key,
         sb.actions,
@@ -211,7 +214,9 @@ pub fn build_shield_from_asset_lock_transition<P: OrchardProver>(
         sb.binding_signature,
         surplus_output,
         platform_version,
-    )
+    )?;
+    verify_lock(&transition, StateTransitionForm::Legacy, platform_version)?;
+    Ok(transition)
 }
 
 /// Builds a ShieldFromAssetLock state transition where the
@@ -314,10 +319,14 @@ pub fn build_split_shield_from_asset_lock_transition<P: OrchardProver>(
         vec![bundle],
         prover,
         |bundles| {
+            let bundle = single_bundle(bundles)?;
             unsigned_shield_from_asset_lock(
                 asset_lock_proof.clone(),
                 shield_amount,
-                single_bundle(bundles)?,
+                bundle.actions,
+                bundle.anchor,
+                bundle.proof,
+                bundle.binding_signature,
                 surplus_output,
                 platform_version,
             )
@@ -326,52 +335,8 @@ pub fn build_split_shield_from_asset_lock_transition<P: OrchardProver>(
         platform_version,
     )?;
     transition.sign_asset_lock_split(asset_lock_private_key, platform_version)?;
+    verify_lock(&transition, StateTransitionForm::Split, platform_version)?;
     RawStateTransition::split(&transition, None, platform_version)
-}
-
-/// The `ShieldFromAssetLock` of `bundle`, at the version `platform_version` builds, without its
-/// asset lock signature.
-fn unsigned_shield_from_asset_lock(
-    asset_lock_proof: AssetLockProof,
-    value_balance: u64,
-    bundle: SerializedBundle,
-    surplus_output: Option<PlatformAddress>,
-    platform_version: &PlatformVersion,
-) -> Result<StateTransition, ProtocolError> {
-    match platform_version
-        .dpp
-        .state_transition_serialization_versions
-        .shield_from_asset_lock_state_transition
-        .default_current_version
-    {
-        0 => Ok(ShieldFromAssetLockTransitionV0 {
-            asset_lock_proof,
-            actions: bundle.actions,
-            value_balance,
-            anchor: bundle.anchor,
-            proof: bundle.proof,
-            binding_signature: bundle.binding_signature,
-            surplus_output,
-            signature: Default::default(),
-        }
-        .into()),
-        1 => Ok(ShieldFromAssetLockTransitionV1 {
-            asset_lock_proof,
-            actions: bundle.actions,
-            value_balance,
-            anchor: bundle.anchor,
-            proof: bundle.proof,
-            binding_signature: bundle.binding_signature,
-            surplus_output,
-            signature: Default::default(),
-        }
-        .into()),
-        version => Err(ProtocolError::UnknownVersionMismatch {
-            method: "build_split_shield_from_asset_lock_transition".to_string(),
-            known_versions: vec![0, 1],
-            received: version,
-        }),
-    }
 }
 
 /// Proves and signs the outputs-only bundle of a `ShieldFromAssetLock` funded by

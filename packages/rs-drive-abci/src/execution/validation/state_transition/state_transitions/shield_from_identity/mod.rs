@@ -124,7 +124,7 @@ pub(in crate::execution) fn transform_shield_from_identity_into_action<C: CoreRP
         (1, ShieldFromIdentityToTransform::LegacyForm(transition)) => {
             let state_transition = StateTransition::ShieldFromIdentity(transition.clone());
             transform_into_action_v1(
-                &ExecutionInput::from_legacy_form(&state_transition, platform_version)?,
+                &ExecutionInput::from_legacy_form(&state_transition, 0, platform_version)?,
                 &state_transition,
                 platform.drive,
                 tx,

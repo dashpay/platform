@@ -185,6 +185,10 @@ impl ErrorWithCode for BasicError {
             Self::InvalidPrivateDocumentEntryCountError(_) => 10426,
             Self::InvalidPrivateDocumentEntrySizeError(_) => 10427,
             Self::DuplicatePrivateDocumentEntryError(_) => 10428,
+            Self::NonIncreasingBatchNonceError(_) => 10429,
+            Self::MultipleBatchShieldedBundlesError(_) => 10430,
+            Self::BatchDocumentEraseError(_) => 10431,
+            Self::BatchMintMissingRecipientError(_) => 10432,
 
             // Token Errors: 10450-10499
             Self::InvalidTokenIdError(_) => 10450,

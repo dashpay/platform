@@ -55,7 +55,9 @@ pub(in crate::execution::validation::state_transition) mod tests;
 pub(crate) use address_input_declaration::declared_verification_operations;
 pub use address_input_declaration::AddressInputDeclaration;
 pub use address_witness::AddressWitnessAuthorization;
-pub use asset_lock_signature::{AssetLockSignatureAuthorization, AssetLockSigningMessage};
+pub use asset_lock_signature::{
+    AssetLockSignatureAuthorization, AssetLockSigningMessage, AssetLockTransitionRef,
+};
 pub(crate) use batch_shielded_bundle::{batch_value_balance, BatchMemberAuthorization};
 pub use batch_shielded_bundle::{BatchBundleToCheck, BatchShieldedBundleAuthorization};
 pub(crate) use dpp::state_transition::split_form::StateTransitionForm as TransitionForm;

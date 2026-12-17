@@ -1044,12 +1044,18 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     authority,
                 ) && self.built_here_for_no_wallet_drain(&out_point).await;
                 if !invitation_reclaim && !shielded_remainder {
+                    let recorded_identity = self.tracked_identity_recipient(&out_point).await;
                     validate_existing_asset_lock_role(
                         out_point,
                         funding_type,
                         destination_index,
+                        match recipient {
+                            Some(AssetLockRecipient::Identity(identity)) => Some(identity),
+                            _ => None,
+                        },
                         actual_funding_type,
                         actual_identity_index,
+                        recorded_identity,
                     )?;
                 }
                 on_out_point(out_point);
@@ -1104,8 +1110,10 @@ fn validate_existing_asset_lock_role(
     out_point: OutPoint,
     expected_funding_type: AssetLockFundingType,
     expected_identity_index: u32,
+    requested_identity: Option<dpp::prelude::Identifier>,
     actual_funding_type: AssetLockFundingType,
     actual_identity_index: u32,
+    recorded_identity: Option<dpp::prelude::Identifier>,
 ) -> WalletResult<()> {
     let eligible = match expected_funding_type {
         AssetLockFundingType::IdentityRegistration => {
@@ -1119,17 +1127,38 @@ fn validate_existing_asset_lock_role(
         }
         _ => actual_funding_type == expected_funding_type,
     };
-    if eligible {
-        Ok(())
-    } else {
-        Err(PlatformWalletError::AssetLockFundingMismatch {
+    if !eligible {
+        return Err(PlatformWalletError::AssetLockFundingMismatch {
             out_point,
             expected_funding_type,
             expected_identity_index,
             actual_funding_type,
             actual_identity_index,
-        })
+        });
     }
+    if actual_funding_type == AssetLockFundingType::IdentityTopUpNotBound {
+        match (recorded_identity, requested_identity) {
+            (None, _) => return Err(PlatformWalletError::AssetLockRecipientUnknown(out_point)),
+            (Some(recorded), Some(requested)) if recorded == requested => {}
+            (Some(recorded), Some(requested)) => {
+                return Err(PlatformWalletError::AssetLockIdentityRecipientMismatch {
+                    out_point,
+                    recorded,
+                    requested,
+                });
+            }
+            (Some(_), None) => {
+                return Err(PlatformWalletError::AssetLockFundingMismatch {
+                    out_point,
+                    expected_funding_type,
+                    expected_identity_index,
+                    actual_funding_type,
+                    actual_identity_index,
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

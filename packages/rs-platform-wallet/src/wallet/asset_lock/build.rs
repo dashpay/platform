@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use crate::changeset::ShieldedRecipientRaw;
 use dashcore::Address as DashAddress;
-use dashcore::{OutPoint, Transaction, TxOut};
+use dashcore::{OutPoint, ScriptBuf, Transaction, TxOut};
 use key_wallet::account::AccountType;
 use key_wallet::bip32::{ChildIndex, DerivationPath};
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
@@ -387,14 +387,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         }
 
         use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockCreditKeys;
-        let path = match result.keys {
+        let (credit_key, path) = match result.keys {
             AssetLockCreditKeys::Public(mut keys) => {
-                let (_pubkey, path) = keys.drain(..).next().ok_or_else(|| {
+                let (credit_key, path) = keys.drain(..).next().ok_or_else(|| {
                     PlatformWalletError::AssetLockTransaction(
                         "Builder returned no credit-output keys".to_string(),
                     )
                 })?;
-                path
+                (credit_key, path)
             }
             AssetLockCreditKeys::Private(_) => {
                 return Err(PlatformWalletError::AssetLockTransaction(
@@ -402,6 +402,19 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 ));
             }
         };
+
+        let signed_for = ScriptBuf::new_p2pkh(&dashcore::PublicKey::new(credit_key).pubkey_hash());
+        if signed_for != funding_address.script_pubkey() {
+            Self::release_discarded_build_inputs(
+                &mut info.core_wallet,
+                &result.transaction,
+                &result.funding_accounts,
+                result.reservation_token,
+            );
+            return Err(PlatformWalletError::AssetLockTransaction(format!(
+                "the funding address {funding_address} is not the one its derivation path {path} derives; nothing was sent"
+            )));
+        }
 
         // Pin after fallible credit-key checks, still under the same manager write guard as
         // conflict detection. Earlier failure could strand an unexpiring fence; later
@@ -419,6 +432,22 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             funding_pools,
             result.fee,
         ))
+    }
+
+    fn release_discarded_build_inputs(
+        wallet_info: &mut ManagedWalletInfo,
+        transaction: &Transaction,
+        funding_accounts: &[AccountType],
+        reservation_token: Option<key_wallet::ReservationToken>,
+    ) {
+        for funding_account in funding_accounts {
+            if let Some(account) = wallet_info.accounts.funds_account(funding_account) {
+                match reservation_token {
+                    Some(token) => account.release_reservation_if_owner(transaction, token),
+                    None => account.release_reservation(transaction),
+                }
+            }
+        }
     }
 
     fn peek_next_funding_address(
@@ -1339,8 +1368,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             if matches!(e, crate::broadcaster::BroadcastError::Rejected { .. }) {
                 let cs_untrack = self.untrack_asset_lock(&out_point).await;
                 let removed_built_row = cs_untrack.removed.contains(&out_point);
-                if operation.is_some() && removed_built_row {
-                    if let Err(error) = self.persister.store(PlatformWalletChangeSet {
+                if removed_built_row && (operation.is_some() || identity_recipient.is_some()) {
+                    if let Err(error) = self.persister.withdraw_durably(PlatformWalletChangeSet {
                         asset_locks: Some(cs_untrack),
                         ..Default::default()
                     }) {
@@ -1356,9 +1385,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     // `require_wallet_drain_persistence`), so the removal is
                     // already durable: a failed host notification must not
                     // strand its context or inputs.
-                    if let Err(error) = self.persister.flush() {
-                        tracing::warn!(%out_point, %error, "rejected drain removed inline; flush notification failed");
-                    }
                 } else {
                     self.queue_asset_lock_changeset(cs_untrack);
                 }

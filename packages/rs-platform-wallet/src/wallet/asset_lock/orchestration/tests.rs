@@ -285,8 +285,10 @@ fn existing_lock_role_validation_binds_identity_funding() {
         out_point,
         AssetLockFundingType::IdentityRegistration,
         7,
+        None,
         AssetLockFundingType::IdentityRegistration,
         7,
+        None,
     )
     .is_ok());
     for error in [
@@ -294,22 +296,28 @@ fn existing_lock_role_validation_binds_identity_funding() {
             out_point,
             AssetLockFundingType::IdentityRegistration,
             7,
+            None,
             AssetLockFundingType::IdentityRegistration,
             8,
+            None,
         ),
         validate_existing_asset_lock_role(
             out_point,
             AssetLockFundingType::IdentityRegistration,
             7,
+            None,
             AssetLockFundingType::IdentityTopUp,
             7,
+            None,
         ),
         validate_existing_asset_lock_role(
             out_point,
             AssetLockFundingType::IdentityRegistration,
             0,
+            None,
             AssetLockFundingType::IdentityInvitation,
             0,
+            None,
         ),
     ] {
         assert_matches!(
@@ -322,16 +330,20 @@ fn existing_lock_role_validation_binds_identity_funding() {
         out_point,
         AssetLockFundingType::IdentityTopUp,
         11,
+        None,
         AssetLockFundingType::IdentityTopUp,
         11,
+        None,
     )
     .is_ok());
     assert!(validate_existing_asset_lock_role(
         out_point,
         AssetLockFundingType::IdentityTopUp,
         11,
+        None,
         AssetLockFundingType::IdentityTopUpNotBound,
         999,
+        None,
     )
     .is_ok());
     assert_matches!(
@@ -339,8 +351,10 @@ fn existing_lock_role_validation_binds_identity_funding() {
             out_point,
             AssetLockFundingType::IdentityTopUp,
             11,
+            None,
             AssetLockFundingType::IdentityTopUp,
             12,
+            None,
         ),
         Err(PlatformWalletError::AssetLockFundingMismatch { .. })
     );

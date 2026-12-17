@@ -2,7 +2,7 @@ use crate::version::drive_versions::drive_verify_method_versions::v4::DRIVE_VERI
 use crate::version::drive_versions::drive_verify_method_versions::{
     DriveVerifyAddressFundsMethodVersions, DriveVerifyIdentityMethodVersions,
     DriveVerifyMethodVersions, DriveVerifyStateTransitionMethodVersions,
-    DriveVerifyVoteMethodVersions,
+    DriveVerifySystemMethodVersions, DriveVerifyVoteMethodVersions,
 };
 
 /// Version 5 of the Drive verify method versions, introduced in protocol version 16 with the
@@ -19,8 +19,14 @@ use crate::version::drive_versions::drive_verify_method_versions::{
 /// verifies a merged V1 batch as affected state when the producer admits multiple items, and
 /// on every document type compares the document any other create or replace describes with
 /// the proved one as the type stores each property.
+/// System epoch proofs use the bounded ranges of generation 1.
 /// Everything else matches `DRIVE_VERIFY_METHOD_VERSIONS_V4`.
 pub const DRIVE_VERIFY_METHOD_VERSIONS_V5: DriveVerifyMethodVersions = DriveVerifyMethodVersions {
+    system: DriveVerifySystemMethodVersions {
+        verify_epoch_infos: 1,
+        verify_finalized_epoch_infos: 1,
+        ..DRIVE_VERIFY_METHOD_VERSIONS_V4.system
+    },
     identity: DriveVerifyIdentityMethodVersions {
         verify_identity_with_keys: Some(0),
         ..DRIVE_VERIFY_METHOD_VERSIONS_V4.identity

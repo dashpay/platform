@@ -41,12 +41,12 @@ use dpp::tokens::token_payment_info::{
     TokenPaymentInfo,
 };
 use dpp::version::PlatformVersion;
-use platform_version::version::mocks::v7_test::TEST_PLATFORM_V7;
+use platform_version::version::mocks::{v7_test::TEST_PLATFORM_V7, v8_test::TEST_PLATFORM_V8};
 use platform_version::version::v16::PLATFORM_V16;
 use simple_signer::signer::SimpleSigner;
 
 fn assert_stripped(transition: &StateTransition) -> ExecutionInput {
-    let input = ExecutionInput::from_legacy_form(transition, &TEST_PLATFORM_V7).unwrap();
+    let input = ExecutionInput::from_legacy_form(transition, 0, &TEST_PLATFORM_V7).unwrap();
     let StateTransition::Batch(original) = transition else {
         panic!("expected a batch")
     };
@@ -182,6 +182,11 @@ pub(in crate::execution::validation::state_transition) fn assert_batch_outcome(
             assert_eq!(Some(error.code()), paid_error, "{error:?}");
             assert!(actual_fees.processing_fee > 0);
             if error.code() == 41107 {
+                assert_eq!(
+                    network,
+                    process(&TEST_PLATFORM_V8),
+                    "enabling split transactions preserves legacy moderation fees and root"
+                );
                 // A banned document writer pays the nonce bump before any bundle is priced.
                 assert!(
                     actual_fees.processing_fee

@@ -23,7 +23,7 @@ pub(in crate::execution::validation::state_transition::state_transitions::identi
     fn validate_advanced_structure_from_state_v3(
         &self,
         action: &IdentityCreateTransitionAction,
-        signable_bytes: Vec<u8>,
+        signable_bytes: &[u8],
         form: TransitionForm,
         authorization: &dyn StateTransitionAuthorization,
         execution_context: &mut StateTransitionExecutionContext,
@@ -37,7 +37,7 @@ impl IdentityCreateStateTransitionAdvancedStructureValidationV3 for IdentityCrea
     fn validate_advanced_structure_from_state_v3(
         &self,
         action: &IdentityCreateTransitionAction,
-        signable_bytes: Vec<u8>,
+        signable_bytes: &[u8],
         form: TransitionForm,
         authorization: &dyn StateTransitionAuthorization,
         execution_context: &mut StateTransitionExecutionContext,
@@ -68,7 +68,7 @@ impl IdentityCreateStateTransitionAdvancedStructureValidationV3 for IdentityCrea
             }
             let proofs = authorization.authorize_proofs_of_possession(
                 self.public_keys(),
-                &signable_bytes,
+                signable_bytes,
                 platform_version,
             )?;
 

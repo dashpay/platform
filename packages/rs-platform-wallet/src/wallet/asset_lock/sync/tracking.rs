@@ -97,6 +97,17 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             })
     }
 
+    pub(crate) async fn tracked_identity_recipient(
+        &self,
+        out_point: &OutPoint,
+    ) -> Option<Identifier> {
+        let wm = self.core.wallet_manager.read().await;
+        self.core
+            .registered_info(&wm)
+            .and_then(|info| info.tracked_asset_locks.get(out_point))
+            .and_then(|lock| lock.identity_recipient)
+    }
+
     pub(crate) async fn built_here_for_no_wallet_drain(&self, out_point: &OutPoint) -> bool {
         let wm = self.core.wallet_manager.read().await;
         self.core

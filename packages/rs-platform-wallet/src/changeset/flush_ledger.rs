@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use crate::changeset::changeset::PlatformWalletChangeSet;
 use crate::changeset::traits::{PersistenceError, PlatformWalletPersistence, StoreAndCommitError};
 use crate::wallet::platform_wallet::WalletId;
+use dashcore::OutPoint;
+use dpp::prelude::Identifier;
 
 /// What this process knows of the flushes of one wallet's records.
 #[derive(Debug, Default)]
@@ -65,6 +67,18 @@ pub(crate) fn keeps_a_buffer(backend: &dyn PlatformWalletPersistence) -> bool {
 }
 
 impl FlushLedger {
+    pub(crate) fn assign_identity_recipient(
+        &self,
+        backend: &dyn PlatformWalletPersistence,
+        wallet_id: WalletId,
+        out_point: OutPoint,
+        identity: Identifier,
+    ) -> Result<(), PersistenceError> {
+        let mut in_flight = InFlight::enter(self, !backend.store_commits_inline());
+        let assigned = backend.assign_asset_lock_identity_recipient(wallet_id, out_point, identity);
+        in_flight.record(assigned.as_ref().err());
+        assigned
+    }
     pub(crate) fn flush(
         &self,
         backend: &dyn PlatformWalletPersistence,

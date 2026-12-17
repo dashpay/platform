@@ -8,6 +8,7 @@ use dpp::block::finalized_epoch_info::FinalizedEpochInfo;
 use dpp::block::finalized_epoch_info::v0::FinalizedEpochInfoV0;
 use dpp::block::finalized_epoch_info::v0::getters::FinalizedEpochInfoGettersV0;
 use dpp::block::finalized_epoch_info::v0::setters::FinalizedEpochInfoV0Setters;
+use dpp::block::finalized_epoch_info::v1::getters::FinalizedEpochInfoGettersV1;
 use dpp::prelude::Identifier;
 use js_sys::{BigInt, Map};
 use serde::Deserialize;
@@ -53,42 +54,33 @@ export interface FinalizedEpochInfoOptions {
     protocolVersion: number;
 }
 
-/**
- * FinalizedEpochInfo serialized as a plain object.
- */
-export interface FinalizedEpochInfoObject {
-    firstBlockTime: bigint;
-    firstBlockHeight: bigint;
-    totalBlocksInEpoch: bigint;
+type FinalizedEpochInfoFields<T> = {
+    firstBlockTime: T;
+    firstBlockHeight: T;
+    totalBlocksInEpoch: T;
     firstCoreBlockHeight: number;
     nextEpochStartCoreBlockHeight: number;
-    totalProcessingFees: bigint;
-    totalDistributedStorageFees: bigint;
-    totalCreatedStorageFees: bigint;
-    coreBlockRewards: bigint;
-    blockProposers: BlockProposersMap;
-    feeMultiplierPermille: bigint;
+    totalProcessingFees: T;
+    totalDistributedStorageFees: T;
+    totalCreatedStorageFees: T;
+    coreBlockRewards: T;
+    blockProposers: Record<string, T>;
+    feeMultiplierPermille: T;
     protocolVersion: number;
-}
+} & (
+    | { $formatVersion: "0" }
+    | {
+        $formatVersion: "1";
+        totalDistributedArchiveFees: T;
+        totalCreatedArchiveFees: T;
+    }
+);
 
-/**
- * FinalizedEpochInfo serialized as JSON.
- * u64 values within JS safe integer range are numbers, otherwise strings.
- */
-export interface FinalizedEpochInfoJSON {
-    firstBlockTime: number | string;
-    firstBlockHeight: number | string;
-    totalBlocksInEpoch: number | string;
-    firstCoreBlockHeight: number;
-    nextEpochStartCoreBlockHeight: number;
-    totalProcessingFees: number | string;
-    totalDistributedStorageFees: number | string;
-    totalCreatedStorageFees: number | string;
-    coreBlockRewards: number | string;
-    blockProposers: Record<string, number | string>;
-    feeMultiplierPermille: number | string;
-    protocolVersion: number;
-}
+/** FinalizedEpochInfo serialized as a plain object. */
+export type FinalizedEpochInfoObject = FinalizedEpochInfoFields<bigint>;
+
+/** JSON encodes integers outside the JS safe range as decimal strings. */
+export type FinalizedEpochInfoJSON = FinalizedEpochInfoFields<number | string>;
 "#;
 
 #[wasm_bindgen]
@@ -231,6 +223,18 @@ impl FinalizedEpochInfoWasm {
     #[wasm_bindgen(getter = "totalCreatedStorageFees")]
     pub fn total_created_storage_fees(&self) -> BigInt {
         BigInt::from(self.0.total_created_storage_fees())
+    }
+
+    /// Gross archive credits distributed from the epoch pool, zero for V0.
+    #[wasm_bindgen(getter = "totalDistributedArchiveFees")]
+    pub fn total_distributed_archive_fees(&self) -> BigInt {
+        BigInt::from(self.0.total_distributed_archive_fees())
+    }
+
+    /// Archive credits spread or retained at payout, zero for V0.
+    #[wasm_bindgen(getter = "totalCreatedArchiveFees")]
+    pub fn total_created_archive_fees(&self) -> BigInt {
+        BigInt::from(self.0.total_created_archive_fees())
     }
 
     #[wasm_bindgen(getter = "coreBlockRewards")]
@@ -378,6 +382,30 @@ mod tests {
     use dpp::block::finalized_epoch_info::v1::FinalizedEpochInfoV1;
 
     #[test]
+    fn should_read_zero_archive_totals_without_changing_v0() {
+        let wrapper = FinalizedEpochInfoWasm::from(FinalizedEpochInfo::V0(FinalizedEpochInfoV0 {
+            first_block_time: 1,
+            first_block_height: 2,
+            total_blocks_in_epoch: 3,
+            first_core_block_height: 4,
+            next_epoch_start_core_block_height: 5,
+            total_processing_fees: 6,
+            total_distributed_storage_fees: 7,
+            total_created_storage_fees: 8,
+            core_block_rewards: 9,
+            block_proposers: BTreeMap::new(),
+            fee_multiplier_permille: 1000,
+            protocol_version: 15,
+        }));
+        assert_eq!(wrapper.0.total_distributed_archive_fees(), 0);
+        assert_eq!(wrapper.0.total_created_archive_fees(), 0);
+        let json = serde_json::to_value(&wrapper).unwrap();
+        assert_eq!(json["$formatVersion"], "0");
+        assert!(json.get("totalDistributedArchiveFees").is_none());
+        assert!(json.get("totalCreatedArchiveFees").is_none());
+    }
+
+    #[test]
     fn should_preserve_the_epoch_format_and_archive_totals_when_editing_shared_fields() {
         let info = FinalizedEpochInfo::V1(FinalizedEpochInfoV1 {
             first_block_time: 1,
@@ -401,6 +429,8 @@ mod tests {
         wrapper.set_total_processing_fees(12);
         let json = serde_json::to_value(&wrapper).unwrap();
         assert_eq!(json["totalProcessingFees"], 12);
+        assert_eq!(json["totalDistributedArchiveFees"], 10);
+        assert_eq!(json["totalCreatedArchiveFees"], 11);
         assert_eq!(json["$formatVersion"], "1");
         assert_eq!(
             serde_json::from_value::<FinalizedEpochInfoWasm>(json).unwrap(),

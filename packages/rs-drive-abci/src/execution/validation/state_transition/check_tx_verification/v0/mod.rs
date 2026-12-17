@@ -1,4 +1,9 @@
+mod asset_lock_recheck;
+
+use asset_lock_recheck::recheck_asset_lock;
+use crate::execution::validation::state_transition::address_funding_from_asset_lock::StateTransitionStructureKnownInStateValidationForAddressFundingFromAssetLockTransition;
 use crate::error::Error;
+use dpp::fee::archive_fee::ArchiveBytes;
 use dpp::block::block_info::BlockInfo;
 use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::check_tx_reservation::CheckTxReservation;
@@ -10,6 +15,7 @@ use crate::platform_types::platform::PlatformRef;
 use crate::platform_types::check_tx_proof_verifier::CheckTxProofVerifier;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::CoreRPCLike;
+use dpp::state_transition::address_funding_from_asset_lock_transition::accessors::AddressFundingFromAssetLockTransitionAccessorsV0;
 use dpp::identity::state_transition::OptionallyAssetLockProved;
 use dpp::prelude::ConsensusValidationResult;
 use dpp::serialization::Signable;
@@ -258,6 +264,7 @@ fn validate_public_key_hashes_not_in_state_for_check_tx(
 pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPCLike>(
     platform: &'a PlatformRef<C>,
     state_transition: &StateTransition,
+    archive_bytes: ArchiveBytes,
     check_tx_level: CheckTxLevel,
     proof_verifier: &CheckTxProofVerifier,
     platform_version: &PlatformVersion,
@@ -265,6 +272,7 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
     // we need to validate the structure, the fees, and the signature
     let mut state_transition_execution_context =
         StateTransitionExecutionContext::default_for_platform_version(platform_version)?;
+    state_transition_execution_context.set_archive_bytes(archive_bytes);
 
     // TODO: There is no point to have it here. There is "_" arm implemented.
     #[allow(unreachable_patterns)]
@@ -345,7 +353,11 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
             // Only applies to ShieldedTransfer/Unshield/ShieldedWithdrawal — Shield pays from
             // address inputs and ShieldFromAssetLock pays from the asset lock.
             if state_transition.has_shielded_minimum_fee_validation() {
-                let result = state_transition.validate_minimum_shielded_fee(platform_version)?;
+                // Shipped generations discard the byte charge, which is zero there.
+                let result = state_transition.validate_minimum_shielded_fee(
+                    state_transition_execution_context.archive_fee(platform_version)?,
+                    platform_version,
+                )?;
                 if !result.is_valid() {
                     return Ok(ConsensusValidationResult::new_with_errors(result.errors));
                 }
@@ -548,9 +560,11 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
             // would execute for free never reaches the mempool. The validation mode stays
             // `CheckTx`: it names where validation runs, not how deep it goes.
             let relies_on_gas_sponsor_to_pay = match maybe_identity.as_ref() {
-                Some(identity) => {
-                    state_transition.relies_on_gas_sponsor_to_pay(identity, platform_version)?
-                }
+                Some(identity) => state_transition.relies_on_gas_sponsor_to_pay(
+                    identity,
+                    state_transition_execution_context.archive_fee(platform_version)?,
+                    platform_version,
+                )?,
                 None => false,
             };
 
@@ -651,6 +665,7 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
                     .validate_identity_minimum_balance_once_gas_payer_is_known(
                         identity,
                         action,
+                        state_transition_execution_context.archive_fee(platform_version)?,
                         platform_version,
                     )?;
                 if !result.is_valid() {
@@ -718,6 +733,33 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
                 state_transition_action_result.into_data()?
             };
 
+            // A funding whose outputs exceed its principal pays a penalty capped by
+            // the lock, even when its inputs could cover the entire fee. Estimate
+            // that action instead of charging the outputs it will never create.
+            let action = match (state_transition, action) {
+                (
+                    StateTransition::AddressFundingFromAssetLock(funding),
+                    StateTransitionAction::AddressFundingFromAssetLock(action),
+                ) if platform_version.dpp.methods.archive_fee.is_some() => {
+                    let result = funding.validate_advanced_structure_from_state_for_address_funding_from_asset_lock_transition(
+                        action.clone(), &mut state_transition_execution_context, platform_version,
+                    )?;
+                    if result.is_valid() {
+                        // Both block processors retain the original output indices, including
+                        // a zero remainder removed from the validator's copy.
+                        StateTransitionAction::AddressFundingFromAssetLock(action)
+                    } else if matches!(
+                        result.data,
+                        Some(StateTransitionAction::PartiallyUseAssetLockAction(_))
+                    ) {
+                        result.into_data()?
+                    } else {
+                        return Ok(ConsensusValidationResult::new_with_errors(result.errors));
+                    }
+                }
+                (_, action) => action,
+            };
+
             // For IdentityCreateFromShieldedPool, reject duplicate public key hashes after the
             // shielded pool state checks and before Halo 2 proof verification, avoiding both
             // wasted proof capacity and an internal `UniqueKeyAlreadyExists` error during dry-run
@@ -781,6 +823,18 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
             )))
         }
         CheckTxLevel::Recheck => {
+            // A proof admitted under the previous schedule still binds its old value balance.
+            if platform_version.dpp.methods.archive_fee.is_some()
+                && state_transition.has_shielded_minimum_fee_validation()
+            {
+                let result = state_transition.validate_minimum_shielded_fee(
+                    state_transition_execution_context.archive_fee(platform_version)?,
+                    platform_version,
+                )?;
+                if !result.is_valid() {
+                    return Ok(ConsensusValidationResult::new_with_errors(result.errors));
+                }
+            }
             // A transition admitted before an emergency switch was flipped leaves the mempool
             // once the switch gates it. A recheck verifies no signature and loads no signing
             // key, so while the switch of a key type refuses the signing key is read for it:
@@ -803,21 +857,46 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
                 return Ok(ConsensusValidationResult::new_with_errors(result.errors));
             }
 
-            if let Some(asset_lock_proof) = state_transition.optional_asset_lock_proof() {
+            // Address funding exposes its proof separately. With archive fees enabled
+            // it needs the lock and fee-strategy checks without rebuilding the action.
+            let proof = match state_transition {
+                StateTransition::AddressFundingFromAssetLock(funding)
+                    if platform_version.dpp.methods.archive_fee.is_some() =>
+                {
+                    Some(funding.asset_lock_proof())
+                }
+                _ => state_transition.optional_asset_lock_proof(),
+            };
+            if let Some(asset_lock_proof) = proof {
                 let mut signable_bytes_hasher =
                     SignableBytesHasher::Bytes(state_transition.signable_bytes()?);
-                // we should check that the asset lock is still valid
+                let minimum = state_transition
+                    .required_asset_lock_balance_for_processing_start(platform_version)?;
                 let validation_result = asset_lock_proof
                     .verify_is_not_spent_and_has_enough_balance(
                         platform,
                         &mut signable_bytes_hasher,
-                        state_transition
-                            .required_asset_lock_balance_for_processing_start(platform_version)?,
+                        minimum,
                         None,
                         platform_version,
                     )?;
 
                 if validation_result.is_valid() {
+                    // The lock floor and the payer's ability to cover the fee are independent.
+                    if platform_version.dpp.methods.archive_fee.is_some() {
+                        let result = recheck_asset_lock(
+                            platform,
+                            state_transition,
+                            asset_lock_proof,
+                            validation_result.data.as_ref(),
+                            minimum,
+                            &mut state_transition_execution_context,
+                            platform_version,
+                        )?;
+                        if !result.is_valid() {
+                            return Ok(ConsensusValidationResult::new_with_errors(result.errors));
+                        }
+                    }
                     if let StateTransition::IdentityCreate(identity_create) = state_transition {
                         let result = validate_public_key_hashes_not_in_state_for_check_tx(
                             identity_create.public_keys(),
@@ -942,9 +1021,11 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
                 // been spent since it was admitted, and nobody could be charged for its failure,
                 // so its state is validated in full again.
                 let relies_on_gas_sponsor_to_pay = match maybe_identity.as_ref() {
-                    Some(identity) => {
-                        state_transition.relies_on_gas_sponsor_to_pay(identity, platform_version)?
-                    }
+                    Some(identity) => state_transition.relies_on_gas_sponsor_to_pay(
+                        identity,
+                        state_transition_execution_context.archive_fee(platform_version)?,
+                        platform_version,
+                    )?,
                     None => false,
                 };
 
@@ -1001,6 +1082,7 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
                         .validate_identity_minimum_balance_once_gas_payer_is_known(
                             identity,
                             &action,
+                            state_transition_execution_context.archive_fee(platform_version)?,
                             platform_version,
                         )?;
                     if !result.is_valid() {
@@ -1236,6 +1318,7 @@ mod tests {
             let result = state_transition_to_execution_event_for_check_tx_v0(
                 &platform_ref,
                 &shielded_transfer_with_dummy_proof(missing_anchor),
+                Default::default(),
                 CheckTxLevel::FirstTimeCheck,
                 &verifier,
                 platform_version,
@@ -1251,6 +1334,7 @@ mod tests {
             let error = match state_transition_to_execution_event_for_check_tx_v0(
                 &platform_ref,
                 &shielded_transfer_with_dummy_proof(missing_anchor),
+                Default::default(),
                 CheckTxLevel::FirstTimeCheck,
                 &verifier,
                 platform_version,
@@ -1282,6 +1366,7 @@ mod tests {
             let result = state_transition_to_execution_event_for_check_tx_v0(
                 &platform_ref,
                 &state_transition,
+                Default::default(),
                 CheckTxLevel::FirstTimeCheck,
                 &platform.check_tx_proof_verifier,
                 platform_version,
@@ -1317,6 +1402,7 @@ mod tests {
             let result = state_transition_to_execution_event_for_check_tx_v0(
                 &platform_ref,
                 &state_transition,
+                Default::default(),
                 CheckTxLevel::FirstTimeCheck,
                 &platform.check_tx_proof_verifier,
                 platform_version,
@@ -1384,6 +1470,7 @@ mod tests {
             let result = state_transition_to_execution_event_for_check_tx_v0(
                 &platform_ref,
                 &state_transition,
+                Default::default(),
                 CheckTxLevel::FirstTimeCheck,
                 &platform.check_tx_proof_verifier,
                 platform_version,
@@ -1452,6 +1539,7 @@ mod tests {
             let result = state_transition_to_execution_event_for_check_tx_v0(
                 &platform_ref,
                 &state_transition,
+                Default::default(),
                 CheckTxLevel::FirstTimeCheck,
                 &platform.check_tx_proof_verifier,
                 platform_version,
@@ -1521,6 +1609,7 @@ mod tests {
             let result = state_transition_to_execution_event_for_check_tx_v0(
                 &platform_ref,
                 &state_transition,
+                Default::default(),
                 CheckTxLevel::FirstTimeCheck,
                 &platform.check_tx_proof_verifier,
                 platform_version,
@@ -1914,6 +2003,7 @@ mod tests {
             let result = state_transition_to_execution_event_for_check_tx_v0(
                 &platform_ref,
                 &state_transition,
+                Default::default(),
                 CheckTxLevel::Recheck,
                 &platform.check_tx_proof_verifier,
                 platform_version,
@@ -1977,6 +2067,7 @@ mod tests {
             let result = state_transition_to_execution_event_for_check_tx_v0(
                 &platform_ref,
                 &state_transition,
+                Default::default(),
                 CheckTxLevel::Recheck,
                 &platform.check_tx_proof_verifier,
                 platform_version,

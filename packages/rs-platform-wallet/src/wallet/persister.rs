@@ -712,8 +712,12 @@ impl WalletPersister {
         out_point: dashcore::OutPoint,
         identity: Identifier,
     ) -> Result<(), PersistenceError> {
-        self.inner
-            .assign_asset_lock_identity_recipient(self.wallet_id, out_point, identity)
+        self.flush_ledger.assign_identity_recipient(
+            self.inner.as_ref(),
+            self.wallet_id,
+            out_point,
+            identity,
+        )
     }
 
     pub(crate) fn persists_p2pqkh_addresses(&self) -> bool {
