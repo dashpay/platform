@@ -217,8 +217,8 @@ impl From<SdkError> for WasmSdkError {
                 retriable,
             ),
             Proof(e) => Self::new(WasmSdkErrorKind::Proof, e.to_string(), None, retriable),
-            // Deterministic for a given transition family: retrying another
-            // node cannot upgrade a snapshot into execution evidence.
+            // The transition may have executed. Never retry a combined
+            // broadcast automatically when the wait lacks evidence.
             ExecutionNotProved(msg) => {
                 Self::new(WasmSdkErrorKind::ExecutionNotProved, msg, None, false)
             }

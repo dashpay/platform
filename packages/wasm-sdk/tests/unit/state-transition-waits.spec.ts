@@ -1,5 +1,6 @@
 import { expect } from './helpers/chai.ts';
 import init, * as sdk from '../../dist/sdk.compressed.js';
+import paidRefusal from '../fixtures/state-transition-waits/paid-batch-refusal.json' with { type: 'json' };
 import vectors from '../fixtures/state-transition-waits/signed-responses.json' with { type: 'json' };
 
 const DAPI_URL = 'https://dapi.test:1443';
@@ -43,6 +44,7 @@ async function withFixture(
     counts: { broadcasts: number; waits: number },
   ) => Promise<void>,
   batch?: sdk.StateTransition,
+  paid = false,
 ): Promise<void> {
   const originalFetch = globalThis.fetch;
   const OriginalDate = globalThis.Date;
@@ -75,8 +77,8 @@ async function withFixture(
         return respond(new Response(JSON.stringify({
           success: true,
           data: [{
-            quorum_hash: '46'.repeat(32),
-            key: hex(vectors.quorum_public_key),
+            quorum_hash: batch ? paidRefusal.quorum_hash : '46'.repeat(32),
+            key: batch ? paidRefusal.quorum_public_key : hex(vectors.quorum_public_key),
             height: 1,
             valid_members_count: 100,
           }],
@@ -107,7 +109,10 @@ async function withFixture(
           const hash = await crypto.subtle.digest('SHA-256', Uint8Array.from(batch.toBytes()));
           await checkRequest(request, [18, 36, 10, 32, ...new Uint8Array(hash), 16, 1]);
           counts.waits += 1;
-          // V1 refusal with code 10431 and no receipt or consensus detail.
+          // Both V1 responses report code 10431 without consensus detail.
+          // The signed vector uses block_proof::fixtures::owner_answer for
+          // this batch at height 42, with empty result data and gas used 123.
+          if (paid) return respond(grpcResponse(paidRefusal.response_bytes));
           return respond(grpcResponse([18, 5, 10, 3, 8, 191, 81]));
         }
         await checkRequest(request, vectors.snapshot.wait_request_bytes);
@@ -157,33 +162,43 @@ describe('Verified state transition waits', () => {
   });
 
   for (const method of ['broadcastAndWait', 'waitForResponse'] as const) {
-    it(`should propagate a V1 batch refusal through ${method}`, async () => {
-      const ownerId = new Uint8Array(32).fill(7);
-      const actions = [1, 2].map((nonce) => {
-        const document = new sdk.Document({
-          ownerId,
-          dataContractId: 'GWRSAVFMjXx8HpQFaNJMqBV7MBgMK4br5UESsB4S31Ec',
-          documentTypeName: 'domain',
-          properties: {},
-          entropy: new Uint8Array(32).fill(nonce),
+    for (const paid of [true, false]) {
+      const outcome = paid ? 'confirm a paid refusal' : 'leave a refusal without a receipt unresolved';
+      it(`should ${outcome} through ${method}`, async () => {
+        const ownerId = new Uint8Array(32).fill(7);
+        const actions = [1, 2].map((nonce) => {
+          const document = new sdk.Document({
+            ownerId,
+            dataContractId: 'GWRSAVFMjXx8HpQFaNJMqBV7MBgMK4br5UESsB4S31Ec',
+            documentTypeName: 'domain',
+            properties: {},
+            entropy: new Uint8Array(32).fill(nonce),
+          });
+          return new sdk.BatchedTransition(new sdk.DocumentDeleteTransition({
+            document, identityContractNonce: BigInt(nonce),
+          }).toDocumentTransition());
         });
-        return new sdk.BatchedTransition(new sdk.DocumentDeleteTransition({
-          document, identityContractNonce: BigInt(nonce),
-        }).toDocumentTransition());
+        const batch = sdk.BatchTransition.fromBatchedTransitions(actions, ownerId, 0).toStateTransition();
+        await withFixture(async (client, transition, counts) => {
+          const error = await client[method](transition).catch((e: unknown) => e);
+          if (!(error instanceof sdk.WasmSdkError)) throw new Error('Expected a typed wait error');
+          try {
+            if (paid) {
+              expect(error.kind).to.equal(sdk.WasmSdkErrorKind.StateTransitionBroadcastError);
+              expect(error.code).to.equal(10431);
+            } else {
+              expect(error.kind).to.equal(sdk.WasmSdkErrorKind.ExecutionNotProved);
+              expect(error.code).to.equal(-1);
+              expect(error.message).to.include('10431');
+              expect(error.message).to.include('unverified node hint');
+            }
+            expect(counts).to.deep.equal({ broadcasts: Number(method === 'broadcastAndWait'), waits: 1 });
+          } finally {
+            error.free();
+          }
+        }, batch, paid);
       });
-      const batch = sdk.BatchTransition.fromBatchedTransitions(actions, ownerId, 0).toStateTransition();
-      await withFixture(async (client, transition, counts) => {
-        const error = await client[method](transition).catch((e: unknown) => e);
-        if (!(error instanceof sdk.WasmSdkError)) throw new Error('Expected a typed refusal');
-        try {
-          expect(error.kind).to.equal(sdk.WasmSdkErrorKind.StateTransitionBroadcastError);
-          expect(error.code).to.equal(10431);
-          expect(counts).to.deep.equal({ broadcasts: Number(method === 'broadcastAndWait'), waits: 1 });
-        } finally {
-          error.free();
-        }
-      }, batch);
-    });
+    }
   }
 
   it('should reject an authenticated snapshot when waiting separately', async () => {

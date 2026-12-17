@@ -472,8 +472,10 @@ async fn should_price_the_chosen_form() {
     assert!(!use_batch_wait_v1(st, &without_proof));
 }
 
+#[test_case::test_case(true; "verified paid refusal")]
+#[test_case::test_case(false; "unverified node hint")]
 #[tokio::test]
-async fn should_return_the_consensus_refusal_from_both_strict_batch_waits() {
+async fn should_require_a_paid_receipt_for_refusal_from_both_strict_batch_waits(paid: bool) {
     for combined in [false, true] {
         let sdk = sdk(0).await;
         let version = version();
@@ -490,7 +492,7 @@ async fn should_return_the_consensus_refusal_from_both_strict_batch_waits() {
             .await
             .expect(&request, &Ok(response(BroadcastStateTransitionResponse {})))
             .unwrap();
-        answer(&sdk, attempt, refusal(attempt, true)).await;
+        answer(&sdk, attempt, refusal(attempt, paid)).await;
         let result = if combined {
             st.broadcast_and_wait::<StateTransitionProofResult>(&sdk, None)
                 .await
@@ -499,11 +501,20 @@ async fn should_return_the_consensus_refusal_from_both_strict_batch_waits() {
                 .await
         };
         let error = result.unwrap_err();
-        assert_eq!(
-            error.consensus_error(),
-            Some(&BatchDocumentEraseError::new(1).into()),
-            "{error:?}"
-        );
+        if paid {
+            assert!(matches!(error, Error::StateTransitionBroadcastError(_)));
+            assert_eq!(
+                error.consensus_error(),
+                Some(&BatchDocumentEraseError::new(1).into())
+            );
+        } else {
+            assert!(
+                matches!(&error, Error::ExecutionNotProved(message)
+                if message.contains("10431") && message.contains("unverified node hint: node hint")),
+                "{error:?}"
+            );
+            assert!(error.consensus_error().is_none());
+        }
         assert_eq!(
             sdk.mock_dapi().lock().await.request_count(&request),
             usize::from(combined)
@@ -1264,6 +1275,8 @@ fn should_accept_direct_execution_evidence_but_reject_a_nonzero_state_receipt() 
         .0
         .is_execution_proved());
 
+    // Receipt verification rejects a nonzero code paired with state. Exercise
+    // the defensive guard directly because such a pair cannot reach it on the wire.
     let refused = VerifiedWait::State {
         outcome: Box::new(StateTransitionProofOutcome::affected_state(
             StateTransitionProofResult::VerifiedBatchFinalState(snapshot()),

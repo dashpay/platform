@@ -205,8 +205,9 @@ impl WasmSdk {
     /// It succeeds only when the proof establishes execution of this specific transition.
     /// For a merged batch a verified success receipt proves execution. The
     /// returned `BatchResult` keeps the snapshot and receipt at their respective
-    /// heights. A snapshot alone yields `ExecutionNotProved`. Use
-    /// `waitForAffectedState` when a snapshot is sufficient.
+    /// heights. A snapshot alone or a batch refusal without a verified
+    /// receipt yields `ExecutionNotProved`. Use `waitForAffectedState`
+    /// when a snapshot is sufficient.
     ///
     /// @param stateTransition - The state transition that was broadcast
     /// @param settings - Optional put settings (retries, timeout, waitTimeoutMs)
@@ -241,8 +242,8 @@ impl WasmSdk {
     ///
     /// Prepares proof context before broadcasting and waits for execution
     /// evidence as in `waitForResponse`. A merged batch returns a `BatchResult`
-    /// with its verified success receipt. `ExecutionNotProved` means the
-    /// authenticated snapshot alone cannot establish execution or failure.
+    /// with its verified success receipt. `ExecutionNotProved` leaves the
+    /// outcome unresolved even if the node reported a refusal.
     /// To wait for an authenticated snapshot, call `waitForAffectedState` on
     /// the submitted transition without broadcasting it again; the new wait
     /// may observe a later block.

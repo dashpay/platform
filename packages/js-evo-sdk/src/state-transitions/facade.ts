@@ -20,8 +20,8 @@ export class StateTransitionsFacade {
    * Verifies that this specific transition executed. For a merged batch,
    * a verified success receipt proves execution and the returned `BatchResult`
    * keeps the snapshot and receipt at their respective block heights.
-   * A snapshot alone yields `ExecutionNotProved`. Use `waitForAffectedState`
-   * when a snapshot is sufficient.
+   * A snapshot alone or a batch refusal without a verified receipt yields
+   * `ExecutionNotProved`. Use `waitForAffectedState` when a snapshot is sufficient.
    */
   async waitForResponse(
     stateTransition: wasm.StateTransition,

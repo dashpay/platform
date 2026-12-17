@@ -332,7 +332,8 @@ independently authenticates `blockHeight`, `code` and `gasUsed`. Execution is
 unresolved without it. For merged batches, `broadcastAndWait` and
 `waitForResponse` return a `BatchResult` when a verified receipt proves
 success (code zero). A snapshot alone yields `ExecutionNotProved` after the
-wait. Use `waitForAffectedState` to read the snapshot without resubmitting.
+wait. A refusal without a verified receipt also yields `ExecutionNotProved`.
+Use `waitForAffectedState` to read the snapshot without resubmitting.
 
 Both the local floor and a higher node reserve can produce a `BatchError`
 with kind `InsufficientBalance` and `required` and `found` credits. An app can

@@ -187,6 +187,8 @@ pub trait BroadcastStateTransition {
     /// transition executed. A merged batch snapshot requires a verified
     /// success receipt. Without one, the snapshot alone yields
     /// [`Error::ExecutionNotProved`], even after a successful broadcast.
+    /// A reported batch refusal also yields this error unless a verified
+    /// receipt confirms the nonzero code.
     /// For the transition families whose proofs can
     /// only authenticate the affected state (balance top-ups, credit
     /// transfers and withdrawals, address funds movements, shields,

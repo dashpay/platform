@@ -368,16 +368,26 @@ mod tests {
     fn should_keep_strict_batch_errors_typed() {
         let error = WasmSdkError::from(batch_wait(None).into_strict_batch_result().unwrap_err());
         assert_eq!(error.kind(), WasmSdkErrorKind::ExecutionNotProved);
-        let wait = VerifiedWait::Refusal {
+        let refusal = |receipt| VerifiedWait::Refusal {
             error: Box::new(StateTransitionBroadcastError {
                 cause: Some(BatchDocumentEraseError::new(1).into()),
                 code: 10431,
                 message: "node hint".into(),
             }),
             item_index: Some(1),
-            receipt: Some(receipt(10431)),
+            receipt,
         };
-        let error = WasmSdkError::from(wait.into_strict_batch_result().unwrap_err());
+        for evidence in [None, Some(receipt(0))] {
+            let error =
+                WasmSdkError::from(refusal(evidence).into_strict_batch_result().unwrap_err());
+            assert_eq!(error.kind(), WasmSdkErrorKind::ExecutionNotProved);
+            assert_eq!(error.code(), -1);
+        }
+        let error = WasmSdkError::from(
+            refusal(Some(receipt(10431)))
+                .into_strict_batch_result()
+                .unwrap_err(),
+        );
         assert_eq!(
             error.kind(),
             WasmSdkErrorKind::StateTransitionBroadcastError

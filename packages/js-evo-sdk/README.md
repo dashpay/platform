@@ -196,7 +196,8 @@ own block height. An absent receipt leaves execution unresolved.
 preserve both parts for merged batches. Strict `broadcastAndWait` and
 `waitForResponse` return the same `BatchResult` when a verified receipt proves
 success (code zero). A snapshot alone yields `ExecutionNotProved` after the
-wait. Check the original transition again without resubmitting it.
+wait. A refusal without a verified receipt also yields `ExecutionNotProved`.
+Check the original transition again without resubmitting it.
 
 A `BatchError` with kind `InsufficientBalance` gives `required` and `found` in
 credits. The local check covers the fee floor. The node may require a higher

@@ -63,11 +63,9 @@ pub enum Error {
     /// Invalid Proved Response error
     #[error("Invalid Proved Response error: {0}")]
     InvalidProvedResponse(String),
-    /// The proof authenticated only the state the transition affects (a
-    /// height-pinned snapshot), while the caller required evidence that this
-    /// specific transition executed. Use the `*_affected_state` wait APIs to
-    /// accept snapshot outcomes explicitly.
-    #[error("proof authenticates the transition's affected state only, not its execution: {0}")]
+    /// A snapshot alone or an unverified batch refusal leaves execution
+    /// unresolved. Check the original transition before resubmitting.
+    #[error("state transition execution was not proved: {0}")]
     ExecutionNotProved(String),
     /// A state transition may have been submitted but its outcome is unresolved.
     /// The cause is diagnostic, not permission to create a replacement operation.

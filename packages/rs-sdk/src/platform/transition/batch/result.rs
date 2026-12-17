@@ -162,7 +162,17 @@ impl VerifiedWait {
                 )),
                 _ => Ok((*outcome, metadata)),
             },
-            Self::Refusal { error, .. } => Err((*error).into()),
+            Self::Refusal { error, receipt, .. } => {
+                // A node can time out or fail to prove state after the batch executed.
+                if receipt.is_some_and(|r| r.proved_included_paid()) {
+                    Err((*error).into())
+                } else {
+                    Err(Error::ExecutionNotProved(format!(
+                        "the batch wait reported code {} without a verified receipt (unverified node hint: {})",
+                        error.code, error.message
+                    )))
+                }
+            }
         }
     }
 
