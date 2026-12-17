@@ -1,0 +1,315 @@
+use super::bundle::{authorize, validate};
+use super::intent::{BatchAttempt, BatchIntent};
+use super::item::Requirements;
+use super::{BatchBundleSigner, BatchError, BatchItem};
+use crate::internal_cache::IdentityContractPair;
+use crate::platform::transition::broadcast_request::checked_broadcast_request;
+use crate::platform::transition::put_settings::PutSettings;
+use crate::{Error, Sdk};
+use dpp::consensus::state::state_error::StateError;
+use dpp::consensus::ConsensusError;
+use dpp::fee::archive_fee::{archive_fee, ArchiveBytes};
+use dpp::fee::fee_result::FeeResult;
+use dpp::fee::Credits;
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use dpp::identity::{signer::Signer, IdentityPublicKey};
+use dpp::prelude::Identifier;
+use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
+use dpp::state_transition::split_form::{
+    DecodedStateTransition, RawStateTransition, SlotDeclaration, SplitStateTransition,
+    SplitStateTransitionV0, StateTransitionForm,
+};
+use dpp::version::PlatformVersion;
+use dpp::ProtocolError;
+use std::collections::BTreeMap;
+
+/// Builds one atomic transition. The caller supplies the owner's known balance
+/// and, if available, the verified witness limit for the intended height.
+/// A node may require a higher reserve than the local minimum.
+pub struct BatchBuilder<'a> {
+    owner: Identifier,
+    balance: Credits,
+    items: Vec<BatchItem<'a>>,
+    witness_limit: u64,
+    settings: PutSettings,
+}
+
+impl<'a> BatchBuilder<'a> {
+    pub fn new(owner: Identifier, balance: Credits) -> Self {
+        Self {
+            owner,
+            balance,
+            items: vec![],
+            witness_limit: 0,
+            settings: PutSettings::default(),
+        }
+    }
+
+    pub fn with_item(mut self, item: BatchItem<'a>) -> Self {
+        self.items.push(item);
+        self
+    }
+
+    pub fn with_settings(mut self, settings: PutSettings) -> Self {
+        self.settings = settings;
+        self
+    }
+
+    pub fn with_verified_max_witness_bytes(mut self, bytes: u64) -> Self {
+        self.witness_limit = bytes;
+        self
+    }
+
+    pub async fn build<'s, S: Signer<IdentityPublicKey>>(
+        self,
+        sdk: &'s Sdk,
+        key: &IdentityPublicKey,
+        signer: &S,
+        bundle: Option<&dyn BatchBundleSigner>,
+    ) -> Result<BatchIntent<'s>, BatchError> {
+        self.build_at(sdk, key, signer, bundle, sdk.version()).await
+    }
+
+    pub(super) async fn build_at<'s, S: Signer<IdentityPublicKey>>(
+        self,
+        sdk: &'s Sdk,
+        key: &IdentityPublicKey,
+        signer: &S,
+        bundle: Option<&dyn BatchBundleSigner>,
+        platform_version: &'s PlatformVersion,
+    ) -> Result<BatchIntent<'s>, BatchError> {
+        let form = if self.witness_limit > 0
+            && platform_version
+                .dpp
+                .state_transition_serialization_versions
+                .split_form
+                .is_some()
+        {
+            StateTransitionForm::Split
+        } else {
+            StateTransitionForm::Legacy
+        };
+        let mut requirements = Requirements::new();
+        let transitions = self
+            .items
+            .into_iter()
+            .map(|item| item.prepare(self.owner, &mut requirements, platform_version))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut batch = BatchTransitionV1 {
+            transitions,
+            owner_id: self.owner,
+            signature_public_key_id: key.id(),
+            user_fee_increase: self.settings.user_fee_increase.unwrap_or_default(),
+            signature: Default::default(),
+        };
+        let Some(first) = batch.transitions.first() else {
+            return Err(Error::InvalidRequest("a batch requires at least one item".into()).into());
+        };
+        BatchTransition::V1(batch.clone())
+            .validate_batch_count_v1(platform_version)
+            .map_err(|e| BatchError::refusal(e.into(), None, None))?;
+        let first_contract = first.borrow_as_ref().data_contract_id();
+        let mut positions = BTreeMap::<Identifier, Vec<usize>>::new();
+        for (index, item) in batch.transitions.iter().enumerate() {
+            positions
+                .entry(item.borrow_as_ref().data_contract_id())
+                .or_default()
+                .push(index);
+        }
+        let mut ranges = BTreeMap::new();
+        let mut wrong_nonce = false;
+        for (contract_id, indices) in positions {
+            let pair = IdentityContractPair {
+                identity_id: self.owner,
+                contract_id,
+            };
+            let range = sdk
+                .nonce_cache
+                .reserve_range(sdk, pair, indices.len())
+                .await?;
+            for (index, nonce) in indices.into_iter().zip(range.nonces.clone()) {
+                let item = &mut batch.transitions[index];
+                if item.borrow_as_ref().identity_contract_nonce() == 0 {
+                    item.set_identity_contract_nonce(nonce);
+                } else {
+                    wrong_nonce |= item.borrow_as_ref().identity_contract_nonce() != nonce;
+                }
+            }
+            ranges.insert(contract_id, range);
+        }
+        let plan = SigningPlan {
+            batch,
+            key: key.clone(),
+            balance: self.balance,
+            requirements,
+            witness_limit: self.witness_limit,
+            platform_version,
+        };
+        if wrong_nonce {
+            validate(&mut plan.batch.clone(), form, true, platform_version)?;
+            return Err(
+                Error::InvalidRequest("item nonce differs from the reserved range".into()).into(),
+            );
+        }
+        let attempt = plan.sign(form, signer, bundle).await?;
+        for range in ranges.values_mut() {
+            range.expose();
+        }
+        Ok(BatchIntent::new(
+            sdk,
+            plan,
+            attempt,
+            ranges,
+            first_contract,
+            self.settings,
+        ))
+    }
+}
+
+pub(super) struct SigningPlan<'a> {
+    pub(super) batch: BatchTransitionV1,
+    key: IdentityPublicKey,
+    balance: Credits,
+    requirements: Requirements,
+    witness_limit: u64,
+    platform_version: &'a PlatformVersion,
+}
+
+impl SigningPlan<'_> {
+    fn check_balance(
+        &self,
+        batch: &BatchTransitionV1,
+        form: StateTransitionForm,
+        bundle: Option<usize>,
+    ) -> Result<(), BatchError> {
+        let version = self.platform_version;
+        let mut charge = FeeResult::new_from_processing_fee(0);
+        if form == StateTransitionForm::Split {
+            // The length depends only on the key scheme and number of actions.
+            // No proof or signature bytes are needed to price a declaration.
+            let mut slots = vec![SlotDeclaration::IdentityKey {
+                signing_key_id: self.key.id(),
+            }];
+            if bundle.is_some() {
+                slots.push(SlotDeclaration::ShieldedBundle {
+                    bundle_index: 0,
+                    proof_hash: [0; 32],
+                });
+            }
+            let declared_witness_bytes = SplitStateTransitionV0 {
+                transition: batch.clone().into(),
+                slots,
+                signed_part: vec![],
+                witness_present: false,
+            }
+            .declared_witness_bytes(version)?
+            .total(Some(self.key.key_type()))?;
+            if declared_witness_bytes > self.witness_limit {
+                return Err(Error::InvalidRequest(
+                    "batch exceeds the verified block witness limit".into(),
+                )
+                .into());
+            }
+            charge = FeeResult::new_from_processing_fee(archive_fee(
+                ArchiveBytes {
+                    tx_bytes: 0,
+                    declared_witness_bytes,
+                },
+                version,
+            )?);
+            charge.apply_user_fee_increase(batch.user_fee_increase);
+        }
+        let transition = BatchTransition::V1(batch.clone());
+        let result = if batch.transitions.len() == 1 && transition.requests_gas_sponsorship() {
+            transition.validate_estimated_principal_with_shielded_compute(0, version)?
+        } else {
+            transition.validate_estimated_fee_with_shielded_compute(0, version)?
+        };
+        let floor = match result.errors.into_iter().next() {
+            None => 0,
+            Some(ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(e))) => {
+                e.required_balance
+            }
+            Some(error) => return Err(BatchError::refusal(error, None, None)),
+        };
+        let required = floor
+            .checked_add(charge.checked_total_fee()?)
+            .ok_or(ProtocolError::Overflow("batch minimum fee overflow"))?;
+        if self.balance < required {
+            return Err(BatchError::InsufficientBalance {
+                required,
+                found: self.balance,
+            });
+        }
+        Ok(())
+    }
+
+    pub(super) async fn sign<S: Signer<IdentityPublicKey>>(
+        &self,
+        form: StateTransitionForm,
+        signer: &S,
+        bundle: Option<&dyn BatchBundleSigner>,
+    ) -> Result<BatchAttempt, BatchError> {
+        let version = self.platform_version;
+        let mut batch = self.batch.clone();
+        validate(&mut batch, form, true, version)?;
+        let index = batch
+            .transitions
+            .iter()
+            .position(|item| item.shielded_actions().is_some());
+        self.check_balance(&batch, form, index)?;
+        if let Some(index) = index {
+            let signer = bundle.ok_or_else(|| {
+                Error::InvalidRequest("a shielded item needs a bundle signer".into())
+            })?;
+            authorize(&mut batch, form, signer, index, version)?;
+            validate(&mut batch, form, false, version)?;
+        }
+        let requirement = |id, name| {
+            self.requirements.get(&(id, name)).copied().ok_or_else(|| {
+                ProtocolError::CorruptedCodeExecution("missing document security level".into())
+            })
+        };
+        let (transition, raw) = match form {
+            StateTransitionForm::Legacy => {
+                let transition = BatchTransition::new_from_transitions(
+                    batch.transitions,
+                    batch.owner_id,
+                    batch.user_fee_increase,
+                    signer,
+                    &self.key,
+                    Some(requirement),
+                    version,
+                )
+                .await?;
+                let request = checked_broadcast_request(&transition, version)?;
+                (
+                    transition,
+                    RawStateTransition {
+                        transaction: request.state_transition,
+                        witness: None,
+                    },
+                )
+            }
+            StateTransitionForm::Split => {
+                let raw = BatchTransition::new_from_transitions_split(
+                    batch.transitions,
+                    batch.owner_id,
+                    batch.user_fee_increase,
+                    signer,
+                    &self.key,
+                    Some(requirement),
+                    version,
+                )
+                .await?;
+                let DecodedStateTransition::Split(SplitStateTransition::V0(joined)) =
+                    raw.decode(Some(self.key.key_type()), version)?
+                else {
+                    return Err(Error::InvalidRequest("expected a split batch".into()).into());
+                };
+                (joined.transition, raw)
+            }
+        };
+        Ok(BatchAttempt { transition, raw })
+    }
+}
