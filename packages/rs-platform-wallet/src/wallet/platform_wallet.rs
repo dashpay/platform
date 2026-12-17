@@ -12,7 +12,7 @@ mod spending;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::ops::{Deref, DerefMut};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use dashcore::{OutPoint, Txid};
 use dpp::prelude::CoreBlockHeight;
@@ -32,7 +32,7 @@ use super::asset_lock::tracked::TrackedAssetLock;
 use super::core::{CoreWallet, WalletBalance, WalletGeneration};
 use super::identity::network::{
     identity_create_size_for_inputs, identity_funding_fee_for_inputs,
-    refuse_keys_the_network_refuses_now, stored_input_key_refusal, top_up_fee_for_inputs,
+    refuse_keys_the_network_refuses_now, stored_input_key_refusal, top_up_fee_for_selection,
     top_up_size_for_inputs, IdentityFundingInputs, NoStoredKeyAddressSigner, TopUpScope,
 };
 #[cfg(feature = "shielded")]
@@ -622,7 +622,8 @@ impl PlatformWallet {
     /// The inputs give the identity exactly `amount`, and the first of them (the lowest
     /// address, which pays the fee under `[DeductFromInput(0)]`) keeps `fee_reserve` credits
     /// to pay it from, and never less than the fee the network's protocol version requires it
-    /// to afford, raised by the fee increase of `settings`. The caller names the reserve:
+    /// to afford, raised by the fee increase of `settings`, and the archive fee of the
+    /// top-up's bytes on top, which the reserve named does not count. The caller names the reserve:
     /// Drive charges what it meters, storage included, and nothing on the client estimates
     /// that for a top-up yet (platform#3040), so `None` is refused before anything is asked
     /// of the network or the signer. A reserve below the metered fee leaves a top-up that
@@ -676,24 +677,21 @@ impl PlatformWallet {
             .top_up_identity_with(
                 identity_id,
                 async {
-                    // The fees are worked out at the SDK's version when the selection first
-                    // asks for one: after the candidates were looked up, which brings an SDK
-                    // that tracks the network up to the network's version.
-                    let fees = OnceLock::new();
                     let inputs = self
                         .platform()
                         .auto_select_identity_funding_inputs(
                             account_index,
                             amount,
                             &BTreeMap::new(),
-                            |input_count| {
-                                fees.get_or_init(|| {
-                                    top_up_fee_for_inputs(
-                                        fee_reserve,
-                                        user_fee_increase,
-                                        self.sdk().version(),
-                                    )
-                                })(input_count)
+                            |candidates, p2pqkh_key_types| {
+                                top_up_fee_for_selection(
+                                    *identity_id,
+                                    fee_reserve,
+                                    user_fee_increase,
+                                    candidates,
+                                    p2pqkh_key_types,
+                                    self.sdk().version(),
+                                )
                             },
                             top_up_size_for_inputs(*identity_id, user_fee_increase, || {
                                 self.sdk().version()
@@ -898,7 +896,11 @@ impl PlatformWallet {
                         account_index,
                         total,
                         &excluded,
-                        fee_for_inputs,
+                        |_, _| {
+                            Ok(|inputs: &Vec<(PlatformAddress, Credits)>| {
+                                fee_for_inputs(inputs.len())
+                            })
+                        },
                         create_size,
                         input_address_signer,
                     )

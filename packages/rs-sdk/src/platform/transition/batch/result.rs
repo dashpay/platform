@@ -21,6 +21,13 @@ pub struct VerifiedTransactionReceipt {
     pub gas_used: i64,
 }
 
+impl VerifiedTransactionReceipt {
+    /// Whether the verified inclusion proves a paid refusal.
+    pub fn proved_included_paid(&self) -> bool {
+        self.code != 0
+    }
+}
+
 impl From<drive_proof_verifier::VerifiedTransactionReceipt> for VerifiedTransactionReceipt {
     fn from(value: drive_proof_verifier::VerifiedTransactionReceipt) -> Self {
         Self {
@@ -53,7 +60,8 @@ pub struct BatchRefusal {
 
 impl BatchRefusal {
     pub fn proved_included_paid(&self) -> bool {
-        self.receipt.is_some_and(|receipt| receipt.code != 0)
+        self.receipt
+            .is_some_and(|receipt| receipt.proved_included_paid())
     }
 }
 

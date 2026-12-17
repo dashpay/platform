@@ -259,4 +259,236 @@ final class P2pqkhAddressWalletTests: XCTestCase {
         }
         Wallet.withP2pqkhHashes([]) { XCTAssertEqual($0.count, 0) }
     }
+
+    // MARK: - Spending
+
+    private typealias Credit = PlatformAddressDestinationCredit
+
+    /// A Core address of the mock SDK's network, mainnet.
+    private let coreAddress = "XoJA8qE3N2Y3jMLEtZ3vcN42qseZ8LvFf5"
+
+    private let p2pkh = PlatformAddressDestination(
+        storageBytes: Data([0x00] + [UInt8](repeating: 0x11, count: 20)))
+    private let p2pqkh = PlatformAddressDestination(
+        storageBytes: Data([0x02] + [UInt8](repeating: 0x22, count: 32)))
+
+    private func signer() throws -> KeychainSigner {
+        KeychainSigner(modelContainer: try DashModelContainer.createInMemory(), network: .mainnet)
+    }
+
+    /// Every call that spends. The first two name `input`; in the others Rust
+    /// chooses.
+    private func spends(
+        _ wallet: Wallet, from input: PlatformAddressDestination, signer: KeychainSigner,
+        storage: CountingWalletStorage
+    ) -> [() async throws -> [Wallet.UpdatedBalance]] {
+        let inputs = [Credit(destination: input, credits: 600_000)]
+        let outputs = [Credit(destination: p2pqkh, credits: 600_000)]
+        let core = coreAddress
+        return [
+            {
+                try await wallet.transferWithP2pqkh(
+                    accountIndex: 0, inputs: inputs, destinations: outputs, signer: signer,
+                    storage: storage)
+            },
+            {
+                try await wallet.withdrawWithP2pqkh(
+                    accountIndex: 0, coreAddress: core, inputs: inputs, coreFeePerByte: 1,
+                    signer: signer, storage: storage)
+            },
+            {
+                try await wallet.transferWithP2pqkh(
+                    accountIndex: 0, destinations: outputs, signer: signer, storage: storage)
+            },
+            {
+                try await wallet.withdrawWithP2pqkh(
+                    accountIndex: 0, coreAddress: core, coreFeePerByte: 1, signer: signer,
+                    storage: storage)
+            },
+            {
+                try await wallet.withdrawWithP2pqkh(
+                    accountIndex: 0, coreAddress: core, amountCredits: 600_000, coreFeePerByte: 1,
+                    signer: signer, storage: storage)
+            },
+        ]
+    }
+
+    /// The bytes of an address as the mock network's refusal prints the
+    /// request naming it.
+    private func printed(_ address: PlatformAddressDestination) -> String {
+        "\([UInt8](address.storageBytes))"
+    }
+
+    /// The mock network answers nothing, so each call fails on its first
+    /// request. That request names the addresses Rust was handed or chose, and
+    /// by then the mnemonic was read or left alone.
+    func testShouldReadTheMnemonicOnlyToSpendFromAnAddressTheWalletHolds() async throws {
+        try await withWallet { wallet, mnemonic in
+            let signer = try self.signer()
+            let held = try XCTUnwrap(wallet.p2pqkhAddresses().last).address.destination
+            let asksFor: (PlatformAddressDestination) -> (PlatformWalletError) -> Bool = { address in
+                { $0.errorDescription?.contains(self.printed(address)) == true }
+            }
+
+            // Named by the caller, or among those Rust chooses from.
+            for source in [held, self.p2pkh] {
+                let storage = CountingWalletStorage(mnemonic: mnemonic)
+                let calls = self.spends(wallet, from: source, signer: signer, storage: storage)
+                for (index, spend) in calls.enumerated() {
+                    let before = storage.requests
+                    let named = index < 2
+                    await self.assertThrows(spend, asksFor(named ? source : held))
+                    XCTAssertEqual(
+                        storage.requests - before, named && source == self.p2pkh ? 0 : 1, "\(index)")
+                }
+            }
+
+            // An address of another wallet: refused, and nothing is read.
+            let storage = CountingWalletStorage(mnemonic: mnemonic)
+            for spend in self.spends(wallet, from: self.p2pqkh, signer: signer, storage: storage).prefix(2) {
+                await self.assertThrows(spend, { !asksFor(self.p2pqkh)($0) })
+            }
+            XCTAssertEqual(storage.requests, 0)
+
+            // The preflights count the held addresses, and have no mnemonic to read.
+            await self.assertThrows(
+                {
+                    try await wallet.preflightWithdrawalWithP2pqkh(
+                        accountIndex: 0, coreFeePerByte: 1, signer: signer)
+                }, asksFor(held))
+            await self.assertThrows(
+                {
+                    try await wallet.preflightWithdrawalWithP2pqkh(
+                        accountIndex: 0, amountCredits: 600_000, coreFeePerByte: 1, signer: signer)
+                }, asksFor(held))
+        }
+    }
+
+    func testShouldSpendNothingWithoutTheWalletsOwnMnemonic() async throws {
+        try await withWallet { wallet, _ in
+            let signer = try self.signer()
+            let held = try XCTUnwrap(wallet.p2pqkhAddresses().first).address.destination
+            let another = try Mnemonic.generate(wordCount: 12)
+            for mnemonic in [nil, another] {
+                let storage = CountingWalletStorage(mnemonic: mnemonic)
+                for spend in self.spends(wallet, from: held, signer: signer, storage: storage) {
+                    await self.assertThrows(
+                        spend, { $0.errorDescription?.contains("GetAddressesInfosRequest") == false })
+                }
+                XCTAssertEqual(storage.requests, 5)
+            }
+        }
+    }
+
+    func testShouldRefuseACoreAddressBeforeReadingTheMnemonic() async throws {
+        try await withWallet { wallet, mnemonic in
+            let signer = try self.signer()
+            let storage = CountingWalletStorage(mnemonic: mnemonic)
+            let held = try XCTUnwrap(wallet.p2pqkhAddresses().first).address.destination
+            let invalid: (PlatformWalletError) -> Bool = {
+                if case .invalidParameter = $0 { return true }
+                return false
+            }
+            let wrongNetwork: (PlatformWalletError) -> Bool = {
+                if case .invalidNetwork = $0 { return true }
+                return false
+            }
+            for (core, expected) in [
+                (" ", invalid), (self.coreAddress + "\0x", invalid),
+                ("yRd4FhXfVGHXpsuZXPNkMrfD9GVj46pnjt", wrongNetwork),
+            ] {
+                await self.assertThrows(
+                    {
+                        try await wallet.withdrawWithP2pqkh(
+                            accountIndex: 0, coreAddress: core, coreFeePerByte: 1, signer: signer,
+                            storage: storage)
+                    }, expected)
+                await self.assertThrows(
+                    {
+                        try await wallet.withdrawWithP2pqkh(
+                            accountIndex: 0, coreAddress: core,
+                            inputs: [Credit(destination: held, credits: 600_000)], coreFeePerByte: 1,
+                            signer: signer, storage: storage)
+                    }, expected)
+                await self.assertThrows(
+                    {
+                        try await wallet.withdrawWithP2pqkh(
+                            accountIndex: 0, coreAddress: core, amountCredits: 600_000,
+                            coreFeePerByte: 1, signer: signer, storage: storage)
+                    }, expected)
+            }
+            XCTAssertEqual(storage.requests, 0)
+        }
+    }
+
+    func testShouldFailEverySpendingCallOnAHandleRustDoesNotKnow() async throws {
+        let wallet = Wallet(handle: NULL_HANDLE)
+        let storage = CountingWalletStorage(mnemonic: nil)
+        let signer = try signer()
+        let notFound: (PlatformWalletError) -> Bool = {
+            if case .notFound = $0 { return true }
+            return false
+        }
+        for spend in spends(wallet, from: p2pqkh, signer: signer, storage: storage) {
+            await assertThrows(spend, notFound)
+        }
+        await assertThrows(
+            {
+                try await wallet.preflightWithdrawalWithP2pqkh(
+                    accountIndex: 0, coreFeePerByte: 1, signer: signer)
+            }, notFound)
+        await assertThrows(
+            {
+                try await wallet.preflightWithdrawalWithP2pqkh(
+                    accountIndex: 0, amountCredits: 1, coreFeePerByte: 1, signer: signer)
+            }, notFound)
+        XCTAssertEqual(storage.requests, 0)
+    }
+
+    /// An empty list must not become "take from any address".
+    func testShouldLeaveTheInputsToRustOnlyWhenNoneAreGiven() {
+        Wallet.withInputRows(nil) { type, rows in
+            XCTAssertEqual(type, INPUT_SELECTION_TYPE_AUTO)
+            XCTAssertEqual(rows.count, 0)
+        }
+        Wallet.withInputRows([]) { type, rows in
+            XCTAssertEqual(type, INPUT_SELECTION_TYPE_EXPLICIT)
+            XCTAssertEqual(rows.count, 0)
+        }
+        let inputs = [Credit(destination: p2pqkh, credits: 7), Credit(destination: p2pkh, credits: 8)]
+        Wallet.withInputRows(inputs) { type, rows in
+            XCTAssertEqual(type, INPUT_SELECTION_TYPE_EXPLICIT)
+            XCTAssertEqual(
+                rows.map { Data(bytes: $0.destination.bytes, count: Int($0.destination.len)) },
+                inputs.map(\.destination.storageBytes))
+            XCTAssertEqual(rows.map(\.credits), [7, 8])
+        }
+    }
+
+    func testShouldCopyAPreflightAndKeepAnUnknownLimitApartFromZero() {
+        let full = Wallet.WithdrawalPreflight(
+            WithdrawalPreflightFFI(can_withdraw: true, net_withdrawable: 9, estimated_fee: 2),
+            message: "not a reason")
+        XCTAssertTrue(full.canWithdraw)
+        XCTAssertEqual([full.netWithdrawable, full.estimatedFee], [9, 2])
+        XCTAssertNil(full.reason)
+        XCTAssertNil(full.inputCount)
+
+        var row = WithdrawalAmountPreflightFFI(
+            can_withdraw: true, amount: 5, estimated_fee: 2, input_count: 3, min_withdrawable: 4,
+            max_withdrawable: 6)
+        let amount = Wallet.WithdrawalPreflight(row, message: nil)
+        XCTAssertEqual([amount.netWithdrawable, amount.estimatedFee], [5, 2])
+        XCTAssertEqual(amount.inputCount, 3)
+        XCTAssertEqual([amount.minWithdrawable, amount.maxWithdrawable], [4, 6])
+
+        row.can_withdraw = false
+        row.min_withdrawable = 0
+        row.max_withdrawable = 0
+        let refused = Wallet.WithdrawalPreflight(row, message: "too little")
+        XCTAssertFalse(refused.canWithdraw)
+        XCTAssertEqual(refused.reason, "too little")
+        XCTAssertNil(refused.minWithdrawable)
+        XCTAssertNil(refused.maxWithdrawable)
+    }
 }
