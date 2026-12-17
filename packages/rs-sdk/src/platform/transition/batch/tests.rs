@@ -1643,3 +1643,160 @@ async fn should_resolve_an_included_split_attempt_by_hash() {
     assert_eq!(intent.resolve_by_hash().await.unwrap().unwrap().code, 0);
     assert_eq!(intent.resolution().unwrap().0, id);
 }
+
+#[tokio::test]
+async fn should_send_no_fallback_the_caller_could_not_keep() {
+    let original = sdk(0).await;
+    let network = sdk(0).await;
+    let version = version();
+    let (key, signer) = signer();
+    let legacy = two(u64::MAX)
+        .build_at(&original, &key, &signer, None, &version)
+        .await
+        .unwrap();
+    let expected = legacy.attempts()[0]
+        .transition()
+        .broadcast_request_for_state_transition()
+        .unwrap();
+    network
+        .mock_dapi()
+        .lock()
+        .await
+        .expect(
+            &expected,
+            &Ok(response(BroadcastStateTransitionResponse {})),
+        )
+        .unwrap();
+    let mut intent = two(u64::MAX)
+        .with_verified_max_witness_bytes(1024)
+        .build_at(&network, &key, &signer, None, &version)
+        .await
+        .unwrap();
+    let relay = Forbidden(AtomicUsize::new(0));
+
+    // The hook cannot keep the fallback: it is signed, but never sent.
+    let error = intent
+        .submit_with_before_fallback_send(&signer, None, Some(&relay), |attempt| {
+            assert_eq!(attempt.raw().form(), StateTransitionForm::Legacy);
+            async { Err(BatchError::from(Error::Generic("not kept".into()))) }
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(error, BatchError::Sdk(e) if matches!(*e, Error::Generic(_))));
+    assert_eq!(intent.attempts().len(), 2);
+    assert_eq!(intent.attempts()[1].raw(), legacy.attempts()[0].raw());
+    assert_eq!(network.mock_dapi().lock().await.request_count(&expected), 0);
+
+    // A fallback kept by the hook is sent only after the hook returned.
+    let expected_ = expected.clone();
+    let fresh = sdk(0).await;
+    fresh
+        .mock_dapi()
+        .lock()
+        .await
+        .expect(
+            &expected,
+            &Ok(response(BroadcastStateTransitionResponse {})),
+        )
+        .unwrap();
+    let mut kept = two(u64::MAX)
+        .with_verified_max_witness_bytes(1024)
+        .build_at(&fresh, &key, &signer, None, &version)
+        .await
+        .unwrap();
+    let watcher = fresh.clone();
+    let sent_before_hook_returned = std::sync::Arc::new(Mutex::new(None));
+    let seen = sent_before_hook_returned.clone();
+    let relay = Forbidden(AtomicUsize::new(0));
+    kept.submit_with_before_fallback_send(&signer, None, Some(&relay), |_| async move {
+        let sent = watcher.mock_dapi().lock().await.request_count(&expected_);
+        *seen.lock().unwrap() = Some(sent);
+        Ok(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(*sent_before_hook_returned.lock().unwrap(), Some(0));
+    assert_eq!(fresh.mock_dapi().lock().await.request_count(&expected), 1);
+}
+
+#[test]
+fn should_leave_the_public_note_off_a_group_co_sign() {
+    use super::resolve::token_transition;
+    use dpp::state_transition::batch_transition::TokenMintTransition;
+    let mint = |group| BatchItemRequest::TokenMint {
+        contract_id: CONTRACT,
+        token_position: 0,
+        amount: 5,
+        recipient_id: Some(OWNER),
+        public_note: Some("for the team".into()),
+        group,
+    };
+    let note = |group| match token_transition(mint(group)).unwrap() {
+        TokenTransition::Mint(TokenMintTransition::V0(mint)) => mint.public_note,
+        other => panic!("{other:?}"),
+    };
+    let co_sign = TokenGroupRequest {
+        position: 0,
+        proposer: false,
+        action_id: Some(OTHER),
+    };
+    assert_eq!(note(Some(co_sign)), None);
+    assert_eq!(
+        note(Some(TokenGroupRequest {
+            proposer: true,
+            action_id: None,
+            ..co_sign
+        })),
+        Some("for the team".to_string())
+    );
+    assert_eq!(note(None), Some("for the team".to_string()));
+    // The co-sign still names the action it confirms.
+    let co_signed = token_transition(mint(Some(co_sign))).unwrap();
+    let group = co_signed.base().using_group_info().unwrap();
+    assert_eq!((group.action_id, group.action_is_proposer), (OTHER, false));
+}
+
+#[tokio::test]
+async fn should_refuse_a_batch_above_the_active_limit_before_reading_anything() {
+    // No answer is mocked: a read would fail with another error.
+    let sdk = SdkBuilder::new_mock()
+        .with_version(PlatformVersion::latest())
+        .build()
+        .unwrap();
+    let token = |amount| BatchItemRequest::TokenBurn {
+        contract_id: CONTRACT,
+        token_position: 0,
+        amount,
+        public_note: None,
+        group: None,
+    };
+    let error = ResolvedBatch::resolve(&sdk, OWNER, vec![token(1), token(2)])
+        .await
+        .unwrap_err();
+    // The refusal the builder's count check gives, before any read.
+    let BatchError::Refused(refusal) = error else {
+        panic!("{error:?}")
+    };
+    assert!(matches!(
+        refusal.error,
+        ConsensusError::BasicError(
+            dpp::consensus::basic::BasicError::MaxDocumentsTransitionsExceededError(_)
+        )
+    ));
+    assert_eq!(
+        sdk.clone()
+            .mock()
+            .request_count(&dapi_grpc::platform::v0::GetDataContractRequest {
+                version: Some(
+                    dapi_grpc::platform::v0::get_data_contract_request::Version::V0(
+                        dapi_grpc::platform::v0::get_data_contract_request::GetDataContractRequestV0 {
+                            id: CONTRACT.to_vec(),
+                            prove: true,
+                        }
+                    )
+                ),
+            })
+            .await,
+        0
+    );
+}
