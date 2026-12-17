@@ -704,7 +704,10 @@ impl TransitionSubmission<'_> {
         sdk: &Sdk,
         settings: Option<PutSettings>,
     ) -> Result<(StateTransitionProofOutcome, ResponseMetadata), Error> {
-        let v1 = use_batch_wait_v1(self.transition, sdk.version());
+        // Legacy waits drop the receipt, so only multi-item batches on versions
+        // with merged-proof support need version 1; single-item callers keep version 0.
+        let v1 = use_batch_wait_v1(self.transition, sdk.version())
+            && Drive::state_transition_may_have_merged_proof(self.transition);
         match self.wait_verified(sdk, settings, v1).await? {
             VerifiedWait::State {
                 outcome, metadata, ..
