@@ -16,7 +16,7 @@
 //! same block that touched the same keys is part of it.
 
 use super::{
-    proof_query_platform_version, verify_state_transition_proof_outcome,
+    proof_block_info, proof_query_platform_version, verify_state_transition_proof_outcome,
     verify_wait_transaction_receipt, with_contract_lookup,
 };
 use crate::error::MapGroveDbError;
@@ -26,7 +26,6 @@ use dapi_grpc::platform::v0::wait_for_state_transition_result_response::Version;
 use dapi_grpc::platform::v0::{
     BroadcastStateTransitionRequest, Proof, ResponseMetadata, WaitForStateTransitionResultResponse,
 };
-use dpp::block::block_info::BlockInfo;
 use dpp::fee::Credits;
 use dpp::serialization::PlatformDeserializableUntrusted;
 use dpp::state_transition::proof_result::{
@@ -45,8 +44,10 @@ pub struct StateBeforeBlock {
     /// not exist yet is `None`, and `VerifiedBatchFinalState` for a batch of one document or
     /// token item, each of its keys a value or absent.
     pub state: StateTransitionProofResult,
-    /// The credit balance of the transition's owner in that block, when the proof holds it:
-    /// for a batch, `None` when its owner had no balance yet.
+    /// The credit balance of a batch's owner in that block: `None` when the owner had no
+    /// balance yet. It is set for a batch only. For a credit transfer, a top-up and a credit
+    /// withdrawal it is always `None`, and says nothing of a balance: the balances those
+    /// move are in `state`.
     pub owner_balance: Option<Credits>,
     /// The block the state is of: the one right before the block the response's own proof is
     /// of, on the same chain. The quorum signature covers its height, time, protocol version,
@@ -249,12 +250,7 @@ fn verify_state_before_block(
 
     // The block that executed the transition, as the reader of the response's own proof is
     // given it
-    let block_info = BlockInfo {
-        time_ms: block_metadata.time_ms,
-        height: block_metadata.height,
-        core_height: block_metadata.core_chain_locked_height,
-        epoch: Default::default(),
-    };
+    let block_info = proof_block_info(block_metadata);
 
     let read = with_contract_lookup(provider, platform_version, |contracts_provider_fn| {
         Drive::verify_state_transition_prior_state_with_proof(

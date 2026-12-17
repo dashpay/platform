@@ -15,6 +15,8 @@ use dpp::state_transition::proof_result::{
 };
 use dpp::state_transition::{StateTransition, StateTransitionOwned};
 use dpp::version::PlatformVersion;
+use grovedb::Error as GroveError;
+use grovedb_query::error::Error as QueryError;
 
 #[cfg(all(test, feature = "full"))]
 mod tests;
@@ -41,17 +43,11 @@ impl Drive {
     ) -> Result<Option<(RootHash, StateTransitionProofOutcome)>, Error> {
         let StateTransition::Batch(batch) = state_transition else {
             // The three kinds generation 0 reads, as it reads them
-            return Ok(Self::verify_state_transition_prior_state_with_proof_v0(
+            return Self::verify_credit_move_prior_state_with_proof(
                 state_transition,
                 proof,
                 platform_version,
-            )?
-            .map(|(root_hash, state)| {
-                (
-                    root_hash,
-                    StateTransitionProofOutcome::affected_state(state),
-                )
-            }));
+            );
         };
         Self::verify_batch_prior_state_with_proof_v1(
             batch,
@@ -109,15 +105,24 @@ impl Drive {
         );
         let plan = match plan {
             Ok(plan) => plan,
-            // The caller can act on a contract it does not know
-            Err(
-                error @ Error::Proof(
-                    ProofError::UnknownContract(_) | ProofError::ErrorRetrievingContract(_),
-                ),
-            ) => return Err(error),
-            // Keys that cannot be listed, as the revisions of a document type that keeps
-            // history, or a batch the prover refuses: nothing of the proof was read
-            Err(_) => return Ok(None),
+            // A batch the prover refuses to prove, as a replace on a document type that stores
+            // no documents: no node made a proof of it, and nothing of this one is read
+            Err(Error::Proof(ProofError::InvalidTransition(_))) => return Ok(None),
+            // Keys that cannot be listed, or more of them than a proof may name: the state
+            // before them is not read
+            Err(Error::GroveDB(error))
+                if matches!(
+                    error.as_ref(),
+                    GroveError::QueryError(
+                        QueryError::NotSupported(_) | QueryError::RequestAmountExceeded(_)
+                    )
+                ) =>
+            {
+                return Ok(None)
+            }
+            // Anything else is the caller's to act on: a contract it does not know, or a
+            // generation of the producer's that this build does not know
+            Err(error) => return Err(error),
         };
         require_supported_grovedb_proof_envelope(proof, "prior state proof")?;
 

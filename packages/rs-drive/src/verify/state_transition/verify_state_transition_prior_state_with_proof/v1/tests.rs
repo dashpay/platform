@@ -3,6 +3,7 @@
 
 use crate::drive::tokens::paths::token_balances_path_vec;
 use crate::drive::Drive;
+use crate::error::drive::DriveError;
 use crate::error::proof::ProofError;
 use crate::error::Error;
 use crate::verify::state_transition::verify_state_transition_was_executed_with_proof::multi_item_tests::{
@@ -17,7 +18,12 @@ use dpp::prelude::Identifier;
 use dpp::state_transition::batch_transition::batched_transition::{
     BatchedTransition, DocumentTransition,
 };
+use dpp::state_transition::batch_transition::document_base_transition::v0::DocumentBaseTransitionV0;
+use dpp::state_transition::batch_transition::document_base_transition::DocumentBaseTransition;
 use dpp::state_transition::batch_transition::document_create_transition::DocumentFromCreateTransition;
+use dpp::state_transition::batch_transition::document_replace_transition::{
+    DocumentReplaceTransition, DocumentReplaceTransitionV0,
+};
 use dpp::state_transition::batch_transition::{
     BatchTransition, BatchTransitionV0, BatchTransitionV1,
 };
@@ -287,6 +293,70 @@ fn should_read_one_proof_of_an_empty_document_type_as_the_absence_of_any_of_its_
         panic!("expected the keys of a batch");
     };
     assert_eq!(state.items[0].cells[0].state, CellState::Absent);
+}
+
+#[test]
+fn should_refuse_a_batch_whose_keys_the_producer_builds_in_a_way_this_build_does_not_know() {
+    let fixture = Fixture::new();
+    let state_transition = batch(vec![fixture.item("doc", 12)]);
+    let proof = fixture.proof(&state_transition);
+    // A producer that builds a document's query with a generation this build has not
+    let mut producer = fixture.version.clone();
+    producer
+        .drive
+        .methods
+        .document
+        .query
+        .single_document_path_query = 255;
+
+    let error = Drive::verify_state_transition_prior_state_with_proof(
+        &state_transition,
+        &BlockInfo::default(),
+        &proof,
+        &|id| Ok((*id == fixture.contract.id()).then(|| fixture.contract.clone())),
+        &producer,
+        &fixture.version,
+    )
+    .expect_err("an unknown generation is not the same as a batch that is not read");
+
+    assert!(
+        matches!(
+            error,
+            Error::Drive(DriveError::UnknownVersionMismatch { received: 255, .. })
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn should_not_read_a_batch_the_prover_refuses_to_prove() {
+    let fixture = Fixture::new();
+    // A type that stores no documents takes a create and its own delete, not a replace
+    let replace = BatchedTransition::Document(DocumentTransition::Replace(
+        DocumentReplaceTransition::V0(DocumentReplaceTransitionV0 {
+            base: DocumentBaseTransition::V0(DocumentBaseTransitionV0 {
+                id: Identifier::new([13; 32]),
+                identity_contract_nonce: 13,
+                document_type_name: "like".to_string(),
+                data_contract_id: fixture.contract.id(),
+            }),
+            revision: 2,
+            data: Default::default(),
+        }),
+    ));
+    let state_transition = batch(vec![replace]);
+
+    // No node makes a proof of it
+    let proved = fixture
+        .drive
+        .prove_state_transition(&state_transition, None, &fixture.version)
+        .expect("expected the prover to answer");
+    assert!(!proved.is_valid());
+
+    // So a proof said to be of it is not read: the answer comes without reading it
+    assert!(read(&fixture, &state_transition, &[])
+        .expect("expected no error")
+        .is_none());
 }
 
 #[test]

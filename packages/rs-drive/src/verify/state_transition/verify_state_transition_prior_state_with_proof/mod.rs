@@ -88,8 +88,8 @@ impl Drive {
     ///
     /// `None` when the state before this state transition is not read: for a kind
     /// [`Self::state_transition_prior_state_is_readable`] refuses, without reading the proof,
-    /// and in generation 1 for a batch whose keys cannot be listed or whose producer does not
-    /// prove the state before a batch. Otherwise the root hash of the proof and the state it
+    /// and in generation 1 for a batch the prover refuses to prove, one whose keys cannot be
+    /// listed, or one whose producer does not prove the state before a batch. Otherwise the root hash of the proof and the state it
     /// holds, as the affected state: `VerifiedBalanceTransfer` for a credit transfer,
     /// `VerifiedPartialIdentity` for a top-up or a credit withdrawal, with `None` for a
     /// balance that does not exist, and `VerifiedBatchFinalState` for a batch, each key of
@@ -99,7 +99,8 @@ impl Drive {
     /// # Errors
     ///
     /// A proof that does not verify for the transition's keys, a contract of a batch that the
-    /// caller does not know, or a generation this build does not know.
+    /// caller does not know, or a generation this build does not know, of this method in the
+    /// caller's version or of what the producer's version builds a batch's keys with.
     pub fn verify_state_transition_prior_state_with_proof(
         state_transition: &StateTransition,
         block_info: &BlockInfo,
@@ -116,17 +117,11 @@ impl Drive {
             .verify_state_transition_prior_state_with_proof
         {
             // The shipped generation reads three kinds from the transition and the proof alone
-            0 => Ok(Self::verify_state_transition_prior_state_with_proof_v0(
+            0 => Self::verify_credit_move_prior_state_with_proof(
                 state_transition,
                 proof,
                 platform_version,
-            )?
-            .map(|(root_hash, state)| {
-                (
-                    root_hash,
-                    StateTransitionProofOutcome::affected_state(state),
-                )
-            })),
+            ),
             1 => Self::verify_state_transition_prior_state_with_proof_v1(
                 state_transition,
                 block_info,
@@ -141,5 +136,26 @@ impl Drive {
                 received: version,
             })),
         }
+    }
+
+    /// Generation 0's reading of the three kinds it reads, as every generation returns it: the
+    /// affected state, with no owner's balance beside it, since the balances these kinds move
+    /// are the state itself.
+    fn verify_credit_move_prior_state_with_proof(
+        state_transition: &StateTransition,
+        proof: &[u8],
+        platform_version: &PlatformVersion,
+    ) -> Result<Option<(RootHash, StateTransitionProofOutcome)>, Error> {
+        Ok(Self::verify_state_transition_prior_state_with_proof_v0(
+            state_transition,
+            proof,
+            platform_version,
+        )?
+        .map(|(root_hash, state)| {
+            (
+                root_hash,
+                StateTransitionProofOutcome::affected_state(state),
+            )
+        }))
     }
 }
