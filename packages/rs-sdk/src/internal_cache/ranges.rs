@@ -19,12 +19,17 @@ struct ProvedWindow {
 
 #[derive(Default)]
 struct Window {
+    active_leases: usize,
     highest: u64,
     reusable: BTreeSet<u64>,
     proof: ProvedWindow,
 }
 
 impl Window {
+    fn idle(&self) -> bool {
+        self.active_leases == 0 && self.reusable.is_empty() && self.highest <= self.proved_tip()
+    }
+
     fn proved_tip(&self) -> u64 {
         self.proof.stored.unwrap_or_default() & IDENTITY_NONCE_VALUE_FILTER
     }
@@ -78,16 +83,26 @@ pub(crate) struct NonceRange {
 
 impl Drop for NonceRange {
     fn drop(&mut self) {
+        // Drop cannot await. If the LRU is busy, keep returned nonces as
+        // interior holes until a subsequent range read.
+        let entries = if self.exposed {
+            None
+        } else {
+            self.cache.contract_nonces.try_lock().ok()
+        };
+        let mut reservations = self.cache.reservations.0.lock().unwrap();
+        let Some(window) = reservations.get_mut(&self.key) else {
+            return;
+        };
+        window.active_leases -= 1;
         if !self.exposed {
-            // Drop cannot await. If the LRU is busy, keep all returned nonces
-            // as interior holes until a subsequent range read.
-            let entries = self.cache.contract_nonces.try_lock().ok();
             let singleton = entries
                 .as_ref()
                 .map(|cache| cache.peek(&self.key).map_or(0, |entry| entry.current_nonce));
-            let mut reservations = self.cache.reservations.0.lock().unwrap();
-            let window = reservations.entry(self.key).or_default();
             window.release(self.nonces.clone(), singleton);
+        }
+        if window.idle() {
+            reservations.remove(&self.key);
         }
     }
 }
@@ -210,7 +225,7 @@ impl NonceCache {
             validate_identity_contract_nonce_against_stored(stored, n, key.identity_id).is_valid()
         };
         let next = high + 1;
-        let range = window
+        let Some(range) = window
             .reusable
             .iter()
             .copied()
@@ -220,13 +235,19 @@ impl NonceCache {
                 (usable(end) && (start..=end).all(|n| n > high || window.reusable.contains(&n)))
                     .then_some(start..=end)
             })
-            .ok_or_else(|| {
-                Error::InvalidRequest("no contiguous contract nonces in the proved window".into())
-            })?;
+        else {
+            if window.idle() {
+                reservations.remove(&key);
+            }
+            return Err(Error::InvalidRequest(
+                "no contiguous contract nonces in the proved window".into(),
+            ));
+        };
         for nonce in range.clone() {
             window.reusable.remove(&nonce);
         }
         window.highest = high.max(*range.end());
+        window.active_leases += 1;
         Ok(NonceRange {
             cache: self.clone(),
             key,
@@ -234,5 +255,64 @@ impl NonceCache {
             exposed: false,
             reconciled: false,
         })
+    }
+}
+
+#[cfg(all(test, feature = "mocks"))]
+mod tests {
+    use super::*;
+    use crate::SdkBuilder;
+    use dpp::prelude::Identifier;
+
+    #[tokio::test]
+    async fn should_prune_only_idle_reservation_windows() {
+        let sdk = SdkBuilder::new_mock().build().unwrap();
+        let key = IdentityContractPair {
+            identity_id: Identifier::new([15; 32]),
+            contract_id: Identifier::new([16; 32]),
+        };
+        let cache = &sdk.nonce_cache;
+        let present = || cache.reservations.0.lock().unwrap().contains_key(&key);
+        let set_tip = async |tip| {
+            let mut sdk = sdk.clone();
+            sdk.mock()
+                .remove_fetch_expectation::<IdentityContractNonceFetcher, _>((
+                    key.identity_id,
+                    key.contract_id,
+                ))
+                .await;
+            sdk.mock()
+                .expect_fetch(
+                    (key.identity_id, key.contract_id),
+                    Some(IdentityContractNonceFetcher(tip)),
+                )
+                .await
+                .unwrap();
+            sdk.mock().set_response_height(42 + tip);
+        };
+        set_tip(1).await;
+        let mut first = cache.reserve_range(&sdk, key, 1).await.unwrap();
+        first.expose();
+        drop(cache.reserve_range(&sdk, key, 1).await.unwrap());
+        assert!(present());
+        drop(first);
+        assert!(present(), "the exposed nonce is ahead of the tip");
+        set_tip(2).await;
+        let second = cache.reserve_range(&sdk, key, 1).await.unwrap();
+        let third = cache.reserve_range(&sdk, key, 1).await.unwrap();
+        drop(second);
+        assert!(present(), "an interior hole is still reusable");
+        drop(third);
+        assert!(!present(), "the whole unsigned tail returned to the tip");
+
+        let mut live = cache.reserve_range(&sdk, key, 1).await.unwrap();
+        live.expose();
+        set_tip(3).await;
+        drop(cache.reserve_range(&sdk, key, 1).await.unwrap());
+        assert!(present(), "the proved tip caught up but the lease is live");
+        drop(live);
+        assert!(!present());
+        assert!(cache.reserve_range(&sdk, key, usize::MAX).await.is_err());
+        assert!(!present(), "a failed reservation left no lease");
     }
 }
