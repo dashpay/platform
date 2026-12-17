@@ -132,10 +132,10 @@ impl StateTransitionBasicStructureValidationV0 for IdentityCreateFromAddressesTr
 pub trait StateTransitionStructureKnownInStateValidationForIdentityCreateFromAddressesTransitionV0 {
     /// Validation of the advanced structure. From generation 2 `authorization` verifies the
     /// proofs of possession of the keys; the earlier generations read them from `self`.
-    fn validate_advanced_structure_from_state_for_identity_create_from_addresses_transition(
+    fn validate_advanced_structure_from_state_for_identity_create_from_addresses_transition<'a>(
         &self,
         action: &IdentityCreateFromAddressesTransitionAction,
-        message: impl Into<ProofOfPossessionMessage>,
+        message: impl Into<ProofOfPossessionMessage<'a>>,
         authorization: &dyn StateTransitionAuthorization,
         execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
@@ -145,10 +145,10 @@ pub trait StateTransitionStructureKnownInStateValidationForIdentityCreateFromAdd
 impl StateTransitionStructureKnownInStateValidationForIdentityCreateFromAddressesTransitionV0
     for IdentityCreateFromAddressesTransition
 {
-    fn validate_advanced_structure_from_state_for_identity_create_from_addresses_transition(
+    fn validate_advanced_structure_from_state_for_identity_create_from_addresses_transition<'a>(
         &self,
         action: &IdentityCreateFromAddressesTransitionAction,
-        message: impl Into<ProofOfPossessionMessage>,
+        message: impl Into<ProofOfPossessionMessage<'a>>,
         authorization: &dyn StateTransitionAuthorization,
         execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
@@ -162,13 +162,13 @@ impl StateTransitionStructureKnownInStateValidationForIdentityCreateFromAddresse
         {
             Some(0) => self.validate_advanced_structure_v0(
                 action,
-                message.into().bytes,
+                message.into().bytes.into_owned(),
                 execution_context,
                 platform_version,
             ),
             Some(1) => self.validate_advanced_structure_v1(
                 action,
-                message.into().bytes,
+                message.into().bytes.into_owned(),
                 execution_context,
                 platform_version,
             ),

@@ -106,7 +106,7 @@ fn input(split: &SplitStateTransitionV0) -> ExecutionInput {
 }
 
 fn authorize(split: &SplitStateTransitionV0) -> SplitAuthorizationOutcome {
-    SplitShieldedBundleAuthorization(split)
+    SplitShieldedBundleAuthorization::new(split, VERSION)
         .authorize_detailed(input(split).state_transition(), VERSION)
         .unwrap()
 }
@@ -150,7 +150,7 @@ fn assert_pair(raw: &RawStateTransition) {
         stripped.name(),
         structure.errors
     );
-    assert!(SplitShieldedBundleAuthorization(&complete)
+    assert!(SplitShieldedBundleAuthorization::new(&complete, VERSION)
         .authorize_shielded_bundles(executed.state_transition(), VERSION)
         .unwrap()
         .is_valid());
@@ -159,7 +159,7 @@ fn assert_pair(raw: &RawStateTransition) {
         SplitAuthorizationOutcome::InvalidBundle(SignatureInvalid)
     );
     assert_matches!(
-        SplitShieldedBundleAuthorization(&pruned)
+        SplitShieldedBundleAuthorization::new(&pruned, VERSION)
             .authorize_shielded_bundles(executed.state_transition(), VERSION)
             .unwrap()
             .errors
@@ -724,7 +724,7 @@ fn should_commit_identical_events_fees_and_state_with_or_without_the_witness() {
         });
         let applied = apply(
             &input(&complete),
-            &SplitShieldedBundleAuthorization(&complete),
+            &SplitShieldedBundleAuthorization::new(&complete, VERSION),
             duplicate,
         );
         assert_eq!(applied, apply(&input(&pruned), &WitnessOmitted, duplicate));
@@ -763,7 +763,7 @@ fn should_refuse_invalid_witnesses_unpaid_before_the_duplicate_key_fallback() {
             &platform_ref,
             &BlockInfo::default(),
             &input(&split),
-            &SplitShieldedBundleAuthorization(&split),
+            &SplitShieldedBundleAuthorization::new(&split, VERSION),
             None,
             VERSION,
         )
@@ -828,7 +828,7 @@ fn should_refuse_another_input_or_an_uncommitted_or_misshapen_proof() {
     };
     st.value_balance += 1;
     assert_matches!(
-        SplitShieldedBundleAuthorization(&split)
+        SplitShieldedBundleAuthorization::new(&split, VERSION)
             .authorize_detailed(&other, VERSION)
             .unwrap(),
         SplitAuthorizationOutcome::InvalidBundle(SignatureInvalid)

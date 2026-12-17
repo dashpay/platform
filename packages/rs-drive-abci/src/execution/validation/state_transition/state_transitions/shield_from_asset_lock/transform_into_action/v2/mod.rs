@@ -269,6 +269,7 @@ impl ShieldFromAssetLockStateTransitionTransformIntoActionValidationV2
             ));
 
             let authorization_result = authorization.authorize_asset_lock_signature(
+                self.into(),
                 signable_bytes_hasher.hash_bytes().as_slice(),
                 public_key_hash,
                 platform_version,

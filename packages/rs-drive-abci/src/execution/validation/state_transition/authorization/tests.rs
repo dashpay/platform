@@ -9,7 +9,7 @@ use crate::execution::types::state_transition_execution_context::{
 };
 use crate::execution::validation::state_transition::address_funding_from_asset_lock::StateTransitionAddressFundingFromAssetLockTransitionActionTransformer;
 use crate::execution::validation::state_transition::authorization::{
-    AddressInputDeclaration, AddressWitnessAuthorization, AssetLockSignatureAuthorization,
+    AddressInputDeclaration, AddressWitnessAuthorization, AssetLockSignatureAuthorization, AssetLockTransitionRef,
     BatchBundleToCheck, BatchShieldedBundleAuthorization, ExecutionInput, IdentitySignatureAuthorization, ProofOfPossessionAuthorization,
     ShieldedBundleAuthorization, StateTransitionAuthorization,
 };
@@ -99,6 +99,7 @@ impl IdentitySignatureAuthorization for WitnessOmitted {
 impl AssetLockSignatureAuthorization for WitnessOmitted {
     fn authorize_asset_lock_signature(
         &self,
+        _executed: AssetLockTransitionRef<'_>,
         _signable_bytes_hash: &[u8],
         _public_key_hash: &[u8],
         _platform_version: &PlatformVersion,

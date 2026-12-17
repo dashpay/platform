@@ -6,9 +6,10 @@ use super::shielded_bundle::clear_split_bundle_witnesses;
 use super::shielded_bundle_tests::transitions_with_a_bundle;
 use super::tests::{transitions_with_a_moved_signature, WitnessOmitted};
 use super::{
-    AssetLockSignatureAuthorization, BatchBundleToCheck, BatchShieldedBundleAuthorization,
-    ExecutionInput, IdentitySignatureAuthorization, ProofOfPossessionAuthorization,
-    SplitStateTransitionAuthorization, StateTransitionAuthorization,
+    AssetLockSignatureAuthorization, AssetLockTransitionRef, BatchBundleToCheck,
+    BatchShieldedBundleAuthorization, ExecutionInput, IdentitySignatureAuthorization,
+    ProofOfPossessionAuthorization, SplitStateTransitionAuthorization,
+    StateTransitionAuthorization,
 };
 use crate::error::{execution::ExecutionError, Error};
 use crate::execution::types::execution_event::ExecutionEvent;
@@ -16,6 +17,8 @@ use crate::execution::types::execution_operation::{
     sha256_block_count, signature_verification_operation::SignatureVerificationOperation,
     OperationLike,
 };
+use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
+use crate::execution::validation::state_transition::identity_top_up::StateTransitionIdentityTopUpTransitionActionTransformer;
 use crate::execution::validation::state_transition::processor::v1::{
     address_witness_and_proof_tests::{
         identity_create_with_keys, identity_with_keys, update_adding, with_tampered_proof,
@@ -28,6 +31,7 @@ use crate::execution::validation::state_transition::processor::v1::{
 };
 use crate::execution::validation::state_transition::shielded_common::FLAGS_OUTPUTS_ONLY;
 use crate::execution::validation::state_transition::test_helpers::create_dummy_serialized_action;
+use crate::execution::validation::state_transition::ValidationMode;
 use crate::platform_types::event_execution_result::EventExecutionResult;
 use crate::platform_types::platform::PlatformRef;
 use crate::rpc::core::MockCoreRPCLike;
@@ -76,6 +80,7 @@ use dpp::state_transition::split_form::{
 };
 use dpp::state_transition::StateTransition;
 use dpp::util::{ecdsa_p384, hash::hash_double, ml_dsa_65_ecdsa_p384};
+use dpp::version::DefaultForPlatformVersion;
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use drive::util::batch::{DriveOperation, SystemOperationType};
@@ -164,7 +169,7 @@ pub(in crate::execution::validation::state_transition) fn apply(
     )
 }
 
-fn apply_checked(
+pub(in crate::execution::validation::state_transition) fn apply_checked(
     platform: &Platform,
     input: &ExecutionInput,
     authorization: &dyn StateTransitionAuthorization,
@@ -246,7 +251,7 @@ fn commit_pair(
     let full = apply(
         &platforms[0],
         complete,
-        &SplitStateTransitionAuthorization(complete),
+        &SplitStateTransitionAuthorization::new(complete, version),
         expect_success,
         version,
     )
@@ -270,7 +275,7 @@ pub(in crate::execution::validation::state_transition) fn assert_unpaid(
     apply(
         platform,
         split,
-        &SplitStateTransitionAuthorization(split),
+        &SplitStateTransitionAuthorization::new(split, VERSION),
         true,
         VERSION,
     )
@@ -385,7 +390,7 @@ async fn should_bind_the_identity_signature_to_the_input_and_refuse_non_signing_
     let (mut complete, _) = pair(&st);
     let mut executed = input(&complete).state_transition().clone();
     let check = |split: &SplitStateTransitionV0, st: &StateTransition, k: &IdentityPublicKey| {
-        SplitStateTransitionAuthorization(split)
+        SplitStateTransitionAuthorization::new(split, VERSION)
             .authorize_identity_signature(st, k, VERSION)
             .unwrap()
             .is_valid()
@@ -453,7 +458,7 @@ async fn should_authorize_all_other_ordinary_identity_kinds_and_strip_their_sign
         let (complete, pruned) = pair(&st);
         for split in [&complete, &pruned] {
             assert_eq!(
-                SplitStateTransitionAuthorization(split)
+                SplitStateTransitionAuthorization::new(split, VERSION)
                     .authorize_identity_signature(input(split).state_transition(), key, VERSION)
                     .unwrap()
                     .is_valid(),
@@ -486,7 +491,7 @@ async fn should_bind_a_signed_document_containing_nan_by_its_bytes() {
         .insert("number".into(), Value::Float(f64::NAN));
     let signed = sign(doc, &owner.signer, key).await;
     let split = decode(&RawStateTransition::split(&signed, None, VERSION).unwrap());
-    let authorization = SplitStateTransitionAuthorization(&split);
+    let authorization = SplitStateTransitionAuthorization::new(&split, VERSION);
     assert!(authorization
         .authorize_identity_signature(input(&split).state_transition(), key, VERSION)
         .unwrap()
@@ -650,17 +655,74 @@ async fn should_reject_a_changed_identity_create_fee_before_charging_for_possess
     let (complete, mut pruned) = pair(&create(904, KeyType::ML_DSA_65).await);
     // Supply the original witness separately from the altered execution input.
     pruned.transition.set_user_fee_increase(1);
+    let p = platform();
+    let state = state_at(&p, VERSION.protocol_version);
+    let platform_ref = PlatformRef {
+        drive: &p.drive,
+        state: &state,
+        config: &p.config,
+        core_rpc: &p.core_rpc,
+    };
     assert_matches!(
-        apply(
-            &platform(),
-            &pruned,
-            &SplitStateTransitionAuthorization(&complete),
-            true,
+        execute_state_transition(
+            &platform_ref,
+            &BlockInfo::default(),
+            &input(&pruned),
+            &SplitStateTransitionAuthorization::new(&complete, VERSION),
+            None,
             VERSION,
-        ),
-        Err(ConsensusError::SignatureError(
-            SignatureError::InvalidStateTransitionSignatureError(_)
-        ))
+        )
+        .map(|_| ()),
+        Err(Error::Execution(ExecutionError::CorruptedCodeExecution(_)))
+    );
+}
+
+#[tokio::test]
+async fn should_reuse_the_bound_input_only_for_the_same_version_table() {
+    let (complete, _) = pair(&create(905, KeyType::ECDSA_SECP256K1).await);
+    let version = VERSION.clone();
+    let auth = SplitStateTransitionAuthorization::new(&complete, &version);
+    let bound = auth.try_bound_input(&version).unwrap().unwrap();
+    let again = auth.try_bound_input(&version).unwrap().unwrap();
+    assert!(std::ptr::eq(bound.as_ref(), again.as_ref()));
+    let mut inactive = VERSION.clone();
+    inactive
+        .dpp
+        .state_transition_serialization_versions
+        .split_form = None;
+    assert!(!matches!(auth.try_bound_input(&inactive), Ok(Some(_))));
+}
+
+#[test]
+fn should_reject_a_different_top_up_recipient_with_the_same_asset_lock_and_replay_tag() {
+    let mut platform = platform();
+    let owner = sender(&mut platform, 901, dash_to_credits!(1.0));
+    let other = sender(&mut platform, 950, dash_to_credits!(1.0));
+    let (complete, _) = pair(&sign_lock(top_up(&owner.identity, 903), 903));
+    let (changed, _) = pair(&sign_lock(top_up(&other.identity, 903), 903));
+    let executed = input(&changed);
+    let StateTransition::IdentityTopUp(top_up) = executed.state_transition() else {
+        panic!("expected a top up")
+    };
+    let state = state_at(&platform, VERSION.protocol_version);
+    let platform_ref = PlatformRef {
+        drive: &platform.drive,
+        state: &state,
+        config: &platform.config,
+        core_rpc: &platform.core_rpc,
+    };
+    let auth = SplitStateTransitionAuthorization::new(&complete, VERSION);
+    let result = top_up.transform_into_action_for_identity_top_up_transition(
+        &platform_ref,
+        input(&complete).asset_lock_signing_message().unwrap(),
+        &auth,
+        ValidationMode::Validator,
+        &mut StateTransitionExecutionContext::default_for_platform_version(VERSION).unwrap(),
+        None,
+    );
+    assert_matches!(
+        result,
+        Err(Error::Execution(ExecutionError::CorruptedCodeExecution(_)))
     );
 }
 
@@ -708,8 +770,14 @@ async fn should_commit_identity_create_and_top_up_and_check_only_the_split_repla
             (&complete, replay_tag, &[0; 19][..]),
             (&complete, replay_tag, &[1; 20][..]),
         ] {
-            let result = SplitStateTransitionAuthorization(split)
-                .authorize_asset_lock_signature(tag.as_slice(), key, VERSION)
+            let result = SplitStateTransitionAuthorization::new(split, VERSION)
+                .authorize_asset_lock_signature(
+                    AssetLockTransitionRef::from_transition(input(&complete).state_transition())
+                        .unwrap(),
+                    tag.as_slice(),
+                    key,
+                    VERSION,
+                )
                 .unwrap();
             assert_matches!(
                 result.errors.as_slice(),
@@ -901,7 +969,7 @@ async fn should_reject_an_extra_possession_on_a_hash_key() {
         unreachable!()
     };
     let verify = |split: &SplitStateTransitionV0| {
-        SplitStateTransitionAuthorization(split)
+        SplitStateTransitionAuthorization::new(split, VERSION)
             .authorize_proofs_of_possession(stripped.public_keys(), &split.signed_part, VERSION)
             .unwrap()
     };
@@ -986,7 +1054,8 @@ fn should_keep_split_batch_proof_shape_without_witnesses() {
             extra_sighash_data: &[],
         };
         assert_matches!(
-            SplitStateTransitionAuthorization(&split).authorize_batch_shielded_bundle(valid()),
+            SplitStateTransitionAuthorization::new(&split, VERSION)
+                .authorize_batch_shielded_bundle(valid()),
             Err(Error::Execution(ExecutionError::CorruptedCodeExecution(_)))
         );
         assert!(batch

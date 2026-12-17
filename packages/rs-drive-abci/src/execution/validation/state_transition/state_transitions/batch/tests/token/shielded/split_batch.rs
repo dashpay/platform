@@ -1,6 +1,6 @@
 //! Execute the same authorized batch on independent stores with and without its sidecar.
 use super::document_shielded_token_payment_tests::{
-    card_game_contract, random_card, CARD_COST, SHIELDED,
+    banned_card_writer, card_game_contract, random_card, CARD_COST, SHIELDED,
 };
 use super::gas_sponsored_bundle::sponsoring_card_game_contract;
 use super::token_pool_outputs_only_copy_tests::token_for_sale;
@@ -11,13 +11,16 @@ use super::token_shielded_pool_tests::{
 };
 use super::*;
 use crate::execution::validation::state_transition::authorization::{
-    split_authorization_tests::{apply, assert_unpaid, decode, sign},
+    split_authorization_tests::{apply, apply_checked, assert_unpaid, decode, sign},
     tests::WitnessOmitted,
     ExecutionInput, SplitStateTransitionAuthorization, SplitAuthorizationOutcome,
 };
 use crate::execution::validation::state_transition::processor::v1::tests::signed_with;
 use crate::execution::validation::state_transition::test_helpers::get_proving_key;
 use crate::execution::validation::state_transition::shielded_common::ShieldedBundleVerificationFailure::{ProofInvalid, SignatureInvalid};
+use crate::execution::types::execution_event::ExecutionEvent;
+use crate::execution::types::execution_operation::ValidationOperation;
+use dpp::tokens::calculate_token_id;
 use crate::rpc::core::MockCoreRPCLike;
 use crate::test::helpers::setup::TempPlatform;
 use dpp::consensus::codes::ErrorWithCode;
@@ -27,6 +30,7 @@ use dpp::data_contract::associated_token::token_once_per_identity_distribution::
     v0::TokenOncePerIdentityDistributionV0, TokenOncePerIdentityDistribution,
 };
 use dpp::data_contract::DataContract;
+use dpp::fee::fee_result::FeeResult;
 use dpp::identity::identity_nonce::IDENTITY_NONCE_VALUE_FILTER;
 use dpp::identity::IdentityPublicKey;
 use dpp::shielded::builder::{
@@ -62,18 +66,25 @@ use simple_signer::signer::SimpleSigner;
 type Platform = TempPlatform<MockCoreRPCLike>;
 const VERSION: &PlatformVersion = &TEST_PLATFORM_V8;
 
-fn commit(platforms: &[Platform; 2], mut raw: RawStateTransition, paid: Option<u32>) {
+fn commit(platforms: &[Platform; 2], raw: RawStateTransition, paid: Option<u32>) {
+    commit_checked(platforms, raw, paid, |_| {});
+}
+
+fn commit_checked(
+    platforms: &[Platform; 2],
+    mut raw: RawStateTransition,
+    paid: Option<u32>,
+    inspect: impl Fn(&ExecutionEvent),
+) -> FeeResult {
     let full = decode(&raw);
     raw.witness = None;
     let pruned = decode(&raw);
-    let input = |split| ExecutionInput::from_split_form(split, VERSION).unwrap();
-    assert_eq!(input(&full), input(&pruned));
+    let full_input = ExecutionInput::from_split_form(&full, VERSION).unwrap();
+    let pruned_input = ExecutionInput::from_split_form(&pruned, VERSION).unwrap();
+    assert_eq!(full_input, pruned_input);
     assert_eq!(
-        input(&full)
-            .state_transition()
-            .serialize_to_bytes()
-            .unwrap(),
-        input(&pruned)
+        full_input.state_transition().serialize_to_bytes().unwrap(),
+        pruned_input
             .state_transition()
             .serialize_to_bytes()
             .unwrap()
@@ -82,19 +93,21 @@ fn commit(platforms: &[Platform; 2], mut raw: RawStateTransition, paid: Option<u
         assert!(ExecutionInput::from_split_form(&full, version).is_err());
         assert!(ExecutionInput::from_split_form(&pruned, version).is_err());
     }
-    let result = apply(
+    let result = apply_checked(
         &platforms[0],
-        &full,
-        &SplitStateTransitionAuthorization(&full),
+        &full_input,
+        &SplitStateTransitionAuthorization::new(&full, VERSION),
         paid.is_none(),
+        |event, _| inspect(event),
         VERSION,
     )
     .unwrap();
-    let replay = apply(
+    let replay = apply_checked(
         &platforms[1],
-        &pruned,
+        &pruned_input,
         &WitnessOmitted,
         paid.is_none(),
+        |event, _| inspect(event),
         VERSION,
     )
     .unwrap();
@@ -103,6 +116,7 @@ fn commit(platforms: &[Platform; 2], mut raw: RawStateTransition, paid: Option<u
         result.3.iter().map(ErrorWithCode::code).collect::<Vec<_>>(),
         paid.into_iter().collect::<Vec<_>>()
     );
+    result.1
 }
 
 fn nonce(p: &Platform, id: Identifier, contract: Identifier) -> u64 {
@@ -403,6 +417,7 @@ async fn split_card_payment(
     contract: &DataContract,
     id: Identifier,
     gas_fees_paid_by: GasFeesPaidBy,
+    amount: u64,
 ) -> RawStateTransition {
     commit(
         platforms,
@@ -428,7 +443,7 @@ async fn split_card_payment(
             ..Default::default()
         },
         vec![spendable(note, path)],
-        CARD_COST,
+        amount,
         &wallet_address(),
         &fvk,
         &ask,
@@ -445,22 +460,88 @@ async fn split_card_payment(
     .unwrap()
 }
 
+async fn check_document_payment(
+    platforms: &[Platform; 2],
+    buyer: &Wallet,
+    contract: &DataContract,
+    id: Identifier,
+    amount: u64,
+    refusal: Option<u32>,
+) {
+    let raw = split_card_payment(
+        platforms,
+        buyer,
+        contract,
+        id,
+        GasFeesPaidBy::DocumentOwner,
+        amount,
+    )
+    .await;
+    let fee = compute_shielded_verification_fee(2, VERSION).unwrap();
+    let charged = commit_checked(platforms, raw, refusal, |event| {
+        let ExecutionEvent::Paid {
+            execution_operations,
+            ..
+        } = event
+        else {
+            panic!("expected a paid document transition")
+        };
+        let charges = execution_operations
+            .iter()
+            .filter(|op| {
+                matches!(op, ValidationOperation::PrecalculatedOperation(cost) if cost.processing_fee == fee)
+            })
+            .count();
+        assert_eq!(charges, 1, "one verified document payment");
+    });
+    assert!(charged.processing_fee >= fee);
+    assert_eq!(
+        pool_balance(&platforms[0], id),
+        if refusal.is_some() {
+            SHIELDED
+        } else {
+            SHIELDED - CARD_COST
+        }
+    );
+}
+
 #[tokio::test]
-async fn should_commit_split_batch_document_payment() {
+async fn should_charge_a_split_document_payment_once_on_success_and_after_a_cost_mismatch() {
+    for (amount, refusal) in [(CARD_COST, None), (CARD_COST - 1, Some(40724))] {
+        let mut platforms = [
+            platform_with_latest_version(),
+            platform_with_latest_version(),
+        ];
+        let [(buyer, contract, id), _] = platforms.each_mut().map(|p| {
+            let owner = Wallet::new(p, 251);
+            let buyer = Wallet::new(p, 252);
+            let (contract, id) =
+                card_game_contract(p, owner.id, true, true, PlatformVersion::latest());
+            add_tokens_to_identity(p, id, buyer.id, SHIELDED);
+            (buyer, contract, id)
+        });
+        check_document_payment(&platforms, &buyer, &contract, id, amount, refusal).await;
+    }
+}
+
+#[tokio::test]
+async fn should_charge_a_split_document_payment_once_on_moderation_refusal() {
     let mut platforms = [
         platform_with_latest_version(),
         platform_with_latest_version(),
     ];
-    let [(a, contract, id), _] = platforms.each_mut().map(|p| {
-        let owner = Wallet::new(p, 251);
-        let a = Wallet::new(p, 252);
-        let (contract, id) = card_game_contract(p, owner.id, true, true, PlatformVersion::latest());
-        add_tokens_to_identity(p, id, a.id, SHIELDED);
-        (a, contract, id)
-    });
-    let raw = split_card_payment(&platforms, &a, &contract, id, GasFeesPaidBy::DocumentOwner).await;
-    commit(&platforms, raw, None);
-    assert_eq!(pool_balance(&platforms[0], id), SHIELDED - CARD_COST);
+    let (contract, writer, signer, key) = banned_card_writer(&mut platforms[0]).await;
+    banned_card_writer(&mut platforms[1]).await;
+    let buyer = Wallet {
+        id: writer.id(),
+        signer,
+        key,
+    };
+    let id = calculate_token_id(contract.id().as_bytes(), 0).into();
+    for p in &platforms {
+        add_tokens_to_identity(p, id, buyer.id, SHIELDED);
+    }
+    check_document_payment(&platforms, &buyer, &contract, id, CARD_COST, Some(41107)).await;
 }
 
 #[tokio::test]
@@ -484,6 +565,7 @@ async fn should_refuse_a_split_batch_unpaid_when_the_strict_sponsor_is_one_credi
         &contract,
         id,
         GasFeesPaidBy::ContractOwner,
+        CARD_COST,
     )
     .await;
     let full = decode(&raw);
@@ -595,7 +677,7 @@ async fn check_all_slots(mint: &RawStateTransition, burn: &RawStateTransition, o
         [0, 2]
     );
     let authorize = |pair: &_| {
-        SplitStateTransitionAuthorization(pair)
+        SplitStateTransitionAuthorization::new(pair, VERSION)
             .authorize_detailed(input.state_transition(), VERSION)
             .unwrap()
     };
@@ -692,13 +774,19 @@ async fn should_commit_split_batch_mint_and_burn_solo_and_with_group_confirmatio
                 else {
                     panic!("expected an unpaid consensus refusal");
                 };
-                assert_matches!(
-                    *err,
-                    ConsensusError::BasicError(
-                        BasicError::InvalidTokenAmountError(_)
-                            | BasicError::ShieldedEncryptedNoteSizeMismatchError(_)
-                    )
-                );
+                if malformed == 0 {
+                    assert_matches!(
+                        *err,
+                        ConsensusError::BasicError(BasicError::InvalidTokenAmountError(_))
+                    );
+                } else {
+                    assert_matches!(
+                        *err,
+                        ConsensusError::BasicError(
+                            BasicError::ShieldedEncryptedNoteSizeMismatchError(_)
+                        )
+                    );
+                }
             }
             commit(&platforms, mint, None);
             assert_eq!(pool_balance(&platforms[0], id), 0);
@@ -725,7 +813,7 @@ async fn should_commit_split_batch_mint_and_burn_solo_and_with_group_confirmatio
             let invalid = decode(&confirm(bad_proof, info, 1).await.unwrap());
             let input = ExecutionInput::from_split_form(&invalid, VERSION).unwrap();
             assert_eq!(
-                SplitStateTransitionAuthorization(&invalid)
+                SplitStateTransitionAuthorization::new(&invalid, VERSION)
                     .authorize_detailed(input.state_transition(), VERSION)
                     .unwrap(),
                 SplitAuthorizationOutcome::InvalidBundle(ProofInvalid)

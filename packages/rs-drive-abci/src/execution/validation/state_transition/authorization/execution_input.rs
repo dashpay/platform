@@ -29,6 +29,17 @@ use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use std::collections::BTreeMap;
 
+#[derive(Debug, Clone, PartialEq)]
+enum ExecutionForm {
+    Legacy {
+        tx_bytes: u64,
+    },
+    Split {
+        signed_part: Vec<u8>,
+        transaction_len: usize,
+    },
+}
+
 /// A state transition as the execution step reads it: without the bytes that only authorize
 /// it.
 ///
@@ -55,13 +66,10 @@ use std::collections::BTreeMap;
 /// declarations such as P2SH check bounds that the joined transition cannot express.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ExecutionInput {
-    form: TransitionForm,
+    form: ExecutionForm,
     state_transition: StateTransition,
     address_input_declarations: Vec<AddressInputDeclaration>,
     signable_bytes_hash: Option<Bytes32>,
-    split_signed_part: Option<Vec<u8>>,
-    /// Length of the transaction as carried by the block.
-    tx_bytes: u64,
     group_actions_digests: BTreeMap<usize, [u8; 32]>,
 }
 
@@ -151,12 +159,10 @@ impl ExecutionInput {
         }
         take_out_shielded_bundle_witnesses(&mut state_transition);
         Ok(ExecutionInput {
-            form: TransitionForm::Legacy,
+            form: ExecutionForm::Legacy { tx_bytes },
             state_transition,
             address_input_declarations,
             signable_bytes_hash,
-            split_signed_part: None,
-            tx_bytes,
             group_actions_digests,
         })
     }
@@ -264,34 +270,38 @@ impl ExecutionInput {
             _ => BTreeMap::new(),
         };
         Ok(Self {
-            form: TransitionForm::Split,
+            form: ExecutionForm::Split {
+                signed_part: split.signed_part.clone(),
+                transaction_len: split.transaction_len(),
+            },
             state_transition,
             address_input_declarations,
-            split_signed_part: Some(split.signed_part.clone()),
             signable_bytes_hash,
-            tx_bytes: split.transaction_len() as u64,
             group_actions_digests,
         })
     }
 
     pub(crate) fn split_signed_part(&self) -> Result<&[u8], Error> {
-        self.split_signed_part.as_deref().ok_or(Error::Execution(
-            ExecutionError::CorruptedCodeExecution("missing signed part of split execution input"),
-        ))
+        match &self.form {
+            ExecutionForm::Split { signed_part, .. } => Ok(signed_part),
+            ExecutionForm::Legacy { .. } => Err(Error::Execution(
+                ExecutionError::CorruptedCodeExecution("legacy execution has no split signed part"),
+            )),
+        }
     }
 
     /// Hashing fees include the witness commitment, which signatures omit.
     pub(crate) fn split_transaction_len(&self) -> Result<usize, Error> {
-        if self.form != TransitionForm::Split {
-            return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
-                "missing transaction length of split execution input",
-            )));
+        match self.form {
+            ExecutionForm::Split {
+                transaction_len, ..
+            } => Ok(transaction_len),
+            ExecutionForm::Legacy { .. } => {
+                Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                    "legacy execution has no split transaction length",
+                )))
+            }
         }
-        usize::try_from(self.tx_bytes).map_err(|_| {
-            Error::Execution(ExecutionError::CorruptedCodeExecution(
-                "split transaction length does not fit usize",
-            ))
-        })
     }
 
     /// Split asset locks use one tag for replay checks and authorization.
@@ -308,17 +318,25 @@ impl ExecutionInput {
     }
 
     pub(crate) fn has_split_batch_bundles(&self) -> bool {
-        self.form == TransitionForm::Split
+        self.form() == TransitionForm::Split
             && matches!(&self.state_transition, StateTransition::Batch(batch) if has_batch_bundles(batch))
     }
 
     /// Transaction length before authorization stripped the witness.
     pub(crate) fn tx_bytes(&self) -> u64 {
-        self.tx_bytes
+        match self.form {
+            ExecutionForm::Legacy { tx_bytes } => tx_bytes,
+            ExecutionForm::Split {
+                transaction_len, ..
+            } => transaction_len as u64,
+        }
     }
 
     pub(crate) fn form(&self) -> TransitionForm {
-        self.form
+        match self.form {
+            ExecutionForm::Legacy { .. } => TransitionForm::Legacy,
+            ExecutionForm::Split { .. } => TransitionForm::Split,
+        }
     }
 
     /// The transition without its authorizing bytes, which every execution check reads.

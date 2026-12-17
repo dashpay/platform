@@ -89,7 +89,7 @@ pub(super) fn script_input(
 async fn should_report_an_internal_error_when_asked_for_address_witnesses_without_inputs() {
     let (complete, _) = pair(&create(905, KeyType::ML_DSA_65).await);
     assert_matches!(
-        SplitStateTransitionAuthorization(&complete).authorize_address_witnesses(
+        SplitStateTransitionAuthorization::new(&complete, VERSION).authorize_address_witnesses(
             input(&complete).state_transition(),
             &[],
             complete.transaction_len(),
@@ -123,6 +123,17 @@ async fn should_commit_split_address_transfers_with_full_and_reduced_script_boun
             .await
             .unwrap();
         let (complete, pruned) = decoded_pair(signing.into_raw(VERSION).unwrap());
+        if let Some(bound) = checks {
+            // Both scripts have two signers. The declaration prices the checks.
+            for split in [&complete, &pruned] {
+                let operations = declared_verification_operations(
+                    input(split).address_input_declarations(),
+                    split.transaction_len(),
+                )
+                .unwrap();
+                assert_eq!(operations.ecdsa_signature_verifications, u16::from(bound));
+            }
+        }
         commit_pair(&platforms, &complete, &pruned, true, VERSION);
     }
 }
@@ -156,7 +167,8 @@ async fn should_charge_the_transaction_length_for_split_address_hashing_even_aft
         blocks(transaction_len),
         blocks(complete.signed_part.len()) + 1
     );
-    let auth: &dyn StateTransitionAuthorization = &SplitStateTransitionAuthorization(&complete);
+    let auth: &dyn StateTransitionAuthorization =
+        &SplitStateTransitionAuthorization::new(&complete, VERSION);
     for (split, authorization) in [(&complete, auth), (&pruned, &WitnessOmitted)] {
         let mut context =
             StateTransitionExecutionContext::default_for_platform_version(VERSION).unwrap();
@@ -271,7 +283,7 @@ async fn should_commit_split_post_quantum_transfers_and_use_the_key_stored_by_th
             addresses.signer.p2pqkh_public_key(&addresses.p2pqkh),
         )]),
     ] {
-        assert!(!SplitStateTransitionAuthorization(&split)
+        assert!(!SplitStateTransitionAuthorization::new(&split, VERSION)
             .authorize_address_witnesses(
                 execution.state_transition(),
                 execution.address_input_declarations(),
@@ -470,7 +482,7 @@ async fn should_authorize_split_proofs_before_charging_address_key_structure_fai
                 &platform_ref,
                 &block,
                 &input(&complete),
-                &SplitStateTransitionAuthorization(&complete),
+                &SplitStateTransitionAuthorization::new(&complete, VERSION),
                 Some(&tx),
                 VERSION,
             )
@@ -535,7 +547,7 @@ async fn should_bind_the_split_address_message_and_declarations_and_keep_legacy_
                      st: &StateTransition,
                      declared: &[AddressInputDeclaration],
                      length| {
-        SplitStateTransitionAuthorization(split)
+        SplitStateTransitionAuthorization::new(split, VERSION)
             .authorize_address_witnesses(st, declared, length, &BTreeMap::new(), VERSION)
             .unwrap()
             .is_valid()
@@ -563,7 +575,7 @@ async fn should_bind_the_split_address_message_and_declarations_and_keep_legacy_
         assert!(ExecutionInput::from_split_form(&pruned, version).is_err());
         assert!(raw.decode(None, version).is_err());
         assert_matches!(
-            SplitStateTransitionAuthorization(&complete).authorize_address_witnesses(
+            SplitStateTransitionAuthorization::new(&complete, VERSION).authorize_address_witnesses(
                 transition,
                 declarations,
                 len,
