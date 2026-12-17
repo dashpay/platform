@@ -9,17 +9,16 @@ use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::ptr;
 
-use dash_sdk::platform::transition::batch::BatchError;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dpp::platform_value::string_encoding::Encoding;
 use dpp::prelude::Identifier;
-use dpp::state_transition::split_form::StateTransitionForm;
 use platform_wallet::wallet::identity::network::{
     BatchSubmitOptions, PendingBatch, PendingBatchState, WalletBatchError, MIN_BATCH_ITEMS,
 };
 use rs_sdk_ffi::{
-    batch_error_to_json, batch_items_from_json, batch_result_to_json, receipt_to_json, FFIError,
-    ResolvedBatch, SignerHandle, VTableSigner,
+    batch_failure_to_json, batch_items_from_json, batch_result_to_json, signed_batch_to_json,
+    BatchIntentAttempt, BatchIntentState, FFIError, ResolvedBatch, SignedBatch, SignerHandle,
+    VTableSigner,
 };
 use serde_json::{json, Value};
 
@@ -50,56 +49,64 @@ fn nonces(batch: &PendingBatch, held: bool) -> Value {
     )
 }
 
-/// The wallet's record of a batch: what proofs established about it, its attempts and the
-/// nonces it reserved, still holds and consumed. Its `state` is tagged like every other
-/// enum of the batch JSON: `unresolved` (0), `included` (1) or `first_nonce_consumed` (2).
+/// The wallet's record of a batch: the signed batch every failure envelope carries
+/// (`intent_id`, `attempts`, `state`, as `dash_sdk_batch_execute` writes it), and the
+/// wallet's own fields beside it: the signer, the nonces it reserved, still holds and
+/// consumed, and the notes of its bundle proved spent elsewhere.
 pub fn pending_batch_to_json(batch: &PendingBatch) -> Value {
     let state = match batch.state {
-        PendingBatchState::Unresolved => json!({"type": "unresolved", "tag": 0}),
+        PendingBatchState::Unresolved => BatchIntentState::Unresolved,
         PendingBatchState::Included {
             attempt_id,
             receipt,
-        } => json!({
-            "type": "included",
-            "tag": 1,
-            "attempt_id": hex::encode(attempt_id),
-            "receipt": receipt_to_json(&Some(receipt)),
-        }),
-        PendingBatchState::FirstNonceConsumed => {
-            json!({"type": "first_nonce_consumed", "tag": 2})
-        }
+        } => BatchIntentState::Included {
+            attempt_id,
+            receipt,
+        },
+        PendingBatchState::FirstNonceConsumed => BatchIntentState::FirstNonceConsumed,
     };
-    json!({
-        "intent_id": hex::encode(batch.intent_id),
-        "identity_id": batch.identity_id.to_string(Encoding::Base58),
-        "state": state,
-        "attempts": batch
+    let mut json = signed_batch_to_json(&SignedBatch {
+        intent_id: batch.intent_id,
+        attempts: batch
             .attempts
             .iter()
-            .map(|attempt| json!({
-                "id": hex::encode(attempt.id),
-                "form": match attempt.form() {
-                    StateTransitionForm::Split => "split",
-                    StateTransitionForm::Legacy => "legacy",
-                },
-            }))
-            .collect::<Vec<_>>(),
-        "nonces": nonces(batch, false),
-        "held_nonces": nonces(batch, true),
-        "consumed_nonces": batch
-            .consumed_nonces()
-            .into_iter()
-            .map(|(contract_id, nonce)| json!({
-                "contract_id": contract_id.to_string(Encoding::Base58),
-                "nonce": nonce,
-            }))
-            .collect::<Vec<_>>(),
-        "notes_spent_elsewhere": batch
-            .notes_spent_elsewhere
-            .iter()
-            .map(hex::encode)
-            .collect::<Vec<_>>(),
-    })
+            .map(|attempt| BatchIntentAttempt {
+                id: attempt.id,
+                form: attempt.form(),
+            })
+            .collect(),
+        state,
+    });
+    if let Value::Object(fields) = &mut json {
+        fields.insert(
+            "identity_id".into(),
+            batch.identity_id.to_string(Encoding::Base58).into(),
+        );
+        fields.insert("nonces".into(), nonces(batch, false));
+        fields.insert("held_nonces".into(), nonces(batch, true));
+        fields.insert(
+            "consumed_nonces".into(),
+            batch
+                .consumed_nonces()
+                .into_iter()
+                .map(|(contract_id, nonce)| {
+                    json!({
+                        "contract_id": contract_id.to_string(Encoding::Base58),
+                        "nonce": nonce,
+                    })
+                })
+                .collect(),
+        );
+        fields.insert(
+            "notes_spent_elsewhere".into(),
+            batch
+                .notes_spent_elsewhere
+                .iter()
+                .map(hex::encode)
+                .collect(),
+        );
+    }
+    json
 }
 
 /// Why the call returned no outcome.
@@ -108,19 +115,6 @@ enum Failure {
     Items(FFIError),
     /// The wallet's or the SDK's batch error.
     Batch(WalletBatchError),
-}
-
-/// The JSON a host reads beside a failed batch: the typed refusal, when it has one, and the
-/// wallet's record of a batch that was signed. `None` when the failure has neither.
-pub fn batch_failure_to_json(error: &BatchError, intent: Option<&PendingBatch>) -> Option<Value> {
-    let typed = batch_error_to_json(error);
-    if typed.is_none() && intent.is_none() {
-        return None;
-    }
-    Some(json!({
-        "error": typed,
-        "intent": intent.map(pending_batch_to_json),
-    }))
 }
 
 unsafe fn write_json(out: *mut *mut c_char, json: &Value) -> Result<(), PlatformWalletFFIResult> {
@@ -145,11 +139,14 @@ unsafe fn write_json(out: *mut *mut c_char, json: &Value) -> Result<(), Platform
 /// On success `*out_result_json` is `{"result": <outcome>, "intent": <record>}`: the
 /// outcome in the JSON of `dash_sdk_batch_execute`, the final state and, when the node sent
 /// one, the receipt that proves execution, and the wallet's record of the batch. On failure
-/// `*out_error_json` is `{"error": <typed refusal or null>, "intent": <record or null>}`
-/// whenever there is a typed refusal or a signed batch, and null otherwise. A record that is
-/// `unresolved` may still execute: its nonces stay reserved and the wallet keeps both
-/// attempts, the exact bytes sent, until a proof resolves it; never send its items again one
-/// by one. Free both strings with `platform_wallet_string_free`.
+/// `*out_error_json` is the envelope `dash_sdk_batch_execute` writes, `{"error": <typed
+/// refusal or null>, "intent": <record or null>}`, whenever there is a typed refusal or a
+/// signed batch, and null otherwise. The record has the signed batch's fields (`intent_id`,
+/// `attempts`, `state`) and the wallet's own beside them. A non-null `intent` whose state is
+/// `unresolved` means the batch was signed and may still execute: its nonces stay reserved
+/// and the wallet keeps both attempts, the exact bytes sent, until a proof resolves it; never
+/// sign its items again, together or one by one. Free both strings with
+/// `platform_wallet_string_free`.
 ///
 /// # Safety
 /// - `identity_id` must point to 32 readable bytes.
@@ -249,7 +246,8 @@ pub unsafe extern "C" fn platform_wallet_batch_execute(
         }
         Err(Failure::Batch(WalletBatchError::Wallet(e))) => e.into(),
         Err(Failure::Batch(WalletBatchError::Batch { error, intent })) => {
-            if let Some(json) = batch_failure_to_json(&error, intent.as_deref()) {
+            let record = intent.as_deref().map(pending_batch_to_json);
+            if let Some(json) = batch_failure_to_json(&error, record) {
                 unwrap_result_or_return!(write_json(out_error_json, &json));
             }
             PlatformWalletFFIResult::from_batch_error(error, intent.is_some())

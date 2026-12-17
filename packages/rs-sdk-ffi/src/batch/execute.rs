@@ -13,7 +13,8 @@ use dash_sdk::query_types::IdentityBalance;
 use dash_sdk::Sdk;
 use tracing::warn;
 
-use super::error_json::{batch_error_to_dash_sdk_error, batch_error_to_json};
+use super::error_json::batch_error_to_dash_sdk_error;
+use super::intent_json::{batch_failure_to_json, signed_batch_to_json, SignedBatch};
 use super::item::{batch_items_from_json, BatchItemJson, ResolvedBatch, MIN_BATCH_ITEMS};
 use super::result_json::batch_result_to_json;
 use crate::sdk::SDKWrapper;
@@ -22,14 +23,19 @@ use crate::types::{DashSDKPutSettings, IdentityPublicKeyHandle, SDKHandle, Signe
 use crate::{DashSDKError, DashSDKErrorCode, DashSDKResult, FFIError};
 
 /// Why a batch returned no result: a failure before the SDK's batch call, or the SDK's
-/// batch error.
+/// batch error with the batch it signed, if it got that far.
 #[derive(Debug)]
 pub enum BatchFailure {
     /// The items or the inputs were refused, or Platform could not be read, before anything
     /// was signed.
     Ffi(FFIError),
-    /// The SDK's batch error.
-    Batch(BatchError),
+    /// The SDK's batch error. `intent` is the signed batch, present for every failure after
+    /// signing, typed or not: unless it is resolved, it may still execute and must not be
+    /// signed again.
+    Batch {
+        error: BatchError,
+        intent: Option<SignedBatch>,
+    },
 }
 
 impl From<FFIError> for BatchFailure {
@@ -73,7 +79,10 @@ pub async fn execute_batch(
     let mut intent = builder
         .build(sdk, key, &signer, None)
         .await
-        .map_err(BatchFailure::Batch)?;
+        .map_err(|error| BatchFailure::Batch {
+            error,
+            intent: None,
+        })?;
     let outcome = match intent.submit(&signer, None, None).await {
         Ok(()) => intent.wait().await,
         Err(error) => Err(error),
@@ -81,7 +90,10 @@ pub async fn execute_batch(
     if let Err(e) = intent.reconcile_nonces().await {
         warn!(error = %e, "batch nonces could not be reconciled; all stay reserved");
     }
-    outcome.map_err(BatchFailure::Batch)
+    outcome.map_err(|error| BatchFailure::Batch {
+        error,
+        intent: Some(SignedBatch::of(&intent)),
+    })
 }
 
 unsafe fn write_error_json(out_error_json: *mut *mut c_char, json: Option<serde_json::Value>) {
@@ -109,17 +121,20 @@ unsafe fn write_error_json(out_error_json: *mut *mut c_char, json: Option<serde_
 ///   level any item demands (`CRITICAL` with a token item)
 /// - `signer_handle`: the signer of that key
 /// - `put_settings`: optional; its `user_fee_increase` applies to the whole batch
-/// - `out_error_json`: optional; on a typed batch error, set to its JSON (free it with
-///   `dash_sdk_string_free`), otherwise null
+/// - `out_error_json`: optional; on failure, set to `{"error": <typed refusal | null>,
+///   "intent": <signed batch | null>}` whenever there is a typed refusal or a signed batch,
+///   otherwise null (free it with `dash_sdk_string_free`)
 ///
 /// # Returns
 /// On success a string result: the JSON of the outcome, `{"items": [...], "batch_cells":
 /// [...], "guarantee": {...}, "owner_balance": ..., "metadata": {...}, "receipt": ... }`, with
 /// one item per batch item in wire order and `receipt` null when the node sent none. On
-/// failure an error, with `out_error_json` set for `insufficient_balance`, `refused`,
-/// `missing_detail` and `execution_not_proved`. A batch that was sent and not proved
-/// resolved may still execute: its nonces stay reserved and the items must not be sent
-/// again one by one.
+/// failure an error, and in `out_error_json` the typed refusal (`insufficient_balance`,
+/// `refused`, `missing_detail`, `execution_not_proved`) or null, and the signed batch
+/// (`{"intent_id", "attempts": [{"id", "form"}], "state"}`) or null. A non-null `intent`
+/// whose state is `unresolved` means the batch was signed and may still execute, after a
+/// timeout or a lost connection as much as after a refusal: its nonces stay reserved, and
+/// the items must not be signed again, together or one by one.
 ///
 /// # Safety
 /// - `sdk_handle`, `identity_public_key_handle` and `signer_handle` must be valid handles.
@@ -189,9 +204,10 @@ pub unsafe extern "C" fn dash_sdk_batch_execute(
             )),
         },
         Err(BatchFailure::Ffi(e)) => DashSDKResult::error(e.into()),
-        Err(BatchFailure::Batch(e)) => {
-            write_error_json(out_error_json, batch_error_to_json(&e));
-            DashSDKResult::error(batch_error_to_dash_sdk_error(e, owner_id))
+        Err(BatchFailure::Batch { error, intent }) => {
+            let intent = intent.as_ref().map(signed_batch_to_json);
+            write_error_json(out_error_json, batch_failure_to_json(&error, intent));
+            DashSDKResult::error(batch_error_to_dash_sdk_error(error, owner_id))
         }
     }
 }

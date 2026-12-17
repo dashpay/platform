@@ -3,6 +3,7 @@
 
 mod error_json;
 mod execute;
+mod intent_json;
 mod item;
 mod result_json;
 #[cfg(test)]
@@ -13,6 +14,9 @@ pub use error_json::{
     INSUFFICIENT_BALANCE_TAG, MISSING_DETAIL_TAG, REFUSED_TAG,
 };
 pub use execute::{dash_sdk_batch_execute, execute_batch, BatchFailure};
+pub use intent_json::{
+    batch_failure_to_json, signed_batch_to_json, BatchIntentAttempt, BatchIntentState, SignedBatch,
+};
 pub use item::{
     batch_items_from_json, BatchItemJson, GasFeesPaidByJson, ResolvedBatch, TokenDistributionJson,
     TokenEmergencyActionJson, TokenGroupJson, TokenPaymentJson, TokenPriceTierJson,

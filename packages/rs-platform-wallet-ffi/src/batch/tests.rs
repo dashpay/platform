@@ -1,6 +1,7 @@
 use super::*;
 use crate::test_fixtures::{mock_manager_over, noop_persister, refusing_signer};
 use crate::types::platform_wallet_string_free;
+use dash_sdk::platform::transition::batch::BatchError;
 use dash_sdk::platform::transition::batch::{BatchRefusal, VerifiedTransactionReceipt};
 use dash_sdk::query_types::IdentityBalance;
 use dpp::consensus::basic::document::BatchDocumentEraseError;
@@ -15,6 +16,7 @@ use dpp::platform_value::{platform_value, BinaryData};
 use dpp::version::PlatformVersion;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use platform_wallet::wallet::identity::network::{PendingBatchAttempt, ReservedNonces};
+use rs_sdk_ffi::batch_failure_to_json;
 use std::ffi::c_void;
 
 const OWNER: [u8; 32] = [0xB2; 32];
@@ -107,7 +109,7 @@ fn refused() -> BatchError {
 #[test]
 fn should_write_a_failure_with_its_typed_refusal_and_its_record() {
     let pending = record(PendingBatchState::Unresolved);
-    let both = batch_failure_to_json(&refused(), Some(&pending)).unwrap();
+    let both = batch_failure_to_json(&refused(), Some(pending_batch_to_json(&pending))).unwrap();
     assert_eq!(both["error"]["type"], "refused");
     assert_eq!(both["error"]["item_index"], 1);
     assert_eq!(both["intent"]["state"]["type"], "unresolved");
@@ -118,7 +120,7 @@ fn should_write_a_failure_with_its_typed_refusal_and_its_record() {
     // A network failure after the batch was signed has no typed form, and the record says
     // the batch may still execute.
     let network = BatchError::from(dash_sdk::Error::Generic("down".into()));
-    let sent = batch_failure_to_json(&network, Some(&pending)).unwrap();
+    let sent = batch_failure_to_json(&network, Some(pending_batch_to_json(&pending))).unwrap();
     assert_eq!(sent["error"], Value::Null);
     assert_eq!(sent["intent"]["held_nonces"][0]["first"], 1);
     assert!(batch_failure_to_json(&network, None).is_none());

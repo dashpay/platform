@@ -14,6 +14,7 @@ use dash_sdk::dpp::consensus::basic::document::BatchDocumentEraseError;
 use dash_sdk::dpp::consensus::codes::ErrorWithCode;
 use dash_sdk::dpp::consensus::ConsensusError;
 use dash_sdk::dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dash_sdk::dpp::identity::IdentityPublicKey;
 use dash_sdk::dpp::platform_value::string_encoding::Encoding;
 use dash_sdk::dpp::prelude::{DataContract, Identifier};
 use dash_sdk::platform::transition::batch::{
@@ -316,8 +317,11 @@ fn should_carry_a_typed_refusal_across_the_boundary() {
         DashSDKConsensusErrorKind::ConsensusErrorKindBasic
     );
     assert!(!error_json.is_null());
-    let typed: Value =
+    let failure: Value =
         serde_json::from_str(&unsafe { CStr::from_ptr(error_json) }.to_string_lossy()).unwrap();
+    // Refused before it was signed: nothing may still execute.
+    assert_eq!(failure["intent"], Value::Null);
+    let typed = &failure["error"];
     assert_eq!(typed["type"], "refused");
     assert_eq!(typed["tag"], REFUSED_TAG);
     assert_eq!(typed["consensus_code"], consensus_code);
@@ -657,4 +661,183 @@ fn should_free_a_string_result_and_its_error_once() {
     // A second free of the same result finds nothing left to free.
     unsafe { dash_sdk_result_free(&mut success) };
     unsafe { dash_sdk_string_free(ptr::null_mut()) };
+}
+
+/// A test protocol version: the latest one with room for a few items, as the cap will be
+/// once it is raised. The SDK reads its version tables by number, so the version is
+/// registered with the test versions.
+fn batch_version() -> &'static dash_sdk::dpp::version::PlatformVersion {
+    use dash_sdk::dpp::version::PlatformVersion;
+    use platform_version::version::mocks::TEST_PROTOCOL_VERSION_SHIFT_BYTES;
+    use platform_version::version::PLATFORM_TEST_VERSIONS;
+    const BATCH_TEST_PROTOCOL_VERSION: u32 = (1 << TEST_PROTOCOL_VERSION_SHIFT_BYTES) + 0xBA7C;
+    PLATFORM_TEST_VERSIONS
+        .get_or_init(|| {
+            let mut version = PlatformVersion::latest().clone();
+            version.protocol_version = BATCH_TEST_PROTOCOL_VERSION;
+            version.system_limits.max_transitions_in_documents_batch = 6;
+            vec![version]
+        })
+        .iter()
+        .find(|version| version.protocol_version == BATCH_TEST_PROTOCOL_VERSION)
+        .expect("the batch test version is registered before any other test version")
+}
+
+/// An AUTHENTICATION key at CRITICAL, which every batch item admits.
+fn critical_key() -> IdentityPublicKey {
+    use dash_sdk::dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+    use dash_sdk::dpp::identity::{KeyType, Purpose, SecurityLevel};
+    use dash_sdk::dpp::platform_value::BinaryData;
+    let key = secp256k1::PublicKey::from_secret_key(
+        &secp256k1::SecretKey::from_secret_bytes([4; 32]).unwrap(),
+    );
+    IdentityPublicKey::V0(IdentityPublicKeyV0 {
+        id: 1,
+        purpose: Purpose::AUTHENTICATION,
+        security_level: SecurityLevel::CRITICAL,
+        contract_bounds: None,
+        key_type: KeyType::ECDSA_SECP256K1,
+        read_only: false,
+        data: BinaryData::new(key.serialize().to_vec()),
+        disabled_at: None,
+    })
+}
+
+#[test]
+fn should_report_a_batch_that_failed_after_it_was_signed() {
+    use dash_sdk::query_types::IdentityContractNonceFetcher;
+    let sdk = create_mock_sdk_handle();
+    let contract = latest_contract();
+    let contract_id = contract.id();
+    {
+        let wrapper = unsafe { &mut *(sdk as *mut SDKWrapper) };
+        wrapper.sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_version(batch_version())
+            .build()
+            .unwrap();
+        let mut mock = wrapper.sdk.clone();
+        wrapper.runtime.block_on(async {
+            mock.mock()
+                .expect_fetch(contract_id, Some(contract))
+                .await
+                .unwrap();
+            mock.mock()
+                .expect_fetch(
+                    Identifier::new(OWNER),
+                    Some(1_000_000_000 as IdentityBalance),
+                )
+                .await
+                .unwrap();
+            mock.mock()
+                .expect_fetch(
+                    (Identifier::new(OWNER), contract_id),
+                    Some(IdentityContractNonceFetcher(0)),
+                )
+                .await
+                .unwrap();
+            mock.mock().set_response_height(42);
+        });
+    }
+    let key = critical_key();
+    let signer = create_mock_signer();
+    let contract_id = contract_id.to_string(Encoding::Base58);
+    let items = CString::new(json!([mint(&contract_id), mint(&contract_id)]).to_string()).unwrap();
+    let mut error_json: *mut c_char = ptr::null_mut();
+    // The node answers nothing: the broadcast of the signed batch fails in transport, which
+    // has no typed form. The batch was signed, and it may have reached a node.
+    let mut result = unsafe {
+        dash_sdk_batch_execute(
+            sdk,
+            OWNER.as_ptr(),
+            items.as_ptr(),
+            &key as *const _ as *const IdentityPublicKeyHandle,
+            &*signer as *const _ as *const SignerHandle,
+            ptr::null(),
+            &mut error_json,
+        )
+    };
+    let (code, message, _) = unsafe { error_of(&result) };
+    assert_ne!(code, DashSDKErrorCode::Success, "{message}");
+    assert!(
+        !error_json.is_null(),
+        "a signed batch is reported: {message}"
+    );
+    let failure: Value =
+        serde_json::from_str(&unsafe { CStr::from_ptr(error_json) }.to_string_lossy()).unwrap();
+    assert_eq!(failure["error"], Value::Null);
+    let intent = &failure["intent"];
+    assert_eq!(intent["state"], json!({"type": "unresolved", "tag": 0}));
+    let attempts = intent["attempts"].as_array().unwrap();
+    assert_eq!(attempts.len(), 1);
+    assert_eq!(attempts[0]["form"], "legacy");
+    assert_eq!(attempts[0]["id"].as_str().unwrap().len(), 64);
+    assert_eq!(intent["intent_id"], attempts[0]["id"]);
+    unsafe {
+        dash_sdk_string_free(error_json);
+        dash_sdk_result_free(&mut result);
+    }
+    destroy_mock_sdk_handle(sdk);
+}
+
+#[test]
+fn should_write_one_envelope_for_every_failure_after_signing() {
+    let signed = SignedBatch {
+        intent_id: [1; 32],
+        attempts: vec![
+            BatchIntentAttempt {
+                id: [1; 32],
+                form: dash_sdk::dpp::state_transition::split_form::StateTransitionForm::Split,
+            },
+            BatchIntentAttempt {
+                id: [2; 32],
+                form: dash_sdk::dpp::state_transition::split_form::StateTransitionForm::Legacy,
+            },
+        ],
+        state: BatchIntentState::Unresolved,
+    };
+    let intent = signed_batch_to_json(&signed);
+    assert_eq!(
+        intent,
+        json!({
+            "intent_id": hex::encode([1u8; 32]),
+            "attempts": [
+                {"id": hex::encode([1u8; 32]), "form": "split"},
+                {"id": hex::encode([2u8; 32]), "form": "legacy"},
+            ],
+            "state": {"type": "unresolved", "tag": 0},
+        })
+    );
+    let network = BatchError::from(dash_sdk::Error::Generic("timed out".into()));
+    assert_eq!(
+        batch_failure_to_json(&network, Some(intent.clone())),
+        Some(json!({"error": null, "intent": intent}))
+    );
+    assert_eq!(batch_failure_to_json(&network, None), None);
+    let refused = batch_failure_to_json(&refusal(None, Some(1)), None).unwrap();
+    assert_eq!(refused["error"]["type"], "refused");
+    assert_eq!(refused["intent"], Value::Null);
+    let paid = SignedBatch {
+        state: BatchIntentState::Included {
+            attempt_id: [2; 32],
+            receipt: VerifiedTransactionReceipt {
+                block_height: 42,
+                code: 10431,
+                gas_used: 9,
+            },
+        },
+        ..signed.clone()
+    };
+    assert_eq!(
+        signed_batch_to_json(&paid)["state"],
+        json!({"type": "included", "tag": 1, "attempt_id": hex::encode([2u8; 32]),
+               "receipt": {"block_height": 42, "code": 10431, "gas_used": 9}})
+    );
+    let consumed = SignedBatch {
+        state: BatchIntentState::FirstNonceConsumed,
+        ..signed
+    };
+    assert_eq!(
+        signed_batch_to_json(&consumed)["state"],
+        json!({"type": "first_nonce_consumed", "tag": 2})
+    );
 }
