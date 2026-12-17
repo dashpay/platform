@@ -298,7 +298,8 @@ mod claimant {
 
     /// Platform refuses a voucher under the flat floor of an identity create, or under its
     /// metered fee, with a different error each. Both reach the host as one, with Platform's
-    /// figures in duffs, the required one rounded up, and the consensus error kept.
+    /// figures in duffs, the required one rounded up, and the consensus error kept. A ChainLock
+    /// fallback's refusal comes wrapped as unconfirmed and reads the same.
     #[tokio::test]
     async fn should_report_a_voucher_platform_found_too_small() {
         let wallet = wallet().await;
@@ -328,21 +329,29 @@ mod claimant {
         ];
         for (refusal, amount, required) in refusals {
             let code = refusal.code();
-            let error = wallet
-                .claim_refusal(InvitationError::Sdk(broadcast_rejection(refusal)))
-                .await;
-            std::assert_matches!(
-                error,
-                PlatformWalletError::InvitationVoucherTooSmall {
-                    amount_duffs,
-                    required_duffs,
-                    ..
-                } if amount_duffs == amount && required_duffs == required
-            );
-            assert_eq!(error.consensus_error().map(|e| e.code()), Some(code));
-            assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
-            assert!(!error.is_retryable());
+            for rejection in [
+                broadcast_rejection(refusal.clone()),
+                unconfirmed(broadcast_rejection(refusal)),
+            ] {
+                let error = wallet.claim_refusal(InvitationError::Sdk(rejection)).await;
+                std::assert_matches!(
+                    error,
+                    PlatformWalletError::InvitationVoucherTooSmall {
+                        amount_duffs,
+                        required_duffs,
+                        ..
+                    } if amount_duffs == amount && required_duffs == required
+                );
+                assert_eq!(error.consensus_error().map(|e| e.code()), Some(code));
+                assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+                assert!(!error.is_retryable());
+            }
         }
+    }
+
+    /// The SDK's answer when an earlier attempt of the same claim may have landed.
+    fn unconfirmed(error: dash_sdk::Error) -> dash_sdk::Error {
+        dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(error))
     }
 
     /// Any other failure of a claim stays the SDK's error.
@@ -354,7 +363,8 @@ mod claimant {
             0,
         );
         for failure in [
-            broadcast_rejection(consumed.into()),
+            broadcast_rejection(consumed.clone().into()),
+            unconfirmed(broadcast_rejection(consumed.into())),
             dash_sdk::Error::Generic("offline".into()),
         ] {
             std::assert_matches!(

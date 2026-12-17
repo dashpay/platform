@@ -1886,10 +1886,8 @@ impl PlatformWalletError {
             Self::InvitationKeysAlreadyRegistered {
                 rejection: Some(source),
                 ..
-            }
-            | Self::InvitationVoucherTooSmall {
-                rejection: source, ..
             } => source.consensus_error(),
+            Self::InvitationVoucherTooSmall { rejection, .. } => claim_verdict(rejection),
             _ => None,
         }
     }
@@ -2637,6 +2635,20 @@ pub fn promote_identity_insufficient_balance(
     }
 }
 
+/// Platform's verdict on an invitation claim, read also through an unconfirmed wrapper, where
+/// [`dash_sdk::Error::consensus_error`] gives none because an earlier attempt may have landed.
+///
+/// Only for a verdict that the voucher is too small. It holds for the earlier attempt too: that
+/// one spent the same voucher on the same keys, and had it landed, Platform would answer that the
+/// voucher is consumed.
+fn claim_verdict(error: &dash_sdk::Error) -> Option<&ConsensusError> {
+    match error {
+        dash_sdk::Error::StateTransitionResultUnconfirmed(inner)
+        | dash_sdk::Error::NoAvailableAddressesToRetry(inner) => claim_verdict(inner),
+        other => other.consensus_error(),
+    }
+}
+
 /// The wallet error for an invitation claim the SDK could not land: Platform's refusal of a
 /// voucher that does not pay for the new identity as
 /// [`PlatformWalletError::InvitationVoucherTooSmall`], anything else unchanged.
@@ -2645,11 +2657,14 @@ pub fn promote_identity_insufficient_balance(
 /// (`IdentityAssetLockTransactionOutPointNotEnoughBalanceError`), or covers that and not the
 /// metered fee (`IdentityInsufficientBalanceError`, whose balance is the voucher's, as the
 /// identity does not exist yet).
+///
+/// The verdict counts also when it arrives as unconfirmed, as a ChainLock fallback's always does
+/// ([`claim_verdict`]).
 pub(crate) fn invitation_claim_sdk_error(error: dash_sdk::Error) -> PlatformWalletError {
     use dpp::consensus::basic::BasicError;
     use dpp::consensus::state::state_error::StateError;
 
-    let credits = match error.consensus_error() {
+    let credits = match claim_verdict(&error) {
         Some(ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(e))) => {
             Some((e.balance(), e.required_balance()))
         }

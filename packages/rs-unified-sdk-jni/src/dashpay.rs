@@ -1122,6 +1122,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_invitat
     })
 }
 
+fn amount_check_json(estimated_duffs: u64, may_be_too_small: bool) -> String {
+    format!("{{\"estimatedDuffs\":{estimated_duffs},\"mayBeTooSmall\":{may_be_too_small}}}")
+}
+
 fn claim_status_json(status: &InvitationClaimStatusFFI) -> String {
     let claimed_by_this_wallet = match status.claimed_by_this_wallet {
         INVITATION_CLAIMED_BY_THIS_WALLET_NO => "false",
@@ -1169,10 +1173,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_invitat
         if take_pwffi_error(env, result) {
             return ptr::null_mut();
         }
-        let json = format!(
-            "{{\"estimatedDuffs\":{estimated_duffs},\"mayBeTooSmall\":{may_be_too_small}}}"
-        );
-        new_jstring(env, json)
+        new_jstring(env, amount_check_json(estimated_duffs, may_be_too_small))
     })
 }
 
@@ -1968,6 +1969,19 @@ mod tests {
         } else {
             Err(code)
         }
+    }
+
+    /// The JSON Kotlin's `InvitationAmountCheck` decodes.
+    #[test]
+    fn should_render_an_invitation_amount_check_as_json() {
+        assert_eq!(
+            amount_check_json(514_611, true),
+            "{\"estimatedDuffs\":514611,\"mayBeTooSmall\":true}"
+        );
+        assert_eq!(
+            amount_check_json(300_000, false),
+            "{\"estimatedDuffs\":300000,\"mayBeTooSmall\":false}"
+        );
     }
 
     /// The JSON Kotlin's `InvitationClaimStatus` decodes; an unknown claimant is null.

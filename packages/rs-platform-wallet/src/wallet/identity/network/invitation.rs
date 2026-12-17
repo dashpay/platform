@@ -85,13 +85,18 @@ pub fn invitation_minimum_duffs(
     network: key_wallet::Network,
     network_version: u32,
 ) -> Result<u64, PlatformWalletError> {
-    let claim_duffs = |version| {
-        new_identity_funding_minimum(network, true, version)
-            .map(|credits| credits.div_ceil(CREDITS_PER_DUFF))
-    };
+    let latest = PlatformVersion::latest().protocol_version;
     Ok(MIN_INVITATION_DUFFS
-        .max(claim_duffs(network_version)?)
-        .max(claim_duffs(PlatformVersion::latest().protocol_version)?))
+        .max(claim_estimate_duffs(network, network_version)?)
+        .max(claim_estimate_duffs(network, latest)?))
+}
+
+/// The wallet's estimate, in duffs, of what a claim takes from its voucher at `version`.
+fn claim_estimate_duffs(
+    network: key_wallet::Network,
+    version: u32,
+) -> Result<u64, PlatformWalletError> {
+    Ok(new_identity_funding_minimum(network, true, version)?.div_ceil(CREDITS_PER_DUFF))
 }
 
 /// Whether an invitation's voucher looks large enough to claim now. Advice for a screen to show
@@ -117,8 +122,7 @@ pub fn invitation_amount_check(
     amount_duffs: u64,
     network_version: u32,
 ) -> Result<InvitationAmountCheck, PlatformWalletError> {
-    let estimated_duffs =
-        new_identity_funding_minimum(network, true, network_version)?.div_ceil(CREDITS_PER_DUFF);
+    let estimated_duffs = claim_estimate_duffs(network, network_version)?;
     Ok(InvitationAmountCheck {
         estimated_duffs,
         may_be_too_small: amount_duffs < estimated_duffs,

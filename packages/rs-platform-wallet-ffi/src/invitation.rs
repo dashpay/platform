@@ -1465,11 +1465,13 @@ mod tests {
             assert_eq!(estimated > amount, expected);
         }
 
-        let (mut estimated, mut too_small) = (0u64, false);
+        // A failed call writes neither output.
+        let (mut estimated, mut too_small) = (7u64, true);
         let result = unsafe {
             platform_wallet_invitation_amount_check(Handle::MAX, 1, &mut estimated, &mut too_small)
         };
         assert_eq!(result.code, PlatformWalletFFIResultCode::NotFound);
+        assert_eq!((estimated, too_small), (7, true));
         let result = unsafe {
             platform_wallet_invitation_amount_check(
                 Handle::MAX,
@@ -1479,6 +1481,7 @@ mod tests {
             )
         };
         assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
+        assert_eq!(estimated, 7);
     }
 
     /// The amount-bound getters hand back the library constants verbatim. This
