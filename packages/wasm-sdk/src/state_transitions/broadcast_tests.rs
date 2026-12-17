@@ -1,8 +1,13 @@
 use crate::error::WasmSdkErrorKind;
 use crate::sdk::WasmSdk;
 use dapi_grpc::platform::v0::{
+    wait_for_state_transition_result_request::{
+        Version as RequestVersion, WaitForStateTransitionResultRequestV1,
+    },
     wait_for_state_transition_result_response::{
-        wait_for_state_transition_result_response_v0::Result as WaitResult, Version,
+        wait_for_state_transition_result_response_v0::Result as WaitResult,
+        wait_for_state_transition_result_response_v1::Result as ResultV1, Version,
+        WaitForStateTransitionResultResponseV1,
     },
     BroadcastStateTransitionRequest, BroadcastStateTransitionResponse, Proof,
     WaitForStateTransitionResultRequest, WaitForStateTransitionResultResponse,
@@ -150,6 +155,43 @@ fn transport_failure() -> ExecutionError<DapiClientError> {
     }
 }
 
+/// Reuse the signed single-item proof and metadata in the V1 batch wait envelope.
+pub(super) fn batch_wait_fixture(
+    request: WaitForStateTransitionResultRequest,
+    response: WaitForStateTransitionResultResponse,
+) -> (
+    WaitForStateTransitionResultRequest,
+    WaitForStateTransitionResultResponse,
+) {
+    let Some(RequestVersion::V0(req)) = request.version else {
+        panic!("expected V0 request")
+    };
+    let Some(Version::V0(res)) = response.version else {
+        panic!("expected V0 response")
+    };
+    let Some(WaitResult::Proof(proof)) = res.result else {
+        panic!("expected state proof")
+    };
+    (
+        WaitForStateTransitionResultRequest {
+            version: Some(RequestVersion::V1(WaitForStateTransitionResultRequestV1 {
+                state_transition_hash: req.state_transition_hash,
+                prove: req.prove,
+                request_user_balance: req.request_user_balance,
+                prove_state_before_block: req.prove_state_before_block,
+            })),
+        },
+        WaitForStateTransitionResultResponse {
+            version: Some(Version::V1(WaitForStateTransitionResultResponseV1 {
+                result: Some(ResultV1::Proof(proof)),
+                metadata: res.metadata,
+                state_before_block: res.state_before_block,
+                transaction_receipt: None,
+            })),
+        },
+    )
+}
+
 fn fixture(execution_proved: bool, failure: Failure, mutate: impl FnOnce(&mut Proof)) -> Setup {
     let vectors = vectors();
     let pv = PlatformVersion::latest();
@@ -195,6 +237,11 @@ fn fixture(execution_proved: bool, failure: Failure, mutate: impl FnOnce(&mut Pr
     assert_eq!(wait.encode_to_vec(), case.wait_request_bytes);
     let mut response = case.response;
     mutate(proof(&mut response));
+    let (wait, response) = if matches!(transition, StateTransition::Batch(_)) {
+        batch_wait_fixture(wait, response)
+    } else {
+        (wait, response)
+    };
     let directory = tempfile::TempDir::new().expect("transport fixture directory");
     let broadcast_result: MockResult<BroadcastStateTransitionRequest> = match failure {
         Failure::Broadcast => Err(transport_failure()),
