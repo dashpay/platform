@@ -214,10 +214,10 @@ Your software version: {}, latest supported protocol version: {}."#,
                 || inputs.header.is_some())
                 && inputs.has_envelope())
         {
-            // Below consensus version three the header is ignored. Ordinary
-            // requests with no sidecar still use the shipped decoder, which
-            // rejects the reserved marker. An upgrade block can already select
-            // the split decoder, but must not accept an envelope until next height.
+            // Below consensus version three, Tenderdash sends empty witnesses
+            // and strips the witness header from FinalizeBlock. Shipped decoders
+            // already reject 0xff envelopes. The upgrade block can select the
+            // split decoder, but envelopes are valid only from the next height.
             return Ok(ValidationResult::new_with_error(
                 AbciError::BadRequest("witnesses are not active at this height".to_string()).into(),
             ));

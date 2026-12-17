@@ -22,17 +22,13 @@ use tenderdash_abci::proto::abci as proto;
 use tenderdash_abci::proto::abci::tx_record::TxAction;
 use tenderdash_abci::proto::ToMillis;
 
-/// Compares the proposal our own `PrepareProposal` executed against the one `request` describes,
-/// returning the name of the first execution input that differs, or `None` when the two are the
-/// same block.
+/// Returns the first difference between this request and the inputs of a
+/// prepared proposal or a cached `ProcessProposal` verdict, or `None` if they match.
 ///
-/// Tenderdash computes a block hash only once `PrepareProposal` has returned, so a context it
-/// left behind has no hash to match on and identity has to come from the execution inputs
-/// instead. Every field `run_block_proposal` reads is compared here, the round excepted — the
-/// caller has already established that. The request fields left out are exactly the ones
-/// `BlockProposal` discards on conversion — `proposed_last_commit`, `misbehavior`,
-/// `next_validators_hash` and the consensus block version — which therefore cannot reach
-/// execution or move the app hash.
+/// The caller checks the round and any known block hash. Tenderdash assigns
+/// the hash after `PrepareProposal` returns, and the hash does not identify the
+/// sidecar. Both cache paths therefore compare execution inputs, witness mode,
+/// part-set header and the ordered transaction and witness bytes.
 fn prepared_proposal_difference(
     block_state_info: &BlockStateInfo,
     proposer_results: &ProposerResults,
@@ -445,12 +441,11 @@ where
         events: Vec::new(),
     };
 
-    // Cache only accepted executions. Legacy validators still re-execute
-    // non-proposer requests, as they did before the sidecar existed.
+    // Cache accepted sidecar verdicts. A validator re-executes a block
+    // without a sidecar on a repeat request unless it prepared the block.
     if request.witness_part_set_header.is_some()
-        && starting_platform_version
-            .consensus
-            .segregated_witness_active
+        && platform_state
+            .split_form_active_at_height(block_execution_context.block_state_info().height())?
     {
         let mut witnesses = request.witnesses.into_iter();
         block_execution_context.set_proposer_results(Some(ProposerResults {

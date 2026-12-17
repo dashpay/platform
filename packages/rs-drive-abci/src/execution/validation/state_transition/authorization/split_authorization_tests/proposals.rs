@@ -10,6 +10,7 @@ use crate::execution::validation::state_transition::test_helpers::{
 };
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::test::helpers::fast_forward_to_block::fast_forward_to_block;
+use dpp::block::epoch::Epoch;
 use dpp::bls::SecretKey;
 use dpp::core_types::validator_set::{v0::ValidatorSetV0, ValidatorSet};
 use dpp::dashcore::hashes::Hash;
@@ -19,6 +20,9 @@ use dpp::shielded::builder::build_split_shield_from_identity_transition;
 use dpp::state_transition::split_form::sign::AddressInput;
 use dpp::util::hash::hash_single;
 use dpp::version::mocks::{v11_test::TEST_PLATFORM_V11, v7_test::TEST_PLATFORM_V7};
+use drive::drive::credit_pools::epochs::operations_factory::EpochOperations;
+use drive::util::batch::grovedb_op_batch::GroveDbOpBatchV0Methods;
+use drive::util::batch::GroveDbOpBatch;
 use prost::Message;
 use std::collections::BTreeMap;
 use tenderdash_abci::merkle::merkle_hash;
@@ -609,4 +613,74 @@ async fn should_prepare_proposal_and_process_proposal_only_after_checking_posses
     assert!(full.tx_results[0].gas_used > 0);
     let replay = app.process_proposal(omitted(good)).unwrap();
     assert_eq!(full.encode_to_vec(), replay.encode_to_vec());
+}
+
+#[tokio::test]
+async fn should_keep_prepare_proposal_process_proposal_and_finalize_block_legacy_at_upgrade() {
+    let mut p = platform();
+    let pairs = transfers(&mut p).await;
+    // Height three starts the next epoch, six seconds after genesis.
+    p.config.execution.epoch_time_length_s = 6;
+    let shipped = PlatformVersion::latest();
+    ready(&mut p, shipped);
+    // The epoch payout reads the fees and proposer counts of the two skipped blocks.
+    let epoch = Epoch::default();
+    let mut batch = GroveDbOpBatch::new();
+    batch.push(epoch.update_processing_fee_pool_operation(0).unwrap());
+    batch.push(epoch.update_proposer_block_count_operation(&[0; 32], 2));
+    p.drive
+        .grove_apply_batch(batch, false, None, &shipped.drive)
+        .unwrap();
+    fast_forward_to_block(&p, 1_003_000, 2, 1, 0, false);
+    let mut state = p.state.load().as_ref().clone();
+    state.set_next_epoch_protocol_version(VERSION.protocol_version);
+    assert!(!state.split_form_active_at_height(3).unwrap());
+    p.state.store(state.into());
+
+    let app = FullAbciApplication::new(&p.platform);
+    let mixed = process(&pairs[..2]);
+    let prepared = app.prepare_proposal(prepare(&mixed, 1000)).unwrap();
+    assert_eq!(prepared.app_version, u64::from(VERSION.protocol_version));
+    assert_eq!(prepared.tx_records[0].action(), TxAction::Unmodified);
+    assert_eq!(prepared.tx_records[1].action(), TxAction::Removed);
+    assert_eq!(
+        app.process_proposal(mixed.clone()).unwrap().status(),
+        ProposalStatus::Reject
+    );
+
+    // Tenderdash strips the header below consensus version three. Refusal must
+    // happen during re-execution, before the computed app hash is compared.
+    let mut stripped = mixed;
+    stripped.witnesses.clear();
+    stripped.witness_part_set_header = None;
+    assert_eq!(
+        app.process_proposal(stripped.clone()).unwrap().status(),
+        ProposalStatus::Reject
+    );
+    let error = app
+        .finalize_block(finalize(&p, &stripped, prepared.app_hash.clone()))
+        .unwrap_err();
+    assert!(
+        error.error.contains("is not valid on this node"),
+        "{error:?}"
+    );
+    assert_eq!(p.state.load().last_committed_block_height(), 2);
+
+    let legacy = process(&pairs[..1]);
+    let accepted = app.process_proposal(legacy.clone()).unwrap();
+    assert_eq!(accepted.status(), ProposalStatus::Accept);
+    assert_eq!(accepted.app_hash, prepared.app_hash);
+    drop(app);
+
+    // A fresh application has no cached execution to commit.
+    let replay = FullAbciApplication::new(&p.platform);
+    replay
+        .finalize_block(finalize(&p, &legacy, accepted.app_hash.clone()))
+        .unwrap();
+    assert_eq!(root(&p, VERSION).to_vec(), accepted.app_hash);
+    assert_eq!(
+        p.state.load().current_protocol_version_in_consensus(),
+        VERSION.protocol_version
+    );
+    assert!(p.state.load().split_form_active_at_height(4).unwrap());
 }

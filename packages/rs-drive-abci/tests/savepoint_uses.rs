@@ -23,7 +23,7 @@ const ROLLBACK_TO_SAVEPOINT: &str = "rollback_to_savepoint(";
 
 /// The sources of `drive` and `drive-abci` that name those calls, from `packages/`, each with
 /// how many times it names the first and the second, comments included.
-const SOURCES_USING_SAVEPOINTS: [(&str, usize, usize); 6] = [
+const SOURCES_USING_SAVEPOINTS: [(&str, usize, usize); 7] = [
     // The genesis re-proposal.
     ("rs-drive-abci/src/abci/handler/init_chain.rs", 1, 0),
     ("rs-drive-abci/src/abci/handler/prepare_proposal.rs", 1, 1),
@@ -33,6 +33,12 @@ const SOURCES_USING_SAVEPOINTS: [(&str, usize, usize); 6] = [
         "rs-drive-abci/src/execution/platform_events/state_transition_processing/process_raw_state_transitions/v0/mod.rs",
         1,
         2,
+    ),
+    // The split processor rewinds the same two dropped outcomes.
+    (
+        "rs-drive-abci/src/execution/platform_events/state_transition_processing/process_raw_state_transitions/v1/mod.rs",
+        1,
+        1,
     ),
     // A test of that rollback, and the test harness that plays the ABCI handlers' part.
     (

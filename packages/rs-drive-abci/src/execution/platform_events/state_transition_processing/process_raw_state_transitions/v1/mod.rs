@@ -1,3 +1,6 @@
+use super::super::StateTransitionAwareError;
+#[cfg(test)]
+use super::test_fault_injection;
 use super::v0::token_shielded_pools_touched;
 use crate::error::Error;
 use crate::execution::validation::state_transition::authorization::{
@@ -21,6 +24,7 @@ use dpp::fee::archive_fee::ArchiveBytes;
 use dpp::state_transition::split_form::{
     DecodedStateTransition, RawStateTransition, SplitStateTransition,
 };
+use dpp::util::hash::hash_single;
 use dpp::validation::ConsensusValidationResult;
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
@@ -54,6 +58,8 @@ impl<C: CoreRPCLike> Platform<C> {
             config: &self.config,
             core_rpc: &self.core_rpc,
         };
+        // Genesis reuses the InitChain transaction and its single savepoint.
+        // At later heights each round starts a fresh transaction and can keep savepoints.
         let rollback = proposing && block_info.height != self.config.abci.genesis_height;
         let mut results = StateTransitionsProcessingResult::default();
         let mut mints = 0;
@@ -120,7 +126,7 @@ impl<C: CoreRPCLike> Platform<C> {
                         }
                         Err(error) => return Err(error.into()),
                     };
-                    let strict = SplitStateTransitionAuthorization(&split);
+                    let strict = SplitStateTransitionAuthorization::new(&split, platform_version);
                     let authorization: &dyn StateTransitionAuthorization = if witness.is_some() {
                         &strict
                     } else {
@@ -137,17 +143,66 @@ impl<C: CoreRPCLike> Platform<C> {
                 }
             };
 
-            let result = self.apply_block_transition(
-                tx,
-                &name,
-                validate,
-                rollback,
-                proposing && next_sidecar && next_size > block.budget,
-                block_info,
-                transaction,
-                &mut mints,
-                platform_version,
-            )?;
+            if rollback {
+                transaction.set_savepoint();
+            }
+            let mints_at_savepoint = mints;
+            let result = validate()
+                .map(|validation_result| {
+                    // Only an authorized transaction can be delayed for lack of
+                    // space. An unpaid refusal has no event and must be removed.
+                    if proposing
+                        && next_sidecar
+                        && next_size > block.budget
+                        && validation_result.data.is_some()
+                    {
+                        return StateTransitionExecutionResult::NotExecuted(
+                            NotExecutedReason::WitnessBudgetExceeded,
+                        );
+                    }
+                    self.process_validation_result(
+                        tx,
+                        &name,
+                        validation_result,
+                        block_info,
+                        transaction,
+                        &mut mints,
+                        platform_version,
+                    )
+                    .unwrap_or_else(error_to_internal_error_execution_result)
+                })
+                .map_err(|error| StateTransitionAwareError {
+                    error,
+                    raw_state_transition: tx,
+                    state_transition_name: Some(name.to_string()),
+                })
+                .unwrap_or_else(error_to_internal_error_execution_result);
+
+            #[cfg(test)]
+            let result = test_fault_injection::maybe_override(result);
+
+            if rollback {
+                match &result {
+                    StateTransitionExecutionResult::InternalError(_)
+                    | StateTransitionExecutionResult::UnpaidConsensusError(_) => {
+                        // A removed record must leave no writes, minted credits
+                        // or cached contract definitions in the proposed block.
+                        transaction
+                            .rollback_to_savepoint()
+                            .map_err(drive::grovedb::error::Error::StorageError)?;
+                        mints = mints_at_savepoint;
+                        self.drive
+                            .cache
+                            .data_contracts
+                            .drop_block_modified_entries();
+                    }
+                    // Kept records retain their writes. A delayed record never
+                    // reaches settlement and has no writes to rewind.
+                    StateTransitionExecutionResult::SuccessfulExecution { .. }
+                    | StateTransitionExecutionResult::PaidConsensusError { .. }
+                    | StateTransitionExecutionResult::NotExecuted(_) => {}
+                }
+            }
             let code = match &result {
                 StateTransitionExecutionResult::SuccessfulExecution { .. } => {
                     results.add_token_shielded_pools_touched(pools);
@@ -172,4 +227,24 @@ impl<C: CoreRPCLike> Platform<C> {
         results.set_credit_mints(mints);
         Ok(results)
     }
+}
+
+fn error_to_internal_error_execution_result(
+    error_with_st: StateTransitionAwareError,
+) -> StateTransitionExecutionResult {
+    if tracing::enabled!(tracing::Level::ERROR) {
+        let st_hash = hex::encode(hash_single(error_with_st.raw_state_transition));
+
+        tracing::error!(
+            error = ?error_with_st.error,
+            raw_state_transition = ?error_with_st.raw_state_transition,
+            st_hash,
+            "Failed to process {} state transition ({}) : {}",
+            error_with_st.state_transition_name.unwrap_or_else(|| "unknown".to_string()),
+            st_hash,
+            error_with_st.error,
+        );
+    }
+
+    StateTransitionExecutionResult::InternalError(error_with_st.error.to_string())
 }

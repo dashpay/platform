@@ -58,10 +58,16 @@ fn deserialize_message_size<'de, D: serde::Deserializer<'de>>(
         Bytes(usize),
         Text(String),
     }
-    match Size::deserialize(deserializer)? {
-        Size::Bytes(value) => Ok(value),
-        Size::Text(value) => value.parse().map_err(serde::de::Error::custom),
+    let bytes = match Size::deserialize(deserializer)? {
+        Size::Bytes(value) => value,
+        Size::Text(value) => value.parse().map_err(serde::de::Error::custom)?,
+    };
+    if bytes == 0 {
+        return Err(serde::de::Error::custom(
+            "ABCI_CONSENSUS_MAX_MESSAGE_SIZE must be greater than zero",
+        ));
     }
+    Ok(bytes)
 }
 
 impl AbciConfig {
@@ -95,6 +101,20 @@ impl Default for AbciConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn should_reject_a_zero_consensus_frame_limit() {
+        for limit in [serde_json::json!(0), serde_json::json!("0")] {
+            let error = serde_json::from_value::<AbciConfig>(serde_json::json!({
+                "abci_consensus_bind_address": "tcp://127.0.0.1:1234",
+                "abci_consensus_max_message_size": limit,
+            }))
+            .unwrap_err();
+            assert!(error
+                .to_string()
+                .contains("ABCI_CONSENSUS_MAX_MESSAGE_SIZE"));
+        }
+    }
 
     #[test]
     fn should_configure_the_consensus_frame_limit_from_the_environment() {

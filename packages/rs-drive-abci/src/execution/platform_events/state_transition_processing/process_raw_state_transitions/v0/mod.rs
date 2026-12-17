@@ -1,5 +1,4 @@
 use crate::error::Error;
-use crate::execution::types::execution_event::ExecutionEvent;
 use crate::platform_types::platform::{Platform, PlatformRef};
 use crate::platform_types::platform_state::PlatformState;
 use crate::rpc::core::CoreRPCLike;
@@ -19,7 +18,6 @@ use dpp::state_transition::token_unshield_with_shielded_fee_transition::accessor
 use dpp::state_transition::StateTransition;
 use dpp::tokens::token_payment_info::methods::v0::TokenPaymentInfoMethodsV0;
 use dpp::tokens::token_payment_info::v1::v1_accessors::TokenPaymentInfoAccessorsV1;
-use dpp::validation::ConsensusValidationResult;
 
 use crate::execution::types::state_transition_container::v0::{
     DecodedStateTransition, InvalidStateTransition, InvalidWithProtocolErrorStateTransition,
@@ -228,32 +226,114 @@ where
                             );
                         }
 
-                        // Generation zero always supplies the same legacy processor. The
-                        // savepoint and settlement order are shared by both wire forms.
+                        // Mark the state we can return to if this transition's result strips
+                        // it from the block (see `rollback_dropped_transitions` above). The
+                        // mint accumulator mirrors applied state, so it rewinds with it.
+                        if rollback_dropped_transitions {
+                            transaction.set_savepoint();
+                        }
+                        let credit_mints_at_savepoint = block_credit_mints;
+
+                        // Remembered before the transition is consumed: the pools an applied
+                        // batch touched get their anchor recorded at block end.
+                        //
+                        // Every protocol version selects this generation, so this has to be inert
+                        // at the ones that predate token pools, and it is twice over: the kinds
+                        // `token_shielded_pools_touched` reports are exactly the ones
+                        // `validate_is_allowed` refuses unpaid there before execution, so the set
+                        // stays empty, and the set's only consumer,
+                        // `record_token_shielded_pool_anchors`, is `None` in those versions'
+                        // tables and returns without touching state. The set lives on the
+                        // in-memory processing result, which is neither serialized nor hashed.
                         let token_shielded_pools_touched =
                             token_shielded_pools_touched(&state_transition);
-                        let execution_result = self.apply_block_transition(
-                            raw_state_transition,
-                            &state_transition_name,
-                            || {
-                                process_state_transition(
-                                    &platform_ref,
-                                    block_info,
-                                    state_transition,
-                                    ArchiveBytes {
-                                        tx_bytes: raw_state_transition.len() as u64,
-                                        declared_witness_bytes: 0,
-                                    },
-                                    Some(transaction),
-                                )
-                            },
-                            rollback_dropped_transitions,
-                            false,
+
+                        // Validate state transition and produce an execution event
+                        let execution_result = process_state_transition(
+                            &platform_ref,
                             block_info,
-                            transaction,
-                            &mut block_credit_mints,
-                            platform_version,
-                        )?;
+                            state_transition,
+                            ArchiveBytes {
+                                tx_bytes: raw_state_transition.len() as u64,
+                                declared_witness_bytes: 0,
+                            },
+                            Some(transaction),
+                        )
+                        .map(|validation_result| {
+                            // Dispatch to the versioned helper (v0 = pre-v13, v1 = records
+                            // paid-invalid balance effects). Only this helper changed at v13; the outer
+                            // loop is version-agnostic, so it must NOT be versioned.
+                            self.process_validation_result(
+                                raw_state_transition,
+                                &state_transition_name,
+                                validation_result,
+                                block_info,
+                                transaction,
+                                &mut block_credit_mints,
+                                platform_version,
+                            )
+                            .unwrap_or_else(error_to_internal_error_execution_result)
+                        })
+                        .map_err(|error| StateTransitionAwareError {
+                            error,
+                            raw_state_transition,
+                            state_transition_name: Some(state_transition_name.to_string()),
+                        })
+                        .unwrap_or_else(error_to_internal_error_execution_result);
+
+                        #[cfg(test)]
+                        let execution_result =
+                            test_fault_injection::maybe_override(execution_result);
+
+                        if rollback_dropped_transitions {
+                            match &execution_result {
+                                StateTransitionExecutionResult::InternalError(_)
+                                | StateTransitionExecutionResult::UnpaidConsensusError(_) => {
+                                    // This transition will be stripped from the proposal
+                                    // (`TxAction::Removed`), so none of its writes may remain
+                                    // in the state the app hash is computed over. A rollback
+                                    // failure means the proposal can no longer match the
+                                    // block — fail it rather than continue on leaked state.
+                                    transaction
+                                        .rollback_to_savepoint()
+                                        .map_err(drive::grovedb::error::Error::StorageError)?;
+                                    // The rollback discarded this transition's writes; drop
+                                    // its mints with them, or the block would record a
+                                    // credit inflow for a transition the proposal omits and
+                                    // validators re-executing it would compute other state.
+                                    block_credit_mints = credit_mints_at_savepoint;
+                                    // Any contract the transition rewrote was re-seeded into
+                                    // the block cache as it was applied, and the rollback
+                                    // just reverted it in state. Drop those copies so the
+                                    // next transactional read of them goes to the rolled-back
+                                    // transaction rather than to a phantom definition.
+                                    self.drive
+                                        .cache
+                                        .data_contracts
+                                        .drop_block_modified_entries();
+                                }
+                                StateTransitionExecutionResult::SuccessfulExecution { .. }
+                                | StateTransitionExecutionResult::PaidConsensusError { .. } => {
+                                    // The transition stays in the block
+                                    // (`TxAction::Unmodified`), so its writes stay. Its
+                                    // savepoint is intentionally left on the stack (see
+                                    // `rollback_dropped_transitions` above: no
+                                    // pop-without-rollback exists, and at non-genesis heights
+                                    // the residue is inert).
+                                }
+                                StateTransitionExecutionResult::NotExecuted(_) => {
+                                    // Delayed to a later block (`TxAction::Delayed`) without
+                                    // having been executed: nothing was written since the
+                                    // savepoint, so rolling back and leaving it are
+                                    // equivalent. Leave it, like the kept outcomes above.
+                                    //
+                                    // Deliberately exhaustive: a new execution result variant
+                                    // must make an explicit savepoint decision here — the
+                                    // rollback classification must match the `TxAction`
+                                    // classification in `prepare_proposal`.
+                                }
+                            }
+                        }
 
                         // Only a successful execution writes to a token pool; a paid failure
                         // bumps the nonce and nothing else, and its pool may not even exist
@@ -341,114 +421,6 @@ where
         processing_result.set_credit_mints(block_credit_mints);
 
         Ok(processing_result)
-    }
-
-    /// Settle one transition and rewind proposer-only writes for a dropped record.
-    /// Validation runs inside the savepoint and can only produce a paid event
-    /// after every required authorization succeeds.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn apply_block_transition<'a>(
-        &self,
-        raw_state_transition: &[u8],
-        state_transition_name: &str,
-        validate: impl FnOnce() -> Result<ConsensusValidationResult<ExecutionEvent<'a>>, Error>,
-        rollback_dropped_transitions: bool,
-        over_budget: bool,
-        block_info: &BlockInfo,
-        transaction: &Transaction,
-        block_credit_mints: &mut Credits,
-        platform_version: &PlatformVersion,
-    ) -> Result<StateTransitionExecutionResult, Error> {
-        // Mark the state we can return to if this transition's result strips
-        // it from the block (see `rollback_dropped_transitions` above). The
-        // mint accumulator mirrors applied state, so it rewinds with it.
-        if rollback_dropped_transitions {
-            transaction.set_savepoint();
-        }
-        let credit_mints_at_savepoint = *block_credit_mints;
-
-        // Validate state transition and produce an execution event
-        let execution_result = validate()
-            .map(|validation_result| {
-                // Only the split generation can exhaust a witness budget. Authorization
-                // failures have no event and are removed even when the sidecar is full.
-                if over_budget && validation_result.data.is_some() {
-                    return StateTransitionExecutionResult::NotExecuted(
-                        NotExecutedReason::WitnessBudgetExceeded,
-                    );
-                }
-                self.process_validation_result(
-                    raw_state_transition,
-                    state_transition_name,
-                    validation_result,
-                    block_info,
-                    transaction,
-                    block_credit_mints,
-                    platform_version,
-                )
-                .unwrap_or_else(error_to_internal_error_execution_result)
-            })
-            .map_err(|error| StateTransitionAwareError {
-                error,
-                raw_state_transition,
-                state_transition_name: Some(state_transition_name.to_string()),
-            })
-            .unwrap_or_else(error_to_internal_error_execution_result);
-
-        #[cfg(test)]
-        let execution_result = test_fault_injection::maybe_override(execution_result);
-
-        if rollback_dropped_transitions {
-            match &execution_result {
-                StateTransitionExecutionResult::InternalError(_)
-                | StateTransitionExecutionResult::UnpaidConsensusError(_) => {
-                    // This transition will be stripped from the proposal
-                    // (`TxAction::Removed`), so none of its writes may remain
-                    // in the state the app hash is computed over. A rollback
-                    // failure means the proposal can no longer match the
-                    // block — fail it rather than continue on leaked state.
-                    transaction
-                        .rollback_to_savepoint()
-                        .map_err(drive::grovedb::error::Error::StorageError)?;
-                    // The rollback discarded this transition's writes; drop
-                    // its mints with them, or the block would record a
-                    // credit inflow for a transition the proposal omits and
-                    // validators re-executing it would compute other state.
-                    *block_credit_mints = credit_mints_at_savepoint;
-                    // Any contract the transition rewrote was re-seeded into
-                    // the block cache as it was applied, and the rollback
-                    // just reverted it in state. Drop those copies so the
-                    // next transactional read of them goes to the rolled-back
-                    // transaction rather than to a phantom definition.
-                    self.drive
-                        .cache
-                        .data_contracts
-                        .drop_block_modified_entries();
-                }
-                StateTransitionExecutionResult::SuccessfulExecution { .. }
-                | StateTransitionExecutionResult::PaidConsensusError { .. } => {
-                    // The transition stays in the block
-                    // (`TxAction::Unmodified`), so its writes stay. Its
-                    // savepoint is intentionally left on the stack (see
-                    // `rollback_dropped_transitions` above: no
-                    // pop-without-rollback exists, and at non-genesis heights
-                    // the residue is inert).
-                }
-                StateTransitionExecutionResult::NotExecuted(_) => {
-                    // Delayed to a later block (`TxAction::Delayed`) without
-                    // having been executed: nothing was written since the
-                    // savepoint, so rolling back and leaving it are
-                    // equivalent. Leave it, like the kept outcomes above.
-                    //
-                    // Deliberately exhaustive: a new execution result variant
-                    // must make an explicit savepoint decision here — the
-                    // rollback classification must match the `TxAction`
-                    // classification in `prepare_proposal`.
-                }
-            }
-        }
-
-        Ok(execution_result)
     }
 }
 
