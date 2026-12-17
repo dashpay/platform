@@ -133,6 +133,9 @@ fun TopUpIdentityFromCoreScreen(identityIdHex: String, navController: NavHostCon
         }
         unassignedLocks = IdentityAssetLockRecovery.unassignedTopUps(rows)
         selectedUnassignedLock = unassignedLocks.firstOrNull()
+        // An assignment keeps its button off until this fresh snapshot is
+        // shown, so a lock it may already have assigned is never offered again.
+        isAssigning = false
         // A failure holding a lock preselects that lock for its resume.
         val held = failure?.heldLock
         selectedRecoveryLock = recoveryLocks.firstOrNull {
@@ -252,10 +255,11 @@ fun TopUpIdentityFromCoreScreen(identityIdHex: String, navController: NavHostCon
                                         // may already be stored, so re-read the
                                         // locks rather than offer a stale one
                                         // with the acknowledgement still ticked.
-                                        // The error stays shown.
+                                        // The error stays shown. The reload,
+                                        // not this block, turns isAssigning
+                                        // off once the fresh snapshot is in.
                                         spentRiskAcknowledged = false
                                         reloadKey++
-                                        isAssigning = false
                                     }
                                 }
                             },
