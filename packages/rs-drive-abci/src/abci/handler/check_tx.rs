@@ -489,6 +489,7 @@ mod tests {
             proto::RequestCheckTx {
                 tx: tx.clone(),
                 r#type: 0,
+                witness: vec![],
             },
         )
         .expect("first check_tx produces consensus error response");
@@ -497,7 +498,11 @@ mod tests {
         let error = check_tx(
             &platform.platform,
             &core_rpc,
-            proto::RequestCheckTx { tx, r#type: 0 },
+            proto::RequestCheckTx {
+                tx,
+                r#type: 0,
+                witness: vec![],
+            },
         )
         .expect_err(
             "cooldown refusal must propagate as Err and never become a ResponseCheckTx code",
@@ -641,6 +646,7 @@ mod tests {
                 proto::RequestCheckTx {
                     tx: transfer_tx,
                     r#type: 0,
+                    witness: vec![],
                 },
             )
             .expect_err("busy refusal");
@@ -653,6 +659,7 @@ mod tests {
                 proto::RequestCheckTx {
                     tx: shield_tx.clone(),
                     r#type: 0,
+                    witness: vec![],
                 },
             )
             .expect("first attempt produces consensus error");
@@ -663,6 +670,7 @@ mod tests {
                 proto::RequestCheckTx {
                     tx: shield_tx,
                     r#type: 0,
+                    witness: vec![],
                 },
             )
             .expect_err("cooldown refusal");
