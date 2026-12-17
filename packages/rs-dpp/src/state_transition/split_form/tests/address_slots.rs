@@ -46,8 +46,13 @@ fn should_preserve_typed_inactive_errors() {
     let st = transfer();
     let raw = split(&st);
     let version = PlatformVersion::latest();
+    assert!(matches!(
+        raw.decode(None, version),
+        Err(ProtocolError::ConsensusError(err))
+            if matches!(*err, ConsensusError::BasicError(BasicError::UnsupportedFeatureError(ref feature))
+                if feature.feature() == "split form" && feature.current_protocol_version() == version.protocol_version)
+    ));
     for error in [
-        raw.decode(None, version).unwrap_err(),
         RawStateTransition::split(&st, None, version).unwrap_err(),
         split_signed_part(&st, version).unwrap_err(),
     ] {
@@ -56,6 +61,16 @@ fn should_preserve_typed_inactive_errors() {
             "{error}"
         );
     }
+    let mut unknown = raw;
+    unknown.transaction[34] = 1;
+    assert!(matches!(
+        unknown.decode(None, &TEST_PLATFORM_V8),
+        Err(ProtocolError::PlatformDeserializationError(_))
+    ));
+    assert!(matches!(
+        unknown.decode(None, version),
+        Err(ProtocolError::PlatformDeserializationError(_))
+    ));
     let mut version = TEST_PLATFORM_V8;
     version.protocol_version = 13;
     let (_, st) = every_kind_and_generation()
@@ -123,7 +138,7 @@ fn signers(first: bool) -> AddressWitness {
     }
 }
 
-fn addresses() -> Vec<(PlatformAddress, AddressWitness)> {
+pub(super) fn addresses() -> Vec<(PlatformAddress, AddressWitness)> {
     vec![
         (
             PlatformAddress::P2pkh([1; 20]),
@@ -167,7 +182,7 @@ fn addresses() -> Vec<(PlatformAddress, AddressWitness)> {
     ]
 }
 
-fn populate(
+pub(super) fn populate(
     st: &mut impl StateTransitionWitnessSigned,
     inputs: Vec<(PlatformAddress, AddressWitness)>,
 ) {
@@ -188,7 +203,7 @@ fn single(index: usize) -> StateTransition {
 }
 
 // Explicit big-endian length prefixes pin these vectors independently of the codec.
-fn field(bytes: &mut Vec<u8>, len: u16, fill: u8) {
+pub(super) fn field(bytes: &mut Vec<u8>, len: u16, fill: u8) {
     if len < 251 {
         bytes.push(len as u8);
     } else {
@@ -198,7 +213,7 @@ fn field(bytes: &mut Vec<u8>, len: u16, fill: u8) {
     bytes.extend(vec![fill; usize::from(len)]);
 }
 
-fn vector(prefix: Option<(u8, u8)>) -> (Vec<u8>, Vec<u8>) {
+pub(super) fn vector(prefix: Option<(u8, u8)>) -> (Vec<u8>, Vec<u8>) {
     let mut declarations = vec![6 + u8::from(prefix.is_some())];
     let mut entries = Vec::new();
     if let Some((kind, fill)) = prefix {
@@ -567,6 +582,8 @@ fn should_require_exact_key_and_signature_lengths_for_single_key_addresses() {
 fn should_reject_inconsistent_witnesses_on_write_and_allow_unsigned_templates() {
     for (address, mut witness) in addresses() {
         let mut st = funds::fixture();
+        populate(&mut st, vec![(address, witness.clone())]);
+        let len = split(&st.clone().into()).witness.unwrap().len() as u64;
         match &mut witness {
             AddressWitness::P2sh { signatures, .. } => signatures.clear(),
             AddressWitness::P2pkh { signature }
@@ -584,7 +601,11 @@ fn should_reject_inconsistent_witnesses_on_write_and_allow_unsigned_templates() 
         }
         populate(&mut st, vec![(address, witness)]);
         let st = st.into();
-        assert!(split_signed_part(&st, &TEST_PLATFORM_V8).is_ok());
+        let mut version = TEST_PLATFORM_V8;
+        version.system_limits.max_witness_size = Some(len);
+        assert!(split_signed_part(&st, &version).is_ok());
+        version.system_limits.max_witness_size = Some(len - 1);
+        assert_size(split_signed_part(&st, &version).unwrap_err(), len, len - 1);
         assert_write_error(RawStateTransition::split(&st, None, &TEST_PLATFORM_V8));
     }
     let mut st = funds::fixture();
@@ -646,4 +667,25 @@ fn should_bound_address_inputs_and_match_each_slot_to_its_own_input() {
     for entry in [None, Some(witness)] {
         assert_refused(&st, &declarations, entry);
     }
+}
+
+#[test]
+fn should_refuse_oversized_stored_key_inputs_before_signing() {
+    let mut st = funds::fixture();
+    populate(
+        &mut st,
+        (0..9)
+            .map(|i| {
+                (
+                    PlatformAddress::P2pqkh([i; 32]),
+                    AddressWitness::P2pqkhStoredKey {
+                        key_type: SLH,
+                        signature: BinaryData::default(),
+                    },
+                )
+            })
+            .collect(),
+    );
+    let st = st.into();
+    assert_size_error(split_signed_part(&st, &TEST_PLATFORM_V8));
 }

@@ -1,6 +1,7 @@
 //! FFI bindings for the wallet's own `P2pqkh` platform addresses: listing
 //! them, their balance, the address to receive at, deriving more of them
-//! from the wallet's seed, and asking Platform what named ones hold.
+//! from the wallet's seed, asking Platform what named ones hold, and writing
+//! one out in the forms a payer and the typed exports take.
 //!
 //! They stand beside the `P2pkh` exports of this module and change none of
 //! them: `platform_address_wallet_addresses_with_balances` keeps listing the
@@ -11,6 +12,9 @@
 //! any other host the lists are empty, the balance is zero, there is no
 //! address to receive at, and the exports that would derive or look up
 //! addresses fail before they read a seed or ask the network.
+
+use std::ffi::CString;
+use std::os::raw::c_char;
 
 use dpp::address_funds::PlatformAddress;
 use dpp::identity::KeyType;
@@ -29,6 +33,15 @@ use crate::{unwrap_option_or_return, unwrap_result_or_return};
 /// for another (`dpp::identity::KeyType` as `u8`): the value to pass as
 /// `key_type` to the exports of this module.
 pub const PLATFORM_WALLET_DEFAULT_P2PQKH_KEY_TYPE: u8 = 5;
+
+/// The platform payment account a wallet's `P2pqkh` receive address is asked
+/// for when the user picks none: the value to pass as `account_index` to
+/// `platform_address_wallet_p2pqkh_receive_address`.
+pub const PLATFORM_WALLET_DEFAULT_P2PQKH_ACCOUNT: u32 = 0;
+
+/// The length of a `P2pqkh` address's storage bytes: the type byte, then the
+/// 32-byte hash.
+pub const PLATFORM_WALLET_P2PQKH_STORAGE_BYTES_LEN: usize = 33;
 
 /// The credits of a wallet's `P2pqkh` addresses as far as proofs have spoken
 /// for them.
@@ -176,6 +189,55 @@ pub unsafe extern "C" fn platform_address_wallet_p2pqkh_receive_address(
             "the wallet's P2PQKH receive address is not a P2PQKH address",
         ),
     }
+}
+
+/// The two written forms of the `P2pqkh` address with this hash: its storage
+/// bytes, which a `PlatformAddressDestinationFFI` takes, and its bech32m text
+/// on the wallet's network (`dash1q...`, `tdash1q...`), which a payer takes.
+///
+/// For the hashes the other exports of this module return. Writing an address
+/// out says nothing about it: the wallet need not hold it, and the network
+/// need not have the address type yet. To receive, take the hash
+/// `platform_address_wallet_p2pqkh_receive_address` offers.
+///
+/// Reads the wallet's network from memory: no network call and no seed. On
+/// success `out_bech32m` is a C string to free with
+/// `platform_wallet_string_free`; on a failure it is null.
+///
+/// # Safety
+/// `hash` must point to 32 bytes. `out_storage_bytes` must be valid for a
+/// write of `PLATFORM_WALLET_P2PQKH_STORAGE_BYTES_LEN` bytes and
+/// `out_bech32m` for a write.
+#[no_mangle]
+pub unsafe extern "C" fn platform_address_wallet_p2pqkh_address_forms(
+    handle: Handle,
+    hash: *const u8,
+    out_storage_bytes: *mut u8,
+    out_bech32m: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out_bech32m);
+    *out_bech32m = std::ptr::null_mut();
+    check_ptr!(hash);
+    check_ptr!(out_storage_bytes);
+
+    let option = PLATFORM_ADDRESS_WALLET_STORAGE.with_item(handle, |wallet| wallet.network());
+    let network = unwrap_option_or_return!(option);
+    let address = PlatformAddress::P2pqkh(std::ptr::read(hash as *const [u8; 32]));
+    let storage_bytes: [u8; PLATFORM_WALLET_P2PQKH_STORAGE_BYTES_LEN] =
+        unwrap_result_or_return!(address.to_bytes().try_into().map_err(|bytes: Vec<u8>| {
+            PlatformWalletFFIResult::err(
+                PlatformWalletFFIResultCode::ErrorSerialization,
+                format!("a P2PQKH address was written as {} bytes", bytes.len()),
+            )
+        }));
+    let bech32m = unwrap_result_or_return!(CString::new(address.to_bech32m_string(network)));
+    std::ptr::copy_nonoverlapping(
+        storage_bytes.as_ptr(),
+        out_storage_bytes,
+        storage_bytes.len(),
+    );
+    *out_bech32m = bech32m.into_raw();
+    PlatformWalletFFIResult::ok()
 }
 
 /// How many `P2pqkh` addresses of `key_type` the wallet should hold and does
@@ -418,6 +480,7 @@ mod tests {
     use std::ffi::CStr;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use dash_sdk::platform::address_keys::DEFAULT_P2PQKH_ACCOUNT;
     use platform_wallet::test_support::TEST_PLATFORM_WALLET_MNEMONIC;
     use platform_wallet::{seed_for_mnemonic, DEFAULT_P2PQKH_KEY_TYPE, P2PQKH_GAP_LIMIT};
 
@@ -426,6 +489,7 @@ mod tests {
     use crate::test_fixtures::{
         mock_manager_with, noop_persister, p2pqkh_storing_persister, test_mnemonic_resolver,
     };
+    use crate::types::platform_wallet_string_free;
 
     const DEFAULT_KEY_TYPE: u8 = PLATFORM_WALLET_DEFAULT_P2PQKH_KEY_TYPE;
 
@@ -546,6 +610,32 @@ mod tests {
         })
     }
 
+    fn address_forms(
+        handle: Handle,
+        hash: &[u8; 32],
+    ) -> Result<(Vec<u8>, String), PlatformWalletFFIResult> {
+        let mut storage_bytes = [0u8; PLATFORM_WALLET_P2PQKH_STORAGE_BYTES_LEN];
+        let mut bech32m: *mut c_char = std::ptr::NonNull::dangling().as_ptr();
+        let result = unsafe {
+            platform_address_wallet_p2pqkh_address_forms(
+                handle,
+                hash.as_ptr(),
+                storage_bytes.as_mut_ptr(),
+                &mut bech32m,
+            )
+        };
+        if result.code != PlatformWalletFFIResultCode::Success {
+            assert!(bech32m.is_null(), "a failure hands out no string");
+            return Err(result);
+        }
+        let text = unsafe { CStr::from_ptr(bech32m) }
+            .to_str()
+            .expect("bech32m is ASCII")
+            .to_string();
+        unsafe { platform_wallet_string_free(bech32m) };
+        Ok((storage_bytes.to_vec(), text))
+    }
+
     /// A resolver that counts how often it is asked and never answers.
     fn counting_resolver(asked: &AtomicUsize) -> *mut MnemonicResolverHandle {
         unsafe extern "C" fn resolve(
@@ -586,6 +676,14 @@ mod tests {
     }
 
     #[test]
+    fn should_name_the_wallets_default_account() {
+        assert_eq!(
+            PLATFORM_WALLET_DEFAULT_P2PQKH_ACCOUNT,
+            DEFAULT_P2PQKH_ACCOUNT
+        );
+    }
+
+    #[test]
     fn should_list_the_addresses_a_storing_host_s_wallet_holds() {
         let handle = wallet_handle_on(p2pqkh_storing_persister());
 
@@ -610,6 +708,27 @@ mod tests {
         );
         assert_eq!(to_derive(handle, DEFAULT_KEY_TYPE).expect("counted"), 0);
         assert_eq!(awaiting_storage(handle), 0);
+
+        PLATFORM_ADDRESS_WALLET_STORAGE.remove(handle);
+    }
+
+    #[test]
+    fn should_write_an_address_out_as_a_payer_and_the_typed_exports_take_it() {
+        let handle = wallet_handle_on(p2pqkh_storing_persister());
+        let hash = receive_address(handle, DEFAULT_KEY_TYPE).expect("an unused address");
+
+        let (storage_bytes, bech32m) = address_forms(handle, &hash).expect("written out");
+        let address = PlatformAddress::P2pqkh(hash);
+        assert_eq!(
+            PlatformAddress::from_bytes_exact(&storage_bytes).expect("storage bytes"),
+            address
+        );
+        // The fixture's wallet is on testnet.
+        assert!(bech32m.starts_with("tdash1q"), "{bech32m}");
+        assert_eq!(
+            PlatformAddress::from_bech32m_string(&bech32m).expect("bech32m"),
+            address
+        );
 
         PLATFORM_ADDRESS_WALLET_STORAGE.remove(handle);
     }
@@ -663,16 +782,18 @@ mod tests {
         assert!(receive_address(handle, DEFAULT_KEY_TYPE).is_err());
 
         let refused = to_derive(handle, DEFAULT_KEY_TYPE).expect_err("no storage");
-        assert!(
-            message(&refused).contains("platform_p2pqkh_addresses"),
-            "{}",
-            message(&refused)
+        assert_eq!(
+            refused.code,
+            PlatformWalletFFIResultCode::ErrorP2pqkhAddressStorageUnsupported
         );
 
         let asked = AtomicUsize::new(0);
         let resolver = counting_resolver(&asked);
         let refused = derive(handle, DEFAULT_KEY_TYPE, resolver).expect_err("no storage");
-        assert!(message(&refused).contains("platform_p2pqkh_addresses"));
+        assert_eq!(
+            refused.code,
+            PlatformWalletFFIResultCode::ErrorP2pqkhAddressStorageUnsupported
+        );
         assert_eq!(asked.load(Ordering::SeqCst), 0, "the seed is not asked for");
         unsafe { rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver) };
 
@@ -780,6 +901,7 @@ mod tests {
         };
         assert_ne!(result.code, PlatformWalletFFIResultCode::Success);
         assert!(refresh(handle, &[]).is_err());
+        assert!(address_forms(handle, &[7u8; 32]).is_err());
         assert_eq!(asked.load(Ordering::SeqCst), 0, "the seed is not asked for");
 
         unsafe { rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver) };

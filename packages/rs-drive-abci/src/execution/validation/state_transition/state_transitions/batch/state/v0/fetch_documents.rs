@@ -210,6 +210,7 @@ fn fetch_documents_for_transitions_knowing_contract_and_document_type_v1(
         fee_refunds: Default::default(),
         removed_bytes_from_system: 0,
         lifetime_storage_fees: Default::default(),
+        archive_fee: 0,
     }));
 
     Ok(ConsensusValidationResult::new_with_data(
@@ -339,6 +340,7 @@ fn fetch_document_with_id_v0(
         fee_refunds: Default::default(),
         removed_bytes_from_system: 0,
         lifetime_storage_fees: Default::default(),
+        archive_fee: 0,
     };
     let mut documents = documents_outcome.documents_owned();
 
@@ -403,6 +405,7 @@ fn fetch_document_with_id_v1(
         fee_refunds: Default::default(),
         removed_bytes_from_system: 0,
         lifetime_storage_fees: Default::default(),
+        archive_fee: 0,
     }));
 
     let mut documents = documents_outcome.documents_owned();
@@ -474,6 +477,7 @@ pub(crate) fn fetch_document_with_id_and_storage_flags(
         fee_refunds: Default::default(),
         removed_bytes_from_system: 0,
         lifetime_storage_fees: Default::default(),
+        archive_fee: 0,
     }));
 
     Ok(documents_outcome.documents_owned().into_iter().next())
@@ -672,6 +676,7 @@ pub(crate) fn fetch_document_through_lookup(
         fee_refunds: Default::default(),
         removed_bytes_from_system: 0,
         lifetime_storage_fees: Default::default(),
+        archive_fee: 0,
     }));
 
     Ok(documents_outcome
@@ -832,6 +837,7 @@ pub(crate) fn has_contested_document_with_document_id<'a>(
         fee_refunds: Default::default(),
         removed_bytes_from_system: 0,
         lifetime_storage_fees: Default::default(),
+        archive_fee: 0,
     };
     let documents = documents_outcome.documents_owned();
 

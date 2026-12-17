@@ -116,7 +116,7 @@ fn parse_identity_update_transition_bytes(
 /// that cannot be shown as is is an error rather than a fallback to the
 /// contract-only bound. The name is the approval sheet's own field, so it must
 /// pass the same consensus-pattern check the state transition summary applies.
-fn encode_contract_bounds(
+pub(crate) fn encode_contract_bounds(
     bounds: Option<&ContractBounds>,
 ) -> Result<(u8, [u8; 32], *mut c_char), PlatformWalletFFIResult> {
     match bounds {

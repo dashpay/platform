@@ -531,6 +531,7 @@ mod nft_tests {
                 .aggregated_fees()
                 .clone()
                 .into_balance_change(identity.id())
+                .unwrap()
                 .change(),
             &BalanceChange::RemoveFromBalance {
                 required_removed_balance: 123579000,
@@ -977,6 +978,7 @@ mod nft_tests {
                 .aggregated_fees()
                 .clone()
                 .into_balance_change(identity.id())
+                .unwrap()
                 .change(),
             &BalanceChange::RemoveFromBalance {
                 required_removed_balance: 138159000,
@@ -1542,6 +1544,7 @@ mod nft_tests {
                 .aggregated_fees()
                 .clone()
                 .into_balance_change(identity.id())
+                .unwrap()
                 .change(),
             &BalanceChange::RemoveFromBalance {
                 required_removed_balance: 123579000,

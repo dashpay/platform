@@ -161,6 +161,13 @@ fn assert_round_trip(st: &StateTransition, counts: &[usize]) -> RawStateTransiti
     assert_eq!(pruned.transition.signature_public_key_id(), Some(7));
     assert!(pruned.transition.signature().unwrap().is_empty());
     assert_eq!(pruned.transition.split_content_bytes().unwrap(), content);
+    assert_eq!(
+        split_transaction_len(&pruned.transition, &TEST_PLATFORM_V8).unwrap(),
+        raw.transaction.len()
+    );
+    if !counts.is_empty() {
+        assert_write_error(split_signed_part(&pruned.transition, &TEST_PLATFORM_V8));
+    }
     let pruned_views = bundles(&pruned.transition);
     assert_eq!(pruned_views.len(), counts.len());
     for bundle in pruned_views {
@@ -506,7 +513,7 @@ fn expected_group_sighash(
     proof: &[u8],
 ) -> [u8; 32] {
     let commitment = orchard_bundle_commitment(actions, flags, value_balance, anchor).unwrap();
-    let mut preimage = b"DashPlatformSplitGroupSighash".to_vec();
+    let mut preimage = b"DashPlatformSplitGroupSighashV0".to_vec();
     preimage.extend_from_slice(&commitment);
     preimage.extend_from_slice(action_id);
     preimage.extend_from_slice(&hash_single(proof));

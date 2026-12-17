@@ -29,10 +29,9 @@ pub enum WalletDrainPreviewStatus {
     InputLimitMayBeExceeded,
 }
 
-/// Optimistic preview: the account reservation sets are private to key-wallet,
-/// so other operations' reserved inputs may be counted. It never reserves,
-/// signs or consumes a change/funding address. A caller that passes
-/// `estimated_lock_duffs` to the drain as its minimum lock value gets a drain
+/// Optimistic preview: the account reservation sets are private to key-wallet, so other operations'
+/// reserved inputs may be counted. It never reserves, signs or consumes a change/funding address. A
+/// caller that passes `estimated_lock_duffs` to the drain as its minimum lock value gets a drain
 /// refused before broadcast rather than one that delivers less.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WalletDrainPreview {
@@ -72,9 +71,11 @@ impl PlatformWallet {
         account_index: u32,
         dummy_outputs: usize,
     ) -> Result<WalletDrainPreview, PlatformWalletError> {
-        let pool_fee_credits = Self::shield_from_asset_lock_pool_fee(
+        let platform_version = self.sdk.version();
+        let pool_fee_credits = Self::lock_floor_fee(
             shield_from_asset_lock_num_actions(dummy_outputs),
-            self.sdk.version(),
+            None,
+            platform_version,
         )?;
         let (candidates, height) = {
             let manager = self.wallet_manager.read().await;
@@ -126,13 +127,10 @@ impl PlatformWallet {
         // asset-lock inputs and Platform consensus holds an instant proof to
         // the same bound — tighter than the builder's standard-transaction
         // limit — so report it before sizing the payload.
-        if candidates.len() > max_asset_lock_inputs(self.sdk.version()) {
+        if candidates.len() > max_asset_lock_inputs(platform_version) {
             preview.status = WalletDrainPreviewStatus::InputLimitMayBeExceeded;
             return Ok(preview);
         }
-        // Only a P2PKH placeholder is needed for the payload size. No wallet
-        // key or address is touched. With no add_funding calls this local
-        // builder carries no live reservation sets.
         let built = core_transaction_builder()
             .set_current_height(height)
             .set_selection_strategy(SelectionStrategy::All)
@@ -152,7 +150,18 @@ impl PlatformWallet {
                 preview.estimated_lock_duffs = lock_duffs;
                 let recipient = lock_duffs
                     .and_then(|duffs| duffs.checked_mul(CREDITS_PER_DUFF))
-                    .and_then(|credits| credits.checked_sub(pool_fee_credits))
+                    .and_then(|credits| {
+                        let quote = Self::solve_lock(
+                            credits,
+                            shield_from_asset_lock_num_actions(dummy_outputs),
+                            &Self::fallback_proof(),
+                            None,
+                            platform_version,
+                        )
+                        .ok()?;
+                        preview.pool_fee_credits = quote.fee;
+                        Some(quote.amount)
+                    })
                     .filter(|credits| *credits > 0);
                 preview.estimated_recipient_credits = recipient;
                 if recipient.is_some() {

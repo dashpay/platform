@@ -16,6 +16,7 @@ use crate::state_transition::identity_top_up_from_shielded_pool_transition::Iden
 use crate::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
 use crate::state_transition::shield_from_asset_lock_transition::ShieldFromAssetLockTransition;
 use crate::state_transition::shield_from_identity_transition::ShieldFromIdentityTransition;
+use crate::state_transition::shield_transition::ShieldTransition;
 use crate::state_transition::shielded_transfer_transition::ShieldedTransferTransition;
 use crate::state_transition::shielded_withdrawal_transition::ShieldedWithdrawalTransition;
 use crate::state_transition::token_purchase_from_shielded_pool_transition::TokenPurchaseFromShieldedPoolTransition;
@@ -127,6 +128,7 @@ macro_rules! bundles {
                 }
                 views
             }
+            StateTransition::Shield(ShieldTransition::V0(st)) => single!(st),
             StateTransition::ShieldedTransfer(ShieldedTransferTransition::V0(st)) => single!(st),
             StateTransition::Unshield(UnshieldTransition::V0(st)) => single!(st),
             StateTransition::ShieldFromAssetLock(ShieldFromAssetLockTransition::V0(st)) => single!(st),
@@ -224,6 +226,13 @@ pub(super) fn bundles_mut(transition: &mut StateTransition) -> Vec<BundleMut<'_>
     bundles!(transition, BundleMut, base_mut, as_mut, mut)
 }
 
+/// Fill the proof fields for a pre-proving size measurement.
+pub(crate) fn fill_proof_lengths(transition: &mut StateTransition) {
+    for bundle in bundles_mut(transition) {
+        *bundle.proof = vec![0; proof_len(bundle.actions)];
+    }
+}
+
 // Orchard's Halo 2 circuit fixes the proof size. The action count is bounded
 // by the protocol's u16 limit before the codec reads any entry.
 fn proof_len(actions: &[SerializedAction]) -> usize {
@@ -241,9 +250,13 @@ impl Bundle<'_> {
         if self.proof.len() != proof_len(self.actions) {
             return Err(invalid_write("wrong shielded proof length"));
         }
+        Ok(self.declared_entry_len())
+    }
+
+    pub(super) fn declared_entry_len(&self) -> usize {
         // The allowed proofs have a three-byte length prefix. Each spend
         // and binding signature has a one-byte prefix followed by 64 bytes.
-        Ok(3 + self.proof.len() + 65 * (self.actions.len() + 1))
+        3 + proof_len(self.actions) + 65 * (self.actions.len() + 1)
     }
 
     pub(super) fn write_entry(&self, output: &mut Vec<u8>) -> Result<(), ProtocolError> {

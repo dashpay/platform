@@ -1,11 +1,16 @@
 mod address_slots;
 mod batch_shielded;
+mod shield_kind15;
 mod shielded;
+#[cfg(feature = "state-transition-signing")]
+mod sign;
 
 use super::*;
 use crate::consensus::basic::BasicError;
 use crate::consensus::ConsensusError;
+use crate::identity::state_transition::AssetLockProved;
 use crate::identity::KeyType;
+use crate::prelude::AssetLockProof;
 use crate::serialization::{PlatformSerializable, Signable};
 use crate::state_transition::batch_transition::batched_transition::document_create_transition::{
     json_convertible_tests as create_fixtures, DocumentCreateTransition,
@@ -161,6 +166,7 @@ fn should_join_every_eligible_kind_and_generation_with_or_without_its_sidecar() 
         assert_eq!(raw.form(), StateTransitionForm::Split);
         let full = decoded(&raw);
         assert!(full.witness_present);
+        assert_eq!(full.transaction_len(), raw.transaction.len());
         assert_eq!(full.transition, st, "{label}");
         let signed = split_signed_part(&st, &TEST_PLATFORM_V8).unwrap();
         assert_eq!(
@@ -182,6 +188,7 @@ fn should_join_every_eligible_kind_and_generation_with_or_without_its_sidecar() 
         let pruned = decoded(&raw);
         assert_eq!(raw.id(), id);
         assert!(!pruned.witness_present);
+        assert_eq!(pruned.transaction_len(), raw.transaction.len());
         assert_eq!(pruned.slots, full.slots);
         assert_eq!(pruned.signed_part, signed);
         assert_eq!(
@@ -202,29 +209,6 @@ fn should_join_every_eligible_kind_and_generation_with_or_without_its_sidecar() 
         covered += 1;
     }
     assert_eq!(covered, 16);
-}
-
-#[test]
-fn should_refuse_shield_on_both_paths() {
-    let (_, st) = every_kind_and_generation()
-        .into_iter()
-        .find(|(_, st)| matches!(st, StateTransition::Shield(_)))
-        .unwrap();
-    assert_eq!(st.signable_bytes().unwrap()[0], 15);
-    assert_write_error(RawStateTransition::split(&st, None, &TEST_PLATFORM_V8));
-    assert_write_error(split_signed_part(&st, &TEST_PLATFORM_V8));
-    let mut entry = vec![65];
-    entry.extend([0xaa; 65]);
-    for witness in [Some(entry), None] {
-        let raw = raw_with_declarations(&st, &[1, 3], witness);
-        let error = raw.decode(None, &TEST_PLATFORM_V8).unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("unsupported split-form transition kind"),
-            "{error}"
-        );
-    }
 }
 
 #[test]
@@ -254,6 +238,9 @@ fn should_preserve_legacy_bytes_and_refuse_an_attached_witness() {
         witness: None,
     };
     assert_eq!(raw.form(), StateTransitionForm::Legacy);
+    let mut version = TEST_PLATFORM_V8;
+    version.system_limits.max_state_transition_size = raw.transaction.len() as u64 - 1;
+    assert_size_error(raw.decode(None, &version));
     let mut padded = raw.clone();
     padded.transaction.push(0);
     assert!(padded.decode(None, &TEST_PLATFORM_V8).is_err());
@@ -331,6 +318,13 @@ fn should_refuse_reserved_slot_kinds_and_noncanonical_declarations_without_a_wit
     ] {
         assert_refused(&st, declarations, None);
     }
+}
+
+#[test]
+fn should_distinguish_an_empty_key_list_from_a_missing_key_field() {
+    let update = StateTransition::IdentityUpdate(IdentityUpdateTransition::V0(Default::default()));
+    assert!(matches!(update.public_keys_in_creation_field(), Some([])));
+    assert_eq!(transfer().public_keys_in_creation_field(), None);
 }
 
 #[test]
@@ -511,7 +505,15 @@ fn should_read_v0_but_never_write_it_in_place_of_an_unsupported_default() {
             max_version,
             default_current_version,
         });
-        assert_eq!(raw.decode(None, &version).is_ok(), min_version == 0);
+        if min_version == 0 {
+            assert!(raw.decode(None, &version).is_ok());
+        } else {
+            assert!(matches!(
+                raw.decode(None, &version),
+                Err(ProtocolError::ConsensusError(err))
+                    if matches!(*err, ConsensusError::BasicError(BasicError::UnsupportedFeatureError(_)))
+            ));
+        }
         for error in [
             split_signed_part(&st, &version).unwrap_err(),
             RawStateTransition::split(&st, None, &version).unwrap_err(),
@@ -560,8 +562,8 @@ fn should_commit_the_id_to_every_signature_byte_and_the_signed_part_to_the_key_i
     assert_ne!(split_signed_part(&st, &TEST_PLATFORM_V8).unwrap(), signed);
 }
 
-/// Wire vectors use existing signature-shaped bytes to exercise framing independently
-/// of the signature verifier. The identity create carries the historical chain-lock proof.
+/// Signed wire vectors pin the framing and all ordinary signatures. The shielded client
+/// also reconstructs the Orchard bundles and verifies their proofs and signatures.
 /// A vector with shielded bundles also pins each declared proof hash and the sighash of each
 /// bundle slot, the digest its bundle signatures sign: the split sighash of the slot, or the
 /// group sighash for the bundle of a group action.
@@ -570,6 +572,7 @@ fn should_reproduce_the_reference_pair_and_signed_bytes_for_each_slot_kind() {
     #[derive(serde::Deserialize)]
     struct Vector {
         name: String,
+        identity_key: Option<String>,
         legacy: String,
         transaction: String,
         witness: String,
@@ -602,6 +605,40 @@ fn should_reproduce_the_reference_pair_and_signed_bytes_for_each_slot_kind() {
         );
         let decoded = decoded(&raw);
         assert_eq!(decoded.transition, st);
+        if st.signature_public_key_id().is_some() {
+            verify_identity_key_entry(
+                &decoded.signed_part,
+                KeyType::ECDSA_SECP256K1,
+                &hex::decode(v.identity_key.unwrap()).unwrap(),
+                st.signature().unwrap().as_slice(),
+            )
+            .unwrap();
+        }
+        if let StateTransition::IdentityCreate(create) = &st {
+            let AssetLockProof::Instant(proof) = create.asset_lock_proof() else {
+                panic!("expected an instant asset lock")
+            };
+            let script = &proof.output().unwrap().script_pubkey;
+            verify_asset_lock_key_entry(
+                &decoded.signed_part,
+                script
+                    .p2pkh_public_key_hash_bytes()
+                    .unwrap()
+                    .try_into()
+                    .unwrap(),
+                st.signature().unwrap().as_slice(),
+            )
+            .unwrap();
+            for key in st.public_keys_in_creation() {
+                verify_proof_of_possession_entry(
+                    &decoded.signed_part,
+                    key.key_type(),
+                    key.data().as_slice(),
+                    key.signature().as_slice(),
+                )
+                .unwrap();
+            }
+        }
         let proof_hashes: Vec<String> = decoded
             .slots
             .iter()

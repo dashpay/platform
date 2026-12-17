@@ -91,6 +91,8 @@ use dpp::consensus::state::document::private_document_bucket_not_found_error::Pr
 use dpp::consensus::state::document::document_action_not_permitted_error::DocumentActionNotPermittedError;
 use dpp::consensus::state::document::private_document_entry_size_mismatch_error::PrivateDocumentEntrySizeMismatchError;
 use dpp::consensus::basic::document::{
+    BatchDocumentEraseError, BatchMintMissingRecipientError, MultipleBatchShieldedBundlesError,
+    NonIncreasingBatchNonceError,
     DuplicatePrivateDocumentEntryError, InvalidPrivateDocumentEntryCountError,
     InvalidPrivateDocumentEntrySizeError,
 };
@@ -1545,6 +1547,18 @@ fn from_basic_error(basic_error: &BasicError) -> JsValue {
         }
         BasicError::ClassicalIdentityPublicKeyNotAllowedError(e) => {
             generic_consensus_error!(ClassicalIdentityPublicKeyNotAllowedError, e).into()
+        }
+        BasicError::NonIncreasingBatchNonceError(e) => {
+            generic_consensus_error!(NonIncreasingBatchNonceError, e, item_index -> u16).into()
+        }
+        BasicError::MultipleBatchShieldedBundlesError(e) => {
+            generic_consensus_error!(MultipleBatchShieldedBundlesError, e, item_index -> u16).into()
+        }
+        BasicError::BatchDocumentEraseError(e) => {
+            generic_consensus_error!(BatchDocumentEraseError, e, item_index -> u16).into()
+        }
+        BasicError::BatchMintMissingRecipientError(e) => {
+            generic_consensus_error!(BatchMintMissingRecipientError, e, item_index -> u16).into()
         }
     }
 }

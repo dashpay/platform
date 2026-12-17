@@ -9,6 +9,7 @@ use crate::platform::documents::transitions::{
     DocumentCreateTransitionBuilder, DocumentReplaceTransitionBuilder,
 };
 use crate::platform::transition::broadcast_request::TransitionSubmission;
+use crate::platform::transition::waitable::DocumentProofRequirement;
 use crate::platform::FetchMany;
 use crate::{Error, Sdk};
 use dapi_grpc::platform::v0::ResponseMetadata;
@@ -310,7 +311,7 @@ impl Sdk {
             TransitionSubmission::submit(&state_transition, self, None).await?;
         broadcast?;
         submission
-            .wait_for_document_with_metadata(self, None, true)
+            .wait_for_document_with_metadata(self, None, DocumentProofRequirement::Execution)
             .await
     }
 

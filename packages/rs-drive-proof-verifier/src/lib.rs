@@ -99,7 +99,21 @@ pub use proof::state_before_block::{
     verify_state_transition_result_around_block, StateBeforeBlock, StateBeforeBlockVerification,
     StateTransitionResultAroundBlock,
 };
+pub use proof::wait_receipt::{verify_wait_transaction_receipt, VerifiedTransactionReceipt};
 pub use proof::{FromProof, Length};
+
+use dpp::state_transition::StateTransition;
+use drive::drive::Drive;
+
+/// Whether `state_transition` has the wire shape that may produce Drive's
+/// merged multi-item batch proof layout (a V1 batch carrying at least two items).
+///
+/// Delegates to [`Drive::state_transition_may_have_merged_proof`] so callers
+/// such as DAPI share Drive's single predicate without depending on `drive`
+/// directly.
+pub fn state_transition_may_have_merged_proof(state_transition: &StateTransition) -> bool {
+    Drive::state_transition_may_have_merged_proof(state_transition)
+}
 
 // Re-export context provider types from dash-context-provider
 #[cfg(feature = "mocks")]

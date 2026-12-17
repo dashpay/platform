@@ -19,7 +19,8 @@ pub trait AddressWitnessAuthorization {
     /// signable bytes of `transition` for the input address it spends, with
     /// `stored_public_keys`, the keys execution read for the inputs whose declaration uses the
     /// stored key; or witnesses that do not match `declarations`, the declarations of the inputs
-    /// of `transition` execution charged for over signable bytes of `signable_bytes_len` bytes.
+    /// of `transition` execution charged for. The hashing fee length `signable_bytes_len` is
+    /// the length of the legacy signable bytes or of the entire split transaction.
     /// The witnesses authorize `transition`, as declared, and nothing else.
     fn authorize_address_witnesses(
         &self,

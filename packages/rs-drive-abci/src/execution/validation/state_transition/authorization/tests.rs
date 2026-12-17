@@ -9,8 +9,8 @@ use crate::execution::types::state_transition_execution_context::{
 };
 use crate::execution::validation::state_transition::address_funding_from_asset_lock::StateTransitionAddressFundingFromAssetLockTransitionActionTransformer;
 use crate::execution::validation::state_transition::authorization::{
-    AddressInputDeclaration, AddressWitnessAuthorization, AssetLockSignatureAuthorization,
-    ExecutionInput, IdentitySignatureAuthorization, ProofOfPossessionAuthorization,
+    AddressInputDeclaration, AddressWitnessAuthorization, AssetLockSignatureAuthorization, AssetLockTransitionRef,
+    BatchBundleToCheck, BatchShieldedBundleAuthorization, ExecutionInput, IdentitySignatureAuthorization, ProofOfPossessionAuthorization,
     ShieldedBundleAuthorization, StateTransitionAuthorization,
 };
 use crate::execution::validation::state_transition::common::validate_state_transition_identity_signed::ValidateStateTransitionIdentitySignature;
@@ -99,6 +99,7 @@ impl IdentitySignatureAuthorization for WitnessOmitted {
 impl AssetLockSignatureAuthorization for WitnessOmitted {
     fn authorize_asset_lock_signature(
         &self,
+        _executed: AssetLockTransitionRef<'_>,
         _signable_bytes_hash: &[u8],
         _public_key_hash: &[u8],
         _platform_version: &PlatformVersion,
@@ -131,6 +132,15 @@ impl ProofOfPossessionAuthorization for WitnessOmitted {
     }
 }
 
+impl BatchShieldedBundleAuthorization for WitnessOmitted {
+    fn authorize_batch_shielded_bundle(
+        &self,
+        _bundle: BatchBundleToCheck<'_>,
+    ) -> Result<SimpleConsensusValidationResult, Error> {
+        Ok(SimpleConsensusValidationResult::new())
+    }
+}
+
 impl ShieldedBundleAuthorization for WitnessOmitted {
     fn authorize_shielded_bundles(
         &self,
@@ -151,7 +161,7 @@ fn signed<T: Into<StateTransition>>(transition: T) -> StateTransition {
 
 /// One transition of each kind whose signature the authorization step verifies: the twelve
 /// identity-signed kinds and the four funded by an asset lock.
-fn transitions_with_a_moved_signature() -> Vec<StateTransition> {
+pub(super) fn transitions_with_a_moved_signature() -> Vec<StateTransition> {
     let platform_version = PlatformVersion::latest();
     let contract = DataContractInSerializationFormat::try_from_platform_versioned(
         get_data_contract_fixture(None, 0, platform_version.protocol_version).data_contract_owned(),
@@ -287,7 +297,7 @@ fn should_take_out_only_the_signature_of_the_transition() {
         .collect::<BTreeSet<_>>();
     assert_eq!(kinds.len(), 16);
     for transition in transitions {
-        let input = ExecutionInput::from_legacy_form(&transition, PlatformVersion::latest())
+        let input = ExecutionInput::from_legacy_form(&transition, 0, PlatformVersion::latest())
             .expect("expected the execution input");
         assert_eq!(
             input
@@ -372,7 +382,7 @@ fn should_leave_a_transition_without_a_signature_of_its_own_as_it_is() {
     let transition: StateTransition =
         AddressFundsTransferTransition::from(AddressFundsTransferTransitionV0::default()).into();
     assert_eq!(
-        ExecutionInput::from_legacy_form(&transition, PlatformVersion::latest())
+        ExecutionInput::from_legacy_form(&transition, 0, PlatformVersion::latest())
             .expect("expected the execution input")
             .state_transition(),
         &transition
@@ -435,7 +445,7 @@ async fn should_charge_the_identity_signature_check_from_execution_whatever_the_
         &sender.transfer_key,
     )
     .await;
-    let input = ExecutionInput::from_legacy_form(&transition, PlatformVersion::latest())
+    let input = ExecutionInput::from_legacy_form(&transition, 0, PlatformVersion::latest())
         .expect("expected the execution input");
 
     let (generation_2, generation_2_context) =
@@ -572,7 +582,7 @@ fn assert_asset_lock_signature_charged_from_execution(
     transition: &StateTransition,
     other_transition: &StateTransition,
 ) {
-    let input = ExecutionInput::from_legacy_form(transition, PlatformVersion::latest())
+    let input = ExecutionInput::from_legacy_form(transition, 0, PlatformVersion::latest())
         .expect("expected the execution input");
     let latest_state = state_at(platform, PlatformVersion::latest().protocol_version);
     let split_state = state_at(platform, TEST_PROTOCOL_VERSION_7);

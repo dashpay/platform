@@ -1,3 +1,4 @@
+use super::batch_shielded_bundle::{batch_bundles, batch_bundles_mut};
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::validation::state_transition::processor::shielded_proof::validate_shielded_proof_v2;
@@ -179,17 +180,17 @@ impl ShieldedBundleWitness {
 }
 
 /// The fields of one shielded bundle of a state transition that its witness is in.
-struct BundleWitnessFields<'a> {
-    actions: &'a [SerializedAction],
-    proof: &'a [u8],
-    binding_signature: &'a [u8; 64],
+pub(super) struct BundleWitnessFields<'a> {
+    pub(super) actions: &'a [SerializedAction],
+    pub(super) proof: &'a [u8],
+    pub(super) binding_signature: &'a [u8; 64],
 }
 
 /// The fields of one shielded bundle of a state transition that its witness is in, to change.
-struct BundleWitnessFieldsMut<'a> {
-    actions: &'a mut [SerializedAction],
-    proof: &'a mut Vec<u8>,
-    binding_signature: &'a mut [u8; 64],
+pub(super) struct BundleWitnessFieldsMut<'a> {
+    pub(super) actions: &'a mut [SerializedAction],
+    pub(super) proof: &'a mut Vec<u8>,
+    pub(super) binding_signature: &'a mut [u8; 64],
 }
 
 macro_rules! bundle_witness_fields {
@@ -293,13 +294,19 @@ macro_rules! shielded_bundles_of {
     };
 }
 
-/// The fields of each shielded bundle `state_transition` carries of its own, in order.
+/// The fields of each shielded bundle `state_transition` carries, in order.
 fn shielded_bundles(state_transition: &StateTransition) -> Vec<BundleWitnessFields<'_>> {
+    if let StateTransition::Batch(batch) = state_transition {
+        return batch_bundles(batch);
+    }
     shielded_bundles_of!(state_transition, bundle_witness_fields)
 }
 
-/// The fields of each shielded bundle `state_transition` carries of its own, in order, to change.
+/// The fields of each shielded bundle `state_transition` carries, in order, to change.
 fn shielded_bundles_mut(state_transition: &mut StateTransition) -> Vec<BundleWitnessFieldsMut<'_>> {
+    if let StateTransition::Batch(batch) = state_transition {
+        return batch_bundles_mut(batch);
+    }
     shielded_bundles_of!(state_transition, bundle_witness_fields_mut)
 }
 
@@ -317,7 +324,7 @@ pub(super) fn clear_split_bundle_witnesses(transition: &mut StateTransition) {
     }
 }
 
-/// Takes the witness of each shielded bundle `state_transition` carries of its own out of it,
+/// Takes the witness of each shielded bundle `state_transition` carries out of it,
 /// leaving its shape: the proof becomes as many zero bytes as it has, and every signature 64
 /// zero bytes. So a structure rule that refuses an empty proof reads the same, and so do the
 /// length of the signable bytes and the number and position of the actions; nothing the

@@ -49,6 +49,9 @@ pub const SYSTEM_LIMITS_V3: SystemLimits = SystemLimits {
     // Load-bearing for state correctness, not just for throughput — see
     // SystemLimits::max_transitions_in_documents_batch and SYSTEM_LIMITS_V1.
     max_transitions_in_documents_batch: 1,
+    max_paid_rewinds_per_block: None,
+    max_batch_proof_keys: 0,
+    max_batch_proof_bytes: 0,
     withdrawal_transactions_per_block_limit: 4,
     withdrawal_pooling_candidates_per_block_limit: None,
     retry_signing_expired_withdrawal_documents_per_block_limit: 1,

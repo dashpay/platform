@@ -140,20 +140,11 @@ impl ChangeSet {
     }
 }
 
-/// Whether a property declared as `property` stores `stored` and `written` the same: their
-/// encodings as the document serializes them are equal. Without a declaration, or when either
-/// value does not encode, they are compared by value.
+/// Whether a property declared as `property` stores `stored` and `written` the same
+/// ([`DocumentProperty::stores_the_same`]). Without a declaration they are compared by value.
 fn stores_the_same(property: Option<&DocumentProperty>, stored: &Value, written: &Value) -> bool {
-    let Some(property) = property else {
-        return stored.equal_underlying_data(written);
-    };
-    let encoded = |value: &Value| {
-        property
-            .property_type
-            .encode_value_ref_with_size(value, property.required)
-    };
-    match (encoded(stored), encoded(written)) {
-        (Ok(stored), Ok(written)) => stored == written,
-        _ => stored.equal_underlying_data(written),
+    match property {
+        Some(property) => property.stores_the_same(stored, written),
+        None => stored.equal_underlying_data(written),
     }
 }

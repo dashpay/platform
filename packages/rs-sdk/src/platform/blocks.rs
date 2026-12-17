@@ -32,6 +32,7 @@ use dpp::version::PlatformVersion;
 pub use drive_proof_verifier::types::blocks::{
     Block, BlockTransaction, Blocks, OwnerTransactionsInBlock, MAX_BLOCKS_PER_REQUEST,
 };
+use drive_proof_verifier::VerifiedTransactionReceipt;
 use rs_dapi_client::transport::TransportRequest;
 use rs_dapi_client::RequestSettings;
 use rs_dapi_client::{DapiRequest, ExecutionError, ExecutionResponse, InnerInto, IntoInner};
@@ -216,13 +217,53 @@ impl Sdk {
             .await
     }
 
-    /// Send the request `query` encodes and read its answer: verified against the block
-    /// proofs it carries when the SDK uses proofs, as the node gave it otherwise.
+    /// Match the submitted transaction to a result without decoding unrelated
+    /// transitions or requiring a retained split witness.
+    pub(crate) async fn fetch_block_receipt(
+        &self,
+        height: u64,
+        transaction: &[u8],
+        settings: RequestSettings,
+    ) -> Result<Option<VerifiedTransactionReceipt>, Error> {
+        self.fetch_block_answer_with::<GetBlocksRequest, _, _>(
+            BlocksQuery {
+                start_height: height,
+                count: 1,
+            },
+            settings,
+            |request, response, provider| {
+                Blocks::transaction_receipt(request, response, transaction, provider)
+            },
+            |_, _, _| Err(drive_proof_verifier::Error::NoProofInResult),
+        )
+        .await
+    }
+
     async fn fetch_block_answer<R: BlockRequest, Q: Query<R>>(
         &self,
         query: Q,
         request_settings: RequestSettings,
     ) -> Result<R::Answer, Error> {
+        self.fetch_block_answer_with(
+            query,
+            request_settings,
+            R::proved_answer,
+            R::unproved_answer,
+        )
+        .await
+    }
+
+    /// Send the request `query` encodes and read its answer: verified against the block
+    /// proofs it carries when the SDK uses proofs, as the node gave it otherwise.
+    async fn fetch_block_answer_with<R: BlockRequest, Q: Query<R>, T: Send>(
+        &self,
+        query: Q,
+        request_settings: RequestSettings,
+        proved: impl Fn(&R, &R::Response, &dyn ContextProvider) -> Result<T, drive_proof_verifier::Error>
+            + Sync,
+        unproved: impl Fn(&R, &R::Response, &PlatformVersion) -> Result<T, drive_proof_verifier::Error>
+            + Sync,
+    ) -> Result<T, Error> {
         let requirement = query.protocol_requirement(&self.query_settings())?;
         self.ensure_network_serves(requirement, Some(request_settings))
             .await?;
@@ -233,6 +274,7 @@ impl Sdk {
         let prove = settings.prove;
         let platform_version = settings.protocol_version;
 
+        let (proved, unproved) = (&proved, &unproved);
         let fetch = move |local_settings: RequestSettings| async move {
             let ExecutionResponse {
                 inner: response,
@@ -245,11 +287,12 @@ impl Sdk {
                 .map_err(|error| error.inner_into())?;
 
             let answer = if prove {
-                self.verify_block_answer(request, &response).await
+                self.verify_block_answer(request.max_blocks(), |provider| {
+                    proved(request, &response, provider)
+                })
+                .await
             } else {
-                request
-                    .unproved_answer(&response, platform_version)
-                    .map_err(Error::from)
+                unproved(request, &response, platform_version).map_err(Error::from)
             }
             .map_err(|error| ExecutionError {
                 // A read: the answer arrived and nothing was submitted
@@ -272,23 +315,23 @@ impl Sdk {
             .into_inner()
     }
 
-    /// Verify the answer to `request` against the keys of the context provider, fetching
+    /// Verify a block answer against the keys of the context provider, fetching
     /// those of quorums it has not cached. A block is what it is at any age, so nothing
     /// here is held to the SDK's freshness tolerances, and nothing is learned from it.
     ///
     /// The answer is verified again after each key that had to be fetched. It is read in
     /// place every time, never copied.
-    async fn verify_block_answer<R: BlockRequest>(
+    async fn verify_block_answer<T>(
         &self,
-        request: &R,
-        response: &R::Response,
-    ) -> Result<R::Answer, Error> {
+        max_blocks: usize,
+        proved: impl Fn(&dyn ContextProvider) -> Result<T, drive_proof_verifier::Error>,
+    ) -> Result<T, Error> {
         let provider = self
             .context_provider()
             .ok_or(drive_proof_verifier::Error::ContextProviderNotSet)?;
-        let verify = || request.proved_answer(response, &provider);
+        let verify = || proved(&provider);
 
-        match verify_fetching_quorum_keys(&provider, request.max_blocks(), verify).await {
+        match verify_fetching_quorum_keys(&provider, max_blocks, verify).await {
             Ok(answer) => Ok(answer),
             Err(KeyFetchFailure::Refused(error)) => Err((*error).into()),
             Err(KeyFetchFailure::Decided(error)) => Err(*error),

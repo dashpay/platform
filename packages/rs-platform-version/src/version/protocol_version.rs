@@ -4,6 +4,10 @@ use crate::version::drive_abci_versions::DriveAbciVersion;
 use crate::version::drive_versions::DriveVersion;
 use crate::version::fee::FeeVersion;
 #[cfg(feature = "mock-versions")]
+use crate::version::mocks::v10_test::TEST_PLATFORM_V10;
+#[cfg(feature = "mock-versions")]
+use crate::version::mocks::v11_test::TEST_PLATFORM_V11;
+#[cfg(feature = "mock-versions")]
 use crate::version::mocks::v2_test::TEST_PLATFORM_V2;
 #[cfg(feature = "mock-versions")]
 use crate::version::mocks::v3_test::TEST_PLATFORM_V3;
@@ -15,6 +19,8 @@ use crate::version::mocks::v6_test::TEST_PLATFORM_V6;
 use crate::version::mocks::v7_test::TEST_PLATFORM_V7;
 #[cfg(feature = "mock-versions")]
 use crate::version::mocks::v8_test::TEST_PLATFORM_V8;
+#[cfg(feature = "mock-versions")]
+use crate::version::mocks::v9_test::TEST_PLATFORM_V9;
 #[cfg(feature = "mock-versions")]
 use crate::version::mocks::TEST_PROTOCOL_VERSION_SHIFT_BYTES;
 use crate::version::system_data_contract_versions::SystemDataContractVersions;
@@ -86,6 +92,9 @@ const DEFAULT_PLATFORM_TEST_VERSIONS: &[PlatformVersion] = &[
     TEST_PLATFORM_V6,
     TEST_PLATFORM_V7,
     TEST_PLATFORM_V8,
+    TEST_PLATFORM_V9,
+    TEST_PLATFORM_V10,
+    TEST_PLATFORM_V11,
 ];
 
 pub const LATEST_PLATFORM_VERSION: &PlatformVersion = &PLATFORM_V16;
@@ -172,10 +181,37 @@ impl PlatformVersion {
 mod authorization_split_tests {
     use super::*;
 
+    /// The processor guard below also requires the asset lock transforms and
+    /// advanced structure generations that consume split authorization.
+    #[test]
+    fn should_require_separate_authorization_for_every_split_version() {
+        let versions = PLATFORM_VERSIONS.iter();
+        #[cfg(feature = "mock-versions")]
+        let versions = versions.chain(DEFAULT_PLATFORM_TEST_VERSIONS.iter());
+        for version in versions {
+            if version
+                .dpp
+                .state_transition_serialization_versions
+                .split_form
+                .is_some()
+            {
+                assert!(
+                    version
+                        .drive_abci
+                        .validation_and_processing
+                        .process_state_transition
+                        >= 1,
+                    "protocol version {}: split processing",
+                    version.protocol_version
+                );
+            }
+        }
+    }
+
     /// Generation 1 of `process_state_transition` hands execution a transition without its
     /// identity signature, its asset lock signature, the witnesses of its address inputs, the
     /// proofs of possession of the keys it adds and the witness of the shielded bundles it
-    /// carries of its own, and only the generations that ask the authorization step for them
+    /// carries, and only the generations that ask the authorization step for them
     /// verify them: generation 3 of the identity-signed check, generation 1 of the transforms of
     /// an identity create, an identity top up and an address funding from asset lock, generation
     /// 2 of the address witness check, generation 3 of the advanced structure of an identity
@@ -195,6 +231,38 @@ mod authorization_split_tests {
                 continue;
             }
             let state_transitions = &validation.state_transitions;
+            let batch = &state_transitions.batch_state_transition;
+            let ops = &version
+                .drive
+                .methods
+                .state_transitions
+                .convert_to_high_level_operations;
+            for generation in [
+                version
+                    .dpp
+                    .state_transitions
+                    .documents
+                    .documents_batch_transition
+                    .validation
+                    .validate_base_structure,
+                ops.token_mint_to_pool_transition,
+                ops.token_burn_from_pool_transition,
+                batch.basic_structure,
+                batch.state,
+                batch.token_shield_transition_state_validation,
+                batch.token_unshield_transition_state_validation,
+                batch.token_shielded_transfer_transition_state_validation,
+                batch.token_mint_to_pool_transition_state_validation,
+                batch.token_burn_from_pool_transition_state_validation,
+                batch.token_claim_to_pool_transition_state_validation,
+                batch.token_direct_purchase_to_pool_transition_state_validation,
+            ] {
+                assert!(
+                    generation >= 1,
+                    "protocol version {}: batch bundle authorization",
+                    version.protocol_version
+                );
+            }
             assert!(
                 state_transitions
                     .common_validation_methods

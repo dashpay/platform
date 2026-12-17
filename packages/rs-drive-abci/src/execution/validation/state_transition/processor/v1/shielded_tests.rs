@@ -186,7 +186,7 @@ async fn shield_from(
 
 /// A shield from asset lock of `SHIELD_AMOUNT`, funded by the asset lock of `seed`, whose
 /// surplus goes to an address; and the asset lock's one-time key
-fn shield_from_asset_lock(seed: u64) -> (StateTransition, Vec<u8>) {
+pub(super) fn shield_from_asset_lock(seed: u64) -> (StateTransition, Vec<u8>) {
     let platform_version = PlatformVersion::latest();
     let (proof, private_key) = asset_lock(seed);
     let transition = build_shield_from_asset_lock_transition(
@@ -293,14 +293,19 @@ async fn should_process_shields_and_shields_from_asset_locks_alike_under_both_ge
 
 /// A spending key, notes of `NOTE_VALUE` it can spend, committed in one client tree, and the
 /// tree's anchor.
-struct Notes {
-    full_viewing_key: FullViewingKey,
-    spend_authorizing_key: SpendAuthorizingKey,
+pub(in crate::execution::validation::state_transition) struct Notes {
+    pub(in crate::execution::validation::state_transition) full_viewing_key: FullViewingKey,
+    pub(in crate::execution::validation::state_transition) spend_authorizing_key:
+        SpendAuthorizingKey,
     notes: Vec<SpendableNote>,
-    anchor: Anchor,
+    pub(in crate::execution::validation::state_transition) anchor: Anchor,
 }
 
-fn notes(count: u8) -> Notes {
+pub(in crate::execution::validation::state_transition) fn notes(count: u8) -> Notes {
+    notes_of_value(count, NOTE_VALUE)
+}
+
+pub(super) fn notes_of_value(count: u8, value: u64) -> Notes {
     let spending_key = SpendingKey::from_bytes([7; 32]).expect("expected a spending key");
     let full_viewing_key = FullViewingKey::from(&spending_key);
     let recipient = full_viewing_key.address_at(0u32, Scope::External);
@@ -311,7 +316,7 @@ fn notes(count: u8) -> Notes {
             let rho = Rho::from_bytes(&rho_bytes).expect("expected a rho");
             let random_seed =
                 RandomSeed::from_bytes([42; 32], &rho).expect("expected a random seed");
-            Note::from_parts(recipient, NoteValue::from_raw(NOTE_VALUE), rho, random_seed)
+            Note::from_parts(recipient, NoteValue::from_raw(value), rho, random_seed)
                 .expect("expected a note")
         })
         .collect();
@@ -347,13 +352,18 @@ fn notes(count: u8) -> Notes {
 impl Notes {
     /// Records the anchor of the notes, enough notes in the pool for a spend, and a pool total
     /// that covers every note
-    fn record_in(&self, platform: &TempPlatform<MockCoreRPCLike>) {
+    pub(in crate::execution::validation::state_transition) fn record_in(
+        &self,
+        platform: &TempPlatform<MockCoreRPCLike>,
+    ) {
         insert_dummy_encrypted_notes(platform, 250);
         insert_anchor_into_state(platform, &self.anchor.to_bytes());
         set_pool_total_balance(platform, NOTE_VALUE * self.notes.len() as u64);
     }
 
-    fn change_address(&self) -> OrchardAddress {
+    pub(in crate::execution::validation::state_transition) fn change_address(
+        &self,
+    ) -> OrchardAddress {
         OrchardAddress::from_raw_bytes(
             &self
                 .full_viewing_key
@@ -364,14 +374,17 @@ impl Notes {
     }
 
     /// The note at `note`, to spend
-    fn note(&self, note: usize) -> SpendableNote {
+    pub(in crate::execution::validation::state_transition) fn note(
+        &self,
+        note: usize,
+    ) -> SpendableNote {
         SpendableNote {
             note: self.notes[note].note,
             merkle_path: self.notes[note].merkle_path.clone(),
         }
     }
 
-    fn transfer(&self, note: usize) -> StateTransition {
+    pub(super) fn transfer(&self, note: usize) -> StateTransition {
         build_shielded_transfer_transition(
             vec![self.note(note)],
             &test_orchard_recipient(),
@@ -405,7 +418,7 @@ impl Notes {
         .0
     }
 
-    async fn identity_create(&self, note: usize, seed: u64) -> StateTransition {
+    pub(super) async fn identity_create(&self, note: usize, seed: u64) -> StateTransition {
         self.identity_create_with_its_keys(note, seed).await.0
     }
 
@@ -416,7 +429,16 @@ impl Notes {
         note: usize,
         seed: u64,
     ) -> (StateTransition, Vec<IdentityPublicKey>, SimpleSigner) {
-        let platform_version = PlatformVersion::latest();
+        self.create_with_inputs(note..note + 1, seed, PlatformVersion::latest())
+            .await
+    }
+
+    pub(super) async fn create_with_inputs(
+        &self,
+        inputs: std::ops::Range<usize>,
+        seed: u64,
+        platform_version: &PlatformVersion,
+    ) -> (StateTransition, Vec<IdentityPublicKey>, SimpleSigner) {
         let denomination = platform_version
             .drive_abci
             .validation_and_processing
@@ -452,7 +474,7 @@ impl Notes {
             public_keys,
             denomination,
             fallback_address,
-            vec![self.note(note)],
+            inputs.map(|i| self.note(i)).collect(),
             &self.change_address(),
             &self.full_viewing_key,
             &self.spend_authorizing_key,
@@ -655,7 +677,7 @@ async fn should_process_paid_failures_of_shields_from_identities_alike_under_bot
 
 /// The errors and a description of the event of executing `input` with `authorization` at the
 /// mock, against the state of `platform`
-fn execute(
+pub(in crate::execution::validation::state_transition) fn execute(
     platform: &TempPlatform<MockCoreRPCLike>,
     input: &ExecutionInput,
     authorization: &dyn StateTransitionAuthorization,
@@ -714,6 +736,7 @@ fn describe(event: &ExecutionEvent) -> String {
             fees_to_add_to_pool,
             added_to_balance_outputs,
             chargeable_failure,
+            ..
         } => format!(
             "{operations:?} {fees_to_add_to_pool:?} {added_to_balance_outputs:?} \
              {chargeable_failure:?}"
@@ -723,6 +746,7 @@ fn describe(event: &ExecutionEvent) -> String {
             added_to_balance_outputs,
             operations,
             execution_operations,
+            ..
         } => format!(
             "{fees_to_add_to_pool:?} {added_to_balance_outputs:?} {operations:?} \
              {execution_operations:?}"
@@ -733,6 +757,7 @@ fn describe(event: &ExecutionEvent) -> String {
             execution_operations,
             denomination,
             additional_fixed_fee_cost,
+            ..
         } => format!(
             "{identity:?} {operations:?} {execution_operations:?} {denomination:?} \
              {additional_fixed_fee_cost:?}"
@@ -740,6 +765,7 @@ fn describe(event: &ExecutionEvent) -> String {
         ExecutionEvent::PaidFromAssetLockWithoutIdentity {
             processing_fees,
             operations,
+            ..
         } => format!("{processing_fees:?} {operations:?}"),
         _ => panic!("an execution event these tests do not make"),
     }
@@ -770,7 +796,7 @@ async fn should_execute_shielded_transitions_alike_without_the_witness() {
         notes.identity_create(2, 4_300).await,
     ];
     for transition in transitions {
-        let input = ExecutionInput::from_legacy_form(&transition, &TEST_PLATFORM_V7)
+        let input = ExecutionInput::from_legacy_form(&transition, 0, &TEST_PLATFORM_V7)
             .expect("expected the execution input");
         let with_witness = execute(&platform, &input, &transition);
         let without_witness = execute(&platform, &input, &WitnessOmitted);
@@ -799,7 +825,7 @@ async fn should_refuse_a_bundle_witness_of_another_transition() {
 
     let first_transfer = notes.transfer(0);
     let second_transfer = notes.transfer(1);
-    let input = ExecutionInput::from_legacy_form(&first_transfer, &TEST_PLATFORM_V7)
+    let input = ExecutionInput::from_legacy_form(&first_transfer, 0, &TEST_PLATFORM_V7)
         .expect("expected the execution input");
     let (errors, event) = execute(&platform, &input, &second_transfer);
     assert_matches!(
@@ -815,7 +841,7 @@ async fn should_refuse_a_bundle_witness_of_another_transition() {
 
     let (first_from_asset_lock, _) = shield_from_asset_lock(3_500);
     let (second_from_asset_lock, _) = shield_from_asset_lock(3_600);
-    let input = ExecutionInput::from_legacy_form(&first_from_asset_lock, &TEST_PLATFORM_V7)
+    let input = ExecutionInput::from_legacy_form(&first_from_asset_lock, 0, &TEST_PLATFORM_V7)
         .expect("expected the execution input");
     let (errors, event) = execute(&platform, &input, &second_from_asset_lock);
     assert_matches!(
@@ -828,7 +854,7 @@ async fn should_refuse_a_bundle_witness_of_another_transition() {
 
     let first_from_identity = shield_from_identity(&sender, 1).await;
     let second_from_identity = shield_from_identity(&sender, 1).await;
-    let input = ExecutionInput::from_legacy_form(&first_from_identity, &TEST_PLATFORM_V7)
+    let input = ExecutionInput::from_legacy_form(&first_from_identity, 0, &TEST_PLATFORM_V7)
         .expect("expected the execution input");
     let (errors, event) = execute(&platform, &input, &second_from_identity);
     assert_matches!(

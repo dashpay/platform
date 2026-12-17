@@ -1,12 +1,4 @@
 //! Balance change history of the wallet's own platform payment addresses.
-//!
-//! Platform keeps two zones of per-address balance changes: the recent zone
-//! (one entry per block, not yet compacted) and the compacted zone (ranges of
-//! blocks merged into one entry per address, expired by Drive after about a
-//! week). Both queries are network-wide; this module pages through them,
-//! keeps only the changes that touch an address of this wallet, reconciles
-//! the two zones so every block shows exactly once, and orders them newest
-//! first so a host can render them as they come.
 
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
@@ -62,9 +54,8 @@ pub enum CompactedAddressBalanceChange {
 }
 
 impl CompactedAddressBalanceChange {
-    /// The credits a host shows for the range: the final value for
-    /// [`Self::SetFinal`], the sum of the additions for [`Self::Additions`]
-    /// (saturating, as for every sum over wallet balances).
+    /// The credits a host shows for the range: the final value for [`Self::SetFinal`], the sum of
+    /// the additions for [`Self::Additions`] (saturating, as for every sum over wallet balances).
     pub fn credits(&self) -> Credits {
         match self {
             Self::SetFinal(credits) => *credits,
@@ -95,48 +86,29 @@ pub struct AddressBalanceHistory {
     /// The wallet's network: the one every address here is displayed on.
     pub network: Network,
     /// Changes in Platform's recent (not yet compacted) zone, newest block
-    /// first, then by address. With compacted history, a block that a
-    /// compacted range covers is left out here: the range shows it.
+    /// first, then by address.
     pub recent: Vec<AddressBalanceChangeEntry>,
     /// Compacted changes, newest range first (by range end, then range
-    /// start), then by address. Empty unless compacted history was asked for.
-    /// No block here is also in `recent`.
+    /// start), then by address.
     pub compacted: Vec<CompactedAddressBalanceChangeEntry>,
-    /// The height floor the read reached: the highest height any page it
-    /// used was proved at, and never below the `min_proved_height` it was
-    /// given (equal to it when the wallet has no address and nothing was
-    /// read). A host that shows this history passes it as the
-    /// `min_proved_height` of its next read, so that read never uses a page
-    /// older than what is already on screen.
+    /// The height floor the read reached: the highest height any page it used was proved at, and
+    /// never below the `min_proved_height` it was given (equal to it when the wallet has no address
+    /// and nothing was read). A host that shows this history passes it as the `min_proved_height`
+    /// of its next read, so that read never uses a page older than what is already on screen.
     pub proved_height: BlockHeight,
 }
 
 impl PlatformAddressWallet {
-    /// Balance changes of this wallet's addresses (every platform payment
-    /// account): the recent zone, and the compacted zone too when
-    /// `include_compacted` is set.
+    /// Balance changes of this wallet's addresses (every platform payment account): the recent
+    /// zone, and the compacted zone too when `include_compacted` is set.
     ///
-    /// Both zones are paged from height 0 (see `fetch_pages_from_genesis`),
-    /// so the result is the whole of each zone, not one server page. Every
-    /// page must be proved at or above the highest height read so far; a
-    /// lagging page is asked for again a bounded number of times, then the
-    /// call fails with
-    /// [`PlatformWalletError::BalanceHistoryInconsistentHeights`] rather than
-    /// return a partial history. With compacted history every compacted
-    /// range is kept and a recent block a range covers shows only in that
-    /// range (see `wallet_balance_history`). Drive expires compacted ranges
-    /// after about a week, so the history is bounded.
-    ///
-    /// The floor starts at `min_proved_height`: pass 0 for a first read and
-    /// the [`AddressBalanceHistory::proved_height`] of the history already
-    /// shown for every later one, so a later read (Load older, a refresh)
-    /// cannot use a page proved below what is on screen and drop a change
-    /// the screen already shows. The page sizes are the query caps of the
-    /// SDK's platform version.
-    ///
-    /// The history covers every platform address of the wallet: the `P2pkh`
-    /// addresses of its platform payment accounts and the `P2pqkh` addresses
-    /// it holds.
+    /// Both zones are paged from height 0 (see `fetch_pages_from_genesis`), so the result is the
+    /// whole of each zone, not one server page. Every page must be proved at or above the highest
+    /// height read so far; a lagging page is asked for again a bounded number of times, then the
+    /// call fails with [`PlatformWalletError::BalanceHistoryInconsistentHeights`] rather than
+    /// return a partial history. With compacted history every compacted range is kept and a recent
+    /// block a range covers shows only in that range (see `wallet_balance_history`). Drive expires
+    /// compacted ranges after about a week, so the history is bounded.
     pub async fn balance_history(
         &self,
         include_compacted: bool,
@@ -152,9 +124,8 @@ impl PlatformAddressWallet {
             .await
     }
 
-    /// [`Self::balance_history`] of the wallet's `P2pkh` addresses alone: the
-    /// history a caller takes that can only hold an address as a 20 byte
-    /// hash, as the C ABI's history entries do.
+    /// [`Self::balance_history`] of the wallet's `P2pkh` addresses alone: the history a caller
+    /// takes that can only hold an address as a 20 byte hash, as the C ABI's history entries do.
     pub async fn p2pkh_balance_history(
         &self,
         include_compacted: bool,
@@ -165,8 +136,6 @@ impl PlatformAddressWallet {
             .await
     }
 
-    /// The balance history of `wallet_addresses`, read as
-    /// [`Self::balance_history`] describes.
     async fn balance_history_of(
         &self,
         wallet_addresses: BTreeSet<PlatformAddress>,
@@ -254,15 +223,6 @@ impl PlatformAddressWallet {
     }
 }
 
-/// How many times ONE page is requested (at the same cursor) before the
-/// read gives up on it being proved at or above the height floor
-/// ([`fetch_page_at_floor`]). It counts per page, not per read: each page
-/// gets this many attempts, and a page that passes does not spend the next
-/// page's attempts. The SDK accepts an answer up to one block behind the
-/// newest one it has seen, so a page can come from a node one block behind
-/// the floor; asking again usually reaches a node that has caught up (or
-/// the same node a block later), so a few attempts suffice while still
-/// bounding a read against a lagging network.
 const BALANCE_HISTORY_PAGE_ATTEMPTS: usize = 3;
 
 /// One page of a height-keyed query and the block height its proof was
@@ -272,9 +232,8 @@ struct ProvedPage<T> {
     proved_height: BlockHeight,
 }
 
-/// The most items one page of each zone holds: the query caps of a platform
-/// version, the values the query handlers prove and the proof verifier
-/// checks against.
+/// The most items one page of each zone holds: the query caps of a platform version, the values the
+/// query handlers prove and the proof verifier checks against.
 #[derive(Debug, Clone, Copy)]
 struct ZonePageLimits {
     recent: usize,
@@ -298,36 +257,9 @@ impl ZonePageLimits {
 struct ZonesRead {
     recent: Vec<AddressBalanceChangeEntry>,
     compacted: Vec<CompactedAddressBalanceChangeEntry>,
-    /// The floor the read reached.
     proved_height: BlockHeight,
 }
 
-/// The wallet rows of both zones, reconciled and sorted:
-/// `fetch_recent_page` and `fetch_compacted_page` fetch one network-wide
-/// page at a start height, with its proved height; `page_limits` are the
-/// servers' page caps.
-///
-/// One height floor is carried across the whole read, starting at
-/// `min_proved_height` (the height a host already shows, 0 for a first
-/// read): the highest height any page used so far was proved at, never
-/// lowered. Every page, empty
-/// continuations included, must be proved at or above it before it is used
-/// ([`fetch_page_at_floor`]); a page below it is asked for again at the same
-/// cursor, and the scan is never restarted. The recent zone is paged first;
-/// it is the whole answer unless `include_compacted` is set, in which case
-/// the compacted zone is paged next under the same floor.
-///
-/// Why the floor makes the two zones fit: Drive moves blocks out of the
-/// recent zone only by compacting them, in one batch, into a new range that
-/// ends at the block being executed (`compact_address_balances_with_current_block_v0`,
-/// which also merges that block's own changes straight into the range, so
-/// they are never in the recent zone). A block missing from the recent read
-/// was compacted at a height no higher than the page that skipped it, hence
-/// no higher than the floor, so every compacted page (proved at or above the
-/// floor) holds its range. When a compacted page raises the floor past
-/// earlier recent pages, any range created in between covers recent blocks
-/// that were already read; [`drop_recent_rows_covered_by_ranges`] drops
-/// those recent rows and the range shows them, so every block shows once.
 async fn wallet_balance_history<RF, RFut, CF, CFut>(
     wallet_addresses: &BTreeSet<PlatformAddress>,
     include_compacted: bool,
@@ -388,30 +320,9 @@ where
 #[derive(Debug, PartialEq, Eq)]
 struct PagedZone<R> {
     rows: Vec<R>,
-    /// The first and last block height of every item the zone returned,
-    /// network-wide (before the wallet filter).
     spans: Vec<(BlockHeight, BlockHeight)>,
 }
 
-/// Fetch every page of a height-keyed query, starting at height 0, keeping
-/// only what `keep` returns for each item.
-///
-/// `fetch_page(start)` returns the items at or after `start`, oldest first,
-/// up to `page_limit` (the server's page limit), with the height its proof
-/// was verified at; `height_span_of` gives an item's first and last block
-/// height. Every page is taken through [`fetch_page_at_floor`], so it is
-/// proved at or above `floor` and raises `floor` to its own height. Each
-/// page is passed through `keep` as it arrives and dropped before the next
-/// one is fetched, so memory holds one page plus the kept rows and the
-/// items' height spans. The cursor advances from the full page, kept or
-/// not: the next page starts one block after the page's highest last
-/// height.
-///
-/// Paging stops on an empty page; on a short page (fewer than `page_limit`
-/// items: at its proved height nothing is left past it, so no further
-/// request is made); or when a page would not move the cursor forward (a
-/// server that ignores the start height, or a height at `u64::MAX`), whose
-/// items hold nothing past what was already read and are dropped.
 async fn fetch_pages_from_genesis<T, R, F, Fut>(
     floor: &mut BlockHeight,
     page_limit: usize,
@@ -450,12 +361,10 @@ where
     Ok(zone)
 }
 
-/// Request the page at `cursor` until it is proved at or above `floor`
-/// ([`raised_floor`]), at most [`BALANCE_HISTORY_PAGE_ATTEMPTS`] times, and
-/// raise `floor` to its proved height. A page below the floor is never
-/// used: when every attempt is below it, the read fails with
-/// [`PlatformWalletError::BalanceHistoryInconsistentHeights`] rather than
-/// return a partial history.
+/// Request the page at `cursor` until it is proved at or above `floor` ([`raised_floor`]), at most
+/// [`BALANCE_HISTORY_PAGE_ATTEMPTS`] times, and raise `floor` to its proved height. A page below
+/// the floor is never used: when every attempt is below it, the read fails with
+/// [`PlatformWalletError::BalanceHistoryInconsistentHeights`] rather than return a partial history.
 async fn fetch_page_at_floor<T, F, Fut>(
     fetch_page: &mut F,
     cursor: BlockHeight,
@@ -488,16 +397,6 @@ fn raised_floor(floor: BlockHeight, proved_height: BlockHeight) -> Option<BlockH
     (proved_height >= floor).then_some(proved_height)
 }
 
-/// Drop every recent row whose block lies inside one of `range_spans`, the
-/// `[start, end]` spans of every compacted range returned (network-wide,
-/// whether or not a range holds a wallet row).
-///
-/// A block inside a compacted range has all its changes merged into that
-/// range, so the range already shows the row (merged with the range's other
-/// blocks); keeping it in the recent rows too would show it twice. Every
-/// compacted range is kept, so no block is lost, including the block whose
-/// execution triggered the compaction, which Drive writes only into the
-/// range. The cost is per-block detail for superseded recent blocks.
 fn drop_recent_rows_covered_by_ranges(
     recent: Vec<AddressBalanceChangeEntry>,
     mut range_spans: Vec<(BlockHeight, BlockHeight)>,
@@ -506,7 +405,6 @@ fn drop_recent_rows_covered_by_ranges(
         return recent;
     }
     range_spans.sort_unstable();
-    // Merge overlapping or touching spans so one lookup decides each row.
     let mut coverage: Vec<(BlockHeight, BlockHeight)> = Vec::with_capacity(range_spans.len());
     for (start, end) in range_spans {
         match coverage.last_mut() {
@@ -527,7 +425,6 @@ fn drop_recent_rows_covered_by_ranges(
         .collect()
 }
 
-/// The changes of one recent-zone block that touch `wallet_addresses`.
 fn wallet_rows_of_block(
     block: BlockAddressBalanceChanges,
     wallet_addresses: &BTreeSet<PlatformAddress>,
@@ -548,7 +445,6 @@ fn wallet_rows_of_block(
         .collect()
 }
 
-/// The changes of one compacted range that touch `wallet_addresses`.
 fn wallet_rows_of_range(
     range: CompactedBlockAddressBalanceChanges,
     wallet_addresses: &BTreeSet<PlatformAddress>,
@@ -575,14 +471,12 @@ fn wallet_rows_of_range(
         .collect()
 }
 
-/// Newest block first, then by address.
 fn sort_recent_newest_first(entries: &mut [AddressBalanceChangeEntry]) {
     entries.sort_by(|a, b| {
         (Reverse(a.block_height), &a.address).cmp(&(Reverse(b.block_height), &b.address))
     });
 }
 
-/// Newest range first (by range end, then range start), then by address.
 fn sort_compacted_newest_first(entries: &mut [CompactedAddressBalanceChangeEntry]) {
     entries.sort_by(|a, b| {
         (

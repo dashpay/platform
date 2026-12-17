@@ -233,6 +233,7 @@ pub unsafe extern "C" fn dash_sdk_derive_and_persist_identity_keys(
             key_type: key.key.key_type() as u8,
             purpose: key.key.purpose() as u8,
             security_level: key.key.security_level() as u8,
+            private_key_len: key.private_key.len(),
         };
         // The persister callback is contractually NOT allowed to retain
         // the pointers past its return, so the private key is wiped right
