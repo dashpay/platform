@@ -75,7 +75,12 @@ use dpp::version::fee::v5::FEE_VERSION5;
 use dpp::version::{FeatureVersionBounds, PlatformVersion};
 use dpp::ProtocolError;
 use drive_proof_verifier::block_proof::fixtures::{block_answer, owner_answer, TestQuorum};
-use platform_version::version::mocks::TEST_PROTOCOL_VERSION_SHIFT_BYTES;
+use platform_version::version::mocks::{
+    v2_test::TEST_PLATFORM_V2,
+    v3_test::TEST_PLATFORM_V3, v4_test::TEST_PLATFORM_V4, v6_test::TEST_PLATFORM_V6,
+    v7_test::TEST_PLATFORM_V7, v8_test::TEST_PLATFORM_V8,
+    TEST_PROTOCOL_VERSION_SHIFT_BYTES,
+};
 use platform_version::version::PLATFORM_TEST_VERSIONS;
 use secp256k1::{PublicKey, SecretKey};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -139,7 +144,8 @@ fn owner(keys: Vec<IdentityPublicKey>) -> Identity {
 
 /// A test protocol version: the latest one with room for a few items and the split codec, as
 /// the cap and the segregated witness will be once they are raised. The SDK reads its version
-/// tables by number, so the version is registered with the test versions.
+/// tables by number, so the version is registered with the test versions, beside the default
+/// ones other tests of this binary look up by number.
 fn batch_version() -> &'static PlatformVersion {
     const BATCH_TEST_PROTOCOL_VERSION: u32 = (1 << TEST_PROTOCOL_VERSION_SHIFT_BYTES) + 0xBA7C;
     let versions = PLATFORM_TEST_VERSIONS.get_or_init(|| {
@@ -156,7 +162,15 @@ fn batch_version() -> &'static PlatformVersion {
         });
         version.dpp.methods.archive_fee = Some(0);
         version.fee_version = FEE_VERSION5;
-        vec![version]
+        vec![
+            TEST_PLATFORM_V2,
+            TEST_PLATFORM_V3,
+            TEST_PLATFORM_V4,
+            TEST_PLATFORM_V6,
+            TEST_PLATFORM_V7,
+            TEST_PLATFORM_V8,
+            version,
+        ]
     });
     versions
         .iter()
