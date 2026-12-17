@@ -24,6 +24,40 @@ over `rs-sdk-ffi` and `platform-wallet-ffi`. There is no C
 glue and no generated headers on Android — the shim calls the FFI crates as
 ordinary Rust dependencies and exposes JNI symbols directly.
 
+## Atomic batches
+
+Use `org.dashfoundation.dashsdk.batch` to submit document and token items
+together on a network that allows multiple items. The example app opens
+**Batch Transactions** from **Tokens** for a wallet identity.
+
+```kotlin
+val items = BatchBuilder()
+    .add(BatchItem.DocumentCreate(contractId, "note", properties))
+    .add(BatchItem.TokenTransfer(tokenContractId, 0u, amount, recipientId))
+    .build()
+val outcome = manager.executeBatch(walletId, identityId, items)
+```
+
+Identifiers inside items are base58 strings. The wallet chooses one signing
+key. Hosts that own native public key and signer handles can instead call
+`sdk.executeBatch(identityId, items, keyHandle, signerHandle)`. Keep both
+handles alive through the call. A numeric key ID is **not** a handle.
+
+The signer needs a credit reserve even for sponsored items. Rust checks a
+floor locally and the node may require more at admission. A successful batch
+can leave the reserve untouched when a sponsor covers every item and the
+batch overhead, no item moves signer credits and there is no fee increase.
+An app can fund the reserve once at registration or by transferring credits.
+`BatchError.InsufficientBalance` reports the required and available amounts.
+The SDK never splits the batch.
+
+Read `outcome.items` in signing order and `outcome.batchCells` as the final
+snapshot at `outcome.metadata.height`. Only the separate receipt proves
+execution (code zero) or a paid refusal (nonzero). A missing receipt leaves
+execution unproved. Catch `BatchException` and inspect `error.intent` even
+after a timeout or refusal. **Do not re-sign an unresolved batch or any of
+its items.** The refusal's index and explanation are unverified node hints.
+
 ## Prerequisites
 
 - JDK 17+

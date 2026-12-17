@@ -1,0 +1,241 @@
+package org.dashfoundation.example.ui.tokens
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavHostController
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import org.dashfoundation.dashsdk.batch.BatchBuilder
+import org.dashfoundation.dashsdk.batch.BatchError
+import org.dashfoundation.dashsdk.batch.BatchException
+import org.dashfoundation.dashsdk.batch.BatchIntent
+import org.dashfoundation.dashsdk.batch.BatchItem
+import org.dashfoundation.dashsdk.batch.BatchResult
+import org.dashfoundation.dashsdk.batch.VerifiedTransactionReceipt
+import org.dashfoundation.dashsdk.batch.executeBatch
+import org.dashfoundation.dashsdk.errors.PaymentDelivery
+import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
+import org.dashfoundation.example.di.LocalAppContainer
+import org.dashfoundation.example.navigation.BatchTransactions
+import org.dashfoundation.example.ui.components.FormSection
+import org.dashfoundation.example.util.Base58
+import org.dashfoundation.example.util.hexToBytes
+
+/** Keep a submission and its result across rotation. Never automatically retry it. */
+class BatchTransactionsViewModel : ViewModel() {
+    val transfers = mutableStateListOf<BatchItem.TokenTransfer>()
+    var busy by mutableStateOf(false)
+        private set
+    var result by mutableStateOf<BatchResult?>(null)
+        private set
+    var failure by mutableStateOf<BatchError?>(null)
+        private set
+    var unknown by mutableStateOf<String?>(null)
+        private set
+
+    val editable get() = !busy && result == null && failure?.intent == null && unknown == null
+
+    fun submit(manager: PlatformWalletManager, route: BatchTransactions) {
+        if (!editable) return
+        val batch = BatchBuilder()
+        transfers.forEach(batch::add)
+        busy = true
+        failure = null
+        viewModelScope.launch {
+            try {
+                result = manager.executeBatch(
+                    route.walletIdHex.hexToBytes(), route.identityIdHex.hexToBytes(), batch.build(),
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: BatchException) {
+                failure = e.error
+                if (e.underlying.delivery == PaymentDelivery.MAYBE_SENT && e.error.intent == null) {
+                    unknown = e.message.orEmpty()
+                }
+            } catch (e: Exception) {
+                unknown = e.message.orEmpty()
+            } finally {
+                busy = false
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun BatchTransactionsScreen(route: BatchTransactions, navController: NavHostController) {
+    val model: BatchTransactionsViewModel = viewModel()
+    val manager by LocalAppContainer.current.walletManagerStore.activeManager.collectAsStateWithLifecycle()
+    val active = manager?.takeIf { it.network.ffiValue == route.network }
+    var contract by rememberSaveable { mutableStateOf("") }
+    var position by rememberSaveable { mutableStateOf("0") }
+    var recipient by rememberSaveable { mutableStateOf("") }
+    var amount by rememberSaveable { mutableStateOf("") }
+    BackHandler(enabled = model.busy) {}
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Batch Transactions") },
+                navigationIcon = {
+                    IconButton(enabled = !model.busy, onClick = { navController.popBackStack() }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        Column(
+            Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("From ${Base58.encode(route.identityIdHex.hexToBytes())}")
+            if (model.editable) {
+                FormSection("Token transfer") {
+                    Input("Contract ID (base58)", "contract", contract) { contract = it }
+                    Input("Token position", "position", position) { position = it }
+                    Input("Recipient identity (base58)", "recipient", recipient) { recipient = it }
+                    Input("Amount in base units", "amount", amount) { amount = it }
+                    val index = position.toUShortOrNull()
+                    val units = amount.toULongOrNull()
+                    TextButton(
+                        enabled = contract.isNotBlank() && recipient.isNotBlank() && index != null && units != null,
+                        onClick = {
+                            if (index != null && units != null) {
+                                model.transfers.add(BatchItem.TokenTransfer(contract.trim(), index, units, recipient.trim()))
+                                recipient = ""
+                                amount = ""
+                            }
+                        },
+                        modifier = Modifier.testTag("batch.add"),
+                    ) { Text("Add transfer") }
+                }
+            }
+            FormSection("Transfers in signing order") {
+                model.transfers.forEachIndexed { i, transfer ->
+                    Text("[$i] ${transfer.amount} units to ${transfer.recipientId}")
+                    Text("Contract ${transfer.contractId} · position ${transfer.tokenPosition}")
+                    if (model.editable) {
+                        TextButton(
+                            onClick = { model.transfers.removeAt(i) },
+                            modifier = Modifier.testTag("batch.remove.$i"),
+                        ) { Text("Remove") }
+                    }
+                }
+                if (model.editable || model.busy) {
+                    if (active == null) Text("Connect the signing wallet on the selected network.")
+                    Button(
+                        enabled = model.editable && active != null && model.transfers.isNotEmpty(),
+                        onClick = { active?.let { model.submit(it, route) } },
+                        modifier = Modifier.fillMaxWidth().testTag("batch.submit"),
+                    ) { Text(if (model.busy) "Submitting…" else "Sign and submit batch") }
+                }
+            }
+            model.unknown?.let { Warning("Outcome unknown. $it") }
+            val intent = model.result?.intent ?: model.failure?.intent
+            intent?.let {
+                FormSection("Signed batch", Modifier.testTag("batch.intent")) {
+                    if (it.state is BatchIntent.State.Unresolved || it.state is BatchIntent.State.Other) {
+                        Warning("The signed batch may still execute.")
+                    }
+                    Text("Intent ${it.intentId}")
+                    Text("State ${it.state}")
+                    it.attempts.forEach { attempt -> Text("${attempt.form} · ${attempt.id}") }
+                }
+            }
+            model.failure?.let { Failure(it) }
+            model.result?.let { result ->
+                FormSection("Final state at height ${result.metadata.height}", Modifier.testTag("batch.result")) {
+                    Text("Guarantee ${result.guarantee}")
+                    Text("Owner balance ${result.ownerBalance ?: "unavailable"}")
+                    result.items.forEach { item ->
+                        Text("[${item.itemIndex}] ${item.kind}", Modifier.testTag("batch.item.${item.itemIndex}"))
+                        item.cells.forEach { Text("${it.key} → ${it.state}") }
+                    }
+                    result.batchCells.forEach { Text("Batch · ${it.key} → ${it.state}") }
+                }
+                Receipt(result.receipt)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Input(label: String, tag: String, value: String, onChange: (String) -> Unit) {
+    OutlinedTextField(
+        value, onChange, label = { Text(label) }, singleLine = true,
+        modifier = Modifier.fillMaxWidth().testTag("batch.$tag"),
+    )
+}
+
+@Composable
+private fun Warning(detail: String) {
+    Text(
+        "$detail Do not re-sign until resolved.",
+        Modifier.testTag("batch.unresolved"),
+        color = MaterialTheme.colorScheme.error,
+    )
+}
+
+@Composable
+private fun Receipt(receipt: VerifiedTransactionReceipt?) {
+    Text(
+        receipt?.let { "Verified receipt · block ${it.blockHeight} · code ${it.code} · gas ${it.gasUsed}" }
+            ?: "No receipt. Execution is unproved.",
+        Modifier.testTag("batch.receipt"),
+    )
+}
+
+@Composable
+private fun Failure(error: BatchError) {
+    FormSection("Batch error", Modifier.testTag("batch.error")) {
+        when (error) {
+            is BatchError.InsufficientBalance -> Text("Insufficient balance. Required ${error.required}, found ${error.found}.")
+            is BatchError.Refused -> with(error.refusal) {
+                Text(if (provedIncludedPaid) "Proved paid refusal" else "Reported refusal")
+                Receipt(receipt)
+                Text("Node hints (unverified) · item ${hints.itemIndex ?: "unspecified"} · " +
+                    "${hints.consensusKind} ${hints.consensusCode} · ${hints.message}")
+            }
+            is BatchError.MissingDetail -> {
+                Text(if (error.provedIncludedPaid) "Proved paid refusal" else "Refusal details unavailable")
+                Receipt(error.receipt)
+                Text("Node hints (unverified) · item ${error.itemIndex ?: "unspecified"} · ${error.code} · ${error.message}")
+            }
+            is BatchError.ExecutionNotProved -> Text("Execution not proved. ${error.message}")
+            is BatchError.UnresolvedAfterSigning -> Text(error.underlyingMessage)
+            is BatchError.SdkError -> Text(error.message)
+        }
+    }
+}

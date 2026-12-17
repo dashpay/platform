@@ -1,0 +1,229 @@
+package org.dashfoundation.dashsdk.batch
+
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.dashfoundation.dashsdk.ffi.DashSDKException
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class BatchTest {
+    private val id = "1".repeat(32)
+    private val receipt = """{"block_height":23,"code":0,"gas_used":100}"""
+    private val pending = """
+        {"intent_id":"aa","attempts":[{"id":"aa","form":"split"},{"id":"bb","form":"legacy"}],
+         "state":{"type":"unresolved","tag":0},"identity_id":"owner",
+         "nonces":[{"contract_id":"contract","first":4,"last":5}],
+         "held_nonces":[{"contract_id":"contract","first":4,"last":5}],
+         "consumed_nonces":[],"notes_spent_elsewhere":["cc"]}
+    """.trimIndent()
+
+    private fun result(
+        proof: String = receipt,
+        kind: String = """{"type":"token_transfer","tag":10}""",
+        key: String = """{"type":"token_balance","tag":2,"token_id":"token","identity_id":"owner"}""",
+        state: String = """{"type":"absent","tag":1}""",
+        value: String = """{"type":"token_amount","tag":2,"amount":5}""",
+        guarantee: String = """{"type":"affected_state","tag":1}""",
+    ) = """
+        {"items":[{"item_index":0,"kind":$kind,"cells":[{"key":$key,"state":$state}]},
+                  {"item_index":1,"kind":{"type":"document_create","tag":0},"cells":[]}],
+         "batch_cells":[{"key":$key,"state":{"type":"value","tag":0,"value":$value}}],
+         "guarantee":$guarantee,"owner_balance":18446744073709551615,
+         "metadata":{"height":30,"core_chain_locked_height":12,"epoch":2,
+                     "time_ms":99,"protocol_version":16,"chain_id":"local"},
+         "receipt":$proof}
+    """.trimIndent()
+
+    @Test
+    fun should_return_the_outcome_in_two_parts() {
+        val sdk = BatchJson.outcome(result())
+        val wallet = BatchJson.outcome("""{"result":${result("null")},"intent":$pending}""")
+        assertEquals(VerifiedTransactionReceipt(23uL, 0u, 100), sdk.receipt)
+        assertNull(sdk.intent)
+        assertNull(wallet.receipt)
+        assertEquals(sdk.copy(receipt = null, intent = wallet.intent), wallet)
+        assertEquals(ProofGuarantee.AffectedState, wallet.guarantee)
+        assertEquals(ULong.MAX_VALUE, wallet.ownerBalance)
+        assertEquals(BatchResponseMetadata(30u, 12u, 2u, 99u, 16u, "local"), wallet.metadata)
+        assertEquals(listOf(BatchItemKind.TokenTransfer, BatchItemKind.DocumentCreate), sdk.items.map { it.kind })
+        assertEquals(listOf(0u, 1u), sdk.items.map { it.itemIndex })
+        assertEquals(CellState.Absent, sdk.items.first().cells.single().state)
+        assertEquals(StateKey.TokenBalance("token", "owner"), sdk.batchCells.single().key)
+        assertEquals(CellState.Value(StateValue.TokenAmount(5u)), sdk.batchCells.single().state)
+        val intent = requireNotNull(wallet.intent)
+        assertEquals(BatchIntent.State.Unresolved, intent.state)
+        assertEquals(listOf("split", "legacy"), intent.attempts.map { it.form })
+        assertEquals(intent.nonces, intent.heldNonces)
+        assertEquals(BatchIntent.NonceRange("contract", 4u, 5u), intent.heldNonces!!.single())
+        assertEquals(listOf("cc"), intent.notesSpentElsewhere)
+    }
+
+    @Test
+    fun should_deliver_a_kind_the_sdk_does_not_model_as_other() {
+        for ((type, tag) in listOf("other" to 255, "future_kind" to 99, "value" to 99, "future_kind" to 0)) {
+            val raw = """{"type":"$type","tag":$tag,"wire_tag":42,"bytes":"ff","data":{"x":1}}"""
+            val payload = Json.parseToJsonElement(raw).jsonObject
+            val output = BatchJson.outcome(result(receipt, raw, raw, raw, raw, raw))
+            val item = output.items.first()
+            assertEquals(BatchItemKind.Other(tag, payload), item.kind)
+            assertEquals(StateKey.Other(tag, payload), item.cells.single().key)
+            assertEquals(CellState.Other(tag, payload), item.cells.single().state)
+            assertEquals(CellState.Value(StateValue.Other(tag, payload)), output.batchCells.single().state)
+            assertEquals(ProofGuarantee.Other(tag, payload), output.guarantee)
+        }
+    }
+
+    @Test
+    fun should_fail_locally_below_the_floor_and_never_split_a_batch() = runTest {
+        val items = BatchBuilder().add(BatchItem.TokenBurn(id, 0u, 5u))
+            .add(BatchItem.DocumentDelete(id, "note", id)).build()
+        var calls = 0
+        val envelope = """{"error":{"type":"insufficient_balance","tag":0,"required":15,"found":2},"intent":null}"""
+        try {
+            null.submitBatch(items) { json, error ->
+                calls++
+                val sent = Json.parseToJsonElement(json).jsonArray
+                assertEquals(
+                    listOf("token_burn", "document_delete"),
+                    sent.map { it.jsonObject.getValue("kind").jsonPrimitive.content },
+                )
+                error[0] = envelope
+                throw DashSDKException(5, "balance below floor")
+            }
+            error("Expected a typed failure")
+        } catch (e: BatchException) {
+            assertEquals(BatchError.InsufficientBalance(15u, 2u, null), e.error)
+            assertEquals(envelope, e.errorJson)
+            assertEquals("balance below floor", e.message)
+        }
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun should_keep_unverified_node_hints_separate_from_a_paid_refusal() {
+        val paid = """{"block_height":21,"code":8,"gas_used":70}"""
+        val included = """
+            {"intent_id":"aa","attempts":[{"id":"aa","form":"legacy"}],
+             "state":{"type":"included","tag":1,"attempt_id":"aa","receipt":$paid}}
+        """
+        for (proved in listOf(true, false)) {
+            val text = """
+                {"error":{"type":"refused","tag":1,"consensus_code":40001,"consensus_kind":"state",
+                          "message":"node hint","item_index":3,"receipt":${if (proved) paid else "null"},
+                          "proved_included_paid":$proved},"intent":${if (proved) included else pending}}
+            """
+            val error = BatchJson.failure(text, "native") as BatchError.Refused
+            val expected = if (proved) VerifiedTransactionReceipt(21u, 8u, 70) else null
+            assertEquals(BatchRefusal.Hints(40001u, "state", "node hint", 3u), error.refusal.hints)
+            assertEquals(proved, error.refusal.provedIncludedPaid)
+            assertEquals(expected, error.refusal.receipt)
+            assertEquals(
+                expected?.let { BatchIntent.State.Included("aa", it) } ?: BatchIntent.State.Unresolved,
+                error.intent?.state,
+            )
+        }
+    }
+
+    @Test
+    fun should_preserve_a_signed_intent_without_a_typed_error() = runTest {
+        try {
+            null.submitBatch(emptyList()) { _, error ->
+                error[0] = """{"error":null,"intent":$pending}"""
+                throw DashSDKException(8, "timeout")
+            }
+            error("Expected a signed intent")
+        } catch (e: BatchException) {
+            val failure = e.error as BatchError.UnresolvedAfterSigning
+            assertEquals("timeout", failure.underlyingMessage)
+            assertEquals(BatchIntent.State.Unresolved, failure.intent.state)
+            assertEquals(listOf("aa", "bb"), failure.intent.attempts.map { it.id })
+        }
+    }
+
+    @Test
+    fun should_return_a_signed_failure_even_if_cancelled_during_the_native_call() = runTest {
+        var observed: BatchError? = null
+        val operation = launch {
+            val caller = coroutineContext[Job]!!
+            try {
+                null.submitBatch(emptyList()) { _, error ->
+                    error[0] = """{"error":null,"intent":$pending}"""
+                    caller.cancel()
+                    throw DashSDKException(8, "timeout")
+                }
+            } catch (e: BatchException) {
+                observed = e.error
+            }
+        }
+        operation.join()
+        assertEquals(BatchIntent.State.Unresolved, observed?.intent?.state)
+    }
+
+    @Test
+    fun should_decode_commitments_pricing_and_optional_group_power() {
+        val state = """{"type":"commitment","tag":2,"stored":"ac","matches_item":false}"""
+        val pricing = """{"type":"token_pricing_schedule","tag":4,"pricing":{"type":"single_price","tag":0,"price":3}}"""
+        val result = BatchJson.outcome(result(state = state, value = pricing))
+        assertEquals(CellState.Commitment("ac", false), result.items.first().cells.single().state)
+        assertEquals(
+            CellState.Value(StateValue.TokenPricingSchedule(TokenPricing.SinglePrice(3u))),
+            result.batchCells.single().state,
+        )
+        val power = """{"type":"group_signer_power","tag":5,"member_power":7,"total_power":null}"""
+        assertEquals(
+            CellState.Value(StateValue.GroupSignerPower(7u, null)),
+            BatchJson.outcome(result(value = power)).batchCells.single().state,
+        )
+    }
+
+    @Test
+    fun should_decode_missing_detail_execution_not_proved_and_untyped_failures() {
+        val missing = """
+            {"error":{"type":"missing_detail","tag":2,"code":55,"message":"hint","item_index":null,
+                      "receipt":null,"proved_included_paid":false},"intent":$pending}
+        """
+        val detail = BatchJson.failure(missing, "native") as BatchError.MissingDetail
+        assertEquals(BatchIntent.State.Unresolved, detail.intent?.state)
+        assertEquals(BatchError.MissingDetail(55u, "hint", null, null, false, detail.intent), detail)
+        val strict = """{"error":{"type":"execution_not_proved","tag":3,"message":"state only"},"intent":null}"""
+        assertEquals(BatchError.ExecutionNotProved("state only", null), BatchJson.failure(strict, "native"))
+        assertEquals(BatchError.SdkError("invalid input"), BatchJson.failure(null, "invalid input"))
+    }
+
+    @Test
+    fun should_encode_every_input_kind_as_the_list_read_by_the_rust_ffi() {
+        val payment = TokenPaymentInfo(3u, id, 4u, 5u, GasFeesPaidBy.PreferContractOwner)
+        val items = listOf(
+            BatchItem.DocumentCreate(
+                id, "note", JsonObject(mapOf("title" to JsonPrimitive("first note"))), "01".repeat(32), 3u, payment,
+            ),
+            BatchItem.DocumentReplace(id, "note", id, JsonObject(emptyMap())),
+            BatchItem.DocumentDelete(id, "note", id),
+            BatchItem.DocumentTransfer(id, "note", id, id),
+            BatchItem.DocumentUpdatePrice(id, "note", id, 4u),
+            BatchItem.DocumentPurchase(id, "note", id, 4u),
+            BatchItem.TokenMint(id, 2u, 1u, id, group = GroupActionInfo(1u, true)),
+            BatchItem.TokenBurn(id, 2u, 1u, group = GroupActionInfo(1u, false, id)),
+            BatchItem.TokenTransfer(id, 2u, ULong.MAX_VALUE, id, """note "A""""),
+            BatchItem.TokenFreeze(id, 2u, id),
+            BatchItem.TokenUnfreeze(id, 2u, id),
+            BatchItem.TokenDestroyFrozenFunds(id, 2u, id),
+            BatchItem.TokenClaim(id, 2u, TokenDistribution.PreProgrammed),
+            BatchItem.TokenEmergencyAction(id, 2u, EmergencyAction.Pause),
+            BatchItem.TokenSetPrice(id, 2u, TokenPricing.SetPrices(listOf(TokenPriceTier(10u, 12u)))),
+            BatchItem.TokenSetPrice(id, 2u, TokenPricing.SinglePrice(9u)),
+            BatchItem.TokenSetPrice(id, 2u, null),
+            BatchItem.TokenDirectPurchase(id, 2u, 8u, 10u),
+        )
+        val expected = requireNotNull(javaClass.getResource("/golden/batch_items.json")).readText()
+        assertEquals(Json.parseToJsonElement(expected), Json.parseToJsonElement(BatchJson.encode(items)))
+    }
+}
