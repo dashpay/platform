@@ -211,13 +211,13 @@ fn parse_request_variant(
                 .field("consensus_params")
                 .and_then(|params| params.field("version"))
                 .and_then(|version| version.field("app_version"))
-                .map(ParsedValue::to_string_value)
-                .transpose()?;
+                .map(ParsedValue::to_string_value);
             let mut request = RequestInitChain::deserialize(inner)?;
             let public =
                 request.chain_id == "evo1" || request.chain_id.starts_with("dash-testnet-");
             if !public && request.app_state_bytes.is_empty() {
                 if let Some(version) = legacy_version
+                    .transpose()?
                     .as_deref()
                     .map(str::parse::<u32>)
                     .transpose()?

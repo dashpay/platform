@@ -167,7 +167,7 @@ fn replay(file: &NamedTempFile, flags: &[&str]) -> Vec<([u8; 32], [u8; 32])> {
             _ => None,
         };
         let expected_mode = match &item.request {
-            LoadedRequest::Process(r) => Some(r.witnesses_omitted || !flags.is_empty()),
+            LoadedRequest::Process(r) => Some(r.witnesses_omitted || args.omit_witnesses),
             _ => None,
         };
         if let Some(height) = execute_request(&app, item, args.omit_witnesses, None).unwrap() {
