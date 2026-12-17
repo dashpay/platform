@@ -7,8 +7,8 @@ use crate::{
     wallet::{
         identity::network::{identity_create_size_for_inputs, new_identity_keys},
         platform_addresses::{
-            p2pqkh::signer::P2pqkhSeedSigner, P2pqkhAddressBranch, WithP2pqkhSigner,
-            DEFAULT_P2PQKH_KEY_TYPE,
+            archive_reserve::version_without_archive_fee, p2pqkh::signer::P2pqkhSeedSigner,
+            P2pqkhAddressBranch, WithP2pqkhSigner, DEFAULT_P2PQKH_KEY_TYPE,
         },
     },
 };
@@ -500,6 +500,7 @@ fn should_leave_out_the_larger_kind_of_input_when_the_other_kind_fits() {
         &outputs,
         amount,
         &fee_strategy,
+        &ArchiveReserve::none(),
         platform_version,
     )
     .unwrap();
@@ -528,7 +529,7 @@ fn should_leave_out_the_larger_kind_of_input_when_the_other_kind_fits() {
 
 #[test]
 fn should_find_a_selection_whose_first_input_can_pay_the_fee() {
-    let platform_version = PlatformVersion::latest();
+    let platform_version = version_without_archive_fee();
     const MILLION: Credits = 1_000_000;
     let post_quantum: Vec<PlatformAddress> = (1..=13).map(p2pqkh).collect();
     let (cannot_pay, pays, small) = (p2pkh(0x01), p2pkh(0x50), p2pkh(0xF0));
@@ -552,6 +553,7 @@ fn should_find_a_selection_whose_first_input_can_pay_the_fee() {
         &outputs,
         amount,
         &fee_strategy,
+        &ArchiveReserve::none(),
         platform_version,
     )
     .unwrap();
@@ -924,6 +926,7 @@ fn should_leave_a_selection_that_fits_as_the_selector_made_it() {
             &outputs,
             4 * DASH,
             &fee_strategy,
+            &ArchiveReserve::none(),
             platform_version
         )
         .unwrap()

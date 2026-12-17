@@ -30,7 +30,8 @@ function parseProtocolVersion(protocolVersion) {
 
   const parsedProtocolVersion = Number(protocolVersion);
 
-  return Number.isSafeInteger(parsedProtocolVersion) ? parsedProtocolVersion : null;
+  return Number.isSafeInteger(parsedProtocolVersion) && parsedProtocolVersion > 0
+    ? parsedProtocolVersion : null;
 }
 
 /**
@@ -150,14 +151,10 @@ export default function getPlatformScopeFactory(
           tenderdashStatusResponse,
           tenderdashNetInfoResponse,
           tenderdashAbciInfoResponse,
-          tenderdashConsensusParams,
         ] = await Promise.all([
           fetch(`http://${tenderdashHost}:${port}/status`),
           fetch(`http://${tenderdashHost}:${port}/net_info`),
           fetch(`http://${tenderdashHost}:${port}/abci_info`),
-          fetch(`http://${tenderdashHost}:${port}/consensus_params`)
-            .then((response) => response.json())
-            .catch(() => null),
         ]);
 
         const [tenderdashStatus, tenderdashNetInfo, tenderdashAbciInfo] = await Promise.all([
@@ -184,12 +181,12 @@ export default function getPlatformScopeFactory(
         info.version = version;
         // Tenderdash GET RPC responses are unwrapped (writeHTTPResponse sends
         // the bare result). node_info.protocol_version.app is snapshotted at
-        // process start, so it is only a fallback for the live consensus value.
+        // process start, so it is a fallback for older nodes and before block one.
         const activeProtocolVersion = parseProtocolVersion(
-          tenderdashConsensusParams?.consensus_params?.version?.app_version,
+          tenderdashStatus.sync_info.latest_app_version,
         );
         const nodeInfoProtocolVersion = parseProtocolVersion(
-          tenderdashStatus.node_info.protocol_version.app,
+          tenderdashStatus.node_info.protocol_version?.app,
         );
 
         info.protocolVersion = activeProtocolVersion ?? nodeInfoProtocolVersion;

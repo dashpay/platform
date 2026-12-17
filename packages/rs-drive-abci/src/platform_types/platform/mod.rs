@@ -1,6 +1,11 @@
 mod checkpoint_attempt;
+mod consensus_params;
 #[cfg(any(feature = "mocks", test))]
 mod mock;
+
+pub(crate) use self::consensus_params::{
+    validate_activation_params, validate_consensus_params_record,
+};
 
 use crate::config::PlatformConfig;
 use crate::error::execution::ExecutionError;

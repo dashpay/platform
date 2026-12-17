@@ -2228,11 +2228,12 @@ fn resolve_public_drain_amount(
     };
     let effective_floor = match funding_type {
         AssetLockFundingType::AssetLockShieldedAddressTopUp => {
-            let pool_fee = super::shield_from_asset_lock_pool_fee(
-                super::shield_from_asset_lock_num_actions(0),
+            let lock_fee = crate::wallet::PlatformWallet::lock_floor_fee(
+                super::shielded_fee::shield_from_asset_lock_num_actions(0),
+                None,
                 platform_version,
             )?;
-            super::drain_lock_floor(Some(caller_floor), pool_fee)
+            super::shielded_fee::drain_lock_floor(Some(caller_floor), lock_fee)
         }
         AssetLockFundingType::AssetLockAddressTopUp => {
             let required =

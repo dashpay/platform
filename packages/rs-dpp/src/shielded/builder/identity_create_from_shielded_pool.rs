@@ -1,3 +1,5 @@
+use super::pricing::{PoolSpend, Quote, SpendAmount};
+use crate::state_transition::split_form::StateTransitionForm;
 use grovedb_commitment_tree::{Anchor, FullViewingKey, SpendAuthorizingKey};
 
 use crate::address_funds::OrchardAddress;
@@ -125,8 +127,14 @@ where
     // id and the denomination, into the Orchard sighash.
     let in_creation_keys: Vec<IdentityPublicKeyInCreation> =
         public_keys.iter().map(|(_, c)| c.clone()).collect();
-    let (fee, change_amount) =
-        identity_create_amounts(&in_creation_keys, denomination, &spends, platform_version)?;
+    let (quote, change_amount) = identity_create_amounts(
+        &in_creation_keys,
+        denomination,
+        &spends,
+        send_to_address_on_creation_failure,
+        StateTransitionForm::Legacy,
+        platform_version,
+    )?;
 
     // The id is `double_sha256(sorted PUBLISHED nullifiers)`. The published set is only known once
     // the bundle is built: `BundleType::DEFAULT` pads a single-spend bundle with a dummy action
@@ -215,7 +223,16 @@ where
     // Hand the PoP-signed keys + the bundle params back to the caller (the wallet), which feeds them
     // to the SDK broadcast helper. The helper re-assembles the transition via `try_from_bundle`,
     // preserving these signatures.
-    let signed_public_keys = std::mem::take(&mut v0.public_keys);
+    quote.verify_legacy(&state_transition)?;
+    let StateTransition::IdentityCreateFromShieldedPool(
+        IdentityCreateFromShieldedPoolTransition::V0(signed),
+    ) = state_transition
+    else {
+        return Err(ProtocolError::ShieldedBuildError(
+            "expected a signed identity create".into(),
+        ));
+    };
+    let signed_public_keys = signed.public_keys;
 
     Ok(IdentityCreateFromShieldedPoolBuildResult {
         public_keys: signed_public_keys,
@@ -226,7 +243,7 @@ where
             binding_signature: sb.binding_signature,
         },
         identity_id,
-        predicted_fee: fee,
+        predicted_fee: quote.fee,
     })
 }
 
@@ -263,8 +280,14 @@ where
     S: Signer<IdentityPublicKey>,
 {
     require_split_form(platform_version)?;
-    let (fee, change_amount) =
-        identity_create_amounts(&public_keys, denomination, &spends, platform_version)?;
+    let (quote, change_amount) = identity_create_amounts(
+        &public_keys,
+        denomination,
+        &spends,
+        send_to_address_on_creation_failure,
+        StateTransitionForm::Split,
+        platform_version,
+    )?;
     let proofs_of_possession: Vec<usize> = public_keys
         .iter()
         .enumerate()
@@ -307,7 +330,9 @@ where
             .sign_proof_of_possession_external(index, identity_signer)
             .await?;
     }
-    Ok((signing.into_raw(platform_version)?, fee))
+    let raw = signing.into_raw(platform_version)?;
+    quote.verify_split(&raw, platform_version)?;
+    Ok((raw, quote.fee))
 }
 
 /// Checks an identity creation that `spends` fund with `denomination` and that registers
@@ -317,8 +342,10 @@ fn identity_create_amounts(
     in_creation_keys: &[IdentityPublicKeyInCreation],
     denomination: u64,
     spends: &[SpendableNote],
+    fallback: PlatformAddress,
+    form: StateTransitionForm,
     platform_version: &PlatformVersion,
-) -> Result<(Credits, u64), ProtocolError> {
+) -> Result<(Quote, u64), ProtocolError> {
     if denomination > i64::MAX as u64 {
         return Err(ProtocolError::ShieldedBuildError(format!(
             "denomination {} exceeds maximum allowed value {}",
@@ -377,6 +404,19 @@ fn identity_create_amounts(
     // The metered fee is carved from the denomination at execution; if the predicted fee already
     // meets/exceeds it, the new identity could not be created with a positive balance (consensus
     // rejects `total_fee >= denomination`). Fail fast rather than after proving.
+    let quote = PoolSpend::Create {
+        keys: in_creation_keys,
+        fallback,
+        denomination,
+    }
+    .quote(
+        num_actions,
+        fee,
+        SpendAmount::Gross(denomination),
+        form,
+        platform_version,
+    )?;
+    let fee = quote.fee;
     if fee >= denomination {
         return Err(ProtocolError::ShieldedBuildError(format!(
             "predicted fee {fee} is not less than the denomination {denomination}; the new identity would have a non-positive balance"
@@ -404,7 +444,7 @@ fn identity_create_amounts(
         )));
     }
 
-    Ok((fee, change_amount))
+    Ok((quote, change_amount))
 }
 
 #[cfg(test)]

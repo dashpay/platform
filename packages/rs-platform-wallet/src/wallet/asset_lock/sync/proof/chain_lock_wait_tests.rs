@@ -335,6 +335,8 @@ async fn ok_ctx(
 ) -> OkCtx {
     let (wallet_manager, wallet_id, generation, signer) = fixtures::funded_bip44().await;
     let sdk = Arc::new(mock_testnet());
+    sdk.mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+        .unwrap();
     let mut manager = AssetLockManager::new(
         sdk,
         Arc::clone(&wallet_manager),

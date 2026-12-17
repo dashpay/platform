@@ -6046,6 +6046,10 @@ async fn should_checkpoint_drain_before_post_build_cancellation() {
             .funding_type,
         AssetLockFundingType::AssetLockShieldedAddressTopUp
     );
+    manager
+        .sdk
+        .mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+        .unwrap();
     let result = manager
         .resume_asset_lock(&outpoint, Some(Duration::ZERO))
         .await;
@@ -6482,6 +6486,10 @@ async fn should_retry_rolled_back_drain_checkpoint_without_rebuilding() {
             .unwrap();
         assert_eq!(durable.transaction, original_tx);
         assert_eq!(broadcaster.calls(), 0);
+        manager
+            .sdk
+            .mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+            .unwrap();
         let _ = manager
             .resume_asset_lock(&point, Some(Duration::ZERO))
             .await;
@@ -6971,12 +6979,14 @@ async fn should_refuse_small_public_drain_below_protocol_redemption_floor() {
     let (manager, _persistence) =
         asset_lock_manager_over(wallet_manager, wallet_id, Arc::clone(&broadcaster));
 
-    let shielded_pool_fee = crate::wallet::asset_lock::shield_from_asset_lock_pool_fee(
-        crate::wallet::asset_lock::shield_from_asset_lock_num_actions(0),
+    let shielded_lock_fee = crate::wallet::PlatformWallet::lock_floor_fee(
+        crate::wallet::asset_lock::shielded_fee::shield_from_asset_lock_num_actions(0),
+        None,
         manager.sdk.version(),
     )
-    .expect("shielded pool fee");
-    let shielded_floor = crate::wallet::asset_lock::drain_lock_floor(Some(1), shielded_pool_fee);
+    .expect("shielded lock fee");
+    let shielded_floor =
+        crate::wallet::asset_lock::shielded_fee::drain_lock_floor(Some(1), shielded_lock_fee);
     let address_floor = crate::wallet::platform_addresses::minimum_address_funding_asset_lock_duffs(
         1,
         manager.sdk.version(),

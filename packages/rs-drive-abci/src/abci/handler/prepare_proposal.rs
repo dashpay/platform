@@ -1,9 +1,8 @@
 use crate::abci::app::{BlockExecutionApplication, PlatformApplication, TransactionalApplication};
 use crate::abci::AbciError;
 use crate::error::Error;
-use crate::execution::engine::consensus_params_update::consensus_params_update;
 use crate::execution::types::block_execution_context::v0::{
-    BlockExecutionContextV0Getters, BlockExecutionContextV0Setters, ProposerResults,
+    BlockExecutionContextV0Setters, ProposerResults,
 };
 use crate::platform_types::block_execution_outcome;
 use crate::platform_types::block_proposal::v0::BlockProposal;
@@ -181,8 +180,6 @@ where
         mut block_execution_context,
     } = run_result.into_data().map_err(Error::Protocol)?;
 
-    let epoch_info = block_execution_context.epoch_info();
-
     // We need to let Tenderdash know about the transactions we should remove from execution
     let valid_tx_count = state_transitions_result.valid_count();
     let failed_tx_count = state_transitions_result.failed_count();
@@ -251,6 +248,7 @@ where
         }
 
         tx_records.push(TxRecord {
+            witness: vec![],
             action: tx_action.into(),
             tx: raw_state_transition,
         });
@@ -261,6 +259,7 @@ where
         transactions_exceeding_max_block_size
             .into_iter()
             .map(|tx| TxRecord {
+                witness: vec![],
                 action: TxAction::Delayed as i32,
                 tx,
             }),
@@ -276,11 +275,11 @@ where
             signature: chain_lock.signature.to_bytes().to_vec(),
         }),
         validator_set_update,
-        consensus_param_updates: consensus_params_update(
-            app.platform().config.network,
+        consensus_param_updates: app.platform().consensus_params_update(
             starting_platform_version,
+            &mut block_execution_context,
+            transaction,
             platform_version,
-            epoch_info,
         )?,
         app_version: platform_version.protocol_version as u64,
     };

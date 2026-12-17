@@ -1,8 +1,8 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
-use crate::execution::validation::state_transition::batch::{validate_batch_basic_structure, validate_batch_state};
+use crate::execution::validation::state_transition::batch::{transform_batch_into_action, validate_batch_basic_structure, validate_batch_state};
 use crate::execution::types::execution_event::ExecutionEvent;
-use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
+use crate::execution::types::state_transition_execution_context::{StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0};
 use crate::execution::validation::state_transition::address_funding_from_asset_lock::StateTransitionAddressFundingFromAssetLockTransitionActionTransformer;
 use crate::execution::validation::state_transition::authorization::{
     ExecutionInput, ProofOfPossessionMessage, StateTransitionAuthorization, TransitionForm,
@@ -47,20 +47,23 @@ use crate::execution::validation::state_transition::ValidationMode;
 use crate::platform_types::platform::PlatformRef;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::CoreRPCLike;
+use dpp::fee::archive_fee::ArchiveBytes;
 use dpp::address_funds::PlatformAddress;
 use dpp::block::block_info::BlockInfo;
 use dpp::dashcore::Network;
 use dpp::fee::Credits;
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::PartialIdentity;
 use dpp::prelude::{AddressNonce, ConsensusValidationResult};
 use dpp::serialization::Signable;
-use dpp::state_transition::split_form::split_signed_part;
+use dpp::state_transition::split_form::{split_signed_part, DeclaredWitnessBytes};
 use dpp::state_transition::StateTransition;
 use dpp::version::{DefaultForPlatformVersion, PlatformVersion};
 use dpp::ProtocolError;
 use drive::drive::Drive;
 use drive::grovedb::TransactionArg;
 use drive::state_transition_action::StateTransitionAction;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 #[cfg(test)]
@@ -77,10 +80,15 @@ pub(super) fn process_state_transition_v1<'a, C: CoreRPCLike>(
     platform: &'a PlatformRef<C>,
     block_info: &BlockInfo,
     state_transition: StateTransition,
+    archive_bytes: ArchiveBytes,
     transaction: TransactionArg,
     platform_version: &PlatformVersion,
 ) -> Result<ConsensusValidationResult<ExecutionEvent<'a>>, Error> {
-    let execution_input = ExecutionInput::from_legacy_form(&state_transition, platform_version)?;
+    let execution_input = ExecutionInput::from_legacy_form(
+        &state_transition,
+        archive_bytes.tx_bytes,
+        platform_version,
+    )?;
     execute_state_transition(
         platform,
         block_info,
@@ -121,6 +129,11 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
     let state_transition = execution_input.state_transition();
     let mut state_transition_execution_context =
         StateTransitionExecutionContext::default_for_platform_version(platform_version)?;
+    let declared = execution_input.declared_witness_bytes();
+    state_transition_execution_context.set_archive_bytes(ArchiveBytes {
+        tx_bytes: execution_input.tx_bytes(),
+        declared_witness_bytes: declared.without_identity_key,
+    });
 
     if state_transition.has_is_allowed_validation()? {
         let result = state_transition.validate_is_allowed(platform_version)?;
@@ -161,6 +174,27 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
     } else {
         None
     };
+
+    // The signing key fixes the one witness entry length the declarations leave open.
+    // Bill the whole entry, including its length prefix, before any paid refusal.
+    if declared.has_identity_key_slot {
+        let signing_key = maybe_identity
+            .as_ref()
+            .and_then(|identity| {
+                identity
+                    .loaded_public_keys
+                    .get(&state_transition.signature_public_key_id()?)
+            })
+            .ok_or(ExecutionError::CorruptedCodeExecution(
+                "missing signing key for split identity slot",
+            ))?;
+        let identity_slot = DeclaredWitnessBytes {
+            without_identity_key: 0,
+            ..declared
+        };
+        state_transition_execution_context
+            .add_declared_witness_bytes(identity_slot.total(Some(signing_key.key_type()))?)?;
+    }
 
     // A paused or switched-off emergency switch refuses what it gates, without a fee. It reads
     // the type of the signing key the identity-signed check loaded.
@@ -292,7 +326,11 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
 
     // The minimum fee of a shielded spend, cheaper than its proof, so checked first
     if state_transition.has_shielded_minimum_fee_validation() {
-        let result = state_transition.validate_minimum_shielded_fee(platform_version)?;
+        // Shipped generations discard the byte charge, which is zero there.
+        let result = state_transition.validate_minimum_shielded_fee(
+            state_transition_execution_context.archive_fee(platform_version)?,
+            platform_version,
+        )?;
         if !result.is_valid() {
             return Ok(ConsensusValidationResult::<ExecutionEvent>::new_with_errors(result.errors));
         }
@@ -517,18 +555,18 @@ fn validate_identity_signed_state_transition(
 
 /// Bind proofs to the transition execution reads. Address inputs need the original
 /// signed part because a joined P2SH witness cannot express a reduced check bound.
-fn possession_message(
-    execution_input: &ExecutionInput,
+fn possession_message<'a>(
+    execution_input: &'a ExecutionInput,
     platform_version: &PlatformVersion,
-) -> Result<ProofOfPossessionMessage, Error> {
+) -> Result<ProofOfPossessionMessage<'a>, Error> {
     let transition = execution_input.state_transition();
     let form = execution_input.form();
     let bytes = match form {
-        TransitionForm::Legacy => transition.signable_bytes()?,
+        TransitionForm::Legacy => Cow::Owned(transition.signable_bytes()?),
         TransitionForm::Split if transition.inputs().is_some() => {
-            execution_input.split_signed_part()?.to_vec()
+            Cow::Borrowed(execution_input.split_signed_part()?)
         }
-        TransitionForm::Split => split_signed_part(transition, platform_version)?,
+        TransitionForm::Split => Cow::Owned(split_signed_part(transition, platform_version)?),
     };
     Ok(ProofOfPossessionMessage { form, bytes })
 }
@@ -684,6 +722,16 @@ fn transform_into_action<C: CoreRPCLike>(
             block_info,
             execution_context,
             None,
+            transaction,
+        ),
+        StateTransition::Batch(batch) => transform_batch_into_action(
+            batch,
+            execution_input.form(),
+            platform,
+            block_info,
+            signer_identity,
+            ValidationMode::Validator,
+            execution_context,
             transaction,
         ),
         _ => state_transition.transform_into_action_for_signer(

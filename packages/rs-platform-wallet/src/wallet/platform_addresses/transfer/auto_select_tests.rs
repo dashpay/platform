@@ -61,9 +61,15 @@ fn single_input_oversized_balance_trims_to_output_amount() {
     let fee_strategy = vec![AddressFundsFeeStrategyStep::DeductFromInput(0)];
     let pv = LATEST_PLATFORM_VERSION;
 
-    let selected =
-        select_inputs_deduct_from_input(candidates, &outputs, total_output, &fee_strategy, pv)
-            .unwrap();
+    let selected = select_inputs_deduct_from_input(
+        candidates,
+        &outputs,
+        total_output,
+        &fee_strategy,
+        &ArchiveReserve::none(),
+        pv,
+    )
+    .unwrap();
 
     assert_eq!(selected.get(&addr), Some(&10_000_000));
     let input_sum: Credits = selected.values().sum();
@@ -83,9 +89,15 @@ fn descending_order_picks_single_largest_when_sufficient() {
     let fee_strategy = vec![AddressFundsFeeStrategyStep::DeductFromInput(0)];
     let pv = LATEST_PLATFORM_VERSION;
 
-    let selected =
-        select_inputs_deduct_from_input(candidates, &outputs, total_output, &fee_strategy, pv)
-            .unwrap();
+    let selected = select_inputs_deduct_from_input(
+        candidates,
+        &outputs,
+        total_output,
+        &fee_strategy,
+        &ArchiveReserve::none(),
+        pv,
+    )
+    .unwrap();
 
     assert_eq!(selected.len(), 1);
     assert_eq!(selected[&addr_large], total_output);
@@ -138,6 +150,7 @@ fn pre_fix_buggy_selector_output_is_rejected_by_protocol_fee_deduction() {
         &outputs,
         total_output,
         &fee_strategy,
+        &ArchiveReserve::none(),
         pv,
     )
     .unwrap();
@@ -160,9 +173,15 @@ fn fee_headroom_violation_errors() {
     let candidates = vec![(addr_tiny, addr_tiny_balance), (addr_b, addr_b_balance)];
     let fee_strategy = vec![AddressFundsFeeStrategyStep::DeductFromInput(0)];
 
-    let err =
-        select_inputs_deduct_from_input(candidates, &outputs, total_output, &fee_strategy, pv)
-            .unwrap_err();
+    let err = select_inputs_deduct_from_input(
+        candidates,
+        &outputs,
+        total_output,
+        &fee_strategy,
+        &ArchiveReserve::none(),
+        pv,
+    )
+    .unwrap_err();
     match err {
         PlatformWalletError::AddressOperation(msg) => {
             assert!(msg.contains("Cannot satisfy fee headroom"), "got {msg:?}");
@@ -192,9 +211,15 @@ fn non_fee_target_below_min_input_redistributes() {
     ];
     let fee_strategy = vec![AddressFundsFeeStrategyStep::DeductFromInput(0)];
 
-    let selected =
-        select_inputs_deduct_from_input(candidates, &outputs, total_output, &fee_strategy, pv)
-            .unwrap();
+    let selected = select_inputs_deduct_from_input(
+        candidates,
+        &outputs,
+        total_output,
+        &fee_strategy,
+        &ArchiveReserve::none(),
+        pv,
+    )
+    .unwrap();
 
     for (addr, amount) in selected.iter() {
         assert!(*amount >= min_input, "{addr} consumes {amount}");
@@ -224,9 +249,15 @@ fn fee_recompute_after_residue_fold_succeeds() {
     let outputs = outputs_for(target, total_output);
     let fee_strategy = vec![AddressFundsFeeStrategyStep::DeductFromInput(0)];
 
-    let selected =
-        select_inputs_deduct_from_input(candidates, &outputs, total_output, &fee_strategy, pv)
-            .unwrap();
+    let selected = select_inputs_deduct_from_input(
+        candidates,
+        &outputs,
+        total_output,
+        &fee_strategy,
+        &ArchiveReserve::none(),
+        pv,
+    )
+    .unwrap();
 
     assert_eq!(selected.len(), 2);
     assert!(!selected.contains_key(&addr_y));
@@ -262,8 +293,15 @@ fn no_candidates_errors() {
     let fee_strategy = vec![AddressFundsFeeStrategyStep::DeductFromInput(0)];
     let pv = LATEST_PLATFORM_VERSION;
 
-    let err = select_inputs_deduct_from_input(Vec::new(), &outputs, 1_000_000, &fee_strategy, pv)
-        .unwrap_err();
+    let err = select_inputs_deduct_from_input(
+        Vec::new(),
+        &outputs,
+        1_000_000,
+        &fee_strategy,
+        &ArchiveReserve::none(),
+        pv,
+    )
+    .unwrap_err();
     assert_matches!(err, PlatformWalletError::AddressOperation(_));
 }
 
@@ -306,9 +344,15 @@ fn total_output_below_min_input_amount_errors() {
     let candidates = vec![(addr, 100_000_000)];
     let fee_strategy = vec![AddressFundsFeeStrategyStep::DeductFromInput(0)];
 
-    let err =
-        select_inputs_deduct_from_input(candidates, &outputs, total_output, &fee_strategy, pv)
-            .unwrap_err();
+    let err = select_inputs_deduct_from_input(
+        candidates,
+        &outputs,
+        total_output,
+        &fee_strategy,
+        &ArchiveReserve::none(),
+        pv,
+    )
+    .unwrap_err();
     match err {
         PlatformWalletError::AddressOperation(msg) => {
             assert!(
@@ -330,8 +374,15 @@ fn reduce_output_happy_path_single_input() {
     let fee_strategy = vec![AddressFundsFeeStrategyStep::ReduceOutput(0)];
     let pv = LATEST_PLATFORM_VERSION;
 
-    let selected =
-        select_inputs_reduce_output(candidates, &outputs, total_output, &fee_strategy, pv).unwrap();
+    let selected = select_inputs_reduce_output(
+        candidates,
+        &outputs,
+        total_output,
+        &fee_strategy,
+        &ArchiveReserve::none(),
+        pv,
+    )
+    .unwrap();
 
     assert_eq!(selected.get(&addr), Some(&total_output));
     let input_sum: Credits = selected.values().sum();
@@ -514,8 +565,15 @@ fn reduce_output_phase3_donor_lift_success() {
     let candidates = vec![(addr_a, addr_a_balance), (addr_b, addr_b_balance)];
     let fee_strategy = vec![AddressFundsFeeStrategyStep::ReduceOutput(0)];
 
-    let selected =
-        select_inputs_reduce_output(candidates, &outputs, total_output, &fee_strategy, pv).unwrap();
+    let selected = select_inputs_reduce_output(
+        candidates,
+        &outputs,
+        total_output,
+        &fee_strategy,
+        &ArchiveReserve::none(),
+        pv,
+    )
+    .unwrap();
 
     let consumed_a = selected[&addr_a];
     let consumed_b = selected[&addr_b];
@@ -542,8 +600,15 @@ fn reduce_output_phase3_redistribution_fails_when_no_donor() {
     let candidates = vec![(addr_a, addr_a_balance), (addr_b, addr_b_balance)];
     let fee_strategy = vec![AddressFundsFeeStrategyStep::ReduceOutput(0)];
 
-    let err = select_inputs_reduce_output(candidates, &outputs, total_output, &fee_strategy, pv)
-        .unwrap_err();
+    let err = select_inputs_reduce_output(
+        candidates,
+        &outputs,
+        total_output,
+        &fee_strategy,
+        &ArchiveReserve::none(),
+        pv,
+    )
+    .unwrap_err();
     match err {
         PlatformWalletError::AddressOperation(msg) => {
             assert!(
@@ -568,8 +633,15 @@ fn reduce_output_phase1_insufficient_aggregate_balance() {
     let outputs = outputs_for(target, total_output);
     let fee_strategy = vec![AddressFundsFeeStrategyStep::ReduceOutput(0)];
 
-    let err = select_inputs_reduce_output(candidates, &outputs, total_output, &fee_strategy, pv)
-        .unwrap_err();
+    let err = select_inputs_reduce_output(
+        candidates,
+        &outputs,
+        total_output,
+        &fee_strategy,
+        &ArchiveReserve::none(),
+        pv,
+    )
+    .unwrap_err();
     match err {
         PlatformWalletError::AddressOperation(msg) => {
             assert!(
