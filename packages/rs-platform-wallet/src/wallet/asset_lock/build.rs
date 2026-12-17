@@ -105,7 +105,8 @@ pub enum AssetLockBuildAmount {
         /// unknowable beforehand (a pre-build balance estimate races
         /// concurrent reservations and coin-selection filters). An
         /// undersized build is abandoned with an owner-guarded reservation
-        /// release and nothing reaches the wire. `None` skips the check.
+        /// release and nothing reaches the wire. Identity top-ups enforce the
+        /// protocol minimum even when this is `None`.
         minimum_lock_duffs: Option<u64>,
     },
 }
@@ -200,10 +201,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// carries the pin through to its own broadcast.
     ///
     /// The drain floor of [`AssetLockBuildAmount::DrainAll`] is judged on the
-    /// built transaction by that pipeline and is not run here. A fee ceiling
-    /// is not either, so [`AssetLockBuildAmount::ExactWithFeeCeiling`] is
-    /// refused with [`PlatformWalletError::InvalidParameter`] before anything
-    /// is selected or reserved: this form returns no fee to judge it by.
+    /// built transaction before this unsent result is returned. Top-up drains
+    /// always use the protocol minimum, including when the caller leaves the
+    /// optional floor unset. A fee ceiling is not available here, so
+    /// [`AssetLockBuildAmount::ExactWithFeeCeiling`] is refused with
+    /// [`PlatformWalletError::InvalidParameter`] before anything is selected
+    /// or reserved.
     #[allow(clippy::type_complexity)]
     pub async fn build_asset_lock_transaction_with_funding<S: ExtendedPubKeySigner>(
         &self,
@@ -229,6 +232,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 "a fee ceiling is enforced only by the funded asset-lock pipeline".to_string(),
             ));
         }
+        let minimum_lock_duffs = effective_drain_minimum(amount, funding_type)?;
         let source_index = asset_lock_child_index(source_index, "funding account index")?;
         let identity_index = asset_lock_child_index(identity_index, "identity index")?;
         let (transaction, path, token, accounts, pin, _funding_pools, _fee) = self
@@ -241,6 +245,25 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 signer,
             )
             .await?;
+        if let Some(minimum) = minimum_lock_duffs {
+            let available = locked_amount_duffs(&transaction);
+            if available < minimum {
+                self.abandon_unsent_build_with_index(
+                    pin,
+                    &accounts,
+                    &transaction,
+                    token,
+                    funding_type,
+                    identity_index,
+                    &path,
+                )
+                .await;
+                return Err(PlatformWalletError::AssetLockInsufficientFunds {
+                    available,
+                    required: minimum,
+                });
+            }
+        }
         pin.settle_released();
         Ok((transaction, path, token, accounts))
     }
@@ -1068,6 +1091,48 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         in_broadcast_pin.settle_released();
     }
 
+    /// Abandon a build before dispatch and return the funding address index as well as the input
+    /// reservations. The generation check prevents a replacement wallet from having its index
+    /// mutated by cleanup belonging to the old build.
+    #[allow(clippy::too_many_arguments)]
+    async fn abandon_unsent_build_with_index(
+        &self,
+        mut in_broadcast_pin: InBroadcastPin,
+        funding_accounts: &[AccountType],
+        tx: &Transaction,
+        reservation_token: Option<key_wallet::ReservationToken>,
+        funding_type: AssetLockFundingType,
+        identity_index: ChildIndex,
+        path: &DerivationPath,
+    ) {
+        in_broadcast_pin.settle_released_on_drop();
+        crate::wallet::reservations::release_reservation_after_rejected_broadcast(
+            &self.core.wallet_manager,
+            &self.core.wallet_id,
+            funding_accounts,
+            tx,
+            reservation_token,
+        )
+        .await;
+        {
+            let mut wm = self.core.wallet_manager.write().await;
+            if let Some((_, info)) = wm
+                .get_wallet_mut_and_info_mut(&self.core.wallet_id)
+                .filter(|(_, info)| self.core.owns(info))
+            {
+                if in_broadcast_pin.is_on(&info.generation) {
+                    Self::release_discarded_funding_index(
+                        &mut info.core_wallet,
+                        funding_type,
+                        identity_index,
+                        path,
+                    );
+                }
+            }
+        }
+        in_broadcast_pin.settle_released();
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn broadcast_funded_asset_lock_tracked<S: ExtendedPubKeySigner>(
         &self,
@@ -1084,6 +1149,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     ) -> WalletResult<(DerivationPath, OutPoint)> {
         let source_index = asset_lock_child_index(source_index, "funding account index")?;
         let identity_index = asset_lock_child_index(identity_index, "identity index")?;
+        let drain_minimum = effective_drain_minimum(amount, funding_type)?;
         if operation.is_some() {
             self.require_wallet_drain_persistence()?;
         }
@@ -1138,35 +1204,27 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let txid = tx.txid();
         let out_point = OutPoint::new(txid, 0);
 
-        let locked_amount_duffs: u64 = match &tx.special_transaction_payload {
-            Some(
-                dashcore::blockdata::transaction::special_transaction::TransactionPayload::AssetLockPayloadType(p),
-            ) => p.credit_outputs.iter().map(|o| o.value).sum(),
-            _ => 0,
-        };
+        let locked_amount_duffs = locked_amount_duffs(&tx);
 
-        let abandon =
-            input_cap_violation(&tx, self.core.sdk.version(), false).or_else(|| match amount {
-                AssetLockBuildAmount::DrainAll {
-                    minimum_lock_duffs: Some(minimum),
-                } if locked_amount_duffs < minimum => {
-                    Some(PlatformWalletError::AssetLockInsufficientFunds {
-                        available: locked_amount_duffs,
-                        required: minimum,
-                    })
-                }
-                AssetLockBuildAmount::ExactWithFeeCeiling { max_fee_duffs, .. }
-                    if fee > max_fee_duffs =>
-                {
-                    Some(PlatformWalletError::AssetLockFeeAboveCeiling {
-                        fee_duffs: fee,
-                        max_fee_duffs,
-                    })
-                }
-                AssetLockBuildAmount::Exact(_)
-                | AssetLockBuildAmount::ExactWithFeeCeiling { .. }
-                | AssetLockBuildAmount::DrainAll { .. } => None,
-            });
+        let abandon = input_cap_violation(&tx, self.core.sdk.version(), false).or_else(|| {
+            drain_minimum
+                .filter(|minimum| locked_amount_duffs < *minimum)
+                .map(|minimum| PlatformWalletError::AssetLockInsufficientFunds {
+                    available: locked_amount_duffs,
+                    required: minimum,
+                })
+                .or_else(|| match amount {
+                    AssetLockBuildAmount::ExactWithFeeCeiling { max_fee_duffs, .. }
+                        if fee > max_fee_duffs =>
+                    {
+                        Some(PlatformWalletError::AssetLockFeeAboveCeiling {
+                            fee_duffs: fee,
+                            max_fee_duffs,
+                        })
+                    }
+                    _ => None,
+                })
+        });
         if let Some(error) = abandon {
             {
                 let mut in_broadcast_pin = in_broadcast_pin;
@@ -1514,6 +1572,33 @@ fn asset_lock_child_index(index: u32, name: &str) -> WalletResult<ChildIndex> {
     ChildIndex::new(index).map_err(|e| {
         PlatformWalletError::AssetLockTransaction(format!("Invalid {name} {index}: {e}"))
     })
+}
+
+fn effective_drain_minimum(
+    amount: AssetLockBuildAmount,
+    funding_type: AssetLockFundingType,
+) -> WalletResult<Option<u64>> {
+    match (funding_type, amount) {
+        (
+            AssetLockFundingType::IdentityTopUp | AssetLockFundingType::IdentityTopUpNotBound,
+            AssetLockBuildAmount::DrainAll { minimum_lock_duffs },
+        ) => Ok(Some(
+            minimum_lock_duffs
+                .unwrap_or_default()
+                .max(min_top_up_duffs()?),
+        )),
+        (_, AssetLockBuildAmount::DrainAll { minimum_lock_duffs }) => Ok(minimum_lock_duffs),
+        _ => Ok(None),
+    }
+}
+
+fn locked_amount_duffs(transaction: &Transaction) -> u64 {
+    match &transaction.special_transaction_payload {
+        Some(
+            dashcore::blockdata::transaction::special_transaction::TransactionPayload::AssetLockPayloadType(p),
+        ) => p.credit_outputs.iter().map(|output| output.value).sum(),
+        _ => 0,
+    }
 }
 
 /// Preserve exact builder and selection shortfalls as `AssetLockInsufficientFunds`. No candidates
