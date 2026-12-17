@@ -1,6 +1,6 @@
 use super::bundle::{authorize, validate};
 use super::intent::{BatchAttempt, BatchIntent};
-use super::item::Requirements;
+use super::item::{assign_nonce, Requirements};
 use super::{BatchBundleSigner, BatchError, BatchItem};
 use crate::internal_cache::IdentityContractPair;
 use crate::platform::transition::broadcast_request::checked_broadcast_request;
@@ -16,8 +16,8 @@ use dpp::identity::{signer::Signer, IdentityPublicKey};
 use dpp::prelude::Identifier;
 use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
 use dpp::state_transition::split_form::{
-    DecodedStateTransition, RawStateTransition, SlotDeclaration, SplitStateTransition,
-    SplitStateTransitionV0, StateTransitionForm,
+    split_transaction_len, DecodedStateTransition, RawStateTransition, SlotDeclaration,
+    SplitStateTransition, SplitStateTransitionV0, StateTransitionForm,
 };
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
@@ -130,7 +130,7 @@ impl<'a> BatchBuilder<'a> {
             for (index, nonce) in indices.into_iter().zip(range.nonces.clone()) {
                 let item = &mut batch.transitions[index];
                 if item.borrow_as_ref().identity_contract_nonce() == 0 {
-                    item.set_identity_contract_nonce(nonce);
+                    assign_nonce(item, self.owner, nonce, platform_version)?;
                 } else {
                     wrong_nonce |= item.borrow_as_ref().identity_contract_nonce() != nonce;
                 }
@@ -196,28 +196,28 @@ impl SigningPlan<'_> {
                     proof_hash: [0; 32],
                 });
             }
-            let declared_witness_bytes = SplitStateTransitionV0 {
+            let split = SplitStateTransitionV0 {
                 transition: batch.clone().into(),
                 slots,
                 signed_part: vec![],
                 witness_present: false,
-            }
-            .declared_witness_bytes(version)?
-            .total(Some(self.key.key_type()))?;
+            };
+            let declared_witness_bytes = split
+                .declared_witness_bytes(version)?
+                .total(Some(self.key.key_type()))?;
             if declared_witness_bytes > self.witness_limit {
                 return Err(Error::InvalidRequest(
                     "batch exceeds the verified block witness limit".into(),
                 )
                 .into());
             }
-            charge = FeeResult::new_from_processing_fee(archive_fee(
+            charge.archive_fee = archive_fee(
                 ArchiveBytes {
-                    tx_bytes: 0,
+                    tx_bytes: split_transaction_len(&split.transition, version)? as u64,
                     declared_witness_bytes,
                 },
                 version,
-            )?);
-            charge.apply_user_fee_increase(batch.user_fee_increase);
+            )?;
         }
         let transition = BatchTransition::V1(batch.clone());
         let result = if batch.transitions.len() == 1 && transition.requests_gas_sponsorship() {

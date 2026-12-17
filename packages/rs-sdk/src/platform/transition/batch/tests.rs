@@ -33,7 +33,8 @@ use dpp::consensus::codes::ErrorWithCode;
 use dpp::consensus::state::identity::IdentityInsufficientBalanceError;
 use dpp::consensus::ConsensusError;
 use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
-use dpp::document::DocumentV0;
+use dpp::document::{Document, DocumentV0};
+use dpp::fee::archive_fee::{archive_fee, ArchiveBytes};
 use dpp::group::GroupStateTransitionInfo;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::{signer::Signer, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
@@ -41,6 +42,7 @@ use dpp::platform_value::BinaryData;
 use dpp::prelude::Identifier;
 use dpp::serialization::PlatformSerializableWithPlatformVersion;
 use dpp::shielded::SerializedAction;
+use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransition;
 use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::BatchedTransition;
@@ -373,6 +375,46 @@ async fn should_refuse_wire_errors_before_proving_or_signing() {
 }
 
 #[tokio::test]
+async fn should_bind_the_document_id_to_the_reserved_nonce() {
+    let sdk = sdk(5).await;
+    let version = version();
+    let (key, signer) = signer();
+    let mut contract = load_system_data_contract(SystemDataContract::Dashpay, &version).unwrap();
+    contract.set_id(CONTRACT);
+    let entropy = [17; 32];
+    let intent = BatchBuilder::new(OWNER, u64::MAX)
+        .with_item(BatchItem::Document {
+            action: DocumentAction::Create { entropy },
+            document: Box::new(
+                DocumentV0 {
+                    owner_id: OWNER,
+                    ..Default::default()
+                }
+                .into(),
+            ),
+            document_type: contract.document_type_for_name("profile").unwrap(),
+            payment: None,
+            options: Default::default(),
+        })
+        .build_at(&sdk, &key, &signer, None, &version)
+        .await
+        .unwrap();
+    let StateTransition::Batch(BatchTransition::V1(batch)) = intent.attempts()[0].transition()
+    else {
+        panic!()
+    };
+    let BatchedTransition::Document(doc) = &batch.transitions[0] else {
+        panic!()
+    };
+    assert_eq!(doc.identity_contract_nonce(), 6);
+    assert_eq!(
+        doc.get_id(),
+        Document::generate_document_id(&CONTRACT, &OWNER, "profile", &entropy, 6, &version)
+            .unwrap()
+    );
+}
+
+#[tokio::test]
 async fn should_price_the_chosen_form_and_reject_strict_wait_before_dispatch() {
     let sdk = sdk(0).await;
     let version = version();
@@ -380,6 +422,10 @@ async fn should_price_the_chosen_form_and_reject_strict_wait_before_dispatch() {
     let mut minimum = vec![];
     for limit in [0, u64::MAX] {
         let error = two(1)
+            .with_settings(PutSettings {
+                user_fee_increase: Some(100),
+                ..Default::default()
+            })
             .with_verified_max_witness_bytes(limit)
             .build_at(&sdk, &key, &signer, None, &version)
             .await
@@ -390,9 +436,26 @@ async fn should_price_the_chosen_form_and_reject_strict_wait_before_dispatch() {
         };
         minimum.push(required);
     }
+    let split = two(u64::MAX)
+        .with_settings(PutSettings {
+            user_fee_increase: Some(100),
+            ..Default::default()
+        })
+        .with_verified_max_witness_bytes(u64::MAX)
+        .build_at(&sdk, &key, &signer, None, &version)
+        .await
+        .unwrap();
+    let tx_bytes = split.attempts()[0].raw().transaction.len() as u64;
     assert_eq!(
         minimum[1] - minimum[0],
-        66 * version.fee_version.archive.witness_credit_per_byte
+        archive_fee(
+            ArchiveBytes {
+                tx_bytes,
+                declared_witness_bytes: 66
+            },
+            &version
+        )
+        .unwrap()
     );
     let intent = two(minimum[0])
         .build_at(&sdk, &key, &signer, None, &version)
@@ -1326,9 +1389,24 @@ async fn should_price_a_bundle_before_proving_and_return_the_unsigned_range() {
         };
         minimum.push(required);
     }
+    assert_eq!(reserve_singleton(&sdk).await, 1);
+    let split = BatchBuilder::new(OWNER, u64::MAX)
+        .with_item(pool(1))
+        .with_item(mint(0, Some(OTHER)))
+        .with_verified_max_witness_bytes(u64::MAX)
+        .build_at(&sdk, &key, &signer, Some(&Wallet::default()), &version)
+        .await
+        .unwrap();
+    let tx_bytes = split.attempts()[0].raw().transaction.len() as u64;
     assert_eq!(
         minimum[1] - minimum[0],
-        5191 * version.fee_version.archive.witness_credit_per_byte
+        archive_fee(
+            ArchiveBytes {
+                tx_bytes,
+                declared_witness_bytes: 5191
+            },
+            &version
+        )
+        .unwrap()
     );
-    assert_eq!(reserve_singleton(&sdk).await, 1);
 }

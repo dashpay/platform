@@ -243,9 +243,13 @@ impl Bundle<'_> {
         if self.proof.len() != proof_len(self.actions) {
             return Err(invalid_write("wrong shielded proof length"));
         }
+        Ok(self.declared_entry_len())
+    }
+
+    pub(super) fn declared_entry_len(&self) -> usize {
         // The allowed proofs have a three-byte length prefix. Each spend
         // and binding signature has a one-byte prefix followed by 64 bytes.
-        Ok(3 + self.proof.len() + 65 * (self.actions.len() + 1))
+        3 + proof_len(self.actions) + 65 * (self.actions.len() + 1)
     }
 
     pub(super) fn write_entry(&self, output: &mut Vec<u8>) -> Result<(), ProtocolError> {

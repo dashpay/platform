@@ -11,6 +11,7 @@ use dpp::state_transition::batch_transition::batched_transition::{
     DocumentPurchaseTransition, DocumentTransferTransition, DocumentTransition,
     DocumentUpdatePriceTransition, TokenTransition,
 };
+use dpp::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
 use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
 use dpp::state_transition::batch_transition::{
     DocumentCreateTransition, DocumentDeleteTransition, DocumentEraseTransition,
@@ -194,4 +195,31 @@ impl BatchItem<'_> {
         );
         Ok(doc.into())
     }
+}
+
+/// A create's provisional id can depend on the nonce used during preparation.
+/// Replace it with the id consensus derives from the actual reservation.
+pub(super) fn assign_nonce(
+    item: &mut BatchedTransition,
+    owner: Identifier,
+    nonce: u64,
+    platform_version: &PlatformVersion,
+) -> Result<(), BatchError> {
+    item.set_identity_contract_nonce(nonce);
+    if let BatchedTransition::Document(doc) = item {
+        if let Some(entropy) = doc.entropy() {
+            if Document::document_id_depends_on_nonce(platform_version)? {
+                let id = Document::generate_document_id(
+                    &doc.data_contract_id(),
+                    &owner,
+                    doc.document_type_name(),
+                    &entropy,
+                    nonce,
+                    platform_version,
+                )?;
+                doc.base_mut().set_id(id);
+            }
+        }
+    }
+    Ok(())
 }
