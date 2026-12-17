@@ -418,6 +418,76 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_plan_spend(
     })
 }
 
+/// Plan a withdrawal with the exact Core script used by
+/// [`platform_wallet_manager_shielded_withdraw_with_plan`]. A sweep takes amount zero.
+/// Writes no allocation, reserves no notes and needs no signer.
+///
+/// # Safety
+/// The wallet ID and output plan must be valid pointers, and the Core address
+/// must be a valid NUL-terminated UTF-8 string.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_plan_withdrawal(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    account: u32,
+    to_core_address_cstr: *const c_char,
+    amount: u64,
+    sweep_all: bool,
+    core_fee_per_byte: u32,
+    out_plan: *mut ShieldedSpendPlanFFI,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out_plan);
+    *out_plan = ShieldedSpendPlanFFI::default();
+    check_ptr!(wallet_id_bytes);
+    check_ptr!(to_core_address_cstr);
+
+    let _address = match CStr::from_ptr(to_core_address_cstr).to_str() {
+        Ok(address) => address.to_owned(),
+        Err(e) => {
+            return PlatformWalletFFIResult::err(
+                PlatformWalletFFIResultCode::ErrorUtf8Conversion,
+                format!("to_core_address is not valid UTF-8: {e}"),
+            )
+        }
+    };
+    let amount = match (sweep_all, amount) {
+        (false, amount) => ShieldedSpendAmount::Exact(amount),
+        (true, 0) => ShieldedSpendAmount::Sweep,
+        (true, _) => {
+            return PlatformWalletFFIResult::err(
+                PlatformWalletFFIResultCode::ErrorInvalidParameter,
+                "a sweep_all plan takes amount 0",
+            )
+        }
+    };
+    let mut wallet_id = [0u8; 32];
+    std::ptr::copy_nonoverlapping(wallet_id_bytes, wallet_id.as_mut_ptr(), 32);
+
+    catch_plan_panic("shielded withdrawal plan", || {
+        let (wallet, coordinator) = match resolve_wallet_and_coordinator(handle, &wallet_id) {
+            Ok(p) => p,
+            Err(result) => return result,
+        };
+        let result = block_on_worker(async move {
+            wallet
+                .shielded_plan_spend(
+                    &coordinator,
+                    account,
+                    ShieldedSpendKind::Withdrawal { core_fee_per_byte },
+                    amount,
+                )
+                .await
+        });
+        match result {
+            Ok(plan) => {
+                *out_plan = ShieldedSpendPlanFFI::from(&plan);
+                PlatformWalletFFIResult::ok()
+            }
+            Err(e) => map_spend_result(Err(e), "shielded withdrawal plan"),
+        }
+    })
+}
+
 /// Encode an optional host-supplied memo string into the on-chain
 /// 36-byte `DashMemo` layout via [`ShieldedMemo`].
 ///
