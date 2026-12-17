@@ -272,6 +272,7 @@ fn asset_lock_merge_never_regresses_consumed() {
         operation_id: None,
         shielded_recipient: None,
         identity_recipient: None,
+        minimum_recipient_credits: None,
         out_point: outpoint,
         transaction: fixtures::transaction(3, vec![], vec![]),
         account_index: 0,
@@ -332,12 +333,14 @@ fn asset_lock_merge_never_regresses_consumed() {
 
     let recipient = [0x71u8; SHIELDED_RECIPIENT_SIZE];
     let mut recorded = cs_with(AssetLockStatus::Broadcast);
-    recorded
-        .asset_locks
-        .get_mut(&outpoint)
-        .unwrap()
-        .shielded_recipient = Some(recipient);
+    let lock = recorded.asset_locks.get_mut(&outpoint).unwrap();
+    lock.shielded_recipient = Some(recipient);
+    lock.minimum_recipient_credits = Some(55_972_000);
     recorded.merge(cs_with(AssetLockStatus::RecoveredFromChain));
+    assert_eq!(
+        recorded.asset_locks[&outpoint].minimum_recipient_credits,
+        Some(55_972_000)
+    );
     assert_eq!(
         recorded.asset_locks[&outpoint].shielded_recipient,
         Some(recipient)
@@ -919,6 +922,7 @@ fn test_take_non_empty_changeset() {
                         operation_id: None,
                         shielded_recipient: None,
                         identity_recipient: None,
+                        minimum_recipient_credits: None,
                         out_point: OutPoint::default(),
                         transaction: fixtures::transaction(3, vec![], vec![]),
                         account_index: 0,

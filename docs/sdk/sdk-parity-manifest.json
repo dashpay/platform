@@ -112,7 +112,7 @@
     "platform_wallet_manager_masternodes_by_voting_key": "packages/rs-platform-wallet-ffi/src/spv.rs",
     "platform_wallet_manager_persistence_capabilities": "packages/rs-platform-wallet-ffi/src/manager.rs",
     "platform_wallet_manager_send_private_contact_request": "packages/rs-platform-wallet-ffi/src/private_contact_request.rs",
-    "platform_wallet_manager_shielded_fund_from_wallet_drain": "packages/rs-platform-wallet-ffi/src/shielded_wallet_drain.rs",
+    "platform_wallet_manager_shielded_fund_from_wallet_drain_v2": "packages/rs-platform-wallet-ffi/src/shielded_wallet_drain.rs",
     "platform_wallet_manager_shielded_identity_top_up_from_pool_with_plan": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_wallet_manager_shielded_plan_spend": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_wallet_manager_shielded_shield_from_identity_to_recipient": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
@@ -3296,7 +3296,7 @@
       "area": "recovery",
       "shared_apis": [
         "platform_wallet_manager_shielded_wallet_drain_preview",
-        "platform_wallet_manager_shielded_fund_from_wallet_drain",
+        "platform_wallet_manager_shielded_fund_from_wallet_drain_v2",
         "platform_wallet_manager_shielded_wallet_drain_status",
         "platform_wallet_wallet_drain_marker_decision",
         "platform_wallet_wallet_drain_recovery_action",

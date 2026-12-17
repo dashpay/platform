@@ -51,6 +51,8 @@ pub const CHAIN_ID: &str = "strategy_tests";
 
 /// The outcome struct when mimicking block execution
 pub struct MimicExecuteBlockOutcome {
+    /// Sum of the archive fees charged in this proposal.
+    pub archive_fees: u64,
     /// Consensus parameter update emitted by both proposal handlers.
     pub consensus_param_updates: Option<ConsensusParams>,
     /// state transaction results
@@ -176,6 +178,14 @@ impl<C: CoreRPCLike> FullAbciApplication<'_, C> {
                     block_info.height, block_info.time_ms, e
                 )
             });
+        let archive_fees = self
+            .block_execution_context
+            .read()
+            .unwrap()
+            .as_ref()
+            .and_then(|context| context.proposer_results())
+            .expect("a prepared proposal has execution results")
+            .archive_fees;
         let ResponsePrepareProposal {
             tx_records,
             app_hash,
@@ -685,6 +695,7 @@ impl<C: CoreRPCLike> FullAbciApplication<'_, C> {
         }
 
         Ok(MimicExecuteBlockOutcome {
+            archive_fees,
             consensus_param_updates,
             state_transaction_results,
             app_version,

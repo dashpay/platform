@@ -194,7 +194,22 @@ async fn assert_nothing_held(store: &Arc<RwLock<InMemoryShieldedStore>>, notes: 
 async fn should_refuse_a_token_purchase_its_notes_cannot_pay_without_reserving_them() {
     let sdk = pool_sdk().await;
     let price = 1_000_000;
-    let fee = compute_token_purchase_from_pool_fee(2, sdk.version()).unwrap();
+    let flat = compute_token_purchase_from_pool_fee(2, sdk.version()).unwrap();
+    let fee = PoolSpend::Purchase {
+        actions: 2,
+        position: 0,
+        count: 10,
+        price,
+    }
+    .quote(
+        2,
+        flat,
+        price.into(),
+        StateTransitionForm::Legacy,
+        sdk.version(),
+    )
+    .unwrap()
+    .fee;
     let short = note(price + fee - 1, 0);
     let store = store_with(std::slice::from_ref(&short)).await;
 

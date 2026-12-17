@@ -427,7 +427,7 @@ mod durability_gate {
 
     /// A voucher is sized by what a claim registers: a new identity's keys at the network's
     /// protocol version, paid from the voucher alone. Where the network has key exchanges that
-    /// is the six keys, 514,611 duffs, above the 434,954 duffs the four `ML_DSA_65` keys and the
+    /// is the six keys, 696,739 duffs, above the 434,954 duffs the four `ML_DSA_65` keys and the
     /// classical pair needed; before it, the classical four keys and the pair, which the
     /// 300,000-duff floor already covers.
     #[test]
@@ -439,7 +439,7 @@ mod durability_gate {
         };
         assert_eq!(
             minimum_duffs(PlatformVersion::latest().protocol_version),
-            514_611
+            696_739
         );
         assert!(
             minimum_duffs(15) <= MIN_INVITATION_DUFFS,
@@ -474,7 +474,7 @@ mod durability_gate {
             error.dispatched_source(),
             PlatformWalletError::IdentityFundingBelowMinimum {
                 funding_duffs: 450_000,
-                minimum_duffs: 514_611,
+                minimum_duffs: 696_739,
             }
         );
         assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
@@ -514,7 +514,7 @@ mod durability_gate {
             error.dispatched_source(),
             PlatformWalletError::IdentityFundingBelowMinimum {
                 funding_duffs: 450_000,
-                minimum_duffs: 514_611,
+                minimum_duffs: 696_739,
             }
         );
     }
@@ -554,7 +554,7 @@ mod durability_gate {
         let crypto_provider = SeedCryptoProvider::from_seed(*seed, Network::Testnet);
 
         let error = original
-            .create_invitation(600_000, 0, None, 1, 1, &UnreachableSigner, &crypto_provider)
+            .create_invitation(800_000, 0, None, 1, 1, &UnreachableSigner, &crypto_provider)
             .await
             .expect_err("refused");
 

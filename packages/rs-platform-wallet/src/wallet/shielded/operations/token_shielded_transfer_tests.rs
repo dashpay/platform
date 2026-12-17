@@ -13,7 +13,6 @@ use dpp::data_contract::{
     v1::DataContractV1,
     TokenConfiguration,
 };
-use dpp::version::mocks::v9_test::TEST_PLATFORM_V9;
 use drive_proof_verifier::types::{NoParamQuery, ShieldedAnchors, TokenShieldedPoolQuery};
 use grovedb_commitment_tree::ProvingKey;
 
@@ -547,7 +546,7 @@ async fn should_refuse_a_token_spend_preview_when_the_sdk_is_not_at_the_network_
         token_pool_spend_preview_for(&agreeing, &store, subwallet(), token_id(), 0, kind, 5)
             .await
             .unwrap();
-    assert_eq!(preview.fee, kind.fee(2, 2, latest).unwrap());
+    assert_eq!(preview.fee, quoted_token_fee(kind, 5, latest));
     assert_nothing_held(&store, 1).await;
 }
 
@@ -684,10 +683,7 @@ async fn should_preview_the_fee_and_notes_the_spend_reserves() {
             subwallet(),
             0,
             2,
-            ShieldedFeeKind::TokenPoolSpend {
-                kind,
-                token_actions,
-            },
+            token_spend_fee(kind, token_actions, 0, 12),
             kind.max_fee_notes(token_actions, platform_version).unwrap(),
             platform_version,
         )
@@ -730,7 +726,7 @@ async fn should_preview_a_token_pool_spend_without_reserving() {
         .await
         .unwrap();
         assert_eq!((preview.token_notes, preview.fee_notes), (2, 1));
-        assert_eq!(preview.fee, kind.fee(2, 2, platform_version).unwrap());
+        assert_eq!(preview.fee, quoted_token_fee(kind, 12, platform_version));
     }
     let err = token_pool_spend_preview(
         &store,
@@ -750,9 +746,23 @@ async fn should_preview_a_token_pool_spend_without_reserving() {
     assert_nothing_held(&store, 1).await;
 }
 
+fn quoted_token_fee(kind: TokenPoolSpendKind, amount: u64, pv: &PlatformVersion) -> u64 {
+    let spend = token_spend_fee(kind, 2, 0, amount).1.unwrap();
+    spend
+        .quote(
+            2,
+            kind.fee(2, 2, pv).unwrap(),
+            0.into(),
+            StateTransitionForm::Legacy,
+            pv,
+        )
+        .unwrap()
+        .fee
+}
+
 #[tokio::test]
 async fn should_preview_archive_spends_at_position_zero_with_exact_fee_notes() {
-    let pv = &TEST_PLATFORM_V9;
+    let pv = PlatformVersion::latest();
     for kind in [
         TokenPoolSpendKind::ShieldedTransfer,
         TokenPoolSpendKind::Unshield,

@@ -223,8 +223,8 @@ mod tests {
     use super::*;
     use crate::abci::app::error_into_status;
     use crate::execution::validation::state_transition::test_helpers::{
-        create_dummy_serialized_action, insert_anchor_into_state, set_pool_total_balance,
-        setup_platform,
+        create_dummy_serialized_action, dummy_transfer_fee, insert_anchor_into_state,
+        set_pool_total_balance, setup_platform,
     };
     use crate::rpc::core::MockCoreRPCLike;
     use crate::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
@@ -363,8 +363,7 @@ mod tests {
         let anchor = [42; 32];
         insert_anchor_into_state(&platform, &anchor);
 
-        let fee = dpp::shielded::compute_minimum_shielded_fee(1, platform_version)
-            .expect("minimum shielded fee");
+        let fee = dummy_transfer_fee(1, platform_version);
         let transition = StateTransition::ShieldedTransfer(ShieldedTransferTransition::V0(
             ShieldedTransferTransitionV0 {
                 actions: vec![create_dummy_serialized_action()],
@@ -616,8 +615,7 @@ mod tests {
         insert_anchor_into_state(&platform, &anchor);
         let shield_tx = build_dummy_shield_from_identity_tx(&mut platform, platform_version);
 
-        let fee = dpp::shielded::compute_minimum_shielded_fee(1, platform_version)
-            .expect("minimum shielded fee");
+        let fee = dummy_transfer_fee(1, platform_version);
         let transfer_tx = StateTransition::ShieldedTransfer(ShieldedTransferTransition::V0(
             ShieldedTransferTransitionV0 {
                 actions: vec![create_dummy_serialized_action()],

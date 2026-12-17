@@ -66,7 +66,6 @@ use grovedb_commitment_tree::{
     MerkleHashOrchard, MerklePath, Note, NoteValue, RandomSeed, Rho, Scope, SpendAuthorizingKey,
     SpendingKey, NOTE_COMMITMENT_TREE_DEPTH,
 };
-use platform_version::version::mocks::v11_test::TEST_PLATFORM_V11;
 use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
 use rand::{rngs::StdRng, SeedableRng};
 use std::sync::LazyLock;
@@ -765,73 +764,57 @@ fn should_commit_identical_events_fees_and_state_with_or_without_the_witness() {
     let denomination = create.denomination;
     let len = legacy.serialize_to_bytes().unwrap().len() as u64;
     let legacy_input = ExecutionInput::from_legacy_form(legacy, len, VERSION).unwrap();
-    // Measure the validation penalty before archive pricing, including proof verification.
-    let penalty = apply(&legacy_input, legacy, true, VERSION)
-        .charged
-        .total_base_fee();
-    assert!(penalty < denomination);
-    for version in [VERSION, &TEST_PLATFORM_V11] {
-        let enabled = version.dpp.methods.archive_fee.is_some();
-        let spend = if enabled {
-            transfer(version)
-        } else {
-            TRANSFER.clone()
-        };
-        for (raw, duplicate) in [
-            (&spend, false),
-            (&CREATIONS.split[0], false),
-            (&CREATIONS.split[0], true),
-        ] {
-            let complete = decode(raw);
-            let pruned = decode(&RawStateTransition {
-                transaction: raw.transaction.clone(),
-                witness: None,
-            });
-            let full = ExecutionInput::from_split_form(&complete, version).unwrap();
-            let replay = ExecutionInput::from_split_form(&pruned, version).unwrap();
-            assert_eq!(full, replay);
-            let applied = apply(
-                &full,
-                &SplitShieldedBundleAuthorization::new(&complete, version),
-                duplicate,
-                version,
-            );
-            assert_eq!(applied, apply(&replay, &WitnessOmitted, duplicate, version));
-            let split_archive = if enabled {
-                6_750 * raw.transaction.len() as u64
-                    + 844 * raw.witness.as_ref().unwrap().len() as u64
+    let version = VERSION;
+    let charged = apply(&legacy_input, legacy, true, version).charged;
+    assert!(charged.total_base_fee() < denomination);
+    let penalty = charged.storage_fee + charged.processing_fee;
+    let spend = &*TRANSFER;
+    for (raw, duplicate) in [
+        (spend, false),
+        (&CREATIONS.split[0], false),
+        (&CREATIONS.split[0], true),
+    ] {
+        let complete = decode(raw);
+        let pruned = decode(&RawStateTransition {
+            transaction: raw.transaction.clone(),
+            witness: None,
+        });
+        let full = ExecutionInput::from_split_form(&complete, version).unwrap();
+        let replay = ExecutionInput::from_split_form(&pruned, version).unwrap();
+        assert_eq!(full, replay);
+        let applied = apply(
+            &full,
+            &SplitShieldedBundleAuthorization::new(&complete, version),
+            duplicate,
+            version,
+        );
+        assert_eq!(applied, apply(&replay, &WitnessOmitted, duplicate, version));
+        let split_archive =
+            6_750 * raw.transaction.len() as u64 + 844 * raw.witness.as_ref().unwrap().len() as u64;
+        assert_eq!(applied.charged.archive_fee, split_archive);
+        if matches!(complete.transition, StateTransition::ShieldedTransfer(_)) {
+            continue;
+        }
+        let original = apply(&legacy_input, legacy, duplicate, version);
+        let legacy_archive = 6_750 * len;
+        assert_eq!(original.charged.archive_fee, legacy_archive);
+        assert!(legacy_archive > split_archive);
+        for (outcome, archive) in [(&original, legacy_archive), (&applied, split_archive)] {
+            let expected_fee = if duplicate {
+                (penalty + archive).min(denomination)
             } else {
-                0
+                outcome.charged.storage_fee + outcome.charged.processing_fee + archive
             };
-            assert_eq!(applied.charged.archive_fee, split_archive);
-            if matches!(complete.transition, StateTransition::ShieldedTransfer(_)) {
-                continue;
-            }
-            let original = apply(&legacy_input, legacy, duplicate, version);
-            let legacy_archive = if enabled { 6_750 * len } else { 0 };
-            assert_eq!(original.charged.archive_fee, legacy_archive);
-            if enabled {
-                assert!(legacy_archive > split_archive);
-            } else {
-                assert_eq!(original, applied);
-            }
-            for (outcome, archive) in [(&original, legacy_archive), (&applied, split_archive)] {
-                let expected_fee = if duplicate {
-                    (penalty + archive).min(denomination)
-                } else {
-                    outcome.charged.storage_fee + outcome.charged.processing_fee + archive
-                };
-                assert_eq!(outcome.charged.total_base_fee(), expected_fee);
-                assert_eq!(outcome.credited, denomination - expected_fee);
-            }
-            if !duplicate {
-                let delta = legacy_archive - split_archive;
-                assert_eq!(
-                    original.charged.total_base_fee() - applied.charged.total_base_fee(),
-                    delta
-                );
-                assert_eq!(applied.credited - original.credited, delta);
-            }
+            assert_eq!(outcome.charged.total_base_fee(), expected_fee);
+            assert_eq!(outcome.credited, denomination - expected_fee);
+        }
+        if !duplicate {
+            let delta = legacy_archive - split_archive;
+            assert_eq!(
+                original.charged.total_base_fee() - applied.charged.total_base_fee(),
+                delta
+            );
+            assert_eq!(applied.credited - original.credited, delta);
         }
     }
 }
