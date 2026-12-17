@@ -1,0 +1,660 @@
+use super::*;
+use crate::sdk::SDKWrapper;
+use crate::test_utils::test_utils::{
+    create_mock_identity_public_key, create_mock_sdk_handle,
+    create_mock_sdk_handle_at_latest_version, create_mock_signer, destroy_mock_sdk_handle,
+};
+use crate::types::{IdentityPublicKeyHandle, SignerHandle};
+use crate::{
+    dash_sdk_error_free, dash_sdk_result_free, dash_sdk_string_free, DashSDKConsensusErrorKind,
+    DashSDKError, DashSDKErrorCode, DashSDKResult, DashSDKResultDataType,
+};
+use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
+use dash_sdk::dpp::consensus::basic::document::BatchDocumentEraseError;
+use dash_sdk::dpp::consensus::codes::ErrorWithCode;
+use dash_sdk::dpp::consensus::ConsensusError;
+use dash_sdk::dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dash_sdk::dpp::platform_value::string_encoding::Encoding;
+use dash_sdk::dpp::prelude::{DataContract, Identifier};
+use dash_sdk::platform::transition::batch::{
+    BatchError, BatchItemKind, BatchItemResult, BatchRefusal, BatchResult, CellState,
+    ProofGuarantee, StateCell, StateKey, StateValue, VerifiedTransactionReceipt,
+};
+use dash_sdk::query_types::IdentityBalance;
+use serde_json::{json, Value};
+use std::ffi::{CStr, CString};
+use std::os::raw::c_char;
+use std::ptr;
+
+const OWNER: [u8; 32] = [2; 32];
+
+fn b58(bytes: [u8; 32]) -> String {
+    Identifier::new(bytes).to_string(Encoding::Base58)
+}
+
+fn latest_contract() -> DataContract {
+    use dash_sdk::dpp::data_contract::DataContractFactory;
+    use dash_sdk::dpp::platform_value::platform_value;
+    use dash_sdk::dpp::version::PlatformVersion;
+    DataContractFactory::new(PlatformVersion::latest().protocol_version)
+        .unwrap()
+        .create_with_value_config(
+            Identifier::new([1; 32]),
+            1,
+            platform_value!({
+                "note": {
+                    "type": "object",
+                    "properties": {"message": {"type": "string", "maxLength": 64, "position": 0}},
+                    "additionalProperties": false
+                }
+            }),
+            None,
+            None,
+        )
+        .unwrap()
+        .data_contract_owned()
+}
+
+fn mint(contract: &str) -> Value {
+    json!({
+        "kind": "token_mint",
+        "contract_id": contract,
+        "token_position": 0,
+        "amount": 100,
+        "recipient_id": b58(OWNER),
+    })
+}
+
+#[test]
+fn should_read_a_tagged_list_of_document_and_token_items() {
+    let contract = b58([3; 32]);
+    let items = json!([
+        {
+            "kind": "document_create",
+            "contract_id": contract,
+            "document_type": "note",
+            "properties": {"message": "hi"},
+            "entropy": hex::encode([7u8; 32]),
+            "payment": {"token_contract_position": 1, "maximum_token_cost": 5},
+        },
+        {"kind": "document_delete", "contract_id": contract, "document_type": "note",
+         "document_id": b58([9; 32])},
+        mint(&contract),
+        {"kind": "token_transfer", "contract_id": contract, "token_position": 0,
+         "amount": 1, "recipient_id": b58([4; 32]), "public_note": "rent"},
+        {"kind": "token_set_price", "contract_id": contract, "token_position": 0,
+         "pricing": {"type": "set_prices", "prices": [{"amount": 10, "price": 1000}]}},
+        {"kind": "token_burn", "contract_id": contract, "token_position": 0, "amount": 1,
+         "group": {"position": 0, "proposer": true}},
+    ]);
+    let items = batch_items_from_json(&items.to_string()).unwrap();
+    assert_eq!(items.len(), 6);
+    assert!(matches!(
+        &items[0],
+        BatchItemJson::DocumentCreate {
+            entropy: Some(entropy),
+            payment: Some(TokenPaymentJson {
+                token_contract_position: 1,
+                maximum_token_cost: Some(5),
+                gas_fees_paid_by: GasFeesPaidByJson::DocumentOwner,
+                ..
+            }),
+            contest_fund: None,
+            ..
+        } if *entropy == [7; 32]
+    ));
+    assert!(matches!(
+        &items[2],
+        BatchItemJson::TokenMint { amount: 100, recipient_id: Some(recipient), group: None, .. }
+            if *recipient == Identifier::new(OWNER)
+    ));
+    assert!(matches!(
+        &items[4],
+        BatchItemJson::TokenSetPrice { pricing: Some(TokenPricingJson::SetPrices { prices }), .. }
+            if prices == &vec![TokenPriceTierJson { amount: 10, price: 1000 }]
+    ));
+}
+
+#[test]
+fn should_refuse_malformed_items_without_panicking() {
+    let contract = b58([3; 32]);
+    let refused = |items: Value| {
+        let error = batch_items_from_json(&items.to_string()).unwrap_err();
+        assert!(
+            matches!(error, crate::FFIError::InvalidParameter(_)),
+            "{error:?}"
+        );
+    };
+    refused(json!([]));
+    refused(json!({"kind": "token_mint"}));
+    refused(json!([{"kind": "contract_create", "contract_id": contract}]));
+    refused(json!([{"contract_id": contract, "token_position": 0, "amount": 1}]));
+    // A misspelled optional field is refused rather than dropped.
+    let mut misspelled = mint(&contract);
+    misspelled["recipent_id"] = json!(b58([4; 32]));
+    refused(json!([misspelled]));
+    let mut bad_id = mint(&contract);
+    bad_id["contract_id"] = json!("not base58 0OIl");
+    refused(json!([bad_id]));
+    let mut missing = mint(&contract);
+    missing.as_object_mut().unwrap().remove("amount");
+    refused(json!([missing]));
+    refused(
+        json!([{"kind": "token_burn", "contract_id": contract, "token_position": 0,
+                    "amount": 1, "group": {"position": 0, "proposer": false}}]),
+    );
+    refused(json!([{"kind": "document_create", "contract_id": contract,
+                    "document_type": "note", "properties": {}, "entropy": "abcd"}]));
+    assert!(batch_items_from_json("not json").is_err());
+}
+
+unsafe fn error_of(result: &DashSDKResult) -> (DashSDKErrorCode, String, u32) {
+    assert!(result.data.is_null());
+    assert!(!result.error.is_null());
+    let error = &*result.error;
+    (
+        error.code,
+        CStr::from_ptr(error.message).to_string_lossy().into_owned(),
+        error.consensus_code,
+    )
+}
+
+#[test]
+fn should_refuse_null_and_malformed_inputs_at_the_boundary() {
+    let sdk = create_mock_sdk_handle();
+    let key = create_mock_identity_public_key();
+    let signer = create_mock_signer();
+    let key_handle = &*key as *const _ as *const IdentityPublicKeyHandle;
+    let signer_handle = &*signer as *const _ as *const SignerHandle;
+    let two_mints =
+        CString::new(json!([mint(&b58([3; 32])), mint(&b58([3; 32]))]).to_string()).unwrap();
+    let one_mint = CString::new(json!([mint(&b58([3; 32]))]).to_string()).unwrap();
+    let unknown_kind = CString::new(r#"[{"kind": "contract_create"}]"#).unwrap();
+    let empty = CString::new("[]").unwrap();
+    let invalid_utf8: [u8; 3] = [0xff, 0xfe, 0];
+    let cases: [(
+        *mut _,
+        *const u8,
+        *const c_char,
+        *const IdentityPublicKeyHandle,
+        *const SignerHandle,
+    ); 9] = [
+        (
+            ptr::null_mut(),
+            OWNER.as_ptr(),
+            two_mints.as_ptr(),
+            key_handle,
+            signer_handle,
+        ),
+        (
+            sdk,
+            ptr::null(),
+            two_mints.as_ptr(),
+            key_handle,
+            signer_handle,
+        ),
+        (sdk, OWNER.as_ptr(), ptr::null(), key_handle, signer_handle),
+        (
+            sdk,
+            OWNER.as_ptr(),
+            two_mints.as_ptr(),
+            ptr::null(),
+            signer_handle,
+        ),
+        (
+            sdk,
+            OWNER.as_ptr(),
+            two_mints.as_ptr(),
+            key_handle,
+            ptr::null(),
+        ),
+        (
+            sdk,
+            OWNER.as_ptr(),
+            empty.as_ptr(),
+            key_handle,
+            signer_handle,
+        ),
+        (
+            sdk,
+            OWNER.as_ptr(),
+            unknown_kind.as_ptr(),
+            key_handle,
+            signer_handle,
+        ),
+        (
+            sdk,
+            OWNER.as_ptr(),
+            invalid_utf8.as_ptr() as *const c_char,
+            key_handle,
+            signer_handle,
+        ),
+        // One item keeps its single-item call; refused before anything is fetched.
+        (
+            sdk,
+            OWNER.as_ptr(),
+            one_mint.as_ptr(),
+            key_handle,
+            signer_handle,
+        ),
+    ];
+    // The out-parameter starts pointing at a byte of the test's, so the call is seen to
+    // clear it.
+    let mut sentinel: c_char = 0;
+    for (sdk, owner, items, key, signer) in cases {
+        let mut error_json: *mut c_char = &mut sentinel;
+        let mut result = unsafe {
+            dash_sdk_batch_execute(sdk, owner, items, key, signer, ptr::null(), &mut error_json)
+        };
+        let (code, _, consensus_code) = unsafe { error_of(&result) };
+        assert_eq!(code, DashSDKErrorCode::InvalidParameter);
+        assert_eq!(consensus_code, 0);
+        assert!(error_json.is_null(), "no typed batch error before signing");
+        unsafe { dash_sdk_result_free(&mut result) };
+        assert!(result.error.is_null());
+    }
+    // A null out-parameter is allowed.
+    let mut result = unsafe {
+        dash_sdk_batch_execute(
+            sdk,
+            OWNER.as_ptr(),
+            empty.as_ptr(),
+            key_handle,
+            signer_handle,
+            ptr::null(),
+            ptr::null_mut(),
+        )
+    };
+    unsafe { dash_sdk_result_free(&mut result) };
+    destroy_mock_sdk_handle(sdk);
+}
+
+#[test]
+fn should_carry_a_typed_refusal_across_the_boundary() {
+    // The latest protocol version holds a batch to one item: the SDK refuses two before
+    // reserving a nonce or signing, and the typed refusal reaches the host.
+    let sdk = create_mock_sdk_handle_at_latest_version();
+    let contract = latest_contract();
+    let contract_id = contract.id();
+    {
+        let wrapper = unsafe { &*(sdk as *const SDKWrapper) };
+        let mut mock = wrapper.sdk.clone();
+        wrapper.runtime.block_on(async {
+            mock.mock()
+                .expect_fetch(contract_id, Some(contract))
+                .await
+                .unwrap();
+            mock.mock()
+                .expect_fetch(
+                    Identifier::new(OWNER),
+                    Some(1_000_000_000 as IdentityBalance),
+                )
+                .await
+                .unwrap();
+        });
+    }
+    let key = create_mock_identity_public_key();
+    let signer = create_mock_signer();
+    let contract_id = contract_id.to_string(Encoding::Base58);
+    let items = CString::new(json!([mint(&contract_id), mint(&contract_id)]).to_string()).unwrap();
+    let mut error_json: *mut c_char = ptr::null_mut();
+    let mut result = unsafe {
+        dash_sdk_batch_execute(
+            sdk,
+            OWNER.as_ptr(),
+            items.as_ptr(),
+            &*key as *const _ as *const IdentityPublicKeyHandle,
+            &*signer as *const _ as *const SignerHandle,
+            ptr::null(),
+            &mut error_json,
+        )
+    };
+    let (code, message, consensus_code) = unsafe { error_of(&result) };
+    assert_eq!(code, DashSDKErrorCode::ProtocolError, "{message}");
+    assert_eq!(
+        unsafe { (*result.error).consensus_kind },
+        DashSDKConsensusErrorKind::ConsensusErrorKindBasic
+    );
+    assert!(!error_json.is_null());
+    let typed: Value =
+        serde_json::from_str(&unsafe { CStr::from_ptr(error_json) }.to_string_lossy()).unwrap();
+    assert_eq!(typed["type"], "refused");
+    assert_eq!(typed["tag"], REFUSED_TAG);
+    assert_eq!(typed["consensus_code"], consensus_code);
+    assert_eq!(typed["consensus_kind"], "basic");
+    assert_eq!(typed["item_index"], Value::Null);
+    assert_eq!(typed["receipt"], Value::Null);
+    assert_eq!(typed["proved_included_paid"], false);
+    unsafe {
+        dash_sdk_string_free(error_json);
+        dash_sdk_result_free(&mut result);
+    }
+    destroy_mock_sdk_handle(sdk);
+}
+
+fn token_cell(amount: u64) -> StateCell {
+    StateCell {
+        key: StateKey::TokenBalance {
+            token_id: Identifier::new([5; 32]),
+            identity_id: Identifier::new(OWNER),
+        },
+        state: CellState::Value(StateValue::TokenAmount(amount)),
+    }
+}
+
+fn result(receipt: Option<VerifiedTransactionReceipt>) -> BatchResult {
+    BatchResult {
+        items: vec![
+            BatchItemResult {
+                item_index: 0,
+                kind: BatchItemKind::TokenMint,
+                cells: vec![token_cell(100)],
+            },
+            BatchItemResult {
+                item_index: 1,
+                kind: BatchItemKind::DocumentReplace,
+                cells: vec![
+                    StateCell {
+                        key: StateKey::IndexOnly {
+                            contract_id: Identifier::new([3; 32]),
+                            document_type: "note".into(),
+                            path: vec![vec![1, 2]],
+                            key: vec![3],
+                        },
+                        state: CellState::Commitment {
+                            stored: [6; 32],
+                            matches_item: false,
+                        },
+                    },
+                    StateCell {
+                        key: StateKey::Document {
+                            contract_id: Identifier::new([3; 32]),
+                            document_type: "note".into(),
+                            document_id: Identifier::new([9; 32]),
+                            contested: false,
+                        },
+                        state: CellState::Absent,
+                    },
+                ],
+            },
+            BatchItemResult {
+                item_index: 2,
+                kind: BatchItemKind::Other(42),
+                cells: vec![StateCell {
+                    key: StateKey::Other {
+                        path: vec![vec![0xaa]],
+                        key: vec![0xbb],
+                    },
+                    state: CellState::Value(StateValue::Other {
+                        tag: 7,
+                        bytes: vec![0xcc],
+                    }),
+                }],
+            },
+        ],
+        batch_cells: vec![StateCell {
+            key: StateKey::IdentityCreditBalance {
+                identity_id: Identifier::new(OWNER),
+            },
+            state: CellState::Other(vec![0xdd]),
+        }],
+        guarantee: ProofGuarantee::AffectedState,
+        owner_balance: Some(u64::MAX),
+        metadata: ResponseMetadata {
+            height: 42,
+            core_chain_locked_height: 7,
+            epoch: 3,
+            time_ms: 1_800_000_000_000,
+            protocol_version: 16,
+            chain_id: "dash-test-1".into(),
+        },
+        receipt,
+    }
+}
+
+#[test]
+fn should_write_the_whole_outcome_in_wire_order_with_tags() {
+    let receipt = VerifiedTransactionReceipt {
+        block_height: 42,
+        code: 0,
+        gas_used: 123,
+    };
+    let json = batch_result_to_json(&result(Some(receipt)));
+    assert_eq!(json["items"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        json["items"][0],
+        json!({
+            "item_index": 0,
+            "kind": {"type": "token_mint", "tag": 9},
+            "cells": [{
+                "key": {"type": "token_balance", "tag": 2,
+                        "token_id": b58([5; 32]), "identity_id": b58(OWNER)},
+                "state": {"type": "value", "tag": 0,
+                          "value": {"type": "token_amount", "tag": 2, "amount": 100}},
+            }],
+        })
+    );
+    assert_eq!(
+        json["items"][1]["cells"][0]["state"],
+        json!({"type": "commitment", "tag": 2, "stored": hex::encode([6u8; 32]),
+               "matches_item": false})
+    );
+    assert_eq!(json["items"][1]["cells"][0]["key"]["path"], json!(["0102"]));
+    assert_eq!(
+        json["items"][1]["cells"][1]["state"],
+        json!({"type": "absent", "tag": 1})
+    );
+    assert_eq!(
+        json["guarantee"],
+        json!({"type": "affected_state", "tag": 1})
+    );
+    assert_eq!(json["owner_balance"], json!(u64::MAX));
+    assert_eq!(json["metadata"]["height"], 42);
+    assert_eq!(json["metadata"]["chain_id"], "dash-test-1");
+    assert_eq!(
+        json["receipt"],
+        json!({"block_height": 42, "code": 0, "gas_used": 123})
+    );
+    assert_eq!(
+        json["batch_cells"][0],
+        json!({
+            "key": {"type": "identity_credit_balance", "tag": 10, "identity_id": b58(OWNER)},
+            "state": {"type": "other", "tag": OTHER_CELL_STATE_TAG, "bytes": "dd"},
+        })
+    );
+    // The execution part says so when the node sent no receipt.
+    assert_eq!(batch_result_to_json(&result(None))["receipt"], Value::Null);
+}
+
+#[test]
+fn should_deliver_a_kind_the_sdk_does_not_model_as_other() {
+    let json = batch_result_to_json(&result(None));
+    let item = &json["items"][2];
+    assert_eq!(
+        item["kind"],
+        json!({"type": "other", "tag": OTHER_ITEM_KIND_TAG, "wire_tag": 42})
+    );
+    assert_eq!(
+        item["cells"][0]["key"],
+        json!({"type": "other", "tag": OTHER_STATE_KEY_TAG, "path": ["aa"], "key": "bb"})
+    );
+    assert_eq!(
+        item["cells"][0]["state"]["value"],
+        json!({"type": "other", "tag": OTHER_STATE_VALUE_TAG, "wire_tag": 7, "bytes": "cc"})
+    );
+    // Every typed tag differs from the tag of `other`, and from each other.
+    let kinds = [
+        BatchItemKind::DocumentCreate,
+        BatchItemKind::DocumentReplace,
+        BatchItemKind::DocumentDelete,
+        BatchItemKind::DocumentTransfer,
+        BatchItemKind::DocumentUpdatePrice,
+        BatchItemKind::DocumentPurchase,
+        BatchItemKind::DocumentIndexOnlyDelete,
+        BatchItemKind::DocumentErase,
+        BatchItemKind::TokenBurn,
+        BatchItemKind::TokenMint,
+        BatchItemKind::TokenTransfer,
+        BatchItemKind::TokenFreeze,
+        BatchItemKind::TokenUnfreeze,
+        BatchItemKind::TokenDestroyFrozenFunds,
+        BatchItemKind::TokenClaim,
+        BatchItemKind::TokenEmergencyAction,
+        BatchItemKind::TokenConfigUpdate,
+        BatchItemKind::TokenDirectPurchase,
+        BatchItemKind::TokenSetPriceForDirectPurchase,
+        BatchItemKind::TokenShield,
+        BatchItemKind::TokenUnshield,
+        BatchItemKind::TokenShieldedTransfer,
+        BatchItemKind::TokenMintToPool,
+        BatchItemKind::TokenBurnFromPool,
+        BatchItemKind::TokenClaimToPool,
+        BatchItemKind::TokenDirectPurchaseToPool,
+    ];
+    let tags: std::collections::BTreeSet<u64> = kinds
+        .iter()
+        .map(|kind| {
+            let json = batch_item_kind_to_json(kind);
+            assert_ne!(json["type"], "other");
+            json["tag"].as_u64().unwrap()
+        })
+        .collect();
+    assert_eq!(tags.len(), kinds.len());
+    assert!(!tags.contains(&u64::from(OTHER_ITEM_KIND_TAG)));
+}
+
+fn refusal(receipt: Option<VerifiedTransactionReceipt>, item_index: Option<u32>) -> BatchError {
+    BatchError::Refused(Box::new(BatchRefusal {
+        error: BatchDocumentEraseError::new(1).into(),
+        item_index,
+        receipt,
+    }))
+}
+
+#[test]
+fn should_write_each_typed_batch_error() {
+    let paid = VerifiedTransactionReceipt {
+        block_height: 42,
+        code: 10431,
+        gas_used: 9,
+    };
+    assert_eq!(
+        batch_error_to_json(&BatchError::InsufficientBalance {
+            required: 24_000_000,
+            found: 1,
+        }),
+        Some(
+            json!({"type": "insufficient_balance", "tag": 0, "required": 24_000_000,
+                    "found": 1})
+        )
+    );
+    let erase: ConsensusError = BatchDocumentEraseError::new(1).into();
+    let proved = batch_error_to_json(&refusal(Some(paid), Some(1))).unwrap();
+    assert_eq!(proved["type"], "refused");
+    assert_eq!(proved["consensus_code"], erase.code());
+    assert_eq!(proved["consensus_kind"], "basic");
+    assert_eq!(proved["item_index"], 1);
+    assert_eq!(
+        proved["receipt"],
+        json!({"block_height": 42, "code": 10431, "gas_used": 9})
+    );
+    assert_eq!(proved["proved_included_paid"], true);
+    let unpaid = batch_error_to_json(&refusal(None, None)).unwrap();
+    assert_eq!(unpaid["item_index"], Value::Null);
+    assert_eq!(unpaid["receipt"], Value::Null);
+    assert_eq!(unpaid["proved_included_paid"], false);
+    assert_eq!(
+        batch_error_to_json(&BatchError::MissingDetail {
+            code: 10431,
+            message: "node hint".into(),
+            item_index: Some(0),
+            receipt: Some(paid),
+        }),
+        Some(
+            json!({"type": "missing_detail", "tag": 2, "code": 10431, "message": "node hint",
+                    "item_index": 0,
+                    "receipt": {"block_height": 42, "code": 10431, "gas_used": 9},
+                    "proved_included_paid": true})
+        )
+    );
+    assert_eq!(
+        batch_error_to_json(&BatchError::from(dash_sdk::Error::ExecutionNotProved(
+            "a batch proves affected state only".into()
+        ))),
+        Some(json!({"type": "execution_not_proved", "tag": 3,
+                    "message": "a batch proves affected state only"}))
+    );
+    assert_eq!(
+        batch_error_to_json(&BatchError::from(dash_sdk::Error::Generic("down".into()))),
+        None
+    );
+}
+
+unsafe fn into_parts(error: DashSDKError) -> (DashSDKErrorCode, u32, DashSDKConsensusErrorKind) {
+    let parts = (error.code, error.consensus_code, error.consensus_kind);
+    dash_sdk_error_free(Box::into_raw(Box::new(error)));
+    parts
+}
+
+#[test]
+fn should_classify_each_typed_batch_error_for_the_host() {
+    let owner = Identifier::new(OWNER);
+    let erase: ConsensusError = BatchDocumentEraseError::new(1).into();
+    let cases = [
+        (
+            BatchError::InsufficientBalance {
+                required: 2,
+                found: 1,
+            },
+            DashSDKErrorCode::ProtocolError,
+            DashSDKConsensusErrorKind::ConsensusErrorKindState,
+        ),
+        (
+            refusal(None, Some(1)),
+            DashSDKErrorCode::ProtocolError,
+            DashSDKConsensusErrorKind::ConsensusErrorKindBasic,
+        ),
+        (
+            BatchError::MissingDetail {
+                code: erase.code(),
+                message: String::new(),
+                item_index: None,
+                receipt: None,
+            },
+            DashSDKErrorCode::ProtocolError,
+            DashSDKConsensusErrorKind::ConsensusErrorKindBasic,
+        ),
+        (
+            BatchError::from(dash_sdk::Error::ExecutionNotProved(String::new())),
+            DashSDKErrorCode::InvalidParameter,
+            DashSDKConsensusErrorKind::ConsensusErrorKindNone,
+        ),
+        (
+            BatchError::from(dash_sdk::Error::InvalidRequest("bad".into())),
+            DashSDKErrorCode::InvalidParameter,
+            DashSDKConsensusErrorKind::ConsensusErrorKindNone,
+        ),
+    ];
+    for (error, code, kind) in cases {
+        let (got_code, consensus_code, got_kind) =
+            unsafe { into_parts(batch_error_to_dash_sdk_error(error, owner)) };
+        assert_eq!(got_code, code);
+        assert_eq!(got_kind, kind);
+        assert_eq!(
+            consensus_code == 0,
+            kind == DashSDKConsensusErrorKind::ConsensusErrorKindNone
+        );
+    }
+}
+
+#[test]
+fn should_free_a_string_result_and_its_error_once() {
+    let json = CString::new(batch_result_to_json(&result(None)).to_string()).unwrap();
+    let mut success = DashSDKResult::success_string(json.into_raw());
+    assert_eq!(success.data_type, DashSDKResultDataType::String);
+    unsafe { dash_sdk_result_free(&mut success) };
+    assert!(success.data.is_null());
+    // A second free of the same result finds nothing left to free.
+    unsafe { dash_sdk_result_free(&mut success) };
+    unsafe { dash_sdk_string_free(ptr::null_mut()) };
+}
