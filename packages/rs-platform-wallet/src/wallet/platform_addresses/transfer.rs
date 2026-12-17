@@ -810,6 +810,9 @@ fn smallest_selection_that_fits(
     size_of: impl Fn(&BTreeMap<PlatformAddress, Credits>) -> Result<usize, PlatformWalletError>,
     platform_version: &PlatformVersion,
 ) -> Result<Option<BTreeMap<PlatformAddress, Credits>>, PlatformWalletError> {
+    if saturating_sum_credits(candidates.iter().map(|(_, balance)| *balance)) < total_output {
+        return Ok(None);
+    }
     let first_inputs: Vec<Option<(PlatformAddress, Credits)>> = if first_input_pays_the_fee {
         candidates.iter().copied().map(Some).collect()
     } else {

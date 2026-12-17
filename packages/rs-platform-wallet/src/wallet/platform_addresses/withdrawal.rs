@@ -738,6 +738,15 @@ fn reachable_selections(
         let Some(&(_, fee_source_balance)) = inputs.first() else {
             continue;
         };
+        // The archive fee only adds to this, so it can be told without the size.
+        let fee_by_count = AddressCreditWithdrawalTransition::estimate_min_fee(
+            inputs.len(),
+            false,
+            platform_version,
+        );
+        if fee_source_balance.saturating_sub(fee_by_count) < min_input_amount {
+            continue;
+        }
         let size = withdrawal_size_with_full_witnesses(
             &inputs.iter().copied().collect(),
             p2pqkh_key_types,
