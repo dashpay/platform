@@ -43,30 +43,50 @@ pub enum ShieldedBundleVerificationFailure {
 pub fn verify_bundles_strict(
     inputs: &[ShieldedBundleInput<'_>],
 ) -> Result<(), ShieldedBundleVerificationFailure> {
-    verify_bundles_with(inputs, |bundle| {
-        bundle.verify_proof(get_verifying_key()).is_ok()
-    })
+    SignedBundles::verify_signatures(inputs)?.verify_proofs()
 }
 
 type OrchardBundle = Bundle<Authorized, i64, DashMemo>;
 
+/// Bundles whose signatures all verified. Admission can now reserve the replay
+/// key and wait until fee validation succeeds before doing any proof work.
+pub(crate) struct SignedBundles(Vec<OrchardBundle>);
+
+impl SignedBundles {
+    pub(crate) fn verify_signatures(
+        inputs: &[ShieldedBundleInput<'_>],
+    ) -> Result<Self, ShieldedBundleVerificationFailure> {
+        if inputs.is_empty() {
+            return Err(SignatureInvalid);
+        }
+        inputs
+            .iter()
+            .map(verify_signatures)
+            .collect::<Result<_, _>>()
+            .map(Self)
+    }
+
+    pub(crate) fn verify_proofs(self) -> Result<(), ShieldedBundleVerificationFailure> {
+        self.verify_with(|bundle| bundle.verify_proof(get_verifying_key()).is_ok())
+    }
+
+    fn verify_with(
+        self,
+        verify_proof: impl Fn(&OrchardBundle) -> bool,
+    ) -> Result<(), ShieldedBundleVerificationFailure> {
+        if !self.0.iter().all(verify_proof) {
+            return Err(ProofInvalid);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
 fn verify_bundles_with(
     inputs: &[ShieldedBundleInput<'_>],
     verify_proof: impl Fn(&OrchardBundle) -> bool,
 ) -> Result<(), ShieldedBundleVerificationFailure> {
-    if inputs.is_empty() {
-        return Err(SignatureInvalid);
-    }
-    // Finish this pass before even loading the Halo 2 key. A signature failure in
-    // a later slot must preclude proof work and a proof verdict for any earlier slot.
-    let bundles = inputs
-        .iter()
-        .map(verify_signatures)
-        .collect::<Result<Vec<_>, _>>()?;
-    if !bundles.iter().all(verify_proof) {
-        return Err(ProofInvalid);
-    }
-    Ok(())
+    SignedBundles::verify_signatures(inputs)?.verify_with(verify_proof)
 }
 
 fn verify_signatures(

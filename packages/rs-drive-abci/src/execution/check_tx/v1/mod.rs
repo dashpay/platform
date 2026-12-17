@@ -1,0 +1,299 @@
+use super::{CheckTxInput, CheckTxLevel, CheckTxResult};
+use crate::error::{execution::ExecutionError, Error};
+use crate::execution::types::execution_operation::ValidationOperation;
+use crate::execution::validation::state_transition::authorization::{
+    CheckTxAuthorization, ExecutionInput, SplitAuthorizationOutcome,
+};
+use crate::execution::validation::state_transition::check_tx_verification::split_check_tx_event;
+use crate::execution::validation::state_transition::processor::traits::shielded_proof::{
+    validate_batch_token_pool_nullifiers_unspent, ShieldedProofAdmissionKey,
+    StateTransitionHasShieldedProofValidationV0,
+};
+use crate::execution::validation::state_transition::shielded_common::SignedBundles;
+use crate::platform_types::check_tx_proof_verifier::IdentityProofVerification;
+use crate::platform_types::platform::{Platform, PlatformRef};
+use crate::platform_types::platform_state::PlatformStateV0Methods;
+use crate::rpc::core::CoreRPCLike;
+use dpp::consensus::basic::{decode::SerializedObjectParsingError, UnsupportedFeatureError};
+use dpp::fee::fee_result::FeeResult;
+use dpp::state_transition::split_form::{
+    DecodedStateTransition, SlotDeclaration, SplitStateTransition, SplitStateTransitionV0,
+    ENVELOPE_MARKER,
+};
+use dpp::state_transition::StateTransition;
+use dpp::util::hash::hash_single;
+use dpp::validation::{ConsensusValidationResult, SimpleConsensusValidationResult};
+use dpp::version::PlatformVersion;
+use dpp::ProtocolError;
+
+const PRIORITY_USER_FEE_INCREASE_PER_BYTE_SCALE: u64 = 1_000_000;
+
+impl<C: CoreRPCLike> Platform<C> {
+    pub(super) fn check_tx_v1(
+        &self,
+        input: CheckTxInput<'_>,
+        level: CheckTxLevel,
+        platform: &PlatformRef<C>,
+        platform_version: &PlatformVersion,
+    ) -> Result<ConsensusValidationResult<CheckTxResult>, Error> {
+        let tx = input.transaction();
+        let split = tx.first() == Some(&ENVELOPE_MARKER);
+        let witness = match &input {
+            CheckTxInput::Transaction(_) => &[][..],
+            CheckTxInput::Pair(raw) => raw.witness.as_deref().unwrap_or_default(),
+        };
+        if !split && witness.is_empty() {
+            return self.check_tx_v0(tx, level, platform, platform_version);
+        }
+        let id = hash_single(tx);
+        let result = CheckTxResult {
+            level,
+            fee_result: None,
+            gas_wanted: 0,
+            unique_identifiers: vec![],
+            priority: 0,
+            state_transition_name: None,
+            state_transition_hash: Some(id),
+        };
+        let refuse = |error| {
+            Ok(ConsensusValidationResult::new_with_data_and_errors(
+                result.clone(),
+                vec![error],
+            ))
+        };
+        if !split || witness.is_empty() {
+            return refuse(
+                SerializedObjectParsingError::new("transaction and witness form mismatch".into())
+                    .into(),
+            );
+        }
+        let CheckTxInput::Pair(raw) = input else {
+            return refuse(
+                SerializedObjectParsingError::new("missing split witness".into()).into(),
+            );
+        };
+        let height = platform
+            .state
+            .last_committed_block_height()
+            .saturating_add(1);
+        let inactive = || {
+            UnsupportedFeatureError::new(
+                "split state transition".to_owned(),
+                platform_version.protocol_version,
+            )
+            .into()
+        };
+        if !platform.state.split_form_active_at_height(height)? {
+            return refuse(inactive());
+        }
+        let limit = match self.fetch_consensus_params(None, platform_version)? {
+            Some(params) => {
+                params
+                    .block
+                    .ok_or_else(|| {
+                        ExecutionError::CorruptedCachedState(
+                            "effective consensus parameters have no block group".into(),
+                        )
+                    })?
+                    .max_witness_bytes
+            }
+            None => platform_version.consensus.max_witness_bytes,
+        };
+        // Never look up an admission by id before the decoder has matched the
+        // sidecar to its commitment, even when Tenderdash marks this a recheck.
+        let split = match raw.decode(None, platform_version) {
+            Ok(DecodedStateTransition::Split(SplitStateTransition::V0(split))) => split,
+            Ok(DecodedStateTransition::Legacy(_)) => {
+                return refuse(
+                    SerializedObjectParsingError::new("legacy transaction has a witness".into())
+                        .into(),
+                )
+            }
+            Err(ProtocolError::ConsensusError(error)) => return refuse(*error),
+            Err(error) => {
+                return refuse(SerializedObjectParsingError::new(error.to_string()).into())
+            }
+        };
+        let key = split
+            .transition
+            .shielded_proof_identity_nonce_admission_key();
+        let checked = if limit <= 0 {
+            refuse(inactive())?
+        } else {
+            self.check_split(&split, id, result, platform, platform_version)?
+        };
+        if matches!(level, CheckTxLevel::Recheck) && !checked.is_valid() {
+            if let Some(key) = key {
+                self.check_tx_proof_verifier.release_split(
+                    key.cache_key(),
+                    key.nonce(),
+                    id,
+                    platform_version.protocol_version,
+                );
+            }
+        }
+        Ok(checked)
+    }
+
+    fn check_split(
+        &self,
+        split: &SplitStateTransitionV0,
+        id: [u8; 32],
+        mut result: CheckTxResult,
+        platform: &PlatformRef<C>,
+        platform_version: &PlatformVersion,
+    ) -> Result<ConsensusValidationResult<CheckTxResult>, Error> {
+        let input = match ExecutionInput::from_split_form(split, platform_version) {
+            Ok(input) => input,
+            Err(ProtocolError::ConsensusError(error)) => {
+                return Ok(ConsensusValidationResult::new_with_data_and_errors(
+                    result,
+                    vec![*error],
+                ))
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let st = input.state_transition();
+        result.state_transition_name = Some(st.name().to_string());
+        let version = platform_version.protocol_version;
+        let verifier = &self.check_tx_proof_verifier;
+        let admitted = verifier.admitted_keys(id, version);
+        let auth = CheckTxAuthorization::new(split, admitted, platform_version);
+        let event = split_check_tx_event(platform, &input, &auth, platform_version)?;
+        if !event.is_valid() {
+            return Ok(ConsensusValidationResult::new_with_data_and_errors(
+                result,
+                event.errors,
+            ));
+        }
+        let event = event.into_data()?;
+        let fees = self.validate_fees_of_event(
+            &event.event,
+            platform.state.last_block_info(),
+            None,
+            platform_version,
+        )?;
+        if !fees.is_valid() {
+            return Ok(ConsensusValidationResult::new_with_data_and_errors(
+                result,
+                fees.errors,
+            ));
+        }
+        let estimate = fees.into_data()?;
+        if let StateTransition::Batch(batch) = st {
+            let nullifiers = validate_batch_token_pool_nullifiers_unspent(
+                batch,
+                platform.drive,
+                platform_version,
+            )?;
+            if !nullifiers.is_valid() {
+                return Ok(ConsensusValidationResult::new_with_data_and_errors(
+                    result,
+                    nullifiers.errors,
+                ));
+            }
+        }
+        let (keys, pending) = auth.into_parts();
+        if split
+            .slots
+            .iter()
+            .any(|s| matches!(s, SlotDeclaration::ShieldedBundle { .. }))
+        {
+            if pending.is_none() && admitted.is_none() {
+                return Err(ExecutionError::CorruptedCodeExecution(
+                    "split bundle signatures were not checked",
+                )
+                .into());
+            }
+            let proof = self.check_split_proofs(st, id, pending, platform_version)?;
+            if !proof.is_valid() {
+                return Ok(ConsensusValidationResult::new_with_data_and_errors(
+                    result,
+                    proof.errors,
+                ));
+            }
+        }
+
+        let increase = st.user_fee_increase();
+        let mut reserved = FeeResult::default();
+        ValidationOperation::add_many_to_fee_result(
+            &event.reserved_bounds,
+            &mut reserved,
+            platform_version,
+        )?;
+        reserved.apply_user_fee_increase(increase);
+        result.gas_wanted = estimate
+            .total_base_fee()
+            .saturating_sub(reserved.total_base_fee());
+        result.fee_result = Some(estimate);
+        result.unique_identifiers = st.unique_identifiers();
+        result.priority = ((u64::from(increase) * PRIORITY_USER_FEE_INCREASE_PER_BYTE_SCALE)
+            / (split.transaction_len() as u64).max(1))
+        .min(u64::from(u32::MAX)) as u32;
+        verifier.admit_split(id, keys, version);
+        Ok(ConsensusValidationResult::new_with_data(result))
+    }
+
+    /// Only reached after every signature and every unpaid admission check.
+    /// The replay key comes from the same nonce domain as the legacy attempt.
+    fn check_split_proofs(
+        &self,
+        st: &StateTransition,
+        id: [u8; 32],
+        pending: Option<SignedBundles>,
+        platform_version: &PlatformVersion,
+    ) -> Result<SimpleConsensusValidationResult, Error> {
+        let verifier = &self.check_tx_proof_verifier;
+        let count = st.shielded_proof_action_count();
+        let permit = if let Some(key) = st.shielded_proof_identity_nonce_admission_key() {
+            let committed = match key {
+                ShieldedProofAdmissionKey::Identity { identity_id, .. } => self
+                    .drive
+                    .fetch_identity_nonce(identity_id, true, None, platform_version)?,
+                ShieldedProofAdmissionKey::IdentityContract {
+                    identity_id,
+                    contract_id,
+                    ..
+                } => self.drive.fetch_identity_contract_nonce(
+                    identity_id,
+                    contract_id,
+                    true,
+                    None,
+                    platform_version,
+                )?,
+            };
+            match verifier
+                .try_acquire_identity_nonce(
+                    key.cache_key(),
+                    committed,
+                    key.nonce(),
+                    id,
+                    count,
+                    platform_version.protocol_version,
+                )
+                .map_err(|refusal| Error::Execution(refusal.into()))?
+            {
+                IdentityProofVerification::Cached => {
+                    return Ok(SimpleConsensusValidationResult::new())
+                }
+                IdentityProofVerification::Required(mut permit) => {
+                    permit.bound_split_lifetime();
+                    permit
+                }
+            }
+        } else if pending.is_some() {
+            verifier
+                .try_acquire(count)
+                .ok_or(ExecutionError::CheckTxProofVerificationBusy)?
+        } else {
+            return Ok(SimpleConsensusValidationResult::new());
+        };
+        if let Some(bundles) = pending {
+            if let Err(error) = bundles.verify_proofs() {
+                return Ok(SplitAuthorizationOutcome::InvalidBundle(error).validation_result());
+            }
+        }
+        permit.mark_verified();
+        Ok(SimpleConsensusValidationResult::new())
+    }
+}

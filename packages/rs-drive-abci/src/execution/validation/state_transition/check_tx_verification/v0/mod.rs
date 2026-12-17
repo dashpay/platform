@@ -28,6 +28,7 @@ use crate::execution::check_tx::CheckTxLevel;
 use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
 };
+use crate::execution::validation::state_transition::authorization::TransitionForm;
 use crate::execution::validation::state_transition::batch::choose_first_reservation;
 use crate::execution::validation::state_transition::batch::erase_refund_recipient_reservation;
 use crate::execution::validation::state_transition::batch::permission_reservation;
@@ -96,6 +97,7 @@ fn transform_into_action_for_check_tx<C: CoreRPCLike>(
         // stamped with are the ones that block stamps, whether its state is judged here or not
         StateTransition::Batch(transition) if validate_batch_against_state => transition
             .transform_into_action_validating_against_state_for_check_tx(
+                TransitionForm::Legacy,
                 platform,
                 &next_block_info(platform.state.last_block_info()),
                 signer_identity,
@@ -151,7 +153,7 @@ fn transform_into_action_for_check_tx<C: CoreRPCLike>(
 /// every batch here, and judge here the state of one whose signer relies on a gas sponsor.
 /// Only the height moves: the time, epoch and core height stay the last block's, as the next
 /// block's are not known yet.
-fn next_block_info(last_block_info: &BlockInfo) -> BlockInfo {
+pub(super) fn next_block_info(last_block_info: &BlockInfo) -> BlockInfo {
     BlockInfo {
         height: last_block_info.height.saturating_add(1),
         ..*last_block_info
@@ -167,7 +169,7 @@ fn next_block_info(last_block_info: &BlockInfo) -> BlockInfo {
 /// `insert_unique_public_key_hash_reference_to_identity_operations_v0`. Any collision is returned
 /// as the version-appropriate consensus error so CheckTx never surfaces an internal `DriveError`.
 /// Non-consensus mempool admission helper only.
-fn validate_public_key_hashes_not_in_state_for_check_tx(
+pub(super) fn validate_public_key_hashes_not_in_state_for_check_tx(
     public_keys: &[IdentityPublicKeyInCreation],
     drive: &Drive,
     platform_version: &PlatformVersion,
@@ -269,11 +271,31 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
     proof_verifier: &CheckTxProofVerifier,
     platform_version: &PlatformVersion,
 ) -> Result<ConsensusValidationResult<Option<CheckTxExecutionEvent<'a>>>, Error> {
-    // we need to validate the structure, the fees, and the signature
     let mut state_transition_execution_context =
         StateTransitionExecutionContext::default_for_platform_version(platform_version)?;
     state_transition_execution_context.set_archive_bytes(archive_bytes);
+    legacy_event(
+        platform,
+        state_transition,
+        check_tx_level,
+        proof_verifier,
+        None,
+        state_transition_execution_context,
+        platform_version,
+    )
+}
 
+/// Generation zero supplies the archive byte counts and no signer. A recheck that
+/// loads the signer shares the same fee estimate with the key limits attached.
+pub(super) fn legacy_event<'a, C: CoreRPCLike>(
+    platform: &'a PlatformRef<C>,
+    state_transition: &StateTransition,
+    check_tx_level: CheckTxLevel,
+    proof_verifier: &CheckTxProofVerifier,
+    rechecked_identity: Option<PartialIdentity>,
+    mut state_transition_execution_context: StateTransitionExecutionContext,
+    platform_version: &PlatformVersion,
+) -> Result<ConsensusValidationResult<Option<CheckTxExecutionEvent<'a>>>, Error> {
     // TODO: There is no point to have it here. There is "_" arm implemented.
     #[allow(unreachable_patterns)]
     match check_tx_level {
@@ -836,19 +858,23 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
                 }
             }
             // A transition admitted before an emergency switch was flipped leaves the mempool
-            // once the switch gates it. A recheck verifies no signature and loads no signing
-            // key, so while the switch of a key type refuses the signing key is read for it:
+            // once the switch gates it. Even when key eligibility is not rechecked,
+            // the signing key must be read while a switch gates its type:
             // without that, a transition signed with a key of a gated type would stay in every
             // mempool until a proposer tried it.
             let last_block_time_ms = platform.state.last_block_info().time_ms;
-            let signing_identity = state_transition.emergency_switch_signing_identity_for_recheck(
-                platform.drive,
-                platform.state,
-                last_block_time_ms,
-                platform_version,
-            )?;
+            let switch_identity = if rechecked_identity.is_none() {
+                state_transition.emergency_switch_signing_identity_for_recheck(
+                    platform.drive,
+                    platform.state,
+                    last_block_time_ms,
+                    platform_version,
+                )?
+            } else {
+                None
+            };
             let result = state_transition.validate_emergency_switches(
-                signing_identity.as_ref(),
+                rechecked_identity.as_ref().or(switch_identity.as_ref()),
                 platform.state,
                 last_block_time_ms,
                 platform_version,
@@ -949,7 +975,9 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
                     }
                 }
 
-                let maybe_identity = if state_transition.uses_identity_in_state() {
+                let maybe_identity = if rechecked_identity.is_some() {
+                    rechecked_identity
+                } else if state_transition.uses_identity_in_state() {
                     if let Some(owner_id) = state_transition.owner_id() {
                         platform.drive.fetch_identity_with_balance(
                             owner_id.to_buffer(),
@@ -1042,8 +1070,8 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
                     state_transition,
                     platform,
                     &remaining_address_balances,
-                    // A recheck does not run advanced structure validation, the only consumer
-                    // of what the transformer resolves for the signer, and loads no signer keys.
+                    // Advanced structure validation is the only consumer of what
+                    // this transformer resolves for the signer. Recheck skips it.
                     None,
                     ValidationMode::RecheckTx,
                     relies_on_gas_sponsor_to_pay,
@@ -1169,7 +1197,7 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
 /// Mempool admission only, at every protocol version: a block validates the state and bills
 /// what it reads. No erase exists before protocol version 15, no lookup before 14 and no
 /// permissions before 16, so their reservations add nothing there.
-fn reserve_unvalidated_state_work<C>(
+pub(super) fn reserve_unvalidated_state_work<C>(
     action: &StateTransitionAction,
     platform: &PlatformRef<C>,
     platform_version: &PlatformVersion,

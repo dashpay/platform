@@ -10,6 +10,8 @@ use super::token_shielded_pool_tests::{
     pool_balance, process, spend_keys, spendable_note,
 };
 use super::*;
+use crate::execution::check_tx::CheckTxLevel::{FirstTimeCheck, Recheck};
+use crate::execution::validation::state_transition::authorization::split_authorization_tests::check_tx::{check, unpaid};
 use crate::execution::validation::state_transition::authorization::{
     split_authorization_tests::{apply, apply_checked, archive_pair, assert_unpaid, decode, sign},
     tests::WitnessOmitted,
@@ -233,6 +235,37 @@ fn pool(group: bool) -> ([Platform; 2], Wallet, Wallet, Identifier, Identifier) 
         (a, b, id, contract.id())
     });
     (platforms, a, b, id, contract)
+}
+
+#[tokio::test]
+async fn should_check_tx_bundle_signatures_before_reserving_the_contract_nonce() {
+    let ([platform, _], owner, _, id, contract) = pool(false);
+    let raw = owner.shield(id, contract, 10_000, 2).await;
+    let before = nonce(&platform, owner.id, contract);
+    for binding in [true, false] {
+        let mut st = decode(&raw).transition;
+        let TokenTransition::Shield(TokenShieldTransition::V0(t)) = token(&mut st) else {
+            panic!("expected a token shield")
+        };
+        if binding {
+            t.binding_signature[0] ^= 1;
+        } else {
+            t.actions[0].spend_auth_sig[0] ^= 1;
+        }
+        let copy = RawStateTransition::split(&st, None, VERSION).unwrap();
+        assert_eq!(decode(&copy).signed_part, decode(&raw).signed_part);
+        assert_ne!(copy.id(), raw.id());
+        let response = check(&platform, &copy, FirstTimeCheck, VERSION);
+        assert_eq!(response.code, 40902);
+        unpaid(response);
+    }
+    assert_eq!(check(&platform, &raw, FirstTimeCheck, VERSION).code, 0);
+    let _capacity = platform
+        .check_tx_proof_verifier
+        .try_acquire(usize::MAX)
+        .unwrap();
+    assert_eq!(check(&platform, &raw, Recheck, VERSION).code, 0);
+    assert_eq!(nonce(&platform, owner.id, contract), before);
 }
 
 #[tokio::test]

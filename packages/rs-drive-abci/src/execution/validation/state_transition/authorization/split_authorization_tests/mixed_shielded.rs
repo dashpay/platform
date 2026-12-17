@@ -2,6 +2,8 @@ mod archive_settlement;
 
 use super::addresses::script_input;
 use super::*;
+use super::check_tx::{check, unpaid};
+use crate::execution::check_tx::CheckTxLevel::{FirstTimeCheck, Recheck};
 use crate::execution::types::execution_operation::ValidationOperation;
 use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
@@ -437,6 +439,61 @@ fn assert_bad_signature(p: &Platform, split: &SplitStateTransitionV0) {
 }
 
 #[test]
+fn should_check_tx_an_asset_lock_shield_and_refuse_a_bad_proof_without_consuming_the_lock() {
+    let p = platform();
+    let (proof, key) = asset_lock(912);
+    let raw = build_split_shield_from_asset_lock_transition(
+        &test_orchard_recipient(),
+        dash_to_credits!(0.9),
+        proof,
+        &key.try_into().unwrap(),
+        &TestOrchardProver,
+        [0; 36],
+        None,
+        Some(create_output_address_for(91, VERSION)),
+        0,
+        VERSION,
+    )
+    .unwrap();
+    let bad = sign_lock(signed_bad_proof(decode(&raw).transition), 912);
+    let bad = RawStateTransition::split(&bad, None, VERSION).unwrap();
+    let response = check(&p, &bad, FirstTimeCheck, VERSION);
+    assert_eq!(response.code, 40902);
+    unpaid(response);
+    assert_eq!(check(&p, &raw, FirstTimeCheck, VERSION).code, 0);
+    let _capacity = p.check_tx_proof_verifier.try_acquire(usize::MAX).unwrap();
+    assert_eq!(check(&p, &raw, Recheck, VERSION).code, 0);
+}
+
+#[tokio::test]
+async fn should_check_tx_an_address_shield_and_refuse_a_mismatched_signature() {
+    let mut p = platform();
+    let addresses = Addresses::funded(&mut p);
+    let address = addresses.p2pkh;
+    let raw = build_split_shield_transition(
+        &test_orchard_recipient(),
+        dash_to_credits!(0.01),
+        BTreeMap::from([(address, (1, dash_to_credits!(0.1)))]),
+        &BTreeMap::from([(address, AddressInput::P2pkh(()))]),
+        vec![AddressFundsFeeStrategyStep::DeductFromInput(0)].into(),
+        &addresses.signer,
+        0,
+        &TestOrchardProver,
+        [0; 36],
+        None,
+        VERSION,
+    )
+    .await
+    .unwrap();
+    let bad = with_tampered_witness(decode(&raw).transition);
+    let bad = RawStateTransition::split(&bad, None, VERSION).unwrap();
+    unpaid(check(&p, &bad, FirstTimeCheck, VERSION));
+    assert_eq!(check(&p, &raw, FirstTimeCheck, VERSION).code, 0);
+    let _capacity = p.check_tx_proof_verifier.try_acquire(usize::MAX).unwrap();
+    assert_eq!(check(&p, &raw, Recheck, VERSION).code, 0);
+}
+
+#[test]
 fn should_commit_shield_from_asset_lock_with_the_signed_part_tag_and_transaction_hash_fee() {
     let amount = dash_to_credits!(0.9);
     for surplus in [None, Some(create_output_address_for(91, VERSION))] {
@@ -661,6 +718,40 @@ fn check_identity_binding(complete: &SplitStateTransitionV0, key: &IdentityPubli
     assert!(refused(|st| st.anchor[0] ^= 1));
     assert!(refused(|st| st.actions[0].cmx[0] ^= 1));
     assert!(refused(|st| st.identity_id = Identifier::new([7; 32])));
+}
+
+#[tokio::test]
+async fn should_check_tx_refuse_a_signed_bad_proof_without_charging_the_owner() {
+    let mut p = platform();
+    let owner = sender(&mut p, 919, dash_to_credits!(5.0));
+    let (complete, _) = identity_pair(&owner, dash_to_credits!(0.01), 0).await;
+    let bad = sign(
+        signed_bad_proof(complete.transition),
+        &owner.signer,
+        &owner.transfer_key,
+    )
+    .await;
+    let raw =
+        RawStateTransition::split(&bad, Some(owner.transfer_key.key_type()), VERSION).unwrap();
+    let result = check(&p, &raw, FirstTimeCheck, VERSION);
+    assert_eq!(result.code, 40902);
+    unpaid(result);
+    assert!(p
+        .check_tx_proof_verifier
+        .admitted_keys(raw.id(), VERSION.protocol_version)
+        .is_none());
+    assert!(p
+        .check_tx_proof_verifier
+        .try_acquire_identity_nonce(
+            owner.identity.id().to_buffer(),
+            None,
+            1,
+            raw.id(),
+            1,
+            VERSION.protocol_version,
+        )
+        .is_err());
+    assert_eq!(nonce(&p, owner.identity.id()), 0);
 }
 
 #[tokio::test]

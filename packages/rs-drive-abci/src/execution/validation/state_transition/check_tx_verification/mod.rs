@@ -1,4 +1,7 @@
+mod split;
 pub(crate) mod v0;
+mod v1;
+pub(in crate::execution) use split::split_check_tx_event;
 
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
@@ -62,9 +65,17 @@ pub(in crate::execution) fn state_transition_to_execution_event_for_check_tx<'a,
             proof_verifier,
             platform_version,
         ),
+        1 => v1::legacy_event(
+            platform,
+            state_transition,
+            archive_bytes,
+            check_tx_level,
+            proof_verifier,
+            platform_version,
+        ),
         version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
             method: "state_transition_to_execution_event_for_check_tx".to_string(),
-            known_versions: vec![0],
+            known_versions: vec![0, 1],
             received: version,
         })),
     }

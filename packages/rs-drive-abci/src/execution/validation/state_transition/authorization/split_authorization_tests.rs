@@ -1,4 +1,5 @@
 mod addresses;
+pub(in crate::execution::validation::state_transition) mod check_tx;
 mod mixed_shielded;
 
 use super::batch_shielded_bundle::{batch_bundles, batch_bundles_mut};
