@@ -211,6 +211,10 @@ impl Input {
     }
 }
 
+fn missing_attempt() -> BatchError {
+    Error::InvalidRequest("Missing signed batch attempt".into()).into()
+}
+
 type Reply<T> = oneshot::Sender<Result<T, BatchError>>;
 
 enum Command {
@@ -312,7 +316,7 @@ impl WasmSdk {
             };
             drop(contracts);
             let Some(attempt) = intent.attempts().last() else {
-                let _ = ready.send(Err(WasmSdkError::generic("Missing signed attempt").into()));
+                let _ = ready.send(Err(BatchErrorWasm::from(missing_attempt()).into()));
                 return;
             };
             if ready
@@ -327,8 +331,11 @@ impl WasmSdk {
                         let _ = reply.send(intent.submit(&signer, None, None).await);
                     }
                     Command::Wait(reply) => {
-                        let _ =
-                            reply.send(intent.wait_for_attempt(intent.attempts().len() - 1).await);
+                        let result = match intent.attempts().len().checked_sub(1) {
+                            Some(index) => intent.wait_for_attempt(index).await,
+                            None => Err(missing_attempt()),
+                        };
+                        let _ = reply.send(result);
                     }
                     Command::Resolve(reply) => {
                         let _ = reply.send(intent.resolve_by_hash().await);
@@ -349,6 +356,9 @@ impl WasmSdk {
         })
     }
 }
+
+#[cfg(all(test, target_arch = "wasm32", feature = "dashpay-contract"))]
+mod document_tests;
 
 #[cfg(test)]
 mod tests {

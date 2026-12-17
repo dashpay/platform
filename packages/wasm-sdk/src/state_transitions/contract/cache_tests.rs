@@ -2,7 +2,6 @@ use super::*;
 use crate::context_provider::WasmTrustedContext;
 use crate::contract_store::Slot;
 use crate::error::WasmSdkErrorKind;
-use crate::state_transitions::broadcast_tests::batch_wait_fixture;
 use dapi_grpc::platform::v0::{
     get_data_contract_response, get_identity_contract_nonce_response,
     wait_for_state_transition_result_response, BroadcastStateTransitionRequest,
@@ -469,13 +468,13 @@ async fn fixture_with_document(
         &write_request,
         BroadcastStateTransitionResponse {},
     );
-    let (write_wait, write_response) = batch_wait_fixture(
-        document_transition
+    dump(
+        directory.path(),
+        &document_transition
             .wait_for_state_transition_result_request()
             .expect("write wait"),
         write_response,
     );
-    dump(directory.path(), &write_wait, write_response);
 
     let mut nonces = vec![(Identifier::from(OWNER_ID), owner_nonce)];
     if let Some(response) = writer_nonce {

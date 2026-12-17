@@ -14,7 +14,7 @@ use dash_sdk::dpp::state_transition::contract_user_moderation_transition::access
 use dash_sdk::dpp::state_transition::contract_user_moderation_transition::ContractUserModerationAction;
 use dash_sdk::dpp::state_transition::StateTransition;
 use dash_sdk::platform::transition::broadcast::{
-    require_execution_proved, BroadcastStateTransition, WaitForOutcome,
+    guard_strict_wait, require_execution_proved, BroadcastStateTransition, WaitForOutcome,
 };
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::transition::waitable::wait_for_result_v1;
@@ -25,16 +25,6 @@ use wasm_dpp2::state_transitions::proof_result::{
     convert_proof_result, StateTransitionProofResultTypeJs,
 };
 use wasm_dpp2::StateTransitionWasm;
-
-fn guard_strict_wait(st: &StateTransition) -> Result<(), WasmSdkError> {
-    if Drive::state_transition_may_have_merged_proof(st) {
-        return Err(dash_sdk::Error::ExecutionNotProved(
-            "A batch proves affected state only. Use the batch wait.".into(),
-        )
-        .into());
-    }
-    Ok(())
-}
 
 fn referenced_contract_ids(state_transition: &StateTransition) -> BTreeSet<Identifier> {
     match state_transition {
@@ -176,7 +166,7 @@ impl WasmSdk {
     pub fn guard_strict_wait(
         #[wasm_bindgen(js_name = stateTransition)] transition: &StateTransitionWasm,
     ) -> Result<(), WasmSdkError> {
-        guard_strict_wait(&transition.into())
+        guard_strict_wait(&transition.into()).map_err(WasmSdkError::from)
     }
 
     /// Broadcasts a state transition to the network.
@@ -495,17 +485,20 @@ mod tests {
             ],
             ..Default::default()
         }));
+        let expected = WasmSdkError::from(guard_strict_wait(&transition).unwrap_err());
         let st = StateTransitionWasm::from(transition);
+        let preflight = WasmSdk::guard_strict_wait(&st).unwrap_err();
+        assert_eq!(preflight.message(), expected.message());
+        assert_eq!(preflight.kind(), WasmSdkErrorKind::ExecutionNotProved);
         // The mock has no transport expectations, so any call would fail the test.
         let sdk = WasmSdk::new_for_testing(Sdk::new_mock(), None);
         for result in [
             sdk.broadcast_and_wait(&st, None).await,
             sdk.wait_for_response(&st, None).await,
         ] {
-            assert_eq!(
-                result.err().expect("strict wait").kind(),
-                WasmSdkErrorKind::ExecutionNotProved
-            );
+            let error = result.err().expect("strict wait");
+            assert_eq!(error.kind(), WasmSdkErrorKind::ExecutionNotProved);
+            assert_eq!(error.message(), expected.message());
         }
     }
 

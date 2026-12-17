@@ -225,7 +225,9 @@ impl BatchRefusalWasm {
     pub fn proved_included_paid(&self) -> bool {
         match self.0.as_ref() {
             BatchError::Refused(refusal) => refusal.proved_included_paid(),
-            BatchError::MissingDetail { receipt, .. } => receipt.is_some_and(|r| r.code != 0),
+            BatchError::MissingDetail { receipt, .. } => {
+                receipt.is_some_and(|r| r.proved_included_paid())
+            }
             _ => false,
         }
     }
@@ -390,6 +392,21 @@ mod tests {
             };
             BatchErrorWasm::from(wait.into_batch_result().unwrap_err())
         };
+        for (evidence, paid) in [
+            (None, false),
+            (Some(receipt(0)), false),
+            (Some(receipt(9)), true),
+        ] {
+            for cause in [None, Some(BatchDocumentEraseError::new(1).into())] {
+                assert_eq!(
+                    refusal(cause, evidence)
+                        .refusal()
+                        .unwrap()
+                        .proved_included_paid(),
+                    paid
+                );
+            }
+        }
         let missing = refusal(None, Some(receipt(9))).refusal().unwrap();
         assert!(missing.proved_included_paid());
         assert_eq!(missing.node_code(), Some(10));

@@ -34,14 +34,15 @@ pub struct VerifyStateTransitionWasExecutedWithProofResult {
 
 #[wasm_bindgen]
 impl VerifyStateTransitionWasExecutedWithProofResult {
-    #[wasm_bindgen(getter)]
+    /// The computed GroveDB root. This verifier does not authenticate a quorum signature.
+    #[wasm_bindgen(getter = rootHash)]
     pub fn root_hash(&self) -> Uint8Array {
         self.root_hash.to_uint8array()
     }
 
-    /// The computed GroveDB root. This verifier does not authenticate a quorum signature.
-    #[wasm_bindgen(getter = rootHash)]
-    pub fn computed_root(&self) -> Uint8Array {
+    /// Preserve the original snake_case property for existing callers.
+    #[wasm_bindgen(getter = root_hash)]
+    pub fn legacy_root_hash(&self) -> Uint8Array {
         self.root_hash()
     }
 

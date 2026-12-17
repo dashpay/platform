@@ -302,6 +302,17 @@ pub struct CellStateWasm {
     pub bytes: Option<Vec<u8>>,
 }
 
+impl CellStateWasm {
+    fn unmodeled(state: &CellState) -> Self {
+        let bytes = serde_json::to_vec(state).unwrap_or_else(|_| format!("{state:?}").into_bytes());
+        Self {
+            kind: "other",
+            bytes: Some(bytes),
+            ..Default::default()
+        }
+    }
+}
+
 impl From<CellState> for CellStateWasm {
     fn from(state: CellState) -> Self {
         match state {
@@ -328,10 +339,7 @@ impl From<CellState> for CellStateWasm {
                 bytes: Some(bytes),
                 ..Default::default()
             },
-            _ => Self {
-                kind: "other",
-                ..Default::default()
-            },
+            other => Self::unmodeled(&other),
         }
     }
 }
@@ -442,6 +450,22 @@ impl StateValueWasm {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn should_preserve_unmodeled_cell_payloads() {
+        let raw = CellStateWasm::from(CellState::Other(vec![0, 255, 42]));
+        assert_eq!(raw.kind(), "other");
+        assert_eq!(raw.bytes.as_deref(), Some(&[0, 255, 42][..]));
+
+        // Exercise the fallback with a serializable state that carries a payload.
+        let state = CellState::Commitment {
+            stored: [7; 32],
+            matches_item: true,
+        };
+        let fallback = CellStateWasm::unmodeled(&state);
+        assert_eq!(fallback.kind(), "other");
+        assert_eq!(fallback.bytes.unwrap(), serde_json::to_vec(&state).unwrap());
+    }
 
     #[test]
     fn should_deliver_a_kind_the_sdk_does_not_model_as_other() {
