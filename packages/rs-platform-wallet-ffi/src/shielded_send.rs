@@ -441,7 +441,7 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_plan_withdrawal(
     check_ptr!(wallet_id_bytes);
     check_ptr!(to_core_address_cstr);
 
-    let _address = match CStr::from_ptr(to_core_address_cstr).to_str() {
+    let address = match CStr::from_ptr(to_core_address_cstr).to_str() {
         Ok(address) => address.to_owned(),
         Err(e) => {
             return PlatformWalletFFIResult::err(
@@ -470,11 +470,12 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_plan_withdrawal(
         };
         let result = block_on_worker(async move {
             wallet
-                .shielded_plan_spend(
+                .shielded_plan_withdrawal(
                     &coordinator,
                     account,
-                    ShieldedSpendKind::Withdrawal { core_fee_per_byte },
+                    &address,
                     amount,
+                    core_fee_per_byte,
                 )
                 .await
         });

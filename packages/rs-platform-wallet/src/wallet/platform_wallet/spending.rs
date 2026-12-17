@@ -64,6 +64,59 @@ impl PlatformWallet {
             .map_err(PlatformWalletError::before_dispatch)
     }
 
+    /// Plan a withdrawal to a Core address after validating that the address
+    /// can be used by this wallet. The withdrawal planner's selection is
+    /// otherwise the same as [`Self::shielded_plan_spend`]. Keeping address
+    /// parsing here makes the preview and the eventual withdrawal share the
+    /// wallet's network boundary instead of allowing the FFI wrapper to
+    /// silently discard the destination.
+    pub async fn shielded_plan_withdrawal(
+        &self,
+        coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
+        account: u32,
+        to_core_address: &str,
+        amount: super::super::shielded::note_selection::ShieldedSpendAmount,
+        core_fee_per_byte: u32,
+    ) -> WalletResult<super::super::shielded::note_selection::ShieldedSpendPlan> {
+        let bound = self
+            .shielded()
+            .keys
+            .read()
+            .await
+            .as_ref()
+            .is_some_and(|keys| keys.contains_key(&account));
+        if !bound {
+            return Err(PlatformWalletError::ShieldedKeyDerivation(format!(
+                "shielded account {account} not bound"
+            )));
+        }
+        let address = to_core_address
+            .parse::<dashcore::Address<dashcore::address::NetworkUnchecked>>()
+            .map_err(|e| {
+                PlatformWalletError::ShieldedBuildError(format!("invalid core address: {e}"))
+            })?
+            .require_network(self.sdk().network)
+            .map_err(|e| {
+                PlatformWalletError::ShieldedBuildError(format!(
+                    "core address network mismatch: {e}"
+                ))
+            })?;
+        let script =
+            dpp::identity::core_script::CoreScript::from_bytes(address.script_pubkey().to_bytes());
+        let sdk = self.sdk_arc();
+        super::super::shielded::operations::plan_withdrawal(
+            &sdk,
+            coordinator.store(),
+            self.wallet_id(),
+            account,
+            &script,
+            amount,
+            core_fee_per_byte,
+        )
+        .await
+        .map_err(PlatformWalletError::before_dispatch)
+    }
+
     async fn shielded_plan_spend_inner(
         &self,
         coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,

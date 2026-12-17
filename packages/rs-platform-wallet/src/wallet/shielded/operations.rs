@@ -3046,6 +3046,27 @@ pub async fn plan_spend<S: ShieldedStore>(
     super::note_selection::plan_spend(&unspent, kind, amount, version)
 }
 
+/// Plan a withdrawal using the destination script that will be submitted.
+pub async fn plan_withdrawal<S: ShieldedStore>(
+    sdk: &Arc<dash_sdk::Sdk>,
+    store: &Arc<RwLock<S>>,
+    wallet_id: WalletId,
+    account: u32,
+    script: &CoreScript,
+    amount: ShieldedSpendAmount,
+    core_fee_per_byte: u32,
+) -> WalletResult<ShieldedSpendPlan> {
+    let version = sdk.version();
+    ensure_plan_version_matches_network(sdk, version)?;
+    let unspent = store
+        .read()
+        .await
+        .get_unspent_notes(SubwalletId::new(wallet_id, account))
+        .map_err(PlatformWalletError::shielded_store)?;
+    ensure_plan_version_matches_network(sdk, version)?;
+    super::note_selection::plan_withdrawal(&unspent, script, amount, core_fee_per_byte, version)
+}
+
 fn payment_address_to_orchard(addr: &PaymentAddress) -> WalletResult<OrchardAddress> {
     let raw = addr.to_raw_address_bytes();
     OrchardAddress::from_raw_bytes(&raw).map_err(|_| {

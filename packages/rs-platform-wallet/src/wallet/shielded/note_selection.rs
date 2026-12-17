@@ -9,8 +9,10 @@ use dpp::consensus::basic::BasicError;
 use dpp::consensus::ConsensusError;
 use dpp::data_contract::associated_token::token_perpetual_distribution::distribution_function::MAX_DISTRIBUTION_PARAM;
 use dpp::fee::Credits;
+use dpp::identity::core_script::CoreScript;
 use dpp::prelude::Identifier;
 use dpp::serialization::PlatformSerializable;
+use dpp::shielded::builder::pricing::{PoolSpend, SpendAmount};
 use dpp::shielded::{
     compute_minimum_shielded_fee, compute_private_document_create_from_shielded_pool_fee,
     compute_shielded_identity_create_fee, compute_shielded_identity_top_up_fee,
@@ -20,6 +22,7 @@ use dpp::shielded::{
     compute_token_unshield_with_shielded_fee_fee, is_allowed_identity_create_denomination,
     max_shielded_actions_per_transition, SerializedAction,
 };
+use dpp::state_transition::split_form::StateTransitionForm;
 use dpp::state_transition::state_transitions::shielded::common_validation::ENCRYPTED_NOTE_SIZE;
 use dpp::state_transition::token_purchase_from_shielded_pool_transition::v0::TokenPurchaseFromShieldedPoolTransitionV0;
 use dpp::state_transition::token_purchase_from_shielded_pool_transition::TokenPurchaseFromShieldedPoolTransition;
@@ -30,6 +33,7 @@ use dpp::state_transition::token_unshield_with_shielded_fee_transition::v0::Toke
 use dpp::state_transition::token_unshield_with_shielded_fee_transition::TokenUnshieldWithShieldedFeeTransition;
 use dpp::state_transition::{validate_state_transition_size, StateTransition, StateTransitionType};
 use dpp::version::PlatformVersion;
+use dpp::withdrawal::Pooling;
 use dpp::withdrawal::{max_withdrawal_amount_with_core_fee, preflight_shielded_withdrawal};
 use dpp::ProtocolError;
 use grovedb_commitment_tree::Proof;
@@ -780,6 +784,160 @@ pub fn plan_spend(
         selected.iter().map(|n| n.nullifier).collect(),
         platform_version,
     ))
+}
+
+/// Plan a withdrawal using the exact Core destination script that the
+/// withdrawal builder will encode. Protocol versions with archive pricing
+/// include the script's encoded width in the quoted fee.
+pub fn plan_withdrawal(
+    unspent: &[ShieldedNote],
+    script: &CoreScript,
+    amount: ShieldedSpendAmount,
+    core_fee_per_byte: u32,
+    platform_version: &PlatformVersion,
+) -> WalletResult<ShieldedSpendPlan> {
+    let kind = ShieldedSpendKind::Withdrawal { core_fee_per_byte };
+    ensure_spend_kind_active(kind, platform_version)?;
+    let amount = match amount {
+        ShieldedSpendAmount::Exact(amount) => amount,
+        ShieldedSpendAmount::Sweep => {
+            let sweep =
+                sweep_withdrawal_amount(unspent, script, core_fee_per_byte, platform_version)?;
+            sweep.min(
+                max_withdrawal_amount_with_core_fee(core_fee_per_byte, platform_version)
+                    .map_err(PlatformWalletError::shielded_build)?,
+            )
+        }
+    };
+    ensure_positive_amount(amount)?;
+    let recipient_amount =
+        ensure_withdrawal_amount_in_range(amount, core_fee_per_byte, platform_version)?;
+    let (selected, total_input, fee) = select_withdrawal_notes_with_fee(
+        unspent,
+        amount,
+        script,
+        core_fee_per_byte,
+        platform_version,
+    )?;
+    Ok(ShieldedSpendPlan::new(
+        kind,
+        amount,
+        recipient_amount,
+        fee,
+        total_input,
+        selected.iter().map(|n| n.nullifier).collect(),
+        platform_version,
+    ))
+}
+
+fn withdrawal_fee(
+    actions: usize,
+    amount: Credits,
+    script: &CoreScript,
+    core_fee_per_byte: u32,
+    platform_version: &PlatformVersion,
+) -> WalletResult<Credits> {
+    let flat = compute_shielded_withdrawal_fee(actions, platform_version)
+        .map_err(PlatformWalletError::shielded_build)?;
+    if platform_version.dpp.methods.archive_fee.is_none() {
+        return Ok(flat);
+    }
+    PoolSpend::Withdrawal {
+        script,
+        rate: core_fee_per_byte,
+        pooling: Pooling::Never,
+    }
+    .quote(
+        actions,
+        flat,
+        SpendAmount::Gross(amount),
+        StateTransitionForm::Legacy,
+        platform_version,
+    )
+    .map(|quote| quote.fee)
+    .map_err(PlatformWalletError::shielded_build)
+}
+
+fn sweep_withdrawal_amount(
+    unspent: &[ShieldedNote],
+    script: &CoreScript,
+    core_fee_per_byte: u32,
+    platform_version: &PlatformVersion,
+) -> WalletResult<Credits> {
+    let sorted = spendable_largest_first(unspent)?;
+    let max_notes = max_notes_per_transition(platform_version);
+    let mut total: Credits = 0;
+    let mut best = None;
+    for (index, note) in sorted.iter().take(max_notes).enumerate() {
+        total = total.checked_add(note.value).ok_or_else(|| {
+            PlatformWalletError::ShieldedBuildError(
+                "shielded note values sum overflows u64".to_string(),
+            )
+        })?;
+        let actions = (index + 1).max(SPEND_MIN_ACTIONS);
+        let fee = withdrawal_fee(actions, total, script, core_fee_per_byte, platform_version)?;
+        if let Some(sent) = total.checked_sub(fee).filter(|sent| *sent > 0) {
+            if best.is_none_or(|current| sent > current) {
+                best = Some(sent);
+            }
+        }
+    }
+    match best {
+        Some(amount) => Ok(amount),
+        None => {
+            let fee = withdrawal_fee(
+                SPEND_MIN_ACTIONS,
+                1,
+                script,
+                core_fee_per_byte,
+                platform_version,
+            )?;
+            Err(PlatformWalletError::ShieldedInsufficientBalance {
+                available: total,
+                required: fee.saturating_add(1),
+            })
+        }
+    }
+}
+
+fn select_withdrawal_notes_with_fee<'a>(
+    unspent: &'a [ShieldedNote],
+    amount: Credits,
+    script: &CoreScript,
+    core_fee_per_byte: u32,
+    platform_version: &PlatformVersion,
+) -> WalletResult<(Vec<&'a ShieldedNote>, Credits, Credits)> {
+    let sorted = spendable_largest_first(unspent)?;
+    let max_notes = max_notes_per_transition(platform_version);
+    let mut total: Credits = 0;
+    let mut required = amount;
+    for (index, note) in sorted.iter().enumerate() {
+        total = total.checked_add(note.value).ok_or_else(|| {
+            PlatformWalletError::ShieldedBuildError(
+                "selected shielded note values sum overflows u64".to_string(),
+            )
+        })?;
+        let actions = (index + 1).max(SPEND_MIN_ACTIONS);
+        let fee = withdrawal_fee(actions, amount, script, core_fee_per_byte, platform_version)?;
+        required = amount.checked_add(fee).ok_or_else(|| {
+            PlatformWalletError::ShieldedBuildError("amount + fee overflows u64".to_string())
+        })?;
+        if total >= required {
+            if actions > max_notes {
+                return Err(PlatformWalletError::ShieldedSpendTooManyNotes {
+                    needed: actions,
+                    max: max_notes,
+                });
+            }
+            let mut selected = sorted;
+            selected.truncate(index + 1);
+            return Ok((selected, total, fee));
+        }
+    }
+    Err(PlatformWalletError::ShieldedInsufficientBalance {
+        available: total,
+        required,
+    })
 }
 
 pub(crate) fn ensure_plan_holds(
