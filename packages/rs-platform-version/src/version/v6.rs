@@ -66,6 +66,7 @@ pub const PLATFORM_V6: PlatformVersion = PlatformVersion {
         max_witness_bytes: 0,
         witness_retention: 0,
         tenderdash_consensus_version: 1,
+        block: None,
         evidence: None,
     },
 };

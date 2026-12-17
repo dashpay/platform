@@ -1256,6 +1256,7 @@ pub const PLATFORM_V15: PlatformVersion = PlatformVersion {
         max_witness_bytes: 0,
         witness_retention: 0,
         tenderdash_consensus_version: 2, // changed: Tenderdash proposer liveness and round skipping (note 44)
+        block: None,
         evidence: Some(ConsensusEvidenceParams {
             max_bytes: 0,
             max_age_num_blocks: 100_000,

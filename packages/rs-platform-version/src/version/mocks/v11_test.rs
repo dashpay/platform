@@ -12,7 +12,6 @@ pub const TEST_PROTOCOL_VERSION_11: u32 = (1 << TEST_PROTOCOL_VERSION_SHIFT_BYTE
 pub const TEST_PLATFORM_V11: PlatformVersion = PlatformVersion {
     protocol_version: TEST_PROTOCOL_VERSION_11,
     fee_version: FEE_VERSION5,
-    consensus: TEST_PLATFORM_V7.consensus,
     dpp: DPPVersion {
         methods: DPPMethodVersions {
             archive_fee: Some(0),
@@ -20,5 +19,5 @@ pub const TEST_PLATFORM_V11: PlatformVersion = PlatformVersion {
         },
         ..TEST_PLATFORM_V8.dpp
     },
-    ..TEST_PLATFORM_V8
+    ..TEST_PLATFORM_V7
 };

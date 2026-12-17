@@ -2,7 +2,6 @@ use crate::abci::app::{BlockExecutionApplication, PlatformApplication, Transacti
 use crate::abci::AbciError;
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
-use crate::execution::engine::consensus_params_update::consensus_params_update;
 use crate::execution::types::block_execution_context::v0::{
     BlockExecutionContextV0Getters, BlockExecutionContextV0MutableGetters, ProposerResults,
 };
@@ -394,10 +393,15 @@ where
         state_transitions_result: state_transition_results,
         validator_set_update,
         platform_version,
-        block_execution_context,
+        mut block_execution_context,
     } = run_result.into_data().map_err(Error::Protocol)?;
 
-    let epoch_info = *block_execution_context.epoch_info();
+    let consensus_param_updates = app.platform().consensus_params_update(
+        starting_platform_version,
+        &mut block_execution_context,
+        transaction,
+        platform_version,
+    )?;
 
     app.block_execution_context()
         .write()
@@ -461,12 +465,7 @@ where
         tx_results,
         status: proto::response_process_proposal::ProposalStatus::Accept.into(),
         validator_set_update,
-        consensus_param_updates: consensus_params_update(
-            app.platform().config.network,
-            starting_platform_version,
-            platform_version,
-            &epoch_info,
-        )?,
+        consensus_param_updates,
         events: Vec::new(),
     };
 

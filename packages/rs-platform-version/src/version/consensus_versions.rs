@@ -3,6 +3,8 @@ use versioned_feature_core::FeatureVersion;
 #[derive(Clone, Debug, Default)]
 pub struct ConsensusVersions {
     pub tenderdash_consensus_version: FeatureVersion,
+    /// Block policy override. Witness limits are taken from the effective chain parameters.
+    pub block: Option<ConsensusBlockParams>,
     /// Full evidence override; `None` leaves the chain's evidence parameters unchanged.
     pub evidence: Option<ConsensusEvidenceParams>,
     /// Activates segregated witnesses and the full consensus parameter commitment together.
@@ -11,6 +13,15 @@ pub struct ConsensusVersions {
     pub max_witness_bytes: i64,
     /// Default number of recent blocks whose witnesses a node retains.
     pub witness_retention: i64,
+}
+
+/// Block size and gas limits installed together with the chain's witness limits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConsensusBlockParams {
+    /// Maximum serialized block size in bytes.
+    pub max_bytes: i64,
+    /// Maximum gas per block, with -1 meaning unlimited.
+    pub max_gas: i64,
 }
 
 /// Evidence limits installed together because Tenderdash replaces the full evidence message.
