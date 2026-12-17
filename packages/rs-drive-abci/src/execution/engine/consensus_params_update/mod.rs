@@ -1,16 +1,62 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::engine::consensus_params_update::v0::consensus_params_update_v0;
+use crate::execution::types::block_execution_context::v0::BlockExecutionContextV0Getters;
+use crate::execution::types::block_execution_context::BlockExecutionContext;
 use crate::platform_types::epoch_info::EpochInfo;
+use crate::platform_types::platform::Platform;
 use dpp::dashcore::Network;
 use dpp::version::PlatformVersion;
+use drive::grovedb::Transaction;
 use tenderdash_abci::proto::types::ConsensusParams;
 
 mod v0;
 mod v1;
 mod v2;
+mod v3;
 
-pub(crate) fn consensus_params_update(
+pub(crate) use v3::activation_consensus_params;
+
+impl<C> Platform<C> {
+    /// Determine the wire update and stage its effective snapshot on this proposal.
+    ///
+    /// # Parameters
+    /// The starting version belongs to the committed state. The proposal context,
+    /// transaction and selected version belong to the block being executed.
+    ///
+    /// # Returns
+    /// The partial or complete update for Tenderdash, or no change.
+    pub(crate) fn consensus_params_update(
+        &self,
+        original_platform_version: &PlatformVersion,
+        context: &mut BlockExecutionContext,
+        transaction: &Transaction,
+        platform_version: &PlatformVersion,
+    ) -> Result<Option<ConsensusParams>, Error> {
+        match platform_version
+            .drive_abci
+            .methods
+            .engine
+            .consensus_params_update
+        {
+            3 => self.consensus_params_update_v3(
+                original_platform_version,
+                context,
+                transaction,
+                platform_version,
+            ),
+            _ => legacy_consensus_params_update(
+                self.config.network,
+                original_platform_version,
+                platform_version,
+                context.epoch_info(),
+            ),
+        }
+    }
+}
+
+/// The legacy genesis and proposal paths use only the epoch and the version tables.
+pub(crate) fn legacy_consensus_params_update(
     network: Network,
     original_platform_version: &PlatformVersion,
     new_platform_version: &PlatformVersion,
@@ -42,7 +88,7 @@ pub(crate) fn consensus_params_update(
         )),
         version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
             method: "consensus_params_update".to_string(),
-            known_versions: vec![0, 1, 2],
+            known_versions: vec![0, 1, 2, 3],
             received: version,
         })),
     }
@@ -50,6 +96,7 @@ pub(crate) fn consensus_params_update(
 
 #[cfg(test)]
 mod tests {
+    use super::legacy_consensus_params_update as consensus_params_update;
     use super::*;
     use crate::platform_types::epoch_info::v0::EpochInfoV0;
     use dpp::dashcore::Network;
@@ -179,7 +226,7 @@ mod tests {
                     received,
                 })) => {
                     assert_eq!(method, "consensus_params_update");
-                    assert_eq!(known_versions, vec![0, 1, 2]);
+                    assert_eq!(known_versions, vec![0, 1, 2, 3]);
                     assert_eq!(received, 99);
                 }
                 other => panic!("expected UnknownVersionMismatch error, got: {:?}", other),
@@ -608,6 +655,7 @@ mod tests {
 
 #[cfg(test)]
 mod evidence_policy_tests {
+    use super::legacy_consensus_params_update as consensus_params_update;
     use super::*;
     use crate::platform_types::epoch_info::v0::EpochInfoV0;
     use dpp::version::PLATFORM_VERSIONS;

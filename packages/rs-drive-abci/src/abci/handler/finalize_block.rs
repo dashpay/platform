@@ -397,6 +397,7 @@ mod tests {
     use super::*;
     use crate::abci::app::{FullAbciApplication, TransactionalApplication};
     use crate::config::{CheckpointStep, PlatformConfig};
+    use crate::execution::engine::consensus_params_update::activation_consensus_params;
     use crate::execution::types::block_execution_context::v0::{
         BlockExecutionContextV0, BlockExecutionContextV0Setters,
     };
@@ -409,7 +410,6 @@ mod tests {
     use crate::platform_types::withdrawal::unsigned_withdrawal_txs::v0::UnsignedWithdrawalTxs;
     use crate::platform_types::withdrawal::unsigned_withdrawal_txs_by_round::UnsignedWithdrawalTxsByRound;
     use crate::rpc::core::MockCoreRPCLike;
-    use crate::test::fixture::abci::complete_consensus_params;
     use crate::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
     use dpp::block::block_info::BlockInfo;
     use dpp::version::mocks::v8_test::TEST_PLATFORM_V8;
@@ -706,13 +706,14 @@ mod tests {
             .with_latest_protocol_version()
             .build_with_mock_rpc()
             .set_genesis_state();
-        let params = complete_consensus_params(u64::MAX);
+        let params = activation_consensus_params(config.network, version).unwrap();
         {
             let app = FullAbciApplication::new(&platform.platform);
             let state = platform.state.load_full();
             let quorum_hash = state.current_validator_set_quorum_hash().into();
             let time = 1_700_000_000_000;
             // The chain starts on the previous protocol and the selected block activates.
+            assert!(!state.split_form_active_at_height(1).unwrap());
             let mut block_state = (*state).clone();
             block_state.set_current_protocol_version_in_consensus(version.protocol_version);
             block_state.set_next_epoch_protocol_version(version.protocol_version);
@@ -724,7 +725,16 @@ mod tests {
                 .write()
                 .unwrap()
                 .replace(discarded);
-            proposal.set_consensus_params_record(params.clone());
+            let update = platform
+                .consensus_params_update(
+                    state.current_platform_version().unwrap(),
+                    &mut proposal,
+                    app.transaction().read().unwrap().as_ref().unwrap(),
+                    version,
+                )
+                .unwrap();
+            assert_eq!(update.as_ref(), Some(&params));
+            assert_eq!(proposal.consensus_params_record(), Some(&params));
             app.block_execution_context
                 .write()
                 .unwrap()
@@ -743,6 +753,16 @@ mod tests {
         }
         drop(platform.platform);
         let reopened = TempPlatform::open_with_tempdir(platform.tempdir, config);
+        assert!(!reopened
+            .state
+            .load()
+            .split_form_active_at_height(1)
+            .unwrap());
+        assert!(reopened
+            .state
+            .load()
+            .split_form_active_at_height(2)
+            .unwrap());
         assert_eq!(
             reopened.fetch_consensus_params(None, version).unwrap(),
             Some(params)
