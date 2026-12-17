@@ -266,11 +266,16 @@ encrypted to the recipient's secp256k1 DashPay key, is unchanged.
 
 ## Current SDK boundary
 
-`wallet.deriveDashpayContactKey` handles DIP-15 path derivation. It does not
-currently submit DashPay documents or encrypt/decrypt `encryptedPublicKey`.
-Applications need to combine the wallet helper with identity encryption keys
-until a higher-level DashPay contact request helper is added to the JavaScript
-SDK.
+`wallet.deriveDashpayContactKey` handles DIP-15 path derivation, and
+`sdk.encryptedFor` encrypts and decrypts a property the contract declares
+`encryptedFor`, `encryptedPublicKey` among them, given the 69-byte compact xpub
+as the plaintext. Neither submits a DashPay document: an application combines
+them with `sdk.documents` until a higher-level DashPay contact request helper
+is added to the JavaScript SDK.
+
+How contact requests fit with the other ways of paying a name, and what the
+Swift, Kotlin and Rust SDKs provide for them, is in
+[Contacts](../dashpay/contacts.md).
 
 Treat the example as a byte-level reference. A production application should add
 contract validation, decrypt round-trip tests, and checks that the selected

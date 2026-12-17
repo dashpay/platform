@@ -1,0 +1,194 @@
+# Contacts
+
+A profile publishes one address for everyone. A contact gets addresses nobody else is given.
+Two identities become contacts by exchanging requests, and each request hands the other side
+a key from which it derives a new Core address for every payment.
+
+This is the part of DashPay that needs an identity on the paying side too, and the part
+that protocol version 16 changes. Read [Protocol version 16](#protocol-version-16) before
+planning the work.
+
+## What a contact gives
+
+- **A new address for every payment.** No address is published and none is used twice, so
+  an observer of the Core chain cannot tell which payments belong to the two contacts, or
+  that they pay a name at all.
+- **Payments the receiver can attribute.** Each contact pays addresses only they were given,
+  so the receiving wallet knows who paid.
+- **Optionally, a shielded address for one contact**, for payments that leave no trace.
+
+What a contact costs: both sides need an identity with credits, each request is a paid
+write, and the relationship has to exist before the first payment.
+
+## How a contact is made (protocol version 15)
+
+Call the two identities A and B.
+
+1. **Both hold the DashPay key pair.** Each identity registers two keys of type
+   `ECDSA_SECP256K1`, one with purpose `ENCRYPTION` and one with purpose `DECRYPTION`, at
+   security level `MEDIUM`, bound to the DashPay contract's `contactRequest` document type.
+   The reference wallets add the pair when they create an identity.
+2. **A sends B a contact request.** It is a `contactRequest` document owned by A with
+   `toUserId` set to B. It carries A's extended public key for this contact, encrypted so
+   that only B reads it.
+3. **B finds the request** by querying `contactRequest` documents whose `toUserId` is B,
+   newest last, and decrypts the key.
+4. **B answers with a request of its own**, owned by B with `toUserId` set to A, carrying
+   B's key for this contact.
+
+A request lets its recipient pay its sender: after step 2, B can pay A. After step 4 each
+can pay the other, and the wallets show the contact as established. A wallet treats an
+incoming request without an answer as pending, and its user accepts or ignores it.
+
+Contact requests cannot be changed or deleted, and one identity can send another only one
+request per account. Ignoring a request is local to the wallet: nothing is written.
+
+### What the request holds
+
+| Field | Holds |
+|---|---|
+| `toUserId` | The recipient identity. The network checks that it exists and is not the sender |
+| `encryptedPublicKey` | 96 bytes: a 16-byte initialization vector and the AES-256-CBC ciphertext of the sender's 69-byte compact extended public key (parent fingerprint 4, chain code 32, public key 33) |
+| `senderKeyIndex`, `recipientKeyIndex` | The ids of the two identity keys the shared secret was made from |
+| `accountReference` | Which of the sender's accounts the key belongs to |
+| `encryptedAccountLabel` | Optional. The sender's label for the account |
+| `autoAcceptProof` | Optional. Lets the recipient's wallet accept without asking, when the sender scanned the recipient's QR code |
+| `encryptedShieldedAddress` | Optional. A shielded address for this contact only |
+
+The shared secret is an ECDH between the sender's `ENCRYPTION` key and the recipient's
+`DECRYPTION` key. The extended public key is derived at
+`m/9'/coin_type'/15'/account'/(sender id)/(recipient id)`, and the addresses the recipient
+pays are its children, as P2PKH.
+
+The byte-level recipe, with the checks the network makes, is in
+[DashPay Contact Requests](../evo-sdk/dashpay-contact-requests.md). Two details break
+interoperability when they are wrong: the plaintext is the 69-byte compact form and not a
+78-byte BIP32 serialization, and the two key ids must name keys of the right purpose.
+
+### Paying a contact
+
+The payer derives the next unused address from the key the contact sent, and sends a
+normal Core transaction to it.
+
+- **Never pay the same address twice.** Take the next index for every payment, and treat an
+  address as used from the moment a payment to it is broadcast.
+- **Keep a gap of 20.** The receiver watches 20 addresses past the last one it saw used,
+  for each contact. A payer that skips further than that pays an address the receiver is
+  not watching.
+- **The receiver watches each contact's addresses** like any other account of the wallet,
+  and labels an incoming payment with the contact whose key the address came from.
+
+### A shielded address for one contact
+
+A request can also carry `encryptedShieldedAddress`: a shielded address the sender derives
+for this contact alone, encrypted with the same shared secret. The contact pays it from the
+shielded pool with an ordinary shielded transfer to that address (`shieldedTransfer` in the
+Swift and Kotlin SDKs, with the address read from the established contact). What a shielded
+payment needs is described in [Shielded Payments](shielded-payments.md).
+
+It gives the privacy of a shielded payment without publishing an address. The receiver
+never hands the same address to two contacts, so it can also tell who paid, which a payment
+to the profile's shielded address cannot.
+
+### Requests nobody else can see
+
+A `contactRequest` is a public document: its contents are encrypted, and that A sent B a
+request is not. DashPay also has `privateContactRequest`, an entry of 589 bytes encrypted
+to the recipient and paid for from the shielded pool, so no identity appears on chain.
+Only the recipient learns that it exists, who sent it and what it holds. It carries the
+same things as the public request, and the recipient finds it by trying its DashPay key on
+the entries of the type.
+
+### SDK calls
+
+| Step | Swift (`ManagedPlatformWallet`) | Kotlin (`ManagedPlatformWallet.dashpay`) |
+|---|---|---|
+| Send a request | `sendContactRequest(senderIdentityId:recipientIdentityId:...)` | `sendContactRequest(senderIdentityId, recipientIdentityId, ...)` |
+| Read requests | `syncContactRequests()` | `syncContactRequests()`, then `contacts(identityId)` |
+| Accept | `acceptContactRequest(_:signer:)` | `acceptContactRequest(request, ...)` |
+| Pay | `sendDashPayPayment(fromIdentityId:toContactIdentityId:amountDuffs:memo:)` | `sendPayment(fromIdentityId, toContactIdentityId, amountDuffs, ...)` |
+| Get the next address only | `reserveDashPayPaymentAddress(fromIdentityId:toContactIdentityId:)` | |
+| Private requests | `sendPrivateContactRequest`, `syncPrivateContactRequests`, `acceptPrivateContactRequest` | The same names |
+
+Both SDKs keep contacts, their keys and the address indexes in the wallet's store and do
+the encryption in Rust. In Rust the calls are on the `platform-wallet` crate's identity
+wallet, over `dash_sdk::platform::dashpay`.
+
+The JavaScript SDK has the pieces and no contact flow: `wallet.deriveDashpayContactKey`
+derives the key, `sdk.encryptedFor` encrypts and decrypts the fields, `sdk.documents`
+writes and queries the documents, and `sdk.privateDocuments` seals and scans private
+requests. A JavaScript wallet that wants contacts keeps the contact list, the address
+indexes and the gap itself.
+
+## Protocol version 16
+
+Version 16 replaces the secp256k1 key exchange, which a quantum computer could undo for
+every request recorded today, with a post-quantum one. The pieces:
+
+- **A key exchange contract.** Two identities first establish one shared secret through an
+  entry in the key exchange system contract. The entry is private: it names neither
+  identity, and it is paid for from the shielded pool. One exchange serves the pair in both
+  directions and for every application. The format is in the repository's
+  [`docs/protocol/key-exchange.md`](https://github.com/dashpay/platform/blob/v5.2-dev/docs/protocol/key-exchange.md).
+- **Two more identity keys.** An identity is written exchanges at an `ML_KEM_768_ECDH_P384`
+  key with purpose `DECRYPTION`, and signs the ones it sends with an `ML_DSA_65_ECDSA_P384`
+  key with purpose `AUTHENTICATION`. Both are bound to the key exchange contract's
+  `keyExchange` type. From version 16 the SDKs' key set for a new identity holds six keys,
+  these two among them
+  (see [Wallet Utilities](../evo-sdk/wallet-utilities.md#post-quantum-identity-keys)), and
+  an identity created earlier adds them with an identity update.
+- **A new request type.** `privateContactRequestV2` in DashPay version 4 is a private entry
+  of 784 bytes, encrypted with a key from the exchange. Instead of an extended public key
+  it carries `addressRoots`: 16 Core post-quantum addresses the recipient pays, plus the
+  optional label, auto-accept proof and per-contact shielded address.
+
+### What stays
+
+- `contactRequest` and `privateContactRequest` are unchanged in DashPay version 4, and the
+  network still admits the secp256k1 key pair they need. Contacts made before the upgrade
+  keep working: the keys they exchanged still derive addresses, and paying them is a Core
+  transaction.
+- An identity that holds the classical pair keeps it.
+
+### What changes for a wallet
+
+- **New identities have no classical pair.** Where the network has the key exchange
+  contract, the reference wallets create identities with the six post-quantum keys and
+  refuse to add the secp256k1 pair at creation (`takesClassicalDashPayKeys` tells a host
+  which applies). Such an identity holds no key a `contactRequest` can be encrypted with or
+  to, so its contacts are made through key exchanges.
+- **Two writes for a first contact, both from the shielded pool**: the exchange, then the
+  request. A wallet needs shielded funds to make a contact, and an identity balance alone
+  does not pay for either.
+- **Sixteen addresses, not a key.** A payer pays the lowest of the 16 addresses it has seen
+  no payment to, and once all 16 have been paid picks one at random for each payment. The
+  receiver watches all 16 for as long as the contact lasts.
+
+### What is in place
+
+Protocol version 16 support for contacts is being built in the `v5.2-dev` branch. An
+integrator should check the state of the SDK it targets. As this page is written:
+
+| Piece | State |
+|---|---|
+| Key exchange contract and `privateContactRequestV2` type | In the protocol |
+| Sealing and opening exchanges and requests (`dash_sdk::platform::key_exchange`, `dash_sdk::platform::dashpay`) | In the Rust SDK |
+| The six-key identity set | In the Rust, JavaScript, Swift and Kotlin SDKs |
+| Writing and reading key exchanges, reading `privateContactRequestV2` (`send_key_exchange`, `sync_key_exchanges`, `sync_private_contact_requests_v2`) | In the Rust wallet. Not yet exposed to Swift, Kotlin or JavaScript |
+| Sending a `privateContactRequestV2`, establishing a contact from one and paying it | Not built yet |
+| Paying `addressRoots` | Waits on Core: the output type they use is not active on mainnet or testnet ([dashpay/dips#202](https://github.com/dashpay/dips/pull/202)). Until it is, a client must not pay them. A request's `shieldedAddress` does not wait for it |
+
+The work is tracked in
+[#6804](https://github.com/dashpay/platform/issues/6804).
+
+### What to build now
+
+- **Paying names at their published addresses is unaffected.** A wallet can ship public and
+  shielded payments on protocol version 15 and carry them across the upgrade by updating
+  its SDK.
+- **A wallet that adds contacts on protocol version 15** builds the flow above. Its users'
+  existing contacts keep working after the upgrade, and identities created after it need
+  the key exchange flow.
+- **A wallet that has no contacts yet** and will ship after protocol version 16 can go
+  straight to the key exchange flow, once the pieces marked as not built are in the SDK it
+  uses.
