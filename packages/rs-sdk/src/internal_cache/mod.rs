@@ -8,6 +8,7 @@ use dpp::prelude::IdentityNonce;
 use drive_proof_verifier::types::{IdentityContractNonceFetcher, IdentityNonceFetcher};
 use lru::LruCache;
 pub(crate) use ranges::NonceRange;
+pub use ranges::PersistedBatchNonceResolution;
 use ranges::Reservations;
 use std::fmt::Debug;
 use std::future::Future;
