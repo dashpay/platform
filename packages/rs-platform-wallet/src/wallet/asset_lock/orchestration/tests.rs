@@ -336,16 +336,42 @@ fn existing_lock_role_validation_binds_identity_funding() {
         None,
     )
     .is_ok());
+    assert_matches!(
+        validate_existing_asset_lock_role(
+            out_point,
+            AssetLockFundingType::IdentityTopUp,
+            11,
+            None,
+            AssetLockFundingType::IdentityTopUpNotBound,
+            999,
+            None,
+        ),
+        Err(PlatformWalletError::AssetLockRecipientUnknown(_))
+    );
+    let identity_a = Identifier::from([1; 32]);
+    let identity_b = Identifier::from([2; 32]);
     assert!(validate_existing_asset_lock_role(
         out_point,
         AssetLockFundingType::IdentityTopUp,
         11,
-        None,
+        Some(identity_a),
         AssetLockFundingType::IdentityTopUpNotBound,
         999,
-        None,
+        Some(identity_a),
     )
     .is_ok());
+    assert_matches!(
+        validate_existing_asset_lock_role(
+            out_point,
+            AssetLockFundingType::IdentityTopUp,
+            11,
+            Some(identity_b),
+            AssetLockFundingType::IdentityTopUpNotBound,
+            999,
+            Some(identity_a),
+        ),
+        Err(PlatformWalletError::AssetLockIdentityRecipientMismatch { .. })
+    );
     assert_matches!(
         validate_existing_asset_lock_role(
             out_point,
