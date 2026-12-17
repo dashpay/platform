@@ -416,6 +416,13 @@ pub(super) fn map_tenderdash_message(message: &str) -> Option<DapiError> {
         return Some(DapiError::AlreadyExists(msg.to_string()));
     }
 
+    // Tenderdash -32006 ("Tx already committed"): rs-dapi-client stops resending on this message.
+    if msg.starts_with("tx already committed") {
+        return Some(DapiError::AlreadyExists(
+            "state transition already in chain".to_string(),
+        ));
+    }
+
     if msg.starts_with("tx from the same sender already exists in mempool") {
         tracing::debug!(
             refusal = "duplicate_sender",
@@ -597,6 +604,23 @@ mod tests {
             result.expect("should map to AlreadyExists"),
             DapiError::AlreadyExists(_)
         ));
+    }
+
+    #[test]
+    fn should_report_a_committed_duplicate_as_already_in_chain() {
+        // Tenderdash 2.1 answers a resubmitted committed transaction with -32006,
+        // the commit height in `data`.
+        let status = TenderdashStatus::from(serde_json::json!({
+            "code": -32006,
+            "message": "Tx already committed",
+            "data": "12345",
+        }))
+        .to_status();
+
+        assert_eq!(status.code(), tonic::Code::AlreadyExists);
+        assert_eq!(status.message(), "state transition already in chain");
+        assert!(status.metadata().get("code").is_none());
+        assert!(status.metadata().get_bin("drive-error-data-bin").is_none());
     }
 
     #[test]

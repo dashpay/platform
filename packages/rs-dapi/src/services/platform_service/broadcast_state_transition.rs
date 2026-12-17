@@ -566,6 +566,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn should_report_a_committed_duplicate_without_probing_tenderdash_again() {
+        let stub = StubTenderdash::start(vec![json!({
+            "jsonrpc": "2.0",
+            "error": {
+                "code": -32006,
+                "message": "Tx already committed",
+                "data": "12345"
+            }
+        })])
+        .await;
+        let service = PlatformServiceImpl::with_test_tenderdash(&stub.url);
+        let tx = action_bearing_shield_from_identity_bytes();
+        let source = SourceKey::V4(Ipv4Addr::new(203, 0, 113, 11));
+
+        let status = service
+            .broadcast_state_transition(broadcast_request_from_source(tx, "203.0.113.11"))
+            .await
+            .expect_err("a committed duplicate is not accepted again");
+
+        assert_eq!(status.code(), tonic::Code::AlreadyExists);
+        assert_eq!(status.message(), "state transition already in chain");
+        assert_eq!(stub.methods_seen(), vec!["broadcast_tx_sync"]);
+        assert_eq!(
+            service.shielded_proof_failure_budget.source_debt(source),
+            Duration::ZERO
+        );
+    }
+
+    #[tokio::test]
     async fn should_answer_admission_refusals_through_the_real_rpc_parser() {
         let tx = action_bearing_shield_from_identity_bytes();
 
