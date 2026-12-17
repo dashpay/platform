@@ -19,6 +19,7 @@ use dapi_grpc::{
 };
 use dash_context_provider::{ContextProvider, ContextProviderError};
 use dpp::dashcore::Network;
+use dpp::state_transition::proof_result::VerifiedBatchFinalState;
 use dpp::version::PlatformVersion;
 use drive_proof_verifier::FromProof;
 use rs_dapi_client::mock::MockError;
@@ -43,6 +44,7 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 #[derive(Debug)]
 pub struct MockDashPlatformSdk {
     from_proof_expectations: BTreeMap<Key, Vec<u8>>,
+    pub(crate) batch_snapshots: BTreeMap<[u8; 32], (VerifiedBatchFinalState, ResponseMetadata)>,
     dapi: Arc<Mutex<MockDapiClient>>,
     sdk: ArcSwapOption<Sdk>,
     /// The block time the metadata of a response answered from an expectation reports
@@ -74,7 +76,6 @@ impl MockDashPlatformSdk {
 
     /// Expect a request that is not a proved fetch, such as a Core query, and
     /// answer it with `response`.
-    #[cfg(test)]
     pub(crate) async fn expect_request<R>(
         &mut self,
         request: &R,
@@ -112,6 +113,7 @@ impl MockDashPlatformSdk {
     pub(crate) fn new(dapi: Arc<Mutex<MockDapiClient>>) -> Self {
         Self {
             from_proof_expectations: Default::default(),
+            batch_snapshots: Default::default(),
             dapi,
             sdk: ArcSwapOption::new(None),
             response_time_ms: 0,

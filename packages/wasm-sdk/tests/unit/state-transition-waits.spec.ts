@@ -1,6 +1,6 @@
 import { expect } from './helpers/chai.ts';
 import init, * as sdk from '../../dist/sdk.compressed.js';
-import paidRefusal from '../fixtures/state-transition-waits/paid-batch-refusal.json' with { type: 'json' };
+import batchResponses from '../fixtures/state-transition-waits/batch-responses.json' with { type: 'json' };
 import vectors from '../fixtures/state-transition-waits/signed-responses.json' with { type: 'json' };
 
 const DAPI_URL = 'https://dapi.test:1443';
@@ -37,6 +37,23 @@ async function checkRequest(request: Request, expected: number[]): Promise<void>
   expect(Array.from(bytes.subarray(5))).to.deep.equal(expected);
 }
 
+function deleteBatch(owner = 7): sdk.StateTransition {
+  const ownerId = new Uint8Array(32).fill(owner);
+  const actions = [1, 2].map((nonce) => {
+    const document = new sdk.Document({
+      ownerId,
+      dataContractId: 'GWRSAVFMjXx8HpQFaNJMqBV7MBgMK4br5UESsB4S31Ec',
+      documentTypeName: 'domain',
+      properties: {},
+      entropy: new Uint8Array(32).fill(nonce),
+    });
+    return new sdk.BatchedTransition(new sdk.DocumentDeleteTransition({
+      document, identityContractNonce: BigInt(nonce),
+    }).toDocumentTransition());
+  });
+  return sdk.BatchTransition.fromBatchedTransitions(actions, ownerId, 0).toStateTransition();
+}
+
 async function withFixture(
   run: (
     client: sdk.WasmSdk,
@@ -44,7 +61,7 @@ async function withFixture(
     counts: { broadcasts: number; waits: number },
   ) => Promise<void>,
   batch?: sdk.StateTransition,
-  paid = false,
+  reply?: 'paid' | 'unverified' | 'legacy' | 'success',
 ): Promise<void> {
   const originalFetch = globalThis.fetch;
   const OriginalDate = globalThis.Date;
@@ -77,8 +94,8 @@ async function withFixture(
         return respond(new Response(JSON.stringify({
           success: true,
           data: [{
-            quorum_hash: batch ? paidRefusal.quorum_hash : '46'.repeat(32),
-            key: batch ? paidRefusal.quorum_public_key : hex(vectors.quorum_public_key),
+            quorum_hash: batch ? batchResponses.quorum_hash : '46'.repeat(32),
+            key: batch ? batchResponses.quorum_public_key : hex(vectors.quorum_public_key),
             height: 1,
             valid_members_count: 100,
           }],
@@ -105,15 +122,15 @@ async function withFixture(
       }
       if (request.url === `${DAPI_URL}${RPC_PATH}/waitForStateTransitionResult`) {
         if (batch) {
-          // V1, hash of the original transaction, prove = true.
+          // The versioned request contains the original transaction hash and prove = true.
           const hash = await crypto.subtle.digest('SHA-256', Uint8Array.from(batch.toBytes()));
-          await checkRequest(request, [18, 36, 10, 32, ...new Uint8Array(hash), 16, 1]);
+          await checkRequest(request, [reply === 'legacy' ? 10 : 18, 36, 10, 32, ...new Uint8Array(hash), 16, 1]);
           counts.waits += 1;
-          // Both V1 responses report code 10431 without consensus detail.
+          // Both refusal versions report code 10431 without consensus detail.
           // The signed vector uses block_proof::fixtures::owner_answer for
           // this batch at height 42, with empty result data and gas used 123.
-          if (paid) return respond(grpcResponse(paidRefusal.response_bytes));
-          return respond(grpcResponse([18, 5, 10, 3, 8, 191, 81]));
+          if (reply === 'paid') return respond(grpcResponse(batchResponses.paid_refusal));
+          return respond(grpcResponse([reply === 'legacy' ? 10 : 18, 5, 10, 3, 8, 191, 81]));
         }
         await checkRequest(request, vectors.snapshot.wait_request_bytes);
         counts.waits += 1;
@@ -123,11 +140,17 @@ async function withFixture(
     };
 
     const context = await sdk.WasmTrustedContext.prefetchLocalWithUrl(QUORUM_URL, false);
-    client = await sdk.WasmSdkBuilder.withAddresses([DAPI_URL], 'local')
-      .withVersion(vectors.protocol_version)
-      .withTrustedContext(context)
-      .withSettings(1000, 1000, 0, true)
-      .build();
+    if (batch && reply === 'success') {
+      // The one-item protocol limit rules out a real merged proof. Stub only
+      // the snapshot, retaining receipt verification against this transaction.
+      client = await sdk.WasmSdk.mockBatchWait(context, batch, Uint8Array.from(batchResponses.success));
+    } else {
+      client = await sdk.WasmSdkBuilder.withAddresses([DAPI_URL], 'local')
+        .withVersion(reply === 'legacy' ? 15 : vectors.protocol_version)
+        .withTrustedContext(context)
+        .withSettings(1000, 1000, 0, true)
+        .build();
+    }
     transition = batch ?? sdk.StateTransition.fromBytes(Uint8Array.from(vectors.snapshot.transition_bytes));
     await run(client, transition, counts);
   } finally {
@@ -161,28 +184,55 @@ describe('Verified state transition waits', () => {
     });
   });
 
+  for (const method of [
+    'broadcastAndWait', 'waitForResponse', 'broadcastAndWaitForAffectedState', 'waitForAffectedState',
+  ] as const) {
+    it(`should use Wait V0 on protocol 15 through ${method}`, async () => {
+      await withFixture(async (client, transition, counts) => {
+        const error = await client[method](transition).catch((e: unknown) => e);
+        if (!(error instanceof sdk.WasmSdkError)) throw new Error('Expected a V0 refusal');
+        try {
+          expect(error.kind).to.equal(sdk.WasmSdkErrorKind.StateTransitionBroadcastError);
+          expect(error.code).to.equal(10431);
+          expect(counts).to.deep.equal({ broadcasts: Number(method.startsWith('broadcast')), waits: 1 });
+        } finally {
+          error.free();
+        }
+      }, deleteBatch(), 'legacy');
+    });
+  }
+
   for (const method of ['broadcastAndWait', 'waitForResponse'] as const) {
+    it(`should return a merged BatchResult with a verified success receipt through ${method}`, async () => {
+      await withFixture(async (client, transition) => {
+        const result = await client[method](transition);
+        expect(result).to.be.instanceOf(sdk.BatchResult);
+        if (!(result instanceof sdk.BatchResult)) throw new Error('Expected a merged batch');
+        const { receipt, items, metadata } = result;
+        try {
+          expect(items.map((item) => item.itemIndex)).to.deep.equal([0, 1]);
+          expect(metadata.height).to.equal(43n);
+          expect(receipt?.blockHeight).to.equal(42n);
+          expect(receipt?.code).to.equal(0);
+          expect(receipt?.gasUsed).to.equal(123n);
+        } finally {
+          items.forEach((item) => item.free());
+          metadata.free();
+          receipt?.free();
+          result.free();
+        }
+      }, deleteBatch(), 'success');
+    });
+
     for (const paid of [true, false]) {
       const outcome = paid ? 'confirm a paid refusal' : 'leave a refusal without a receipt unresolved';
       it(`should ${outcome} through ${method}`, async () => {
-        const ownerId = new Uint8Array(32).fill(7);
-        const actions = [1, 2].map((nonce) => {
-          const document = new sdk.Document({
-            ownerId,
-            dataContractId: 'GWRSAVFMjXx8HpQFaNJMqBV7MBgMK4br5UESsB4S31Ec',
-            documentTypeName: 'domain',
-            properties: {},
-            entropy: new Uint8Array(32).fill(nonce),
-          });
-          return new sdk.BatchedTransition(new sdk.DocumentDeleteTransition({
-            document, identityContractNonce: BigInt(nonce),
-          }).toDocumentTransition());
-        });
-        const batch = sdk.BatchTransition.fromBatchedTransitions(actions, ownerId, 0).toStateTransition();
         await withFixture(async (client, transition, counts) => {
           const error = await client[method](transition).catch((e: unknown) => e);
           if (!(error instanceof sdk.WasmSdkError)) throw new Error('Expected a typed wait error');
           try {
+            expect(error.message.startsWith('Failed to wait for state transition result:'))
+              .to.equal(method === 'broadcastAndWait');
             if (paid) {
               expect(error.kind).to.equal(sdk.WasmSdkErrorKind.StateTransitionBroadcastError);
               expect(error.code).to.equal(10431);
@@ -196,10 +246,23 @@ describe('Verified state transition waits', () => {
           } finally {
             error.free();
           }
-        }, batch, paid);
+        }, deleteBatch(), paid ? 'paid' : 'unverified');
       });
     }
   }
+
+  it('should reject the success receipt when the submitted batch differs', async () => {
+    await withFixture(async (client, transition) => {
+      const error = await client.broadcastAndWait(transition).catch((e: unknown) => e);
+      if (!(error instanceof sdk.WasmSdkError)) throw new Error('Expected a receipt verification error');
+      try {
+        expect(error.kind).to.equal(sdk.WasmSdkErrorKind.Proof);
+        expect(error.message).to.include('Failed to wait for state transition result:');
+      } finally {
+        error.free();
+      }
+    }, deleteBatch(8), 'success');
+  });
 
   it('should reject an authenticated snapshot when waiting separately', async () => {
     await withFixture(async (client, transition, counts) => {

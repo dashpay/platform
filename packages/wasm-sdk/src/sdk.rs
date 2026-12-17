@@ -21,6 +21,14 @@ use std::sync::Arc;
 use std::time::Duration;
 use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_dpp2::DataContractWasm;
+#[cfg(feature = "mocks")]
+use {
+    dapi_grpc::{platform::v0::WaitForStateTransitionResultResponse, Message},
+    dash_sdk::platform::transition::batch::{
+        BatchItemKind, BatchItemResult, VerifiedBatchFinalState,
+    },
+    wasm_dpp2::StateTransitionWasm,
+};
 
 /// One contract fetch in flight, shareable by every concurrent cache miss
 /// for the same id. The output is cloned into each waiter, so it must be
@@ -731,6 +739,42 @@ impl WasmSdkBuilder {
     ) -> Result<Self, WasmSdkError> {
         crate::logging::set_log_level(level_or_filter)?;
         Ok(self)
+    }
+}
+
+#[cfg(feature = "mocks")]
+#[wasm_bindgen]
+impl WasmSdk {
+    /// Isolated mock transport for the two-delete fixture. Drive rejects a
+    /// merged snapshot while the protocol limit is one. The signed receipt
+    /// still goes through the normal quorum and transaction checks.
+    #[wasm_bindgen(js_name = mockBatchWait)]
+    pub async fn mock_batch_wait(
+        context: &WasmTrustedContext,
+        batch: &StateTransitionWasm,
+        response: &[u8],
+    ) -> Result<WasmSdk, WasmSdkError> {
+        let mut sdk = SdkBuilder::new_mock()
+            .with_network(Network::Regtest)
+            .with_version(PlatformVersion::latest())
+            .with_context_provider(context.clone())
+            .build()?;
+        let response = WaitForStateTransitionResultResponse::decode(response)
+            .map_err(|e| WasmSdkError::invalid_argument(e.to_string()))?;
+        let snapshot = VerifiedBatchFinalState {
+            items: (0..2)
+                .map(|item_index| BatchItemResult {
+                    item_index,
+                    kind: BatchItemKind::DocumentDelete,
+                    cells: vec![],
+                })
+                .collect(),
+            batch_cells: vec![],
+        };
+        sdk.mock()
+            .expect_batch_wait(&batch.into(), response, snapshot)
+            .await?;
+        Ok(Self::new(sdk, Some(context.clone().into())))
     }
 }
 

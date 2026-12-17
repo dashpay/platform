@@ -14,11 +14,9 @@ use dash_sdk::dpp::state_transition::contract_user_moderation_transition::access
 use dash_sdk::dpp::state_transition::contract_user_moderation_transition::ContractUserModerationAction;
 use dash_sdk::dpp::state_transition::StateTransition;
 use dash_sdk::platform::transition::broadcast::{
-    require_execution_proved, BroadcastStateTransition, WaitForOutcome,
+    wait_for_affected_result, wait_for_strict_result, BroadcastStateTransition, LegacyWaitResult,
 };
 use dash_sdk::platform::transition::put_settings::PutSettings;
-use dash_sdk::platform::transition::waitable::wait_for_result_v1;
-use drive::drive::Drive;
 use std::collections::BTreeSet;
 use wasm_bindgen::prelude::*;
 use wasm_dpp2::state_transitions::proof_result::{
@@ -88,34 +86,17 @@ impl WasmSdk {
 }
 
 impl WasmSdk {
-    async fn strict_batch_result(
-        &self,
-        st: &StateTransition,
-        settings: Option<PutSettings>,
-    ) -> Result<StateTransitionProofResultTypeJs, WasmSdkError> {
-        let wait = wait_for_result_v1(self.as_ref(), st, settings).await?;
-        let result = BatchResultWasm::from(wait.into_strict_batch_result()?);
-        Ok(JsValue::from(result).unchecked_into())
-    }
-
     async fn affected_result(
         &self,
         st: &StateTransition,
         settings: Option<PutSettings>,
     ) -> Result<StateTransitionProofResultTypeJs, WasmSdkError> {
-        if Drive::state_transition_may_have_merged_proof(st) {
-            let wait = wait_for_result_v1(self.as_ref(), st, settings).await?;
-            let result = BatchResultWasm::from(wait.into_batch_result()?);
-            return Ok(JsValue::from(result).unchecked_into());
-        }
-        let (outcome, _) = st
-            .wait_for_outcome_with_metadata(self.as_ref(), settings)
+        let result = wait_for_affected_result(self.as_ref(), st, settings)
             .await
             .map_err(|e| {
                 WasmSdkError::with_context("Failed to wait for state transition result", e)
             })?;
-        let balance = outcome.owner_balance();
-        with_owner_balance(convert_proof_result(outcome.into_result())?, balance)
+        marshal_wait_result(result)
     }
 
     pub(super) async fn prepare_state_transition_context(
@@ -225,17 +206,7 @@ impl WasmSdk {
         let put_settings = parse_put_settings(settings)?;
         self.prepare_state_transition_context(&st).await?;
 
-        if Drive::state_transition_may_have_merged_proof(&st) {
-            return self.strict_batch_result(&st, put_settings).await;
-        }
-        let (outcome, _metadata) = st
-            .wait_for_outcome_with_metadata(self.as_ref(), put_settings)
-            .await
-            .map_err(WasmSdkError::from)?;
-        let owner_balance = outcome.owner_balance();
-        let result = require_execution_proved(outcome).map_err(WasmSdkError::from)?;
-
-        with_owner_balance(convert_proof_result(result)?, owner_balance)
+        marshal_wait_result(wait_for_strict_result(self.as_ref(), &st, put_settings).await?)
     }
 
     /// Broadcasts a state transition and waits for the result.
@@ -267,19 +238,12 @@ impl WasmSdk {
         st.broadcast(self.as_ref(), put_settings)
             .await
             .map_err(|e| WasmSdkError::with_context("Failed to broadcast", e))?;
-        if Drive::state_transition_may_have_merged_proof(&st) {
-            return self.strict_batch_result(&st, put_settings).await;
-        }
-        let (outcome, _metadata) = st
-            .wait_for_outcome_with_metadata(self.as_ref(), put_settings)
+        let result = wait_for_strict_result(self.as_ref(), &st, put_settings)
             .await
             .map_err(|e| {
                 WasmSdkError::with_context("Failed to wait for state transition result", e)
             })?;
-        let owner_balance = outcome.owner_balance();
-        let result = require_execution_proved(outcome).map_err(WasmSdkError::from)?;
-
-        with_owner_balance(convert_proof_result(result)?, owner_balance)
+        marshal_wait_result(result)
     }
 
     /// Waits for a state transition response, accepting proofs that only
@@ -342,6 +306,21 @@ impl WasmSdk {
     }
 }
 
+fn marshal_wait_result(
+    result: LegacyWaitResult,
+) -> Result<StateTransitionProofResultTypeJs, WasmSdkError> {
+    match result {
+        LegacyWaitResult::State {
+            result,
+            owner_balance,
+            ..
+        } => with_owner_balance(convert_proof_result(*result)?, owner_balance),
+        LegacyWaitResult::Batch(batch) => {
+            Ok(JsValue::from(BatchResultWasm::from(batch)).unchecked_into())
+        }
+    }
+}
+
 /// Hands the owner's credit balance the verified outcome carried (from
 /// protocol version 14, for owned fee-paying transitions) to JavaScript as an
 /// `ownerBalance` `BigInt` property on the verified result; absent otherwise.
@@ -372,7 +351,7 @@ mod tests {
     use dash_sdk::dpp::state_transition::batch_transition::batched_transition::document_delete_transition::v0::DocumentDeleteTransitionV0;
     use dash_sdk::dpp::state_transition::batch_transition::batched_transition::document_delete_transition::DocumentDeleteTransition;
     use dash_sdk::dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransition;
-    use dash_sdk::dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV0};
+    use dash_sdk::dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV0, BatchTransitionV1};
     use dash_sdk::dpp::state_transition::identity_topup_transition::v0::IdentityTopUpTransitionV0;
     use dash_sdk::dpp::state_transition::identity_topup_transition::IdentityTopUpTransition;
     use dash_sdk::dpp::data_contract::accessors::v0::{
@@ -382,7 +361,8 @@ mod tests {
     use dash_sdk::dpp::prelude::DataContract;
     use dash_sdk::dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
     use dash_sdk::dpp::version::PlatformVersion;
-    use dash_sdk::Sdk;
+    use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
+    use dash_sdk::{Sdk, SdkBuilder};
     use std::io::{BufRead, BufReader, Write};
     use std::net::{TcpListener, TcpStream};
     use std::thread;
@@ -480,6 +460,38 @@ mod tests {
                 data_contract_id: contract_id,
             }),
         }))
+    }
+
+    #[tokio::test]
+    async fn should_send_a_v0_strict_batch_wait_on_protocol_15() {
+        let version = PlatformVersion::get(15).unwrap();
+        assert!(version
+            .drive
+            .methods
+            .prove
+            .prove_batch_state_transition
+            .is_none());
+        let mut inner = SdkBuilder::new_mock()
+            .with_version(version)
+            .build()
+            .unwrap();
+        let sdk =
+            WasmSdk::new_for_testing(inner.clone(), Some(WasmTrustedContext::for_testing(vec![])));
+        let contract = SystemDataContract::DPNS.id();
+        let transition = StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
+            transitions: vec![
+                delete_transition(contract, 1).into(),
+                delete_transition(contract, 2).into(),
+            ],
+            ..Default::default()
+        }));
+        let v0 = transition
+            .wait_for_state_transition_result_request()
+            .unwrap();
+        // An unanswered mock request still records the exact wire version.
+        let result = sdk.wait_for_response(&transition.into(), None).await;
+        assert!(result.is_err());
+        assert_eq!(inner.mock().request_count(&v0).await, 1);
     }
 
     #[test]

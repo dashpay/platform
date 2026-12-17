@@ -1,8 +1,10 @@
-use super::batch::VerifiedWait;
+use super::batch::{BatchError, BatchResult, VerifiedBatchFinalState, VerifiedWait};
 use super::broadcast_request::BroadcastRequestForStateTransition;
 use super::broadcast_request::{checked_broadcast_request, TransitionSubmission};
 use super::put_settings::PutSettings;
 use crate::error::StateTransitionBroadcastError;
+#[cfg(feature = "mocks")]
+use crate::mock::MockDashPlatformSdk;
 use crate::platform::ProtocolRequirement;
 use crate::sdk::quorum_key::{verify_fetching_quorum_keys, KeyFetchFailure};
 use crate::sync::retry;
@@ -16,6 +18,7 @@ use dapi_grpc::platform::v0::{
     StateTransitionBroadcastError as StateTransitionBroadcastErrorProto,
     WaitForStateTransitionResultResponse,
 };
+use dpp::fee::Credits;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransition;
 use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
@@ -476,13 +479,19 @@ impl<'a> TransitionSubmission<'a> {
         sdk: &Sdk,
         settings: Option<PutSettings>,
     ) -> Result<(T, ResponseMetadata), Error> {
-        if Drive::state_transition_may_have_merged_proof(self.transition) {
-            return strict_batch_proof(self.wait_for_legacy_result(sdk, settings).await?);
-        }
-        let (outcome, metadata) = self.wait_for_outcome(sdk, settings).await?;
-        require_execution_proved(outcome)
-            .and_then(convert_proof_result::<T>)
-            .map(|converted| (converted, metadata))
+        self.wait_for_strict_result(sdk, settings)
+            .await?
+            .into_proof()
+    }
+
+    async fn wait_for_strict_result(
+        &self,
+        sdk: &Sdk,
+        settings: Option<PutSettings>,
+    ) -> Result<LegacyWaitResult, Error> {
+        self.wait_for_legacy_result(sdk, settings)
+            .await?
+            .into_strict_result()
     }
 
     pub(super) async fn wait_for_affected_state<T: TryFrom<StateTransitionProofResult> + Send>(
@@ -654,8 +663,7 @@ fn dpns_registration_document_type(transition: &StateTransition) -> Option<&str>
 pub(super) fn strict_batch_proof<T: TryFrom<StateTransitionProofResult>>(
     wait: VerifiedWait,
 ) -> Result<(T, ResponseMetadata), Error> {
-    let (outcome, metadata) = wait.into_strict_batch_state()?;
-    Ok((convert_proof_result(outcome.into_result())?, metadata))
+    wait.into_strict_result()?.into_proof()
 }
 
 /// Reject snapshot outcomes for the strict wait APIs with a typed error.
@@ -692,6 +700,125 @@ pub fn convert_proof_result<T: TryFrom<StateTransitionProofResult>>(
             std::any::type_name::<T>(),
         ))
     })
+}
+
+#[cfg(feature = "mocks")]
+impl MockDashPlatformSdk {
+    /// Answer a legacy batch submission and its V1 wait once. Only the merged
+    /// snapshot is stubbed. The receipt must verify against the submitted bytes.
+    pub async fn expect_batch_wait(
+        &mut self,
+        transition: &StateTransition,
+        response: WaitForStateTransitionResultResponse,
+        snapshot: VerifiedBatchFinalState,
+    ) -> Result<(), Error> {
+        let submission = TransitionSubmission::for_legacy_wait(transition)?;
+        let metadata = match &response.version {
+            Some(wait_for_state_transition_result_response::Version::V1(wait)) => {
+                wait.metadata.clone()
+            }
+            _ => None,
+        }
+        .ok_or_else(|| Error::Config("expected V1 batch snapshot metadata".into()))?;
+        self.expect_request(submission.request(), BroadcastStateTransitionResponse {})
+            .await?;
+        self.expect_request(&submission.wait_request_v1(), response)
+            .await?;
+        self.batch_snapshots
+            .insert(submission.id(), (snapshot, metadata));
+        Ok(())
+    }
+}
+
+/// The result of a legacy-form wait, retaining the owner balance and any batch receipt.
+#[derive(Debug)]
+pub enum LegacyWaitResult {
+    State {
+        result: Box<StateTransitionProofResult>,
+        owner_balance: Option<Credits>,
+        metadata: ResponseMetadata,
+    },
+    Batch(BatchResult),
+}
+
+impl VerifiedWait {
+    fn into_strict_result(self) -> Result<LegacyWaitResult, Error> {
+        self.into_legacy_result(require_execution_proved, Self::into_strict_batch_result)
+    }
+
+    /// V0 refusals are already SDK errors. Only V1 can carry a refusal
+    /// alongside an independently verifiable batch receipt.
+    fn into_legacy_result<E>(
+        self,
+        state: fn(StateTransitionProofOutcome) -> Result<StateTransitionProofResult, E>,
+        batch: fn(Self) -> Result<BatchResult, E>,
+    ) -> Result<LegacyWaitResult, E> {
+        match self {
+            Self::State {
+                outcome, metadata, ..
+            } if !matches!(
+                outcome.result(),
+                StateTransitionProofResult::VerifiedBatchFinalState(_)
+            ) =>
+            {
+                let owner_balance = outcome.owner_balance();
+                Ok(LegacyWaitResult::State {
+                    result: Box::new(state(*outcome)?),
+                    owner_balance,
+                    metadata,
+                })
+            }
+            wait => batch(wait).map(LegacyWaitResult::Batch),
+        }
+    }
+}
+
+impl LegacyWaitResult {
+    fn into_proof<T: TryFrom<StateTransitionProofResult>>(
+        self,
+    ) -> Result<(T, ResponseMetadata), Error> {
+        let (result, metadata) = match self {
+            Self::State {
+                result, metadata, ..
+            } => (*result, metadata),
+            Self::Batch(batch) => (
+                StateTransitionProofResult::VerifiedBatchFinalState(VerifiedBatchFinalState {
+                    items: batch.items,
+                    batch_cells: batch.batch_cells,
+                }),
+                batch.metadata,
+            ),
+        };
+        Ok((convert_proof_result(result)?, metadata))
+    }
+}
+
+/// Wait for execution of a legacy-form transition, retaining the evidence for bindings.
+/// Split submissions must wait through their intent to use the submitted transaction id.
+pub async fn wait_for_strict_result(
+    sdk: &Sdk,
+    transition: &StateTransition,
+    settings: Option<PutSettings>,
+) -> Result<LegacyWaitResult, Error> {
+    TransitionSubmission::for_legacy_wait(transition)?
+        .wait_for_strict_result(sdk, settings)
+        .await
+}
+
+/// Accept a verified snapshot without requiring a success receipt. Batch
+/// refusals keep the node's item hint and any independently verified receipt.
+pub async fn wait_for_affected_result(
+    sdk: &Sdk,
+    transition: &StateTransition,
+    settings: Option<PutSettings>,
+) -> Result<LegacyWaitResult, BatchError> {
+    TransitionSubmission::for_legacy_wait(transition)?
+        .wait_for_legacy_result(sdk, settings)
+        .await?
+        .into_legacy_result(
+            |outcome| Ok(accept_affected_state(outcome)),
+            VerifiedWait::into_batch_result,
+        )
 }
 
 /// Wait for a legacy-form transition by serializing it to recover the request.
@@ -749,6 +876,15 @@ impl TransitionSubmission<'_> {
         v1: bool,
     ) -> Result<VerifiedWait, Error> {
         self.wait_with_verifier(sdk, settings, v1, |request, response| async move {
+            #[cfg(feature = "mocks")]
+            if let Some((snapshot, metadata)) = sdk.take_mock_batch_snapshot(&self.id()).await {
+                return Ok((
+                    StateTransitionProofOutcome::affected_state(
+                        StateTransitionProofResult::VerifiedBatchFinalState(snapshot),
+                    ),
+                    metadata,
+                ));
+            }
             let provider = sdk.context_provider_arc();
             let (outcome, metadata, _) = sdk
                 .verify_fetching_quorum_key::<BroadcastStateTransitionRequest, StateTransitionProofOutcome>(
