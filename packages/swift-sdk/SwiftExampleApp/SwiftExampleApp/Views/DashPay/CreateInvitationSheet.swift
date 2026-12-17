@@ -98,13 +98,21 @@ struct CreateInvitationSheet: View {
         IdentityRegistrationFunding.dashText(duffs: maxInvitationDuffs)
     }
 
-    /// What the minimum is asked for: the funding wallet and the retry count.
+    /// What the minimum is asked for: the funding wallet, whether it is
+    /// loaded (a wallet restored after the sheet opened asks again), and the
+    /// retry count.
     private var minimumRequest: MinimumRequest {
-        MinimumRequest(walletId: identity.wallet?.walletId, attempt: minimumAttempt)
+        let walletId = identity.wallet?.walletId
+        return MinimumRequest(
+            walletId: walletId,
+            isWalletLoaded: walletId.flatMap { walletManager.wallet(for: $0) } != nil,
+            attempt: minimumAttempt
+        )
     }
 
     private struct MinimumRequest: Equatable {
         let walletId: Data?
+        let isWalletLoaded: Bool
         let attempt: Int
     }
 

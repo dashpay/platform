@@ -450,9 +450,17 @@ mod durability_gate {
     /// A network newer than this build registers keys it cannot price: no figure is given.
     #[test]
     fn should_give_no_voucher_minimum_for_a_version_this_build_does_not_know() {
-        let unknown = PlatformVersion::latest().protocol_version + 1;
+        let latest = PlatformVersion::latest().protocol_version;
+        let unknown = latest + 1;
         let error = invitation_minimum_duffs(Network::Testnet, unknown).expect_err("refused");
         assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+        std::assert_matches!(
+            error.dispatched_source(),
+            PlatformWalletError::NetworkProtocolVersionUnsupported {
+                network,
+                latest_supported,
+            } if *network == unknown && *latest_supported == latest
+        );
     }
 
     /// Before and after the upgrade, every amount below the minimum a screen shows is refused

@@ -89,9 +89,13 @@ pub fn invitation_minimum_duffs(
         new_identity_funding_minimum(network, true, version)
             .map(|credits| credits.div_ceil(CREDITS_PER_DUFF))
     };
-    Ok(MIN_INVITATION_DUFFS
-        .max(claim_duffs(network_version)?)
-        .max(claim_duffs(PlatformVersion::latest().protocol_version)?))
+    let latest_version = PlatformVersion::latest().protocol_version;
+    let mut minimum = MIN_INVITATION_DUFFS.max(claim_duffs(network_version)?);
+    // Each estimate derives a full key set, so one version is priced once.
+    if network_version != latest_version {
+        minimum = minimum.max(claim_duffs(latest_version)?);
+    }
+    Ok(minimum)
 }
 
 impl IdentityWallet {
