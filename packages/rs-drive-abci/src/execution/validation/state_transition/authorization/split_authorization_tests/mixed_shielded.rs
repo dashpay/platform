@@ -1,3 +1,5 @@
+mod archive_settlement;
+
 use super::addresses::script_input;
 use super::*;
 use crate::execution::types::execution_operation::ValidationOperation;
@@ -183,15 +185,19 @@ fn check_event(
                     *signatures.entry(sig.signature_type).or_insert(0) += 1;
                 }
             }
-            let expected = if st.inputs.len() == 1 {
-                BTreeMap::from([(KeyType::ML_DSA_65, 1)])
-            } else {
+            let expected = match split.slots.as_slice() {
+                [SlotDeclaration::Address(AddressSlot::P2sh { checks: 2 }), SlotDeclaration::ShieldedBundle { .. }] => {
+                    BTreeMap::from([(KeyType::ECDSA_SECP256K1, 2)])
+                }
+                [SlotDeclaration::Address(AddressSlot::P2pqkhStoredKey { .. }), SlotDeclaration::ShieldedBundle { .. }] => {
+                    BTreeMap::from([(KeyType::ML_DSA_65, 1)])
+                }
                 // One P2PKH and two P2SH checks, both P2PQKH keys and two P2PQSH signers.
-                BTreeMap::from([
+                _ => BTreeMap::from([
                     (KeyType::ECDSA_SECP256K1, 3),
                     (KeyType::ML_DSA_65, 2),
                     (KeyType::ML_DSA_65_ECDSA_P384, 2),
-                ])
+                ]),
             };
             assert_eq!(signatures, expected);
             assert_eq!(
@@ -610,6 +616,7 @@ async fn identity_pair(
     owner: &Sender,
     amount: u64,
     increase: u16,
+    version: &PlatformVersion,
 ) -> (SplitStateTransitionV0, SplitStateTransitionV0) {
     mixed_pair(
         build_split_shield_from_identity_transition(
@@ -623,7 +630,7 @@ async fn identity_pair(
             &TestOrchardProver,
             [0; 36],
             None,
-            VERSION,
+            version,
         )
         .await
         .unwrap(),
@@ -669,7 +676,7 @@ async fn should_authorize_shield_from_identity_before_a_paid_nullifier_refusal()
             .unwrap()
             .unwrap()
     };
-    let (complete, pruned) = identity_pair(&owner, amount, 0).await;
+    let (complete, pruned) = identity_pair(&owner, amount, 0, VERSION).await;
     check_identity_binding(&complete, &owner.transfer_key);
     let StateTransition::ShieldFromIdentity(ShieldFromIdentityTransition::V0(st)) =
         &complete.transition
@@ -716,7 +723,7 @@ async fn should_charge_for_an_authorized_shield_from_identity_with_duplicate_nul
     let [owner, _] = platforms
         .each_mut()
         .map(|p| sender(p, 920, dash_to_credits!(5.0)));
-    let (template, _) = identity_pair(&owner, dash_to_credits!(0.01), 0).await;
+    let (template, _) = identity_pair(&owner, dash_to_credits!(0.01), 0, VERSION).await;
     let duplicate = sign(
         with_bundle(template.transition, BundleFixture::RepeatedNullifier),
         &owner.signer,
@@ -753,7 +760,7 @@ async fn should_charge_shield_from_identity_at_the_balance_floor_and_apply_the_f
     for increase in [0, 100] {
         let mut success = [platform(), platform()];
         let [owner, _] = success.each_mut().map(|p| sender(p, 921, initial));
-        let (complete, pruned) = identity_pair(&owner, amount, increase).await;
+        let (complete, pruned) = identity_pair(&owner, amount, increase, VERSION).await;
         let StateTransition::ShieldFromIdentity(ShieldFromIdentityTransition::V0(st)) =
             &complete.transition
         else {

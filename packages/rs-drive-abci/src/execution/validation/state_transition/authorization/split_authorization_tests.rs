@@ -31,6 +31,7 @@ use crate::execution::validation::state_transition::processor::v1::{
 };
 use crate::execution::validation::state_transition::shielded_common::FLAGS_OUTPUTS_ONLY;
 use crate::execution::validation::state_transition::test_helpers::create_dummy_serialized_action;
+use crate::execution::validation::state_transition::tests::setup_add_key_to_identity;
 use crate::execution::validation::state_transition::ValidationMode;
 use crate::platform_types::event_execution_result::EventExecutionResult;
 use crate::platform_types::platform::PlatformRef;
@@ -42,6 +43,7 @@ use dpp::asset_lock::StoredAssetLockInfo;
 use dpp::block::block_info::BlockInfo;
 use dpp::consensus::basic::BasicError;
 use dpp::consensus::signature::SignatureError;
+use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
 use dpp::dash_to_credits;
 use dpp::dashcore::signer;
@@ -75,7 +77,7 @@ use dpp::state_transition::public_key_in_creation::accessors::{
 };
 use dpp::state_transition::shield_from_asset_lock_transition::ShieldFromAssetLockTransition;
 use dpp::state_transition::split_form::{
-    split_signed_part, DecodedStateTransition, RawStateTransition, SlotDeclaration,
+    split_signed_part, AddressSlot, DecodedStateTransition, RawStateTransition, SlotDeclaration,
     SplitStateTransition, SplitStateTransitionV0,
 };
 use dpp::state_transition::StateTransition;
@@ -85,6 +87,7 @@ use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use drive::util::batch::{DriveOperation, SystemOperationType};
 use grovedb_commitment_tree::Proof;
+use platform_version::version::mocks::v11_test::TEST_PLATFORM_V11;
 use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
 use rand::{rngs::StdRng, SeedableRng};
 use simple_signer::signer::SimpleSigner;
@@ -177,6 +180,26 @@ pub(in crate::execution::validation::state_transition) fn apply_checked(
     inspect: impl FnOnce(&ExecutionEvent, &[ConsensusError]),
     version: &PlatformVersion,
 ) -> Result<Applied, ConsensusError> {
+    execute_checked(
+        platform,
+        input,
+        authorization,
+        expect_success,
+        true,
+        inspect,
+        version,
+    )
+}
+
+fn execute_checked(
+    platform: &Platform,
+    input: &ExecutionInput,
+    authorization: &dyn StateTransitionAuthorization,
+    expect_success: bool,
+    commit: bool,
+    inspect: impl FnOnce(&ExecutionEvent, &[ConsensusError]),
+    version: &PlatformVersion,
+) -> Result<Applied, ConsensusError> {
     let before = root(platform, version);
     let state = state_at(platform, version.protocol_version);
     let platform_ref = PlatformRef {
@@ -225,23 +248,104 @@ pub(in crate::execution::validation::state_transition) fn apply_checked(
         other => panic!("unexpected execution result {other:?}"),
     };
     assert!(charged.total_base_fee() > 0);
-    platform
+    let after = platform
         .drive
         .grove
-        .commit_transaction(tx)
+        .root_hash(Some(&tx), &version.drive.grove_version)
         .unwrap()
         .unwrap();
-    let after = root(platform, version);
     assert_ne!(before, after);
+    if commit {
+        platform
+            .drive
+            .grove
+            .commit_transaction(tx)
+            .unwrap()
+            .unwrap();
+        assert_eq!(after, root(platform, version));
+    } else {
+        // Dropping the GroveDB transaction does not discard the block's contract writes.
+        platform.drive.cache.data_contracts.clear_block_cache();
+    }
     Ok((estimated, charged, after, errors))
+}
+
+// Run both authorizations in separate transactions over the same starting state.
+// Only commit the replay when the caller needs to inspect the settled balances.
+pub(in crate::execution::validation::state_transition) fn archive_pair(
+    platform: &Platform,
+    complete: &SplitStateTransitionV0,
+    pruned: &SplitStateTransitionV0,
+    expect_success: bool,
+    commit: bool,
+) -> Applied {
+    let version = &TEST_PLATFORM_V11;
+    let full = execute_checked(
+        platform,
+        &ExecutionInput::from_split_form(complete, version).unwrap(),
+        &SplitStateTransitionAuthorization::new(complete, version),
+        expect_success,
+        false,
+        |_, _| {},
+        version,
+    )
+    .unwrap();
+    let replay = execute_checked(
+        platform,
+        &ExecutionInput::from_split_form(pruned, version).unwrap(),
+        &WitnessOmitted,
+        expect_success,
+        commit,
+        |_, _| {},
+        version,
+    )
+    .unwrap();
+    assert_eq!(full, replay, "{}", complete.transition.name());
+    let declared = match complete.slots.as_slice() {
+        [SlotDeclaration::Address(AddressSlot::P2sh { .. })] => 1_671,
+        [SlotDeclaration::Address(AddressSlot::P2pkh), SlotDeclaration::Address(AddressSlot::P2sh { .. })] => {
+            66 + 1_671
+        }
+        [SlotDeclaration::ProofOfPossession { .. }, SlotDeclaration::ProofOfPossession { .. }, SlotDeclaration::Address(AddressSlot::P2sh { .. })] => {
+            2 * 3_312 + 1_671
+        }
+        _ => RawStateTransition::split(&complete.transition, None, version)
+            .unwrap()
+            .witness
+            .unwrap()
+            .len() as u64,
+    };
+    let tx_cost = 6_750 * complete.transaction_len() as u64;
+    assert!(declared > 0);
+    if matches!(complete.transition, StateTransition::MasternodeVote(_)) {
+        assert_eq!(full.1.archive_fee, 0);
+    } else {
+        assert!(
+            full.1.archive_fee > tx_cost,
+            "{}",
+            complete.transition.name()
+        );
+        assert_eq!(full.1.archive_fee, tx_cost + 844 * declared);
+    }
+    full
 }
 
 fn commit_both(platforms: &[Platform; 2], st: &StateTransition) {
     let (complete, pruned) = pair(st);
-    commit_pair(platforms, &complete, &pruned, true, VERSION);
+    commit_pair(platforms, &complete, &pruned, true);
 }
 
 fn commit_pair(
+    platforms: &[Platform; 2],
+    complete: &SplitStateTransitionV0,
+    pruned: &SplitStateTransitionV0,
+    expect_success: bool,
+) -> FeeResult {
+    archive_pair(&platforms[0], complete, pruned, expect_success, false);
+    commit_pair_at_version(platforms, complete, pruned, expect_success, VERSION)
+}
+
+fn commit_pair_at_version(
     platforms: &[Platform; 2],
     complete: &SplitStateTransitionV0,
     pruned: &SplitStateTransitionV0,
@@ -548,7 +652,7 @@ async fn should_commit_contracts_and_an_unshielded_document_batch() {
 // the added keys. The signing key and the asset lock use different fee entries.
 fn paid_refusal(platforms: &[Platform; 2], control: &Platform, st: &StateTransition) -> FeeResult {
     let (complete, pruned) = pair(st);
-    let charged = commit_pair(platforms, &complete, &pruned, false, VERSION);
+    let charged = commit_pair(platforms, &complete, &pruned, false);
     let mut free = VERSION.clone();
     let keys = match st {
         StateTransition::IdentityCreate(create) => {
@@ -883,7 +987,7 @@ async fn should_not_charge_a_hash_key_proof_on_a_paid_identity_create() {
     let st = sign_lock(st, seed);
     let (complete, pruned) = pair(&st);
     assert_eq!(complete.slots, [SlotDeclaration::AssetLockKey]);
-    let charged = commit_pair(&platforms, &complete, &pruned, false, VERSION);
+    let charged = commit_pair(&platforms, &complete, &pruned, false);
 
     // The only signature is the asset lock signature. The two hashes cover
     // the transaction and the outpoint used to derive the identity ID.
@@ -947,7 +1051,7 @@ async fn should_not_charge_a_hash_key_proof_on_a_wrong_identity_update_revision(
         .state_transition_method_versions
         .public_key_in_creation_methods
         .validate_identity_public_keys_structure = 1;
-    let charged = commit_pair(&platforms, &complete, &pruned, false, &version);
+    let charged = commit_pair_at_version(&platforms, &complete, &pruned, false, &version);
 
     // Without a hash-key slot its verification rate must have no effect on settlement.
     let mut control = platform();
@@ -1131,4 +1235,62 @@ fn should_keep_split_batch_proof_shape_without_witnesses() {
             )
         );
     }
+}
+
+#[tokio::test]
+async fn should_bill_the_resolved_post_quantum_key_on_a_wrong_revision() {
+    let mut platforms = [platform(), platform()];
+    let [(owner, master), _] = platforms.each_mut().map(|p| {
+        let mut owner = sender(p, 800, dash_to_credits!(5.0));
+        let master = setup_add_key_to_identity(
+            p,
+            &mut owner.identity,
+            &mut owner.signer,
+            801,
+            3,
+            Purpose::AUTHENTICATION,
+            SecurityLevel::MASTER,
+            KeyType::ML_DSA_65,
+            None,
+        );
+        (owner, master)
+    });
+    let st = update_adding(&owner, KeyType::ML_DSA_65_HASH256, 2, 1, 865).await;
+    let st = sign(st, &owner.signer, &master).await;
+    let (complete, pruned) = pair(&st);
+    assert_eq!(
+        complete.slots,
+        [SlotDeclaration::IdentityKey {
+            signing_key_id: master.id()
+        }]
+    );
+    let full = apply(
+        &platforms[0],
+        &complete,
+        &SplitStateTransitionAuthorization::new(&complete, &TEST_PLATFORM_V11),
+        false,
+        &TEST_PLATFORM_V11,
+    )
+    .unwrap();
+    assert_eq!(
+        full,
+        apply(
+            &platforms[1],
+            &pruned,
+            &WitnessOmitted,
+            false,
+            &TEST_PLATFORM_V11
+        )
+        .unwrap()
+    );
+    assert_matches!(
+        full.3.as_slice(),
+        [ConsensusError::StateError(
+            StateError::InvalidIdentityRevisionError(_)
+        )]
+    );
+    assert_eq!(
+        full.1.archive_fee,
+        6_750 * complete.transaction_len() as u64 + 844 * 3_312
+    );
 }
