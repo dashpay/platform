@@ -1,3 +1,4 @@
+use crate::abci::AbciError;
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::types::block_state_info;
@@ -48,7 +49,7 @@ where
     ///
     pub fn run_block_proposal(
         &self,
-        block_proposal: block_proposal::v0::BlockProposal,
+        mut block_proposal: block_proposal::v0::BlockProposal,
         known_from_us: bool,
         platform_state: &PlatformState,
         transaction: &Transaction,
@@ -172,6 +173,56 @@ Your software version: {}, latest supported protocol version: {}."#,
             last_committed_platform_version
         };
 
+        // Activation is based on the committed version, even if this block
+        // upgrades. At genesis the initial parameter record is in the transaction.
+        // Legacy proposals carry no sidecar and never read the new record.
+        let inputs = &mut block_proposal.raw_state_transitions;
+        if platform_state.split_form_active_at_height(block_proposal.height)? {
+            let limit = if inputs.has_envelope() {
+                let limit = match self
+                    .fetch_consensus_params(Some(transaction), last_committed_platform_version)?
+                {
+                    Some(params) => {
+                        params
+                            .block
+                            .ok_or_else(|| {
+                                ExecutionError::CorruptedCachedState(
+                                    "effective consensus parameters have no block group"
+                                        .to_string(),
+                                )
+                            })?
+                            .max_witness_bytes
+                    }
+                    None => last_committed_platform_version.consensus.max_witness_bytes,
+                };
+                usize::try_from(limit).unwrap_or_default()
+            } else {
+                0
+            };
+            if known_from_us {
+                inputs.budget = inputs.budget.min(limit);
+            } else if !inputs.valid_sidecar(limit) {
+                return Ok(ValidationResult::new_with_error(
+                    AbciError::BadRequest("invalid proposal witness sidecar".to_string()).into(),
+                ));
+            }
+        } else if !known_from_us
+            && (inputs.witnesses.is_some_and(|entries| {
+                !entries.is_empty()
+                    && (entries.len() != inputs.txs.len() || entries.iter().any(|w| !w.is_empty()))
+            }) || (block_platform_version.consensus.segregated_witness_active
+                || inputs.header.is_some())
+                && inputs.has_envelope())
+        {
+            // Below consensus version three the header is ignored. Ordinary
+            // requests with no sidecar still use the shipped decoder, which
+            // rejects the reserved marker. An upgrade block can already select
+            // the split decoder, but must not accept an envelope until next height.
+            return Ok(ValidationResult::new_with_error(
+                AbciError::BadRequest("witnesses are not active at this height".to_string()).into(),
+            ));
+        }
+
         match block_platform_version
             .drive_abci
             .methods
@@ -254,7 +305,7 @@ mod tests {
             proposed_app_version: app_version,
             proposer_pro_tx_hash: [0u8; 32],
             validator_set_quorum_hash: [0u8; 32],
-            raw_state_transitions: raw,
+            raw_state_transitions: raw.into(),
         }
     }
 

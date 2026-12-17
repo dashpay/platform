@@ -39,6 +39,7 @@ mod shielded_bundle;
 mod split_authorization;
 mod split_shielded_bundle;
 mod state_transition_authorization;
+mod witness_omitted;
 
 #[cfg(test)]
 mod address_witness_and_proof_tests;
@@ -71,3 +72,4 @@ pub use split_authorization::SplitStateTransitionAuthorization;
 pub use split_authorization::SplitStateTransitionAuthorization as SplitShieldedBundleAuthorization;
 pub use split_shielded_bundle::SplitAuthorizationOutcome;
 pub use state_transition_authorization::StateTransitionAuthorization;
+pub(in crate::execution) use witness_omitted::WitnessOmitted;

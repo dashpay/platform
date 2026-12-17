@@ -3,6 +3,7 @@ use crate::version::dpp_versions::dpp_state_transition_serialization_versions::D
 use crate::version::dpp_versions::DPPVersion;
 use crate::version::drive_abci_versions::drive_abci_method_versions::{
     DriveAbciEngineMethodVersions, DriveAbciMethodVersions,
+    DriveAbciStateTransitionProcessingMethodVersions,
 };
 use crate::version::drive_abci_versions::drive_abci_validation_versions::DriveAbciValidationVersions;
 use crate::version::drive_abci_versions::DriveAbciVersion;
@@ -38,6 +39,13 @@ pub const TEST_PLATFORM_V8: PlatformVersion = PlatformVersion {
                 consensus_params_update: 3,
                 ..TEST_PLATFORM_V7.drive_abci.methods.engine
             },
+            state_transition_processing: DriveAbciStateTransitionProcessingMethodVersions {
+                process_raw_state_transitions: 1,
+                ..TEST_PLATFORM_V7
+                    .drive_abci
+                    .methods
+                    .state_transition_processing
+            },
             ..TEST_PLATFORM_V7.drive_abci.methods
         },
         validation_and_processing: DriveAbciValidationVersions {
@@ -68,6 +76,14 @@ mod tests {
     #[test]
     fn should_keep_the_legacy_consensus_policy_on_other_versions() {
         for version in PLATFORM_VERSIONS.iter().chain([&TEST_PLATFORM_V7]) {
+            assert_eq!(
+                version
+                    .drive_abci
+                    .methods
+                    .state_transition_processing
+                    .process_raw_state_transitions,
+                0
+            );
             assert!(version.consensus.block.is_none());
             assert!(!version.consensus.segregated_witness_active);
             assert!(version.consensus.tenderdash_consensus_version < 3);
@@ -86,6 +102,11 @@ mod tests {
         assert!(consensus.segregated_witness_active);
         assert!(consensus.max_witness_bytes >= 65_539);
         assert!(consensus.witness_retention > 0);
+        expected
+            .drive_abci
+            .methods
+            .state_transition_processing
+            .process_raw_state_transitions = 1;
         expected.drive_abci.methods.engine.init_chain = 1;
         expected.drive_abci.methods.engine.check_tx = 1;
         expected

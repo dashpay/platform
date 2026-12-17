@@ -3,17 +3,20 @@ use crate::abci::AbciError;
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::types::block_execution_context::v0::{
-    BlockExecutionContextV0Getters, BlockExecutionContextV0MutableGetters, ProposerResults,
+    BlockExecutionContextV0Getters, BlockExecutionContextV0MutableGetters,
+    BlockExecutionContextV0Setters, ProposerResults,
 };
 use crate::execution::types::block_state_info::v0::{
     BlockStateInfoV0Getters, BlockStateInfoV0Setters,
 };
 use crate::execution::types::block_state_info::BlockStateInfo;
+use crate::metrics::{abci_request_duration, HistogramTiming};
 use crate::platform_types::block_execution_outcome;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
 use crate::rpc::core::CoreRPCLike;
 use dpp::dashcore::Network;
+use dpp::state_transition::split_form::ENVELOPE_MARKER;
 use dpp::version::TryIntoPlatformVersioned;
 use tenderdash_abci::proto::abci as proto;
 use tenderdash_abci::proto::abci::tx_record::TxAction;
@@ -70,19 +73,29 @@ fn prepared_proposal_difference(
         return Some("consensus app version");
     }
 
-    // The transactions Tenderdash builds the block from are the ones we did not ask it to drop,
-    // in the order we returned them, so compare the bytes rather than just how many there are.
-    let prepared_transactions = proposer_results
+    // The block hash does not commit to the sidecar. Even a known hash
+    // must not reuse a verdict obtained without the witnesses or for another
+    // part set. Prepared records retain the exact authorized bytes in order.
+    if request.witnesses_omitted != proposer_results.witnesses_omitted {
+        return Some("witness mode");
+    }
+    if request.witness_part_set_header != proposer_results.witness_part_set_header {
+        return Some("witness part set header");
+    }
+    let kept = proposer_results
         .response
         .tx_records
         .iter()
-        .filter(|record| {
-            record.action != TxAction::Removed as i32 && record.action != TxAction::Delayed as i32
-        })
-        .map(|record| &record.tx);
-
-    if !prepared_transactions.eq(request.txs.iter()) {
+        .filter(|record| matches!(record.action(), TxAction::Unmodified | TxAction::Added));
+    if !kept.clone().map(|r| &r.tx).eq(request.txs.iter()) {
         return Some("transactions");
+    }
+    if request.witnesses.is_empty() {
+        if kept.clone().any(|r| !r.witness.is_empty()) {
+            return Some("missing witnesses");
+        }
+    } else if request.witnesses_omitted || !kept.map(|r| &r.witness).eq(request.witnesses.iter()) {
+        return Some("witnesses");
     }
 
     None
@@ -96,6 +109,23 @@ where
     A: PlatformApplication<C> + TransactionalApplication<'a> + BlockExecutionApplication,
     C: CoreRPCLike,
 {
+    // Only a committed block with a sidecar can arrive as omitted on
+    // the wire. FinalizeBlock calls execute_proposal directly, including
+    // for legacy-only blocks whose sidecar header is absent.
+    if request.witnesses_omitted
+        && (!request.witnesses.is_empty()
+            || request.witness_part_set_header.is_none()
+            || !request
+                .txs
+                .iter()
+                .any(|tx| tx.first() == Some(&ENVELOPE_MARKER)))
+    {
+        return Ok(proto::ResponseProcessProposal {
+            status: proto::response_process_proposal::ProposalStatus::Reject.into(),
+            app_hash: vec![0; 32],
+            ..Default::default()
+        });
+    }
     let response = execute_proposal(app, request)?;
 
     if response.status == proto::response_process_proposal::ProposalStatus::Accept as i32 {
@@ -154,145 +184,92 @@ where
     A: PlatformApplication<C> + TransactionalApplication<'a> + BlockExecutionApplication,
     C: CoreRPCLike,
 {
-    let timer = crate::metrics::abci_request_duration("process_proposal");
+    let timer = abci_request_duration("process_proposal");
 
-    let mut drop_block_execution_context = false;
-    let mut block_execution_context_guard = app.block_execution_context().write().unwrap();
-    if let Some(block_execution_context) = block_execution_context_guard.as_mut() {
-        // We are already in a block, or in init chain.
-        // This only makes sense if we were the proposer unless we are at a future round
-        let block_state_info = block_execution_context.block_state_info();
-        if block_state_info.round() != (request.round as u32) {
-            // We were not the proposer, and we should process something new
-            drop_block_execution_context = true;
-        } else if let Some(current_block_hash) = block_state_info.block_hash() {
-            if current_block_hash.as_slice() == request.hash {
-                // There is also the possibility that this block already came in, but tenderdash crashed
-                // Now tenderdash is sending it again
-                if let Some(proposer_results) = block_execution_context.proposer_results() {
-                    tracing::debug!(
-                        method = "process_proposal",
-                        "we knew block hash, block execution context already had a proposer result",
-                    );
-                    // We were the proposer as well, so we have the result in cache
-                    return Ok(proto::ResponseProcessProposal {
-                        status: proto::response_process_proposal::ProposalStatus::Accept.into(),
-                        app_hash: proposer_results.response.app_hash.clone(),
-                        tx_results: proposer_results.response.tx_results.clone(),
-                        consensus_param_updates: proposer_results
-                            .response
-                            .consensus_param_updates
-                            .clone(),
-                        validator_set_update: proposer_results
-                            .response
-                            .validator_set_update
-                            .clone(),
-                        events: Vec::new(),
-                    });
-                }
-
-                // We were not the proposer, just drop the execution context
-                tracing::warn!(
-                    method = "process_proposal",
-                    "block execution context already existed, but we are running it again for same height {}/round {}",
-                    request.height,
-                    request.round,
-                );
-                drop_block_execution_context = true;
-            } else {
-                // A different block for the same height and round. With a single honest
-                // proposer per round this only happens when the block we hold is stale:
-                // typically our own proposal, built while we were still catching up, and
-                // now the block the network actually committed at this height and round
-                // arrives through consensus catch-up. The cached result belongs to the
-                // other block, so it must neither be served nor block execution; the only
-                // correct answer is to execute the block we were asked about.
-                tracing::warn!(
-                    method = "process_proposal",
-                    block_state_info = ?block_state_info,
-                    "received a process proposal request for a different block at the same height {}/round {}: existing hash {}, new hash {}; dropping the existing block execution context and executing the new block",
-                    request.height,
-                    request.round,
-                    hex::encode(current_block_hash),
-                    hex::encode(&request.hash),
-                );
-                drop_block_execution_context = true;
-            }
-        } else {
-            // We were the proposer. Tenderdash only computes the block hash after our
-            // PrepareProposal has returned, so the context we hold carries none and the block
-            // we prepared has to be recognised by the inputs it executed.
-            let Some(proposer_results) = block_execution_context.proposer_results() else {
-                Err(Error::Abci(AbciError::BadRequest(
-                    "received a process proposal request twice".to_string(),
-                )))?
-            };
-
-            if let Some(difference) =
-                prepared_proposal_difference(block_state_info, proposer_results, &request)
+    {
+        let mut guard = app.block_execution_context().write().map_err(|_| {
+            ExecutionError::CorruptedCodeExecution("poisoned block execution context")
+        })?;
+        if let Some(context) = guard.as_mut() {
+            let info = context.block_state_info();
+            let hash = info.block_hash();
+            // Before Tenderdash computes a hash only the execution inputs
+            // identify our proposal. Once known, the hash must match too.
+            if info.round() == request.round as u32
+                && hash.is_none_or(|hash| hash.as_slice() == request.hash)
             {
-                // A different block at the same height and round, reaching us before Tenderdash
-                // ever told us a hash for the one we prepared. Answering it with the prepared
-                // app hash is the same failure the hash-aware branch above guards against, so
-                // take the same way out: discard the stale context and execute what we were
-                // asked about.
-                tracing::warn!(
-                    method = "process_proposal",
-                    block_state_info = ?block_state_info,
-                    difference,
-                    "received a process proposal request for a block that is not the one we prepared at the same height {}/round {}; dropping the existing block execution context and executing the new block",
-                    request.height,
-                    request.round,
-                );
-
-                drop_block_execution_context = true;
-            } else {
-                tracing::debug!(
-                    method = "process_proposal",
-                    "we didn't know block hash (we were most likely proposer), block execution context already had a proposer result {:?}",
-                    proposer_results,
-                );
-
-                // Cloning all required properties from the prepared response and then dropping it
-                let app_hash = proposer_results.response.app_hash.clone();
-                let tx_results = proposer_results.response.tx_results.clone();
-                let consensus_param_updates =
-                    proposer_results.response.consensus_param_updates.clone();
-                let validator_set_update = proposer_results.response.validator_set_update.clone();
-
-                // We need to set the block hash
-                block_execution_context
-                    .block_state_info_mut()
-                    .set_block_hash(Some(request.hash.clone().try_into().map_err(|_| {
-                        Error::Abci(AbciError::BadRequestDataSize(
-                            "block hash is not 32 bytes in process proposal".to_string(),
-                        ))
-                    })?));
-                return Ok(proto::ResponseProcessProposal {
-                    status: proto::response_process_proposal::ProposalStatus::Accept.into(),
-                    app_hash,
-                    tx_results,
-                    consensus_param_updates,
-                    validator_set_update,
-                    events: Vec::new(),
-                });
+                if let Some(cached) = context.proposer_results() {
+                    if let Some(difference) = prepared_proposal_difference(info, cached, &request) {
+                        tracing::debug!(difference, "discarding mismatched cached proposal");
+                    } else {
+                        let response = proto::ResponseProcessProposal {
+                            status: proto::response_process_proposal::ProposalStatus::Accept.into(),
+                            app_hash: cached.response.app_hash.clone(),
+                            tx_results: cached.response.tx_results.clone(),
+                            consensus_param_updates: cached
+                                .response
+                                .consensus_param_updates
+                                .clone(),
+                            validator_set_update: cached.response.validator_set_update.clone(),
+                            events: Vec::new(),
+                        };
+                        if hash.is_none() {
+                            context.block_state_info_mut().set_block_hash(Some(
+                                request.hash.as_slice().try_into().map_err(|_| {
+                                    AbciError::BadRequestDataSize(
+                                        "block hash is not 32 bytes in process proposal".into(),
+                                    )
+                                })?,
+                            ));
+                        }
+                        return Ok(response);
+                    }
+                } else if hash.is_none() {
+                    return Err(AbciError::BadRequest(
+                        "received a process proposal request twice".into(),
+                    )
+                    .into());
+                }
             }
         }
+        // A new transaction replaces the old one. Even if execution rejects
+        // this block, no verdict or context for that transaction may survive.
+        guard.take();
     }
 
-    // Even when the proposal is refused below, the block accepted in an earlier round of this
-    // height loses its block execution context, its transaction and the drive block caches its
-    // execution filled. Tenderdash can still commit that block without asking for it to be
-    // processed again, and `finalize_block` then executes it again.
-    if drop_block_execution_context {
-        block_execution_context_guard.take();
+    let genesis = request.height == app.platform().config.abci.genesis_height as i64;
+    let result = execute_uncached_proposal(app, request, &timer);
+    if !matches!(&result, Ok(response) if response.status() == proto::response_process_proposal::ProposalStatus::Accept)
+    {
+        // InitChain owns the genesis transaction and rewinds it on each round.
+        if !genesis {
+            app.transaction()
+                .write()
+                .map_err(|_| ExecutionError::CorruptedCodeExecution("poisoned block transaction"))?
+                .take();
+        }
+        app.platform()
+            .clear_drive_block_cache(app.platform().state.load().current_platform_version()?)?;
     }
-    drop(block_execution_context_guard);
+    result
+}
 
+fn execute_uncached_proposal<'a, A, C>(
+    app: &A,
+    request: proto::RequestProcessProposal,
+    timer: &HistogramTiming,
+) -> Result<proto::ResponseProcessProposal, Error>
+where
+    A: PlatformApplication<C> + TransactionalApplication<'a> + BlockExecutionApplication,
+    C: CoreRPCLike,
+{
     // Get transaction
     let transaction_guard = if request.height == app.platform().config.abci.genesis_height as i64 {
         // special logic on init chain
-        let transaction_guard = app.transaction().read().unwrap();
+        let transaction_guard = app
+            .transaction()
+            .read()
+            .map_err(|_| ExecutionError::CorruptedCodeExecution("poisoned block transaction"))?;
         if transaction_guard.is_none() {
             Err(Error::Abci(AbciError::BadRequest("received a process proposal request for the genesis height before an init chain request".to_string())))?;
         }
@@ -308,12 +285,16 @@ where
         transaction_guard
     } else {
         app.start_transaction();
-        app.transaction().read().unwrap()
+        app.transaction()
+            .read()
+            .map_err(|_| ExecutionError::CorruptedCodeExecution("poisoned block transaction"))?
     };
 
     let transaction = transaction_guard
         .as_ref()
-        .expect("transaction must be started");
+        .ok_or(ExecutionError::NotInTransaction(
+            "transaction must be started",
+        ))?;
 
     let platform_state = app.platform().state.load();
 
@@ -403,11 +384,6 @@ where
         platform_version,
     )?;
 
-    app.block_execution_context()
-        .write()
-        .unwrap()
-        .replace(block_execution_context);
-
     let invalid_tx_count = state_transition_results.invalid_paid_count();
     let valid_tx_count = state_transition_results.valid_count();
     let failed_tx_count = state_transition_results.failed_count();
@@ -468,6 +444,45 @@ where
         consensus_param_updates,
         events: Vec::new(),
     };
+
+    // Cache only accepted executions. Legacy validators still re-execute
+    // non-proposer requests, as they did before the sidecar existed.
+    if request.witness_part_set_header.is_some()
+        && starting_platform_version
+            .consensus
+            .segregated_witness_active
+    {
+        let mut witnesses = request.witnesses.into_iter();
+        block_execution_context.set_proposer_results(Some(ProposerResults {
+            proposed_app_version: request.proposed_app_version,
+            validator_set_quorum_hash: request.quorum_hash.as_slice().try_into().map_err(|_| {
+                AbciError::BadRequestDataSize("invalid proposal quorum hash".into())
+            })?,
+            witnesses_omitted: request.witnesses_omitted,
+            witness_part_set_header: request.witness_part_set_header,
+            response: proto::ResponsePrepareProposal {
+                app_hash: response.app_hash.clone(),
+                app_version: platform_version.protocol_version.into(),
+                tx_results: response.tx_results.clone(),
+                tx_records: request
+                    .txs
+                    .into_iter()
+                    .map(|tx| proto::TxRecord {
+                        tx,
+                        witness: witnesses.next().unwrap_or_default(),
+                        action: TxAction::Unmodified.into(),
+                    })
+                    .collect(),
+                consensus_param_updates: response.consensus_param_updates.clone(),
+                core_chain_lock_update: request.core_chain_lock_update,
+                validator_set_update: response.validator_set_update.clone(),
+            },
+        }));
+    }
+    app.block_execution_context()
+        .write()
+        .map_err(|_| ExecutionError::CorruptedCodeExecution("poisoned block execution context"))?
+        .replace(block_execution_context);
 
     let elapsed_time_ms = timer.elapsed().as_millis();
 
