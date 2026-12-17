@@ -1,4 +1,5 @@
 use super::*;
+use crate::execution::types::execution_operation::ValidationOperation;
 use crate::execution::validation::state_transition::authorization::split_authorization_tests::sign;
 use crate::execution::validation::state_transition::processor::v1::tests::{
     note_contract, note_create, signed_with, state_at,
@@ -10,6 +11,7 @@ use crate::platform_types::event_execution_result::EventExecutionResult;
 use crate::rpc::core::MockCoreRPCLike;
 use crate::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
 use dpp::consensus::signature::SignatureError;
+use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::{basic::BasicError, ConsensusError};
 use dpp::data_contract::accessors::{v0::DataContractV0Getters, v1::DataContractV1Getters};
 use dpp::data_contract::associated_token::token_configuration::{
@@ -20,9 +22,11 @@ use dpp::data_contract::associated_token::token_configuration_item::TokenConfigu
 use dpp::data_contract::change_control_rules::{
     authorized_action_takers::AuthorizedActionTakers, v0::ChangeControlRulesV0, ChangeControlRules,
 };
+use dpp::decision_proposal::multiple_choice_proposal_processing_fee;
 use dpp::fee::archive_fee::archive_fee;
 use dpp::fee::fee_result::FeeResult;
 use dpp::identifier::Identifier;
+use dpp::identity::PartialIdentity;
 use dpp::identity::{
     accessors::IdentityGettersV0, identity_nonce::IDENTITY_NONCE_VALUE_FILTER, IdentityPublicKey,
 };
@@ -45,6 +49,7 @@ use dpp::tokens::gas_fees_paid_by::GasFeesPaidBy;
 use dpp::tokens::token_payment_info::{v0::TokenPaymentInfoV0, TokenPaymentInfo};
 use dpp::version::TryIntoPlatformVersioned;
 use drive::query::DriveDocumentQuery;
+use drive::state_transition_action::batch::ResolvedGasSponsor;
 use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
 use rand::{rngs::StdRng, SeedableRng};
 use simple_signer::signer::SimpleSigner;
@@ -1005,6 +1010,83 @@ async fn should_apply_the_fee_increase_once_to_each_batch_total() {
         prices.push((estimate.processing_fee, fee_result.processing_fee));
     }
     assert_eq!(prices[1], (prices[0].0 * 2, prices[0].1 * 2));
+}
+
+#[test]
+fn should_reserve_the_flat_proposal_fee_once_for_two_sponsored_items() {
+    let f = Fixture::new();
+    let v = version();
+    let block = BlockInfo::default();
+    let fixed = multiple_choice_proposal_processing_fee(&v);
+    assert!(fixed > 0);
+    let sponsor = f.recipient;
+    // Isolate the reservation from storage estimates with a known metered cost per item.
+    let metered = 100;
+    let item = |balance, additional_fixed_fee_cost| ExecutionEvent::Paid {
+        archive_fee: 0,
+        identity: PartialIdentity {
+            id: f.owner,
+            balance: Some(0),
+            revision: None,
+            loaded_public_keys: Default::default(),
+            not_found_public_keys: Default::default(),
+        },
+        removed_balance: None,
+        added_to_balance_outputs: None,
+        operations: vec![],
+        execution_operations: vec![ValidationOperation::PrecalculatedOperation(
+            FeeResult::new_from_processing_fee(metered),
+        )],
+        additional_fixed_fee_cost,
+        user_fee_increase: 0,
+        signing_key_limits: None,
+        gas_sponsor: Some(ResolvedGasSponsor {
+            identity_id: sponsor,
+            balance,
+            strict: true,
+        }),
+        action_fees: vec![],
+    };
+    for shortfall in [0, 1] {
+        let opening = fixed + 2 * metered - shortfall;
+        let mut settlement = Settlement::new([(sponsor, opening)].into());
+        let tx = f.platform.drive.grove.start_transaction();
+        let mut trial = Trial {
+            tx: &tx,
+            drive: &f.platform.drive,
+            proposer: false,
+            witness_budget_exceeded: false,
+            owner: f.owner,
+            paid_limit: v.system_limits.max_paid_rewinds_per_block.unwrap(),
+            rewinds: &mut BatchRewinds::default(),
+            inner: false,
+            clean: true,
+        };
+        let first = item(opening, Some(fixed));
+        assert_eq!(
+            settlement
+                .apply(&f.platform, first, &mut trial, &block, &v)
+                .unwrap(),
+            None
+        );
+        let second = item(settlement.sponsors[&sponsor], None);
+        let refusal = settlement
+            .apply(&f.platform, second, &mut trial, &block, &v)
+            .unwrap();
+        if shortfall == 0 {
+            assert_eq!(refusal, None);
+            assert_eq!(settlement.sponsors[&sponsor], 0);
+        } else {
+            assert!(matches!(
+                refusal,
+                Some(ConsensusError::StateError(
+                    StateError::GasSponsorInsufficientBalanceError(_)
+                ))
+            ));
+            assert_eq!(settlement.sponsors[&sponsor], metered - 1);
+        }
+        trial.finish().unwrap();
+    }
 }
 
 #[tokio::test]

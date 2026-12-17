@@ -113,8 +113,9 @@ impl Settlement {
                     .ok_or(ExecutionError::CorruptedCodeExecution(
                         "missing sponsor reservation",
                     ))?;
+            // The gas estimate already includes the flat proposal fee.
             *balance = balance.saturating_sub(sum(
-                sum(fees.estimated_fee_result.checked_total_fee()?, fixed)?,
+                fees.estimated_fee_result.checked_total_fee()?,
                 actions,
             )?);
         }
