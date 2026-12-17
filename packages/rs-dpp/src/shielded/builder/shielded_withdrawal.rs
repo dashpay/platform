@@ -1,3 +1,5 @@
+use super::pricing::{PoolSpend, Quote, SpendAmount};
+use crate::state_transition::split_form::StateTransitionForm;
 use grovedb_commitment_tree::{Anchor, FullViewingKey, SpendAuthorizingKey};
 
 use crate::address_funds::OrchardAddress;
@@ -8,7 +10,7 @@ use crate::state_transition::shielded_withdrawal_transition::methods::ShieldedWi
 use crate::state_transition::shielded_withdrawal_transition::ShieldedWithdrawalTransition;
 use crate::state_transition::split_form::RawStateTransition;
 use crate::state_transition::StateTransition;
-use crate::withdrawal::Pooling;
+use crate::withdrawal::{preflight_shielded_withdrawal, Pooling};
 use crate::ProtocolError;
 use platform_version::version::PlatformVersion;
 
@@ -39,14 +41,13 @@ use super::{
 /// - `memo` - 36-byte structured memo for the change output (4-byte type tag + 32-byte payload)
 /// - `platform_version` - Protocol version
 ///
-/// The fee is not a parameter: consensus always charges exactly
-/// `compute_shielded_withdrawal_fee` (the base shielded minimum fee PLUS the flat storage cost of
-/// the Core withdrawal document this transition inserts) and ignores any surplus. Returns the built
-/// transition together with the fee (in credits) that was applied.
+/// A credit amount requests a net payment. With `SpendAmount::Gross` the entire
+/// selected value leaves the pool and the fee is carved from it. The returned
+/// fee includes the flat charge and the archive cost of the encoded transition.
 #[allow(clippy::too_many_arguments)]
 pub fn build_shielded_withdrawal_transition<P: OrchardProver>(
     spends: Vec<SpendableNote>,
-    withdrawal_amount: u64,
+    withdrawal_amount: impl Into<SpendAmount>,
     output_script: CoreScript,
     core_fee_per_byte: u32,
     pooling: Pooling,
@@ -58,8 +59,17 @@ pub fn build_shielded_withdrawal_transition<P: OrchardProver>(
     memo: [u8; 36],
     platform_version: &PlatformVersion,
 ) -> Result<(StateTransition, Credits), ProtocolError> {
-    let (fee, required, change_amount) =
-        withdrawal_amounts(&spends, withdrawal_amount, platform_version)?;
+    let (quote, required, change_amount) = withdrawal_amounts(
+        &spends,
+        withdrawal_amount.into(),
+        PoolSpend::Withdrawal {
+            script: &output_script,
+            rate: core_fee_per_byte,
+            pooling,
+        },
+        StateTransitionForm::Legacy,
+        platform_version,
+    )?;
 
     // Bind every Core-facing withdrawal field into the Orchard sighash (output_script,
     // unshielding_amount == required, core_fee_per_byte, pooling) so the binding signature
@@ -97,7 +107,8 @@ pub fn build_shielded_withdrawal_transition<P: OrchardProver>(
         output_script,
         platform_version,
     )?;
-    Ok((state_transition, fee))
+    quote.verify_legacy(&state_transition)?;
+    Ok((state_transition, quote.fee))
 }
 
 /// Builds the split form of a ShieldedWithdrawal: the transaction and its witness, with the
@@ -112,7 +123,7 @@ pub fn build_shielded_withdrawal_transition<P: OrchardProver>(
 #[allow(clippy::too_many_arguments)]
 pub fn build_split_shielded_withdrawal_transition<P: OrchardProver>(
     spends: Vec<SpendableNote>,
-    withdrawal_amount: u64,
+    withdrawal_amount: impl Into<SpendAmount>,
     output_script: CoreScript,
     core_fee_per_byte: u32,
     pooling: Pooling,
@@ -124,7 +135,17 @@ pub fn build_split_shielded_withdrawal_transition<P: OrchardProver>(
     memo: [u8; 36],
     platform_version: &PlatformVersion,
 ) -> Result<(RawStateTransition, Credits), ProtocolError> {
-    let (fee, _, change_amount) = withdrawal_amounts(&spends, withdrawal_amount, platform_version)?;
+    let (quote, _, change_amount) = withdrawal_amounts(
+        &spends,
+        withdrawal_amount.into(),
+        PoolSpend::Withdrawal {
+            script: &output_script,
+            rate: core_fee_per_byte,
+            pooling,
+        },
+        StateTransitionForm::Split,
+        platform_version,
+    )?;
     let builder = spend_builder(spends, change_address, change_amount, memo, fvk, anchor)?;
     let bundle = UnprovenBundle::build(builder, std::slice::from_ref(ask))?;
     let raw = prove_and_sign_split(
@@ -146,16 +167,22 @@ pub fn build_split_shielded_withdrawal_transition<P: OrchardProver>(
         },
         platform_version,
     )?;
-    Ok((raw, fee))
+    quote.verify_split(&raw, platform_version)?;
+    Ok((raw, quote.fee))
 }
 
 /// Checks a withdrawal of `withdrawal_amount` paid from `spends`, and returns its fee, the
 /// value that leaves the pool (amount plus fee) and the change.
 fn withdrawal_amounts(
     spends: &[SpendableNote],
-    withdrawal_amount: u64,
+    request: SpendAmount,
+    spend: PoolSpend<'_>,
+    form: StateTransitionForm,
     platform_version: &PlatformVersion,
-) -> Result<(Credits, u64, u64), ProtocolError> {
+) -> Result<(Quote, u64, u64), ProtocolError> {
+    let withdrawal_amount = match request {
+        SpendAmount::Net(x) | SpendAmount::Gross(x) => x,
+    };
     if withdrawal_amount > i64::MAX as u64 {
         return Err(ProtocolError::ShieldedBuildError(format!(
             "withdrawal amount {} exceeds maximum allowed value {}",
@@ -164,7 +191,10 @@ fn withdrawal_amounts(
         )));
     }
 
-    let total_spent: u64 = spends.iter().map(|s| s.note.value().inner()).sum();
+    let total_spent = spends
+        .iter()
+        .try_fold(0u64, |total, s| total.checked_add(s.note.value().inner()))
+        .ok_or(ProtocolError::Overflow("shielded notes total"))?;
 
     // Orchard's BundleType::DEFAULT pads every bundle to a 2-action minimum
     // (MIN_ACTIONS), so even a single-spend withdrawal is serialized and proven with 2
@@ -173,15 +203,29 @@ fn withdrawal_amounts(
     // rejects an honest single-spend withdrawal with InsufficientShieldedFeeError (or,
     // post-fee, WithdrawalBelowMinAmountError).
     let num_actions = spends.len().max(2);
-    // The fee is fixed at the withdrawal minimum: consensus always carves exactly
-    // `compute_shielded_withdrawal_fee` from the pool — the base shielded minimum fee PLUS the
-    // flat storage cost of the Core withdrawal document this transition inserts — and the net
-    // (`withdrawal_amount`) goes to that Core withdrawal document.
     let fee = compute_shielded_withdrawal_fee(num_actions, platform_version)?;
 
-    let required = withdrawal_amount.checked_add(fee).ok_or_else(|| {
-        ProtocolError::ShieldedBuildError("fee + withdrawal_amount overflows u64".to_string())
-    })?;
+    if matches!(request, SpendAmount::Gross(value) if value != total_spent) {
+        return Err(ProtocolError::ShieldedBuildError(
+            "whole-note gross must equal the selected notes".into(),
+        ));
+    }
+    let quote = spend.quote(num_actions, fee, request, form, platform_version)?;
+    let fee = quote.fee;
+    let required = quote.gross;
+    if required < fee {
+        return Err(ProtocolError::ShieldedBuildError(
+            "pool amount below fee".into(),
+        ));
+    }
+    if platform_version.dpp.methods.archive_fee.is_some()
+        || matches!(request, SpendAmount::Gross(_))
+    {
+        if let PoolSpend::Withdrawal { rate, .. } = spend {
+            preflight_shielded_withdrawal(required - fee, rate, platform_version)
+                .map_err(|e| ProtocolError::ShieldedBuildError(e.to_string()))?;
+        }
+    }
     if required > total_spent {
         return Err(ProtocolError::ShieldedBuildError(format!(
             "withdrawal amount {} + fee {} = {} exceeds total spendable value {}",
@@ -191,7 +235,7 @@ fn withdrawal_amounts(
 
     let change_amount = total_spent - required;
 
-    Ok((fee, required, change_amount))
+    Ok((quote, required, change_amount))
 }
 
 #[cfg(test)]

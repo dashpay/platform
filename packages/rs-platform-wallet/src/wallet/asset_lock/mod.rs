@@ -20,6 +20,7 @@ pub mod lock_notify_handler;
 pub mod manager;
 pub mod orchestration;
 pub mod restored_record;
+pub(crate) mod shielded_fee;
 pub(crate) mod sync;
 mod top_up_floor;
 pub mod tracked;

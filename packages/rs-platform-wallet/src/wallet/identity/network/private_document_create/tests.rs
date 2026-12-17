@@ -11,8 +11,15 @@ use crate::{
         ContactInfoOpened, ContactInfoSealed, PrivateDocumentDirection, SeedCryptoProvider,
     },
 };
+#[cfg(feature = "shielded")]
+use dpp::shielded::builder::pricing::PoolSpend;
+use dpp::shielded::compute_private_document_create_from_shielded_pool_fee;
+#[cfg(feature = "shielded")]
+use dpp::state_transition::split_form::StateTransitionForm;
 use dpp::system_data_contracts::key_exchange_contract::v1::document_types::key_exchange;
 use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
+#[cfg(feature = "shielded")]
+use dpp::version::mocks::v9_test::TEST_PLATFORM_V9;
 use platform_encryption::{
     PrivateDocumentAuthMode, PrivateDocumentRecipientKeys, PrivateDocumentTarget,
 };
@@ -741,5 +748,31 @@ impl ContactCryptoProvider for NoKeys {
         _private_data_blob: &[u8],
     ) -> WalletResult<ContactInfoOpened> {
         panic!("the signer is not asked")
+    }
+}
+
+#[cfg(feature = "shielded")]
+#[test]
+fn should_preview_archive_document_fees_at_the_builder_rate() {
+    for pv in [PlatformVersion::latest(), &TEST_PLATFORM_V9] {
+        let entries = vec![BinaryData::from(vec![0; ENTRY_SIZE]); 3];
+        let flat = compute_private_document_create_from_shielded_pool_fee(
+            2,
+            entries.len(),
+            ENTRY_SIZE as u32,
+            pv,
+        )
+        .unwrap();
+        let quote = PoolSpend::Document {
+            name: TYPE_NAME,
+            bucket: None,
+            entries: &entries,
+        }
+        .quote(2, flat, 0.into(), StateTransitionForm::Legacy, pv)
+        .unwrap();
+        assert_eq!(
+            private_document_create_fee_for(&contract(), TYPE_NAME, entries.len(), pv).unwrap(),
+            quote.fee
+        );
     }
 }

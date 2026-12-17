@@ -1,3 +1,5 @@
+use super::pricing::{PoolSpend, Quote, SpendAmount};
+use crate::state_transition::split_form::StateTransitionForm;
 use grovedb_commitment_tree::{Anchor, FullViewingKey, SpendAuthorizingKey};
 
 use crate::address_funds::OrchardAddress;
@@ -18,15 +20,14 @@ use super::{
     build_spend_bundle, serialize_authorized_bundle, spend_builder, OrchardProver, SpendableNote,
 };
 
-/// Build an `IdentityTopUpFromShieldedPool` transition: spend `spends` so that exactly
-/// `top_up_amount + fee` leaves the pool, sending change back to `change_address`.
-/// The identity receives `top_up_amount`; the flat fee is carved from the value
-/// balance exactly as `Unshield` does. Returns the transition and the fee used.
+/// Top up an identity by the requested net amount, returning any change to
+/// `change_address`. With `SpendAmount::Gross` the entire selected value leaves
+/// the pool. The returned fee includes both the flat and archive charges.
 #[allow(clippy::too_many_arguments)]
 pub fn build_identity_top_up_from_shielded_pool_transition<P: OrchardProver>(
     spends: Vec<SpendableNote>,
     identity_id: Identifier,
-    top_up_amount: u64,
+    top_up_amount: impl Into<SpendAmount>,
     change_address: &OrchardAddress,
     fvk: &FullViewingKey,
     ask: &SpendAuthorizingKey,
@@ -35,7 +36,12 @@ pub fn build_identity_top_up_from_shielded_pool_transition<P: OrchardProver>(
     memo: [u8; 36],
     platform_version: &PlatformVersion,
 ) -> Result<(StateTransition, Credits), ProtocolError> {
-    let (fee, required, change_amount) = top_up_amounts(&spends, top_up_amount, platform_version)?;
+    let (quote, required, change_amount) = top_up_amounts(
+        &spends,
+        top_up_amount.into(),
+        StateTransitionForm::Legacy,
+        platform_version,
+    )?;
 
     let extra_sighash_data = identity_top_up_from_shielded_extra_sighash_data(
         &identity_id.to_buffer(),
@@ -66,7 +72,8 @@ pub fn build_identity_top_up_from_shielded_pool_transition<P: OrchardProver>(
         sb.binding_signature,
         platform_version,
     )?;
-    Ok((state_transition, fee))
+    quote.verify_legacy(&state_transition)?;
+    Ok((state_transition, quote.fee))
 }
 
 /// Builds the split form of an `IdentityTopUpFromShieldedPool`: the transaction and its
@@ -82,7 +89,7 @@ pub fn build_identity_top_up_from_shielded_pool_transition<P: OrchardProver>(
 pub fn build_split_identity_top_up_from_shielded_pool_transition<P: OrchardProver>(
     spends: Vec<SpendableNote>,
     identity_id: Identifier,
-    top_up_amount: u64,
+    top_up_amount: impl Into<SpendAmount>,
     change_address: &OrchardAddress,
     fvk: &FullViewingKey,
     ask: &SpendAuthorizingKey,
@@ -91,7 +98,12 @@ pub fn build_split_identity_top_up_from_shielded_pool_transition<P: OrchardProve
     memo: [u8; 36],
     platform_version: &PlatformVersion,
 ) -> Result<(RawStateTransition, Credits), ProtocolError> {
-    let (fee, _, change_amount) = top_up_amounts(&spends, top_up_amount, platform_version)?;
+    let (quote, _, change_amount) = top_up_amounts(
+        &spends,
+        top_up_amount.into(),
+        StateTransitionForm::Split,
+        platform_version,
+    )?;
     let builder = spend_builder(spends, change_address, change_amount, memo, fvk, anchor)?;
     let bundle = UnprovenBundle::build(builder, std::slice::from_ref(ask))?;
     let raw = prove_and_sign_split(
@@ -111,16 +123,21 @@ pub fn build_split_identity_top_up_from_shielded_pool_transition<P: OrchardProve
         },
         platform_version,
     )?;
-    Ok((raw, fee))
+    quote.verify_split(&raw, platform_version)?;
+    Ok((raw, quote.fee))
 }
 
 /// Checks a top up of `top_up_amount` paid from `spends`, and returns its fee, the value that
 /// leaves the pool (amount plus fee) and the change.
 fn top_up_amounts(
     spends: &[SpendableNote],
-    top_up_amount: u64,
+    request: SpendAmount,
+    form: StateTransitionForm,
     platform_version: &PlatformVersion,
-) -> Result<(Credits, u64, u64), ProtocolError> {
+) -> Result<(Quote, u64, u64), ProtocolError> {
+    let top_up_amount = match request {
+        SpendAmount::Net(x) | SpendAmount::Gross(x) => x,
+    };
     if top_up_amount > i64::MAX as u64 {
         return Err(ProtocolError::ShieldedBuildError(format!(
             "top up amount {} exceeds maximum allowed value {}",
@@ -129,14 +146,27 @@ fn top_up_amounts(
         )));
     }
 
-    let total_spent: u64 = spends.iter().map(|s| s.note.value().inner()).sum();
+    let total_spent = spends
+        .iter()
+        .try_fold(0u64, |total, s| total.checked_add(s.note.value().inner()))
+        .ok_or(ProtocolError::Overflow("shielded notes total"))?;
 
     let num_actions = spends.len().max(2);
     let fee = compute_shielded_identity_top_up_fee(num_actions, platform_version)?;
 
-    let required = top_up_amount.checked_add(fee).ok_or_else(|| {
-        ProtocolError::ShieldedBuildError("fee + top_up_amount overflows u64".to_string())
-    })?;
+    if matches!(request, SpendAmount::Gross(value) if value != total_spent) {
+        return Err(ProtocolError::ShieldedBuildError(
+            "whole-note gross must equal the selected notes".into(),
+        ));
+    }
+    let quote = PoolSpend::TopUp.quote(num_actions, fee, request, form, platform_version)?;
+    let fee = quote.fee;
+    let required = quote.gross;
+    if required < fee {
+        return Err(ProtocolError::ShieldedBuildError(
+            "pool amount below fee".into(),
+        ));
+    }
     if required > total_spent {
         return Err(ProtocolError::ShieldedBuildError(format!(
             "top up amount {} + fee {} = {} exceeds total spendable value {}",
@@ -146,7 +176,7 @@ fn top_up_amounts(
 
     let change_amount = total_spent - required;
 
-    Ok((fee, required, change_amount))
+    Ok((quote, required, change_amount))
 }
 
 #[cfg(test)]
