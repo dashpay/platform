@@ -53,12 +53,17 @@ internal object BatchJson {
         }
     }
 
+    // Even with no intent, BatchException.underlying.delivery == MAYBE_SENT
+    // or any non-BatchException failure during or after submission means the
+    // batch may have been signed and sent. Do not re-sign until resolved.
     fun failure(text: String?, message: String): BatchError {
         val root = text?.let { json.parseToJsonElement(it).jsonObject } ?: return BatchError.SdkError(message)
         val intent = root.intent()
         val error = root.optional<JsonObject>("error")
-        if (error == null && intent != null) return BatchError.UnresolvedAfterSigning(message, intent)
-        return when (error?.kind) {
+        if (error == null) {
+            return if (intent == null) BatchError.SdkError(message) else BatchError.FailedAfterSigning(message, intent)
+        }
+        return when (val kind = error.kind) {
             0 to "insufficient_balance" -> BatchError.InsufficientBalance(
                 error.field("required"), error.field("found"), intent,
             )
@@ -75,7 +80,7 @@ internal object BatchJson {
                 error.field("receipt"), error.field("proved_included_paid"), intent,
             )
             3 to "execution_not_proved" -> BatchError.ExecutionNotProved(error.field("message"), intent)
-            else -> BatchError.SdkError(message, intent)
+            else -> BatchError.Other(kind.first, error, intent)
         }
     }
 

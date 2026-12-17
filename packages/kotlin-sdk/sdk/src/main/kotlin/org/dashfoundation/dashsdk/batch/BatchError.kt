@@ -72,10 +72,13 @@ sealed class BatchError(open val intent: BatchIntent?) {
 
     data class ExecutionNotProved(val message: String, override val intent: BatchIntent?) : BatchError(intent)
 
-    data class UnresolvedAfterSigning(
+    /** The failure had no typed detail. [BatchIntent.state] may already prove inclusion. */
+    data class FailedAfterSigning(
         val underlyingMessage: String,
         override val intent: BatchIntent,
     ) : BatchError(intent)
+
+    data class Other(val tag: Int, val payload: JsonObject, override val intent: BatchIntent?) : BatchError(intent)
 
     data class SdkError(val message: String, override val intent: BatchIntent? = null) : BatchError(intent)
 }

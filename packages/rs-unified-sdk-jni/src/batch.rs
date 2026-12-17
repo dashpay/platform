@@ -258,7 +258,7 @@ mod tests {
     }
 
     #[test]
-    fn should_keep_the_error_and_intent_and_free_each_output_once() {
+    fn should_read_output_as_utf8_and_free_each_non_null_string_once() {
         static FREES: AtomicUsize = AtomicUsize::new(0);
         unsafe extern "C" fn release(value: *mut c_char) {
             FREES.fetch_add(1, Ordering::SeqCst);

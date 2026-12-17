@@ -1,5 +1,6 @@
 package org.dashfoundation.dashsdk.batch
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
@@ -9,9 +10,11 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Test
 
 class BatchTest {
@@ -141,10 +144,79 @@ class BatchTest {
             }
             error("Expected a signed intent")
         } catch (e: BatchException) {
-            val failure = e.error as BatchError.UnresolvedAfterSigning
+            val failure = e.error as BatchError.FailedAfterSigning
             assertEquals("timeout", failure.underlyingMessage)
             assertEquals(BatchIntent.State.Unresolved, failure.intent.state)
             assertEquals(listOf("aa", "bb"), failure.intent.attempts.map { it.id })
+        }
+    }
+
+    @Test
+    fun should_preserve_proved_inclusion_after_an_untyped_failure() {
+        val included = """
+            {"intent_id":"aa","attempts":[{"id":"aa","form":"legacy"}],
+             "state":{"type":"included","tag":1,"attempt_id":"aa","receipt":$receipt}}
+        """
+        val error = BatchJson.failure("""{"error":null,"intent":$included}""", "proof unavailable")
+            as BatchError.FailedAfterSigning
+        assertEquals("proof unavailable", error.underlyingMessage)
+        assertEquals(BatchIntent.State.Included("aa", VerifiedTransactionReceipt(23u, 0u, 100)), error.intent.state)
+    }
+
+    @Test
+    fun should_keep_maybe_sent_when_the_intent_cannot_be_returned() = runTest {
+        try {
+            null.submitBatch(emptyList()) { _, _ ->
+                throw DashSDKException(1002, "cannot return outcome", null, PaymentDelivery.MAYBE_SENT)
+            }
+            error("Expected a failure without an envelope")
+        } catch (e: BatchException) {
+            assertNull(e.error.intent)
+            assertEquals(PaymentDelivery.MAYBE_SENT, e.underlying.delivery)
+        }
+    }
+
+    @Test
+    fun should_keep_the_delivered_envelope_when_jni_falls_back_to_a_runtime_exception() = runTest {
+        val envelope = """{"error":null,"intent":$pending}"""
+        val fallback = RuntimeException("native timeout")
+        try {
+            null.submitBatch(emptyList()) { _, error ->
+                error[0] = envelope
+                throw fallback
+            }
+            error("Expected a signed failure")
+        } catch (e: BatchException) {
+            assertEquals(envelope, e.errorJson)
+            assertEquals(BatchIntent.State.Unresolved, e.error.intent?.state)
+            assertEquals("native timeout", e.message)
+            assertSame(fallback, e.underlying.cause)
+        }
+    }
+
+    @Test
+    fun should_propagate_cancellation_and_plain_failures_without_an_envelope() = runTest {
+        for (cause in listOf(CancellationException("cancelled"), IllegalStateException("wallet closed"))) {
+            try {
+                null.submitBatch(emptyList()) { _, error ->
+                    if (cause is CancellationException) error[0] = """{"error":null,"intent":$pending}"""
+                    throw cause
+                }
+                error("Expected the original failure")
+            } catch (e: Exception) {
+                assertEquals(cause::class, e::class)
+                assertEquals(cause.message, e.message)
+            }
+        }
+    }
+
+    @Test
+    fun should_keep_unknown_typed_errors_and_their_signed_intents() {
+        for ((type, tag) in listOf("future_error" to 99, "other" to 255, "refused" to 99)) {
+            val raw = """{"type":"$type","tag":$tag,"detail":{"value":42}}"""
+            val error = BatchJson.failure("""{"error":$raw,"intent":$pending}""", "native")
+            assertEquals(BatchError.Other(tag, Json.parseToJsonElement(raw).jsonObject, error.intent), error)
+            assertEquals(BatchIntent.State.Unresolved, error.intent?.state)
         }
     }
 

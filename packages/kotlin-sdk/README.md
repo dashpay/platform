@@ -39,9 +39,7 @@ val outcome = manager.executeBatch(walletId, identityId, items)
 ```
 
 Identifiers inside items are base58 strings. The wallet chooses one signing
-key. Hosts that own native public key and signer handles can instead call
-`sdk.executeBatch(identityId, items, keyHandle, signerHandle)`. Keep both
-handles alive through the call. A numeric key ID is **not** a handle.
+key for the entire batch.
 
 The signer needs a credit reserve even for sponsored items. Rust checks a
 floor locally and the node may require more at admission. A successful batch
@@ -54,9 +52,14 @@ The SDK never splits the batch.
 Read `outcome.items` in signing order and `outcome.batchCells` as the final
 snapshot at `outcome.metadata.height`. Only the separate receipt proves
 execution (code zero) or a paid refusal (nonzero). A missing receipt leaves
-execution unproved. Catch `BatchException` and inspect `error.intent` even
-after a timeout or refusal. **Do not re-sign an unresolved batch or any of
-its items.** The refusal's index and explanation are unverified node hints.
+execution unproved. The refusal's index and explanation are unverified node hints.
+
+**Do not re-sign the batch or any of its items while its outcome is unknown.**
+For a `BatchException`, inspect `error.intent?.state` even after a timeout or
+refusal. A `FailedAfterSigning` error can carry an already included attempt.
+If `underlying.delivery == PaymentDelivery.MAYBE_SENT`, or if any failure
+other than `BatchException` occurs during or after submission, the batch may
+already have been signed and sent. This also applies when the intent is null.
 
 ## Prerequisites
 

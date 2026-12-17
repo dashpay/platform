@@ -1,5 +1,6 @@
 package org.dashfoundation.dashsdk.batch
 
+import kotlinx.coroutines.CancellationException
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.readingPaidOutput
@@ -13,12 +14,14 @@ import java.lang.ref.Reference
 /**
  * Execute one atomic batch using caller-owned native IdentityPublicKeyHandle
  * and SignerHandle pointers. Both must stay live until this call returns.
- * Prefer the manager overload for wallet identities. Rust checks the fee
- * floor and the signing key. Admission may require a higher reserve.
+ * Rust checks the fee floor and the signing key. Admission may require a higher reserve.
  *
- * @throws BatchException Inspect the intent before considering another signature.
+ * @throws BatchException Do not re-sign if the intent is unresolved or
+ *   `underlying.delivery == PaymentDelivery.MAYBE_SENT`. Any other exception
+ *   during or after submission can also mean the batch was sent. Do not
+ *   re-sign even if no intent was returned.
  */
-suspend fun Sdk.executeBatch(
+internal suspend fun Sdk.executeBatch(
     ownerId: ByteArray,
     items: List<BatchItem>,
     keyHandle: Long,
@@ -38,7 +41,10 @@ suspend fun Sdk.executeBatch(
  * tracks the signed attempts. A batch is never split, even when the balance
  * is below the required reserve. Check the receipt separately from the state.
  *
- * @throws BatchException An unresolved intent may still execute. Do not re-sign.
+ * @throws BatchException Inspect `error.intent?.state`. Do not re-sign the batch
+ *   or its items if the intent is unresolved or `underlying.delivery == PaymentDelivery.MAYBE_SENT`.
+ *   Any non-`BatchException` failure during or after submission can also mean
+ *   the batch was signed and sent. Do not re-sign even if the intent is null.
  */
 suspend fun PlatformWalletManager.executeBatch(
     walletId: ByteArray,
@@ -63,17 +69,27 @@ internal suspend fun TeardownGate?.submitBatch(
 ): BatchResult = opReturningCompletedResult {
     val error = arrayOfNulls<String>(1)
     val json = BatchJson.encode(items)
-    try {
-        val outcome = call(json, error)
-        Result.success(readingPaidOutput("batch outcome") { BatchJson.outcome(outcome) })
-    } catch (e: DashSDKException) {
+    val outcome = try {
+        call(json, error)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        // JNI can fill the slot and then fall back to a plain RuntimeException
+        // if it cannot construct the usual exception.
+        val envelope = error[0]
+        if (e !is DashSDKException && envelope == null) throw e
         val failure = readingPaidOutput("batch failure") {
+            val underlying = when (e) {
+                is DashSDKException -> DashSdkError.fromNative(e)
+                else -> DashSdkError.InternalError(e.message.orEmpty(), e)
+            }
             BatchException(
-                BatchJson.failure(error[0], e.message.orEmpty()),
-                DashSdkError.fromNative(e),
-                error[0],
+                BatchJson.failure(envelope, e.message.orEmpty()),
+                underlying,
+                envelope,
             )
         }
-        Result.failure(failure)
+        return@opReturningCompletedResult Result.failure<BatchResult>(failure)
     }
+    Result.success(readingPaidOutput("batch outcome") { BatchJson.outcome(outcome) })
 }.getOrThrow()

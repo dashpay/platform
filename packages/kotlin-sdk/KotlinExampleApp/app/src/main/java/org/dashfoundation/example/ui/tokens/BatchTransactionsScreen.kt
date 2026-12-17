@@ -9,6 +9,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -77,6 +78,7 @@ class BatchTransactionsViewModel : ViewModel() {
                     route.walletIdHex.hexToBytes(), route.identityIdHex.hexToBytes(), batch.build(),
                 )
             } catch (e: CancellationException) {
+                unknown = "Submission was interrupted."
                 throw e
             } catch (e: BatchException) {
                 failure = e.error
@@ -102,16 +104,20 @@ fun BatchTransactionsScreen(route: BatchTransactions, navController: NavHostCont
     var position by rememberSaveable { mutableStateOf("0") }
     var recipient by rememberSaveable { mutableStateOf("") }
     var amount by rememberSaveable { mutableStateOf("") }
-    BackHandler(enabled = model.busy) {}
+    val intent = model.result?.intent ?: model.failure?.intent
+    val warning = when {
+        model.unknown != null -> "Outcome unknown. ${model.unknown}"
+        intent?.state is BatchIntent.State.Unresolved || intent?.state is BatchIntent.State.Other ->
+            "The signed batch may still execute."
+        else -> null
+    }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("Batch Transactions") },
                 navigationIcon = {
-                    IconButton(enabled = !model.busy, onClick = { navController.popBackStack() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
+                    BatchBackButton(model.busy, warning) { navController.popBackStack() }
                 },
             )
         },
@@ -162,13 +168,9 @@ fun BatchTransactionsScreen(route: BatchTransactions, navController: NavHostCont
                     ) { Text(if (model.busy) "Submitting…" else "Sign and submit batch") }
                 }
             }
-            model.unknown?.let { Warning("Outcome unknown. $it") }
-            val intent = model.result?.intent ?: model.failure?.intent
+            warning?.let { Warning(it) }
             intent?.let {
                 FormSection("Signed batch", Modifier.testTag("batch.intent")) {
-                    if (it.state is BatchIntent.State.Unresolved || it.state is BatchIntent.State.Other) {
-                        Warning("The signed batch may still execute.")
-                    }
                     Text("Intent ${it.intentId}")
                     Text("State ${it.state}")
                     it.attempts.forEach { attempt -> Text("${attempt.form} · ${attempt.id}") }
@@ -188,6 +190,38 @@ fun BatchTransactionsScreen(route: BatchTransactions, navController: NavHostCont
                 Receipt(result.receipt)
             }
         }
+    }
+}
+
+@Composable
+internal fun BatchBackButton(busy: Boolean, warning: String?, onLeave: () -> Unit) {
+    // Popping this entry discards the signed attempts shown by its ViewModel.
+    var confirmExit by rememberSaveable(warning) { mutableStateOf(false) }
+    val requestExit = {
+        if (warning == null) onLeave() else confirmExit = true
+    }
+    BackHandler(enabled = busy || warning != null) {
+        if (!busy) requestExit()
+    }
+    IconButton(enabled = !busy, onClick = requestExit) {
+        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+    }
+    if (confirmExit && warning != null && !busy) {
+        AlertDialog(
+            onDismissRequest = { confirmExit = false },
+            title = { Text("Leave this batch?") },
+            text = { Text("$warning Leaving clears this screen. Do not re-sign until resolved.") },
+            dismissButton = {
+                TextButton(onClick = { confirmExit = false }, modifier = Modifier.testTag("batch.stay")) {
+                    Text("Stay")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = onLeave, modifier = Modifier.testTag("batch.acknowledge")) {
+                    Text("I understand, leave")
+                }
+            },
+        )
     }
 }
 
@@ -234,7 +268,8 @@ private fun Failure(error: BatchError) {
                 Text("Node hints (unverified) · item ${error.itemIndex ?: "unspecified"} · ${error.code} · ${error.message}")
             }
             is BatchError.ExecutionNotProved -> Text("Execution not proved. ${error.message}")
-            is BatchError.UnresolvedAfterSigning -> Text(error.underlyingMessage)
+            is BatchError.FailedAfterSigning -> Text(error.underlyingMessage)
+            is BatchError.Other -> Text("Unknown batch error (tag ${error.tag})")
             is BatchError.SdkError -> Text(error.message)
         }
     }
