@@ -1173,7 +1173,37 @@ async fn should_keep_the_fallback_before_it_is_sent() {
                 "a fallback that cannot be kept is not sent"
             );
             assert_eq!(sent, 0);
-            assert_eq!(batch.record().attempts.len(), 2);
+            let Err(WalletBatchError::NotStored { intent, .. }) = submitted else {
+                panic!("expected the fallback back as not kept");
+            };
+            assert_eq!(intent.attempts.len(), 2);
+            // The record holds what the store holds, so the next submit keeps the fallback
+            // before it sends it.
+            assert_eq!(batch.record().attempts.len(), 1);
+            *store.refuse_signed_after.lock().unwrap() = None;
+            batch
+                .submit(&TestSigner, None, split(&relay).split)
+                .await
+                .unwrap();
+            assert_eq!(store.sent_when_kept.lock().unwrap()[2], (2, 0));
+            assert_eq!(
+                store
+                    .pending_batches(batch.record().wallet_id, OWNER)
+                    .await
+                    .unwrap()[0]
+                    .attempts
+                    .len(),
+                2
+            );
+            assert_eq!(
+                sdk.clone()
+                    .mock()
+                    .request_count(&BroadcastStateTransitionRequest {
+                        state_transition: legacy.transaction.clone(),
+                    })
+                    .await,
+                1
+            );
         } else {
             assert!(submitted.is_ok());
             assert_eq!(sent, 1);

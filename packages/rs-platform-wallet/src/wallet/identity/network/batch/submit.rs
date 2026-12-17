@@ -76,11 +76,12 @@ pub enum WalletBatchError {
     #[error(transparent)]
     Wallet(#[from] PlatformWalletError),
     /// Signed, not kept, never sent: the record of the batch's newest attempt could not be
-    /// written, so that attempt was not sent. `intent` is the record as it stands in memory,
-    /// that attempt included. An earlier attempt, if there is one, was sent and may still
-    /// execute. This SDK keeps the batch's nonces pinned: keep the record again
+    /// written, so that attempt was not sent. `intent` is the record with that attempt
+    /// included; this SDK keeps the batch's nonces pinned. With one attempt nothing of the
+    /// batch was sent, and its items may be signed again under new nonces. With two, the
+    /// first was sent and may still execute: keep the record
     /// ([`PendingBatchStore::store_signed_batch`]) before sending anything of it, or settle
-    /// it with [`IdentityWallet::resolve_pending_batch`]; never sign its items again.
+    /// it with [`IdentityWallet::resolve_pending_batch`], and never sign its items again.
     #[error("the signed batch could not be kept: {error}")]
     NotStored {
         /// The store's error.
@@ -490,29 +491,38 @@ impl WalletBatch<'_> {
                 bundle_signer,
                 split.map(|split| split.relay),
                 |fallback| {
+                    // The record takes the fallback only once the store holds it, so a
+                    // failed write leaves it unlinked for the next submit to keep first.
                     let transition = fallback.transition().clone();
-                    let linked = record.link_attempts(std::slice::from_ref(fallback));
+                    let mut linked = record.clone();
+                    let linking = linked.link_attempts(std::slice::from_ref(fallback));
                     let not_stored = &mut not_stored;
                     async move {
-                        let kept = match linked {
-                            Ok(_) => store.store_signed_batch(record, &[&transition]).await,
+                        let kept = match linking {
+                            Ok(_) => store.store_signed_batch(&linked, &[&transition]).await,
                             Err(error) => Err(error),
                         };
-                        kept.map_err(|error| {
-                            let message = error.to_string();
-                            *not_stored = Some(error);
-                            BatchError::from(dash_sdk::Error::Generic(format!(
-                                "the fallback attempt was not kept: {message}"
-                            )))
-                        })
+                        match kept {
+                            Ok(()) => {
+                                *record = linked;
+                                Ok(())
+                            }
+                            Err(error) => {
+                                let message = error.to_string();
+                                *not_stored = Some((error, linked));
+                                Err(BatchError::from(dash_sdk::Error::Generic(format!(
+                                    "the fallback attempt was not kept: {message}"
+                                ))))
+                            }
+                        }
                     }
                 },
             )
             .await;
-        if let Some(error) = not_stored {
+        if let Some((error, linked)) = not_stored {
             return Err(WalletBatchError::NotStored {
                 error,
-                intent: Box::new(self.record.clone()),
+                intent: Box::new(linked),
             });
         }
         if let Err(error) = submitted {
@@ -581,11 +591,13 @@ impl WalletBatch<'_> {
     }
 
     /// Link and keep the attempts the intent signed that the record does not hold yet: a
-    /// fallback signed by a submit whose write failed. Nothing is sent before they are kept.
+    /// fallback signed by a submit whose write failed. Nothing is sent before they are kept,
+    /// and the record takes them only once the store holds them, so a failed write leaves
+    /// them to be kept again by the next submit.
     async fn keep_unlinked_attempts(&mut self) -> Result<(), WalletBatchError> {
         let held = self.record.attempts.len();
-        let added = self
-            .record
+        let mut linked = self.record.clone();
+        let added = linked
             .link_attempts(self.intent.attempts())
             .map_err(WalletBatchError::Wallet)?;
         if !added {
@@ -595,12 +607,13 @@ impl WalletBatch<'_> {
             .iter()
             .map(|attempt| attempt.transition())
             .collect();
-        if let Err(error) = self.store.store_signed_batch(&self.record, &unlinked).await {
+        if let Err(error) = self.store.store_signed_batch(&linked, &unlinked).await {
             return Err(WalletBatchError::NotStored {
                 error,
-                intent: Box::new(self.record.clone()),
+                intent: Box::new(linked),
             });
         }
+        self.record = linked;
         Ok(())
     }
 
