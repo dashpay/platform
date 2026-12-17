@@ -45,16 +45,38 @@ describe('BatchFacade', () => {
     items = [mint(0n), mint(0n)].map((transition) => ({ type: 'token', transition }));
   });
 
-  it('should reject a strict wait before connecting or broadcasting', async function test() {
-    const connect = this.sinon.spy(sdk, 'getWasmSdkConnected');
-    const send = this.sinon.spy(binding, 'broadcastAndWait');
-    const transition = batch(1n, 2n);
-    for (const method of ['broadcastAndWait', 'waitForResponse'] as const) {
-      const error = await sdk.stateTransitions[method](transition).catch((e) => e);
-      expect(error.kind).to.equal(wasm.WasmSdkErrorKind.ExecutionNotProved);
-    }
-    expect(connect.callCount).to.equal(0);
-    expect(send.callCount).to.equal(0);
+  (['broadcastAndWait', 'waitForResponse'] as const).forEach((method) => {
+    it(`should preserve the verified batch receipt from ${method}`, async function test() {
+      const transition = batch(1n, 2n);
+      const result = {
+        guarantee: 'AffectedState',
+        items: [{ itemIndex: 0 }, { itemIndex: 1 }],
+        batchCells: [],
+        ownerBalance: 100n,
+        metadata: { height: 42n },
+        receipt: { blockHeight: 41n, code: 0, gasUsed: 500n },
+      } as unknown as BatchResult;
+      const wait = this.sinon.stub(binding, method).resolves(result);
+      expect(await sdk.stateTransitions[method](transition)).to.equal(result);
+      expect(wait).to.be.calledOnceWithExactly(transition, undefined);
+    });
+
+    it(`should propagate strict batch errors from ${method} without a snapshot fallback`, async function test() {
+      const transition = batch(1n, 2n);
+      const wait = this.sinon.stub(binding, method);
+      const snapshot = this.sinon.spy(binding, 'waitForAffectedState');
+      const combined = this.sinon.spy(binding, 'broadcastAndWaitForAffectedState');
+      for (const error of [
+        { kind: wasm.WasmSdkErrorKind.StateTransitionBroadcastError, code: 10431 },
+        { kind: wasm.WasmSdkErrorKind.ExecutionNotProved, code: -1 },
+      ]) {
+        wait.rejects(error);
+        expect(await sdk.stateTransitions[method](transition).catch((e) => e)).to.equal(error);
+      }
+      expect(wait.callCount).to.equal(2);
+      expect(snapshot.callCount).to.equal(0);
+      expect(combined.callCount).to.equal(0);
+    });
   });
 
   it('should propagate a typed Rust count refusal while the protocol cap is one', async () => {

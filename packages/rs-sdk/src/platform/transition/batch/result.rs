@@ -142,28 +142,44 @@ impl VerifiedWait {
         }
     }
 
+    /// Require execution evidence without upgrading the snapshot's guarantee.
+    /// The receipt and snapshot may refer to different blocks.
+    pub(crate) fn into_strict_batch_state(
+        self,
+    ) -> Result<(StateTransitionProofOutcome, ResponseMetadata), Error> {
+        match self {
+            Self::State {
+                outcome,
+                metadata,
+                receipt,
+            } => match receipt {
+                Some(r) if r.code != 0 => Err(Error::ExecutionNotProved(format!(
+                    "batch receipt reports a nonzero execution code ({})",
+                    r.code
+                ))),
+                None if !outcome.is_execution_proved() => Err(Error::ExecutionNotProved(
+                    "the batch snapshot has no verified success receipt".into(),
+                )),
+                _ => Ok((*outcome, metadata)),
+            },
+            Self::Refusal { error, .. } => Err((*error).into()),
+        }
+    }
+
+    /// Return a merged snapshot and its receipt only when execution is proved.
+    pub fn into_strict_batch_result(self) -> Result<BatchResult, Error> {
+        let receipt = self.receipt();
+        let (outcome, metadata) = self.into_strict_batch_state()?;
+        BatchResult::from_state(outcome, metadata, receipt)
+    }
+
     pub fn into_batch_result(self) -> Result<BatchResult, BatchError> {
         match self {
             Self::State {
                 outcome,
                 metadata,
                 receipt,
-            } => {
-                let (guarantee, result, owner_balance) = outcome.into_parts();
-                let StateTransitionProofResult::VerifiedBatchFinalState(state) = result else {
-                    return Err(
-                        Error::InvalidProvedResponse("expected merged batch state".into()).into(),
-                    );
-                };
-                Ok(BatchResult {
-                    items: state.items,
-                    batch_cells: state.batch_cells,
-                    guarantee,
-                    owner_balance,
-                    metadata,
-                    receipt,
-                })
-            }
+            } => BatchResult::from_state(*outcome, metadata, receipt).map_err(Into::into),
             Self::Refusal {
                 mut error,
                 item_index,
@@ -178,5 +194,28 @@ impl VerifiedWait {
                 }),
             },
         }
+    }
+}
+
+impl BatchResult {
+    fn from_state(
+        outcome: StateTransitionProofOutcome,
+        metadata: ResponseMetadata,
+        receipt: Option<VerifiedTransactionReceipt>,
+    ) -> Result<Self, Error> {
+        let (guarantee, result, owner_balance) = outcome.into_parts();
+        let StateTransitionProofResult::VerifiedBatchFinalState(state) = result else {
+            return Err(Error::InvalidProvedResponse(
+                "expected merged batch state".into(),
+            ));
+        };
+        Ok(Self {
+            items: state.items,
+            batch_cells: state.batch_cells,
+            guarantee,
+            owner_balance,
+            metadata,
+            receipt,
+        })
     }
 }

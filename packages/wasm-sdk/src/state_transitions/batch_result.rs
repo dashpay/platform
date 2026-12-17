@@ -245,6 +245,7 @@ impl From<BatchError> for WasmSdkError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::WasmSdkErrorKind;
     use dash_sdk::dpp::consensus::basic::document::BatchDocumentEraseError;
     use dash_sdk::dpp::consensus::state::identity::IdentityInsufficientBalanceError;
     use dash_sdk::dpp::prelude::Identifier;
@@ -293,41 +294,102 @@ mod tests {
         }
     }
 
+    fn batch_wait(evidence: Option<VerifiedTransactionReceipt>) -> VerifiedWait {
+        let state = VerifiedBatchFinalState {
+            items: [BatchItemKind::DocumentCreate, BatchItemKind::TokenTransfer]
+                .into_iter()
+                .enumerate()
+                .map(|(i, kind)| BatchItemResult {
+                    item_index: i as u16,
+                    kind,
+                    cells: vec![StateCell {
+                        key: StateKey::Other {
+                            path: vec![vec![4]],
+                            key: vec![5],
+                        },
+                        state: CellState::Absent,
+                    }],
+                })
+                .collect(),
+            batch_cells: vec![StateCell {
+                key: StateKey::IdentityCreditBalance {
+                    identity_id: Identifier::default(),
+                },
+                state: CellState::Value(StateValue::Credits(u64::MAX)),
+            }],
+        };
+        VerifiedWait::State {
+            outcome: Box::new(
+                StateTransitionProofOutcome::affected_state(
+                    StateTransitionProofResult::VerifiedBatchFinalState(state),
+                )
+                .with_owner_balance(Some(u64::MAX)),
+            ),
+            metadata: ResponseMetadata {
+                height: 42,
+                ..Default::default()
+            },
+            receipt: evidence,
+        }
+    }
+
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn should_keep_the_snapshot_and_success_receipt_on_strict_waits() {
+        let result = BatchResultWasm::from(
+            batch_wait(Some(receipt(0)))
+                .into_strict_batch_result()
+                .unwrap(),
+        );
+        assert_eq!(result.guarantee, ProofGuaranteeWasm::AffectedState);
+        assert_eq!(result.metadata.height(), 42);
+        assert_eq!(result.owner_balance, Some(u64::MAX));
+        assert_eq!(result.items.len(), 2);
+        assert_eq!(result.batch_cells[0].key.kind(), "identityCreditBalance");
+        let verified = result.receipt.unwrap();
+        assert_eq!(
+            (verified.block_height, verified.code, verified.gas_used),
+            (41, 0, 362)
+        );
+        #[cfg(target_arch = "wasm32")]
+        {
+            let js = JsValue::from(result);
+            let receipt = js_sys::Reflect::get(&js, &"receipt".into()).unwrap();
+            assert_eq!(js_sys::Reflect::get(&receipt, &"code".into()).unwrap(), 0);
+            assert_eq!(
+                js_sys::Reflect::get(&receipt, &"blockHeight".into()).unwrap(),
+                JsValue::from(41u64)
+            );
+        }
+    }
+
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn should_keep_strict_batch_errors_typed() {
+        let error = WasmSdkError::from(batch_wait(None).into_strict_batch_result().unwrap_err());
+        assert_eq!(error.kind(), WasmSdkErrorKind::ExecutionNotProved);
+        let wait = VerifiedWait::Refusal {
+            error: Box::new(StateTransitionBroadcastError {
+                cause: Some(BatchDocumentEraseError::new(1).into()),
+                code: 10431,
+                message: "node hint".into(),
+            }),
+            item_index: Some(1),
+            receipt: Some(receipt(10431)),
+        };
+        let error = WasmSdkError::from(wait.into_strict_batch_result().unwrap_err());
+        assert_eq!(
+            error.kind(),
+            WasmSdkErrorKind::StateTransitionBroadcastError
+        );
+        assert_eq!(error.code(), 10431);
+    }
+
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
     #[cfg_attr(not(target_arch = "wasm32"), test)]
     fn should_return_the_outcome_in_two_parts() {
         for evidence in [Some(receipt(0)), None] {
-            let state = VerifiedBatchFinalState {
-                items: [BatchItemKind::DocumentCreate, BatchItemKind::TokenTransfer]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, kind)| BatchItemResult {
-                        item_index: i as u16,
-                        kind,
-                        cells: vec![StateCell {
-                            key: StateKey::Other {
-                                path: vec![vec![4]],
-                                key: vec![5],
-                            },
-                            state: CellState::Absent,
-                        }],
-                    })
-                    .collect(),
-                batch_cells: vec![],
-            };
-            let wait = VerifiedWait::State {
-                outcome: Box::new(
-                    StateTransitionProofOutcome::affected_state(
-                        StateTransitionProofResult::VerifiedBatchFinalState(state),
-                    )
-                    .with_owner_balance(Some(u64::MAX)),
-                ),
-                metadata: ResponseMetadata {
-                    height: 42,
-                    ..Default::default()
-                },
-                receipt: evidence,
-            };
+            let wait = batch_wait(evidence);
             let result: BatchResultWasm = wait.into_batch_result().unwrap().into();
             assert_eq!(result.guarantee, ProofGuaranteeWasm::AffectedState);
             assert_eq!(result.metadata.height(), 42);
@@ -335,7 +397,7 @@ mod tests {
             assert_eq!(result.items[0].kind.kind(), "documentCreate");
             assert_eq!(result.items[1].item_index, 1);
             assert_eq!(result.items[1].cells[0].state.kind(), "absent");
-            assert!(result.batch_cells.is_empty());
+            assert_eq!(result.batch_cells[0].key.kind(), "identityCreditBalance");
             assert_eq!(
                 result.receipt.map(|r| (r.block_height, r.code, r.gas_used)),
                 evidence.map(|r| (r.block_height, r.code, r.gas_used))

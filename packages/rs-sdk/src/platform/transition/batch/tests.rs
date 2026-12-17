@@ -1,6 +1,6 @@
 use super::*;
 use crate::internal_cache::IdentityContractPair;
-use crate::platform::transition::broadcast::{batch_broadcast_error, use_batch_wait_v1, BroadcastStateTransition};
+use crate::platform::transition::broadcast::{batch_broadcast_error, strict_batch_proof, use_batch_wait_v1, BroadcastStateTransition};
 use crate::platform::transition::broadcast_request::{
     BroadcastRequestForStateTransition, TransitionSubmission,
 };
@@ -415,7 +415,7 @@ async fn should_bind_the_document_id_to_the_reserved_nonce() {
 }
 
 #[tokio::test]
-async fn should_price_the_chosen_form_and_reject_strict_wait_before_dispatch() {
+async fn should_price_the_chosen_form() {
     let sdk = sdk(0).await;
     let version = version();
     let (key, signer) = signer();
@@ -470,13 +470,45 @@ async fn should_price_the_chosen_form_and_reject_strict_wait_before_dispatch() {
         .prove
         .prove_batch_state_transition = None;
     assert!(!use_batch_wait_v1(st, &without_proof));
-    let request = st.broadcast_request_for_state_transition().unwrap();
-    assert!(matches!(
-        st.broadcast_and_wait::<StateTransitionProofResult>(&sdk, None)
-            .await,
-        Err(Error::ExecutionNotProved(_))
-    ));
-    assert_eq!(sdk.mock_dapi().lock().await.request_count(&request), 0);
+}
+
+#[tokio::test]
+async fn should_return_the_consensus_refusal_from_both_strict_batch_waits() {
+    for combined in [false, true] {
+        let sdk = sdk(0).await;
+        let version = version();
+        let (key, signer) = signer();
+        let intent = two(u64::MAX)
+            .build_at(&sdk, &key, &signer, None, &version)
+            .await
+            .unwrap();
+        let attempt = &intent.attempts()[0];
+        let st = attempt.transition();
+        let request = st.broadcast_request_for_state_transition().unwrap();
+        sdk.mock_dapi()
+            .lock()
+            .await
+            .expect(&request, &Ok(response(BroadcastStateTransitionResponse {})))
+            .unwrap();
+        answer(&sdk, attempt, refusal(attempt, true)).await;
+        let result = if combined {
+            st.broadcast_and_wait::<StateTransitionProofResult>(&sdk, None)
+                .await
+        } else {
+            st.wait_for_response::<StateTransitionProofResult>(&sdk, None)
+                .await
+        };
+        let error = result.unwrap_err();
+        assert_eq!(
+            error.consensus_error(),
+            Some(&BatchDocumentEraseError::new(1).into()),
+            "{error:?}"
+        );
+        assert_eq!(
+            sdk.mock_dapi().lock().await.request_count(&request),
+            usize::from(combined)
+        );
+    }
 }
 
 fn response<T>(inner: T) -> ExecutionResponse<T> {
@@ -1188,6 +1220,65 @@ async fn wait_for_snapshot(
     );
     intent.record_wait(0, &wait);
     (wait, metadata)
+}
+
+#[tokio::test]
+async fn should_require_a_verified_success_receipt_for_a_strict_batch_snapshot() {
+    for included in [true, false] {
+        let sdk = sdk(0).await;
+        let version = version();
+        let (key, signer) = signer();
+        let mut intent = two(u64::MAX)
+            .build_at(&sdk, &key, &signer, None, &version)
+            .await
+            .unwrap();
+        let (wait, metadata) = wait_for_snapshot(&sdk, &mut intent, included).await;
+        let result = strict_batch_proof::<StateTransitionProofResult>(wait);
+        if included {
+            let (proof, returned_metadata) = result.unwrap();
+            assert_eq!(
+                proof,
+                StateTransitionProofResult::VerifiedBatchFinalState(snapshot())
+            );
+            assert_eq!(returned_metadata, metadata);
+        } else {
+            assert!(matches!(result, Err(Error::ExecutionNotProved(_))));
+        }
+    }
+}
+
+#[test]
+fn should_accept_direct_execution_evidence_but_reject_a_nonzero_state_receipt() {
+    // DPP always classifies a merged snapshot as affected state. Use a result
+    // that can carry direct execution evidence to exercise that branch.
+    let proved = VerifiedWait::State {
+        outcome: Box::new(StateTransitionProofOutcome::execution_proved(
+            StateTransitionProofResult::VerifiedTokenBalanceAbsence(OWNER),
+        )),
+        metadata: ResponseMetadata::default(),
+        receipt: None,
+    };
+    assert!(proved
+        .into_strict_batch_state()
+        .unwrap()
+        .0
+        .is_execution_proved());
+
+    let refused = VerifiedWait::State {
+        outcome: Box::new(StateTransitionProofOutcome::affected_state(
+            StateTransitionProofResult::VerifiedBatchFinalState(snapshot()),
+        )),
+        metadata: ResponseMetadata::default(),
+        receipt: Some(VerifiedTransactionReceipt {
+            block_height: 42,
+            code: 1,
+            gas_used: 123,
+        }),
+    };
+    assert!(matches!(
+        refused.into_strict_batch_result(),
+        Err(Error::ExecutionNotProved(_))
+    ));
 }
 
 #[tokio::test]

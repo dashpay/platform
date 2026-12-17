@@ -329,8 +329,10 @@ order. A cell can be present, absent, a commitment or an unknown variant.
 Handle `other` using its original tag or raw path, key or bytes. A singleton
 retains its ordinary proof under `result`. A `VerifiedTransactionReceipt`
 independently authenticates `blockHeight`, `code` and `gasUsed`. Execution is
-unresolved without it. Strict waits reject merged batches before broadcast.
-Use `waitForAffectedState` for an already submitted transition.
+unresolved without it. For merged batches, `broadcastAndWait` and
+`waitForResponse` return a `BatchResult` when a verified receipt proves
+success (code zero). A snapshot alone yields `ExecutionNotProved` after the
+wait. Use `waitForAffectedState` to read the snapshot without resubmitting.
 
 Both the local floor and a higher node reserve can produce a `BatchError`
 with kind `InsufficientBalance` and `required` and `found` credits. An app can

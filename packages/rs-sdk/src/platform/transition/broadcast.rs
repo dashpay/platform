@@ -60,6 +60,13 @@ pub(super) fn use_batch_wait_v1(
             .is_some()
 }
 
+/// Legacy waits keep the V0 response for single items, including on networks
+/// that support receipts for batch intents.
+fn use_legacy_wait_v1(transition: &StateTransition, platform_version: &PlatformVersion) -> bool {
+    use_batch_wait_v1(transition, platform_version)
+        && Drive::state_transition_may_have_merged_proof(transition)
+}
+
 const DPNS_REGISTRATION_BROADCAST_RETRIES: usize = 2;
 
 #[cfg(test)]
@@ -177,7 +184,10 @@ pub trait BroadcastStateTransition {
     async fn broadcast(&self, sdk: &Sdk, settings: Option<PutSettings>) -> Result<(), Error>;
     /// Waits for the result of a transition sent in the legacy form and verifies its proof STRICTLY:
     /// succeeds only when the proof establishes that this specific
-    /// transition executed. For the transition families whose proofs can
+    /// transition executed. A merged batch snapshot requires a verified
+    /// success receipt. Without one, the snapshot alone yields
+    /// [`Error::ExecutionNotProved`], even after a successful broadcast.
+    /// For the transition families whose proofs can
     /// only authenticate the affected state (balance top-ups, credit
     /// transfers and withdrawals, address funds movements, shields,
     /// no-history token operations, key limits updates, contract updates,
@@ -351,11 +361,20 @@ impl BroadcastStateTransition for StateTransition {
         sdk: &Sdk,
         settings: Option<PutSettings>,
     ) -> Result<(T, ResponseMetadata), Error> {
-        guard_strict_wait(self)?;
         trace!(state_transition = %self.name(), "broadcast_and_wait: start");
         trace!("broadcast_and_wait: step 1 - broadcasting");
         let result = async {
             let (submission, broadcast) = TransitionSubmission::submit(self, sdk, settings).await?;
+            if Drive::state_transition_may_have_merged_proof(self) {
+                // Keep transport and verification failures unconfirmed. Apply the
+                // strict policy to a completed wait so its typed errors survive.
+                let wait = wait_after_broadcast(
+                    broadcast,
+                    submission.wait_for_legacy_result(sdk, settings),
+                )
+                .await?;
+                return strict_batch_proof(wait);
+            }
             wait_after_broadcast(broadcast, submission.wait_for_execution(sdk, settings)).await
         }
         .await;
@@ -455,7 +474,9 @@ impl<'a> TransitionSubmission<'a> {
         sdk: &Sdk,
         settings: Option<PutSettings>,
     ) -> Result<(T, ResponseMetadata), Error> {
-        guard_strict_wait(self.transition)?;
+        if Drive::state_transition_may_have_merged_proof(self.transition) {
+            return strict_batch_proof(self.wait_for_legacy_result(sdk, settings).await?);
+        }
         let (outcome, metadata) = self.wait_for_outcome(sdk, settings).await?;
         require_execution_proved(outcome)
             .and_then(convert_proof_result::<T>)
@@ -628,15 +649,11 @@ fn dpns_registration_document_type(transition: &StateTransition) -> Option<&str>
     }
 }
 
-/// Check that a strict execution wait is eligible before connecting or broadcasting.
-/// A merged proof can only authenticate the affected state.
-pub fn guard_strict_wait(transition: &StateTransition) -> Result<(), Error> {
-    if Drive::state_transition_may_have_merged_proof(transition) {
-        return Err(Error::ExecutionNotProved(
-            "a batch proves affected state only, use the batch wait".into(),
-        ));
-    }
-    Ok(())
+pub(super) fn strict_batch_proof<T: TryFrom<StateTransitionProofResult>>(
+    wait: VerifiedWait,
+) -> Result<(T, ResponseMetadata), Error> {
+    let (outcome, metadata) = wait.into_strict_batch_state()?;
+    Ok((convert_proof_result(outcome.into_result())?, metadata))
 }
 
 /// Reject snapshot outcomes for the strict wait APIs with a typed error.
@@ -706,16 +723,21 @@ impl TransitionSubmission<'_> {
         sdk: &Sdk,
         settings: Option<PutSettings>,
     ) -> Result<(StateTransitionProofOutcome, ResponseMetadata), Error> {
-        // Legacy waits drop the receipt, so only multi-item batches on versions
-        // with merged-proof support need version 1; single-item callers keep version 0.
-        let v1 = use_batch_wait_v1(self.transition, sdk.version())
-            && Drive::state_transition_may_have_merged_proof(self.transition);
-        match self.wait_verified(sdk, settings, v1).await? {
+        match self.wait_for_legacy_result(sdk, settings).await? {
             VerifiedWait::State {
                 outcome, metadata, ..
             } => Ok((*outcome, metadata)),
             VerifiedWait::Refusal { error, .. } => Err((*error).into()),
         }
+    }
+
+    async fn wait_for_legacy_result(
+        &self,
+        sdk: &Sdk,
+        settings: Option<PutSettings>,
+    ) -> Result<VerifiedWait, Error> {
+        let v1 = use_legacy_wait_v1(self.transition, sdk.version());
+        self.wait_verified(sdk, settings, v1).await
     }
 
     pub(super) async fn wait_verified(
@@ -941,7 +963,7 @@ mod tests {
     use dpp::state_transition::batch_transition::document_create_transition::DocumentCreateTransitionV0;
     use dpp::state_transition::batch_transition::document_replace_transition::DocumentReplaceTransitionV0;
     use dpp::state_transition::batch_transition::BatchTransition;
-    use dpp::state_transition::batch_transition::BatchTransitionV0;
+    use dpp::state_transition::batch_transition::{BatchTransitionV0, BatchTransitionV1};
     #[cfg(feature = "mocks")]
     use dpp::version::PlatformVersion;
     use dpp::ProtocolError;
@@ -1484,6 +1506,26 @@ mod tests {
             .into(),
         );
         assert!(dpns_registration_document_type(&transition).is_none());
+    }
+
+    #[test]
+    fn should_use_legacy_wait_v1_only_for_multi_item_batches_with_proof_support() {
+        let item = DocumentTransition::Create(DocumentCreateTransitionV0::default().into());
+        for count in [1, 2] {
+            let transition = StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
+                transitions: vec![item.clone().into(); count],
+                ..Default::default()
+            }));
+            for slot in [None, Some(0)] {
+                let mut version = PlatformVersion::latest().clone();
+                version.drive.methods.prove.prove_batch_state_transition = slot;
+                assert_eq!(use_batch_wait_v1(&transition, &version), slot.is_some());
+                assert_eq!(
+                    use_legacy_wait_v1(&transition, &version),
+                    count == 2 && slot.is_some()
+                );
+            }
+        }
     }
 
     #[test]

@@ -14,7 +14,7 @@ use dash_sdk::dpp::state_transition::contract_user_moderation_transition::access
 use dash_sdk::dpp::state_transition::contract_user_moderation_transition::ContractUserModerationAction;
 use dash_sdk::dpp::state_transition::StateTransition;
 use dash_sdk::platform::transition::broadcast::{
-    guard_strict_wait, require_execution_proved, BroadcastStateTransition, WaitForOutcome,
+    require_execution_proved, BroadcastStateTransition, WaitForOutcome,
 };
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::transition::waitable::wait_for_result_v1;
@@ -88,6 +88,16 @@ impl WasmSdk {
 }
 
 impl WasmSdk {
+    async fn strict_batch_result(
+        &self,
+        st: &StateTransition,
+        settings: Option<PutSettings>,
+    ) -> Result<StateTransitionProofResultTypeJs, WasmSdkError> {
+        let wait = wait_for_result_v1(self.as_ref(), st, settings).await?;
+        let result = BatchResultWasm::from(wait.into_strict_batch_result()?);
+        Ok(JsValue::from(result).unchecked_into())
+    }
+
     async fn affected_result(
         &self,
         st: &StateTransition,
@@ -160,15 +170,6 @@ impl WasmSdk {
 
 #[wasm_bindgen]
 impl WasmSdk {
-    /// Check before connecting or preparing proof context. A merged proof only
-    /// authenticates affected state, even when the wait also carries a receipt.
-    #[wasm_bindgen(js_name = guardStrictWait)]
-    pub fn guard_strict_wait(
-        #[wasm_bindgen(js_name = stateTransition)] transition: &StateTransitionWasm,
-    ) -> Result<(), WasmSdkError> {
-        guard_strict_wait(&transition.into()).map_err(WasmSdkError::from)
-    }
-
     /// Broadcasts a state transition to the network.
     ///
     /// This method only broadcasts but does not wait for the result.
@@ -202,26 +203,30 @@ impl WasmSdk {
     /// Note: This differs from `waitForStateTransitionResult` which takes a hash string.
     /// This method takes the full state transition object and performs proof verification.
     /// It succeeds only when the proof establishes execution of this specific transition.
-    /// An authenticated affected-state snapshot returns `ExecutionNotProved`; use
-    /// `waitForAffectedState` when a snapshot is the intended result.
+    /// For a merged batch a verified success receipt proves execution. The
+    /// returned `BatchResult` keeps the snapshot and receipt at their respective
+    /// heights. A snapshot alone yields `ExecutionNotProved`. Use
+    /// `waitForAffectedState` when a snapshot is sufficient.
     ///
     /// @param stateTransition - The state transition that was broadcast
     /// @param settings - Optional put settings (retries, timeout, waitTimeoutMs)
-    /// @returns The execution-proved state transition result
-    #[wasm_bindgen(js_name = "waitForResponse")]
+    /// @returns The verified transition result or a merged `BatchResult`
+    #[wasm_bindgen(
+        js_name = "waitForResponse",
+        unchecked_return_type = "StateTransitionProofResultType | BatchResult"
+    )]
     pub async fn wait_for_response(
         &self,
         #[wasm_bindgen(js_name = "stateTransition")] state_transition: &StateTransitionWasm,
         settings: Option<PutSettingsJs>,
     ) -> Result<StateTransitionProofResultTypeJs, WasmSdkError> {
         let st: StateTransition = state_transition.into();
-        guard_strict_wait(&st)?;
         let put_settings = parse_put_settings(settings)?;
         self.prepare_state_transition_context(&st).await?;
 
-        // Preserve the error kind: callers distinguish `ExecutionNotProved`,
-        // which reports that this transition family has no execution proof
-        // rather than that anything went wrong, from a genuine failure.
+        if Drive::state_transition_may_have_merged_proof(&st) {
+            return self.strict_batch_result(&st, put_settings).await;
+        }
         let (outcome, _metadata) = st
             .wait_for_outcome_with_metadata(self.as_ref(), put_settings)
             .await
@@ -234,32 +239,36 @@ impl WasmSdk {
 
     /// Broadcasts a state transition and waits for the result.
     ///
-    /// Multi-item batches fail with ExecutionNotProved before any network call.
-    /// For other transitions this prepares proof context before broadcasting and waits for
-    /// proof that this specific transition executed. `ExecutionNotProved` means
-    /// the accepted broadcast was followed by an authenticated affected-state
-    /// snapshot; it establishes neither execution nor failure of this transition.
+    /// Prepares proof context before broadcasting and waits for execution
+    /// evidence as in `waitForResponse`. A merged batch returns a `BatchResult`
+    /// with its verified success receipt. `ExecutionNotProved` means the
+    /// authenticated snapshot alone cannot establish execution or failure.
     /// To wait for an authenticated snapshot, call `waitForAffectedState` on
     /// the submitted transition without broadcasting it again; the new wait
     /// may observe a later block.
     ///
     /// @param stateTransition - The state transition to broadcast
     /// @param settings - Optional put settings (retries, timeout, waitTimeoutMs)
-    /// @returns The execution-proved state transition result
-    #[wasm_bindgen(js_name = "broadcastAndWait")]
+    /// @returns The verified transition result or a merged `BatchResult`
+    #[wasm_bindgen(
+        js_name = "broadcastAndWait",
+        unchecked_return_type = "StateTransitionProofResultType | BatchResult"
+    )]
     pub async fn broadcast_and_wait(
         &self,
         #[wasm_bindgen(js_name = "stateTransition")] state_transition: &StateTransitionWasm,
         settings: Option<PutSettingsJs>,
     ) -> Result<StateTransitionProofResultTypeJs, WasmSdkError> {
         let st: StateTransition = state_transition.into();
-        guard_strict_wait(&st)?;
         let put_settings = parse_put_settings(settings)?;
         self.prepare_state_transition_context(&st).await?;
 
         st.broadcast(self.as_ref(), put_settings)
             .await
             .map_err(|e| WasmSdkError::with_context("Failed to broadcast", e))?;
+        if Drive::state_transition_may_have_merged_proof(&st) {
+            return self.strict_batch_result(&st, put_settings).await;
+        }
         let (outcome, _metadata) = st
             .wait_for_outcome_with_metadata(self.as_ref(), put_settings)
             .await
@@ -362,8 +371,7 @@ mod tests {
     use dash_sdk::dpp::state_transition::batch_transition::batched_transition::document_delete_transition::v0::DocumentDeleteTransitionV0;
     use dash_sdk::dpp::state_transition::batch_transition::batched_transition::document_delete_transition::DocumentDeleteTransition;
     use dash_sdk::dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransition;
-    use dash_sdk::dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV0, BatchTransitionV1};
-    use crate::WasmSdkErrorKind;
+    use dash_sdk::dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV0};
     use dash_sdk::dpp::state_transition::identity_topup_transition::v0::IdentityTopUpTransitionV0;
     use dash_sdk::dpp::state_transition::identity_topup_transition::IdentityTopUpTransition;
     use dash_sdk::dpp::data_contract::accessors::v0::{
@@ -471,35 +479,6 @@ mod tests {
                 data_contract_id: contract_id,
             }),
         }))
-    }
-
-    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
-    #[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
-    async fn should_refuse_strict_batch_waits_before_any_network_call() {
-        let contract = Identifier::new([3; 32]);
-        let transition = StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
-            owner_id: Identifier::new([2; 32]),
-            transitions: vec![
-                delete_transition(contract, 1).into(),
-                delete_transition(contract, 2).into(),
-            ],
-            ..Default::default()
-        }));
-        let expected = WasmSdkError::from(guard_strict_wait(&transition).unwrap_err());
-        let st = StateTransitionWasm::from(transition);
-        let preflight = WasmSdk::guard_strict_wait(&st).unwrap_err();
-        assert_eq!(preflight.message(), expected.message());
-        assert_eq!(preflight.kind(), WasmSdkErrorKind::ExecutionNotProved);
-        // The mock has no transport expectations, so any call would fail the test.
-        let sdk = WasmSdk::new_for_testing(Sdk::new_mock(), None);
-        for result in [
-            sdk.broadcast_and_wait(&st, None).await,
-            sdk.wait_for_response(&st, None).await,
-        ] {
-            let error = result.err().expect("strict wait");
-            assert_eq!(error.kind(), WasmSdkErrorKind::ExecutionNotProved);
-            assert_eq!(error.message(), expected.message());
-        }
     }
 
     #[test]

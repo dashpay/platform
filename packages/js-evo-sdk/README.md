@@ -194,7 +194,9 @@ Only a verified receipt establishes inclusion and the execution code at its
 own block height. An absent receipt leaves execution unresolved.
 `sdk.stateTransitions.waitForAffectedState` and `broadcastAndWaitForAffectedState`
 preserve both parts for merged batches. Strict `broadcastAndWait` and
-`waitForResponse` reject them with `ExecutionNotProved` before network access.
+`waitForResponse` return the same `BatchResult` when a verified receipt proves
+success (code zero). A snapshot alone yields `ExecutionNotProved` after the
+wait. Check the original transition again without resubmitting it.
 
 A `BatchError` with kind `InsufficientBalance` gives `required` and `found` in
 credits. The local check covers the fee floor. The node may require a higher

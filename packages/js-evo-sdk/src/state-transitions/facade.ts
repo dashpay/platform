@@ -1,4 +1,4 @@
-import * as wasm from '../wasm.js';
+import type * as wasm from '../wasm.js';
 import type { EvoSDK } from '../sdk.js';
 
 export class StateTransitionsFacade {
@@ -17,33 +17,30 @@ export class StateTransitionsFacade {
   }
 
   /**
-   * Verifies that this specific transition executed. An authenticated
-   * affected-state snapshot is rejected with `ExecutionNotProved`; use
-   * `waitForAffectedState` when a snapshot is the intended result.
+   * Verifies that this specific transition executed. For a merged batch,
+   * a verified success receipt proves execution and the returned `BatchResult`
+   * keeps the snapshot and receipt at their respective block heights.
+   * A snapshot alone yields `ExecutionNotProved`. Use `waitForAffectedState`
+   * when a snapshot is sufficient.
    */
   async waitForResponse(
     stateTransition: wasm.StateTransition,
     settings?: wasm.PutSettings,
-  ): Promise<wasm.StateTransitionProofResultType> {
-    wasm.WasmSdk.guardStrictWait(stateTransition);
+  ): Promise<wasm.StateTransitionProofResultType | wasm.BatchResult> {
     const w = await this.sdk.getWasmSdkConnected();
     return w.waitForResponse(stateTransition, settings);
   }
 
   /**
-   * Rejects merged batches with ExecutionNotProved before connecting or sending.
-   * Other transitions are broadcast and checked for proved execution.
-   * For those transitions, `ExecutionNotProved` means the broadcast was followed by an
-   * authenticated snapshot, which establishes neither execution nor failure
-   * of this transition. To wait for an authenticated snapshot, call
-   * `waitForAffectedState` on the submitted transition without broadcasting
-   * it again; the new wait may observe a later block.
+   * Broadcasts and waits for execution evidence as in `waitForResponse`.
+   * A merged batch returns a `BatchResult` with its verified receipt.
+   * After `ExecutionNotProved`, wait again on the same transition or use
+   * `waitForAffectedState` to read a snapshot without resubmitting.
    */
   async broadcastAndWait(
     stateTransition: wasm.StateTransition,
     settings?: wasm.PutSettings,
-  ): Promise<wasm.StateTransitionProofResultType> {
-    wasm.WasmSdk.guardStrictWait(stateTransition);
+  ): Promise<wasm.StateTransitionProofResultType | wasm.BatchResult> {
     const w = await this.sdk.getWasmSdkConnected();
     return w.broadcastAndWait(stateTransition, settings);
   }

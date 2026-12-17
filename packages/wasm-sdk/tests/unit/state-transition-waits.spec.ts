@@ -42,6 +42,7 @@ async function withFixture(
     transition: sdk.StateTransition,
     counts: { broadcasts: number; waits: number },
   ) => Promise<void>,
+  batch?: sdk.StateTransition,
 ): Promise<void> {
   const originalFetch = globalThis.fetch;
   const OriginalDate = globalThis.Date;
@@ -89,11 +90,26 @@ async function withFixture(
         ));
       }
       if (request.url === `${DAPI_URL}${RPC_PATH}/broadcastStateTransition`) {
-        await checkRequest(request, vectors.snapshot.broadcast_request_bytes);
+        if (batch) {
+          const bytes = batch.toBytes();
+          // The broadcast request has one length-delimited transaction field.
+          const wire = new Uint8Array(await request.arrayBuffer());
+          expect(Array.from(wire.slice(-bytes.length))).to.deep.equal(Array.from(bytes));
+        } else {
+          await checkRequest(request, vectors.snapshot.broadcast_request_bytes);
+        }
         counts.broadcasts += 1;
         return respond(grpcResponse([]));
       }
       if (request.url === `${DAPI_URL}${RPC_PATH}/waitForStateTransitionResult`) {
+        if (batch) {
+          // V1, hash of the original transaction, prove = true.
+          const hash = await crypto.subtle.digest('SHA-256', Uint8Array.from(batch.toBytes()));
+          await checkRequest(request, [18, 36, 10, 32, ...new Uint8Array(hash), 16, 1]);
+          counts.waits += 1;
+          // V1 refusal with code 10431 and no receipt or consensus detail.
+          return respond(grpcResponse([18, 5, 10, 3, 8, 191, 81]));
+        }
         await checkRequest(request, vectors.snapshot.wait_request_bytes);
         counts.waits += 1;
         return respond(grpcResponse(vectors.snapshot.response_bytes));
@@ -107,7 +123,7 @@ async function withFixture(
       .withTrustedContext(context)
       .withSettings(1000, 1000, 0, true)
       .build();
-    transition = sdk.StateTransition.fromBytes(Uint8Array.from(vectors.snapshot.transition_bytes));
+    transition = batch ?? sdk.StateTransition.fromBytes(Uint8Array.from(vectors.snapshot.transition_bytes));
     await run(client, transition, counts);
   } finally {
     globalThis.fetch = originalFetch;
@@ -136,6 +152,49 @@ describe('Verified state transition waits', () => {
         expect(counts).to.deep.equal({ broadcasts: 1, waits: 1 });
       } finally {
         result.free();
+      }
+    });
+  });
+
+  for (const method of ['broadcastAndWait', 'waitForResponse'] as const) {
+    it(`should propagate a V1 batch refusal through ${method}`, async () => {
+      const ownerId = new Uint8Array(32).fill(7);
+      const actions = [1, 2].map((nonce) => {
+        const document = new sdk.Document({
+          ownerId,
+          dataContractId: 'GWRSAVFMjXx8HpQFaNJMqBV7MBgMK4br5UESsB4S31Ec',
+          documentTypeName: 'domain',
+          properties: {},
+          entropy: new Uint8Array(32).fill(nonce),
+        });
+        return new sdk.BatchedTransition(new sdk.DocumentDeleteTransition({
+          document, identityContractNonce: BigInt(nonce),
+        }).toDocumentTransition());
+      });
+      const batch = sdk.BatchTransition.fromBatchedTransitions(actions, ownerId, 0).toStateTransition();
+      await withFixture(async (client, transition, counts) => {
+        const error = await client[method](transition).catch((e: unknown) => e);
+        if (!(error instanceof sdk.WasmSdkError)) throw new Error('Expected a typed refusal');
+        try {
+          expect(error.kind).to.equal(sdk.WasmSdkErrorKind.StateTransitionBroadcastError);
+          expect(error.code).to.equal(10431);
+          expect(counts).to.deep.equal({ broadcasts: Number(method === 'broadcastAndWait'), waits: 1 });
+        } finally {
+          error.free();
+        }
+      }, batch);
+    });
+  }
+
+  it('should reject an authenticated snapshot when waiting separately', async () => {
+    await withFixture(async (client, transition, counts) => {
+      const error = await client.waitForResponse(transition).catch((e: unknown) => e);
+      if (!(error instanceof sdk.WasmSdkError)) throw new Error('Expected a typed snapshot error');
+      try {
+        expect(error.kind).to.equal(sdk.WasmSdkErrorKind.ExecutionNotProved);
+        expect(counts).to.deep.equal({ broadcasts: 0, waits: 1 });
+      } finally {
+        error.free();
       }
     });
   });
