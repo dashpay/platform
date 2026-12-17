@@ -45,7 +45,8 @@ use crate::dashpay::resolver_contact_crypto_provider;
 use crate::error::*;
 use crate::handle::*;
 use crate::identity_registration_with_signer::{decode_identity_pubkeys, IdentityPubkeyFFI};
-use crate::runtime::{block_on_worker, runtime};
+use crate::new_identity_keys::identity_wallet_of;
+use crate::runtime::{block_on_worker, ensure_not_on_runtime, runtime};
 use crate::{check_ptr, unwrap_option_or_return, unwrap_result_or_return};
 
 /// The maximum amount (duffs) an invitation voucher may lock.
@@ -60,14 +61,50 @@ pub extern "C" fn platform_wallet_invitation_max_duffs() -> u64 {
     MAX_INVITATION_DUFFS
 }
 
-/// The minimum amount (duffs) an invitation voucher may lock.
-///
-/// A voucher below this floor can fund neither a claim nor a register-reclaim,
-/// so [`platform_wallet_create_invitation`] rejects it Rust-side. Read through
-/// this getter for the same reason as the cap: no client-side mirror to drift.
+/// The fixed floor (duffs) under every invitation voucher: no voucher below it can fund a claim
+/// or a register-reclaim on any network. It is NOT the minimum a new voucher needs: from
+/// protocol version 16 a new identity's keys cost more than this floor holds. A screen that
+/// creates invitations asks [`platform_wallet_invitation_minimum_duffs`], the figure
+/// [`platform_wallet_create_invitation`] enforces.
 #[no_mangle]
 pub extern "C" fn platform_wallet_invitation_min_duffs() -> u64 {
     MIN_INVITATION_DUFFS
+}
+
+/// The smallest amount (duffs) [`platform_wallet_create_invitation`] funds a voucher with from
+/// the wallet behind `wallet_handle`, for a screen to show and check before it is called: the
+/// wallet's own figure (`IdentityWallet::invitation_minimum_duffs_now`), what a claim needs to
+/// register a new identity's keys at the protocol version the network proves now, or at the
+/// latest this build knows when that costs more. It needs no seed. The network is asked, so
+/// call it off the main thread. Written to `out_duffs` on success.
+///
+/// Errors: `ErrorNullPointer`, `NotFound` for an unknown wallet handle, `ErrorWalletOperation`
+/// inside a Tokio runtime, `ErrorNetworkProtocolVersionUnsupported` for a network version this
+/// build has no tables for, and the SDK's error when the network's version cannot be proved.
+/// The query pays for nothing.
+///
+/// # Safety
+/// `out_duffs` must be valid for writes.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_invitation_minimum_duffs(
+    wallet_handle: Handle,
+    out_duffs: *mut u64,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out_duffs);
+    if let Err(result) = ensure_not_on_runtime("invitation minimum") {
+        return result;
+    }
+    let (_, identity_wallet) = match identity_wallet_of(wallet_handle) {
+        Ok(found) => found,
+        Err(result) => return result,
+    };
+    match block_on_worker(async move { identity_wallet.invitation_minimum_duffs_now().await }) {
+        Ok(duffs) => {
+            *out_duffs = duffs;
+            PlatformWalletFFIResult::ok()
+        }
+        Err(error) => error.into(),
+    }
 }
 
 /// Create a DashPay invitation: fund a one-time asset-lock voucher at the
@@ -1301,6 +1338,49 @@ mod tests {
             result.code,
             PlatformWalletFFIResultCode::ErrorInvalidNetwork
         );
+    }
+
+    /// The minimum a screen shows is the wallet's, whatever version the network runs; the fixed
+    /// floor next to it stays a lower figure. Without a wallet or an out pointer there is none.
+    #[test]
+    fn should_give_the_invitation_minimum_the_create_enforces() {
+        use dpp::version::PlatformVersion;
+        use platform_wallet::invitation_minimum_duffs;
+        use platform_wallet::test_support::{test_platform_wallet_manager_on, NoopTestPersister};
+        use std::sync::Arc;
+
+        for version in [15, PlatformVersion::latest().protocol_version] {
+            let sdk = dash_sdk::SdkBuilder::new_mock()
+                .with_network(Network::Testnet)
+                .with_version(PlatformVersion::latest())
+                .build()
+                .expect("a mock SDK");
+            sdk.mock_verified_protocol_version(version)
+                .expect("a mock SDK takes a verified version");
+            let (_manager, wallet) = runtime().block_on(async {
+                let (manager, wallet_id) =
+                    test_platform_wallet_manager_on(sdk, Arc::new(NoopTestPersister)).await;
+                let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
+                (manager, wallet)
+            });
+            let handle = PLATFORM_WALLET_STORAGE.insert(wallet);
+            let mut duffs = 0u64;
+            let result = unsafe { platform_wallet_invitation_minimum_duffs(handle, &mut duffs) };
+            PLATFORM_WALLET_STORAGE.remove(handle);
+            assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+            assert_eq!(
+                duffs,
+                invitation_minimum_duffs(Network::Testnet, version).expect("a minimum")
+            );
+            assert!(duffs > platform_wallet_invitation_min_duffs());
+        }
+
+        let mut duffs = 0u64;
+        let result = unsafe { platform_wallet_invitation_minimum_duffs(Handle::MAX, &mut duffs) };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::NotFound);
+        let result =
+            unsafe { platform_wallet_invitation_minimum_duffs(Handle::MAX, std::ptr::null_mut()) };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
     }
 
     /// The amount-bound getters hand back the library constants verbatim. This

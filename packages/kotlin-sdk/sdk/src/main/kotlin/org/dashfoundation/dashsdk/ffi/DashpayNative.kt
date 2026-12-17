@@ -250,11 +250,21 @@ internal object DashpayNative {
     external fun invitationMaxDuffs(): Long
 
     /**
-     * Rust-enforced floor on an invitation voucher's amount, in duffs — a
-     * smaller voucher can fund neither a claim nor a reclaim.
+     * Fixed floor under every invitation voucher, in duffs. Not the minimum
+     * a new voucher needs: that is [invitationMinimumDuffs].
      * ← Swift `ManagedPlatformWallet.minInvitationDuffs`.
      */
     external fun invitationMinDuffs(): Long
+
+    /**
+     * The smallest amount, in duffs, [createInvitation] funds a voucher with
+     * from this wallet. JNI descriptor `(J)J`; thin marshaler over
+     * `platform_wallet_invitation_minimum_duffs`. Needs no seed. Blocks on
+     * the network, so it is called off the main thread. Throws
+     * [DashSDKException] with the platform-wallet code offset by 1000.
+     * ← Swift `ManagedPlatformWallet.invitationMinimumDuffs()`.
+     */
+    external fun invitationMinimumDuffs(walletHandle: Long): Long
 
     /**
      * Decode a `dashpay://invite` link into a read-only preview — no

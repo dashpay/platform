@@ -627,6 +627,20 @@ class FfiSmokeTest {
     }
 
     /**
+     * `DashpayNative.invitationMinimumDuffs` binds with its descriptor `(J)J`:
+     * an unknown wallet handle is `NotFound` (98, shifted by the
+     * platform-wallet offset) before the network is asked.
+     */
+    @Test
+    fun invitationMinimumSymbolBindsAndRejectsAnUnknownWallet() {
+        NativeLoader.ensureLoaded()
+        val thrown = assertThrows(DashSDKException::class.java) {
+            DashpayNative.invitationMinimumDuffs(Long.MAX_VALUE)
+        }
+        assertEquals(1000 + 98, thrown.code)
+    }
+
+    /**
      * The live-wallet identity removal binds, and an unknown manager handle
      * throws the mapped [DashSDKException] instead of crashing. The removal
      * itself is covered by the platform-wallet and platform-wallet-ffi tests.
