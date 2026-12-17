@@ -2026,6 +2026,19 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
       },
       // Re-render bootstrap peers even for configurations with current stock seeds.
       '5.1.1': (configFile) => configFile,
+      // Move every config to the Tenderdash image this release ships.
+      '5.1.2': (configFile) => {
+        Object.entries(configFile.configs)
+          .forEach(([, options]) => {
+            const tenderdash = options.platform?.drive?.tenderdash;
+
+            if (tenderdash?.docker) {
+              tenderdash.docker.image = base.get('platform.drive.tenderdash.docker.image');
+            }
+          });
+
+        return configFile;
+      },
     };
   }
 
