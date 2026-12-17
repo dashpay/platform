@@ -13,6 +13,7 @@ use super::*;
 use crate::execution::check_tx::CheckTxLevel::{FirstTimeCheck, Recheck};
 use crate::execution::validation::state_transition::authorization::split_authorization_tests::check_tx::{check, unpaid};
 use crate::error::{execution::ExecutionError, Error};
+use crate::execution::platform_events::state_transition_processing::test_fault_injection::BATCH_ITEM_PROCESSING_OVERRUN;
 use crate::execution::types::batch_phase::BatchPhase;
 use crate::execution::validation::state_transition::authorization::batch_shielded_bundle_tests::{BUNDLE_CHECKS, PUBLIC_INPUT_MEMBER};
 use crate::execution::validation::state_transition::authorization::{
@@ -36,8 +37,14 @@ use dpp::data_contract::associated_token::token_once_per_identity_distribution::
 };
 use dpp::data_contract::DataContract;
 use dpp::fee::fee_result::FeeResult;
+use dpp::fee::archive_fee::{archive_fee, ArchiveBytes};
 use dpp::identity::identity_nonce::IDENTITY_NONCE_VALUE_FILTER;
 use dpp::identity::IdentityPublicKey;
+use crate::execution::validation::state_transition::tests::setup_identity_without_adding_it;
+use dpp::identity::accessors::IdentitySettersV0;
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use dpp::state_transition::batch_transition::token_base_transition::{TokenBaseTransition, v0::TokenBaseTransitionV0};
+use dpp::state_transition::batch_transition::token_mint_to_pool_transition::v0::{TokenMintToPoolTransitionV0, v0_methods::TokenMintToPoolTransitionV0Methods};
 use dpp::shielded::builder::{
     build_split_document_shielded_token_payment_transition,
     build_split_token_burn_from_pool_group_confirmation,
@@ -48,13 +55,13 @@ use dpp::shielded::builder::{
     build_split_token_unshield_transition, build_token_mint_to_pool_transition,
 };
 use dpp::shielded::{
-    compute_shielded_verification_fee, split_group_bundle_sighash, OrchardBundleParams,
+    compute_platform_sighash, compute_shielded_verification_fee, split_group_bundle_sighash, token_pool_output_only_extra_sighash_data, OrchardBundleParams,
 };
 use dpp::state_transition::batch_transition::{
-    batched_transition::{BatchedTransition, DocumentTransition, TokenTransition},
+    batched_transition::{multi_party_action::AllowedAsMultiPartyAction, token_transition_action_type::TokenTransitionActionType, BatchedTransition, DocumentTransition, TokenTransition},
     document_create_transition::DocumentCreateTransition,
     token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods,
-    TokenBurnFromPoolTransition, TokenMintToPoolTransition, TokenShieldTransition, TokenMintTransition,
+    BatchTransitionV1, TokenBurnFromPoolTransition, TokenMintToPoolTransition, TokenShieldTransition, TokenMintTransition,
 };
 use dpp::state_transition::split_form::RawStateTransition;
 use dpp::state_transition::StateTransition;
@@ -189,12 +196,37 @@ impl Wallet {
 }
 
 fn pool(group: bool) -> ([Platform; 2], Wallet, Wallet, Identifier, Identifier) {
+    pool_with_budget(group, None)
+}
+
+fn pool_with_budget(
+    group: bool,
+    budget: Option<u64>,
+) -> ([Platform; 2], Wallet, Wallet, Identifier, Identifier) {
     let mut platforms = [
         platform_with_latest_version(),
         platform_with_latest_version(),
     ];
     let [(a, b, id, contract), _] = platforms.each_mut().map(|p| {
-        let a = Wallet::new(p, 231);
+        let a = if let Some(budget) = budget {
+            let (mut identity, signer, key) =
+                setup_identity_without_adding_it(231, dash_to_credits!(2.0));
+            identity.add_public_key(key.clone().with_limits(Some(budget), None));
+            let id = identity.id();
+            p.drive
+                .add_new_identity(
+                    identity,
+                    false,
+                    &BlockInfo::default(),
+                    true,
+                    None,
+                    PlatformVersion::latest(),
+                )
+                .unwrap();
+            Wallet { id, signer, key }
+        } else {
+            Wallet::new(p, 231)
+        };
         let b = Wallet::new(p, 232);
         let groups = group.then(|| {
             [(
@@ -1133,6 +1165,10 @@ async fn should_attach_a_group_digest_before_any_early_refusal() {
     .unwrap();
     let legacy = signed_with(append_member(legacy, next.clone()), &a.signer, &a.key).await;
     let bytes = legacy.serialize_to_bytes().unwrap();
+    let StateTransition::Batch(batch) = &legacy else {
+        panic!()
+    };
+    let compute = batch.shielded_bundle_compute_fee(&version).unwrap();
     let assert_bump = |results: &[StateTransitionExecutionResult]| {
         assert!(
             matches!(
@@ -1140,8 +1176,9 @@ async fn should_attach_a_group_digest_before_any_early_refusal() {
                 [StateTransitionExecutionResult::PaidConsensusError {
                     item_index: Some(0),
                     error: ConsensusError::StateError(StateError::InvalidGroupPositionError(_)),
+                    actual_fees,
                     ..
-                }]
+                }] if (compute..2 * compute).contains(&actual_fees.processing_fee)
             ),
             "{results:?}"
         );
@@ -1412,6 +1449,420 @@ async fn should_process_batch_and_find_a_bundle_and_a_group_digest_by_the_items_
             [StateTransitionExecutionResult::UnpaidConsensusError(_)]
         ),
         "{results:?}"
+    );
+    assert_eq!(BUNDLE_CHECKS.get(), 0);
+}
+
+async fn batch_transfer(
+    a: &Wallet,
+    b: &Wallet,
+    id: Identifier,
+    contract: Identifier,
+    nonce: u64,
+    amount: u64,
+) -> StateTransition {
+    BatchTransition::new_token_transfer_transition(
+        id,
+        a.id,
+        contract,
+        0,
+        amount,
+        b.id,
+        None,
+        None,
+        None,
+        &a.key,
+        nonce,
+        0,
+        &a.signer,
+        PlatformVersion::latest(),
+        None,
+    )
+    .await
+    .unwrap()
+}
+
+// A group's authorization binds the proposal, so the same bundle can follow
+// different prefixes without reproving it. Use real outputs at both action limits.
+fn group_mint_with_actions(
+    a: &Wallet,
+    id: Identifier,
+    contract: Identifier,
+    count: usize,
+) -> [StateTransition; 2] {
+    let mut rng = StdRng::seed_from_u64(491);
+    // Coinbase is the outputs-only builder that does not pad a single action to two.
+    let mut builder = Builder::<DashMemo>::new(BundleType::Coinbase, Anchor::empty_tree());
+    for _ in 0..count {
+        builder
+            .add_output(None, spend_keys().2, NoteValue::from_raw(1), [0; 36])
+            .unwrap();
+    }
+    let proved = builder
+        .build::<i64>(&mut rng)
+        .unwrap()
+        .unwrap()
+        .0
+        .create_proof(get_proving_key(), &mut rng)
+        .unwrap();
+    let mut authorize = |hash| {
+        bundle_params(
+            &proved
+                .clone()
+                .apply_signatures(&mut rng, hash, &[])
+                .unwrap(),
+        )
+        .0
+    };
+    let content = authorize([0; 32]);
+    assert_eq!(content.actions.len(), count);
+    let proposal = TokenMintToPoolTransition::V0(TokenMintToPoolTransitionV0 {
+        base: TokenBaseTransition::V0(TokenBaseTransitionV0 {
+            token_id: id,
+            data_contract_id: contract,
+            identity_contract_nonce: 4,
+            ..Default::default()
+        }),
+        amount: count as u64,
+        actions: content.actions,
+        anchor: content.anchor,
+        proof: content.proof,
+        ..Default::default()
+    });
+    let extra = token_pool_output_only_extra_sighash_data(
+        TokenTransitionActionType::MintToPool,
+        id.as_bytes(),
+        a.id.as_bytes(),
+        VERSION,
+    )
+    .unwrap();
+    let legacy = compute_platform_sighash(&proved.commitment().into(), &extra);
+    let split_id = proposal.calculate_split_action_id(a.id).unwrap();
+    let split = split_group_bundle_sighash(
+        &proposal.split_bundle_digest().unwrap(),
+        split_id.as_bytes(),
+        &hash_single(proposal.proof()),
+    );
+    // Each form binds its own digest even though the underlying proof is identical.
+    [(legacy, None), (split, Some(split_id))].map(|(hash, split_id)| {
+        let authorized = authorize(hash);
+        let mut mint = proposal.clone();
+        let TokenMintToPoolTransition::V0(inner) = &mut mint;
+        inner.actions = authorized.actions;
+        inner.binding_signature = authorized.binding_signature;
+        let action_id =
+            split_id.unwrap_or_else(|| inner.calculate_action_id(a.id, VERSION).unwrap());
+        inner
+            .base
+            .set_using_group_info(Some(GroupStateTransitionInfo {
+                group_contract_position: 0,
+                action_id,
+                action_is_proposer: true,
+            }));
+        BatchTransition::V1(BatchTransitionV1 {
+            owner_id: a.id,
+            transitions: vec![BatchedTransition::Token(TokenTransition::MintToPool(mint))],
+            user_fee_increase: 0,
+            signature_public_key_id: a.key.id(),
+            signature: Default::default(),
+        })
+        .into()
+    })
+}
+
+#[tokio::test]
+async fn should_charge_a_split_form_refusal_before_the_bundles_item_its_compute_fee_once() {
+    let initial = dash_to_credits!(2.0);
+    let ([platform, _], a, b, id, contract) = pool_with_budget(true, Some(initial));
+    let v = batch_version();
+    let prefix = batch_transfer(&a, &b, id, contract, 2, 1).await;
+    let invalid = batch_transfer(&a, &b, id, contract, 3, 100_001).await;
+    for (count, compute) in [(1, 62_000_000), (16, 392_000_000)] {
+        let mints = group_mint_with_actions(&a, id, contract, count);
+        for index in [0, 1] {
+            for increase in [0, 17] {
+                let [legacy, st] = mints.clone().map(|mint| {
+                    let mut st = append_member(invalid.clone(), mint);
+                    if index == 1 {
+                        st = append_member(prefix.clone(), st);
+                    }
+                    let StateTransition::Batch(BatchTransition::V1(batch)) = &mut st else {
+                        panic!()
+                    };
+                    batch.user_fee_increase = increase;
+                    st
+                });
+                let legacy = signed_with(legacy, &a.signer, &a.key)
+                    .await
+                    .serialize_to_bytes()
+                    .unwrap();
+                let (result, _) = run_batch(&platform, &legacy, false.into());
+                let [PaidConsensusError {
+                    actual_fees: base,
+                    item_index: Some(i),
+                    ..
+                }] = result.as_slice()
+                else {
+                    panic!("{result:?}")
+                };
+                assert_eq!(*i, index);
+                assert!(base.processing_fee < compute);
+                assert_eq!(BUNDLE_CHECKS.get(), 0);
+                let split = sign(st.clone(), &a.signer, &a.key).await;
+                let raw = RawStateTransition::split(&split, None, &v).unwrap();
+                let witnesses = [raw.witness.unwrap()];
+                let declared_witness_bytes = if count == 1 { 5_191 } else { 40_246 };
+                assert_eq!(witnesses[0].len() as u64, declared_witness_bytes);
+                let expected_archive = archive_fee(
+                    ArchiveBytes {
+                        tx_bytes: raw.transaction.len() as u64,
+                        declared_witness_bytes,
+                    },
+                    &v,
+                )
+                .unwrap();
+                let mut control = None;
+                for phase in [
+                    BatchPhase::PrepareProposal(&witnesses),
+                    BatchPhase::ProcessProposal(&witnesses),
+                    BatchPhase::ProcessProposalWithoutWitnesses,
+                    BatchPhase::FinalizeBlock(&[]),
+                ] {
+                    let tx = platform.drive.grove.start_transaction();
+                    let state = state_at(&platform, v.protocol_version);
+                    BUNDLE_CHECKS.set(0);
+                    let result = platform
+                        .process_raw_state_transitions(
+                            phase.block(std::slice::from_ref(&raw.transaction)),
+                            &state,
+                            &BlockInfo::default(),
+                            &tx,
+                            &v,
+                            phase.proposing(),
+                            None,
+                        )
+                        .unwrap()
+                        .into_execution_results();
+                    let [PaidConsensusError {
+                        actual_fees,
+                        item_index: Some(i),
+                        ..
+                    }] = result.as_slice()
+                    else {
+                        panic!("{result:?}")
+                    };
+                    assert_eq!(*i, index);
+                    assert_eq!(BUNDLE_CHECKS.get(), usize::from(phase.authorizes()));
+                    assert_eq!(
+                        actual_fees.processing_fee - base.processing_fee,
+                        compute + compute * u64::from(increase) / 100
+                    );
+                    assert_eq!(actual_fees.archive_fee, expected_archive);
+                    let left = initial - actual_fees.checked_total_fee().unwrap();
+                    assert_eq!(
+                        platform
+                            .drive
+                            .fetch_identity_balance(a.id.to_buffer(), Some(&tx), &v)
+                            .unwrap(),
+                        Some(left)
+                    );
+                    assert_eq!(
+                        platform
+                            .drive
+                            .fetch_identity_key_remaining_budget(
+                                a.id.to_buffer(),
+                                a.key.id(),
+                                Some(&tx),
+                                &v
+                            )
+                            .unwrap(),
+                        Some(left)
+                    );
+                    let root = platform
+                        .drive
+                        .grove
+                        .root_hash(Some(&tx), &v.drive.grove_version)
+                        .unwrap()
+                        .unwrap();
+                    let outcome = (result, root);
+                    if let Some(expected) = &control {
+                        assert_eq!(expected, &outcome);
+                    }
+                    control = Some(outcome);
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn should_reserve_a_bundles_compute_before_verifying_it() {
+    let ([platform, _], a, b, id, contract) = pool(true);
+    let prefix = batch_transfer(&a, &b, id, contract, 2, 1).await;
+    let (_, mut legacy) = group_mints(&a, id, contract, 3).await;
+    let batch = signed_with(
+        append_member(prefix.clone(), legacy.clone()),
+        &a.signer,
+        &a.key,
+    )
+    .await;
+    let raw = batch.serialize_to_bytes().unwrap();
+    let (control, _) = run_batch(&platform, &raw, false.into());
+    assert_matches!(
+        control.as_slice(),
+        [StateTransitionExecutionResult::SuccessfulExecution { .. }]
+    );
+    // A bad binding signature would expose any attempt to verify before admission.
+    let TokenTransition::MintToPool(TokenMintToPoolTransition::V0(inner)) = token(&mut legacy)
+    else {
+        panic!()
+    };
+    inner.binding_signature[0] ^= 1;
+    let bad = signed_with(append_member(prefix, legacy), &a.signer, &a.key)
+        .await
+        .serialize_to_bytes()
+        .unwrap();
+    let (invalid, _) = run_batch(&platform, &bad, false.into());
+    assert_matches!(
+        invalid.as_slice(),
+        [PaidConsensusError {
+            item_index: Some(1),
+            error: ConsensusError::StateError(StateError::InvalidShieldedProofError(_)),
+            ..
+        }]
+    );
+    let v = batch_version();
+    let StateTransition::Batch(batch) = batch else {
+        panic!()
+    };
+    let compute = batch.shielded_bundle_compute_fee(&v).unwrap();
+    // Keep the first transfer affordable, then leave less than the bundle
+    // compute available after the prefix has been metered.
+    let opening = 500_000_000;
+    let overrun = opening - compute / 2;
+    platform
+        .drive
+        .remove_from_identity_balance(
+            a.id.to_buffer(),
+            dash_to_credits!(2.0) - opening,
+            &BlockInfo::default(),
+            true,
+            None,
+            &v,
+        )
+        .unwrap();
+    BATCH_ITEM_PROCESSING_OVERRUN.set(overrun);
+    let (result, _) = run_batch(&platform, &raw, false.into());
+    let [PaidConsensusError {
+        actual_fees,
+        item_index: Some(1),
+        error: ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(_)),
+        ..
+    }] = result.as_slice()
+    else {
+        panic!("{result:?}")
+    };
+    assert!((overrun..opening).contains(&actual_fees.processing_fee));
+    BATCH_ITEM_PROCESSING_OVERRUN.set(overrun);
+    assert_eq!(result, run_batch(&platform, &bad, false.into()).0);
+}
+
+#[tokio::test]
+async fn should_never_charge_the_bundles_compute_fee_twice() {
+    let ([platform, _], a, b, id, contract) = pool(true);
+    let (split, legacy) = group_mints(&a, id, contract, 2).await;
+    let invalid = batch_transfer(&a, &b, id, contract, 3, 100_001).await;
+    let signed = sign(
+        append_member(decode(&split).transition, invalid.clone()),
+        &a.signer,
+        &a.key,
+    )
+    .await;
+    let raw = RawStateTransition::split(&signed, None, &batch_version()).unwrap();
+    let complete = run_batch(
+        &platform,
+        &raw.transaction,
+        BatchPhase::ProcessProposal(&[raw.witness.unwrap()]),
+    );
+    assert_eq!(
+        complete,
+        run_batch(&platform, &raw.transaction, BatchPhase::FinalizeBlock(&[]))
+    );
+    let [PaidConsensusError {
+        item_index: Some(1),
+        actual_fees,
+        ..
+    }] = complete.0.as_slice()
+    else {
+        panic!("{complete:?}")
+    };
+    let legacy = signed_with(append_member(legacy, invalid), &a.signer, &a.key).await;
+    let (control, _) = run_batch(
+        &platform,
+        &legacy.serialize_to_bytes().unwrap(),
+        false.into(),
+    );
+    let [PaidConsensusError {
+        item_index: Some(1),
+        actual_fees: legacy_fees,
+        ..
+    }] = control.as_slice()
+    else {
+        panic!("{control:?}")
+    };
+    assert_eq!(actual_fees, legacy_fees);
+    assert!((62_000_000..124_000_000).contains(&actual_fees.processing_fee));
+}
+
+#[tokio::test]
+async fn should_charge_the_bundles_compute_fee_only_once_its_item_is_built() {
+    // With a 100% bid the key covers either the compute increase or the
+    // prefix overrun, but cannot cover both in the next refusal condition.
+    let ([platform, _], a, b, id, contract) = pool_with_budget(true, Some(1_000_000_000));
+    let (split, legacy) = group_mints(&a, id, contract, 3).await;
+    let mut prefix = batch_transfer(&a, &b, id, contract, 2, 1).await;
+    let StateTransition::Batch(BatchTransition::V1(batch)) = &mut prefix else {
+        panic!()
+    };
+    batch.user_fee_increase = 100;
+    let StateTransition::Batch(bundle) = &legacy else {
+        panic!()
+    };
+    let compute = bundle
+        .shielded_bundle_compute_fee(&batch_version())
+        .unwrap();
+    let legacy = signed_with(append_member(prefix.clone(), legacy), &a.signer, &a.key).await;
+    let signed = sign(
+        append_member(prefix, decode(&split).transition),
+        &a.signer,
+        &a.key,
+    )
+    .await;
+    let raw = RawStateTransition::split(&signed, None, &batch_version()).unwrap();
+    let refuse = |bytes: &[u8], phase| {
+        BATCH_ITEM_PROCESSING_OVERRUN.set(960_000_000);
+        let outcome = run_batch(&platform, bytes, phase);
+        assert_eq!(BATCH_ITEM_PROCESSING_OVERRUN.get(), 0, "{outcome:?}");
+        let [PaidConsensusError {
+            error: ConsensusError::StateError(StateError::IdentityPublicKeyBudgetExceededError(_)),
+            actual_fees,
+            item_index: Some(1),
+            ..
+        }] = outcome.0.as_slice()
+        else {
+            panic!("{outcome:?}")
+        };
+        (actual_fees.processing_fee, outcome)
+    };
+    let (base, _) = refuse(&legacy.serialize_to_bytes().unwrap(), false.into());
+    assert_eq!(BUNDLE_CHECKS.get(), 0);
+    let witnesses = [raw.witness.unwrap()];
+    let complete = refuse(&raw.transaction, BatchPhase::ProcessProposal(&witnesses));
+    assert_eq!(BUNDLE_CHECKS.get(), 1);
+    assert_eq!(complete.0, base + 2 * compute);
+    assert_eq!(
+        complete,
+        refuse(&raw.transaction, BatchPhase::FinalizeBlock(&[]))
     );
     assert_eq!(BUNDLE_CHECKS.get(), 0);
 }

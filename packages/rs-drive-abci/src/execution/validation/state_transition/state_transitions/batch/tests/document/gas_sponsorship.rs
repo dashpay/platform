@@ -11,6 +11,8 @@ use super::*;
 
 pub(crate) mod gas_sponsorship_tests {
     use super::*;
+    use crate::execution::validation::state_transition::processor::v1::tests::{signed_with, state_at};
+    use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
     use crate::execution::check_tx::CheckTxLevel;
     use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
     use crate::execution::validation::state_transition::{authorization::TransitionForm, batch::transform_batch, ValidationMode};
@@ -921,6 +923,142 @@ pub(crate) mod gas_sponsorship_tests {
             PaidConsensusError { actual_fees, .. } => actual_fees.total_base_fee(),
             other => panic!("expected a paid result, got {other:?}"),
         }
+    }
+
+    pub(in crate::execution) async fn signed_pair(
+        mut first: StateTransition,
+        second: StateTransition,
+        signer: &SimpleSigner,
+        key: &IdentityPublicKey,
+    ) -> StateTransition {
+        let (
+            StateTransition::Batch(BatchTransition::V1(a)),
+            StateTransition::Batch(BatchTransition::V1(b)),
+        ) = (&mut first, second)
+        else {
+            panic!("expected V1 batches")
+        };
+        a.transitions.extend(b.transitions);
+        signed_with(first, signer, key).await
+    }
+
+    pub(in crate::execution) fn process_batch_pair(
+        platform: &TempPlatform<MockCoreRPCLike>,
+        st: &StateTransition,
+        tx: &drive::grovedb::Transaction,
+    ) -> StateTransitionExecutionResult {
+        let mut v = TEST_PLATFORM_V8;
+        v.system_limits.max_transitions_in_documents_batch = 2;
+        v.system_limits.max_paid_rewinds_per_block = Some(1);
+        v.drive_abci
+            .methods
+            .state_transition_processing
+            .process_batch = Some(0);
+        let state = state_at(platform, v.protocol_version);
+        platform
+            .process_raw_state_transitions(
+                &[st.serialize_to_bytes().unwrap()],
+                &state,
+                &BlockInfo::default(),
+                tx,
+                &v,
+                false,
+                None,
+            )
+            .unwrap()
+            .into_execution_results()
+            .remove(0)
+    }
+
+    #[tokio::test]
+    async fn should_process_batch_against_the_sponsors_remaining_opening_balance() {
+        let full = dash_to_credits!(1);
+        let run = |sponsor, signer, request| async move {
+            let game = Sponsorship::new(GasFeesPaidBy::ContractOwner, sponsor, signer, 30);
+            let (mut second, entropy) = game.card_of(&game.user);
+            let card = game.contract.document_type_for_name("card").unwrap();
+            second
+                .set_id_for_creation(card, &entropy.0, 3, game.platform_version)
+                .unwrap();
+            let create = BatchTransition::new_document_creation_transition_from_document(
+                second,
+                card,
+                entropy.0,
+                &game.user_key,
+                3,
+                0,
+                Some(TokenPaymentInfo::V0(TokenPaymentInfoV0 {
+                    payment_token_contract_id: None,
+                    token_contract_position: 0,
+                    minimum_token_cost: None,
+                    maximum_token_cost: Some(CARD_COST),
+                    gas_fees_paid_by: request,
+                })),
+                &game.user_signer,
+                game.platform_version,
+                None,
+            )
+            .await
+            .unwrap();
+            let batch = signed_pair(
+                game.card_creation(GasFeesPaidBy::ContractOwner).await,
+                create,
+                &game.user_signer,
+                &game.user_key,
+            )
+            .await;
+            let tx = game.platform.drive.grove.start_transaction();
+            let result = process_batch_pair(&game.platform, &batch, &tx);
+            (
+                result,
+                sponsor - game.credits(&game.contract_owner, &tx),
+                signer - game.credits(&game.user, &tx),
+            )
+        };
+        let strict = GasFeesPaidBy::ContractOwner;
+        let (unfunded, sponsor, user) = run(full, 0, strict).await;
+        assert!(
+            matches!(&unfunded, UnpaidConsensusError(e) if e.code() == IDENTITY_INSUFFICIENT_BALANCE),
+            "{unfunded:?}"
+        );
+        assert_eq!((sponsor, user), (0, 0));
+
+        let (short, _, _) = run(0, full, strict).await;
+        let UnpaidConsensusError(ConsensusError::StateError(
+            StateError::GasSponsorInsufficientBalanceError(first),
+        )) = short
+        else {
+            panic!("{short:?}")
+        };
+        let limit = first.required_balance();
+        let (refusal, sponsor, user) = run(limit, full, strict).await;
+        let StateTransitionExecutionResult::PaidConsensusError {
+            item_index: Some(1),
+            error,
+            actual_fees,
+            ..
+        } = refusal
+        else {
+            panic!("{refusal:?}")
+        };
+        assert_eq!(error.code(), GAS_SPONSOR_INSUFFICIENT_BALANCE);
+        assert_eq!(sponsor, 0);
+        assert_eq!(user, actual_fees.total_base_fee());
+
+        let (fallback, sponsor, user) = run(limit, full, GasFeesPaidBy::PreferContractOwner).await;
+        assert!(
+            matches!(&fallback, SuccessfulExecution { .. }),
+            "{fallback:?}"
+        );
+        assert!(sponsor > 0 && user > 0);
+        assert_eq!(sponsor + user, total_fee(&fallback));
+        let (covered, sponsor, user) = run(full, full, strict).await;
+        assert!(
+            matches!(&covered, SuccessfulExecution { .. }),
+            "{covered:?}"
+        );
+        assert_eq!(user, 0);
+        assert_eq!(sponsor, total_fee(&covered));
     }
 
     #[tokio::test]

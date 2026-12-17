@@ -56,6 +56,8 @@ pub(crate) mod test_fault_injection {
 
     thread_local! {
         pub static FAIL_NEXT_SUCCESSFUL_EXECUTION: Cell<bool> = const { Cell::new(false) };
+        /// Extra raw processing measured on the next applied batch member.
+        pub(crate) static BATCH_ITEM_PROCESSING_OVERRUN: Cell<Credits> = const { Cell::new(0) };
         static METERED_OVERRUN: Cell<Option<(Credits, Credits)>> = const { Cell::new(None) };
     }
 
