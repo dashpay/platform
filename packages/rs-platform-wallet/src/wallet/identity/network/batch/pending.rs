@@ -8,6 +8,7 @@
 //! exact bytes sent, and every nonce it reserved.
 
 use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
@@ -105,8 +106,10 @@ pub struct PendingBatch {
     /// `WitnessesForbidden` refusal of a split-form attempt, its one legacy-form fallback.
     /// They share every nonce, so at most one of them is ever included.
     pub attempts: Vec<PendingBatchAttempt>,
-    /// The nonces the batch reserved, per contract. The first entry is the contract of the
-    /// first item, whose first nonce any inclusion consumes.
+    /// The contract of the batch's first item, whose first nonce any inclusion consumes and
+    /// whose proved window decides the first-nonce barrier.
+    pub first_contract: Identifier,
+    /// The nonces the batch reserved, per contract, the first item's contract first.
     pub nonces: Vec<ReservedNonces>,
     /// Nullifiers of the batch's bundle proved spent by another transaction. A fact about the
     /// notes only: it rules out the batch's success, not a paid refusal, so it resolves
@@ -133,6 +136,13 @@ impl PendingBatch {
                 "a signed batch is not a batch transition".to_string(),
             ));
         };
+        let first_contract = batch
+            .transitions_iter()
+            .next()
+            .map(|item| item.data_contract_id())
+            .ok_or_else(|| {
+                PlatformWalletError::InvalidParameter("a signed batch has no item".to_string())
+            })?;
         let mut nonces: Vec<ReservedNonces> = Vec::new();
         for item in batch.transitions_iter() {
             let contract_id = item.data_contract_id();
@@ -154,6 +164,7 @@ impl PendingBatch {
             wallet_id,
             identity_id,
             attempts: Vec::new(),
+            first_contract,
             nonces,
             notes_spent_elsewhere: Vec::new(),
             state: PendingBatchState::Unresolved,
@@ -213,6 +224,14 @@ impl PendingBatch {
         }
     }
 
+    /// The reserved nonces as ranges by contract, the form the SDK pins and settles them in.
+    pub fn nonce_ranges(&self) -> BTreeMap<Identifier, RangeInclusive<u64>> {
+        self.nonces
+            .iter()
+            .map(|range| (range.contract_id, range.first..=range.last))
+            .collect()
+    }
+
     /// Whether proofs established what became of the batch.
     pub fn is_resolved(&self) -> bool {
         self.state != PendingBatchState::Unresolved
@@ -264,15 +283,14 @@ pub trait PendingBatchStore: Send + Sync {
 
     /// Keep `batch`, just signed or given a new attempt, together with the shielded pool
     /// deposits the signed attempts `transitions` carry, under the nonces their items were
-    /// signed with, as a deposit sent on its own is recorded before it is sent. A store keeps
-    /// both or neither. A store that keeps no token pools keeps the batch only.
+    /// signed with, as a deposit sent on its own is recorded before it is sent: both or
+    /// neither. Every store says what it does with the deposits, so none drops them by
+    /// accident.
     async fn store_signed_batch(
         &self,
         batch: &PendingBatch,
-        _transitions: &[&StateTransition],
-    ) -> Result<(), PlatformWalletError> {
-        self.store_pending_batch(batch).await
-    }
+        transitions: &[&StateTransition],
+    ) -> Result<(), PlatformWalletError>;
 }
 
 /// The batches an [`InMemoryPendingBatchStore`] keeps, by intent id, each with the order it
@@ -313,6 +331,16 @@ impl PendingBatchStore for InMemoryPendingBatchStore {
             });
         batches.insert(batch.intent_id, (order, batch.clone()));
         Ok(())
+    }
+
+    /// Memory holds no token pools: a deposit is recorded only where the pool's notes are
+    /// kept, the shielded store, so there is nothing to write beside the batch.
+    async fn store_signed_batch(
+        &self,
+        batch: &PendingBatch,
+        _transitions: &[&StateTransition],
+    ) -> Result<(), PlatformWalletError> {
+        self.store_pending_batch(batch).await
     }
 
     async fn pending_batches(

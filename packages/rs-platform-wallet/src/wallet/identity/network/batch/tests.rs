@@ -540,7 +540,10 @@ async fn should_resolve_a_batch_only_when_its_first_nonce_is_proved_consumed() {
     assert!(matches!(batch.wait().await, Err(BatchError::Refused(_))));
 
     // A proved nonce still unused resolves nothing, however often it is read.
-    batch.reconcile().await;
+    assert_eq!(
+        batch.reconcile().await.unwrap(),
+        PendingBatchState::Unresolved
+    );
     assert_eq!(batch.record().state, PendingBatchState::Unresolved);
     assert_eq!(
         store
@@ -553,8 +556,10 @@ async fn should_resolve_a_batch_only_when_its_first_nonce_is_proved_consumed() {
 
     // The first nonce proved consumed: no attempt can be included any more.
     set_stored_nonce(&sdk, 2, 43).await;
-    batch.reconcile().await;
-    assert_eq!(batch.record().state, PendingBatchState::FirstNonceConsumed);
+    assert_eq!(
+        batch.reconcile().await.unwrap(),
+        PendingBatchState::FirstNonceConsumed
+    );
     assert!(batch.record().held_nonces().is_empty());
     assert!(store
         .pending_batches(batch.record().wallet_id, OWNER)
@@ -744,7 +749,10 @@ async fn should_keep_a_batch_unresolved_when_only_its_bundles_note_is_spent() {
         .record_note_spent_elsewhere(SPENT_NULLIFIER)
         .await
         .unwrap();
-    batch.reconcile().await;
+    assert_eq!(
+        batch.reconcile().await.unwrap(),
+        PendingBatchState::Unresolved
+    );
     let record = batch.record().clone();
     assert_eq!(record.notes_spent_elsewhere, vec![SPENT_NULLIFIER]);
     assert_eq!(record.state, PendingBatchState::Unresolved);
@@ -1016,4 +1024,290 @@ async fn should_link_at_most_one_fallback_to_an_intent() {
     // A resolved batch keeps its resolution.
     record.record_first_nonce_consumed();
     assert!(matches!(record.state, PendingBatchState::Included { .. }));
+}
+
+/// A store that can refuse its writes, and that reads, as each signed batch is kept, how
+/// many times the network was already asked to accept `watched`.
+#[derive(Default)]
+struct ProbeStore {
+    inner: InMemoryPendingBatchStore,
+    refuse_signed_after: Mutex<Option<usize>>,
+    refuse_updates: std::sync::atomic::AtomicBool,
+    signed_writes: AtomicUsize,
+    watched: Mutex<Option<(Sdk, BroadcastStateTransitionRequest)>>,
+    sent_when_kept: Mutex<Vec<(usize, usize)>>,
+}
+
+impl ProbeStore {
+    fn refusing_signed_after(writes: usize) -> Self {
+        let store = Self::default();
+        *store.refuse_signed_after.lock().unwrap() = Some(writes);
+        store
+    }
+
+    fn watching(self, sdk: &Sdk, attempt: &RawStateTransition) -> Self {
+        *self.watched.lock().unwrap() = Some((
+            sdk.clone(),
+            BroadcastStateTransitionRequest {
+                state_transition: attempt.transaction.clone(),
+            },
+        ));
+        self
+    }
+}
+
+#[async_trait]
+impl PendingBatchStore for ProbeStore {
+    async fn store_pending_batch(&self, batch: &PendingBatch) -> Result<(), PlatformWalletError> {
+        if self.refuse_updates.load(Ordering::SeqCst) {
+            return Err(PlatformWalletError::ShieldedStoreError("refused".into()));
+        }
+        self.inner.store_pending_batch(batch).await
+    }
+
+    async fn pending_batches(
+        &self,
+        wallet_id: crate::wallet::platform_wallet::WalletId,
+        identity_id: Identifier,
+    ) -> Result<Vec<PendingBatch>, PlatformWalletError> {
+        self.inner.pending_batches(wallet_id, identity_id).await
+    }
+
+    async fn store_signed_batch(
+        &self,
+        batch: &PendingBatch,
+        transitions: &[&dpp::state_transition::StateTransition],
+    ) -> Result<(), PlatformWalletError> {
+        let writes = self.signed_writes.fetch_add(1, Ordering::SeqCst);
+        let watched = self.watched.lock().unwrap().clone();
+        if let Some((sdk, request)) = watched {
+            let sent = sdk.clone().mock().request_count(&request).await;
+            self.sent_when_kept
+                .lock()
+                .unwrap()
+                .push((batch.attempts.len(), sent));
+        }
+        if self
+            .refuse_signed_after
+            .lock()
+            .unwrap()
+            .is_some_and(|after| writes >= after)
+        {
+            return Err(PlatformWalletError::ShieldedStoreError("refused".into()));
+        }
+        self.inner.store_signed_batch(batch, transitions).await
+    }
+}
+
+/// The record of the signed batch a failure carries, if any.
+fn signed_record(error: &WalletBatchError) -> Option<&PendingBatch> {
+    error.signed_intent()
+}
+
+#[tokio::test]
+async fn should_return_the_signed_batch_whose_record_could_not_be_kept() {
+    let sdk = batch_sdk(0).await;
+    let wallet = wallet_on(&sdk).await;
+    let store = ProbeStore::refusing_signed_after(0);
+    let [legacy] = attempts_of(two_mints(), 0, None).await.try_into().unwrap();
+    let error = wallet
+        .identity()
+        .submit_batch(&OWNER, two_mints(), &TestSigner, Default::default(), &store)
+        .await
+        .unwrap_err();
+    // Signed, not kept, never sent: the caller still gets the batch and its nonces.
+    let intent = signed_record(&error).expect("the signed batch is returned");
+    assert_eq!(intent.intent_id, legacy.id());
+    assert_eq!(intent.state, PendingBatchState::Unresolved);
+    assert_eq!(intent.held_nonces(), reserved(1, 2).as_slice());
+    assert_eq!(
+        sdk.clone()
+            .mock()
+            .request_count(&BroadcastStateTransitionRequest {
+                state_transition: legacy.transaction.clone(),
+            })
+            .await,
+        0
+    );
+    // The nonces it was signed with are not handed out again.
+    assert_eq!(next_singleton_nonce(&sdk).await, 3);
+}
+
+#[tokio::test]
+async fn should_keep_the_fallback_before_it_is_sent() {
+    for refuse in [true, false] {
+        let sdk = batch_sdk(0).await;
+        let wallet = wallet_on(&sdk).await;
+        let [legacy] = attempts_of(two_mints(), 0, None).await.try_into().unwrap();
+        Answers::new().accept(&legacy).load(&sdk);
+        // The first write keeps the split attempt; the second one the fallback.
+        let store = if refuse {
+            ProbeStore::refusing_signed_after(1)
+        } else {
+            ProbeStore::default()
+        }
+        .watching(&sdk, &legacy);
+        let relay = Forbidden(AtomicUsize::new(0));
+        let identity = wallet.identity();
+        let mut batch = identity
+            .prepare_batch(&OWNER, two_mints(), &TestSigner, split(&relay), &store)
+            .await
+            .unwrap();
+        let submitted = batch.submit(&TestSigner, None, split(&relay).split).await;
+        let sent = sdk
+            .clone()
+            .mock()
+            .request_count(&BroadcastStateTransitionRequest {
+                state_transition: legacy.transaction.clone(),
+            })
+            .await;
+        // The fallback was kept, with both attempts, before the network saw it.
+        assert_eq!(
+            store.sent_when_kept.lock().unwrap()[1],
+            (2, 0),
+            "refuse {refuse}"
+        );
+        if refuse {
+            assert!(
+                submitted.is_err(),
+                "a fallback that cannot be kept is not sent"
+            );
+            assert_eq!(sent, 0);
+            assert_eq!(batch.record().attempts.len(), 2);
+        } else {
+            assert!(submitted.is_ok());
+            assert_eq!(sent, 1);
+            assert_eq!(
+                store
+                    .pending_batches(batch.record().wallet_id, OWNER)
+                    .await
+                    .unwrap()[0]
+                    .attempts
+                    .len(),
+                2
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn should_hold_a_stored_batch_nonces_after_a_restart() {
+    // A batch signed before the restart still holds nonces 1 and 2 of the contract.
+    let store = InMemoryPendingBatchStore::default();
+    let sdk = batch_sdk(0).await;
+    let wallet = wallet_on(&sdk).await;
+    let earlier = {
+        let identity = wallet.identity();
+        let batch = identity
+            .prepare_batch(&OWNER, two_mints(), &TestSigner, Default::default(), &store)
+            .await
+            .unwrap();
+        batch.into_record()
+    };
+    assert_eq!(earlier.held_nonces(), reserved(1, 2).as_slice());
+
+    // A fresh SDK, as after a restart, signs the next batch above the stored one.
+    let restarted = batch_sdk(0).await;
+    let wallet = wallet_on(&restarted).await;
+    let identity = wallet.identity();
+    let next = identity
+        .prepare_batch(
+            &OWNER,
+            vec![mint(OTHER), mint(OWNER)],
+            &TestSigner,
+            Default::default(),
+            &store,
+        )
+        .await
+        .unwrap();
+    assert_eq!(next.record().held_nonces(), reserved(3, 4).as_slice());
+    drop(next);
+    assert!(next_singleton_nonce(&restarted).await > 4);
+}
+
+#[tokio::test]
+async fn should_settle_a_stored_batch_after_a_restart_only_by_proof() {
+    let store = InMemoryPendingBatchStore::default();
+    let sdk = batch_sdk(0).await;
+    let wallet = wallet_on(&sdk).await;
+    let earlier = {
+        let identity = wallet.identity();
+        identity
+            .prepare_batch(&OWNER, two_mints(), &TestSigner, Default::default(), &store)
+            .await
+            .unwrap()
+            .into_record()
+    };
+    assert_eq!(earlier.first_contract, CONTRACT);
+
+    // After a restart nothing shows the batch's first nonce used. Its attempts cannot be
+    // looked up by id here, so the batch stays held and the lookup failure is reported.
+    let restarted = batch_sdk(0).await;
+    let wallet = wallet_on(&restarted).await;
+    let identity = wallet.identity();
+    let stored = identity
+        .restore_pending_batch_nonces(&OWNER, &store)
+        .await
+        .unwrap();
+    assert_eq!(stored, vec![earlier.clone()]);
+    assert!(identity
+        .resolve_pending_batch(earlier.clone(), &store)
+        .await
+        .is_err());
+    assert!(next_singleton_nonce(&restarted).await > 2);
+
+    // The first nonce is proved consumed: no attempt can land any more, whatever a lookup
+    // by id says, and the proved usable rest returns.
+    set_stored_nonce(&restarted, 1, 43).await;
+    let settled = identity
+        .resolve_pending_batch(earlier, &store)
+        .await
+        .unwrap();
+    assert_eq!(settled.state, PendingBatchState::FirstNonceConsumed);
+    assert!(store
+        .pending_batches(settled.wallet_id, OWNER)
+        .await
+        .unwrap()
+        .is_empty());
+    // The settled batch no longer holds anything: the next batch takes the first two
+    // contiguous nonces above the single nonce handed out meanwhile.
+    let next = identity
+        .prepare_batch(
+            &OWNER,
+            vec![mint(OTHER), mint(OWNER)],
+            &TestSigner,
+            Default::default(),
+            &store,
+        )
+        .await
+        .unwrap();
+    assert_eq!(next.record().held_nonces(), reserved(4, 5).as_slice());
+}
+
+#[tokio::test]
+async fn should_report_a_reconciliation_that_did_not_complete() {
+    let sdk = batch_sdk(0).await;
+    let wallet = wallet_on(&sdk).await;
+    let store = ProbeStore::default();
+    let identity = wallet.identity();
+    let mut batch = identity
+        .prepare_batch(&OWNER, two_mints(), &TestSigner, Default::default(), &store)
+        .await
+        .unwrap();
+    // The record cannot be written.
+    store.refuse_updates.store(true, Ordering::SeqCst);
+    assert!(batch.reconcile().await.is_err());
+    store.refuse_updates.store(false, Ordering::SeqCst);
+    assert_eq!(
+        batch.reconcile().await.unwrap(),
+        PendingBatchState::Unresolved
+    );
+    // The proved nonce window cannot be read.
+    let mut network = sdk.clone();
+    network
+        .mock()
+        .remove_fetch_expectation::<IdentityContractNonceFetcher, _>((OWNER, CONTRACT))
+        .await;
+    assert!(batch.reconcile().await.is_err());
+    assert_eq!(batch.record().state, PendingBatchState::Unresolved);
 }

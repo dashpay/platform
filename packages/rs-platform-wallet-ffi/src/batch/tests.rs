@@ -16,6 +16,7 @@ use dpp::platform_value::{platform_value, BinaryData};
 use dpp::version::PlatformVersion;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use platform_wallet::wallet::identity::network::{PendingBatchAttempt, ReservedNonces};
+use platform_wallet::PlatformWalletError;
 use rs_sdk_ffi::batch_failure_to_json;
 use std::ffi::c_void;
 
@@ -39,6 +40,7 @@ fn record(state: PendingBatchState) -> PendingBatch {
                 witness: None,
             },
         ],
+        first_contract: CONTRACT,
         nonces: vec![ReservedNonces {
             contract_id: CONTRACT,
             first: 1,
@@ -444,5 +446,77 @@ fn should_carry_the_typed_refusal_of_a_batch_above_the_cap() {
         platform_wallet_string_free(error_json);
         rs_sdk_ffi::dash_sdk_signer_destroy(signer);
     }
+    PLATFORM_WALLET_STORAGE.remove(handle);
+}
+
+#[test]
+fn should_carry_a_signed_batch_whose_record_could_not_be_kept() {
+    let unkept = |attempts: usize| {
+        let mut intent = record(PendingBatchState::Unresolved);
+        intent.attempts.truncate(attempts);
+        batch_failure(WalletBatchError::NotStored {
+            error: PlatformWalletError::ShieldedStoreError("disk full".into()),
+            intent: Box::new(intent),
+        })
+    };
+    // Signed and never sent: the envelope carries the batch, so the host knows of it.
+    let (json, result) = unkept(1);
+    let json = json.expect("a signed batch is reported");
+    assert_eq!(json["error"], Value::Null);
+    assert_eq!(json["intent"]["intent_id"], hex::encode([1u8; 32]));
+    assert_eq!(json["intent"]["state"]["type"], "unresolved");
+    assert_eq!(
+        json["intent"]["first_contract"],
+        CONTRACT.to_string(Encoding::Base58)
+    );
+    assert_ne!(result.code, PlatformWalletFFIResultCode::Success);
+    assert_eq!(
+        result.payment_delivery,
+        PlatformWalletFFIPaymentDelivery::NotSent
+    );
+    // Its split attempt was sent before the fallback could not be kept: it may execute.
+    let (json, result) = unkept(2);
+    assert_eq!(
+        json.unwrap()["intent"]["attempts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        result.payment_delivery,
+        PlatformWalletFFIPaymentDelivery::MaybeSent
+    );
+    assert!(!result.retryable);
+}
+
+#[test]
+fn should_answer_a_host_calling_from_inside_a_tokio_runtime() {
+    let handle = wallet_handle(dash_sdk::Sdk::new_mock());
+    let signer = refusing_signer();
+    let contract = CONTRACT.to_string(Encoding::Base58);
+    let items = CString::new(json!([mint(&contract), mint(&contract)]).to_string()).unwrap();
+    let host = tokio::runtime::Runtime::new().unwrap();
+    let result = host.block_on(async {
+        let mut result_json: *mut c_char = ptr::null_mut();
+        let mut error_json: *mut c_char = ptr::null_mut();
+        unsafe {
+            platform_wallet_batch_execute(
+                handle,
+                OWNER.as_ptr(),
+                items.as_ptr(),
+                0,
+                signer,
+                &mut result_json,
+                &mut error_json,
+            )
+        }
+    });
+    assert_eq!(
+        result.code,
+        PlatformWalletFFIResultCode::ErrorWalletOperation
+    );
+    assert!(unsafe { message(&result) }.contains("Tokio runtime"));
+    unsafe { rs_sdk_ffi::dash_sdk_signer_destroy(signer) };
     PLATFORM_WALLET_STORAGE.remove(handle);
 }

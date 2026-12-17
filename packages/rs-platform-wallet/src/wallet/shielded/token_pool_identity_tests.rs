@@ -691,6 +691,7 @@ fn batch_holding(
             transaction: vec![1],
             witness: None,
         }],
+        first_contract: Identifier::from(CONTRACT),
         nonces: vec![ReservedNonces {
             contract_id: Identifier::from(CONTRACT),
             first,

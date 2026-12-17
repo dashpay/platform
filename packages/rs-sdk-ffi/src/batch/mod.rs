@@ -18,9 +18,10 @@ pub use intent_json::{
     batch_failure_to_json, signed_batch_to_json, BatchIntentAttempt, BatchIntentState, SignedBatch,
 };
 pub use item::{
-    batch_items_from_json, BatchItemJson, GasFeesPaidByJson, ResolvedBatch, TokenDistributionJson,
+    batch_items_from_json, BatchItemJson, GasFeesPaidByJson, TokenDistributionJson,
     TokenEmergencyActionJson, TokenGroupJson, TokenPaymentJson, TokenPriceTierJson,
-    TokenPricingJson, MIN_BATCH_ITEMS,
+    TokenPricingJson, MAX_BATCH_DOCUMENT_PROPERTIES, MAX_BATCH_ITEMS_JSON_BYTES,
+    MAX_BATCH_JSON_DEPTH, MAX_BATCH_JSON_ITEMS, MIN_BATCH_ITEMS,
 };
 pub use result_json::{
     batch_item_kind_to_json, batch_result_to_json, cell_state_to_json, metadata_to_json,

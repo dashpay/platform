@@ -6,7 +6,9 @@ use std::os::raw::c_char;
 
 use dash_sdk::dpp::identity::IdentityPublicKey;
 use dash_sdk::dpp::prelude::Identifier;
-use dash_sdk::platform::transition::batch::{BatchBuilder, BatchError, BatchResult};
+use dash_sdk::platform::transition::batch::{
+    BatchBuilder, BatchError, BatchItemRequest, BatchResult, ResolvedBatch,
+};
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::Fetch;
 use dash_sdk::query_types::IdentityBalance;
@@ -15,7 +17,7 @@ use tracing::warn;
 
 use super::error_json::batch_error_to_dash_sdk_error;
 use super::intent_json::{batch_failure_to_json, signed_batch_to_json, SignedBatch};
-use super::item::{batch_items_from_json, BatchItemJson, ResolvedBatch, MIN_BATCH_ITEMS};
+use super::item::{batch_items_from_json, MIN_BATCH_ITEMS};
 use super::result_json::batch_result_to_json;
 use crate::sdk::SDKWrapper;
 use crate::signer::{VTableSigner, VTableSignerRef};
@@ -51,7 +53,7 @@ impl From<FFIError> for BatchFailure {
 pub async fn execute_batch(
     sdk: &Sdk,
     owner_id: Identifier,
-    items: Vec<BatchItemJson>,
+    items: Vec<BatchItemRequest>,
     key: &IdentityPublicKey,
     signer: &VTableSigner,
     settings: Option<PutSettings>,
@@ -62,7 +64,12 @@ pub async fn execute_batch(
         ))
         .into());
     }
-    let resolved = ResolvedBatch::resolve(sdk, owner_id, items).await?;
+    let resolved = ResolvedBatch::resolve(sdk, owner_id, items)
+        .await
+        .map_err(|error| BatchFailure::Batch {
+            error,
+            intent: None,
+        })?;
     let balance = IdentityBalance::fetch(sdk, owner_id)
         .await
         .map_err(|e| FFIError::sdk_call_failed("fetch the signer's balance", e))?
@@ -72,7 +79,7 @@ pub async fn execute_batch(
     if let Some(settings) = settings {
         builder = builder.with_settings(settings);
     }
-    for item in resolved.batch_items()? {
+    for item in resolved.batch_items().map_err(FFIError::SDKError)? {
         builder = builder.with_item(item);
     }
     let signer = VTableSignerRef(signer);
@@ -187,14 +194,19 @@ pub unsafe extern "C" fn dash_sdk_batch_execute(
     let signer = &*(signer_handle as *const VTableSigner);
     let settings = crate::identity::convert_put_settings(put_settings);
 
-    let outcome = wrapper.runtime.block_on(execute_batch(
+    // The worker thread the runtime drives the batch on is outside any Tokio runtime, so a
+    // host calling from inside one gets an answer, not a panic.
+    let outcome = match wrapper.runtime.try_block_on(execute_batch(
         &wrapper.sdk,
         owner_id,
         items,
         key,
         signer,
         settings,
-    ));
+    )) {
+        Ok(outcome) => outcome,
+        Err(e) => return DashSDKResult::error(e.into()),
+    };
     match outcome {
         Ok(result) => match CString::new(batch_result_to_json(&result).to_string()) {
             Ok(json) => DashSDKResult::success_string(json.into_raw()),

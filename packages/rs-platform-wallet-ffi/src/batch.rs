@@ -9,23 +9,24 @@ use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::ptr;
 
+use dash_sdk::platform::transition::batch::ResolvedBatch;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dpp::platform_value::string_encoding::Encoding;
 use dpp::prelude::Identifier;
 use platform_wallet::wallet::identity::network::{
     BatchSubmitOptions, PendingBatch, PendingBatchState, WalletBatchError, MIN_BATCH_ITEMS,
 };
+use platform_wallet::PaymentDelivery;
 use rs_sdk_ffi::{
     batch_failure_to_json, batch_items_from_json, batch_result_to_json, signed_batch_to_json,
-    BatchIntentAttempt, BatchIntentState, FFIError, ResolvedBatch, SignedBatch, SignerHandle,
-    VTableSigner,
+    BatchIntentAttempt, BatchIntentState, FFIError, SignedBatch, SignerHandle, VTableSigner,
 };
 use serde_json::{json, Value};
 
 use crate::check_ptr;
 use crate::error::*;
 use crate::handle::*;
-use crate::runtime::block_on_worker;
+use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 use crate::types::read_identifier;
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
 
@@ -82,6 +83,10 @@ pub fn pending_batch_to_json(batch: &PendingBatch) -> Value {
             "identity_id".into(),
             batch.identity_id.to_string(Encoding::Base58).into(),
         );
+        fields.insert(
+            "first_contract".into(),
+            batch.first_contract.to_string(Encoding::Base58).into(),
+        );
         fields.insert("nonces".into(), nonces(batch, false));
         fields.insert("held_nonces".into(), nonces(batch, true));
         fields.insert(
@@ -107,14 +112,6 @@ pub fn pending_batch_to_json(batch: &PendingBatch) -> Value {
         );
     }
     json
-}
-
-/// Why the call returned no outcome.
-enum Failure {
-    /// The items were refused or Platform could not be read before anything was signed.
-    Items(FFIError),
-    /// The wallet's or the SDK's batch error.
-    Batch(WalletBatchError),
 }
 
 unsafe fn write_json(out: *mut *mut c_char, json: &Value) -> Result<(), PlatformWalletFFIResult> {
@@ -199,14 +196,25 @@ pub unsafe extern "C" fn platform_wallet_batch_execute(
     });
     let signer_addr = signer_handle as usize;
 
+    if let Err(result) = ensure_not_on_runtime("platform wallet batch") {
+        return result;
+    }
     let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
         let wallet = wallet.clone();
         block_on_worker(async move {
             let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
             let resolved = ResolvedBatch::resolve(wallet.sdk(), identity_id, items)
                 .await
-                .map_err(Failure::Items)?;
-            let items = resolved.batch_items().map_err(Failure::Items)?;
+                .map_err(|error| WalletBatchError::Batch {
+                    error,
+                    intent: None,
+                })?;
+            let items = resolved
+                .batch_items()
+                .map_err(|error| WalletBatchError::Batch {
+                    error: error.into(),
+                    intent: None,
+                })?;
             let store = wallet.pending_batch_store();
             wallet
                 .identity()
@@ -221,7 +229,6 @@ pub unsafe extern "C" fn platform_wallet_batch_execute(
                     &*store,
                 )
                 .await
-                .map_err(Failure::Batch)
         })
     });
     let outcome = unwrap_option_or_return!(option);
@@ -234,23 +241,40 @@ pub unsafe extern "C" fn platform_wallet_batch_execute(
             unwrap_result_or_return!(write_json(out_result_json, &json));
             PlatformWalletFFIResult::ok()
         }
-        Err(Failure::Items(e)) => {
-            // Platform could not be read, or the items are not what Platform holds.
-            let code = match e {
-                FFIError::SDKError(_) | FFIError::SDKCallFailed { .. } => {
-                    PlatformWalletFFIResultCode::ErrorWalletOperation
-                }
-                _ => PlatformWalletFFIResultCode::ErrorInvalidParameter,
-            };
-            PlatformWalletFFIResult::err(code, e.to_string())
-        }
-        Err(Failure::Batch(WalletBatchError::Wallet(e))) => e.into(),
-        Err(Failure::Batch(WalletBatchError::Batch { error, intent })) => {
-            let record = intent.as_deref().map(pending_batch_to_json);
-            if let Some(json) = batch_failure_to_json(&error, record) {
+        Err(error) => {
+            let (json, result) = batch_failure(error);
+            if let Some(json) = json {
                 unwrap_result_or_return!(write_json(out_error_json, &json));
             }
-            PlatformWalletFFIResult::from_batch_error(error, intent.is_some())
+            result
+        }
+    }
+}
+
+/// The failure envelope and the result of a batch that returned no outcome. The envelope's
+/// `intent` is present whenever the batch was signed, its record kept or not.
+pub(crate) fn batch_failure(error: WalletBatchError) -> (Option<Value>, PlatformWalletFFIResult) {
+    match error {
+        WalletBatchError::Wallet(e) => (None, e.into()),
+        WalletBatchError::NotStored { error, intent } => {
+            // Signed, never sent: its newest attempt stayed in the wallet. Only a split-form
+            // attempt refused before its fallback may have left it.
+            let sent = intent.attempts.len() > 1;
+            let json = json!({"error": null, "intent": pending_batch_to_json(&intent)});
+            let result = PlatformWalletFFIResult::from(error).with_payment_class(if sent {
+                (PaymentDelivery::MaybeSent, false)
+            } else {
+                (PaymentDelivery::NotSent, true)
+            });
+            (Some(json), result)
+        }
+        WalletBatchError::Batch { error, intent } => {
+            let record = intent.as_deref().map(pending_batch_to_json);
+            let json = batch_failure_to_json(&error, record);
+            (
+                json,
+                PlatformWalletFFIResult::from_batch_error(error, intent.is_some()),
+            )
         }
     }
 }

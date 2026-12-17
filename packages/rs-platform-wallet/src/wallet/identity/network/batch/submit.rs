@@ -6,7 +6,8 @@
 
 use dash_sdk::platform::transition::batch::{
     BatchBuilder, BatchBundleSigner, BatchError, BatchIntent, BatchItem, BatchResult,
-    DocumentAction, SplitBatchTransport, VerifiedTransactionReceipt, VerifiedWait,
+    DocumentAction, PersistedBatchNonceResolution, SplitBatchTransport, VerifiedTransactionReceipt,
+    VerifiedWait,
 };
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::transition::status_by_hash::TransitionStatusByHash;
@@ -22,7 +23,7 @@ use tracing::warn;
 
 use super::super::document::SignerRef;
 use super::super::key_selection::{batch_signing_key, SigningScope, WALLET_SIGNING_KEY_TYPES};
-use super::pending::{PendingBatch, PendingBatchStore};
+use super::pending::{PendingBatch, PendingBatchState, PendingBatchStore};
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::network::IdentityWallet;
 
@@ -69,12 +70,24 @@ pub struct WalletBatchOutcome {
 /// Why a batch call returned no result.
 #[derive(Debug, thiserror::Error)]
 pub enum WalletBatchError {
-    /// Stopped by the wallet before anything was sent: an input it refused, a key it could
-    /// not choose, a balance it could not read, or a record of the signed batch it could not
-    /// keep. In that last case the batch was signed but never sent, and this process's SDK
-    /// does not hand out the nonces it reserved again; a restarted SDK does not know them.
+    /// Stopped by the wallet before anything was signed: an input it refused, a key it could
+    /// not choose, a balance or a stored batch it could not read. Nothing was sent and no
+    /// nonce is held.
     #[error(transparent)]
     Wallet(#[from] PlatformWalletError),
+    /// Signed, not kept, never sent: the record of the batch's newest attempt could not be
+    /// written, so that attempt was not sent. `intent` is the record as it stands in memory,
+    /// that attempt included. An earlier attempt, if there is one, was sent and may still
+    /// execute. This SDK keeps the batch's nonces pinned: keep the record again
+    /// ([`PendingBatchStore::store_signed_batch`]) before sending anything of it, or settle
+    /// it with [`IdentityWallet::resolve_pending_batch`]; never sign its items again.
+    #[error("the signed batch could not be kept: {error}")]
+    NotStored {
+        /// The store's error.
+        error: PlatformWalletError,
+        /// The wallet's record of the signed intent.
+        intent: Box<PendingBatch>,
+    },
     /// The SDK's typed batch error. `intent` is absent when the batch was refused before
     /// it was signed, so nothing was sent and no nonce is held. When present, the batch was
     /// signed: unless its state is resolved it may still be included, and its nonces stay
@@ -86,6 +99,25 @@ pub enum WalletBatchError {
         /// The wallet's record of the signed intent.
         intent: Option<Box<PendingBatch>>,
     },
+}
+
+impl WalletBatchError {
+    /// The record of the signed batch this failure leaves, if the batch was signed.
+    pub fn signed_intent(&self) -> Option<&PendingBatch> {
+        match self {
+            Self::Wallet(_) => None,
+            Self::NotStored { intent, .. } => Some(intent),
+            Self::Batch { intent, .. } => intent.as_deref(),
+        }
+    }
+}
+
+/// A [`BatchError`] as the wallet error a reconciliation step returns.
+fn wallet_error(error: BatchError) -> PlatformWalletError {
+    match error {
+        BatchError::Sdk(error) => PlatformWalletError::Sdk(*error),
+        error => PlatformWalletError::InvalidParameter(error.to_string()),
+    }
 }
 
 /// The key a batch needs: the security levels every item admits, and one bounds scope per
@@ -179,6 +211,9 @@ impl IdentityWallet {
             ))
             .into());
         }
+        // A batch kept before a restart still holds its nonces: none is handed out again.
+        self.restore_pending_batch_nonces(identity_id, store)
+            .await?;
         let key = self
             .select_batch_signing_key(identity_id, &items, signer)
             .await?;
@@ -207,15 +242,23 @@ impl IdentityWallet {
                 intent: None,
             })?;
 
-        // Kept, with its pool deposits in the same write, before anything is sent: a record
-        // that cannot be written stops the batch here and leaves nothing behind.
+        // Kept, with its pool deposits in the same write, before anything is sent. Its nonces
+        // are pinned as a batch restored after a restart would be, so a record that cannot be
+        // written stops the batch here, unsent, and returns it with its nonces held.
         let record = PendingBatch::of_intent(self.wallet_id, *identity_id, &intent)?;
+        self.sdk
+            .pin_persisted_batch_nonces(record.intent_id, *identity_id, &record.nonce_ranges());
         let signed: Vec<_> = intent
             .attempts()
             .iter()
             .map(|attempt| attempt.transition())
             .collect();
-        store.store_signed_batch(&record, &signed).await?;
+        if let Err(error) = store.store_signed_batch(&record, &signed).await {
+            return Err(WalletBatchError::NotStored {
+                error,
+                intent: Box::new(record),
+            });
+        }
         Ok(WalletBatch {
             wallet: self,
             intent,
@@ -244,15 +287,9 @@ impl IdentityWallet {
         let mut batch = self
             .prepare_batch(identity_id, items, signer, options, store)
             .await?;
-        if let Err(error) = batch
+        batch
             .submit(signer, options.bundle_signer, options.split)
-            .await
-        {
-            return Err(WalletBatchError::Batch {
-                error,
-                intent: Some(Box::new(batch.into_record())),
-            });
-        }
+            .await?;
         match batch.wait().await {
             Ok(result) => Ok(WalletBatchOutcome {
                 result,
@@ -265,14 +302,40 @@ impl IdentityWallet {
         }
     }
 
-    /// Look for a proved inclusion of any attempt of `batch`, by its transition id, and keep
-    /// what was found in `store`. A batch no proved block holds stays unresolved: the node's
-    /// word about the mempool resolves nothing, and a proved first-nonce barrier is not looked
-    /// for here. Returns the record as it now stands.
+    /// Pin, in the SDK, the nonces of every unresolved batch `identity_id` signed that
+    /// `store` keeps, so neither allocator hands any of them out while the batch may still
+    /// execute: after a restart the SDK knows nothing of them otherwise. Pinning a batch
+    /// again changes nothing. [`Self::prepare_batch`] does this before it reserves nonces.
+    /// Returns the batches.
+    pub async fn restore_pending_batch_nonces(
+        &self,
+        identity_id: &Identifier,
+        store: &dyn PendingBatchStore,
+    ) -> Result<Vec<PendingBatch>, PlatformWalletError> {
+        let batches = store.pending_batches(self.wallet_id, *identity_id).await?;
+        for batch in batches.iter().filter(|batch| !batch.is_resolved()) {
+            self.sdk.pin_persisted_batch_nonces(
+                batch.intent_id,
+                batch.identity_id,
+                &batch.nonce_ranges(),
+            );
+        }
+        Ok(batches)
+    }
+
+    /// Settle `batch`, a record read back from `store`, by proof, and keep what was found.
     ///
-    /// For a record read back from `store`, after the [`WalletBatch`] that signed it is gone.
-    /// While that handle is still in use, resolve through it instead: its next step writes its
-    /// own record back over this one.
+    /// Either attempt proved in a block resolves it (`Included`, with the code and gas the
+    /// block proves); otherwise the batch's first nonce proved consumed resolves it
+    /// (`FirstNonceConsumed`): no attempt can be included any more. Only nonces proved usable
+    /// at or above that height return to the SDK; until then they stay pinned. A batch
+    /// neither proof resolves stays unresolved: the node's word about its mempool resolves
+    /// nothing. When the barrier does not resolve the batch and a lookup by hash failed, that
+    /// failure is returned, since an inclusion may have been missed.
+    ///
+    /// For a record read back after the [`WalletBatch`] that signed it is gone. While that
+    /// handle is still in use, settle through it instead: its next step writes its own record
+    /// back over this one.
     pub async fn resolve_pending_batch(
         &self,
         mut batch: PendingBatch,
@@ -281,28 +344,68 @@ impl IdentityWallet {
         if batch.is_resolved() {
             return Ok(batch);
         }
+        let ranges = batch.nonce_ranges();
+        self.sdk
+            .pin_persisted_batch_nonces(batch.intent_id, batch.identity_id, &ranges);
+        let mut lookup_failure = None;
         for attempt in batch.attempts.clone() {
-            if let TransitionStatusByHash::InBlock {
-                block_height,
-                transaction,
-                ..
-            } = self
+            match self
                 .sdk
                 .state_transition_status_by_hash(attempt.id, None)
-                .await?
+                .await
             {
-                batch.record_inclusion(
-                    attempt.id,
-                    VerifiedTransactionReceipt {
-                        block_height,
-                        code: transaction.code,
-                        gas_used: transaction.gas_used,
-                    },
-                );
-                break;
+                Ok(TransitionStatusByHash::InBlock {
+                    block_height,
+                    transaction,
+                    ..
+                }) => {
+                    batch.record_inclusion(
+                        attempt.id,
+                        VerifiedTransactionReceipt {
+                            block_height,
+                            code: transaction.code,
+                            gas_used: transaction.gas_used,
+                        },
+                    );
+                    break;
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    warn!(error = %error, "a batch attempt could not be looked up by its id");
+                    lookup_failure.get_or_insert(error);
+                }
             }
         }
-        store.store_pending_batch(&batch).await?;
+        let inclusion = match batch.state {
+            PendingBatchState::Included { receipt, .. } => {
+                // A proved inclusion is kept before the nonces are settled.
+                store.store_pending_batch(&batch).await?;
+                Some((receipt.block_height, receipt.code))
+            }
+            _ => None,
+        };
+        let resolution = self
+            .sdk
+            .reconcile_persisted_batch_nonces(
+                batch.intent_id,
+                batch.identity_id,
+                batch.first_contract,
+                &ranges,
+                inclusion,
+            )
+            .await?;
+        match resolution {
+            PersistedBatchNonceResolution::FirstNonceConsumed => {
+                batch.record_first_nonce_consumed();
+                store.store_pending_batch(&batch).await?;
+            }
+            PersistedBatchNonceResolution::StillPending => {
+                if let Some(error) = lookup_failure {
+                    return Err(error.into());
+                }
+            }
+            _ => {}
+        }
         Ok(batch)
     }
 
@@ -359,31 +462,67 @@ impl WalletBatch<'_> {
 
     /// Send the latest signed attempt, the same bytes on every call. A split-form attempt a
     /// node refuses with `WitnessesForbidden` is signed once more in the legacy form, with
-    /// the same items and nonces, and that attempt is linked to the same intent and kept;
-    /// a confirming signer of a split-form group pool action never falls back. A refusal of
-    /// any kind resolves nothing.
+    /// the same items and nonces, and that attempt is linked to the same intent and kept
+    /// before it is sent; one that cannot be kept is not sent
+    /// ([`WalletBatchError::NotStored`]). A confirming signer of a split-form group pool
+    /// action never falls back. A refusal of any kind resolves nothing.
     pub async fn submit<S>(
         &mut self,
         signer: &S,
         bundle_signer: Option<&dyn BatchBundleSigner>,
         split: Option<SplitBatchRelay<'_>>,
-    ) -> Result<(), BatchError>
+    ) -> Result<(), WalletBatchError>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        let submitted = self
-            .intent
-            .submit(
+        // An attempt a previous submit signed but could not keep is kept before it is sent.
+        self.keep_unlinked_attempts().await?;
+        let mut not_stored = None;
+        let Self {
+            intent,
+            record,
+            store,
+            ..
+        } = self;
+        let submitted = intent
+            .submit_with_before_fallback_send(
                 &SignerRef(signer),
                 bundle_signer,
                 split.map(|split| split.relay),
+                |fallback| {
+                    let transition = fallback.transition().clone();
+                    let linked = record.link_attempts(std::slice::from_ref(fallback));
+                    let not_stored = &mut not_stored;
+                    async move {
+                        let kept = match linked {
+                            Ok(_) => store.store_signed_batch(record, &[&transition]).await,
+                            Err(error) => Err(error),
+                        };
+                        kept.map_err(|error| {
+                            let message = error.to_string();
+                            *not_stored = Some(error);
+                            BatchError::from(dash_sdk::Error::Generic(format!(
+                                "the fallback attempt was not kept: {message}"
+                            )))
+                        })
+                    }
+                },
             )
             .await;
-        self.link_fallback().await;
-        if submitted.is_err() {
-            self.settle().await;
+        if let Some(error) = not_stored {
+            return Err(WalletBatchError::NotStored {
+                error,
+                intent: Box::new(self.record.clone()),
+            });
         }
-        submitted
+        if let Err(error) = submitted {
+            self.settle().await;
+            return Err(WalletBatchError::Batch {
+                error,
+                intent: Some(Box::new(self.record.clone())),
+            });
+        }
+        Ok(())
     }
 
     /// Wait for the latest attempt's verified outcome, in its two parts, and keep what it
@@ -422,9 +561,12 @@ impl WalletBatch<'_> {
 
     /// Check the proved nonce window of the batch's first contract: a first nonce proved
     /// consumed resolves the batch, since no attempt can be included any more. A proved
-    /// nonce still unused resolves nothing.
-    pub async fn reconcile(&mut self) {
-        self.settle().await;
+    /// nonce still unused resolves nothing. Returns what is now established, or the failure
+    /// of the proof read or of the record's write, so a caller can tell a batch still pending
+    /// from a check that did not complete.
+    pub async fn reconcile(&mut self) -> Result<PendingBatchState, PlatformWalletError> {
+        self.try_settle().await?;
+        Ok(self.record.state)
     }
 
     /// Record that a note of the batch's bundle was proved spent by another transaction.
@@ -438,49 +580,58 @@ impl WalletBatch<'_> {
         self.store.store_pending_batch(&self.record).await
     }
 
-    /// Link and keep a legacy-form fallback the SDK's submit signed and sent. It can only be
-    /// kept once that call returns, since the SDK signs and sends it in one call.
-    async fn link_fallback(&mut self) {
-        match self.record.link_attempts(self.intent.attempts()) {
-            Ok(true) => {
-                let fallback: Vec<_> = self
-                    .intent
-                    .attempts()
-                    .last()
-                    .map(|attempt| attempt.transition())
-                    .into_iter()
-                    .collect();
-                if let Err(e) = self.store.store_signed_batch(&self.record, &fallback).await {
-                    warn!(error = %e, "the fallback attempt of a sent batch could not be kept");
-                }
-            }
-            Ok(false) => {}
-            Err(e) => warn!(error = %e, "a batch attempt could not be linked to its intent"),
+    /// Link and keep the attempts the intent signed that the record does not hold yet: a
+    /// fallback signed by a submit whose write failed. Nothing is sent before they are kept.
+    async fn keep_unlinked_attempts(&mut self) -> Result<(), WalletBatchError> {
+        let held = self.record.attempts.len();
+        let added = self
+            .record
+            .link_attempts(self.intent.attempts())
+            .map_err(WalletBatchError::Wallet)?;
+        if !added {
+            return Ok(());
         }
+        let unlinked: Vec<_> = self.intent.attempts()[held..]
+            .iter()
+            .map(|attempt| attempt.transition())
+            .collect();
+        if let Err(error) = self.store.store_signed_batch(&self.record, &unlinked).await {
+            return Err(WalletBatchError::NotStored {
+                error,
+                intent: Box::new(self.record.clone()),
+            });
+        }
+        Ok(())
     }
 
     /// Bring the record in line with what the intent proved, and keep it: a proved inclusion
     /// resolves it, and so does a first nonce proved consumed. Only proved usable nonces
-    /// return to the SDK's allocator, which the SDK's reconciliation decides.
+    /// return to the SDK's allocator, which the SDK's reconciliation decides; a resolved
+    /// batch's pin is then dropped. After a send or a wait the outcome is reported whatever
+    /// this finds, so a failure is logged and the record left behind holds more, never less.
     async fn settle(&mut self) {
+        if let Err(e) = self.try_settle().await {
+            warn!(error = %e, "a sent batch could not be settled; it stays held");
+        }
+    }
+
+    async fn try_settle(&mut self) -> Result<(), PlatformWalletError> {
         if let Some((attempt_id, receipt)) = self.intent.resolution() {
             self.record.record_inclusion(attempt_id, receipt);
         }
-        if let Err(e) = self.intent.reconcile_nonces().await {
-            warn!(error = %e, "batch nonces could not be reconciled; all stay reserved");
-        }
+        let reconciled = self.intent.reconcile_nonces().await;
         if self.intent.is_resolved() && self.intent.resolution().is_none() {
             self.record.record_first_nonce_consumed();
         }
-        keep(self.store, &self.record).await;
-    }
-}
-
-/// Keep `record` after something was sent. A failure is logged and not returned: the batch's
-/// outcome is already decided and is reported either way, and the record left behind errs on
-/// the side of holding more than needed.
-async fn keep(store: &dyn PendingBatchStore, record: &PendingBatch) {
-    if let Err(e) = store.store_pending_batch(record).await {
-        warn!(error = %e, "the record of a sent batch could not be kept");
+        if self.record.is_resolved() {
+            self.wallet.sdk.unpin_persisted_batch_nonces(
+                self.record.intent_id,
+                self.record.identity_id,
+                self.record.nonces.iter().map(|range| range.contract_id),
+            );
+        }
+        let kept = self.store.store_pending_batch(&self.record).await;
+        reconciled.map_err(wallet_error)?;
+        kept
     }
 }

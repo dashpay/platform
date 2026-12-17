@@ -505,9 +505,10 @@ impl PlatformWallet {
 
     /// Where this wallet keeps the batches it signed until proofs resolve them: the shielded
     /// store's database while the wallet is bound to a shielded coordinator, and memory shared
-    /// by every handle of the wallet otherwise. The database rows outlive the process, but a
-    /// restarted SDK does not hold their nonces again until it can pin a known range, so the
-    /// guarantee that no reserved nonce is reused holds within one process.
+    /// by every handle of the wallet otherwise. The database rows outlive the process: before
+    /// it signs another batch of an identity the wallet pins their nonces in the SDK
+    /// (`IdentityWallet::restore_pending_batch_nonces`), and
+    /// `IdentityWallet::resolve_pending_batch` settles them by proof.
     pub fn pending_batch_store(
         &self,
     ) -> Arc<dyn crate::wallet::identity::network::PendingBatchStore> {

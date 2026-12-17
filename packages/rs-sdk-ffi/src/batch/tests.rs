@@ -17,10 +17,15 @@ use dash_sdk::dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dash_sdk::dpp::identity::IdentityPublicKey;
 use dash_sdk::dpp::platform_value::string_encoding::Encoding;
 use dash_sdk::dpp::prelude::{DataContract, Identifier};
+use dash_sdk::dpp::tokens::gas_fees_paid_by::GasFeesPaidBy;
+use dash_sdk::dpp::tokens::token_payment_info::v0::TokenPaymentInfoV0;
+use dash_sdk::dpp::tokens::token_payment_info::TokenPaymentInfo;
+use dash_sdk::dpp::tokens::token_pricing_schedule::TokenPricingSchedule;
 use dash_sdk::platform::transition::batch::{
     BatchError, BatchItemKind, BatchItemResult, BatchRefusal, BatchResult, CellState,
     ProofGuarantee, StateCell, StateKey, StateValue, VerifiedTransactionReceipt,
 };
+use dash_sdk::platform::transition::batch::{BatchItemRequest, TokenGroupRequest};
 use dash_sdk::query_types::IdentityBalance;
 use serde_json::{json, Value};
 use std::ffi::{CStr, CString};
@@ -92,28 +97,92 @@ fn should_read_a_tagged_list_of_document_and_token_items() {
     assert_eq!(items.len(), 6);
     assert!(matches!(
         &items[0],
-        BatchItemJson::DocumentCreate {
+        BatchItemRequest::DocumentCreate {
             entropy: Some(entropy),
-            payment: Some(TokenPaymentJson {
+            payment: Some(TokenPaymentInfo::V0(TokenPaymentInfoV0 {
                 token_contract_position: 1,
                 maximum_token_cost: Some(5),
-                gas_fees_paid_by: GasFeesPaidByJson::DocumentOwner,
+                gas_fees_paid_by: GasFeesPaidBy::DocumentOwner,
                 ..
-            }),
+            })),
             contest_fund: None,
+            properties,
             ..
-        } if *entropy == [7; 32]
+        } if *entropy == [7; 32] && properties.len() == 1
     ));
     assert!(matches!(
         &items[2],
-        BatchItemJson::TokenMint { amount: 100, recipient_id: Some(recipient), group: None, .. }
+        BatchItemRequest::TokenMint { amount: 100, recipient_id: Some(recipient), group: None, .. }
             if *recipient == Identifier::new(OWNER)
     ));
     assert!(matches!(
         &items[4],
-        BatchItemJson::TokenSetPrice { pricing: Some(TokenPricingJson::SetPrices { prices }), .. }
-            if prices == &vec![TokenPriceTierJson { amount: 10, price: 1000 }]
+        BatchItemRequest::TokenSetPrice {
+            pricing: Some(TokenPricingSchedule::SetPrices(prices)),
+            ..
+        } if prices == &std::collections::BTreeMap::from([(10, 1000)])
     ));
+    assert!(matches!(
+        &items[5],
+        BatchItemRequest::TokenBurn {
+            group: Some(TokenGroupRequest {
+                position: 0,
+                proposer: true,
+                action_id: None
+            }),
+            ..
+        }
+    ));
+}
+
+#[test]
+fn should_refuse_oversized_and_deeply_nested_items_before_reading_them() {
+    let contract = b58([3; 32]);
+    let refused = |text: String, what: &str| {
+        let error = batch_items_from_json(&text).unwrap_err();
+        assert!(
+            matches!(&error, crate::FFIError::InvalidParameter(message) if message.contains(what)),
+            "{error:?}"
+        );
+    };
+    // As many items as the wire schema's tests list are read; one more than the bound is not.
+    let listed = |count| Value::Array((0..count).map(|_| mint(&contract)).collect());
+    assert_eq!(
+        batch_items_from_json(&listed(17).to_string())
+            .unwrap()
+            .len(),
+        17
+    );
+    assert_eq!(
+        batch_items_from_json(&listed(MAX_BATCH_JSON_ITEMS).to_string())
+            .unwrap()
+            .len(),
+        MAX_BATCH_JSON_ITEMS
+    );
+    refused(listed(MAX_BATCH_JSON_ITEMS + 1).to_string(), "at most");
+    refused(
+        format!("[{}]", " ".repeat(MAX_BATCH_ITEMS_JSON_BYTES)),
+        "bytes",
+    );
+    let mut nested = json!("deep");
+    for _ in 0..MAX_BATCH_JSON_DEPTH {
+        nested = json!({ "inner": nested });
+    }
+    refused(
+        json!([{"kind": "document_create", "contract_id": contract, "document_type": "note",
+                "properties": {"message": nested}}])
+        .to_string(),
+        "nest",
+    );
+    let many: serde_json::Map<String, Value> = (0..=MAX_BATCH_DOCUMENT_PROPERTIES)
+        .map(|n| (format!("p{n}"), json!(n)))
+        .collect();
+    refused(
+        json!([{"kind": "document_create", "contract_id": contract, "document_type": "note",
+                "properties": many}])
+        .to_string(),
+        "properties",
+    );
 }
 
 #[test]
@@ -840,4 +909,49 @@ fn should_write_one_envelope_for_every_failure_after_signing() {
         signed_batch_to_json(&consumed)["state"],
         json!({"type": "first_nonce_consumed", "tag": 2})
     );
+}
+
+#[test]
+fn should_answer_a_host_calling_from_inside_a_tokio_runtime() {
+    let sdk = create_mock_sdk_handle_at_latest_version();
+    let contract = latest_contract();
+    let contract_id = contract.id();
+    {
+        let wrapper = unsafe { &*(sdk as *const SDKWrapper) };
+        let mut mock = wrapper.sdk.clone();
+        wrapper.runtime.block_on(async {
+            mock.mock()
+                .expect_fetch(contract_id, Some(contract))
+                .await
+                .unwrap();
+        });
+    }
+    let key = critical_key();
+    let signer = create_mock_signer();
+    let contract_id = contract_id.to_string(Encoding::Base58);
+    let items = CString::new(json!([mint(&contract_id), mint(&contract_id)]).to_string()).unwrap();
+    let host = tokio::runtime::Runtime::new().unwrap();
+    // The latest protocol holds a batch to one item: the call answers with that refusal
+    // instead of panicking on the host's runtime.
+    let mut result = host.block_on(async {
+        let mut error_json: *mut c_char = ptr::null_mut();
+        let result = unsafe {
+            dash_sdk_batch_execute(
+                sdk,
+                OWNER.as_ptr(),
+                items.as_ptr(),
+                &key as *const _ as *const IdentityPublicKeyHandle,
+                &*signer as *const _ as *const SignerHandle,
+                ptr::null(),
+                &mut error_json,
+            )
+        };
+        unsafe { dash_sdk_string_free(error_json) };
+        result
+    });
+    let (code, message, consensus_code) = unsafe { error_of(&result) };
+    assert_eq!(code, DashSDKErrorCode::ProtocolError, "{message}");
+    assert_ne!(consensus_code, 0);
+    unsafe { dash_sdk_result_free(&mut result) };
+    destroy_mock_sdk_handle(sdk);
 }

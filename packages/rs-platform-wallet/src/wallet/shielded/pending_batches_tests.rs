@@ -32,6 +32,7 @@ fn batch(intent: u8, witness: bool) -> PendingBatch {
         wallet_id: WALLET,
         identity_id: OWNER,
         attempts: vec![attempt(intent, witness), attempt(intent + 1, false)],
+        first_contract: OTHER,
         nonces: vec![
             ReservedNonces {
                 contract_id: OTHER,

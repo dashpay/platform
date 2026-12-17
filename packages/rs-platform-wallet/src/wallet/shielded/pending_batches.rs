@@ -1,14 +1,13 @@
 //! The SQLite rows of the batches a wallet signed and has not resolved yet.
 //!
-//! A batch is kept as the exact bytes of every attempt and the nonces it reserved. The first
-//! attempt is kept before it is sent; a legacy-form fallback is kept once the SDK's submit,
-//! which signs and sends it in one call, returns. A resolved batch has no rows: nothing about
-//! it is left to wait for.
+//! A batch is kept as the exact bytes of every attempt and the nonces it reserved, each
+//! attempt before it is sent: the first one once it is signed, and a legacy-form fallback
+//! between its signature and its send. A resolved batch has no rows: nothing about it is left
+//! to wait for.
 //!
-//! The rows outlive the process, but what reads them back does not yet do everything a
-//! restart needs: a fresh SDK does not hold the reserved nonces again (that needs an SDK call
-//! that pins a known range), and a batch is resolved after a restart only by a proved
-//! inclusion of one of its attempts, not by a proved first-nonce barrier.
+//! After a restart the wallet reads the unresolved rows back and pins their nonces in the
+//! SDK before it signs another batch of the identity, and resolves them by a proved
+//! inclusion of either attempt or a proved consumed first nonce.
 
 use dpp::prelude::Identifier;
 use dpp::state_transition::StateTransition;
@@ -40,6 +39,7 @@ pub(super) fn create_tables(conn: &Connection) -> rusqlite::Result<()> {
             intent_id    BLOB    NOT NULL PRIMARY KEY,
             wallet_id    BLOB    NOT NULL,
             identity_id  BLOB    NOT NULL,
+            first_contract BLOB  NOT NULL,
             sequence     INTEGER NOT NULL
         );
         CREATE TABLE IF NOT EXISTS shielded_pending_batch_attempts (
@@ -143,12 +143,14 @@ fn write(tx: &Connection, batch: &PendingBatch) -> Result<(), PlatformWalletErro
                 .map_err(storage("order"))?,
         };
         tx.execute(
-            "INSERT INTO shielded_pending_batches (intent_id, wallet_id, identity_id, sequence) \
-             VALUES (?1, ?2, ?3, ?4)",
+            "INSERT INTO shielded_pending_batches \
+             (intent_id, wallet_id, identity_id, first_contract, sequence) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
                 batch.intent_id.as_slice(),
                 batch.wallet_id.as_slice(),
                 batch.identity_id.as_slice(),
+                batch.first_contract.as_slice(),
                 sequence
             ],
         )
@@ -203,21 +205,22 @@ pub(super) fn load(
 ) -> Result<Vec<PendingBatch>, PlatformWalletError> {
     let mut statement = conn
         .prepare(
-            "SELECT intent_id FROM shielded_pending_batches \
+            "SELECT intent_id, first_contract FROM shielded_pending_batches \
              WHERE wallet_id = ?1 AND identity_id = ?2 ORDER BY sequence",
         )
         .map_err(storage("read"))?;
-    let intent_ids = statement
+    let intents = statement
         .query_map(
             params![wallet_id.as_slice(), identity_id.as_slice()],
-            |row| row.get::<_, Vec<u8>>(0),
+            |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?)),
         )
         .map_err(storage("read"))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(storage("read"))?;
-    let mut batches = Vec::with_capacity(intent_ids.len());
-    for intent_id in intent_ids {
+    let mut batches = Vec::with_capacity(intents.len());
+    for (intent_id, first_contract) in intents {
         let intent_id = bytes32(intent_id, "intent id")?;
+        let first_contract = Identifier::new(bytes32(first_contract, "first contract")?);
         let attempts = conn
             .prepare(
                 "SELECT attempt_id, transaction_bytes, witness \
@@ -288,6 +291,7 @@ pub(super) fn load(
             wallet_id,
             identity_id,
             attempts,
+            first_contract,
             nonces,
             notes_spent_elsewhere,
             state: PendingBatchState::Unresolved,
