@@ -81,6 +81,11 @@
     "platform_address_wallet_derive_p2pqkh_addresses": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh.rs",
     "platform_address_wallet_p2pqkh_addresses_awaiting_storage": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh.rs",
     "platform_address_wallet_refresh_p2pqkh_addresses": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh.rs",
+    "platform_address_wallet_transfer_typed_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/platform_addresses/transfer.rs",
+    "platform_address_wallet_withdraw_to_address_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/platform_addresses/withdrawal.rs",
+    "platform_address_wallet_withdraw_amount_to_address_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/platform_addresses/withdrawal.rs",
+    "platform_address_wallet_preflight_withdrawal_with_p2pqkh": "packages/rs-platform-wallet-ffi/src/platform_addresses/withdrawal.rs",
+    "platform_address_wallet_preflight_withdrawal_amount_with_p2pqkh": "packages/rs-platform-wallet-ffi/src/platform_addresses/withdrawal.rs",
     "platform_wallet_claim_invitation": "packages/rs-platform-wallet-ffi/src/invitation.rs",
     "platform_wallet_contract_fee_claim": "packages/rs-platform-wallet-ffi/src/contract_fee_claim.rs",
     "platform_wallet_contract_fee_claim_eligibility": "packages/rs-platform-wallet-ffi/src/contract_fee_claim.rs",
@@ -5047,6 +5052,61 @@
           "kind": "manual",
           "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
           "id": "ADDR-13",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "addresses.own_p2pqkh_spend",
+      "title": "Spend the wallet's own post-quantum (P2PQKH) Platform addresses: transfer, withdraw to Core, preflight",
+      "area": "shared_policy",
+      "shared_apis": [
+        "platform_address_wallet_transfer_typed_with_mnemonic_resolver",
+        "platform_address_wallet_withdraw_to_address_with_mnemonic_resolver",
+        "platform_address_wallet_withdraw_amount_to_address_with_mnemonic_resolver",
+        "platform_address_wallet_preflight_withdrawal_with_p2pqkh",
+        "platform_address_wallet_preflight_withdrawal_amount_with_p2pqkh"
+      ],
+      "required_persistence_capabilities": [
+        "atomic_changesets"
+      ],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "reason": "ManagedPlatformAddressWallet's WithP2pqkh calls marshal only; the inputs, the fee and the protocol version they need are platform-wallet's. SwiftExampleApp has no screen for them, and no public network runs protocol version 16, so they have not been run against one."
+        },
+        "kotlin": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "reason": "An Android wallet holds no P2PQKH address (see addresses.own_p2pqkh), so there is nothing to spend. Bridge these with those."
+        }
+      },
+      "verification": [
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/P2pqkhAddressWalletTests.swift",
+          "id": "testShouldReadTheMnemonicOnlyToSpendFromAnAddressTheWalletHolds",
+          "command": "swift test --package-path packages/swift-sdk --filter P2pqkhAddressWalletTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/P2pqkhAddressWalletTests.swift",
+          "id": "testShouldLeaveTheInputsToRustOnlyWhenNoneAreGiven",
+          "command": "swift test --package-path packages/swift-sdk --filter P2pqkhAddressWalletTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/P2pqkhAddressWalletTests.swift",
+          "id": "testShouldCopyAPreflightAndKeepAnUnknownLimitApartFromZero",
+          "command": "swift test --package-path packages/swift-sdk --filter P2pqkhAddressWalletTests",
           "covers_restart": false
         }
       ]
