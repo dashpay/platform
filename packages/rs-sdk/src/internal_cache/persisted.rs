@@ -76,38 +76,45 @@ impl NonceCache {
         self.persisted_sources.unread.store(true, Ordering::Release);
     }
 
-    /// Pin the unresolved batches of every registered source not read yet. A source that
-    /// cannot be read fails the call and is read again by the next one.
+    /// Pin the unresolved batches of every registered source not read yet, including one
+    /// registered while another is read: this returns only once none is left unread. A source
+    /// that cannot be read fails the call and is read again by the next one.
     pub(crate) async fn restore_persisted_batches(&self) -> Result<(), Error> {
         if !self.persisted_sources.unread.load(Ordering::Acquire) {
             return Ok(());
         }
         let _reading = self.persisted_sources.reading.lock().await;
-        let unread: Vec<_> = self
-            .persisted_sources
-            .lock()
-            .iter()
-            .filter(|registered| !registered.restored)
-            .map(|registered| Arc::clone(&registered.source))
-            .collect();
-        for source in unread {
-            for batch in source.unresolved_batch_nonces().await? {
-                self.pin_persisted_batch(batch.intent_id, batch.identity_id, &batch.ranges);
-            }
-            let mut sources = self.persisted_sources.lock();
-            if let Some(registered) = sources
-                .iter_mut()
-                .find(|registered| address(&registered.source) == address(&source))
-            {
-                registered.restored = true;
-            }
-            if sources.iter().all(|registered| registered.restored) {
-                self.persisted_sources
-                    .unread
-                    .store(false, Ordering::Release);
+        loop {
+            // `unread` is cleared under the same lock a registration sets it under, and only
+            // once no source is left unread, so a source registered meanwhile is read first.
+            let unread: Vec<_> = {
+                let sources = self.persisted_sources.lock();
+                let unread: Vec<_> = sources
+                    .iter()
+                    .filter(|registered| !registered.restored)
+                    .map(|registered| Arc::clone(&registered.source))
+                    .collect();
+                if unread.is_empty() {
+                    self.persisted_sources
+                        .unread
+                        .store(false, Ordering::Release);
+                    return Ok(());
+                }
+                unread
+            };
+            for source in unread {
+                for batch in source.unresolved_batch_nonces().await? {
+                    self.pin_persisted_batch(batch.intent_id, batch.identity_id, &batch.ranges);
+                }
+                let mut sources = self.persisted_sources.lock();
+                if let Some(registered) = sources
+                    .iter_mut()
+                    .find(|registered| address(&registered.source) == address(&source))
+                {
+                    registered.restored = true;
+                }
             }
         }
-        Ok(())
     }
 }
 
@@ -209,6 +216,47 @@ mod tests {
                 .unwrap(),
             3
         );
+    }
+
+    /// A store keeping nothing whose read waits, once it started, until it is let go.
+    #[derive(Default)]
+    struct Paused {
+        reading: tokio::sync::Notify,
+        released: tokio::sync::Notify,
+    }
+
+    #[async_trait]
+    impl PersistedBatchNonceSource for Paused {
+        async fn unresolved_batch_nonces(&self) -> Result<Vec<PersistedBatchNonces>, Error> {
+            self.reading.notify_one();
+            self.released.notified().await;
+            Ok(Vec::new())
+        }
+    }
+
+    #[tokio::test]
+    async fn should_read_a_store_registered_while_another_is_read_before_any_nonce() {
+        let sdk = restarted().await;
+        let paused = Arc::new(Paused::default());
+        sdk.register_persisted_batch_source(paused.clone());
+        let allocation = tokio::spawn({
+            let sdk = sdk.clone();
+            async move {
+                sdk.get_identity_contract_nonce(IDENTITY, CONTRACT, true, None)
+                    .await
+            }
+        });
+        // While the allocation reads the first store, a store keeping a batch is registered.
+        paused.reading.notified().await;
+        let store = Arc::new(Store::default());
+        sdk.register_persisted_batch_source(store.clone());
+        paused.released.notify_one();
+        assert_eq!(
+            allocation.await.unwrap().unwrap(),
+            3,
+            "nonces 1 and 2 belong to the batch of the store registered during the read"
+        );
+        assert_eq!(store.reads.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
