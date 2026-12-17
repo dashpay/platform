@@ -1,4 +1,12 @@
 mod checkpoint_attempt;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Only consensus version 3 requires a full parameter record"
+    )
+)]
+mod consensus_params;
 #[cfg(any(feature = "mocks", test))]
 mod mock;
 
