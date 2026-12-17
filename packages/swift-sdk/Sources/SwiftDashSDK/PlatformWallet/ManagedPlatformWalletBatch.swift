@@ -71,20 +71,28 @@ extension ManagedPlatformWallet {
                     }
                 }
                 // Owns the result's message and frees it once.
-                let wrapped = PlatformWalletResult(result)
-                guard wrapped.isSuccess else {
-                    return BatchNativeOutput(
-                        succeeded: false,
-                        resultJSON: nil,
-                        errorMessage: PlatformWalletError(result: wrapped).localizedDescription,
-                        errorJSON: BatchExecution.text(errorJSON))
-                }
                 return BatchNativeOutput(
-                    succeeded: true,
+                    wallet: PlatformWalletResult(result),
                     resultJSON: BatchExecution.text(resultJSON),
-                    errorMessage: "",
-                    errorJSON: nil)
+                    errorJSON: BatchExecution.text(errorJSON))
             }
         }.value
+    }
+}
+
+extension BatchNativeOutput {
+    /// What `platform_wallet_batch_execute` returned: its result, with the
+    /// class Rust gave a failure, and the JSON it wrote.
+    init(wallet result: PlatformWalletResult, resultJSON: String?, errorJSON: String?) {
+        guard result.isSuccess else {
+            self.init(
+                succeeded: false,
+                resultJSON: nil,
+                errorMessage: PlatformWalletError(result: result).localizedDescription,
+                errorJSON: errorJSON,
+                payment: result.paymentClass)
+            return
+        }
+        self.init(succeeded: true, resultJSON: resultJSON, errorMessage: "", errorJSON: nil)
     }
 }

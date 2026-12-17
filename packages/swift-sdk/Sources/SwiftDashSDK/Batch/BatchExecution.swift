@@ -12,6 +12,11 @@ struct BatchNativeOutput: Sendable {
     var errorMessage: String
     /// On failure, the envelope `{"error", "intent"}` when the call wrote one.
     var errorJSON: String?
+    /// On failure, whether the batch may have left the wallet, as Rust
+    /// classified it; `nil` where the call gives no class
+    /// (`dash_sdk_batch_execute`) or Rust classified none, which reads as
+    /// possibly sent.
+    var payment: PlatformPaymentClass? = nil
 }
 
 /// The one path both batch wrappers take: the items become one JSON list,
@@ -39,7 +44,7 @@ enum BatchExecution {
         }
         let output = call(itemsJSON)
         guard output.succeeded else {
-            throw BatchError(nativeMessage: output.errorMessage, envelopeJSON: output.errorJSON)
+            throw BatchError(nativeMessage: output.errorMessage, envelopeJSON: output.errorJSON, payment: output.payment)
         }
         guard let json = output.resultJSON else {
             throw BatchError.unreadableOutcome("the batch call succeeded but returned no outcome")

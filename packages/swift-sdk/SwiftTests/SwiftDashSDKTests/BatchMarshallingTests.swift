@@ -59,7 +59,7 @@ final class BatchMarshallingTests: XCTestCase {
 
     private static let receiptJSON = #"{"block_height": 42, "code": 0, "gas_used": 123}"#
 
-    private static func intentJSON(state: String, wallet: Bool = false) -> String {
+    private static func intentJSON(state: String, wallet: Bool = false, attempts: Int = 2) -> String {
         let walletFields = wallet ? """
         , "identity_id": "\(owner)",
           "nonces": [{"contract_id": "\(contract)", "first": 4, "last": 6}],
@@ -67,9 +67,10 @@ final class BatchMarshallingTests: XCTestCase {
           "consumed_nonces": [],
           "notes_spent_elsewhere": ["\(hex(8))"]
         """ : ""
+        let signed = [#"{"id": "\#(hex(2))", "form": "split"}"#, #"{"id": "\#(hex(4))", "form": "legacy"}"#]
         return """
         {"intent_id": "\(hex(2))",
-         "attempts": [{"id": "\(hex(2))", "form": "split"}, {"id": "\(hex(4))", "form": "legacy"}],
+         "attempts": [\(signed.prefix(attempts).joined(separator: ", "))],
          "state": \(state)\(walletFields)}
         """
     }
@@ -328,6 +329,49 @@ final class BatchMarshallingTests: XCTestCase {
         let resolved = BatchError(nativeMessage: "x", envelopeJSON: consumed)
         XCTAssertEqual(resolved.intent?.state, .firstNonceConsumed)
         XCTAssertFalse(resolved.mayStillExecute)
+    }
+
+    func testShouldReadABatchSignedButNeverSentAsUnableToExecute() throws {
+        let items: [BatchItem] = [
+            .tokenMint(contractId: Self.id(3), tokenPosition: 0, amount: 100, recipientId: Self.id(1)),
+            .documentDelete(contractId: Self.id(3), documentType: "note", documentId: Self.id(9)),
+        ]
+        // The wallet signed the batch but could not keep its record, so it
+        // sent nothing: the envelope holds the record and no typed refusal,
+        // and Rust's class of the failure says whether anything left the
+        // wallet.
+        let signed = Self.envelope(error: "null", intent: Self.intentJSON(state: Self.unresolved, wallet: true, attempts: 1))
+        func failure(_ delivery: PlatformWalletFFIPaymentDelivery, retryable: Bool) throws -> BatchError {
+            var ffi = PlatformWalletFFIResult(code: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_WALLET_OPERATION, message: nil)
+            ffi.payment_delivery = delivery
+            ffi.retryable = retryable
+            let output = BatchNativeOutput(wallet: PlatformWalletResult(ffi), resultJSON: nil, errorJSON: signed)
+            var thrown: Error?
+            XCTAssertThrowsError(try BatchExecution.run(items, shape: .walletEnvelope) { _ in output }) { thrown = $0 }
+            return try XCTUnwrap(thrown as? BatchError)
+        }
+
+        let notSent = try failure(PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_NOT_SENT, retryable: true)
+        guard case .signedNotSent(_, _, isRetryable: true) = notSent else {
+            return XCTFail("expected a batch signed but never sent, got \(notSent)")
+        }
+        XCTAssertFalse(notSent.mayStillExecute, "a batch that never left the wallet cannot execute")
+        let intent = try XCTUnwrap(notSent.intent, "the signed batch stays beside the error")
+        XCTAssertEqual(intent.state, .unresolved)
+        XCTAssertEqual(intent.wallet?.identityId, Self.id(1))
+        XCTAssertFalse(notSent.localizedDescription.contains("do not sign its items again"))
+
+        // Possibly sent, or not classified at all: it may still execute.
+        for delivery in [PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_MAYBE_SENT, PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_UNKNOWN] {
+            let error = try failure(delivery, retryable: false)
+            guard case .unresolvedAfterSigning(_, let kept) = error else {
+                return XCTFail("expected an unresolved batch for \(delivery), got \(error)")
+            }
+            XCTAssertEqual(kept, intent)
+            XCTAssertTrue(error.mayStillExecute)
+        }
+        // The SDK's call gives no class, and is read the same way.
+        XCTAssertTrue(BatchError(nativeMessage: "x", envelopeJSON: signed).mayStillExecute)
     }
 
     func testShouldDecodeMissingDetailAndExecutionNotProved() {

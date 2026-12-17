@@ -166,7 +166,7 @@ struct BatchTransactionsView: View {
     private func submit() async {
         // A second tap can queue another submit before the button disables;
         // the check and the flag below run before the first suspension, so
-        // the same items are never signed twice.
+        // it never signs the same items while the first is in flight.
         guard !isSubmitting, !itemsSent else { return }
         guard let identity = signerIdentity,
               let walletId = identity.wallet?.walletId,
@@ -187,7 +187,13 @@ struct BatchTransactionsView: View {
             itemsSent = true
         } catch let error as BatchError {
             outcome = .failed(error)
-            itemsSent = error.mayStillExecute || error.intent != nil
+            if case .signedNotSent(_, _, let isRetryable) = error {
+                // Never sent, so it cannot execute: the wallet says whether
+                // the same items may be signed again.
+                itemsSent = !isRetryable
+            } else {
+                itemsSent = error.mayStillExecute || error.intent != nil
+            }
         } catch {
             // The wrapper throws only `BatchError`; anything else is read as
             // an outcome that may have executed, never as one that did not.
@@ -304,6 +310,13 @@ private struct BatchErrorSections: View {
                 Text(message).font(.caption).foregroundColor(.secondary)
             case let .unresolvedAfterSigning(message, _):
                 Text("Signed, then the call failed")
+                Text(message).font(.caption).foregroundColor(.secondary)
+            case let .signedNotSent(message, _, isRetryable):
+                Text("Signed, never sent")
+                Text(isRetryable
+                     ? "The wallet could not keep the signed batch, so nothing was sent and it cannot execute. These items can be sent again."
+                     : "The wallet could not keep the signed batch, so nothing was sent and it cannot execute.")
+                    .font(.caption)
                 Text(message).font(.caption).foregroundColor(.secondary)
             case .sdkError(let message):
                 Text("Not sent")
