@@ -288,6 +288,7 @@ where
                     let result = validate_batch_token_pool_nullifiers_unspent(
                         batch,
                         platform_ref.drive,
+                        &mut vec![],
                         platform_version,
                     )?;
                     errors.extend(result.errors);

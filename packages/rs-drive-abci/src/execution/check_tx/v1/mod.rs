@@ -263,6 +263,7 @@ impl<C: CoreRPCLike> Platform<C> {
                 let nullifiers = validate_batch_token_pool_nullifiers_unspent(
                     batch,
                     platform.drive,
+                    &mut vec![],
                     platform_version,
                 )?;
                 if !nullifiers.is_valid() {

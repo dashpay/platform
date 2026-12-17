@@ -7,6 +7,7 @@ use dpp::validation::ValidationResult;
 use std::cell::RefCell;
 
 thread_local! {
+    pub(crate) static OMIT_POOL_READ_COST: Cell<bool> = const { Cell::new(false) };
     pub(crate) static ITEM_HEIGHTS: RefCell<Vec<u64>> = const { RefCell::new(vec![]) };
 }
 
@@ -322,6 +323,25 @@ async fn should_skip_the_ordinary_decoder_only_for_eligible_split_batches() {
                 assert!(result.is_valid(), "{engine} {level:?} {result:?}");
                 assert_eq!(ITEM_HEIGHTS.take().len(), 2);
             }
+        }
+    }
+}
+
+#[tokio::test]
+async fn should_refuse_a_multi_item_batch_without_the_batch_balance_floor() {
+    let f = Fixture::new();
+    let raw = f.batch([1, 2], 2).await;
+    let mut v = version();
+    for floor in [0, 1, 3] {
+        v.drive_abci
+            .validation_and_processing
+            .state_transitions
+            .batch_state_transition
+            .identity_minimum_balance_pre_check = floor;
+        for level in [FirstTimeCheck, Recheck] {
+            assert!(
+                matches!(check(&f.platform, &raw, &[], level, &v), Err(Error::Execution(ExecutionError::UnknownVersionMismatch { received, .. })) if received == floor)
+            );
         }
     }
 }

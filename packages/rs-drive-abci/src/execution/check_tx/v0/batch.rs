@@ -1,6 +1,9 @@
 //! Mempool admission prices isolated item views against committed state.
 //! Only block execution judges the effects of earlier items.
 use super::{committed_nonce, gas_wanted_without_reservations};
+use crate::execution::validation::state_transition::batch::charge_drive_operations;
+#[cfg(test)]
+use crate::execution::platform_events::state_transition_processing::process_batch::v0::tests::check_tx::OMIT_POOL_READ_COST;
 use crate::error::{execution::ExecutionError, Error};
 use crate::execution::check_tx::{CheckTxLevel, CheckTxResult};
 use crate::execution::platform_events::state_transition_processing::process_batch::v0::gates;
@@ -139,6 +142,34 @@ impl<C: CoreRPCLike> Platform<C> {
             if !prepared.is_valid() {
                 return Ok(prepared.errors);
             }
+            // Admission skips the action's state validation. Meter its pool reads on
+            // the same item so its payer, the bid and the refusal reserve include them.
+            let mut reads = vec![];
+            let probe = validate_batch_token_pool_nullifiers_unspent(
+                view.batch()?,
+                platform.drive,
+                &mut reads,
+                platform_version,
+            )?;
+            if !probe.is_valid() {
+                return Ok(probe.errors);
+            }
+            let anchor =
+                check_batch_anchors(view.batch()?, platform.drive, &mut reads, platform_version)?;
+            if !anchor.is_valid() {
+                return Ok(anchor.errors);
+            }
+            #[cfg(test)]
+            if OMIT_POOL_READ_COST.get() {
+                reads.clear();
+            }
+            charge_drive_operations(
+                platform.drive,
+                &block,
+                &mut context,
+                reads,
+                platform_version,
+            )?;
             let action = prepared.into_data()?;
             let reservation = reserve_unvalidated_state_work(&action, platform, platform_version)?;
             bounds.extend(reservation.bounds.iter().cloned());
@@ -169,11 +200,6 @@ impl<C: CoreRPCLike> Platform<C> {
         if let Some(error) = settlement.admission_shortfall() {
             return Ok(vec![error]);
         }
-        let probe =
-            validate_batch_token_pool_nullifiers_unspent(batch, platform.drive, platform_version)?;
-        if !probe.is_valid() {
-            return Ok(probe.errors);
-        }
-        Ok(check_batch_anchors(batch, platform.drive, platform_version)?.errors)
+        Ok(vec![])
     }
 }

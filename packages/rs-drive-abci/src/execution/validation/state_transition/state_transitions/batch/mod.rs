@@ -4,6 +4,7 @@ pub(in crate::execution::validation::state_transition::state_transitions) mod ac
 pub(in crate::execution::validation::state_transition) use action_validation::token::token_shielded_pool_common::{
     validate_token_pool_anchor_exists, verify_token_pool_bundle,
 };
+pub(in crate::execution) use action_validation::token::token_shielded_pool_common::charge_drive_operations;
 mod member;
 pub(in crate::execution) use member::{attach_group_digest, prepare_batch_action};
 mod advanced_structure;

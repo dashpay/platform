@@ -65,6 +65,8 @@ use dpp::util::hash::hash_single;
 use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersion;
 use drive::drive::Drive;
+use drive::fees::op::LowLevelDriveOperation;
+use dpp::state_transition::split_form::split_batch_bundle;
 
 /// The (identity, nonce) pair CheckTx's `CheckTxProofVerifier` admits Orchard proof work under
 /// for identity-signed shielded transitions, so an identity cannot start unbounded verification
@@ -1063,42 +1065,41 @@ fn key_not_allowed_in_shielded_creation(
         })
 }
 
-/// Only spending bundles need a live anchor. Output-only proofs can use
-/// the empty tree and have no freshness dependency on committed state.
+fn token_pool_id(member: BatchedTransitionRef<'_>) -> Result<[u8; 32], Error> {
+    match member {
+        BatchedTransitionRef::Token(token) => Ok(token.token_id().to_buffer()),
+        BatchedTransitionRef::Document(document) => {
+            let base = document.base();
+            let info = base.token_payment_info_ref().as_ref().ok_or(
+                ExecutionError::CorruptedCodeExecution(
+                    "missing token payment for shielded document",
+                ),
+            )?;
+            Ok(info.token_id(base.data_contract_id()).to_buffer())
+        }
+    }
+}
+
+/// Use the same public inputs as block state validation. Only spends require a live
+/// anchor. An output-only bundle, including a legacy claim, may use the empty tree.
 pub(crate) fn check_batch_anchors(
     batch: &BatchTransition,
     drive: &Drive,
+    drive_operations: &mut Vec<LowLevelDriveOperation>,
     platform_version: &PlatformVersion,
 ) -> Result<SimpleConsensusValidationResult, Error> {
     for member in batch.transitions_iter() {
-        let (token, anchor) = match member {
-            BatchedTransitionRef::Token(TokenTransition::Unshield(t)) => {
-                (t.base().token_id(), t.anchor())
-            }
-            BatchedTransitionRef::Token(TokenTransition::ShieldedTransfer(t)) => {
-                (t.base().token_id(), t.anchor())
-            }
-            BatchedTransitionRef::Token(TokenTransition::BurnFromPool(t)) => {
-                (t.base().token_id(), t.anchor())
-            }
-            BatchedTransitionRef::Document(t) => {
-                let base = t.base();
-                let Some(info) = base.token_payment_info_ref() else {
-                    continue;
-                };
-                let Some(payment) = info.shielded_payment() else {
-                    continue;
-                };
-                (info.token_id(base.data_contract_id()), &payment.anchor)
-            }
-            _ => continue,
+        let Some(bundle) =
+            split_batch_bundle(member).filter(|b| b.flags == FLAGS_SPENDS_AND_OUTPUTS)
+        else {
+            continue;
         };
         let result = validate_token_pool_anchor_exists(
             drive,
-            &token.to_buffer(),
-            anchor,
+            &token_pool_id(member)?,
+            bundle.anchor,
             None,
-            &mut vec![],
+            drive_operations,
             platform_version,
         )?;
         if !result.is_valid() {
@@ -1124,43 +1125,20 @@ pub(crate) fn check_batch_anchors(
 pub(crate) fn validate_batch_token_pool_nullifiers_unspent(
     batch: &BatchTransition,
     drive: &Drive,
+    drive_operations: &mut Vec<LowLevelDriveOperation>,
     platform_version: &PlatformVersion,
 ) -> Result<SimpleConsensusValidationResult, Error> {
-    let mut drive_operations = vec![];
-
     for transition in batch.transitions_iter() {
-        let (token_id, actions) = match transition {
-            BatchedTransitionRef::Token(token_transition) => {
-                match token_transition.shielded_pool_actions() {
-                    Some(actions) => (token_transition.token_id().to_buffer(), actions),
-                    None => continue,
-                }
-            }
-            // A document whose token cost is paid out of the token's shielded pool spends pool
-            // notes exactly as an unshield does.
-            BatchedTransitionRef::Document(document_transition) => {
-                let base = document_transition.base();
-                let Some(token_payment_info) = base.token_payment_info_ref().as_ref() else {
-                    continue;
-                };
-                let Some(payment) = token_payment_info.shielded_payment() else {
-                    continue;
-                };
-                (
-                    token_payment_info
-                        .token_id(base.data_contract_id())
-                        .to_buffer(),
-                    payment.actions.as_slice(),
-                )
-            }
+        let Some(actions) = transition.shielded_actions() else {
+            continue;
         };
-
+        let token_id = token_pool_id(transition)?;
         for action in actions {
             if drive.has_token_pool_nullifier(
                 &token_id,
                 &action.nullifier,
                 None,
-                &mut drive_operations,
+                drive_operations,
                 platform_version,
             )? {
                 return Ok(SimpleConsensusValidationResult::new_with_error(
@@ -3122,6 +3100,7 @@ mod tests {
             let result = validate_batch_token_pool_nullifiers_unspent(
                 &pool_bearing_batch([9u8; 32]),
                 &platform.drive,
+                &mut vec![],
                 platform_version,
             )
             .expect("must answer rather than fail inside GroveDB");
@@ -3138,6 +3117,7 @@ mod tests {
             let result = validate_batch_token_pool_nullifiers_unspent(
                 &pool_bearing_batch([9u8; 32]),
                 &platform.drive,
+                &mut vec![],
                 PlatformVersion::latest(),
             )
             .expect("must answer rather than fail inside GroveDB");

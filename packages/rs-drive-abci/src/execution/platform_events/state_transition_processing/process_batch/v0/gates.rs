@@ -61,6 +61,21 @@ pub(crate) fn validate<C: CoreRPCLike>(
     tx: TransactionArg,
     platform_version: &PlatformVersion,
 ) -> Result<ConsensusValidationResult<PartialIdentity>, Error> {
+    // A multi-item refusal can leave the signer liable for the entire prefix.
+    let floor = platform_version
+        .drive_abci
+        .validation_and_processing
+        .state_transitions
+        .batch_state_transition
+        .identity_minimum_balance_pre_check;
+    if floor != 2 {
+        return Err(ExecutionError::UnknownVersionMismatch {
+            method: "process_batch: identity minimum balance pre check".to_string(),
+            known_versions: vec![2],
+            received: floor,
+        }
+        .into());
+    }
     let st = input.state_transition();
     let signed = if mode == ValidationMode::RecheckTx && input.form() == TransitionForm::Legacy {
         recheck_batch_key(st, platform.drive, context, platform_version)?

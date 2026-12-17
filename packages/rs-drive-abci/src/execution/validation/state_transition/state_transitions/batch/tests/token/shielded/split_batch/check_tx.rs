@@ -1,6 +1,6 @@
 use super::*;
 use crate::execution::check_tx::CheckTxLevel::{FirstTimeCheck, Recheck};
-use crate::execution::platform_events::state_transition_processing::process_batch::v0::tests::check_tx::check;
+use crate::execution::platform_events::state_transition_processing::process_batch::v0::tests::check_tx::{check, OMIT_POOL_READ_COST};
 use dpp::state_transition::batch_transition::{
     token_claim_to_pool_transition::v0::TokenClaimToPoolTransitionV0, TokenClaimToPoolTransition,
 };
@@ -159,6 +159,40 @@ async fn should_release_a_reservation_when_a_recheck_refuses_the_pair() {
     let result = submit(&replacement, FirstTimeCheck).unwrap();
     assert!(result.is_valid(), "{result:?}");
     assert_eq!(BUNDLE_CHECKS.get(), 4);
+
+    // An internal error evicts just the matching pair, even if a late recheck
+    // names an earlier transaction in the same contract nonce domain.
+    let mut incompatible = v.clone();
+    incompatible
+        .drive_abci
+        .validation_and_processing
+        .state_transitions
+        .batch_state_transition
+        .identity_minimum_balance_pre_check = 99;
+    let fail_recheck = |raw: &RawStateTransition| {
+        assert!(matches!(
+            check(
+                &platform,
+                &raw.transaction,
+                raw.witness.as_deref().unwrap(),
+                Recheck,
+                &incompatible
+            ),
+            Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
+                received: 99,
+                ..
+            }))
+        ));
+    };
+    fail_recheck(&original);
+    assert!(matches!(
+        submit(&original, FirstTimeCheck),
+        Err(Error::Execution(
+            ExecutionError::CheckTxProofVerificationBusy
+        ))
+    ));
+    fail_recheck(&replacement);
+    assert!(submit(&original, FirstTimeCheck).unwrap().is_valid());
 }
 
 #[tokio::test]
@@ -247,6 +281,131 @@ async fn should_run_unpaid_checks_before_the_proof_of_a_split_form_batch() {
             ),
             "{result:?}"
         );
+    }
+}
+
+#[tokio::test]
+async fn should_price_each_pool_read_once_and_refuse_a_stale_anchor_unpaid() {
+    let (platforms, a, b, id, contract) = pool(true);
+    let v = batch_version();
+    commit(&platforms, a.shield(id, contract, 10_000, 2).await, None);
+    let [platform, stale] = &platforms;
+    let (fvk, ask, _) = spend_keys();
+    let (note, anchor, path) = spendable_note(6_000, 9);
+    insert_token_pool_anchor(platform, id, &anchor);
+    let burn = build_split_token_burn_from_pool_transition(
+        id,
+        a.id,
+        contract,
+        0,
+        vec![spendable(note, path)],
+        4_000,
+        &wallet_address(),
+        &fvk,
+        &ask,
+        anchor,
+        [2; 36],
+        None,
+        Some(GroupStateTransitionInfoStatus::GroupStateTransitionInfoProposer(0)),
+        &a.key,
+        4,
+        0,
+        &a.signer,
+        &Prover,
+        VERSION,
+    )
+    .await
+    .unwrap();
+    let mut member = decode(&burn).transition;
+    let TokenTransition::BurnFromPool(TokenBurnFromPoolTransition::V0(spend)) = token(&mut member)
+    else {
+        panic!()
+    };
+    let mut operations = vec![];
+    for action in &spend.actions {
+        assert!(!platform
+            .drive
+            .has_token_pool_nullifier(
+                &id.to_buffer(),
+                &action.nullifier,
+                None,
+                &mut operations,
+                &v
+            )
+            .unwrap());
+    }
+    let nullifiers = operations.len();
+    assert!(nullifiers > 0);
+    assert!(platform
+        .drive
+        .has_token_pool_anchor(&id.to_buffer(), &spend.anchor, None, &mut operations, &v)
+        .unwrap());
+    assert!(operations.len() > nullifiers);
+    let reads = platform
+        .drive
+        .calculate_fee(None, Some(operations), &BlockInfo::default().epoch, &v)
+        .unwrap();
+    assert!(reads.processing_fee > 0);
+    let prefix = batch_transfer(&a, &b, id, contract, 3, 1).await;
+    let raw = pair(append_member(prefix, member), &a).await;
+    let submit = |node: &Platform, level| {
+        check(
+            node,
+            &raw.transaction,
+            raw.witness.as_deref().unwrap(),
+            level,
+            &v,
+        )
+        .unwrap()
+    };
+    let minimum = floor(&raw, &v);
+    BUNDLE_CHECKS.set(0);
+    let stale_results = [FirstTimeCheck, Recheck].map(|level| {
+        let rejected = submit(stale, level);
+        assert!(
+            matches!(
+                rejected.errors.as_slice(),
+                [ConsensusError::StateError(StateError::InvalidAnchorError(
+                    _
+                ))]
+            ),
+            "{rejected:?}"
+        );
+        assert_eq!(BUNDLE_CHECKS.get(), 0);
+        rejected.data.unwrap()
+    });
+    for level in [FirstTimeCheck, Recheck] {
+        set_balance(platform, &a, dash_to_credits!(2.0));
+        OMIT_POOL_READ_COST.set(true);
+        let unmetered = submit(platform, level).into_data().unwrap();
+        set_balance(platform, &a, minimum);
+        let short = submit(platform, level);
+        let [ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(error))] =
+            short.errors.as_slice()
+        else {
+            panic!("{short:?}")
+        };
+        let balance = error.required_balance;
+        set_balance(platform, &a, balance);
+        assert!(submit(platform, level).is_valid());
+        OMIT_POOL_READ_COST.set(false);
+        let refusal = submit(platform, level);
+        assert!(
+            matches!(refusal.errors.as_slice(), [ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(e))] if e.required_balance == balance + reads.processing_fee),
+            "{refusal:?}"
+        );
+        set_balance(platform, &a, balance + reads.processing_fee);
+        let priced = submit(platform, level);
+        assert!(priced.is_valid(), "{priced:?}");
+        let data = priced.into_data().unwrap();
+        let mut expected = unmetered.fee_result.unwrap();
+        expected.checked_add_assign(reads.clone()).unwrap();
+        assert_eq!(data.fee_result, Some(expected));
+        assert_eq!(data.gas_wanted, unmetered.gas_wanted + reads.processing_fee);
+    }
+    for data in stale_results {
+        assert!(data.fee_result.is_none());
+        assert_eq!(data.gas_wanted, 0);
     }
 }
 
