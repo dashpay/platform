@@ -618,9 +618,6 @@ impl FileBackedShieldedStore {
         tip_recipients::create_table(&pending_conn).map_err(|e| {
             FileShieldedStoreError::Storage(format!("create tip recipients table: {e}"))
         })?;
-        super::pending_batches::create_tables(&pending_conn).map_err(|e| {
-            FileShieldedStoreError::Storage(format!("create pending batch tables: {e}"))
-        })?;
         let mut store = Self {
             tree: Mutex::new(tree),
             path,
@@ -1929,8 +1926,8 @@ impl ShieldedStore for FileBackedShieldedStore {
 }
 
 /// The batches a wallet signed are kept in the shielded store's database, next to the token
-/// pool deposits a batch item records, so a restart forgets neither attempt of an intent.
-/// Every call holds the store's read lock only while it touches the database.
+/// pool deposits a batch item records, in one transaction with them. Every call holds the
+/// store's read lock only while it touches the database.
 #[async_trait::async_trait]
 impl PendingBatchStore for tokio::sync::RwLock<FileBackedShieldedStore> {
     async fn store_pending_batch(&self, batch: &PendingBatch) -> Result<(), PlatformWalletError> {
@@ -1953,17 +1950,16 @@ impl PendingBatchStore for tokio::sync::RwLock<FileBackedShieldedStore> {
         super::pending_batches::load(&conn, wallet_id, identity_id)
     }
 
-    async fn record_pool_deposits(
+    async fn store_signed_batch(
         &self,
-        wallet_id: WalletId,
-        identity_id: Identifier,
-        transition: &StateTransition,
+        batch: &PendingBatch,
+        transitions: &[&StateTransition],
     ) -> Result<(), PlatformWalletError> {
         let store = self.read().await;
-        let conn = store.pending_conn.lock().map_err(|e| {
+        let mut conn = store.pending_conn.lock().map_err(|e| {
             PlatformWalletError::ShieldedStoreError(format!("pending_conn mutex: {e}"))
         })?;
-        super::token_pool_identity::record_batch_deposits(&conn, wallet_id, identity_id, transition)
+        super::pending_batches::store_signed(&mut conn, batch, transitions)
     }
 }
 

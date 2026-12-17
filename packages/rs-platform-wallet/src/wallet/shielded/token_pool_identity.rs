@@ -119,6 +119,9 @@ enum DepositNonce {
 struct PendingDeposits {
     consumed_heights: BTreeMap<IdentityNonce, Option<u64>>,
     landed: BTreeSet<IdentityNonce>,
+    /// Deposits of a batch the wallet signed and has not resolved: the batch holds their
+    /// nonces.
+    held_by_batch: BTreeSet<IdentityNonce>,
     covered_through: Option<u64>,
 }
 
@@ -130,8 +133,12 @@ struct DepositVerdict {
     nonce: Option<DepositNonce>,
 }
 
+/// A deposit `held_by_batch` belongs to a batch nothing resolved yet: the batch may still
+/// execute with its nonce, so that nonce is never offered to another deposit and the next one
+/// waits, whatever the proved window shows.
 fn judge_open_deposits(
     open: &BTreeMap<IdentityNonce, Option<u64>>,
+    held_by_batch: &BTreeSet<IdentityNonce>,
     covered_through: Option<u64>,
     proven_nonce: Option<IdentityNonce>,
     proven_height: u64,
@@ -140,6 +147,10 @@ fn judge_open_deposits(
     let mut executable = Vec::new();
     let mut awaiting_scan = false;
     for (&nonce, &known_height) in open {
+        if held_by_batch.contains(&nonce) {
+            awaiting_scan = true;
+            continue;
+        }
         if known_height.is_none()
             && proven_nonce.is_none_or(|stored| identity_nonce_proves_unused(stored, nonce))
         {
@@ -174,7 +185,12 @@ fn pending_deposits(
         .prepare(
             "SELECT d.nonce, d.consumed_height, EXISTS ( \
                  SELECT 1 FROM shielded_token_pool_leaves l \
-                 WHERE l.token_id = d.token_id AND l.cmx = d.cmx) \
+                 WHERE l.token_id = d.token_id AND l.cmx = d.cmx), EXISTS ( \
+                 SELECT 1 FROM shielded_pending_batch_nonces n \
+                 JOIN shielded_pending_batches b ON b.intent_id = n.intent_id \
+                 WHERE b.wallet_id = d.wallet_id AND b.identity_id = d.identity_id \
+                   AND n.contract_id = ?4 \
+                   AND d.nonce BETWEEN n.first_nonce AND n.last_nonce) \
              FROM shielded_token_pool_deposits d \
              WHERE d.wallet_id = ?1 AND d.token_id = ?2 AND d.identity_id = ?3",
         )
@@ -184,19 +200,22 @@ fn pending_deposits(
             params![
                 depositor.wallet_id.as_slice(),
                 token_id.as_slice(),
-                depositor.identity_id.as_slice()
+                depositor.identity_id.as_slice(),
+                depositor.data_contract_id.as_slice()
             ],
             |row| {
                 Ok((
                     row.get::<_, i64>(0)?,
                     row.get::<_, Option<i64>>(1)?,
                     row.get::<_, bool>(2)?,
+                    row.get::<_, bool>(3)?,
                 ))
             },
         )
         .map_err(storage("read deposits"))?;
     for row in rows {
-        let (nonce, consumed_height, landed) = row.map_err(storage("read deposits"))?;
+        let (nonce, consumed_height, landed, held_by_batch) =
+            row.map_err(storage("read deposits"))?;
         let nonce = from_sql_u64(nonce, "deposit nonce")?;
         let consumed_height = consumed_height
             .map(|height| from_sql_u64(height, "deposit height"))
@@ -205,6 +224,9 @@ fn pending_deposits(
         *known = known.or(consumed_height);
         if landed {
             pending.landed.insert(nonce);
+        }
+        if held_by_batch {
+            pending.held_by_batch.insert(nonce);
         }
     }
     pending.covered_through = scan_covered_through(conn, token_id)?;
@@ -356,7 +378,13 @@ async fn settle_pending_deposits<S: TokenPoolConnection>(
         return Ok(DepositNonce::Fresh);
     }
     let (proven_nonce, proven_height) = proven_contract_nonce(sdk, depositor).await?;
-    let verdict = judge_open_deposits(&open, pending.covered_through, proven_nonce, proven_height);
+    let verdict = judge_open_deposits(
+        &open,
+        &pending.held_by_batch,
+        pending.covered_through,
+        proven_nonce,
+        proven_height,
+    );
     store.read().await.with_token_pool_conn(|conn| {
         forget_nonces(conn, depositor, verdict.settled.iter().copied())?;
         mark_consumed(conn, depositor, &verdict.newly_consumed, proven_height)
@@ -385,10 +413,11 @@ fn deposit_commitment(state_transition: &StateTransition) -> Option<[u8; 32]> {
 
 /// Record the pool deposits a batch of `identity_id` in `wallet_id` carries, each under the
 /// nonce its item was signed with, and watch their tokens' pools: a shield, a mint into the
-/// pool by the identity alone and a direct purchase into the pool. The deposit settlement then
-/// treats each as any unsettled deposit, so a later deposit of the same token reuses its nonce
-/// and at most one of the two executes. A deposit already recorded keeps what was learned of
-/// it since.
+/// pool by the identity alone and a direct purchase into the pool. While the batch is
+/// unresolved its record holds that nonce, so a later deposit of the same token waits
+/// (`ShieldedIdentityDebitPending`) and never takes the nonce the batch may still execute
+/// with. Once the batch is resolved the deposit is judged as any other unsettled deposit. A
+/// deposit already recorded keeps what was learned of it since.
 pub(crate) fn record_batch_deposits(
     conn: &Connection,
     wallet_id: WalletId,

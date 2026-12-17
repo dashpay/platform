@@ -71,8 +71,8 @@ pub struct WalletBatchOutcome {
 pub enum WalletBatchError {
     /// Stopped by the wallet before anything was sent: an input it refused, a key it could
     /// not choose, a balance it could not read, or a record of the signed batch it could not
-    /// keep. In that last case the nonces the batch reserved are not handed out again by
-    /// this SDK.
+    /// keep. In that last case the batch was signed but never sent, and this process's SDK
+    /// does not hand out the nonces it reserved again; a restarted SDK does not know them.
     #[error(transparent)]
     Wallet(#[from] PlatformWalletError),
     /// The SDK's typed batch error. `intent` is absent when the batch was refused before
@@ -207,14 +207,15 @@ impl IdentityWallet {
                 intent: None,
             })?;
 
-        // Kept before anything is sent: a record that cannot be written stops the batch here.
+        // Kept, with its pool deposits in the same write, before anything is sent: a record
+        // that cannot be written stops the batch here and leaves nothing behind.
         let record = PendingBatch::of_intent(self.wallet_id, *identity_id, &intent)?;
-        store.store_pending_batch(&record).await?;
-        for attempt in intent.attempts() {
-            store
-                .record_pool_deposits(self.wallet_id, *identity_id, attempt.transition())
-                .await?;
-        }
+        let signed: Vec<_> = intent
+            .attempts()
+            .iter()
+            .map(|attempt| attempt.transition())
+            .collect();
+        store.store_signed_batch(&record, &signed).await?;
         Ok(WalletBatch {
             wallet: self,
             intent,
@@ -266,7 +267,12 @@ impl IdentityWallet {
 
     /// Look for a proved inclusion of any attempt of `batch`, by its transition id, and keep
     /// what was found in `store`. A batch no proved block holds stays unresolved: the node's
-    /// word about the mempool resolves nothing. Returns the record as it now stands.
+    /// word about the mempool resolves nothing, and a proved first-nonce barrier is not looked
+    /// for here. Returns the record as it now stands.
+    ///
+    /// For a record read back from `store`, after the [`WalletBatch`] that signed it is gone.
+    /// While that handle is still in use, resolve through it instead: its next step writes its
+    /// own record back over this one.
     pub async fn resolve_pending_batch(
         &self,
         mut batch: PendingBatch,
@@ -432,22 +438,20 @@ impl WalletBatch<'_> {
         self.store.store_pending_batch(&self.record).await
     }
 
+    /// Link and keep a legacy-form fallback the SDK's submit signed and sent. It can only be
+    /// kept once that call returns, since the SDK signs and sends it in one call.
     async fn link_fallback(&mut self) {
         match self.record.link_attempts(self.intent.attempts()) {
             Ok(true) => {
-                keep(self.store, &self.record).await;
-                if let Some(fallback) = self.intent.attempts().last() {
-                    if let Err(e) = self
-                        .store
-                        .record_pool_deposits(
-                            self.record.wallet_id,
-                            self.record.identity_id,
-                            fallback.transition(),
-                        )
-                        .await
-                    {
-                        warn!(error = %e, "the pool deposits of a fallback attempt were not recorded");
-                    }
+                let fallback: Vec<_> = self
+                    .intent
+                    .attempts()
+                    .last()
+                    .map(|attempt| attempt.transition())
+                    .into_iter()
+                    .collect();
+                if let Err(e) = self.store.store_signed_batch(&self.record, &fallback).await {
+                    warn!(error = %e, "the fallback attempt of a sent batch could not be kept");
                 }
             }
             Ok(false) => {}

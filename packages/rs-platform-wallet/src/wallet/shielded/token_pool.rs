@@ -292,6 +292,8 @@ pub(super) fn create_tables(conn: &Connection) -> rusqlite::Result<()> {
             PRIMARY KEY (wallet_id, account_index, token_id, marker)
         );",
     )?;
+    // The deposit judgment reads which nonces an unresolved batch holds.
+    super::pending_batches::create_tables(conn)?;
     let scan_columns = conn
         .prepare("PRAGMA table_info(shielded_token_pool_scans)")?
         .query_map([], |row| row.get::<_, String>(1))?

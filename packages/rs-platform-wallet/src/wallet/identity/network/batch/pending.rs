@@ -262,17 +262,16 @@ pub trait PendingBatchStore: Send + Sync {
         identity_id: Identifier,
     ) -> Result<Vec<PendingBatch>, PlatformWalletError>;
 
-    /// Record the shielded pool deposits `transition`, a signed attempt of a batch of
-    /// `identity_id`, carries, under the nonces its items were signed with, as a deposit sent
-    /// on its own is recorded before it is sent. A store that keeps no token pools records
-    /// nothing.
-    async fn record_pool_deposits(
+    /// Keep `batch`, just signed or given a new attempt, together with the shielded pool
+    /// deposits the signed attempts `transitions` carry, under the nonces their items were
+    /// signed with, as a deposit sent on its own is recorded before it is sent. A store keeps
+    /// both or neither. A store that keeps no token pools keeps the batch only.
+    async fn store_signed_batch(
         &self,
-        _wallet_id: WalletId,
-        _identity_id: Identifier,
-        _transition: &StateTransition,
+        batch: &PendingBatch,
+        _transitions: &[&StateTransition],
     ) -> Result<(), PlatformWalletError> {
-        Ok(())
+        self.store_pending_batch(batch).await
     }
 }
 

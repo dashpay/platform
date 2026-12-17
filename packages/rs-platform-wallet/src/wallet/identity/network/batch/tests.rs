@@ -969,42 +969,49 @@ async fn should_never_select_a_transfer_key_for_a_batch_of_several_items() {
     );
 }
 
-#[test]
-fn should_link_at_most_one_fallback_to_an_intent() {
-    let attempt = |n: u8| PendingBatchAttempt {
-        id: [n; 32],
-        transaction: vec![n],
-        witness: None,
-    };
-    let mut record = PendingBatch {
-        intent_id: [1; 32],
-        wallet_id: [0; 32],
-        identity_id: OWNER,
-        attempts: vec![attempt(1), attempt(2)],
-        nonces: reserved(1, 2),
-        notes_spent_elsewhere: vec![],
-        state: PendingBatchState::Unresolved,
-    };
+#[tokio::test]
+async fn should_link_at_most_one_fallback_to_an_intent() {
+    // Three distinct signed attempts, of batches of the same signer.
+    let signing_key = key(17, Purpose::AUTHENTICATION, SecurityLevel::CRITICAL);
+    let sdks = [batch_sdk(0).await, batch_sdk(0).await, batch_sdk(0).await];
+    let mut intents = Vec::new();
+    for (sdk, recipient) in sdks.iter().zip([OWNER, OTHER, CONTRACT]) {
+        intents.push(
+            BatchBuilder::new(OWNER, BALANCE)
+                .with_item(mint(recipient))
+                .with_item(mint(OWNER))
+                .build(sdk, &signing_key, &TestSigner, None)
+                .await
+                .unwrap(),
+        );
+    }
+    let mut record = PendingBatch::of_intent([0; 32], OWNER, &intents[0]).unwrap();
+    assert_eq!(record.intent_id, intents[0].attempts()[0].id());
+    // An attempt the intent already holds is not linked again.
+    assert!(!record.link_attempts(intents[0].attempts()).unwrap());
+    assert!(record.link_attempts(intents[1].attempts()).unwrap());
+    assert_eq!(record.attempts.len(), MAX_BATCH_ATTEMPTS);
+    // A third attempt is refused and changes nothing.
+    assert!(matches!(
+        record.link_attempts(intents[2].attempts()),
+        Err(PlatformWalletError::InvalidParameter(_))
+    ));
+    assert_eq!(record.attempts.len(), MAX_BATCH_ATTEMPTS);
+    assert_eq!(record.attempts[1].id, intents[1].attempts()[0].id());
+
     record.record_note_spent_elsewhere(SPENT_NULLIFIER);
     record.record_note_spent_elsewhere(SPENT_NULLIFIER);
     assert_eq!(record.notes_spent_elsewhere, vec![SPENT_NULLIFIER]);
-    assert_eq!(record.state, PendingBatchState::Unresolved);
-    // An inclusion of an attempt the intent does not hold proves nothing about it.
-    record.record_inclusion(
-        [9; 32],
-        VerifiedTransactionReceipt {
-            block_height: 1,
-            code: 0,
-            gas_used: 1,
-        },
-    );
     assert_eq!(record.state, PendingBatchState::Unresolved);
     let receipt = VerifiedTransactionReceipt {
         block_height: 1,
         code: 0,
         gas_used: 1,
     };
-    record.record_inclusion([2; 32], receipt);
+    // An inclusion of an attempt the intent does not hold proves nothing about it.
+    record.record_inclusion(intents[2].attempts()[0].id(), receipt);
+    assert_eq!(record.state, PendingBatchState::Unresolved);
+    record.record_inclusion(record.attempts[1].id, receipt);
     assert_eq!(record.consumed_nonces(), vec![(CONTRACT, 1), (CONTRACT, 2)]);
     // A resolved batch keeps its resolution.
     record.record_first_nonce_consumed();

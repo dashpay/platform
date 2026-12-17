@@ -1,10 +1,17 @@
 //! The SQLite rows of the batches a wallet signed and has not resolved yet.
 //!
-//! A batch is kept as the exact bytes of every attempt and the nonces it reserved, so that a
-//! restart forgets neither the split-form pair nor its legacy-form fallback. A resolved batch
-//! has no rows: nothing about it is left to wait for.
+//! A batch is kept as the exact bytes of every attempt and the nonces it reserved. The first
+//! attempt is kept before it is sent; a legacy-form fallback is kept once the SDK's submit,
+//! which signs and sends it in one call, returns. A resolved batch has no rows: nothing about
+//! it is left to wait for.
+//!
+//! The rows outlive the process, but what reads them back does not yet do everything a
+//! restart needs: a fresh SDK does not hold the reserved nonces again (that needs an SDK call
+//! that pins a known range), and a batch is resolved after a restart only by a proved
+//! inclusion of one of its attempts, not by a proved first-nonce barrier.
 
 use dpp::prelude::Identifier;
+use dpp::state_transition::StateTransition;
 use rusqlite::{params, Connection};
 
 use super::token_pool::{from_sql_u64, to_sql_u64};
@@ -87,7 +94,30 @@ pub(super) fn store(
     conn: &mut Connection,
     batch: &PendingBatch,
 ) -> Result<(), PlatformWalletError> {
+    store_signed(conn, batch, &[])
+}
+
+/// Keep `batch` as [`store`] does and, in the same transaction, the pool deposits the signed
+/// attempts `transitions` carry: either both are kept or neither is.
+pub(super) fn store_signed(
+    conn: &mut Connection,
+    batch: &PendingBatch,
+    transitions: &[&StateTransition],
+) -> Result<(), PlatformWalletError> {
     let tx = conn.transaction().map_err(storage("begin"))?;
+    write(&tx, batch)?;
+    for transition in transitions {
+        super::token_pool_identity::record_batch_deposits(
+            &tx,
+            batch.wallet_id,
+            batch.identity_id,
+            transition,
+        )?;
+    }
+    tx.commit().map_err(storage("commit"))
+}
+
+fn write(tx: &Connection, batch: &PendingBatch) -> Result<(), PlatformWalletError> {
     let sequence: Option<i64> = tx
         .query_row(
             "SELECT sequence FROM shielded_pending_batches WHERE intent_id = ?1",
@@ -100,7 +130,7 @@ pub(super) fn store(
             e => Err(e),
         })
         .map_err(storage("read"))?;
-    delete_intent(&tx, &batch.intent_id)?;
+    delete_intent(tx, &batch.intent_id)?;
     if batch.state == PendingBatchState::Unresolved {
         let sequence = match sequence {
             Some(sequence) => sequence,
@@ -162,7 +192,7 @@ pub(super) fn store(
             .map_err(storage("write spent note"))?;
         }
     }
-    tx.commit().map_err(storage("commit"))
+    Ok(())
 }
 
 /// The unresolved batches `identity_id` of `wallet_id` signed, oldest first.

@@ -107,10 +107,7 @@ async fn should_drop_a_wallets_pending_batches_with_the_wallet() {
         .is_empty());
 }
 
-#[tokio::test]
-async fn should_record_a_batch_pool_deposit_under_its_signed_nonce() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = open(&directory.path().join("shielded.sqlite"));
+fn shield_and_mint(shield_nonce: u64) -> StateTransition {
     let base = |nonce| {
         TokenBaseTransitionV0 {
             identity_contract_nonce: nonce,
@@ -122,7 +119,7 @@ async fn should_record_a_batch_pool_deposit_under_its_signed_nonce() {
         .into()
     };
     let shield = TokenShieldTransitionV0 {
-        base: base(2),
+        base: base(shield_nonce),
         amount: 10,
         actions: vec![SerializedAction {
             nullifier: [1; 32],
@@ -142,7 +139,7 @@ async fn should_record_a_batch_pool_deposit_under_its_signed_nonce() {
         amount: 1,
         public_note: None,
     };
-    let transition = StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
+    StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
         owner_id: OWNER,
         transitions: vec![
             BatchedTransition::Token(TokenTransition::Mint(mint.into())),
@@ -151,17 +148,11 @@ async fn should_record_a_batch_pool_deposit_under_its_signed_nonce() {
         user_fee_increase: 0,
         signature_public_key_id: 0,
         signature: Default::default(),
-    }));
+    }))
+}
+
+async fn deposit_rows(store: &RwLock<FileBackedShieldedStore>) -> Vec<(Vec<u8>, Vec<u8>, i64)> {
     store
-        .record_pool_deposits(WALLET, OWNER, &transition)
-        .await
-        .unwrap();
-    // Recording the same attempt again keeps what was recorded.
-    store
-        .record_pool_deposits(WALLET, OWNER, &transition)
-        .await
-        .unwrap();
-    let rows = store
         .read()
         .await
         .with_token_pool_conn(|conn| {
@@ -183,6 +174,49 @@ async fn should_record_a_batch_pool_deposit_under_its_signed_nonce() {
                 .collect::<Result<Vec<_>, _>>()
                 .unwrap())
         })
+        .unwrap()
+}
+
+#[tokio::test]
+async fn should_record_a_batch_pool_deposit_under_its_signed_nonce() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(&directory.path().join("shielded.sqlite"));
+    let transition = shield_and_mint(2);
+    let signed = batch(1, false);
+    store
+        .store_signed_batch(&signed, &[&transition])
+        .await
         .unwrap();
-    assert_eq!(rows, vec![(OWNER.to_vec(), vec![34; 32], 2)]);
+    // Keeping the same attempt again keeps what was recorded.
+    store
+        .store_signed_batch(&signed, &[&transition])
+        .await
+        .unwrap();
+    assert_eq!(
+        deposit_rows(&store).await,
+        vec![(OWNER.to_vec(), vec![34; 32], 2)]
+    );
+    assert_eq!(
+        store.pending_batches(WALLET, OWNER).await.unwrap(),
+        vec![signed]
+    );
+}
+
+#[tokio::test]
+async fn should_keep_neither_a_batch_nor_its_deposits_when_one_cannot_be_written() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(&directory.path().join("shielded.sqlite"));
+    // A nonce SQLite cannot hold fails the deposit's write after the batch's rows were
+    // written in the same transaction: nothing of the batch is left behind.
+    let unwritable = shield_and_mint(u64::MAX);
+    assert!(store
+        .store_signed_batch(&batch(1, true), &[&unwritable])
+        .await
+        .is_err());
+    assert!(store
+        .pending_batches(WALLET, OWNER)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(deposit_rows(&store).await.is_empty());
 }
