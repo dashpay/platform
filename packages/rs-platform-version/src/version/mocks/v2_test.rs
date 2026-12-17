@@ -139,6 +139,8 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
                 fetch_platform_state_entries_bytes: 0,
                 store_platform_state_entry_bytes: 0,
                 delete_platform_state_entry: 0,
+                store_consensus_params_bytes: 0,
+                fetch_consensus_params_bytes: 0,
             },
             fetch: DriveFetchMethodVersions { fetch_elements: 0 },
             prefunded_specialized_balances: DrivePrefundedSpecializedMethodVersions {
@@ -748,6 +750,9 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         max_p2pqsh_keys: None, // read only from protocol version 16
     },
     consensus: ConsensusVersions {
+        segregated_witness_active: false,
+        max_witness_bytes: 0,
+        witness_retention: 0,
         tenderdash_consensus_version: 0,
         evidence: None,
     },

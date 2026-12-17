@@ -89,6 +89,8 @@ pub struct DrivePlatformStateMethodVersions {
     pub fetch_platform_state_entries_bytes: FeatureVersion,
     pub store_platform_state_entry_bytes: FeatureVersion,
     pub delete_platform_state_entry: FeatureVersion,
+    pub store_consensus_params_bytes: FeatureVersion,
+    pub fetch_consensus_params_bytes: FeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]

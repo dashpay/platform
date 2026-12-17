@@ -5,6 +5,12 @@ pub struct ConsensusVersions {
     pub tenderdash_consensus_version: FeatureVersion,
     /// Full evidence override; `None` leaves the chain's evidence parameters unchanged.
     pub evidence: Option<ConsensusEvidenceParams>,
+    /// Activates segregated witnesses and the full consensus parameter commitment together.
+    pub segregated_witness_active: bool,
+    /// Default block witness limit in bytes. The effective limit comes from the chain.
+    pub max_witness_bytes: i64,
+    /// Default number of recent blocks whose witnesses a node retains.
+    pub witness_retention: i64,
 }
 
 /// Evidence limits installed together because Tenderdash replaces the full evidence message.
