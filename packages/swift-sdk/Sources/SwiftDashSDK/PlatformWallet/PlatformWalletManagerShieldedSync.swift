@@ -1510,9 +1510,11 @@ extension PlatformWalletManager {
 
     /// Platform → Shielded. Spends credits from a Platform Payment
     /// account on `walletId` into the bound shielded sub-wallet's
-    /// pool. Inputs are auto-selected from the account's addresses
-    /// in lexicographic Platform-address order until they cover `amount` plus
-    /// a conservative on-chain fee buffer; the actual fee is
+    /// pool. Inputs are auto-selected from the account's addresses, in the
+    /// order of the plan [`shieldedShieldPreflight`] describes (lexicographic
+    /// Platform-address order below protocol version 16; from it the fee
+    /// payer first, then the addresses that add the most), until they cover
+    /// `amount` plus the fee reserve that plan reports; the actual fee is
     /// deducted from input 0 by the network via the shield
     /// transition's fee strategy.
     ///

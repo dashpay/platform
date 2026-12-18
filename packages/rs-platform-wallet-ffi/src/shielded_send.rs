@@ -1756,7 +1756,10 @@ fn map_identity_create_result(
 /// A normal no-capacity result writes all numeric fields (including the total
 /// account balance and zero usable/max capacity), returns `Success`, and carries
 /// an advisory reason in the result message. Bad handles, missing wallets or
-/// accounts, and arithmetic overflow remain FFI errors with `out` untouched.
+/// accounts, and arithmetic overflow remain FFI errors with `out` untouched,
+/// and so does a call from a thread of the wallet's runtime (a sync or
+/// persistence callback), refused with `ErrorWalletOperation`: call it after
+/// the callback has returned.
 ///
 /// # Safety
 /// - `wallet_id_bytes` must point to 32 readable bytes.
@@ -1786,9 +1789,9 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_preflight(
 ///
 /// The wallet chooses the inputs: every address is tried as the one that pays
 /// the fee (input 0, the lowest in address order, in which P2PKH addresses
-/// sort before P2PQKH ones), the addresses above it join by largest balance
-/// while each holds more than its own bytes cost, and the set that shields
-/// the most is kept. `fee_reserve_credits` is what that set leaves on input
+/// sort before P2PQKH ones), the addresses above it join, those that add the
+/// most after their own bytes are paid for first, and the set that shields
+/// the most is kept: never less than the P2PKH addresses alone would. `fee_reserve_credits` is what that set leaves on input
 /// 0: the shared fee reserve and, from protocol version 16, the archive fee
 /// of the whole transition, which a P2PQKH witness of about 5.3 kB raises.
 /// No seed is read, nothing is signed and no DAPI request for balances is
@@ -1824,6 +1827,12 @@ unsafe fn shield_preflight(
 ) -> PlatformWalletFFIResult {
     check_ptr!(wallet_id_bytes);
     check_ptr!(out);
+
+    // Blocking on the runtime panics inside a Tokio context, which a host's
+    // sync-completed callback runs in: refused there, with `out` untouched.
+    if let Err(result) = ensure_not_on_runtime("shielded shield preflight") {
+        return result;
+    }
 
     let mut wallet_id = [0u8; 32];
     std::ptr::copy_nonoverlapping(wallet_id_bytes, wallet_id.as_mut_ptr(), 32);
@@ -1866,8 +1875,11 @@ unsafe fn shield_preflight(
 /// the bound shielded sub-wallet receives the new note.
 /// `payment_account` selects which Platform Payment account on
 /// the transparent side funds the shield (auto-selects input
-/// addresses in lexicographic Platform-address order until the cumulative
-/// balance covers `amount + fee buffer`).
+/// addresses, in the order of the plan
+/// [`platform_wallet_manager_shielded_shield_preflight`] describes, until
+/// the cumulative balance covers `amount` and the fee reserve that plan
+/// reports: lexicographic Platform-address order below protocol version 16,
+/// and from it the fee payer first, then the addresses that add the most).
 ///
 /// `signer_address_handle` is a `*mut SignerHandle` produced by
 /// `dash_sdk_signer_create_with_ctx` (typically Swift's

@@ -17,8 +17,9 @@ extension PlatformWalletManager {
     ///
     /// Rust tries every address as the one that pays the fee (the lowest in
     /// address order, where P2PKH addresses come before P2PQKH ones), lets the
-    /// addresses above it join by largest balance while each holds more than
-    /// its own bytes cost, and keeps the set that shields the most.
+    /// addresses above it join, those that add the most after their own bytes
+    /// are paid for first, and keeps the set that shields the most: counting
+    /// the P2PQKH addresses never shields less than the P2PKH ones alone.
     /// `feeReserveCredits` is what that set leaves on the paying address: the
     /// shared fee reserve and, from protocol version 16, the archive fee of
     /// the whole transition, which each P2PQKH input raises by its signature
@@ -45,15 +46,15 @@ extension PlatformWalletManager {
     /// `maxShieldableCredits` is one this call can make from the same cached
     /// balances.
     ///
-    /// `addressSigner` signs for the P2PKH addresses. The P2PQKH ones are
-    /// signed for in Rust, with keys derived from the wallet's mnemonic, which
-    /// Rust reads from `storage` for this call and wipes. It is read only when
-    /// a P2PQKH address of the account holds proven credits, so call this
-    /// while the Keychain can be read.
+    /// `addressSigner` signs for the P2PKH addresses, and may read the
+    /// wallet's mnemonic through its own resolver to do so, as in
+    /// [`shieldedShield`]. The P2PQKH ones are signed for in Rust, with keys
+    /// derived from the mnemonic Rust reads from `storage` for this call and
+    /// wipes. Call this while the Keychain can be read.
     ///
     /// P2PQKH addresses exist from protocol version 16. Below it, and when no
-    /// P2PQKH address of the account holds credits, this is [`shieldedShield`]
-    /// and the mnemonic is not read.
+    /// P2PQKH address of the account holds proven credits, this behaves like
+    /// [`shieldedShield`]: Rust does not ask `storage` for the mnemonic.
     ///
     /// Throws what [`shieldedShield`] throws, `.shieldedSpendUnconfirmed`
     /// included (do NOT retry). With nothing sent it also throws

@@ -589,35 +589,44 @@ impl PlatformAddressWallet {
         Ok(usable)
     }
 
-    /// The `P2pqkh` addresses of `account_index` the wallet may spend from by what it holds
-    /// of them, each with the credits last proven for it and its key type: the ones a spend
-    /// planned without asking Platform for balances chooses among. An address no proof has
-    /// spoken for yet, or one last proven empty, is left out.
+    /// The `P2pqkh` addresses of `account_index` with credits at the last proof for each, with
+    /// those credits and the key type: the ones a spend planned without asking Platform for
+    /// balances chooses among. An address no proof has spoken for yet, or one last proven
+    /// empty, is left out. Whether the network has the address type is not asked here
+    /// ([`Self::p2pqkh_addresses_active`]).
     ///
-    /// Empty while the wallet's `P2pqkh` addresses are dormant
-    /// ([`Self::p2pqkh_addresses_active`]). The network's protocol version is asked only when
-    /// the account has such an address with credits and nothing shows the version yet.
-    ///
-    /// # Errors
-    /// The SDK's error when the network's version had to be asked and the query failed.
+    /// It only reads the address book, so a caller that also reads the `P2pkh` balances does
+    /// both under one hold of the wallet-manager lock, as [`Self::total_credits`] does: a
+    /// transfer between the wallet's own addresses of the two kinds is then counted once.
     #[cfg(feature = "shielded")]
-    pub(crate) async fn funded_p2pqkh_addresses(
+    pub(crate) fn funded_p2pqkh_addresses(
         &self,
         account_index: u32,
-    ) -> Result<Vec<(PlatformAddress, Credits, KeyType)>, PlatformWalletError> {
-        let funded: Vec<(PlatformAddress, Credits, KeyType)> = self
-            .p2pqkh_book()
+    ) -> Vec<(PlatformAddress, Credits, KeyType)> {
+        self.p2pqkh_book()
             .records()
             .filter(|record| record.slot.branch.account_index == account_index)
             .filter_map(|record| {
                 let balance = record.balance().filter(|balance| *balance > 0)?;
                 Some((record.address(), balance, record.slot.branch.key_type))
             })
-            .collect();
-        if funded.is_empty() || !self.p2pqkh_addresses_active().await? {
-            return Ok(Vec::new());
-        }
-        Ok(funded)
+            .collect()
+    }
+
+    /// Whether a shield from `account_index` may spend a `P2pqkh` address: the account has
+    /// one with credits ([`Self::funded_p2pqkh_addresses`]) and the network and this SDK have
+    /// the address type. The network's protocol version is asked only when the account has
+    /// such an address and nothing shows the version yet.
+    ///
+    /// # Errors
+    /// The SDK's error when the network's version had to be asked and the query failed.
+    #[cfg(feature = "shielded")]
+    pub(crate) async fn shield_spends_p2pqkh_addresses(
+        &self,
+        account_index: u32,
+    ) -> Result<bool, PlatformWalletError> {
+        Ok(!self.funded_p2pqkh_addresses(account_index).is_empty()
+            && self.p2pqkh_addresses_active().await?)
     }
 
     /// Whether a shield from `account_index` that counts the wallet's `P2pqkh` addresses needs
@@ -640,13 +649,13 @@ impl PlatformAddressWallet {
         account_index: u32,
     ) -> Result<bool, PlatformWalletError> {
         self.require_registered_before_send().await?;
-        let funded = self
-            .funded_p2pqkh_addresses(account_index)
+        let needed = self
+            .shield_spends_p2pqkh_addresses(account_index)
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
         // The wallet may have been removed while the network was asked.
         self.require_registered_before_send().await?;
-        Ok(!funded.is_empty())
+        Ok(needed)
     }
 
     fn account_holds_p2pqkh_addresses(&self, account_index: u32) -> bool {

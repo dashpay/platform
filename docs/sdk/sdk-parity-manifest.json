@@ -5222,7 +5222,7 @@
           "kind": "unit",
           "file": "packages/rs-platform-wallet-ffi/src/shielded_send/shield_p2pqkh_tests.rs",
           "id": "should_read_the_mnemonic_only_when_a_p2pqkh_address_holds_credits",
-          "command": "cargo test -p platform-wallet-ffi --lib shield_p2pqkh_tests",
+          "command": "cargo test -p platform-wallet-ffi --features shielded --lib shield_p2pqkh_tests",
           "covers_restart": false
         },
         {

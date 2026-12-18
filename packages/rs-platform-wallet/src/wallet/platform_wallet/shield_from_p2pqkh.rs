@@ -161,7 +161,7 @@ pub(super) fn shield_size_with_full_witnesses(
 /// A witness of a `P2pqkh` address is several kilobytes, so both the archive fee and the size
 /// of the transition depend on which addresses are spent, and the plan is the one that shields
 /// the most: every candidate able to pay the fee is tried as input 0, joined by the higher
-/// addresses with the largest balances that
+/// addresses, those that add the most after their own bytes first, that
 /// - hold at least `limits.min_input_amount`,
 /// - hold more than the archive fee their own bytes add,
 /// - leave input 0 able to keep the reserve,
@@ -174,6 +174,19 @@ pub(super) fn plan_shield_inputs_paying_for_bytes(
     p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
     limits: &ShieldInputLimits,
 ) -> Result<ShieldedShieldInputPlan, PlatformWalletError> {
+    // The sizes are those of the one shield format this wallet knows. A protocol version
+    // that builds another is refused here, not priced as this one.
+    let format = limits
+        .platform_version
+        .dpp
+        .state_transition_serialization_versions
+        .shield_state_transition
+        .default_current_version;
+    if format != 0 {
+        return Err(PlatformWalletError::ShieldedBuildError(format!(
+            "cannot size a shield transition of version {format}: only version 0 is known"
+        )));
+    }
     let sizes = ShieldInputSizes::measure(&candidates, p2pqkh_key_types)?;
     plan_shield_inputs_of_sizes(candidates, &sizes, limits)
 }
@@ -200,8 +213,8 @@ pub(super) fn plan_shield_inputs_of_sizes(
 
     let mut best: Option<TriedInputs> = None;
     for (index, first) in candidates.iter().enumerate() {
-        let mut size = sizes.without_inputs.saturating_add(sizes.of(&first.0));
-        let mut reserve = limits.reserve_at(size);
+        let size = sizes.without_inputs.saturating_add(sizes.of(&first.0));
+        let reserve = limits.reserve_at(size);
         if !limits.holds(size) || first.1 <= reserve {
             continue;
         }
@@ -210,34 +223,51 @@ pub(super) fn plan_shield_inputs_of_sizes(
             .copied()
             .filter(|(_, balance)| *balance >= limits.min_input_amount)
             .collect();
-        later.sort_by_key(|(address, balance)| (Reverse(*balance), *address));
+        // By what an input adds once its own bytes are paid for: a `P2pqkh` input costs
+        // some thirty-five million credits more than a `P2pkh` one holding the same.
+        later.sort_by_key(|(address, balance)| {
+            let its_bytes = limits
+                .reserve_at(sizes.without_inputs.saturating_add(sizes.of(address)))
+                .saturating_sub(limits.reserve_at(sizes.without_inputs));
+            (Reverse(balance.saturating_sub(its_bytes)), *address)
+        });
 
-        let mut inputs = vec![*first];
-        for input in later {
-            if inputs.len() >= limits.max_address_inputs {
-                break;
+        // Among all the later addresses, and among the `P2pkh` ones alone: the bytes of a
+        // `P2pqkh` input taken first can cost the fee payer the reserve for several `P2pkh`
+        // ones, and counting more kinds of address must never shield less.
+        for with_p2pqkh in [true, false] {
+            let mut size = size;
+            let mut reserve = reserve;
+            let mut inputs = vec![*first];
+            for input in later
+                .iter()
+                .filter(|(address, _)| with_p2pqkh || !address.is_p2pqkh())
+            {
+                if inputs.len() >= limits.max_address_inputs {
+                    break;
+                }
+                let size_with = size.saturating_add(sizes.of(&input.0));
+                let reserve_with = limits.reserve_at(size_with);
+                let worth_its_bytes = input.1 > reserve_with.saturating_sub(reserve);
+                if limits.holds(size_with) && worth_its_bytes && first.1 > reserve_with {
+                    inputs.push(*input);
+                    size = size_with;
+                    reserve = reserve_with;
+                }
             }
-            let size_with = size.saturating_add(sizes.of(&input.0));
-            let reserve_with = limits.reserve_at(size_with);
-            let worth_its_bytes = input.1 > reserve_with.saturating_sub(reserve);
-            if limits.holds(size_with) && worth_its_bytes && first.1 > reserve_with {
-                inputs.push(input);
-                size = size_with;
-                reserve = reserve_with;
-            }
-        }
 
-        let usable = checked_credit_sum(inputs.iter().map(|(_, balance)| balance))?;
-        let max_shieldable = usable.saturating_sub(reserve);
-        if best
-            .as_ref()
-            .is_none_or(|best| max_shieldable > best.max_shieldable)
-        {
-            best = Some(TriedInputs {
-                max_shieldable,
-                reserve,
-                inputs,
-            });
+            let usable = checked_credit_sum(inputs.iter().map(|(_, balance)| balance))?;
+            let max_shieldable = usable.saturating_sub(reserve);
+            if best
+                .as_ref()
+                .is_none_or(|best| max_shieldable > best.max_shieldable)
+            {
+                best = Some(TriedInputs {
+                    max_shieldable,
+                    reserve,
+                    inputs,
+                });
+            }
         }
     }
 
@@ -315,7 +345,11 @@ impl PlatformWallet {
         payment_account: u32,
     ) -> Result<ShieldedShieldPreflight, PlatformWalletError> {
         Ok(self
-            .shielded_shield_plan_for_account(payment_account, ShieldInputKinds::WithHeldP2pqkh)
+            .shielded_shield_plan_for_account(
+                payment_account,
+                ShieldInputKinds::WithHeldP2pqkh,
+                None,
+            )
             .await?
             .preflight)
     }

@@ -4641,22 +4641,44 @@ impl PlatformWallet {
     /// ones. Where the protocol version charges for a transition's bytes, or a `P2pqkh`
     /// address is a candidate, the plan is [`plan_shield_inputs_paying_for_bytes`]; below that
     /// it is [`plan_shield_inputs`], unchanged.
+    ///
+    /// `signs_for`, when given, leaves out a `P2pqkh` address it answers `false` for: the
+    /// shield passes its signer, which was made from the addresses the wallet held before the
+    /// shield waited for its turn, so an address derived and funded meanwhile is not chosen
+    /// and then left unsigned after the proof.
+    ///
+    /// # Errors
+    /// A failure to learn the network's version is a refusal before dispatch: nothing has
+    /// been fetched, proved or sent by then.
     #[cfg(feature = "shielded")]
     async fn shielded_shield_plan_for_account(
         &self,
         payment_account: u32,
         kinds: ShieldInputKinds,
+        signs_for: Option<&(dyn Fn(&PlatformAddress) -> bool + Sync)>,
     ) -> Result<ShieldedShieldInputPlan, PlatformWalletError> {
         // Before the wallet manager's lock is taken: this may ask the network its version.
-        let p2pqkh_candidates = match kinds {
-            ShieldInputKinds::P2pkhOnly => Vec::new(),
-            ShieldInputKinds::WithHeldP2pqkh => {
-                self.platform
-                    .funded_p2pqkh_addresses(payment_account)
-                    .await?
-            }
+        let spends_p2pqkh = match kinds {
+            ShieldInputKinds::P2pkhOnly => false,
+            ShieldInputKinds::WithHeldP2pqkh => self
+                .platform
+                .shield_spends_p2pqkh_addresses(payment_account)
+                .await
+                .map_err(PlatformWalletError::before_dispatch)?,
         };
+        // Both kinds of balance are read under this one hold of the lock, which a
+        // transition's reconciliation writes both under: a transfer between the wallet's own
+        // addresses of the two kinds is counted on one side only.
         let wallet_manager = self.wallet_manager.read().await;
+        let p2pqkh_candidates: Vec<_> = if spends_p2pqkh {
+            self.platform
+                .funded_p2pqkh_addresses(payment_account)
+                .into_iter()
+                .filter(|(address, _, _)| signs_for.is_none_or(|signs_for| signs_for(address)))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let wallet_info = wallet_manager
             .get_wallet_info(&self.wallet_id)
             .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
@@ -4737,7 +4759,12 @@ impl PlatformWallet {
     /// Payment account.
     ///
     /// This uses the exact planner later executed by
-    /// [`shielded_shield_from_account`](Self::shielded_shield_from_account):
+    /// [`shielded_shield_from_account`](Self::shielded_shield_from_account).
+    /// Where the protocol version charges the archive fee (from 16) that is
+    /// [`plan_shield_inputs_paying_for_bytes`] over the `P2pkh` addresses:
+    /// every address is tried as the fee payer, the addresses above it join
+    /// by what they add after their own bytes are paid for, and the reserve
+    /// includes the archive fee. Below it,
     /// Platform addresses are sorted lexicographically, the leading prefix
     /// through the first address able to retain the shared fee reserve is
     /// analyzed once, later addresses below the versioned minimum input amount
@@ -4754,7 +4781,7 @@ impl PlatformWallet {
         payment_account: u32,
     ) -> Result<ShieldedShieldPreflight, PlatformWalletError> {
         Ok(self
-            .shielded_shield_plan_for_account(payment_account, ShieldInputKinds::P2pkhOnly)
+            .shielded_shield_plan_for_account(payment_account, ShieldInputKinds::P2pkhOnly, None)
             .await?
             .preflight)
     }
@@ -4767,9 +4794,13 @@ impl PlatformWallet {
     /// account (different concept from `shielded_account` — this
     /// is the BIP-44-style funding account on the transparent
     /// side, not the ZIP-32 Orchard account). Auto-selects input
-    /// addresses from that account in lexicographic Platform-address
-    /// order until the cumulative balance covers `amount` plus the
-    /// versioned fee reserve ([`shield_fee_reserve_credits`]; the
+    /// addresses from that account, in the order of the plan
+    /// [`shielded_shield_preflight`](Self::shielded_shield_preflight)
+    /// describes (lexicographic Platform-address order below protocol
+    /// version 16; from it the fee payer first, then the addresses that add
+    /// the most), until the cumulative balance covers `amount` plus the
+    /// fee reserve the plan reports ([`shield_fee_reserve_credits`], and
+    /// from protocol version 16 the archive fee on top; the
     /// on-chain fee comes off input 0 via `DeductFromInput(0)`, so
     /// that much balance stays unclaimed on input 0 for the
     /// metered fee).
@@ -4942,7 +4973,11 @@ impl PlatformWallet {
         // proof path, while the single-flight guard keeps two shields from
         // planning and broadcasting against the same address nonce.
         let inputs = self
-            .shielded_shield_plan_for_account(payment_account, kinds)
+            .shielded_shield_plan_for_account(
+                payment_account,
+                kinds,
+                Some(&|address| signer.can_sign_with(address)),
+            )
             .await?
             .select_inputs(amount)?;
 

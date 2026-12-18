@@ -399,3 +399,49 @@ fn should_refuse_null_pointers_before_the_mnemonic_is_read() {
         rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver);
     }
 }
+
+/// A host that asks for the capacity from a callback of the wallet's runtime gets an error
+/// from both preflights, not the abort a nested block would be.
+#[test]
+fn should_refuse_a_preflight_from_a_runtime_thread_and_write_nothing() {
+    let fixture = Fixture::at(SINCE);
+    fixture.fund_p2pqkh(0, 3 * DASH);
+    const UNTOUCHED: ShieldedShieldPreflightFFI = ShieldedShieldPreflightFFI {
+        can_shield: true,
+        account_balance_credits: 7,
+        usable_balance_credits: 7,
+        fee_reserve_credits: 7,
+        max_shieldable_credits: 7,
+    };
+    let id = fixture.wallet_id.as_ptr();
+    let refused = tokio::runtime::Runtime::new()
+        .expect("runtime")
+        .block_on(async {
+            let mut outs = [UNTOUCHED; 2];
+            let results = unsafe {
+                [
+                    platform_wallet_manager_shielded_shield_preflight(
+                        fixture.handle,
+                        id,
+                        0,
+                        &mut outs[0],
+                    ),
+                    platform_wallet_manager_shielded_shield_preflight_with_p2pqkh(
+                        fixture.handle,
+                        id,
+                        0,
+                        &mut outs[1],
+                    ),
+                ]
+            };
+            (results, outs)
+        });
+    for result in &refused.0 {
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorWalletOperation
+        );
+        assert!(message(result).contains("outside any Tokio runtime"));
+    }
+    assert_eq!(refused.1, [UNTOUCHED; 2]);
+}

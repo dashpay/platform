@@ -382,6 +382,36 @@ fn should_choose_the_largest_balances_a_transition_holds() {
 }
 
 #[test]
+fn should_never_shield_less_for_counting_post_quantum_addresses() {
+    // Sixteen classical addresses fill a transition. A post-quantum one holding a little
+    // more than each would add a million credits and cost its bytes, far more.
+    let classical: Vec<(PlatformAddress, Credits)> =
+        (1..=16u8).map(|index| (p2pkh(index), DASH / 100)).collect();
+    let classical_only = plan(&classical);
+    let mut both = classical.clone();
+    both.push((p2pqkh(1), DASH / 100 + 1_000_000));
+    assert!(1_000_000 < archive_fee_of_a_p2pqkh_input());
+
+    let counted = plan(&both);
+    assert_eq!(counted.usable_candidates, classical_only.usable_candidates);
+    assert_eq!(
+        counted.preflight.max_shieldable_credits,
+        classical_only.preflight.max_shieldable_credits
+    );
+
+    // A fee payer that holds the reserve for classical inputs alone keeps shielding them
+    // when a large post-quantum balance it cannot keep the reserve for is counted.
+    let payer = reserve_for(&[(p2pkh(1), SMALL), (p2pkh(2), DASH), (p2pkh(3), DASH)]) + 1;
+    let classical = [(p2pkh(1), payer), (p2pkh(2), DASH), (p2pkh(3), DASH)];
+    let mut both = classical.to_vec();
+    both.push((p2pqkh(1), DASH / 2));
+    assert!(
+        plan(&both).preflight.max_shieldable_credits
+            >= plan(&classical).preflight.max_shieldable_credits
+    );
+}
+
+#[test]
 fn should_not_shield_when_no_address_can_keep_the_reserve() {
     let reserve = reserve_for(&[(p2pqkh(1), SMALL)]);
     let candidates = [(p2pqkh(1), reserve), (p2pqkh(2), reserve / 2)];
@@ -600,9 +630,20 @@ async fn should_count_the_funded_p2pqkh_addresses_of_the_account() {
         classical_only
     );
 
+    // An address the shield's signer was not made with is not chosen.
+    let unsigned = wallet
+        .shielded_shield_plan_for_account(
+            0,
+            ShieldInputKinds::WithHeldP2pqkh,
+            Some(&|address| *address != post_quantum),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unsigned.preflight, classical_only);
+
     // The plan the shield executes signs with both signers.
     let plan = wallet
-        .shielded_shield_plan_for_account(0, ShieldInputKinds::WithHeldP2pqkh)
+        .shielded_shield_plan_for_account(0, ShieldInputKinds::WithHeldP2pqkh, None)
         .await
         .unwrap();
     let inputs = plan.select_inputs(both.max_shieldable_credits).unwrap();
@@ -662,7 +703,7 @@ async fn should_plan_as_before_on_a_network_below_protocol_version_16() {
     assert!(!wallet.platform().shield_needs_p2pqkh_seed(0).await.unwrap());
 
     let plan = wallet
-        .shielded_shield_plan_for_account(0, ShieldInputKinds::WithHeldP2pqkh)
+        .shielded_shield_plan_for_account(0, ShieldInputKinds::WithHeldP2pqkh, None)
         .await
         .unwrap();
     assert_eq!(
