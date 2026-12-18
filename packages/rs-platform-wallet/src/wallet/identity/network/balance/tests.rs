@@ -135,6 +135,18 @@ async fn fixture(balance: Option<u64>) -> (IdentityWallet, Identifier, Arc<Balan
 }
 
 async fn fixture_on(sdk: dash_sdk::Sdk) -> (IdentityWallet, Identifier, Arc<BalancePersister>) {
+    let (_, iw, id, backend) = fixture_on_with_manager(sdk).await;
+    (iw, id, backend)
+}
+
+async fn fixture_on_with_manager(
+    sdk: dash_sdk::Sdk,
+) -> (
+    PlatformWalletManager<BalancePersister>,
+    IdentityWallet,
+    Identifier,
+    Arc<BalancePersister>,
+) {
     let id = Identifier::from([0xAA; 32]);
     let backend = Arc::new(BalancePersister::default());
     let manager = PlatformWalletManager::new(Arc::new(sdk), backend.clone(), Arc::new(NoopEvents));
@@ -167,7 +179,7 @@ async fn fixture_on(sdk: dash_sdk::Sdk) -> (IdentityWallet, Identifier, Arc<Bala
     }
     backend.queued.lock().unwrap().clear();
     backend.committed.lock().unwrap().clear();
-    (iw, id, backend)
+    (manager, iw, id, backend)
 }
 
 async fn local_balance(iw: &IdentityWallet, id: &Identifier) -> u64 {
@@ -181,6 +193,52 @@ async fn local_balance(iw: &IdentityWallet, id: &Identifier) -> u64 {
         .unwrap()
         .identity
         .balance()
+}
+
+#[tokio::test]
+async fn should_not_store_a_stale_refresh_into_a_replacement_wallet() {
+    let (manager, stale, id, backend) = fixture_on_with_manager(dash_sdk::Sdk::new_mock()).await;
+    let wallet_id = stale.core.wallet_id;
+    manager.remove_wallet(&wallet_id).await.unwrap();
+    let replacement = manager
+        .create_wallet_from_seed_bytes(
+            Network::Testnet,
+            &[42; 64],
+            WalletAccountCreationOptions::None,
+            Some(0),
+        )
+        .await
+        .unwrap();
+    let replacement_iw = replacement.identity().clone();
+    {
+        let mut wm = replacement_iw.core.wallet_manager.write().await;
+        wm.info_mut(&replacement_iw.core.wallet_id)
+            .identity_manager
+            .add_identity(
+                Identity::V0(IdentityV0 {
+                    id,
+                    public_keys: Default::default(),
+                    balance: OLD_BALANCE,
+                    revision: 7,
+                }),
+                0,
+                replacement_iw.core.wallet_id,
+                &replacement_iw.persister,
+            )
+            .unwrap();
+    }
+    backend.queued.lock().unwrap().clear();
+    backend.committed.lock().unwrap().clear();
+
+    assert_matches!(
+        stale
+            .store_fetched_balance(&id, AFTER_DPNS, document_proof_metadata(10))
+            .await,
+        Err(PlatformWalletError::WalletNotFound(_))
+    );
+    assert_eq!(local_balance(&replacement_iw, &id).await, OLD_BALANCE);
+    assert!(backend.queued.lock().unwrap().is_empty());
+    assert!(backend.committed.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
