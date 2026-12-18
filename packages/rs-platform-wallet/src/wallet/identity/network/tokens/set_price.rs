@@ -71,10 +71,14 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             builder = builder.with_state_transition_creation_options(opts);
         }
 
-        self.core
+        let result = self
+            .core
             .sdk
             .token_set_price_for_direct_purchase(builder, signing_key, signer)
-            .await
+            .await;
+        self.refresh_balance_after_operation(&identity_id, result.is_ok())
+            .await;
+        result
     }
 
     /// Set, replace or clear the pricing schedule with an external

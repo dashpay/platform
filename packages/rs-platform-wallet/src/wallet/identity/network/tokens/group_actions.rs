@@ -51,7 +51,10 @@ macro_rules! group_action {
             if let Some(options) = options {
                 builder = builder.with_state_transition_creation_options(options);
             }
-            self.core.sdk.$submit(builder, signing_key, signer).await
+            let result = self.core.sdk.$submit(builder, signing_key, signer).await;
+            self.refresh_balance_after_operation(&identity_id, result.is_ok())
+                .await;
+            result
         }
 
         #[doc = concat!("Token ", $action, " with an external signer. Resolves the contract and key.")]

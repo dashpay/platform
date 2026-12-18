@@ -167,6 +167,10 @@ impl ShieldedTokenPurchaser {
         if spend_needs_shielded_sync(&result) {
             request_shielded_sync(&self.sync);
         }
+        self.wallet
+            .identity()
+            .refresh_balance_after_operation(identity_id, result.is_ok())
+            .await;
         result
     }
 }
@@ -249,6 +253,10 @@ impl ShieldedTokenPurchaser {
         if spend_needs_shielded_sync(&result) {
             request_shielded_sync(&self.sync);
         }
+        self.wallet
+            .identity()
+            .refresh_balance_after_operation(identity_id, result.is_ok())
+            .await;
         result
     }
 }
@@ -292,6 +300,10 @@ impl ShieldedTokenPurchaser {
         if spend_needs_shielded_sync(&result) {
             request_shielded_sync(&self.sync);
         }
+        self.wallet
+            .identity()
+            .refresh_balance_after_operation(identity_id, result.is_ok())
+            .await;
         result
     }
 }
@@ -333,6 +345,10 @@ impl ShieldedTokenPurchaser {
         if deposit_needs_shielded_sync(&result) {
             request_shielded_sync(&self.sync);
         }
+        self.wallet
+            .identity()
+            .refresh_balance_after_operation(identity_id, result.is_ok())
+            .await;
         result
     }
 
@@ -373,6 +389,10 @@ impl ShieldedTokenPurchaser {
         if deposit_needs_shielded_sync(&result) {
             request_shielded_sync(&self.sync);
         }
+        self.wallet
+            .identity()
+            .refresh_balance_after_operation(identity_id, result.is_ok())
+            .await;
         result
     }
 
@@ -413,6 +433,10 @@ impl ShieldedTokenPurchaser {
         if deposit_needs_shielded_sync(&result) {
             request_shielded_sync(&self.sync);
         }
+        self.wallet
+            .identity()
+            .refresh_balance_after_operation(identity_id, result.is_ok())
+            .await;
         result
     }
 }
