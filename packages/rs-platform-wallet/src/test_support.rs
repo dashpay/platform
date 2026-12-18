@@ -64,6 +64,7 @@ use crate::changeset::{
 };
 #[cfg(test)]
 use crate::events::PlatformEventManager;
+use crate::outbox::store::{InMemoryOutboxStore, OutboxStore};
 #[cfg(test)]
 use crate::spv::SpvRuntime;
 #[cfg(test)]
@@ -1300,16 +1301,30 @@ pub async fn test_platform_wallet_manager_on<P>(
 where
     P: crate::changeset::PlatformWalletPersistence + 'static,
 {
+    test_platform_wallet_manager_over(sdk, persister, Arc::new(InMemoryOutboxStore::new())).await
+}
+
+/// [`test_platform_wallet_manager_on`] keeping its pending operations in
+/// `pending_operations`, for tests of what the manager does with that store.
+pub async fn test_platform_wallet_manager_over<P>(
+    sdk: dash_sdk::Sdk,
+    persister: Arc<P>,
+    pending_operations: Arc<dyn OutboxStore>,
+) -> (Arc<crate::PlatformWalletManager<P>>, WalletId)
+where
+    P: crate::changeset::PlatformWalletPersistence + 'static,
+{
     use key_wallet::mnemonic::Mnemonic;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 
     let sdk = Arc::new(sdk);
     let event_handler: Arc<dyn crate::events::PlatformEventHandler> =
         Arc::new(NoopTestEventHandler);
-    let manager = Arc::new(crate::PlatformWalletManager::new(
+    let manager = Arc::new(crate::PlatformWalletManager::with_pending_operation_store(
         sdk,
         persister,
         event_handler,
+        pending_operations,
     ));
 
     let mnemonic =

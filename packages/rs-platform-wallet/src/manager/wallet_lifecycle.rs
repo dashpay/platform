@@ -594,7 +594,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     ///
     /// Runs under the removed generation's lifecycle gate — see
     /// [`remove_wallet_with_teardown`](Self::remove_wallet_with_teardown), of
-    /// which this is the no-extra-teardown case.
+    /// which this is the no-extra-teardown case, also for what dropping the
+    /// future part way leaves behind.
     pub async fn remove_wallet(
         &self,
         wallet_id: &WalletId,
@@ -616,6 +617,12 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// from the public directory. Only remove the directory entry if it still names the old
     /// generation. The shielded coordinator detaches by ID; a new registration has not yet bound
     /// its shielded accounts.
+    ///
+    /// # Cancellation
+    ///
+    /// Drive the returned future to completion. Dropped part way, it leaves the wallet partly
+    /// removed: its pending operations may be gone and its shielded accounts detached while it is
+    /// still registered. Calling this again finishes the removal; do not go on using the wallet.
     pub async fn remove_wallet_with_teardown<F>(
         &self,
         wallet_id: &WalletId,
@@ -647,6 +654,19 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             drop(guard);
         };
         let generation = Arc::clone(removed.generation());
+
+        // The wallet's pending operations go first, before anything is torn
+        // down, so that a store that cannot remove them refuses the removal
+        // with the wallet intact: a record left behind would outlive the
+        // wipe and hold its intent key against a wallet re-created under the
+        // same id. The teardown gate held here excludes every send of this
+        // generation, so none of its operations is being dispatched, and one
+        // that started before the gate finds its record gone and sends
+        // nothing. Like the other id-keyed cleanup below, this runs before
+        // the id is freed, so it cannot take a re-created wallet's records.
+        self.outbox
+            .purge_wallet(*wallet_id)
+            .map_err(|error| PlatformWalletError::PendingOperationStore(error.to_string()))?;
 
         let owned_identity_ids: Vec<dpp::prelude::Identifier> = {
             let wm = self.wallet_manager.read().await;
