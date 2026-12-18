@@ -226,8 +226,6 @@ jobs:
     name: Release Drive image
     if: ${{ !startsWith(inputs.tag, 'npm-test:') }}
     secrets:
-      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_DRIVE_TOKEN }}
       CACHE_KEY_ID: ${{ secrets.CACHE_KEY_ID }}
       CACHE_SECRET_KEY: ${{ secrets.CACHE_SECRET_KEY }}
     uses: ./.github/workflows/release-docker-image.yml
@@ -242,8 +240,6 @@ jobs:
     name: Release Drive debug image
     if: ${{ !startsWith(inputs.tag, 'npm-test:') }}
     secrets:
-      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_DRIVE_TOKEN }}
       CACHE_KEY_ID: ${{ secrets.CACHE_KEY_ID }}
       CACHE_SECRET_KEY: ${{ secrets.CACHE_SECRET_KEY }}
     uses: ./.github/workflows/release-docker-image.yml
@@ -260,8 +256,6 @@ jobs:
     name: Release RS-DAPI image
     if: ${{ !inputs.only_drive && !startsWith(inputs.tag, 'npm-test:') }}
     secrets:
-      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_RS_DAPI_TOKEN }}
       CACHE_KEY_ID: ${{ secrets.CACHE_KEY_ID }}
       CACHE_SECRET_KEY: ${{ secrets.CACHE_SECRET_KEY }}
     uses: ./.github/workflows/release-docker-image.yml
@@ -276,8 +270,6 @@ jobs:
     name: Release Test Suite image
     if: ${{ !inputs.only_drive && !startsWith(inputs.tag, 'npm-test:') }}
     secrets:
-      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_PLATFORM_TEST_SUITE_TOKEN }}
       CACHE_KEY_ID: ${{ secrets.CACHE_KEY_ID }}
       CACHE_SECRET_KEY: ${{ secrets.CACHE_SECRET_KEY }}
     uses: ./.github/workflows/release-docker-image.yml
@@ -291,8 +283,6 @@ jobs:
   release-dashmate-helper-image:
     name: Release Dashmate Helper image
     secrets:
-      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_DASHMATE_HELPER_TOKEN }}
       CACHE_KEY_ID: ${{ secrets.CACHE_KEY_ID }}
       CACHE_SECRET_KEY: ${{ secrets.CACHE_SECRET_KEY }}
     if: ${{ !inputs.only_drive && !startsWith(inputs.tag, 'npm-test:') }}

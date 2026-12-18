@@ -56,9 +56,15 @@ jobs:
     if: github.ref_type == 'tag' && github.ref_protected && github.ref_name == inputs.tag && github.sha == inputs.commit
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # Docker Hub sign-in uses the OIDC connection of release-docker-image.yml, so
+    # no Docker credential is stored. Docker Hub issues a token only to a job
+    # whose identity is `repo:dashpay/platform:environment:release`, spelled
+    # exactly so.
+    environment: release
     permissions:
       contents: read
       actions: read
+      id-token: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -66,10 +72,20 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24.14.1'
-      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+      - name: Check the Docker Hub connection is configured
+        env:
+          CONNECTION_ID: ${{ vars.DOCKERHUB_OIDC_CONNECTIONID }}
+        run: |
+          if [ -z "$CONNECTION_ID" ]; then
+            echo "::error::DOCKERHUB_OIDC_CONNECTIONID is not set on the release environment"
+            exit 1
+          fi
+      - name: Login to Docker Hub
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets[format('DOCKERHUB_{0}_TOKEN', fromJSON('{"dashpay/drive":"DRIVE","dashpay/rs-dapi":"RS_DAPI","dashpay/dashmate-helper":"DASHMATE_HELPER"}')[matrix.repository])] }}
+          username: dashpay
+        env:
+          DOCKERHUB_OIDC_CONNECTIONID: ${{ vars.DOCKERHUB_OIDC_CONNECTIONID }}
       - name: Attach missing approved pairs and verify registry readback
         env:
           FINALIZE_MODE: attach

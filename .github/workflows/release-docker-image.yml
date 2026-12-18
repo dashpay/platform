@@ -3,9 +3,9 @@ on:
     outputs:
       digest:
         value: ${{ jobs.publish-manifest.outputs.digest }}
+    # Docker Hub is signed in to with OIDC, so the only stored secrets are the
+    # build cache's.
     secrets:
-      DOCKERHUB_USERNAME: {required: true}
-      DOCKERHUB_TOKEN: {required: true}
       CACHE_KEY_ID: {required: true}
       CACHE_SECRET_KEY: {required: true}
     inputs:

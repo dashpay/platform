@@ -428,3 +428,20 @@ test('the command line dispatches each mode and refuses arguments it does not kn
     fs.rmSync(directory, { recursive: true });
   }
 });
+
+// Docker Hub's stored credentials are gone: every job that pushes or attaches signs
+// in with the OIDC connection, which issues a token only to the release environment.
+test('the release workflows sign in to Docker Hub with OIDC and pass no stored Docker credential', () => {
+  const workflow = (name) => fs.readFileSync(new URL(`../../workflows/${name}`, import.meta.url), 'utf8');
+  const finalize = workflow('release-finalize.yml');
+  const attachJob = finalize.split('\n  attach:\n')[1].split('\n  finalize:\n')[0];
+  assert.match(attachJob, /\n {4}environment: release\n/);
+  assert.match(attachJob, /\n {4}permissions:\n(?: {6}[a-z-]+: [a-z]+\n)* {6}id-token: write\n/);
+  assert.match(attachJob, /CONNECTION_ID: \$\{\{ vars\.DOCKERHUB_OIDC_CONNECTIONID \}\}/);
+  assert.match(attachJob, /uses: docker\/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4\.8\.0\n {8}with:\n {10}username: dashpay\n {8}env:\n {10}DOCKERHUB_OIDC_CONNECTIONID: \$\{\{ vars\.DOCKERHUB_OIDC_CONNECTIONID \}\}\n/);
+  const finalizeJob = finalize.split('\n  finalize:\n')[1];
+  assert.doesNotMatch(finalizeJob, /docker\/login-action/, 'the finalize job only reads Docker Hub');
+  for (const name of ['release.yml', 'release-docker-image.yml', 'release-finalize.yml']) {
+    assert.doesNotMatch(workflow(name), /DOCKERHUB_(?!OIDC_CONNECTIONID)[A-Z_]*/, `${name} names a stored Docker Hub secret`);
+  }
+});
