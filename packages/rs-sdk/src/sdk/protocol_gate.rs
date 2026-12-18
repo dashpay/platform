@@ -431,7 +431,7 @@ impl Sdk {
     /// ([`Self::mock_verified_protocol_version`]) as the network's, and fails with
     /// [`Error::Config`] when no test set one.
     pub async fn network_protocol_version_now(&self) -> Result<u32, Error> {
-        #[cfg(feature = "mocks")]
+        #[cfg(feature = "mock-network-version-reads")]
         if let SdkInstance::Mock {
             network_version_reads,
             ..
@@ -506,7 +506,7 @@ impl Sdk {
     /// How many times [`Self::network_protocol_version_now`] read the network's protocol
     /// version on this mock SDK and its clones, for a test that bounds the reads. A network SDK
     /// refuses it with [`Error::Config`].
-    #[cfg(feature = "mocks")]
+    #[cfg(feature = "mock-network-version-reads")]
     pub fn mock_network_version_reads(&self) -> Result<usize, Error> {
         match &self.inner {
             SdkInstance::Mock {

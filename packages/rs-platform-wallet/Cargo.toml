@@ -140,7 +140,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tokio = { workspace = true, features = ["sync", "rt", "time", "macros", "test-util", "net"] }
 # Re-enable the SDK with mocks feature for test-only mock builders;
 # the non-test build keeps the leaner default-feature SDK above.
-dash-sdk = { path = "../rs-sdk", default-features = false, features = ["dashpay-contract", "dpns-contract", "wallet", "mocks"] }
+dash-sdk = { path = "../rs-sdk", default-features = false, features = ["dashpay-contract", "dpns-contract", "wallet", "mocks", "mock-network-version-reads"] }
 # Used by `examples/shielded_sync_paloma.rs` to build the SDK against
 # a remote devnet that doesn't have Core RPC reachable — supplies
 # proof verification via a separate HTTP quorum-list service.

@@ -485,6 +485,7 @@ enum SdkInstance {
         address_list: AddressList,
         /// Reads of the network's protocol version ([`Sdk::mock_network_version_reads`]).
         /// Shared between clones.
+        #[cfg(feature = "mock-network-version-reads")]
         network_version_reads: Arc<atomic::AtomicUsize>,
     },
 }
@@ -1372,12 +1373,14 @@ impl Sdk {
             SdkInstance::Mock {
                 dapi,
                 mock,
+                #[cfg(feature = "mock-network-version-reads")]
                 network_version_reads,
                 ..
             } => SdkInstance::Mock {
                 dapi: Arc::clone(dapi),
                 mock: Arc::clone(mock),
                 address_list: addresses,
+                #[cfg(feature = "mock-network-version-reads")]
                 network_version_reads: Arc::clone(network_version_reads),
             },
         };
@@ -2077,6 +2080,7 @@ impl SdkBuilder {
                         mock:mock_sdk.clone(),
                         dapi,
                         address_list: AddressList::new(),
+                        #[cfg(feature = "mock-network-version-reads")]
                         network_version_reads: Arc::default(),
                     },
                     dump_dir: self.dump_dir.clone(),
