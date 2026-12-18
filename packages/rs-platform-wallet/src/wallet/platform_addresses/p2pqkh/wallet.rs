@@ -215,14 +215,22 @@ impl PlatformAddressWallet {
     /// # Errors
     /// The SDK's `ProtocolVersionNotActive` while they are dormant: nothing was sent
     /// (`NotSent`), and it tells a network below the version apart from an SDK pinned below
-    /// it. The SDK's error when the network's version could not be asked.
+    /// it. The SDK's error when the network's version could not be asked, refused before
+    /// dispatch: nothing was sent then either.
     pub(crate) async fn require_p2pqkh_addresses_active(
         &self,
         operation: &str,
         method: &'static str,
         feature: &'static str,
     ) -> Result<(), PlatformWalletError> {
-        if self.p2pqkh_addresses_active().await? {
+        // Every failure here comes before `operation` builds anything, so none of them may be
+        // classed as possibly sent: a query that could not reach a node is refused before
+        // dispatch too.
+        if self
+            .p2pqkh_addresses_active()
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?
+        {
             return Ok(());
         }
         self.sdk
@@ -231,9 +239,14 @@ impl PlatformAddressWallet {
                 method,
                 feature: Some(feature),
             })
-            .await?;
+            .await
+            .map_err(|error| PlatformWalletError::from(error).before_dispatch())?;
         // Not refused: the network reached the version since it was asked.
-        if self.p2pqkh_addresses_active().await? {
+        if self
+            .p2pqkh_addresses_active()
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?
+        {
             return Ok(());
         }
         Err(PlatformWalletError::AddressOperation(format!(
