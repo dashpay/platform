@@ -296,15 +296,14 @@ impl PlatformWallet {
                     None,
                 )
                 .await?;
-                // A node behind the block that used the nonces up shows a
-                // balance from before it. Asked again later.
+                // A node behind the block that used the nonces up shows a balance from before
+                // it, which tells nothing. Not an error: the engine asks again later, and stops
+                // asking when its wait for an attribution is over.
                 if metadata.height < consumed_by_height {
-                    return Err(dash_sdk::Error::StaleNode(StaleNodeError::Height {
-                        expected_height: consumed_by_height,
-                        received_height: metadata.height,
-                        tolerance_blocks: 0,
-                    })
-                    .into());
+                    tracing::debug!(identity = %top_up.identity_id, consumed_by_height,
+                        proved_at = metadata.height,
+                        "the identity's balance was proved before the block that used the nonces");
+                    return Ok(Attribution::Unknown);
                 }
                 Ok(match balance {
                     Some(balance) if balance > top_up.balance_before => Attribution::Landed {

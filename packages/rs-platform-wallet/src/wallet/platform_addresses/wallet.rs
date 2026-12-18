@@ -14,7 +14,6 @@ use key_wallet::PlatformP2PKHAddress;
 use tokio::sync::{OwnedRwLockReadGuard, RwLock};
 
 use crate::broadcaster::SpvBroadcaster;
-use crate::changeset::PlatformAddressBalanceEntry;
 use crate::error::PlatformWalletError;
 use crate::outbox::record::Gate;
 use crate::outbox::Outbox;
@@ -81,11 +80,6 @@ pub struct PlatformAddressWallet {
     ///
     /// [`PlatformWallet`]: crate::wallet::PlatformWallet
     pub(crate) outbox: Arc<Outbox>,
-    /// The `P2pkh` rows a durable reconciliation write did not get to disk, by address. Memory
-    /// already holds them, so the same proof reconciled again finds nothing changed: they are
-    /// written with the next reconciliation instead ([`Self::with_rows_owed`]), and stay here
-    /// until a write goes through. Never held across an `.await`.
-    rows_owed: Arc<SyncMutex<BTreeMap<PlatformP2PKHAddress, PlatformAddressBalanceEntry>>>,
     registration: Option<Arc<WalletGeneration>>,
 }
 
@@ -113,7 +107,6 @@ impl PlatformAddressWallet {
             p2pqkh: Arc::new(SyncRwLock::new(P2pqkhAddressBook::default())),
             p2pqkh_unstored: Arc::new(SyncMutex::new(BTreeSet::new())),
             outbox: Arc::new(Outbox::in_memory()),
-            rows_owed: Arc::new(SyncMutex::new(BTreeMap::new())),
             registration: Some(generation),
         }
     }
@@ -184,43 +177,6 @@ impl PlatformAddressWallet {
             .map(|address| Gate::PlatformAddress(*address))
             .collect();
         Ok(self.outbox.ensure_gates_free(self.wallet_id, &gates)?)
-    }
-
-    /// `recorded` with the rows a durable write still owes the disk ([`Self::rows_owed`]).
-    ///
-    /// An owed row is carried only while memory still holds exactly what it says. Once memory
-    /// moved on, whoever moved it wrote a fresher row under the same provider lock, and writing
-    /// the owed one after it would put the older state back.
-    fn with_rows_owed(
-        &self,
-        provider: &PlatformPaymentAddressProvider,
-        mut recorded: Vec<PlatformAddressBalanceEntry>,
-    ) -> Vec<PlatformAddressBalanceEntry> {
-        let mut owed = self
-            .rows_owed
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if owed.is_empty() {
-            return recorded;
-        }
-        let carried: BTreeSet<PlatformP2PKHAddress> =
-            recorded.iter().map(|entry| entry.address).collect();
-        let state = provider.per_wallet_state(&self.wallet_id);
-        owed.retain(|address, row| {
-            if carried.contains(address) {
-                return false;
-            }
-            let held = state
-                .and_then(|accounts| accounts.get(&row.account_index))
-                .and_then(|account| account.found().get(address));
-            match held {
-                Some(funds) => *funds == row.funds,
-                // A drained address is kept as no row at all.
-                None => row.funds.balance == 0 && row.funds.nonce == 0,
-            }
-        });
-        recorded.extend(owed.values().copied());
-        recorded
     }
 
     pub(crate) fn p2pqkh_unstored(&self) -> MutexGuard<'_, BTreeSet<P2pqkhAddressHash>> {
@@ -462,10 +418,9 @@ impl PlatformAddressWallet {
     /// ([`WalletPersister::store_durably`]), made under the same locks as
     /// the plain store, so a fresher state is never written before it.
     ///
-    /// The `P2pkh` rows of a write that did not reach the disk are owed
-    /// ([`Self::with_rows_owed`]): the next reconciliation, which finds
-    /// memory already current, writes them, and answers `true` only once
-    /// they are on disk.
+    /// The `P2pkh` rows the proof names are written as memory holds them,
+    /// also when the proof changes nothing in memory: an earlier write of
+    /// them may not have reached the disk.
     pub(crate) async fn reconcile_address_infos_durably(
         &self,
         address_infos: &AddressInfos,
@@ -624,7 +579,20 @@ impl PlatformAddressWallet {
             );
         }
         let p2pqkh_entries = self.with_rows_awaiting_storage(p2pqkh.entries);
-        let entries = self.with_rows_owed(provider, outcome.entries);
+        let mut entries = outcome.entries;
+        if durably {
+            // Memory may be ahead of the disk: an earlier write of these rows, by this proof or
+            // by a sync pass, may not have reached it, and then nothing is changed here. So the
+            // rows the proof names are written as memory holds them now, changed or not.
+            let carried: BTreeSet<PlatformP2PKHAddress> =
+                entries.iter().map(|entry| entry.address).collect();
+            entries.extend(
+                provider
+                    .rows_held(&self.wallet_id, address_infos, as_of_height)
+                    .into_iter()
+                    .filter(|row| !carried.contains(&row.address)),
+            );
+        }
         if entries.is_empty() && p2pqkh_entries.is_empty() {
             return Ok((crate::PlatformAddressChangeSet::default(), true));
         }
@@ -662,15 +630,6 @@ impl PlatformAddressWallet {
                 for entry in &cs.p2pqkh_addresses {
                     unstored.remove(&entry.hash);
                 }
-                if durably {
-                    let mut owed = self
-                        .rows_owed
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner);
-                    for entry in &cs.addresses {
-                        owed.remove(&entry.address);
-                    }
-                }
                 true
             }
             Err(e) => {
@@ -683,12 +642,6 @@ impl PlatformAddressWallet {
                      written again with the next write of proven states"
                 );
                 self.await_storage_of(cs.p2pqkh_addresses.iter().map(|entry| entry.hash));
-                if durably {
-                    self.rows_owed
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .extend(cs.addresses.iter().map(|entry| (entry.address, *entry)));
-                }
                 false
             }
         };

@@ -832,6 +832,13 @@ impl PlatformWallet {
         // as it can be: the selection may pick any address of the account,
         // and one a pending operation still holds is refused once the
         // top-up is recorded, before it is signed.
+        // Before any read of the network: a handle no longer current settles nothing, least of
+        // all the operations of a wallet re-created under its id.
+        if !self.core().is_current_generation().await {
+            return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
+                self.wallet_id,
+            )));
+        }
         self.settle_earlier_operations(Some(&top_up_intent_key(identity_id)), &[])
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
@@ -954,6 +961,13 @@ impl PlatformWallet {
             .iter()
             .map(|(address, _)| Gate::PlatformAddress(*address))
             .collect();
+        // Before any read of the network: a handle no longer current settles nothing, least of
+        // all the operations of a wallet re-created under its id.
+        if !self.core().is_current_generation().await {
+            return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
+                self.wallet_id,
+            )));
+        }
         self.settle_earlier_operations(Some(&top_up_intent_key(identity_id)), &gates)
             .await
             .map_err(PlatformWalletError::before_dispatch)?;

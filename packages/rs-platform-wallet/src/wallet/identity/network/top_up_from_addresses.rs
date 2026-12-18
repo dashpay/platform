@@ -339,28 +339,35 @@ impl IdentityWallet {
             .iter()
             .map(|(address, (nonce, _))| (*address, *nonce))
             .collect();
-        {
-            let wm = self.wallet_manager.read().await;
-            self.current_wallet_info(&wm).map_err(|_| self.removed())?;
-        }
-        // Recorded before the host is asked to sign: from here until the
-        // record is closed, a second top-up of this identity and any other
-        // spend from these addresses are refused, so no second transition is
-        // signed with the nonces this one takes. Dropped unsent (the signer
-        // refused, the caller went away), the reservation withdraws itself.
-        let reservation = self.outbox.reserve(
-            self.wallet_id,
-            OperationKind::IdentityTopUpFromAddresses(AddressTopUp {
-                identity_id: identity.id(),
-                balance_before,
-                submitted: submitted.clone(),
-            }),
-            top_up_intent_key(&identity.id()),
-            submitted
-                .keys()
-                .map(|address| Gate::PlatformAddress(*address))
-                .collect(),
-        )?;
+        // Recorded before the host is asked to sign: from here until the record is closed, a
+        // second top-up of this identity and any other spend from these addresses are refused,
+        // so no second transition is signed with the nonces this one takes. Dropped unsent (the
+        // signer refused, the caller went away), the reservation withdraws itself.
+        //
+        // The lifecycle gate is held across the liveness check and the insert, and released
+        // before the signer is asked: a removal purges the wallet's records under its teardown
+        // gate, and a record inserted after that purge would hold the identity and the addresses
+        // against a wallet re-created under the same id.
+        let reservation = {
+            let _lifecycle = self.generation.payment_guard().await;
+            {
+                let wm = self.wallet_manager.read().await;
+                self.current_wallet_info(&wm).map_err(|_| self.removed())?;
+            }
+            self.outbox.reserve(
+                self.wallet_id,
+                OperationKind::IdentityTopUpFromAddresses(AddressTopUp {
+                    identity_id: identity.id(),
+                    balance_before,
+                    submitted: submitted.clone(),
+                }),
+                top_up_intent_key(&identity.id()),
+                submitted
+                    .keys()
+                    .map(|address| Gate::PlatformAddress(*address))
+                    .collect(),
+            )?
+        };
         let user_fee_increase = settings
             .as_ref()
             .and_then(|settings| settings.user_fee_increase)

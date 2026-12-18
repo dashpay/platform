@@ -306,7 +306,10 @@ impl PlatformAddressSyncManager {
             wallet.ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(wallet_id)))?;
 
         let config = self.current_config();
-        wallet.platform().sync_balances(config).await
+        let synced = wallet.platform().sync_balances(config).await;
+        // As after a pass of the loop, which may not be running.
+        wallet.settle_pending_operations().await;
+        synced
     }
 }
 

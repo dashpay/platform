@@ -400,9 +400,13 @@ class IdentityCredits internal constructor(
      * - [org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed]:
      *   the top-up may have executed or may still execute. Do not submit it
      *   again; keep it pending. The wallet keeps a record of it and looks
-     *   for its outcome itself; until the outcome is known, a second top-up
+     *   for its outcome itself; while that record is open, a second top-up
      *   of this identity and any other spend from its input addresses are
-     *   refused before they are signed. A nonce refusal from Platform is
+     *   refused before they are signed. The record is closed when the
+     *   outcome is proved, or after 24 hours with the outcome unknown when
+     *   the input nonces are used up and nothing shows by what, so check the
+     *   identity's balance before paying again. The record lasts only as
+     *   long as the wallet manager. A nonce refusal from Platform is
      *   reported this way too: this call never returns
      *   `ErrorAddressNonceMismatch` (native code 21).
      * - [org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.NotFound]:

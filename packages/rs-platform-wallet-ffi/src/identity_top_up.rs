@@ -118,12 +118,15 @@ fn catch_address_top_up_panic(
 /// address-nonce refusal is 20 too, and this export never returns
 /// `ErrorAddressNonceMismatch` (21). The host must not submit it again and
 /// keeps it pending. The wallet keeps a record of it and looks for its
-/// outcome itself. Until the outcome is known, a second top-up of this
+/// outcome itself. While that record is open, a second top-up of this
 /// identity and any other spend from its input addresses are refused before
 /// they are signed (`ErrorUnknown`, classed as not sent, with the pending
-/// operation in the message), so a top-up submitted again is not a second
-/// payment. The record outlives the process only when the manager was given
-/// a pending operation store that keeps it.
+/// operation in the message). The record is closed when the outcome is
+/// proved, with one exception: when the input nonces are used up and nothing
+/// shows after 24 hours whether this top-up used them, it is closed with the
+/// outcome unknown and the hold ends. So check the identity's balance before
+/// paying again. The record lasts only as long as the manager unless the
+/// manager was given a pending operation store that keeps it.
 ///
 /// # Safety
 /// - `wallet_handle` must come from the platform-wallet handle registry.

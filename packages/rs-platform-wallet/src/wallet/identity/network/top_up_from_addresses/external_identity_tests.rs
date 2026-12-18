@@ -1512,15 +1512,6 @@ async fn should_write_the_spent_address_again_after_a_durable_write_that_failed(
     );
 
     assert_spent_address_reconciled(&wallet, &persister, spent).await;
-    // Nothing is owed any more: a third pass has nothing to write.
-    persister.clear_stored();
-    assert!(
-        wallet
-            .platform()
-            .reconcile_address_infos_durably(&proved, PROOF_HEIGHT, "test")
-            .await
-    );
-    assert!(persister.stored_changesets().is_empty());
 }
 
 /// The signed nonces are used up and the node tells nothing by the hash:
@@ -1623,14 +1614,15 @@ async fn should_close_as_unattributed_once_the_wait_for_an_attribution_is_over()
     assert!(!fixture.address_is_held());
 }
 
-/// A balance read from a node behind the block that used the nonces up
-/// decides nothing: the record stays dispatched and is asked about again.
+/// A balance read from a node behind the block that used the nonces up decides nothing, risen
+/// or not: the second top-up is refused as in progress, and the record stays dispatched and is
+/// asked about again.
 #[tokio::test(flavor = "multi_thread")]
 async fn should_not_decide_from_a_balance_older_than_the_block_that_used_the_nonces() {
     let mut fixture = Fixture::new(true).await;
     let record = fixture.unconfirmed_top_up().await;
     // The mock proves at height 0.
-    fixture.expect_balance_on_platform(BALANCE).await;
+    fixture.expect_balance_on_platform(BALANCE + AMOUNT).await;
 
     let refused = fixture
         .settle_before_a_second_top_up(&ScriptedReads::inputs(
@@ -1642,10 +1634,8 @@ async fn should_not_decide_from_a_balance_older_than_the_block_that_used_the_non
         .expect_err("undecided");
 
     assert!(
-        matches!(
-            refused,
-            PlatformWalletError::Sdk(dash_sdk::Error::StaleNode(_))
-        ),
+        matches!(&refused, PlatformWalletError::PendingOperationInProgress { operation }
+            if *operation == record.id.to_string()),
         "{refused:?}"
     );
     assert_eq!(fixture.stored(record.id).state, OperationState::Dispatched);
