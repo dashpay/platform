@@ -5,23 +5,28 @@
 //! every address the transfer touches is counted as a new row, and the processing as its worst
 //! case. That is more than the fee then charged, and more than `estimate_min_fee`, which
 //! validation holds a transition to. The wallet cannot run Drive's estimate, so the figures
-//! below follow it; `admission_reserve_tests` runs both and fails when they part.
+//! below follow it; the `platform-wallet-admission-tests` crate runs both and fails when they
+//! part.
 
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
 use dpp::state_transition::address_funds_transfer_transition::AddressFundsTransferTransition;
 use dpp::version::PlatformVersion;
 
+#[cfg(any(test, feature = "test-utils"))]
+use super::archive_reserve::archive_fee_of_size;
+
 /// The bytes Drive's estimate counts for the row of an address with a 20-byte hash.
 const ESTIMATED_ROW_BYTES: u64 = 225;
-/// The same for a `P2pqkh` address, whose hash is 32 bytes.
-const ESTIMATED_P2PQKH_ROW_BYTES: u64 = 249;
+/// The same for a `P2pqkh` or `P2pqsh` address, whose hash is 32 bytes.
+const ESTIMATED_POST_QUANTUM_ROW_BYTES: u64 = 249;
 
 /// Bounds on the processing part of Drive's estimate, from above. What they leave beyond it
 /// stays on the paying row: it is not charged.
 const PROCESSING: Credits = 3_500_000;
 const PROCESSING_PER_INPUT: Credits = 200_000;
-const PROCESSING_PER_P2PQKH_INPUT: Credits = 400_000;
+/// For a `P2pqkh` input of the key type that costs most to verify, `ML_DSA_65_ECDSA_P384`.
+const PROCESSING_PER_P2PQKH_INPUT: Credits = 800_000;
 const PROCESSING_PER_OUTPUT: Credits = 200_000;
 
 /// The storage part of Drive's estimate for a transfer touching `addresses`, its inputs and its
@@ -35,10 +40,11 @@ pub(crate) fn transfer_storage_estimate<'a>(
         .storage
         .storage_disk_usage_credit_per_byte;
     let bytes = addresses.into_iter().fold(0u64, |bytes, address| {
-        bytes.saturating_add(if address.is_p2pqkh() {
-            ESTIMATED_P2PQKH_ROW_BYTES
-        } else {
-            ESTIMATED_ROW_BYTES
+        bytes.saturating_add(match address {
+            PlatformAddress::P2pkh(_) | PlatformAddress::P2sh(_) => ESTIMATED_ROW_BYTES,
+            PlatformAddress::P2pqkh(_) | PlatformAddress::P2pqsh(_) => {
+                ESTIMATED_POST_QUANTUM_ROW_BYTES
+            }
         })
     });
     bytes.saturating_mul(per_byte)
@@ -76,5 +82,16 @@ pub(crate) fn transfer_admission_reserve<'a>(
         ))
 }
 
-#[cfg(test)]
-mod admission_reserve_tests;
+/// All a transfer of `transfer_bytes` bytes from `inputs` to `outputs` has to leave where its fee
+/// is taken, the archive fee included: what automatic input selection keeps. For the tests that
+/// hold it to Drive's check.
+#[cfg(any(test, feature = "test-utils"))]
+pub fn transfer_fee_reserve<'a>(
+    inputs: impl IntoIterator<Item = &'a PlatformAddress>,
+    outputs: impl IntoIterator<Item = &'a PlatformAddress>,
+    transfer_bytes: u64,
+    platform_version: &PlatformVersion,
+) -> Credits {
+    transfer_admission_reserve(inputs, outputs, platform_version)
+        .saturating_add(archive_fee_of_size(transfer_bytes, platform_version))
+}

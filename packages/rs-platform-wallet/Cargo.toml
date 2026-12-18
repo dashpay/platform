@@ -103,9 +103,6 @@ name = "shielded_chunk_timing_bench"
 required-features = ["shielded"]
 
 [dev-dependencies]
-# Drive's own fee check, which `admission_reserve_tests` holds the wallet's transfer reserve
-# against.
-drive-abci = { path = "../rs-drive-abci", features = ["mocks"] }
 platform-version = { path = "../rs-platform-version", features = ["mock-versions"] }
 # Builds address strings with a legacy Bech32 checksum, which the profile
 # payment address parser must refuse.
