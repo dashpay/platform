@@ -56,8 +56,10 @@ async fn should_refuse_an_unshield_to_an_address_type_its_version_lacks_before_s
     )
     .await
     .unwrap_err();
-    assert_matches!(&error, PlatformWalletError::ShieldedBuildError(message)
-            if message.contains("protocol version 15 does not have"));
+    assert_matches!(&error, PlatformWalletError::RefusedBeforeDispatch { source }
+            if matches!(&**source, PlatformWalletError::ShieldedBuildError(message)
+                if message.contains("protocol version 15 does not have")));
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     assert_eq!(unspent(&store).await, 0);
 }
 

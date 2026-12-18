@@ -2986,12 +2986,14 @@ struct AssetLockStorageDetailView: View {
     }
 
     /// Render the recipient address-type byte as a human label.
-    /// 0 = P2PKH (the only shape the wallet generates today),
-    /// 1 = P2SH (reserved). Defensive for future-shape support.
+    /// 0 = P2PKH and 2 = P2PQKH are the kinds a funding from Core
+    /// credits; 1 = P2SH and 3 = P2PQSH are named for completeness.
     private func addressTypeLabel(_ raw: UInt8?) -> String {
         switch raw {
         case 0: return "P2PKH"
         case 1: return "P2SH"
+        case 2: return "P2PQKH"
+        case 3: return "P2PQSH"
         case .some(let v): return "Unknown(\(v))"
         case .none: return "—"
         }
@@ -3010,131 +3012,11 @@ struct AssetLockStorageDetailView: View {
         hash: Data,
         addressType: UInt8?
     ) -> String? {
-        guard hash.count == 20 else { return nil }
-        // Bech32m type byte: 0xb0 for P2PKH, 0x80 for P2SH (per
-        // DIP-0018). Note these differ from the storage discriminant
-        // (0 / 1) — same conversion the Rust side does in
-        // `PlatformAddress::to_bech32m_string` /
-        // `from_bech32m_string`.
-        let typeByte: UInt8
-        switch addressType {
-        case 0: typeByte = 0xb0
-        case 1: typeByte = 0x80
-        default: return nil
-        }
-        var payload5: [UInt8] = []
-        let payload8: [UInt8] = [typeByte] + Array(hash)
-        // Convert 8-bit → 5-bit groups. Bech32m payloads carry
-        // 5-bit "data" symbols.
-        guard convertBits(payload8, fromBits: 8, toBits: 5, pad: true, out: &payload5) else {
-            return nil
-        }
-        let hrp = networkHRP()
-        return bech32mEncode(hrp: hrp, data: payload5)
+        guard let addressType else { return nil }
+        return PlatformRecipientInput.displayAddress(
+            type: addressType, hash: hash, network: owningWallets.first?.network ?? .testnet
+        )
     }
-
-    /// Determine the network HRP for the wallet that owns this
-    /// asset lock. Reads from the matching `PersistentWallet`'s
-    /// `network` field per DIP-0018 (`dash` on mainnet, `tdash`
-    /// everywhere else). Falls back to testnet only when the
-    /// owning wallet row can't be resolved (deleted wallet, legacy
-    /// row without the relationship populated) — that case is
-    /// already non-functional so the fallback string is
-    /// inconsequential.
-    private func networkHRP() -> String {
-        guard let wallet = owningWallets.first, let network = wallet.network else {
-            return "tdash"
-        }
-        switch network {
-        case .mainnet: return "dash"
-        default: return "tdash"
-        }
-    }
-}
-
-// MARK: - Bech32m helpers
-
-/// Standard bech32 / bech32m bit-conversion. Inputs are unsigned
-/// integers in `fromBits`-bit groups; outputs are unsigned
-/// integers in `toBits`-bit groups. Returns false on overflow
-/// (which never happens for the 8→5 case we use here).
-private func convertBits(
-    _ data: [UInt8],
-    fromBits: Int,
-    toBits: Int,
-    pad: Bool,
-    out: inout [UInt8]
-) -> Bool {
-    var acc: UInt32 = 0
-    var bits: UInt32 = 0
-    let maxv: UInt32 = (1 << toBits) - 1
-    for value in data {
-        let v = UInt32(value)
-        if (v >> fromBits) != 0 { return false }
-        acc = (acc << fromBits) | v
-        bits += UInt32(fromBits)
-        while bits >= toBits {
-            bits -= UInt32(toBits)
-            out.append(UInt8((acc >> bits) & maxv))
-        }
-    }
-    if pad {
-        if bits > 0 {
-            out.append(UInt8((acc << (UInt32(toBits) - bits)) & maxv))
-        }
-    } else if bits >= fromBits || (acc << (UInt32(toBits) - bits)) & maxv != 0 {
-        return false
-    }
-    return true
-}
-
-/// Encode a bech32m string (BIP-350). The checksum constant is the
-/// BIP-350 0x2bc830a3 vs bech32's 1; everything else matches.
-private func bech32mEncode(hrp: String, data: [UInt8]) -> String {
-    let charset = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
-    var combined = data
-    combined.append(contentsOf: bech32mCreateChecksum(hrp: hrp, data: data))
-    let charsetArr = Array(charset)
-    var result = hrp + "1"
-    for v in combined {
-        result.append(charsetArr[Int(v)])
-    }
-    return result
-}
-
-private func bech32mCreateChecksum(hrp: String, data: [UInt8]) -> [UInt8] {
-    var values: [UInt8] = bech32mHRPExpand(hrp)
-    values.append(contentsOf: data)
-    values.append(contentsOf: [0, 0, 0, 0, 0, 0])
-    let mod = bech32mPolymod(values) ^ 0x2bc830a3
-    var out: [UInt8] = []
-    for i in 0..<6 {
-        out.append(UInt8((mod >> (5 * (5 - i))) & 31))
-    }
-    return out
-}
-
-private func bech32mHRPExpand(_ hrp: String) -> [UInt8] {
-    var ret: [UInt8] = []
-    for c in hrp.utf8 { ret.append(UInt8(c >> 5)) }
-    ret.append(0)
-    for c in hrp.utf8 { ret.append(UInt8(c & 31)) }
-    return ret
-}
-
-private func bech32mPolymod(_ values: [UInt8]) -> UInt32 {
-    let gen: [UInt32] = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3]
-    var chk: UInt32 = 1
-    for v in values {
-        let top = chk >> 25
-        chk = ((chk & 0x1ffffff) << 5) ^ UInt32(v)
-        for i in 0..<5 {
-            if (top >> i) & 1 != 0 {
-                chk ^= gen[i]
-            }
-        }
-    }
-    return chk
 }
 
 private extension AssetLockStorageDetailView {

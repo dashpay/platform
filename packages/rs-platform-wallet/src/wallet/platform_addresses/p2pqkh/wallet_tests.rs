@@ -612,6 +612,9 @@ async fn should_not_send_a_spend_of_a_wallet_removed_while_the_host_signs() {
         (0, true, true),
     ] {
         let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+        // A transfer asks which version the network runs before it pays to an address.
+        sdk.mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+            .expect("a mock SDK takes a verified version");
         let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
         let manager = Arc::new(PlatformWalletManager::new(
             sdk,
@@ -1404,9 +1407,17 @@ async fn should_offer_no_p2pqkh_receive_address_until_the_network_has_the_addres
         .p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
         .await
         .expect_err("no address is offered");
+    // Told apart from a wallet that holds no unused address (`AddressNotFound`), which
+    // deriving more lifts: this one lifts when the network reaches the version.
     assert!(
-        matches!(&refusal, PlatformWalletError::AddressOperation(message)
-            if message.contains(&format!("protocol version {since}"))),
+        matches!(
+            &refusal,
+            PlatformWalletError::Sdk(dash_sdk::Error::ProtocolVersionNotActive {
+                required,
+                pinned: false,
+                ..
+            }) if *required == since
+        ),
         "{refusal:?}"
     );
 
@@ -1442,7 +1453,10 @@ async fn should_look_up_no_p2pqkh_address_until_the_network_has_the_address_type
         .await
         .expect_err("no address is looked up");
     assert!(
-        matches!(refusal, PlatformWalletError::AddressOperation(_)),
+        matches!(
+            refusal,
+            PlatformWalletError::Sdk(dash_sdk::Error::ProtocolVersionNotActive { .. })
+        ),
         "{refusal:?}"
     );
     assert!(platform.p2pqkh_addresses_awaiting_storage().is_empty());
@@ -1480,7 +1494,9 @@ async fn should_tell_a_removed_wallet_it_is_gone_before_asking_whether_the_netwo
     assert!(matches!(
         kept.p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
             .await,
-        Err(PlatformWalletError::AddressOperation(_))
+        Err(PlatformWalletError::Sdk(
+            dash_sdk::Error::ProtocolVersionNotActive { .. }
+        ))
     ));
 
     manager
