@@ -702,6 +702,13 @@ pub async fn shield_to<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: Orchar
     .await
     .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
 
+    // The fee the activity row shows: only the signed transition fixes the bytes Platform
+    // charges the archive fee for, which the witnesses of `P2pqkh` inputs make most of.
+    let recorded_fee = state_transition
+        .serialize_to_bytes()
+        .and_then(|bytes| with_archive(fee, bytes.len(), sdk.version()))
+        .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
+
     trace!("Shield credits: state transition built, broadcasting...");
     let network = sdk.network;
 
@@ -715,7 +722,7 @@ pub async fn shield_to<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: Orchar
             kind,
             direction,
             amount,
-            fee: Some(fee),
+            fee: Some(recorded_fee),
             counterparty: external_counterparty,
             memo: non_zero_memo(&memo),
             actions: shielded_actions(&state_transition),
