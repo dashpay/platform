@@ -1669,7 +1669,7 @@ impl NetworkShieldedCoordinator {
         };
         // The scan committed: record this pass's sightings before any step
         // that can end the pass ahead of activity derivation.
-        let first_seen = self.record_sightings(&notes, &scanned_before, |id| epoch.state_kept(id));
+        let first_seen = self.record_sightings(&notes, &scanned_before, &epoch);
         let cancelled = cancel.is_cancelled();
         let newly_spent_per_sub = notes.per_subwallet_newly_spent.clone();
 
@@ -2334,6 +2334,12 @@ impl NetworkShieldedCoordinator {
             .collect()
     }
 
+    /// The store generations as of now, as a pass takes them.
+    #[cfg(test)]
+    pub(super) fn watch_store_epoch(&self) -> EpochWatch<'_> {
+        self.store_epoch.watch()
+    }
+
     /// Drop the sightings of the subwallets `purged` selects: they belong to
     /// the store state a Clear, an unregister or a dropped or re-keyed
     /// account just removed. Called after the purge's epoch bump.
@@ -2352,21 +2358,20 @@ impl NetworkShieldedCoordinator {
     /// seen now. One without is on its first scan, which stays undated
     /// (even an interrupted and resumed one: a cut-short pass records no
     /// evidence), so its earlier sightings go. So do those of a subwallet
-    /// whose store state a purge removed since the pass began
-    /// (`state_kept` false): checked under the sightings lock, so a purge
+    /// whose store state a purge removed since `epoch` was taken: checked under the sightings lock, so a purge
     /// that forgets them after its epoch bump cannot have them put back.
     pub(super) fn record_sightings(
         &self,
         notes: &super::sync::MultiSyncNotesResult,
         scanned_before: &BTreeSet<SubwalletId>,
-        state_kept: impl Fn(&SubwalletId) -> bool,
+        epoch: &EpochWatch<'_>,
     ) -> BTreeMap<SubwalletId, Vec<FirstSeen>> {
         let mut sightings = self
             .undated_sightings
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for (id, &from) in &notes.start_watermarks {
-            if !scanned_before.contains(id) || !state_kept(id) {
+            if !scanned_before.contains(id) || !epoch.state_kept(id) {
                 sightings.remove(id);
                 continue;
             }
