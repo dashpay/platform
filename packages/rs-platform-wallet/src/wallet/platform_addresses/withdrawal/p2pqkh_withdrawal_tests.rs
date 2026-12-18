@@ -474,9 +474,13 @@ async fn should_refuse_a_named_p2pqkh_input_where_the_type_does_not_exist() {
             )
             .await
             .unwrap_err();
-        std::assert_matches!(&error, PlatformWalletError::AddressOperation(message)
-                if message.contains("P2PQKH addresses exist from protocol version"),
-            "{error}");
+        std::assert_matches!(
+            &error,
+            PlatformWalletError::Sdk(dash_sdk::Error::ProtocolVersionNotActive { required, .. })
+                if *required == POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION,
+            "{error}"
+        );
+        assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
     }
 }
 
