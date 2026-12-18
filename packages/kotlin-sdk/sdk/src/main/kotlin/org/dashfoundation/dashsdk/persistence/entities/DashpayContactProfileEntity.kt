@@ -68,11 +68,11 @@ data class DashpayContactProfileEntity(
     /** 8-byte perceptual hash. */
     val avatarFingerprint: ByteArray? = null,
     /**
-     * Wall-clock ms of the last fetch attempt on the Rust side
-     * (`ContactProfileEntry.checked_at_ms`) — drives the self-heal
-     * backoff. Round-tripped verbatim so the restored cache keeps the
-     * same re-query schedule it had before relaunch. Swift `UInt64` →
-     * [Long].
+     * Wall-clock ms of the last check on the Rust side
+     * (`ContactProfileEntry.checked_at_ms`). Restored into Rust, where the
+     * sweep skips the contact until a refresh window has passed since it.
+     * A change of it alone does not trigger a store, but a later snapshot
+     * carries it. Round-tripped verbatim. Swift `UInt64` → [Long].
      */
     val checkedAtMs: Long,
     /**

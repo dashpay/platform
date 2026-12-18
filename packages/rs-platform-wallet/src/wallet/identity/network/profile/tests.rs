@@ -728,9 +728,6 @@ async fn should_keep_a_contact_profile_over_an_older_proof() {
     );
 }
 
-/// Full-replace + persist-on-change: a new id changes; the same profile
-/// again does not (only the timestamp bumps); a different profile and a
-/// present→absent transition both change. Removed fields disappear.
 #[test]
 fn apply_fetched_profile_full_replace_and_change_detection() {
     let mut cache: BTreeMap<Identifier, ContactProfileEntry> = BTreeMap::new();
