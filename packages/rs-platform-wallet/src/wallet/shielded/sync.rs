@@ -126,7 +126,7 @@ pub struct MultiSyncNotesResult {
     pub covered_height: Option<u64>,
     /// Each subwallet's watermark when this pass started: the notes it
     /// found at or past that position are new since the last completed
-    /// pass. `0` = the subwallet's first scan.
+    /// pass.
     pub start_watermarks: BTreeMap<SubwalletId, u64>,
     /// When the pass committed the notes it found (ms since the Unix
     /// epoch): the moment a sync saw them.

@@ -2453,7 +2453,7 @@ impl NetworkShieldedCoordinator {
         first_seen: Vec<FirstSeen>,
         changeset: &mut crate::changeset::ShieldedChangeSet,
     ) -> Result<SubwalletDerivation, crate::error::PlatformWalletError> {
-        use super::activity::{derive_activity_from_scan_data, ScanDeriveInput};
+        use super::activity::{derive_activity_with_sightings, ScanDeriveInput};
 
         let mut raced = false;
         let mut unsaved = false;
@@ -2511,7 +2511,6 @@ impl NetworkShieldedCoordinator {
                     notes,
                     outgoing,
                     own_addresses,
-                    first_seen,
                 },
                 existing_cmxs,
                 store.pending_redrives(*id).map_err(|e| {
@@ -2520,7 +2519,7 @@ impl NetworkShieldedCoordinator {
             )
         };
 
-        let derived = derive_activity_from_scan_data(&input, &existing_cmxs);
+        let derived = derive_activity_with_sightings(&input, &existing_cmxs, &first_seen);
         let observed_cmxs: HashSet<[u8; 32]> = input
             .notes
             .iter()

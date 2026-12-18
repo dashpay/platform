@@ -61,7 +61,6 @@ fn live_entry_then_scan_of_same_cluster_yields_one_entry() {
         notes: vec![],
         outgoing: vec![outgoing(7, addr(0xEE), 100, 500, vec![])],
         own_addresses: vec![addr(0x01)],
-        first_seen: Vec::new(),
     };
     let derived = derive_activity_from_scan_data(&input, &existing);
     assert!(derived.new_entries.is_empty());
@@ -91,7 +90,6 @@ fn same_block_merge_of_two_live_ops_confirms_both_without_new_entries() {
         ],
         outgoing: vec![],
         own_addresses: vec![addr(0x01)],
-        first_seen: Vec::new(),
     };
     let derived = derive_activity_from_scan_data(&input, &existing);
     assert!(derived.new_entries.is_empty());
@@ -106,7 +104,6 @@ fn classifies_received_when_only_own_notes() {
         notes: vec![own_note(0x10, 0x20, 50, 1_000, false)],
         outgoing: vec![],
         own_addresses: vec![addr(0x01)],
-        first_seen: Vec::new(),
     };
     let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
     assert_eq!(d.len(), 1);
@@ -130,7 +127,6 @@ fn classifies_sent_when_outgoing_to_external_address() {
         notes: vec![],
         outgoing: vec![outgoing(0x30, addr(0xEE), 200, 750, memo.clone())],
         own_addresses: vec![addr(0x01)],
-        first_seen: Vec::new(),
     };
     let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
     assert_eq!(d.len(), 1);
@@ -150,7 +146,6 @@ fn sent_with_own_change_in_same_cluster_excludes_change_from_amount() {
         notes: vec![own_note(0x40, 0x41, 300, 9_999, false)], // change
         outgoing: vec![outgoing(0x42, addr(0xEE), 300, 600, vec![])], // payment
         own_addresses: vec![addr(0x01)],
-        first_seen: Vec::new(),
     };
     let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
     assert_eq!(d.len(), 1);
@@ -166,7 +161,6 @@ fn self_change_only_cluster_is_shielded_spend() {
         notes: vec![spent_elsewhere],
         outgoing: vec![outgoing(0x50, own.clone(), 400, 0, vec![])],
         own_addresses: vec![own],
-        first_seen: Vec::new(),
     };
     let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
     let e = d
@@ -183,7 +177,6 @@ fn zero_memo_is_not_attached() {
         notes: vec![],
         outgoing: vec![outgoing(0x60, addr(0xEE), 100, 500, vec![0u8; 36])],
         own_addresses: vec![addr(0x01)],
-        first_seen: Vec::new(),
     };
     let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
     assert_eq!(d.len(), 1);
@@ -203,7 +196,6 @@ fn backfill_over_existing_notes_produces_one_entry_per_cluster() {
         notes: vec![own_note(0x70, 0x71, 10, 2_000, false)],
         outgoing: vec![outgoing(0x72, addr(0xEE), 20, 800, vec![])],
         own_addresses: vec![addr(0x01)],
-        first_seen: Vec::new(),
     };
     let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
     assert_eq!(d.len(), 2);
@@ -227,7 +219,6 @@ fn backfill_skips_clusters_already_recorded() {
         notes: vec![own_note(0x70, 0x71, 10, 2_000, false)],
         outgoing: vec![outgoing(0x72, addr(0xEE), 20, 800, vec![])],
         own_addresses: vec![addr(0x01)],
-        first_seen: Vec::new(),
     };
     let live_id = compute_activity_id(&[[0x70u8; 32]]);
     let mut existing = BTreeMap::new();
@@ -306,7 +297,6 @@ fn scan_derivation_is_deterministic_across_devices() {
         notes: vec![own_note(0x70, 0x71, 10, 2_000, false)],
         outgoing: vec![outgoing(0x72, addr(0xEE), 20, 800, vec![])],
         own_addresses: vec![addr(0x01)],
-        first_seen: Vec::new(),
     };
     let device_a = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
     let device_b = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
@@ -443,7 +433,6 @@ fn rho_linked_change_classifies_as_spend_with_exact_amount() {
         notes: vec![spent, change],
         outgoing: vec![outgoing(2, own.clone(), 113, 39_787_148_800, vec![0u8; 36])],
         own_addresses: vec![own],
-        first_seen: Vec::new(),
     };
     let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
     let spend = d
@@ -468,7 +457,6 @@ fn rho_linked_external_send_recovers_exact_fee() {
             outgoing(2, own.clone(), 20, 39_900_000_000, vec![0u8; 36]),
         ],
         own_addresses: vec![own],
-        first_seen: Vec::new(),
     };
     let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
     let sent = d
@@ -494,7 +482,6 @@ fn unlinked_self_pay_is_self_transfer_when_wallet_has_spends() {
         notes: vec![spent_elsewhere, note],
         outgoing: vec![outgoing(1, own.clone(), 30, 1_000_000, vec![0u8; 36])],
         own_addresses: vec![own],
-        first_seen: Vec::new(),
     };
     let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
     let e = d
@@ -513,7 +500,6 @@ fn self_pay_in_never_spent_wallet_is_received() {
         notes: vec![note],
         outgoing: vec![outgoing(1, own.clone(), 30, 1_000_000, vec![0u8; 36])],
         own_addresses: vec![own],
-        first_seen: Vec::new(),
     };
     let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
     assert_eq!(d.len(), 1);
@@ -530,7 +516,6 @@ fn third_party_receive_stays_received() {
         notes: vec![note],
         outgoing: vec![],
         own_addresses: vec![own],
-        first_seen: Vec::new(),
     };
     let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
     assert_eq!(d.len(), 1);
@@ -563,9 +548,8 @@ fn should_give_each_receive_seen_after_a_completed_scan_its_own_dated_row() {
         notes: vec![note_at(0x10, 5, 900, 200), note_at(0x11, 6, 900, 300)],
         outgoing: vec![],
         own_addresses: vec![addr(0x01)],
-        first_seen: seen_from(5),
     };
-    let mut d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
+    let mut d = derive_activity_with_sightings(&input, &BTreeMap::new(), &seen_from(5)).new_entries;
     d.sort_by_key(|e| e.amount);
     assert_eq!(d.len(), 2, "one row per payment, not one per batch");
     for (entry, (cmx, position, value)) in d.iter().zip([(0x10, 5, 200), (0x11, 6, 300)]) {
@@ -587,9 +571,8 @@ fn should_keep_notes_below_the_watermark_undated_and_batched() {
         notes: vec![note_at(0x10, 3, 800, 200), note_at(0x11, 4, 800, 300)],
         outgoing: vec![],
         own_addresses: vec![addr(0x01)],
-        first_seen: seen_from(5),
     };
-    let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
+    let d = derive_activity_with_sightings(&input, &BTreeMap::new(), &seen_from(5)).new_entries;
     assert_eq!(d.len(), 1);
     assert_eq!(d[0].amount, 500);
     assert_eq!(d[0].created_at_ms, 0);
@@ -603,9 +586,8 @@ fn should_date_an_own_send_from_another_device_seen_live_as_one_row() {
         notes: vec![note_at(0x40, 7, 900, 9_999)],
         outgoing: vec![outgoing(0x42, addr(0xEE), 900, 600, vec![])],
         own_addresses: vec![addr(0x01)],
-        first_seen: seen_from(5),
     };
-    let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
+    let d = derive_activity_with_sightings(&input, &BTreeMap::new(), &seen_from(5)).new_entries;
     assert_eq!(d.len(), 1);
     assert_eq!(d[0].kind, ShieldedActivityKind::Sent);
     assert_eq!(d[0].amount, 600);
@@ -620,9 +602,8 @@ fn should_keep_an_outgoing_only_cluster_undated() {
         notes: vec![],
         outgoing: vec![outgoing(0x30, addr(0xEE), 900, 750, vec![])],
         own_addresses: vec![addr(0x01)],
-        first_seen: seen_from(5),
     };
-    let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
+    let d = derive_activity_with_sightings(&input, &BTreeMap::new(), &seen_from(5)).new_entries;
     assert_eq!(d.len(), 1);
     assert_eq!(d[0].created_at_ms, 0);
 }
@@ -640,9 +621,8 @@ fn should_not_add_rows_for_receives_already_given_their_own() {
         notes,
         outgoing: vec![],
         own_addresses: vec![addr(0x01)],
-        first_seen: seen_from(7),
     };
-    let d = derive_activity_from_scan_data(&input, &existing);
+    let d = derive_activity_with_sightings(&input, &existing, &seen_from(7));
     assert!(d.new_entries.is_empty());
     assert_eq!(d.confirmations.len(), 2);
 }
@@ -656,7 +636,11 @@ fn should_date_each_note_by_the_pass_that_first_saw_it() {
         notes: vec![note_at(0x10, 5, 900, 200), note_at(0x11, 7, 900, 300)],
         outgoing: vec![],
         own_addresses: vec![addr(0x01)],
-        first_seen: vec![
+    };
+    let mut d = derive_activity_with_sightings(
+        &input,
+        &BTreeMap::new(),
+        &vec![
             FirstSeen {
                 from_position: 5,
                 at_ms: SEEN_AT,
@@ -666,8 +650,8 @@ fn should_date_each_note_by_the_pass_that_first_saw_it() {
                 at_ms: SEEN_AT + 60_000,
             },
         ],
-    };
-    let mut d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
+    )
+    .new_entries;
     d.sort_by_key(|e| e.amount);
     assert_eq!(d.len(), 2);
     assert_eq!(d[0].created_at_ms, SEEN_AT);
@@ -687,9 +671,8 @@ fn should_give_a_receive_in_the_batch_of_an_own_send_its_own_dated_row() {
         notes: vec![change, note_at(0x41, 8, 900, 250)],
         outgoing: vec![paid],
         own_addresses: vec![addr(0x01)],
-        first_seen: seen_from(5),
     };
-    let d = derive_activity_from_scan_data(&input, &existing);
+    let d = derive_activity_with_sightings(&input, &existing, &seen_from(5));
     assert_eq!(d.confirmations, vec![(send_id, 900)]);
     assert_eq!(d.new_entries.len(), 1);
     let row = &d.new_entries[0];
@@ -710,9 +693,8 @@ fn should_not_split_an_owned_batch_whose_rest_could_be_change() {
         notes: vec![owned, note_at(0x41, 8, 900, 250)],
         outgoing: vec![outgoing(0x42, addr(0xEE), 900, 600, vec![])],
         own_addresses: vec![addr(0x01)],
-        first_seen: seen_from(5),
     };
-    let d = derive_activity_from_scan_data(&input, &existing);
+    let d = derive_activity_with_sightings(&input, &existing, &seen_from(5));
     assert!(d.new_entries.is_empty());
     assert_eq!(d.confirmations.len(), 1);
 }
@@ -726,7 +708,6 @@ fn should_not_split_an_owned_batch_before_the_first_completed_scan() {
         notes: vec![owned, note_at(0x41, 8, 900, 250)],
         outgoing: vec![],
         own_addresses: vec![addr(0x01)],
-        first_seen: Vec::new(),
     };
     let d = derive_activity_from_scan_data(&input, &existing);
     assert!(d.new_entries.is_empty());

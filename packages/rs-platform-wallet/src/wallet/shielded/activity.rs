@@ -261,20 +261,15 @@ pub struct ScanDeriveInput {
     /// The wallet's own Orchard addresses (43-byte raw bytes), used to
     /// tell "sent to someone else" from "sent to self / change".
     pub own_addresses: Vec<Vec<u8>>,
-    /// The sightings of the passes that resumed a completed scan and whose
-    /// notes have no derived rows yet, ascending by `from_position`. Empty
-    /// on the subwallet's first scan (a restore, a new account), whose
-    /// history stays undated.
-    pub first_seen: Vec<FirstSeen>,
 }
 
 /// The notes a sync pass found that an earlier completed pass had not:
 /// every note at a tree position at or after `from_position`, the
-/// subwallet's watermark when the pass started. A cut-short pass never
-/// advances the watermark, so a watermark above zero always comes from a
-/// completed scan, and these notes landed on chain after it.
+/// subwallet's watermark when the pass started. The coordinator records one
+/// only for a subwallet that had completed a scan when the pass started, so
+/// these notes landed on chain after it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FirstSeen {
+pub(crate) struct FirstSeen {
     /// The subwallet's watermark when the pass started.
     pub from_position: u64,
     /// When the pass committed the notes it found (ms since the Unix
@@ -431,9 +426,9 @@ fn cluster_events(input: &ScanDeriveInput) -> BTreeMap<u64, HeightCluster> {
 /// overlap catches both and forgoes synthesizing a spurious aggregate row. The conservative trade:
 /// a same-block mix of an owned-op and an unrelated receive forgoes the receive's own row (it folds
 /// into the confirmation for the owned op) — acceptable to avoid both clobber and aggregates.
-/// Except in a cluster seen after a completed scan (`first_seen`): there the notes no row owns get
-/// their own dated rows, as long as nothing else in the cluster is unowned (an outgoing note, the
-/// change of our own spend) that would make them indistinguishable from change.
+///
+/// Every entry it derives is undated; [`derive_activity_with_sightings`] is the coordinator's
+/// variant that dates what a sync found after a completed scan.
 ///
 /// [`Sent`]: ShieldedActivityKind::Sent
 /// [`Received`]: ShieldedActivityKind::Received
@@ -442,10 +437,25 @@ pub fn derive_activity_from_scan_data(
     input: &ScanDeriveInput,
     existing_cmxs: &std::collections::BTreeMap<[u8; 32], [u8; 32]>,
 ) -> DerivedActivity {
+    derive_activity_with_sightings(input, existing_cmxs, &[])
+}
+
+/// [`derive_activity_from_scan_data`] that dates a cluster found after a completed scan by
+/// `first_seen`: the sightings of the passes that resumed a completed scan and whose notes have no
+/// derived rows yet, ascending by `from_position` (empty on a first scan, whose history stays
+/// undated). Such a plain receive gets one row per note. In a cluster that overlaps a stored row,
+/// the notes no row owns get their own dated rows, as long as nothing else in the cluster is unowned
+/// (an outgoing note, the change of our own spend) that would make them indistinguishable from
+/// change.
+pub(crate) fn derive_activity_with_sightings(
+    input: &ScanDeriveInput,
+    existing_cmxs: &std::collections::BTreeMap<[u8; 32], [u8; 32]>,
+    first_seen: &[FirstSeen],
+) -> DerivedActivity {
     let clusters = cluster_events(input);
     let mut out = DerivedActivity::default();
     // Scan-derived entries carry no height and no timestamp, except a cluster a pass found after a
-    // completed scan (`input.first_seen`): it landed since that scan, so it is dated by when the
+    // completed scan (`first_seen`): it landed since that scan, so it is dated by when the
     // pass saw it ("always when seen"), and a plain receive gets one row per note, since the batch
     // key would otherwise merge every payment that arrived between two passes.
 
@@ -478,9 +488,9 @@ pub fn derive_activity_from_scan_data(
                 cluster
                     .received
                     .iter()
-                    .all(|n| seen_at(&input.first_seen, n.position).is_some())
+                    .all(|n| seen_at(first_seen, n.position).is_some())
             })
-            .and_then(|position| seen_at(&input.first_seen, position));
+            .and_then(|position| seen_at(first_seen, position));
         let created_at_ms = seen_at_ms.unwrap_or(0);
         let overlapping: std::collections::BTreeSet<[u8; 32]> = visible_cmxs
             .iter()
@@ -512,7 +522,7 @@ pub fn derive_activity_from_scan_data(
                         .all(|n| !is_change_of_own_spend(n, &own_nullifiers))
                 {
                     for n in unowned {
-                        if let Some(at_ms) = seen_at(&input.first_seen, n.position) {
+                        if let Some(at_ms) = seen_at(first_seen, n.position) {
                             out.new_entries.push(received_note_entry(n, at_ms));
                         }
                     }
@@ -542,7 +552,7 @@ pub fn derive_activity_from_scan_data(
         // dated by its own sighting.
         if seen_at_ms.is_some() && cluster.outgoing.is_empty() && linked_nullifiers.is_empty() {
             for n in &cluster.received {
-                if let Some(at_ms) = seen_at(&input.first_seen, n.position) {
+                if let Some(at_ms) = seen_at(first_seen, n.position) {
                     out.new_entries.push(received_note_entry(n, at_ms));
                 }
             }
