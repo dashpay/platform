@@ -483,6 +483,9 @@ enum SdkInstance {
         /// Mock SDK implementation processing mock expectations and responses.
         mock: Arc<Mutex<MockDashPlatformSdk>>,
         address_list: AddressList,
+        /// Reads of the network's protocol version ([`Sdk::mock_network_version_reads`]).
+        /// Shared between clones.
+        network_version_reads: Arc<atomic::AtomicUsize>,
     },
 }
 
@@ -1366,10 +1369,16 @@ impl Sdk {
                 dapi: dapi.with_address_list(addresses),
             },
             #[cfg(feature = "mocks")]
-            SdkInstance::Mock { dapi, mock, .. } => SdkInstance::Mock {
+            SdkInstance::Mock {
+                dapi,
+                mock,
+                network_version_reads,
+                ..
+            } => SdkInstance::Mock {
                 dapi: Arc::clone(dapi),
                 mock: Arc::clone(mock),
                 address_list: addresses,
+                network_version_reads: Arc::clone(network_version_reads),
             },
         };
         scoped
@@ -2068,6 +2077,7 @@ impl SdkBuilder {
                         mock:mock_sdk.clone(),
                         dapi,
                         address_list: AddressList::new(),
+                        network_version_reads: Arc::default(),
                     },
                     dump_dir: self.dump_dir.clone(),
                     proofs:self.proofs,

@@ -431,6 +431,14 @@ impl Sdk {
     /// ([`Self::mock_verified_protocol_version`]) as the network's, and fails with
     /// [`Error::Config`] when no test set one.
     pub async fn network_protocol_version_now(&self) -> Result<u32, Error> {
+        #[cfg(feature = "mocks")]
+        if let SdkInstance::Mock {
+            network_version_reads,
+            ..
+        } = &self.inner
+        {
+            network_version_reads.fetch_add(1, Ordering::Relaxed);
+        }
         if !self.enforces_protocol_gate() {
             return match self.query_settings().verified_protocol_version {
                 0 => Err(Error::Config(
@@ -491,6 +499,22 @@ impl Sdk {
             }
             SdkInstance::Dapi { .. } => Err(Error::Config(
                 "only a mock SDK takes a verified block time from a test".to_string(),
+            )),
+        }
+    }
+
+    /// How many times [`Self::network_protocol_version_now`] read the network's protocol
+    /// version on this mock SDK and its clones, for a test that bounds the reads. A network SDK
+    /// refuses it with [`Error::Config`].
+    #[cfg(feature = "mocks")]
+    pub fn mock_network_version_reads(&self) -> Result<usize, Error> {
+        match &self.inner {
+            SdkInstance::Mock {
+                network_version_reads,
+                ..
+            } => Ok(network_version_reads.load(Ordering::Relaxed)),
+            SdkInstance::Dapi { .. } => Err(Error::Config(
+                "only a mock SDK counts its reads of the network's protocol version".to_string(),
             )),
         }
     }
