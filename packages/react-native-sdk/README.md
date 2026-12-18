@@ -140,9 +140,19 @@ iOS ignores this option. The Swift SDK's Keychain items are readable only
 while the device is unlocked, so calls that sign or read the mnemonic fail
 while it is locked.
 
+### iOS: three `UserDefaults` keys the Swift SDK reads
+
+The Swift SDK reads `useDockerSetup`, `platformDAPIAddresses` and
+`platformQuorumURL` from `UserDefaults.standard` when it is created, to point
+itself at a local network. In a host app those are the app's own defaults: do
+not use these three keys for anything else, or `openManager` connects
+elsewhere than the network it was given.
+
 ## Encoding
 
-- **Bytes** (ids, addresses, hashes) are lowercase hex strings without `0x`.
+- **Bytes** (ids, addresses, hashes) are hex strings without `0x`. Results are
+  always lowercase; arguments may use either letter case. A value of the wrong
+  length for its type is refused before any SDK call.
 - **Every 64-bit quantity** is a decimal string: credits, revisions, block
   heights, note counts, store positions, the sync interval and timestamps. A
   JavaScript number is exact only up to 2^53 - 1, about 90,072 DASH in
@@ -197,7 +207,7 @@ Every function rejects with a `DashSdkError` for an error the SDK reported:
 | Field | Meaning |
 |---|---|
 | `domain` | `wallet` (Rust `PlatformWalletFFIResultCode`), `sdk` (Rust `DashSDKErrorCode`), `keystore` (the platform's secret store) or `bridge` (the native module itself, for example an unknown manager id or a value that is not hex) |
-| `code` | The Rust code, as Rust numbers it, for `wallet` and `sdk`; `null` otherwise, and for an error an SDK raised itself before calling Rust |
+| `code` | The Rust code, as Rust numbers it, for `wallet` and `sdk`; `null` otherwise. For an error an SDK raised itself before calling Rust, `null` on Android and the code of the error's kind on iOS |
 | `consensusCode` | The consensus error code when Platform refused a state transition (rs-dpp numbering); `null` otherwise |
 | `consensusKind` | Its family: `basic`, `signature`, `fee`, `state` or `unknown`; `null` when `consensusCode` is |
 | `delivery` | For a call that pays: `notSent`, `maybeSent` or `lockHeld`; `null` otherwise |
@@ -226,9 +236,9 @@ Where the two SDKs differ, the difference is passed on, not hidden:
   error on iOS and a `bridge` error on Android.
 - An argument an SDK refuses before it calls Rust is a `wallet` error on iOS
   and a `bridge` error on Android, and the two SDKs do not refuse the same
-  values: a sync interval of `"0"`, an amount of `"0"`, more than 64 accounts
-  in `bindShielded`, and a page count or account number of 2^31 or more are
-  refused by the Kotlin SDK and passed to Rust by the Swift SDK.
+  values: a sync interval of `"0"`, an amount of `"0"`, and a page count or
+  account number of 2^31 or more are refused by the Kotlin SDK and passed to
+  Rust by the Swift SDK.
 
 The module itself rejects, as `bridge` errors: an unknown manager id, a second
 `openManager` for a network that already has an open manager, a value that is
