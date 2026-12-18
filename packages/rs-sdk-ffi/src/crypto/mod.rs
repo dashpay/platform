@@ -100,7 +100,8 @@ fn private_key_matches_public_key_data(
 /// one the wallet's discovery and the mnemonic resolver's binding use. For `ML_KEM_768` and `ML_KEM_1024` the
 /// private key is the 64 byte FIPS 203 seed and the public key its encapsulation key, for
 /// `ECDSA_P384` the 48 byte scalar and the compressed point, for `ML_DSA_65_ECDSA_P384` the 80
-/// byte seed and scalar and the composite key, for every other key type the private key is 32
+/// byte seed and scalar and the composite key, for `ML_KEM_768_ECDH_P384` the 112 byte seed and
+/// scalar and the composite encapsulation key, for every other key type the private key is 32
 /// bytes. An `ECDSA_SECP256K1` public key is matched by its point, compressed (33 bytes) or
 /// uncompressed (65 bytes); an `ECDSA_HASH160` one by the hash of the compressed point.
 ///
@@ -630,6 +631,33 @@ mod tests {
             ),
             Ok("false".to_string())
         );
+    }
+
+    /// An ML_KEM_768_ECDH_P384 key is matched by the composite encapsulation key of its 112
+    /// byte private key, the ML-KEM seed then the P-384 scalar; a private key of another size
+    /// is refused, the 64 byte seed of an ML-KEM key among them.
+    #[test]
+    fn should_validate_an_ml_kem_768_ecdh_p384_key_by_its_112_byte_private_key() {
+        let key_type = KeyType::ML_KEM_768_ECDH_P384;
+        let private_key = [7u8; 112];
+        let encapsulation_key = key_type
+            .public_key_data_from_private_key_slice(&private_key, Network::Testnet)
+            .expect("an encapsulation key");
+        assert_eq!(encapsulation_key.len(), 1233);
+        assert_eq!(
+            validate(&private_key, &encapsulation_key, key_type),
+            Ok("true".to_string())
+        );
+        assert_eq!(
+            validate(&[8; 112], &encapsulation_key, key_type),
+            Ok("false".to_string())
+        );
+        for size in [32, 64, 80, 111, 113] {
+            let (code, message) = validate(&vec![7; size], &encapsulation_key, key_type)
+                .expect_err("expected a size error");
+            assert_eq!(code, DashSDKErrorCode::InvalidParameter, "{size} bytes");
+            assert!(message.contains("expected 112"), "{size} bytes: {message}");
+        }
     }
 
     #[test]

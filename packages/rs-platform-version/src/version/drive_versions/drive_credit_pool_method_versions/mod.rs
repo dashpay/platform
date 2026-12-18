@@ -1,8 +1,11 @@
-use versioned_feature_core::FeatureVersion;
+use versioned_feature_core::{FeatureVersion, OptionalFeatureVersion};
 pub mod v1;
+pub mod v2;
 
 #[derive(Clone, Debug, Default)]
 pub struct DriveCreditPoolMethodVersions {
+    pub add_update_epoch_storage_fee_pools_sequence_operations: FeatureVersion,
+    pub archive_fee_distribution_pool: DriveCreditPoolArchiveFeeDistributionPoolMethodVersions,
     pub epochs: DriveCreditPoolEpochsMethodVersions,
     pub pending_epoch_refunds: DriveCreditPoolPendingEpochRefundsMethodVersions,
     pub storage_fee_distribution_pool: DriveCreditPoolStorageFeeDistributionPoolMethodVersions,
@@ -16,6 +19,9 @@ pub struct DriveCreditPoolEpochsMethodVersions {
     pub prove_epochs_infos: FeatureVersion,
     pub prove_finalized_epoch_infos: FeatureVersion,
     pub get_epoch_fee_multiplier: FeatureVersion,
+    pub get_epoch_archive_credits_for_distribution: OptionalFeatureVersion,
+    pub fetch_epoch_archive_fee_items: OptionalFeatureVersion,
+    pub add_update_epoch_archive_fee_pools_operations: OptionalFeatureVersion,
     pub get_epoch_processing_credits_for_distribution: FeatureVersion,
     pub get_epoch_storage_credits_for_distribution: FeatureVersion,
     pub get_epoch_total_credits_for_distribution: FeatureVersion,
@@ -54,4 +60,9 @@ pub struct DriveCreditPoolStorageFeeDistributionPoolMethodVersions {
     /// Reads the lifetime storage fee pools (protocol version 14, document time to live);
     /// unread before 14.
     pub fetch_lifetime_storage_fee_pools: FeatureVersion,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DriveCreditPoolArchiveFeeDistributionPoolMethodVersions {
+    pub get_archive_fees_from_distribution_pool: OptionalFeatureVersion,
 }

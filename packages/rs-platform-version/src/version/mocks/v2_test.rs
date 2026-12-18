@@ -83,6 +83,7 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
                 prove_elements: 0,
                 prove_multiple_state_transition_results: 0,
                 prove_state_transition: 0,
+                prove_batch_state_transition: None,
             },
             balances: DriveBalancesMethodVersions {
                 add_to_system_credits: 0,
@@ -138,6 +139,8 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
                 fetch_platform_state_entries_bytes: 0,
                 store_platform_state_entry_bytes: 0,
                 delete_platform_state_entry: 0,
+                store_consensus_params_bytes: 0,
+                fetch_consensus_params_bytes: 0,
             },
             fetch: DriveFetchMethodVersions { fetch_elements: 0 },
             prefunded_specialized_balances: DrivePrefundedSpecializedMethodVersions {
@@ -638,6 +641,8 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         private_document_store_min_chunk_power: None,
         private_document_store_max_chunk_power: None,
         max_private_document_entries_per_transition: None,
+        max_private_document_buckets: None,
+        max_private_document_stores_per_contract: None,
         max_references_per_document: 256,
         max_reference_operands: 4,
         max_reference_expression_depth: 4,
@@ -648,10 +653,15 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         max_property_constraint_nodes: 32,
         max_property_constraint_aggregates: 4,
         max_state_transition_size: 20000, // Is different in this test version, not sure if this was a mistake
+        max_witness_size: None,
+        max_contract_state_transition_size: 20_000,
         // Load-bearing for state correctness, not just for throughput — see
         // SystemLimits::max_transitions_in_documents_batch. Raising it here
         // arms the defect inside drive-abci's own protocol-upgrade suite.
         max_transitions_in_documents_batch: 1,
+        max_paid_rewinds_per_block: None,
+        max_batch_proof_keys: 0,
+        max_batch_proof_bytes: 0,
         withdrawal_transactions_per_block_limit: 4,
         withdrawal_pooling_candidates_per_block_limit: None,
         retry_signing_expired_withdrawal_documents_per_block_limit: 1,
@@ -740,7 +750,11 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         max_p2pqsh_keys: None, // read only from protocol version 16
     },
     consensus: ConsensusVersions {
+        segregated_witness_active: false,
+        max_witness_bytes: 0,
+        witness_retention: 0,
         tenderdash_consensus_version: 0,
+        block: None,
         evidence: None,
     },
 };

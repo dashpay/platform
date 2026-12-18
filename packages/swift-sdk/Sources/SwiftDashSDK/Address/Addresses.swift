@@ -784,7 +784,7 @@ public class Addresses: @unchecked Sendable {
     /// - Parameters:
     ///   - inputs: Array of input addresses with amounts and private keys
     ///   - coreAddress: Base58-encoded Dash Core address to withdraw to (e.g., "y...")
-    ///   - coreFeePerByte: Core network fee per byte (0 means use default of 1)
+    ///   - coreFeePerByte: Core network fee per byte (0 means `WithdrawalFees.defaultCoreFeePerByte`)
     ///   - pooling: Pooling strategy for the withdrawal (default: .never)
     ///   - feeFromInputIndex: Which input to deduct fees from (0-based, default 0)
     ///   - changeAddress: Optional Platform address for change (nil if not used)
@@ -821,7 +821,7 @@ public class Addresses: @unchecked Sendable {
     /// - Parameters:
     ///   - inputs: Array of input addresses with amounts and private keys
     ///   - coreAddress: Base58-encoded Dash Core address to withdraw to (e.g., "y...")
-    ///   - coreFeePerByte: Core network fee per byte (0 means use default of 1)
+    ///   - coreFeePerByte: Core network fee per byte (0 means `WithdrawalFees.defaultCoreFeePerByte`)
     ///   - pooling: Pooling strategy for the withdrawal (default: .never)
     ///   - feeFromInputIndex: Which input to deduct fees from (0-based, default 0)
     ///   - changeOutput: The change: its address's storage bytes (of any
@@ -1381,7 +1381,9 @@ public class Addresses: @unchecked Sendable {
     ///   - output: Optional output address with amount (for change)
     ///   - identityPrivateKey: Private key for the identity (32 bytes) - used to create signer
     /// - Returns: Tuple of (created identity handle, updated address infos)
-    /// - Throws: SDKError if the operation fails
+    /// - Throws: SDKError if the operation fails;
+    ///   `SDKError.identityCreateKeysRefused` when the identity's keys are
+    ///   refused before anything is signed or sent (nothing was paid)
     /// - Note: The returned identity handle must be freed using dash_sdk_identity_destroy
     @MainActor
     public func createIdentityFromAddresses(

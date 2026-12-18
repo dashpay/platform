@@ -1,4 +1,11 @@
+pub mod access;
 pub mod accessors;
+
+/// The longest document type name a contract admits, in bytes: the bound the document type
+/// parser enforces on a schema's type names, and so the longest key a document type takes in
+/// storage.
+pub const MAX_DOCUMENT_TYPE_NAME_LENGTH: usize = 64;
+
 pub mod action_fees;
 mod property;
 pub use property::*;
@@ -22,13 +29,15 @@ pub mod property_constraints;
 pub use index_level::IndexLevel;
 pub use index_level::IndexLevelTypeInfo;
 pub use index_level::IndexType;
-pub(crate) use private_document::PRIVATE_DOCUMENT_TYPE_KEYWORDS;
 pub use private_document::{
     decode_private_document_payload, encode_private_document_payload,
     largest_private_document_payload_size, minimum_private_document_entry_size,
     validate_private_document_entry_size, PrivateDocumentConfig,
     PRIVATE_DOCUMENT_ENVELOPE_V1_BODY_HEADER_BYTES, PRIVATE_DOCUMENT_ENVELOPE_V1_OVERHEAD_BYTES,
     PRIVATE_DOCUMENT_ENVELOPE_V1_WRAPPER_BYTES,
+};
+pub(crate) use private_document::{
+    ensure_private_document_stores_within_limit, PRIVATE_DOCUMENT_TYPE_KEYWORDS,
 };
 
 #[cfg(feature = "random-documents")]
@@ -405,12 +414,15 @@ pub(crate) mod property_names {
     /// its documents are fixed-size encrypted entries of `entrySize` bytes that an anonymous
     /// transition paid from the shielded pool appends, and the chain never reads. The type
     /// declares no index and nothing else a document type promises about its documents; its
-    /// `properties` describe the plaintext. Admitted only by the native schema check of
-    /// protocol version 15, and fixed when the document type is created. See
+    /// `properties` describe the plaintext. Admitted from protocol version 15, with optional
+    /// `buckets` from version 16, and fixed when the document type is created. See
     /// `apply_private_document` in `try_from_schema::common`.
     pub const PRIVATE: &str = "private";
-    /// The one key of the `private` object: how many bytes each entry takes.
+    /// The key of the `private` object every declaration holds: how many bytes each entry takes.
     pub const ENTRY_SIZE: &str = "entrySize";
+    /// The optional key of the `private` object, from protocol version 16: how many buckets,
+    /// stores of their own, the type's entries are spread over. One when left out.
+    pub const BUCKETS: &str = "buckets";
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

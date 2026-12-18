@@ -570,7 +570,7 @@ mod sum_overflow_tests {
         );
         assert_eq!(
             outcome.charged(),
-            expected_charge,
+            expected_charge + actual_fees.archive_fee,
             "{what}: the nonce bump and the validation, with the read of the total"
         );
         assert_eq!(

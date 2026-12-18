@@ -8,6 +8,7 @@ use platform_wallet::wallet::identity::network::identity_auth_derivation_path_fo
 use platform_wallet::{
     master_key_for_mnemonic, parse_mnemonic_any_language, seed_for_mnemonic, PlatformWalletError,
 };
+use rs_sdk_ffi::{resolve_mnemonic_and_passphrase, MnemonicResolveError};
 use zeroize::Zeroizing;
 
 use crate::error::*;
@@ -54,7 +55,8 @@ pub(crate) unsafe fn zeroize_and_free_row(row: &mut IdentityKeyPreviewFFI) {
 
 /// Resolve a wallet's BIP-39 mnemonic via a Swift-owned
 /// [`MnemonicResolverHandle`] and build the master `ExtendedPrivKey`
-/// for `network`.
+/// for `network`, from the seed of the mnemonic and the wallet's BIP-39
+/// passphrase, if the resolver has one for it.
 ///
 /// Shared by the resolver-driven discovery
 /// ([`crate::identity_discovery::platform_wallet_discover_identities`])
@@ -62,8 +64,9 @@ pub(crate) unsafe fn zeroize_and_free_row(row: &mut IdentityKeyPreviewFFI) {
 /// ([`crate::identity_key_preview::platform_wallet_preview_identity_registration_keys`])
 /// paths so the resolve → parse → seed → master sequence (and its
 /// error mapping) lives in exactly one place. The resolver callback is
-/// fired exactly once, keyed by `wallet_id` (the wallet handle's own id
-/// — self-pinned by the caller). The mnemonic and seed are held in
+/// fired exactly once (and the passphrase callback once after it, when the
+/// handle has one), keyed by `wallet_id` (the wallet handle's own id
+/// — self-pinned by the caller). The mnemonic, passphrase and seed are held in
 /// `Zeroizing` buffers and scrubbed before this returns.
 ///
 /// The returned master's inner secp256k1 scalar is **not** wiped here —
@@ -149,14 +152,17 @@ pub(crate) unsafe fn resolve_master_from_resolver_classified(
     wallet_id: &[u8; 32],
     network: Network,
 ) -> Result<ExtendedPrivKey, ResolveFailure> {
-    with_resolved_mnemonic(mnemonic_resolver_handle, wallet_id, |mnemonic| {
-        master_key_for_mnemonic(mnemonic, network)
-    })
+    with_resolved_mnemonic(
+        mnemonic_resolver_handle,
+        wallet_id,
+        |mnemonic, passphrase| master_key_for_mnemonic(mnemonic, passphrase, network),
+    )
 }
 
 /// Resolve a wallet's BIP-39 mnemonic via a Swift-owned
-/// [`MnemonicResolverHandle`] and return the **raw 64-byte BIP39 seed**
-/// (empty passphrase).
+/// [`MnemonicResolverHandle`] and return the **raw 64-byte BIP39 seed** of the
+/// mnemonic and the wallet's BIP-39 passphrase, if the resolver has one for
+/// it.
 ///
 /// This is the seed the BLS operator / Ed25519 platform-node HD masters
 /// consume directly (rust-dashcore #879); unlike
@@ -190,75 +196,44 @@ pub(crate) unsafe fn resolve_seed_from_resolver_classified(
     with_resolved_mnemonic(mnemonic_resolver_handle, wallet_id, seed_for_mnemonic)
 }
 
-/// Reads the mnemonic of `wallet_id` through the resolver into a zeroizing
-/// buffer and returns what `convert` makes of it.
+impl From<MnemonicResolveError> for ResolveFailure {
+    fn from(error: MnemonicResolveError) -> Self {
+        let result = PlatformWalletFFIResult::from(error);
+        match error {
+            // Not permanent: the host filters watch-only wallets before
+            // calling, so reaching this means the item was expected and was
+            // not readable — including the wipe/restore race.
+            MnemonicResolveError::MnemonicNotFound => Self::not_stored(result),
+            // The Keychain bucket: locked device, denied or cancelled prompt,
+            // daemon unavailable. Retryable by nature. A passphrase that could
+            // not be read is the same bucket, and never "no mnemonic stored".
+            MnemonicResolveError::MnemonicResolverFailed(_)
+            | MnemonicResolveError::PassphraseResolverFailed(_) => Self::unavailable(result),
+            // What is stored cannot yield a key, however often it is read.
+            MnemonicResolveError::MnemonicBufferTooSmall
+            | MnemonicResolveError::InvalidMnemonicLength(_)
+            | MnemonicResolveError::InvalidMnemonicUtf8
+            | MnemonicResolveError::PassphraseBufferTooSmall
+            | MnemonicResolveError::InvalidPassphraseLength(_)
+            | MnemonicResolveError::InvalidPassphraseUtf8
+            | MnemonicResolveError::PassphraseContainsNul => Self::permanent(result),
+        }
+    }
+}
+
+/// Reads the mnemonic and the BIP-39 passphrase of `wallet_id` through the
+/// resolver and returns what `convert` makes of them (`""` for a wallet
+/// without a passphrase).
 ///
 /// # Safety
 /// Same contract as [`resolve_seed_from_resolver`].
 unsafe fn with_resolved_mnemonic<T>(
     mnemonic_resolver_handle: *mut rs_sdk_ffi::MnemonicResolverHandle,
     wallet_id: &[u8; 32],
-    convert: impl FnOnce(&str) -> Result<T, PlatformWalletError>,
+    convert: impl FnOnce(&str, &str) -> Result<T, PlatformWalletError>,
 ) -> Result<T, ResolveFailure> {
-    use rs_sdk_ffi::{mnemonic_resolver_result, MNEMONIC_RESOLVER_BUFFER_CAPACITY};
-    use std::ffi::c_void;
-
-    let mut mnemonic_buf: Zeroizing<[u8; MNEMONIC_RESOLVER_BUFFER_CAPACITY]> =
-        Zeroizing::new([0u8; MNEMONIC_RESOLVER_BUFFER_CAPACITY]);
-    let mut mnemonic_len: usize = 0;
-
-    let resolver = &*mnemonic_resolver_handle;
-    let resolver_vtable = &*resolver.vtable;
-    let rc = (resolver_vtable.resolve)(
-        resolver.ctx as *const c_void,
-        wallet_id.as_ptr(),
-        mnemonic_buf.as_mut_ptr() as *mut std::os::raw::c_char,
-        MNEMONIC_RESOLVER_BUFFER_CAPACITY,
-        &mut mnemonic_len,
-    );
-    match rc {
-        x if x == mnemonic_resolver_result::SUCCESS => {}
-        x if x == mnemonic_resolver_result::NOT_FOUND => {
-            // Not permanent: the host filters watch-only wallets before
-            // calling, so reaching this means the item was expected and was
-            // not readable — including the wipe/restore race.
-            return Err(ResolveFailure::not_stored(PlatformWalletFFIResult::err(
-                PlatformWalletFFIResultCode::ErrorWalletOperation,
-                "mnemonic resolver: no mnemonic stored for the supplied wallet_id",
-            )));
-        }
-        x if x == mnemonic_resolver_result::BUFFER_TOO_SMALL => {
-            return Err(ResolveFailure::permanent(PlatformWalletFFIResult::err(
-                PlatformWalletFFIResultCode::ErrorWalletOperation,
-                "mnemonic resolver: mnemonic exceeded the FFI buffer capacity",
-            )));
-        }
-        _ => {
-            // The Keychain bucket: locked device, denied or cancelled prompt,
-            // daemon unavailable. Retryable by nature.
-            return Err(ResolveFailure::unavailable(PlatformWalletFFIResult::err(
-                PlatformWalletFFIResultCode::ErrorWalletOperation,
-                "mnemonic resolver: failed (other / Keychain access error)",
-            )));
-        }
-    }
-    if mnemonic_len == 0 || mnemonic_len > MNEMONIC_RESOLVER_BUFFER_CAPACITY {
-        return Err(ResolveFailure::permanent(PlatformWalletFFIResult::err(
-            PlatformWalletFFIResultCode::ErrorWalletOperation,
-            "mnemonic resolver: returned invalid length",
-        )));
-    }
-
-    // Validate UTF-8 over the resolver-claimed prefix only — never
-    // build a `String` (Swift's can't be zeroized; ours can).
-    let mnemonic_str = std::str::from_utf8(&mnemonic_buf[..mnemonic_len]).map_err(|e| {
-        ResolveFailure::permanent(PlatformWalletFFIResult::err(
-            PlatformWalletFFIResultCode::ErrorUtf8Conversion,
-            format!("mnemonic resolver: returned invalid UTF-8: {e}"),
-        ))
-    })?;
-    // What is stored cannot yield a key, however often it is read.
-    convert(mnemonic_str).map_err(|e| {
+    resolve_mnemonic_and_passphrase(mnemonic_resolver_handle, wallet_id, convert)?.map_err(|e| {
+        // What is stored cannot yield a key, however often it is read.
         ResolveFailure::permanent(PlatformWalletFFIResult::err(
             PlatformWalletFFIResultCode::ErrorWalletOperation,
             format!("mnemonic resolver: returned an invalid mnemonic: {e}"),
@@ -658,9 +633,11 @@ mod tests {
 #[cfg(test)]
 mod resolve_classification_tests {
     use super::*;
+    use platform_wallet::test_support::TEST_PLATFORM_WALLET_MNEMONIC;
     use rs_sdk_ffi::{
-        mnemonic_resolver_result, MnemonicResolverHandle, MnemonicResolverVTable,
-        MNEMONIC_RESOLVER_BUFFER_CAPACITY,
+        mnemonic_resolver_result, MnemonicPassphraseResolveCallback, MnemonicResolverHandle,
+        MnemonicResolverVTable, MNEMONIC_RESOLVER_BUFFER_CAPACITY,
+        PASSPHRASE_RESOLVER_BUFFER_CAPACITY,
     };
     use std::os::raw::{c_char, c_void};
 
@@ -719,6 +696,7 @@ mod resolve_classification_tests {
         let mut vtable = MnemonicResolverVTable {
             resolve,
             destroy: destroy_noop,
+            resolve_passphrase: None,
         };
         let mut handle = MnemonicResolverHandle {
             ctx: std::ptr::null_mut(),
@@ -727,6 +705,169 @@ mod resolve_classification_tests {
         let failure = unsafe { resolve_seed_from_resolver_classified(&mut handle, &[9u8; 32]) }
             .expect_err("this resolver never succeeds");
         failure.kind
+    }
+
+    /// Resolver that answers with the test wallet's mnemonic.
+    unsafe extern "C" fn resolve_test_phrase(
+        _ctx: *const c_void,
+        _wallet_id: *const u8,
+        out: *mut c_char,
+        cap: usize,
+        out_len: *mut usize,
+    ) -> i32 {
+        let phrase = TEST_PLATFORM_WALLET_MNEMONIC.as_bytes();
+        assert!(cap >= phrase.len());
+        std::ptr::copy_nonoverlapping(phrase.as_ptr(), out.cast::<u8>(), phrase.len());
+        *out_len = phrase.len();
+        mnemonic_resolver_result::SUCCESS
+    }
+
+    /// Passphrase callback that answers `TREZOR`.
+    unsafe extern "C" fn passphrase_trezor(
+        _ctx: *const c_void,
+        _wallet_id: *const u8,
+        out: *mut c_char,
+        cap: usize,
+        out_len: *mut usize,
+    ) -> i32 {
+        let passphrase = b"TREZOR";
+        assert!(cap >= passphrase.len());
+        std::ptr::copy_nonoverlapping(passphrase.as_ptr(), out.cast::<u8>(), passphrase.len());
+        *out_len = passphrase.len();
+        mnemonic_resolver_result::SUCCESS
+    }
+
+    /// Passphrase callback standing in for a locked device / denied Keychain
+    /// read.
+    unsafe extern "C" fn passphrase_keychain_error(
+        _ctx: *const c_void,
+        _wallet_id: *const u8,
+        _out: *mut c_char,
+        _cap: usize,
+        _out_len: *mut usize,
+    ) -> i32 {
+        mnemonic_resolver_result::OTHER
+    }
+
+    /// Passphrase callback that reports its item missing.
+    unsafe extern "C" fn passphrase_not_found(
+        _ctx: *const c_void,
+        _wallet_id: *const u8,
+        _out: *mut c_char,
+        _cap: usize,
+        _out_len: *mut usize,
+    ) -> i32 {
+        mnemonic_resolver_result::NOT_FOUND
+    }
+
+    /// Passphrase callback that claims a length the buffer contract forbids.
+    unsafe extern "C" fn passphrase_absurd_length(
+        _ctx: *const c_void,
+        _wallet_id: *const u8,
+        _out: *mut c_char,
+        _cap: usize,
+        out_len: *mut usize,
+    ) -> i32 {
+        *out_len = PASSPHRASE_RESOLVER_BUFFER_CAPACITY + 1;
+        mnemonic_resolver_result::SUCCESS
+    }
+
+    /// Passphrase callback that answers with bytes that are not UTF-8.
+    unsafe extern "C" fn passphrase_not_utf8(
+        _ctx: *const c_void,
+        _wallet_id: *const u8,
+        out: *mut c_char,
+        _cap: usize,
+        out_len: *mut usize,
+    ) -> i32 {
+        *out.cast::<u8>() = 0xFF;
+        *out_len = 1;
+        mnemonic_resolver_result::SUCCESS
+    }
+
+    /// The seed, or the failure, of the test wallet's mnemonic resolved with
+    /// `resolve_passphrase`.
+    fn resolve_seed_with_passphrase(
+        resolve_passphrase: Option<MnemonicPassphraseResolveCallback>,
+    ) -> Result<Zeroizing<[u8; 64]>, ResolveFailure> {
+        let mut vtable = MnemonicResolverVTable {
+            resolve: resolve_test_phrase,
+            destroy: destroy_noop,
+            resolve_passphrase,
+        };
+        let mut handle = MnemonicResolverHandle {
+            ctx: std::ptr::null_mut(),
+            vtable: &mut vtable,
+        };
+        unsafe { resolve_seed_from_resolver_classified(&mut handle, &[9u8; 32]) }
+    }
+
+    fn classify_passphrase(
+        resolve_passphrase: MnemonicPassphraseResolveCallback,
+    ) -> (ResolveFailureKind, bool, PlatformWalletFFIResultCode) {
+        let Err(failure) = resolve_seed_with_passphrase(Some(resolve_passphrase)) else {
+            panic!("this passphrase callback never succeeds");
+        };
+        (
+            failure.kind,
+            failure.mnemonic_not_stored,
+            failure.result.code,
+        )
+    }
+
+    #[test]
+    fn should_resolve_the_seed_of_the_mnemonic_and_its_passphrase() {
+        let seed = |passphrase| {
+            seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, passphrase).expect("valid mnemonic")
+        };
+        assert_ne!(*seed("TREZOR"), *seed(""));
+
+        let resolved = |resolve_passphrase| {
+            resolve_seed_with_passphrase(resolve_passphrase)
+                .unwrap_or_else(|failure| panic!("resolve failed: {:?}", failure.result.code))
+        };
+        assert_eq!(*resolved(None), *seed(""));
+        assert_eq!(*resolved(Some(passphrase_trezor)), *seed("TREZOR"));
+    }
+
+    /// A passphrase the host could not read says nothing about what is
+    /// stored, and is never reported as "no mnemonic stored": the mnemonic was
+    /// read.
+    #[test]
+    fn should_classify_an_unread_passphrase_as_retryable_and_the_mnemonic_as_stored() {
+        for resolve_passphrase in [
+            passphrase_keychain_error as MnemonicPassphraseResolveCallback,
+            passphrase_not_found,
+        ] {
+            assert_eq!(
+                classify_passphrase(resolve_passphrase),
+                (
+                    ResolveFailureKind::Unavailable,
+                    false,
+                    PlatformWalletFFIResultCode::ErrorWalletOperation
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn should_classify_a_passphrase_no_read_can_fix_as_permanent() {
+        assert_eq!(
+            classify_passphrase(passphrase_absurd_length),
+            (
+                ResolveFailureKind::Permanent,
+                false,
+                PlatformWalletFFIResultCode::ErrorWalletOperation
+            )
+        );
+        assert_eq!(
+            classify_passphrase(passphrase_not_utf8),
+            (
+                ResolveFailureKind::Permanent,
+                false,
+                PlatformWalletFFIResultCode::ErrorUtf8Conversion
+            )
+        );
     }
 
     #[test]

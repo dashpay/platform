@@ -104,6 +104,8 @@ impl IdentityCreateFromAddressesTransition {
             } else {
                 0
             },
+            // Legacy P2PKH inputs include their witnesses. Allow for the output and framing.
+            64u64.saturating_add(144u64.saturating_mul(input_count as u64)),
             input_processing,
             user_fee_increase,
             platform_version,

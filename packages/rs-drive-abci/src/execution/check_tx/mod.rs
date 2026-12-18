@@ -60,7 +60,8 @@ pub struct CheckTxResult {
     pub fee_result: Option<FeeResult>,
     /// The gas the transition wants, reported to Tenderdash, which fills a block's gas with it:
     /// `fee_result`'s total without the bounds check tx reserved on top of the estimate for
-    /// state it did not validate (`CheckTxReservation::bounds`). 0 when there is no
+    /// state it did not validate (`CheckTxReservation::bounds`) and without the fixed
+    /// contract registration charge included in the v2 estimate. 0 when there is no
     /// `fee_result`.
     pub gas_wanted: Credits,
     /// A set of unique identifiers, if any are found already in the mempool then tenderdash should

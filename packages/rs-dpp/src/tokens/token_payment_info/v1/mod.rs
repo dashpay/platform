@@ -3,11 +3,15 @@ pub mod v1_accessors;
 use crate::balances::credits::TokenAmount;
 use crate::data_contract::TokenContractPosition;
 use crate::shielded::SerializedAction;
+#[cfg(feature = "state-transitions")]
+use crate::shielded::SerializedActionSplitContent;
 use crate::tokens::gas_fees_paid_by::GasFeesPaidBy;
 use crate::tokens::token_payment_info::v0::v0_accessors::TokenPaymentInfoAccessorsV0;
 use crate::tokens::token_payment_info::v0::TokenPaymentInfoV0;
 use crate::ProtocolError;
 use bincode::{Decode, DecodeUntrusted, Encode};
+#[cfg(feature = "state-transitions")]
+use platform_serialization_derive::PlatformSplitContent;
 use platform_value::btreemap_extensions::{
     BTreeValueRemoveFromMapHelper, BTreeValueRemoveInnerValueFromMapHelper,
 };
@@ -31,15 +35,21 @@ use std::fmt;
     derive(Serialize, Deserialize),
     serde(rename_all = "camelCase")
 )]
+#[cfg_attr(feature = "state-transitions", derive(PlatformSplitContent))]
 pub struct TokenShieldedPayment {
     /// The tokens the bundle pays: its value balance. Must equal the token cost of the document
     /// action it pays for.
     pub amount: TokenAmount,
     /// Orchard actions (spend-output pairs).
+    #[cfg_attr(
+        feature = "state-transitions",
+        platform_split(into = "Vec<SerializedActionSplitContent>")
+    )]
     pub actions: Vec<SerializedAction>,
     /// Sinsemilla root of the token pool's note commitment tree the bundle was built against.
     pub anchor: [u8; 32],
     /// Halo 2 proof bytes.
+    #[cfg_attr(feature = "state-transitions", platform_split(witness))]
     pub proof: Vec<u8>,
     /// RedPallas binding signature.
     // `#[json_safe_fields]` gives this field `serde_bytes` when `json-conversion` is on; serde
@@ -48,6 +58,7 @@ pub struct TokenShieldedPayment {
         all(feature = "serde-conversion", not(feature = "json-conversion")),
         serde(with = "crate::serialization::serde_bytes")
     )]
+    #[cfg_attr(feature = "state-transitions", platform_split(witness))]
     pub binding_signature: [u8; 64],
 }
 
@@ -139,6 +150,7 @@ fn fixed_64(bytes: Vec<u8>, field: &str) -> Result<[u8; 64], ProtocolError> {
     derive(Serialize, Deserialize),
     serde(rename_all = "camelCase")
 )]
+#[cfg_attr(feature = "state-transitions", derive(PlatformSplitContent))]
 pub struct TokenPaymentInfoV1 {
     /// By default, we use a token in the same contract, this field must be set if the document
     /// requires payment using another contracts token.
@@ -153,6 +165,7 @@ pub struct TokenPaymentInfoV1 {
     pub gas_fees_paid_by: GasFeesPaidBy,
     /// The spend bundle paying the token cost from the token's shielded pool. Boxed so a
     /// payment info without one stays small.
+    #[cfg_attr(feature = "state-transitions", platform_split(nested))]
     pub shielded_payment: Box<TokenShieldedPayment>,
 }
 

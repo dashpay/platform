@@ -6,7 +6,7 @@ use dpp::data_contract::config::role::accessors::v0::ContractRoleV0Getters;
 use dpp::data_contract::config::role::ContractRole;
 use dpp::data_contract::document_type::class_methods::compile_role;
 use dpp::platform_value::{platform_value, Value};
-use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
+use dpp::version::PlatformVersion;
 
 // The assertion below is about the build without `validation`, which a build of the workspace
 // turns on for every member: this refuses to compile then.
@@ -32,12 +32,18 @@ fn ranked_admin_role(ranks: u64) -> ContractRole {
 /// without `validation` as in one with it.
 #[test]
 fn should_hold_a_role_where_in_to_30_values_without_the_validation_feature() {
-    compile_role(ranked_admin_role(30).declaration(), &TEST_PLATFORM_V5)
-        .expect("the mock selects a role compiler")
-        .expect("a role listing 30 values compiles");
-    let refusal = compile_role(ranked_admin_role(31).declaration(), &TEST_PLATFORM_V5)
-        .expect("the mock selects a role compiler")
-        .expect_err("a role listing 31 values is refused");
+    compile_role(
+        ranked_admin_role(30).declaration(),
+        PlatformVersion::latest(),
+    )
+    .expect("the latest protocol version selects a role compiler")
+    .expect("a role listing 30 values compiles");
+    let refusal = compile_role(
+        ranked_admin_role(31).declaration(),
+        PlatformVersion::latest(),
+    )
+    .expect("the latest protocol version selects a role compiler")
+    .expect_err("a role listing 31 values is refused");
     assert!(
         refusal.contains(
             "breaks the shape of a reference at where.rank.in: 31 entries are not 2 to 30"
@@ -57,8 +63,8 @@ fn should_refuse_a_role_where_in_repeating_a_value_written_two_ways() {
         "where": { "rank": { "in": [Value::U64(1), Value::Float(1.0)] } }
     }))
     .expect("the role reads");
-    let refusal = compile_role(role.declaration(), &TEST_PLATFORM_V5)
-        .expect("the mock selects a role compiler")
+    let refusal = compile_role(role.declaration(), PlatformVersion::latest())
+        .expect("the latest protocol version selects a role compiler")
         .expect_err("a value written twice is refused");
     assert!(
         refusal

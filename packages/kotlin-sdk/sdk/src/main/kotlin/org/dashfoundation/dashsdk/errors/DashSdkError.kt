@@ -6,6 +6,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
@@ -333,9 +334,84 @@ sealed class DashSdkError(
          * submitted nothing new, but the lock is held ([PaymentDelivery.LOCK_HELD],
          * [heldAssetLock]): resume it with the recorded recipient. Locks tracked
          * before the recipient was recorded carry none and accept the caller's.
+         *
+         * Also an unbound identity top-up lock resumed or assigned to a different
+         * identity than the one its row recorded
+         * (`PlatformWalletError::AssetLockIdentityRecipientMismatch`,
+         * dashpay/platform#5924): this call submitted nothing new. Resume to the
+         * recorded identity
+         * ([org.dashfoundation.dashsdk.wallet.TrackedAssetLock.identityRecipient]).
+         * The native result names the lock as held only while it is
+         * resumable, on a resume and on an assignment that names another
+         * identity alike: for a lock recovered from the chain it is maybe
+         * sent, with no held lock, and needs reconciliation instead.
          */
         class AssetLockRecipientMismatch(message: String, cause: Throwable? = null) :
             PlatformWallet(message, cause)
+
+        /**
+         * Code 89 (`ErrorAssetLockRecipientUnknown`, dashpay/platform#5924): an
+         * unbound identity top-up lock records no identity to pay — it was
+         * rebuilt from the chain (for example after a restore from the seed)
+         * or recovered from a host's record — so no resume pays it; it may
+         * have been meant for someone else's identity. Nothing was submitted
+         * or paid. Not retryable as is: tell the user Platform may already
+         * have used the lock, assign it a recipient they choose with the
+         * acknowledgement set
+         * ([org.dashfoundation.dashsdk.credits.IdentityCredits.assignTopUpRecipient]),
+         * then resume it.
+         */
+        class AssetLockRecipientUnknown(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * Code 90 (`ErrorAssetLockConsumptionUnknown`, dashpay/platform#5924):
+         * a recipient was assigned to an unbound identity top-up lock that
+         * records none, whatever its status, without
+         * `acknowledgeUnknownConsumption`. Such a lock was not built with a
+         * recipient, so whether Platform already used it is unknown and no
+         * query tells the wallet. Nothing was assigned or sent and the lock
+         * stays tracked. Not retryable as is: the same call is refused again,
+         * while the assignment made with the acknowledgement, once the user
+         * has been told the lock may already be spent, proceeds. Platform uses an outpoint once,
+         * so a spent lock is refused on the resume
+         * ([AssetLockAlreadyConsumed], 24) and nothing is paid twice. Unlike
+         * that code the use is unknown, not confirmed: the funds may still be
+         * unspent on Platform.
+         */
+        class AssetLockConsumptionUnknown(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * Code 93 (`ErrorAssetLockAbandonedBeforeSend`, dashpay/platform#5924):
+         * an asset lock was built, but its row could not be made durable
+         * before the broadcast, so the row was removed and its inputs
+         * released. Nothing was sent and nothing can send it: a new call
+         * builds another lock and cannot pay twice. The external top-up
+         * reports its built outpoint as all zero for it. [isRetryable] is the
+         * wallet's answer: `true` only when the store's failure was transient,
+         * so the same call may get past it.
+         */
+        class AssetLockAbandonedBeforeSend(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * Code 94 (`ErrorAssetLockFeeAboveCeiling`): the asset lock's inputs
+         * would pay a Core miner fee of [feeDuffs], above the [maxFeeDuffs]
+         * the caller passed as the fee the user approved. Refused before
+         * anything was tracked or sent, with the inputs released: show the
+         * fee and call again with it as the ceiling once the user accepts it.
+         * ← Swift `PlatformWalletError.assetLockFeeAboveCeiling`.
+         */
+        class AssetLockFeeAboveCeiling(
+            val feeDuffs: ULong,
+            val maxFeeDuffs: ULong,
+            cause: Throwable? = null,
+        ) : PlatformWallet(
+            "The asset lock would pay a miner fee of $feeDuffs duffs, above the approved " +
+                "$maxFeeDuffs duffs.",
+            cause,
+        )
 
         /**
          * Code 63: a key of the DashPay invitation claim is already
@@ -1038,9 +1114,10 @@ sealed class DashSdkError(
         /**
          * `ErrorIdentityLookupFailed` (native code 80). Platform could not be
          * asked for an identity the operation names (the lookup failed, which
-         * is not Platform's answer that it does not exist, code 7). Nothing
-         * was signed, reserved or broadcast, so the operation may be retried
-         * as it is and is never a possibly delivered one.
+         * is not Platform's answer that it does not exist, code 7). On a
+         * resume the funding lock may already have been broadcast. Use
+         * [delivery], [heldAssetLock] and [isRetryable] to decide how to
+         * proceed.
          * ← Swift `PlatformWalletError.identityLookupFailed`.
          */
         class IdentityLookupFailed(message: String, cause: Throwable? = null) :
@@ -1160,6 +1237,59 @@ sealed class DashSdkError(
         ) : PlatformWallet(
             "The funding of $fundingDuffs duffs is below the $minimumDuffs duffs the new " +
                 "identity's keys need.",
+            cause,
+        )
+
+        /**
+         * `ErrorNewIdentityClassicalDashPayKeys` (native code 105). A new
+         * identity's registration carried the classical DashPay pair
+         * (secp256k1 ENCRYPTION or DECRYPTION keys bound to DashPay's
+         * `contactRequest`, at [keyIds]) on a network with the key exchange
+         * contract (protocol version [networkVersion], 16 on), where a new
+         * identity registers the two keys for key exchanges instead. Refused
+         * by every identity create and by an invitation claim. Whether
+         * anything was paid is Rust's class, not this type: a fresh create is
+         * refused before anything is funded ([PaymentDelivery.NOT_SENT]),
+         * while the resume of an already funded asset lock keeps the lock
+         * ([PaymentDelivery.LOCK_HELD], with [heldAssetLock]). Not retryable
+         * as it is: register without the pair, as
+         * `NewIdentityKeySet.takesClassicalDashPayKeys` and
+         * `IdentityRegistration.newIdentityTakesClassicalDashPayKeys` say.
+         * Both values come from the native message, the stable JSON
+         * `{"keyIds":[<u32>,...],"networkVersion":<u32>}`; a message that
+         * does not decode maps to [Generic] with code 105.
+         */
+        class NewIdentityClassicalDashPayKeys(
+            val keyIds: List<Long>,
+            val networkVersion: Long,
+            cause: Throwable? = null,
+        ) : PlatformWallet(
+            "A new identity no longer registers the classical DashPay keys $keyIds on a " +
+                "network with key exchanges (protocol version $networkVersion).",
+            cause,
+        )
+
+        /**
+         * `ErrorIdentityUpdateKeysAlreadyHeld` (native code 106). An identity
+         * update would add keys that conflict with keys the identity
+         * [identityId] (base58) already holds: by key id, or as the same key
+         * (its type and data, or its hash) under another id. [keyIds] are the
+         * ids of the update's proposed keys that conflict, not necessarily
+         * ids the identity holds. Refused before
+         * anything was signed; Rust classes it not sent and not retryable as
+         * it is: plan the addition again from the identity as the network
+         * holds it now (for the key exchange keys, ask Rust for them again).
+         * Both values come from the native message, the stable JSON
+         * `{"identityId":"<base58>","keyIds":[<u32>,...]}`; a message that
+         * does not decode maps to [Generic] with code 106.
+         */
+        class IdentityUpdateKeysAlreadyHeld(
+            val identityId: String,
+            val keyIds: List<Long>,
+            cause: Throwable? = null,
+        ) : PlatformWallet(
+            "The proposed keys $keyIds conflict with keys the identity $identityId already holds; " +
+                "nothing was sent.",
             cause,
         )
 
@@ -1397,6 +1527,18 @@ sealed class DashSdkError(
             29 -> PlatformWallet.AssetLockInsufficientFunds(message, cause) // ErrorAssetLockInsufficientFunds
             60 -> PlatformWallet.AssetLockTooManyInputs(message, cause) // ErrorAssetLockTooManyInputs
             61 -> PlatformWallet.AssetLockRecipientMismatch(message, cause) // ErrorAssetLockRecipientMismatch
+            89 -> PlatformWallet.AssetLockRecipientUnknown(message, cause) // ErrorAssetLockRecipientUnknown
+            90 -> PlatformWallet.AssetLockConsumptionUnknown(message, cause) // ErrorAssetLockConsumptionUnknown
+            93 -> PlatformWallet.AssetLockAbandonedBeforeSend(message, cause) // ErrorAssetLockAbandonedBeforeSend
+            94 -> parseErrorDetail(message)?.let { detail ->
+                runCatching {
+                    PlatformWallet.AssetLockFeeAboveCeiling(
+                        feeDuffs = detail.requiredULong("feeDuffs"),
+                        maxFeeDuffs = detail.requiredULong("maxFeeDuffs"),
+                        cause = cause,
+                    )
+                }.getOrNull()
+            } ?: PlatformWallet.Generic(code, message, cause)
             63 -> parseErrorDetail(message)?.let { detail ->
                 runCatching {
                     PlatformWallet.InvitationKeysAlreadyRegistered(
@@ -1521,6 +1663,27 @@ sealed class DashSdkError(
                     )
                 }.getOrNull()
             } ?: PlatformWallet.Generic(code, message, cause)
+            // ErrorNewIdentityClassicalDashPayKeys: 101 to 104 are held by
+            // open branches (ERROR_CODE_REGISTRY.md).
+            105 -> parseErrorDetail(message)?.let { detail ->
+                runCatching {
+                    PlatformWallet.NewIdentityClassicalDashPayKeys(
+                        keyIds = detail.requiredU32List("keyIds"),
+                        networkVersion = detail.requiredU32("networkVersion"),
+                        cause = cause,
+                    )
+                }.getOrNull()
+            } ?: PlatformWallet.Generic(code, message, cause)
+            // ErrorIdentityUpdateKeysAlreadyHeld.
+            106 -> parseErrorDetail(message)?.let { detail ->
+                runCatching {
+                    PlatformWallet.IdentityUpdateKeysAlreadyHeld(
+                        identityId = detail.requiredString("identityId"),
+                        keyIds = detail.requiredU32List("keyIds"),
+                        cause = cause,
+                    )
+                }.getOrNull()
+            } ?: PlatformWallet.Generic(code, message, cause)
             else ->
                 // @Deprecated fallback — see the code-6 arm; code 31 is the
                 // real discriminator.
@@ -1555,6 +1718,19 @@ sealed class DashSdkError(
 
         private fun JsonObject.requiredLong(name: String): Long =
             getValue(name).jsonPrimitive.content.toLong()
+
+        /** A `u32`: a JSON number from 0 to 4,294,967,295. */
+        private fun JsonObject.requiredU32(name: String): Long =
+            u32Of(getValue(name).jsonPrimitive, name)
+
+        /** A JSON array of `u32` values. */
+        private fun JsonObject.requiredU32List(name: String): List<Long> =
+            getValue(name).jsonArray.map { u32Of(it.jsonPrimitive, name) }
+
+        private fun u32Of(value: JsonPrimitive, name: String): Long {
+            require(!value.isString) { "$name is a string, not a number" }
+            return value.content.toUInt().toLong()
+        }
 
         /** A string, or `null` when the key is JSON `null` or absent. */
         private fun JsonObject.optionalString(name: String): String? {

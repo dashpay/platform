@@ -32,6 +32,8 @@ struct WalletDetailView: View {
     @State private var showWithdrawPlatformAddress = false
     /// Platform address balance change history (ADDR-10).
     @State private var showPlatformBalanceHistory = false
+    /// The wallet's own post-quantum Platform addresses (ADDR-13).
+    @State private var showPostQuantumAddresses = false
     @State private var showShieldFromAssetLock = false
     /// Devnet/testnet-only shielded pool seeding sheet (Seed Pool Notes).
     @State private var showSeedShieldedPool = false
@@ -117,10 +119,12 @@ struct WalletDetailView: View {
             // Balance Card
             BalanceCardView(
                 wallet: wallet,
+                network: wallet.network ?? platformState.currentNetwork,
                 onFundPlatform: { showFundPlatformAddress = true },
                 onTransferPlatform: { showTransferPlatformAddress = true },
                 onWithdrawPlatform: { showWithdrawPlatformAddress = true },
                 onPlatformBalanceHistory: { showPlatformBalanceHistory = true },
+                onPostQuantumAddresses: { showPostQuantumAddresses = true },
                 onFundShielded: { showShieldFromAssetLock = true }
             )
                 .padding()
@@ -295,7 +299,7 @@ struct WalletDetailView: View {
             ReceiveAddressView(wallet: wallet)
         }
         .sheet(isPresented: $showSendTransaction) {
-            SendTransactionView(wallet: wallet)
+            SendTransactionView(wallet: wallet, network: wallet.network ?? platformState.currentNetwork)
         }
         .sheet(isPresented: $showWalletInfo) {
             WalletInfoView(wallet: wallet) {
@@ -313,6 +317,9 @@ struct WalletDetailView: View {
         }
         .sheet(isPresented: $showPlatformBalanceHistory) {
             PlatformAddressBalanceHistoryView(wallet: wallet)
+        }
+        .sheet(isPresented: $showPostQuantumAddresses) {
+            PostQuantumAddressesView(wallet: wallet)
         }
         .sheet(item: $resumingAssetLock) { lock in
             // Route by funding type. Both top-up types reach this sheet from
@@ -370,6 +377,7 @@ struct WalletInfoView: View {
     @Environment(\.modelContext) var modelContext
     @EnvironmentObject var walletManager: PlatformWalletManager
     @EnvironmentObject var walletManagerStore: WalletManagerStore
+    @EnvironmentObject var platformState: AppState
     let wallet: PersistentWallet
     var onWalletDeleted: () -> Void = {}
 
@@ -701,7 +709,7 @@ struct WalletInfoView: View {
                         wallet: managed,
                         walletId: wallet.walletId,
                         identities: walletIdentities,
-                        network: wallet.network ?? .testnet
+                        network: wallet.network ?? platformState.currentNetwork
                     )
                 } else {
                     // Wallet manager hasn't loaded this wallet —
@@ -1059,6 +1067,9 @@ struct BalanceCardView: View {
     /// Opens the Platform address balance change history sheet
     /// (`PlatformAddressBalanceHistoryView`, ADDR-10).
     var onPlatformBalanceHistory: (() -> Void)?
+    /// Opens the sheet of the wallet's own post-quantum Platform addresses
+    /// (`PostQuantumAddressesView`, ADDR-13).
+    var onPostQuantumAddresses: (() -> Void)?
     /// Same shape as `onFundPlatform`, for the Shielded Balance row.
     /// Opens the Core L1 → shielded-pool funding sheet
     /// (`ShieldedFundFromAssetLockView`, Type 18).
@@ -1074,10 +1085,12 @@ struct BalanceCardView: View {
 
     init(
         wallet: PersistentWallet,
+        network: Network,
         onFundPlatform: (() -> Void)? = nil,
         onTransferPlatform: (() -> Void)? = nil,
         onWithdrawPlatform: (() -> Void)? = nil,
         onPlatformBalanceHistory: (() -> Void)? = nil,
+        onPostQuantumAddresses: (() -> Void)? = nil,
         onFundShielded: (() -> Void)? = nil
     ) {
         self.wallet = wallet
@@ -1085,9 +1098,10 @@ struct BalanceCardView: View {
         self.onTransferPlatform = onTransferPlatform
         self.onWithdrawPlatform = onWithdrawPlatform
         self.onPlatformBalanceHistory = onPlatformBalanceHistory
+        self.onPostQuantumAddresses = onPostQuantumAddresses
         self.onFundShielded = onFundShielded
         let walletId = wallet.walletId
-        let walletNetworkRaw = (wallet.network ?? .testnet).rawValue
+        let walletNetworkRaw = network.rawValue
         _addressBalances = Query(
             filter: #Predicate<PersistentPlatformAddress> { $0.walletId == walletId }
         )
@@ -1194,6 +1208,16 @@ struct BalanceCardView: View {
                 )
             )
         }
+        if let postQuantum = onPostQuantumAddresses {
+            items.append(
+                WalletBalanceRow.TrailingMenuItem(
+                    title: "Post-Quantum Addresses",
+                    systemImage: "lock.shield",
+                    accessibilityIdentifier: "balanceCard.platform.postQuantum",
+                    action: postQuantum
+                )
+            )
+        }
         return items
     }
 
@@ -1227,6 +1251,19 @@ struct BalanceCardView: View {
                     }
                     .accessibilityIdentifier("balanceCard.platform.history")
                 }
+                // A new wallet receives its first credits at one of these
+                // (ADDR-13). The card's balances leave them out, so it stays
+                // here with credits only at such an address, and says so.
+                if let postQuantum = onPostQuantumAddresses {
+                    Button(action: postQuantum) {
+                        Label("Post-Quantum Addresses", systemImage: "lock.shield")
+                            .font(.subheadline)
+                    }
+                    .accessibilityIdentifier("balanceCard.platform.postQuantum")
+                    Text("Credits at post-quantum addresses are not counted here.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
             } else {
                 // Core Balance row
                 WalletBalanceRow(
@@ -1241,8 +1278,9 @@ struct BalanceCardView: View {
                 // Platform Balance row — on the editable Wallet Detail
                 // surface this exposes a trailing menu with Top Up
                 // (Core→Platform), Transfer (Platform→Platform,
-                // ADDR-02), Withdraw (Platform→Core L1, ADDR-04) and
-                // Balance History (ADDR-10).
+                // ADDR-02), Withdraw (Platform→Core L1, ADDR-04),
+                // Balance History (ADDR-10) and Post-Quantum Addresses
+                // (ADDR-13).
                 // Read-only call sites pass `nil` for all three and the
                 // affordance disappears. A single Top Up closure with no
                 // transfer/withdraw still renders the legacy `+` button.

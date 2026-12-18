@@ -6,6 +6,7 @@ use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
 use platform_version::version::feature_initial_protocol_versions::{
     APP_CONNECT_CONTRACT_INITIAL_PROTOCOL_VERSION,
     DECISION_PROPOSALS_CONTRACT_INITIAL_PROTOCOL_VERSION,
+    KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION,
     MODERATION_CHARTERS_CONTRACT_INITIAL_PROTOCOL_VERSION,
     TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION,
 };
@@ -203,6 +204,15 @@ impl SystemDataContracts {
         self.load(SystemDataContract::TokenMarket, platform_version)
     }
 
+    /// Returns the key exchange contract materialized for `platform_version`: one secret
+    /// shared by two identities (protocol version 16).
+    pub fn load_key_exchange(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Result<Arc<DataContract>, Error> {
+        self.load(SystemDataContract::KeyExchange, platform_version)
+    }
+
     /// Returns the system contract whose deterministic identifier matches `id`, materialized
     /// for `platform_version`.
     ///
@@ -253,6 +263,8 @@ impl SystemDataContracts {
             }
             // Written to state by the transition to protocol version 17.
             SystemDataContract::TokenMarket => TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION,
+            // Written to state by the transition to protocol version 16.
+            SystemDataContract::KeyExchange => KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION,
             // Never served from this cache: `WalletUtils` is only ever read from grovedb, and
             // the reserved `FeatureFlags` slot has no implementation.
             SystemDataContract::WalletUtils | SystemDataContract::FeatureFlags => return Ok(None),
@@ -504,6 +516,35 @@ mod tests {
             .find_by_id(
                 SystemDataContract::DecisionProposals.id(),
                 platform_version(14)
+            )
+            .expect("an old-version lookup after materialization must succeed")
+            .is_none());
+    }
+
+    #[test]
+    fn should_serve_key_exchange_only_from_its_activation_version() {
+        let contracts = SystemDataContracts::new();
+
+        for before in [14, KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION - 1] {
+            assert!(contracts
+                .find_by_id(
+                    SystemDataContract::KeyExchange.id(),
+                    platform_version(before)
+                )
+                .expect("expected the pre-activation lookup to succeed")
+                .is_none());
+        }
+        assert!(contracts
+            .find_by_id(
+                SystemDataContract::KeyExchange.id(),
+                PlatformVersion::latest()
+            )
+            .expect("expected the lookup from the activation version to succeed")
+            .is_some());
+        assert!(contracts
+            .find_by_id(
+                SystemDataContract::KeyExchange.id(),
+                platform_version(KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION - 1)
             )
             .expect("an old-version lookup after materialization must succeed")
             .is_none());

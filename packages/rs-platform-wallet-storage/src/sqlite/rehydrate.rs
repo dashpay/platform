@@ -6,12 +6,19 @@
 
 use key_wallet::account::account_collection::AccountCollection;
 use key_wallet::account::{Account, AccountType};
-use key_wallet::managed_account::address_pool::{AddressPoolType, PublicKeyType};
+use key_wallet::managed_account::address_pool::{
+    AddressPool, AddressPoolType, KeySource, PublicKeyType,
+};
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
+use key_wallet::managed_account::managed_account_type::ManagedAccountType;
+use key_wallet::managed_account::transaction_record::TransactionRecord;
+use key_wallet::transaction_checking::TransactionContext;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
 use key_wallet::Network;
 use std::collections::{BTreeMap, HashMap, HashSet};
+
+use dashcore::transaction::special_transaction::TransactionPayload;
 
 use platform_wallet::changeset::provider_key_account::{
     rebuild_provider_key_account, ProviderAccountRebuildError,
@@ -177,6 +184,166 @@ pub(crate) fn restore_provider_platform_node_pool(
             })?;
     }
     Ok(())
+}
+
+/// Move the window of each asset-lock funding pool past every address a lock
+/// stored on chain pays, as sync moved it on seeing the lock.
+///
+/// Runs after [`core_pool::restore_pools`] has restored these pools from
+/// their rows. Their credit outputs never appear as on-chain UTXOs, so no
+/// scan rediscovers them, and older writers dropped the addresses sync
+/// derived: a pool stored before [`core_pool::insert_derived_funding_address`]
+/// existed may hold only used addresses, and the next lock would have no
+/// address to sign with. Used marks alone do not move the window: an index
+/// marked used by a lock that never reached the chain is cleared when the
+/// wallet hands it back ([`core_pool::release_unsent_address`]); one that
+/// stays marked is left so, and a pool used up that way refuses the next
+/// lock rather than build it past the addresses a recovery from scratch
+/// scans, where it could not be found again.
+pub(crate) fn extend_funding_pools_past_locks_on_chain(
+    wallet: &Wallet,
+    wallet_info: &mut ManagedWalletInfo,
+    records: &[TransactionRecord],
+    wallet_id: &platform_wallet::wallet::platform_wallet::WalletId,
+    ctx: &LoadCtx,
+) -> Result<(), WalletStorageError> {
+    let paid_on_chain = funding_scripts_on_chain(records);
+    if paid_on_chain.is_empty() {
+        return Ok(());
+    }
+    for account_type in funding_account_types(wallet_info) {
+        let key_source = wallet.key_source_for_account(account_type);
+        let Some(managed) = funding_account_mut(wallet_info, &account_type) else {
+            continue;
+        };
+        for pool in managed.address_pools_mut() {
+            extend_past_funding_locks_on_chain(
+                pool,
+                &key_source,
+                &paid_on_chain,
+                &account_type,
+                wallet_id,
+                ctx,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Every asset-lock funding account `wallet_info` holds.
+fn funding_account_types(wallet_info: &ManagedWalletInfo) -> Vec<AccountType> {
+    let accounts = &wallet_info.accounts;
+    let mut account_types = Vec::new();
+    if accounts.identity_registration.is_some() {
+        account_types.push(AccountType::IdentityRegistration);
+    }
+    account_types.extend(accounts.identity_topup.keys().map(|registration_index| {
+        AccountType::IdentityTopUp {
+            registration_index: *registration_index,
+        }
+    }));
+    if accounts.identity_topup_not_bound.is_some() {
+        account_types.push(AccountType::IdentityTopUpNotBoundToIdentity);
+    }
+    if accounts.identity_invitation.is_some() {
+        account_types.push(AccountType::IdentityInvitation);
+    }
+    if accounts.asset_lock_address_topup.is_some() {
+        account_types.push(AccountType::AssetLockAddressTopUp);
+    }
+    if accounts.asset_lock_shielded_address_topup.is_some() {
+        account_types.push(AccountType::AssetLockShieldedAddressTopUp);
+    }
+    account_types
+}
+
+/// The managed account of one asset-lock funding account type.
+fn funding_account_mut<'a>(
+    wallet_info: &'a mut ManagedWalletInfo,
+    account_type: &AccountType,
+) -> Option<&'a mut ManagedAccountType> {
+    let accounts = &mut wallet_info.accounts;
+    match account_type {
+        AccountType::IdentityRegistration => accounts.identity_registration.as_mut(),
+        AccountType::IdentityTopUp { registration_index } => {
+            accounts.identity_topup.get_mut(registration_index)
+        }
+        AccountType::IdentityTopUpNotBoundToIdentity => accounts.identity_topup_not_bound.as_mut(),
+        AccountType::IdentityInvitation => accounts.identity_invitation.as_mut(),
+        AccountType::AssetLockAddressTopUp => accounts.asset_lock_address_topup.as_mut(),
+        AccountType::AssetLockShieldedAddressTopUp => {
+            accounts.asset_lock_shielded_address_topup.as_mut()
+        }
+        _ => None,
+    }
+    .map(|account| account.managed_account_type_mut())
+}
+
+/// The credit-output scripts of the asset locks among `records` that reached
+/// the network: in a block or InstantSend-locked. A mempool-only record may be
+/// a lock that was never accepted.
+fn funding_scripts_on_chain(records: &[TransactionRecord]) -> HashSet<dashcore::ScriptBuf> {
+    records
+        .iter()
+        .filter(|record| !matches!(record.context, TransactionContext::Mempool))
+        .filter_map(
+            |record| match &record.transaction.special_transaction_payload {
+                Some(TransactionPayload::AssetLockPayloadType(payload)) => {
+                    Some(payload.credit_outputs.iter())
+                }
+                _ => None,
+            },
+        )
+        .flatten()
+        .map(|output| output.script_pubkey.clone())
+        .collect()
+}
+
+/// Mark used each address of `pool` that a lock on chain pays, and derive the
+/// pool's gap past the highest of them, as sync did on seeing the lock;
+/// repeated until no newly derived address is paid. The window never moves
+/// past addresses that only a stored used mark says were handed out.
+fn extend_past_funding_locks_on_chain(
+    pool: &mut AddressPool,
+    key_source: &KeySource,
+    paid_on_chain: &HashSet<dashcore::ScriptBuf>,
+    account_type: &AccountType,
+    wallet_id: &platform_wallet::wallet::platform_wallet::WalletId,
+    ctx: &LoadCtx,
+) -> Result<(), WalletStorageError> {
+    let mut scanned_from = 0;
+    loop {
+        let paid: Vec<(u32, dashcore::Address)> = pool
+            .addresses()
+            .range(scanned_from..)
+            .filter(|(_, info)| paid_on_chain.contains(&info.address.script_pubkey()))
+            .map(|(index, info)| (*index, info.address.clone()))
+            .collect();
+        let Some(highest_paid) = paid.iter().map(|(index, _)| *index).max() else {
+            return Ok(());
+        };
+        for (_, address) in &paid {
+            pool.mark_used(address);
+        }
+        scanned_from = pool.highest_generated().map_or(0, |highest| highest + 1);
+        let target = highest_paid.saturating_add(pool.gap_limit());
+        if let Err(e) = derive_through(pool, key_source, target) {
+            return ctx.tolerate_at(
+                LoadSite::RehydrationMaintainGapLimit,
+                SiteCoords {
+                    wallet_id: Some(*wallet_id),
+                    account_type,
+                    contact: None,
+                    affected: 1,
+                    detail: Some(&pool.pool_type()),
+                },
+                WalletStorageError::RehydrationGapLimitFailed { source: e },
+            );
+        }
+        if pool.highest_generated().map_or(0, |highest| highest + 1) == scanned_from {
+            return Ok(());
+        }
+    }
 }
 
 /// Apply the keyless persisted core-state projection onto a

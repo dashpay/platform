@@ -242,7 +242,7 @@ struct CreateDecisionProposalView: View {
         let requestedEndDate = endDate
         let ownerId = owner.identityId
         // Fresh `KeychainSigner` per submit, as `CreateDocumentView` does.
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: owner.network)
 
         isSubmitting = true
         Task {
@@ -426,7 +426,7 @@ struct EditDecisionProposalView: View {
             url: urlChange
         )
         let ownerId = owner.identityId
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: owner.network)
 
         isSubmitting = true
         Task {

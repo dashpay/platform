@@ -1,9 +1,7 @@
 #[cfg(feature = "bls-signatures")]
 use crate::bls::{self, Signature};
 #[cfg(feature = "message-signing")]
-use crate::identity::identity_public_key::{
-    ecdsa_p384_private_key, ml_dsa_65_ecdsa_p384_private_key,
-};
+use crate::identity::identity_public_key::ecdsa_p384_private_key;
 use crate::identity::KeyType;
 use crate::serialization::PlatformMessageSignable;
 #[cfg(feature = "message-signature-verification")]
@@ -148,9 +146,10 @@ impl PlatformMessageSignable for &[u8] {
                     SimpleConsensusValidationResult::default()
                 }
             }
-            // An ML-KEM key encapsulates and cannot sign, so it has no proof of possession to
-            // give: any signature beside it is refused, as beside a hash key.
-            KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 => {
+            // An ML-KEM key encapsulates and cannot sign, by itself or in the composite with a
+            // P-384 key exchange, so it has no proof of possession to give: any signature
+            // beside it is refused, as beside a hash key.
+            KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 | KeyType::ML_KEM_768_ECDH_P384 => {
                 if !signature.is_empty() {
                     SimpleConsensusValidationResult::new_with_error(
                         SignatureError::SignatureShouldNotBePresentError(
@@ -254,7 +253,8 @@ impl PlatformMessageSignable for &[u8] {
             | KeyType::ML_DSA_65
             | KeyType::SLH_DSA_SHA2_128S
             | KeyType::ML_DSA_65_HASH256
-            | KeyType::ML_DSA_44 => key_type.sign_with_private_key(private_key, self),
+            | KeyType::ML_DSA_44
+            | KeyType::ML_DSA_65_ECDSA_P384 => key_type.sign_with_private_key(private_key, self),
 
             // the default behavior from
             // https://github.com/dashevo/platform/blob/6b02b26e5cd3a7c877c5fdfe40c4a4385a8dda15/packages/js-dpp/lib/stateTransition/AbstractStateTransition.js#L187
@@ -262,20 +262,15 @@ impl PlatformMessageSignable for &[u8] {
             KeyType::BIP13_SCRIPT_HASH
             | KeyType::EDDSA_25519_HASH160
             | KeyType::ML_KEM_768
-            | KeyType::ML_KEM_1024 => Err(ProtocolError::InvalidSigningKeyTypeError(format!(
-                "key type {} can not sign",
-                key_type
-            ))),
+            | KeyType::ML_KEM_1024
+            | KeyType::ML_KEM_768_ECDH_P384 => Err(ProtocolError::InvalidSigningKeyTypeError(
+                format!("key type {} can not sign", key_type),
+            )),
 
             // The 48 byte scalar. Not in `KeyType::sign_with_private_key`, whose answer wallet
             // and mobile signers take, as they do not sign the key type yet.
             KeyType::ECDSA_P384 => ecdsa_p384::sign(self, ecdsa_p384_private_key(private_key)?)
                 .map_err(|e| ProtocolError::Generic(e.to_string())),
-
-            KeyType::ML_DSA_65_ECDSA_P384 => {
-                ml_dsa_65_ecdsa_p384::sign(self, ml_dsa_65_ecdsa_p384_private_key(private_key)?)
-                    .map_err(|e| ProtocolError::Generic(e.to_string()))
-            }
         }
     }
 }

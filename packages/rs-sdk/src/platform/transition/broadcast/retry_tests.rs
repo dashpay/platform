@@ -1,8 +1,19 @@
 //! Real DAPI and SDK retry loops over an in-memory transport, without sockets.
 
+use super::super::broadcast_request::BroadcastRequestForStateTransition;
+#[cfg(feature = "mocks")]
+use super::tests::document_create;
 use super::*;
 use crate::platform::transition::validation::ensure_valid_state_transition_structure;
+#[cfg(feature = "mocks")]
+use crate::SdkBuilder;
 use dapi_grpc::mock::Mockable;
+#[cfg(feature = "mocks")]
+use dapi_grpc::platform::v0::wait_for_state_transition_result_request::{
+    Version, WaitForStateTransitionResultRequestV0,
+};
+#[cfg(feature = "mocks")]
+use dapi_grpc::platform::v0::WaitForStateTransitionResultRequest;
 use dapi_grpc::tonic::metadata::MetadataValue;
 use dapi_grpc::tonic::{Code, ConnectError, Status};
 use dpp::address_funds::{AddressFundsFeeStrategyStep, AddressWitness, PlatformAddress};
@@ -16,13 +27,15 @@ use dpp::serialization::PlatformSerializableWithPlatformVersion;
 use dpp::serialization::Signable;
 use dpp::state_transition::address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0;
 use dpp::state_transition::identity_create_transition::v0::IdentityCreateTransitionV0;
-use dpp::util::hash::ripemd160_sha256;
+use dpp::util::hash::{hash_single, ripemd160_sha256};
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use rs_dapi_client::transport::{
     AppliedRequestSettings, BoxFuture, TransportClient, TransportError, TransportRequest,
 };
 use rs_dapi_client::DapiRequestExecutor;
+#[cfg(feature = "mocks")]
+use rs_dapi_client::ExecutionResponse;
 use rs_dapi_client::{ConnectionPool, DapiClient, DapiClientError, Uri};
 use secp256k1::{PublicKey, SecretKey};
 use std::collections::BTreeMap;
@@ -106,6 +119,18 @@ pub(in crate::platform::transition) async fn retrying_broadcast(
     attempts: Vec<Attempt>,
     retries: usize,
 ) -> (Result<(), Error>, Vec<Vec<u8>>, usize) {
+    let submission = TransitionSubmission::for_legacy_wait(transition).unwrap();
+    let (outcome, sent, executions) = retrying_submission(&submission, attempts, retries).await;
+    let expected = transition.broadcast_request_for_state_transition().unwrap();
+    assert!(sent.iter().all(|bytes| bytes == &expected.state_transition));
+    (outcome, sent, executions)
+}
+
+async fn retrying_submission(
+    submission: &TransitionSubmission<'_>,
+    attempts: Vec<Attempt>,
+    retries: usize,
+) -> (Result<(), Error>, Vec<Vec<u8>>, usize) {
     let addresses =
         "http://127.0.0.1:3001,http://127.0.0.1:3002,http://127.0.0.1:3003,http://127.0.0.1:3004"
             .parse::<AddressList>()
@@ -115,7 +140,7 @@ pub(in crate::platform::transition) async fn retrying_broadcast(
     let sent = Arc::new(Mutex::new(Vec::new()));
     let mut executions = 0;
     let outcome = broadcast_with_retries(
-        transition,
+        submission,
         &addresses,
         RequestSettings {
             retries: Some(retries),
@@ -137,7 +162,6 @@ pub(in crate::platform::transition) async fn retrying_broadcast(
                     .map_err(|error| error.inner_into())
             }
         },
-        PlatformVersion::latest(),
     )
     .await;
     assert!(
@@ -145,8 +169,6 @@ pub(in crate::platform::transition) async fn retrying_broadcast(
         "all expected sends happened"
     );
     let sent = sent.lock().unwrap().clone();
-    let expected = transition.broadcast_request_for_state_transition().unwrap();
-    assert!(sent.iter().all(|bytes| bytes == &expected.state_transition));
     (finish_broadcast(outcome), sent, executions)
 }
 
@@ -631,7 +653,8 @@ async fn should_check_original_transfer_after_ambiguous_send_and_reported_invali
                 attempts.push(Attempt::Error(Status::unavailable("acknowledgement lost")));
             }
             attempts.push(Attempt::Error(refusal));
-            let (broadcast, sent, _) = retrying_broadcast(&transition, attempts, 3).await;
+            let submission = TransitionSubmission::for_legacy_wait(&transition).unwrap();
+            let (broadcast, sent, _) = retrying_submission(&submission, attempts, 3).await;
             assert_eq!(sent.len(), if earlier_uncertainty { 2 } else { 1 });
             assert_eq!(
                 broadcast
@@ -643,7 +666,7 @@ async fn should_check_original_transfer_after_ambiguous_send_and_reported_invali
             let mut waited = false;
             let result = wait_after_broadcast(broadcast, async {
                 waited = true;
-                assert_eq!(transition.transaction_id().unwrap(), hash_single(&sent[0]));
+                assert_eq!(submission.id(), hash_single(&sent[0]));
                 Ok(())
             })
             .await;
@@ -658,6 +681,139 @@ async fn should_check_original_transfer_after_ambiguous_send_and_reported_invali
             }
         }
     }
+}
+
+/// Register the wait independently of the SDK's request builder. The mock
+/// counts only the request whose id matches the hash of the submitted bytes.
+#[cfg(feature = "mocks")]
+async fn expect_wait_for_bytes(
+    sdk: &Sdk,
+    sent_bytes: &[u8],
+) -> WaitForStateTransitionResultRequest {
+    let wait = WaitForStateTransitionResultRequest {
+        version: Some(Version::V0(WaitForStateTransitionResultRequestV0 {
+            state_transition_hash: hash_single(sent_bytes).to_vec(),
+            prove: true,
+            request_user_balance: false,
+            prove_state_before_block: false,
+        })),
+    };
+    sdk.mock_dapi()
+        .lock()
+        .await
+        .expect(
+            &wait,
+            &Ok(ExecutionResponse {
+                inner: WaitForStateTransitionResultResponse::default(),
+                address: "http://127.0.0.1:3001".parse().unwrap(),
+                retries: 0,
+            }),
+        )
+        .unwrap();
+    wait
+}
+
+#[cfg(feature = "mocks")]
+#[test_case::test_case(false, None; "separate broadcast and wait")]
+#[test_case::test_case(true, None; "combined broadcast and wait")]
+#[test_case::test_case(true, Some(Status::deadline_exceeded("relay timed out")); "wait after an uncertain broadcast")]
+#[tokio::test]
+async fn should_wait_for_the_hash_of_the_broadcast_bytes(
+    combined: bool,
+    relay_error: Option<Status>,
+) {
+    let sdk = SdkBuilder::new_mock()
+        .with_version(PlatformVersion::latest())
+        .build()
+        .unwrap();
+    let transition = signed_address_transfer();
+    let request = transition.broadcast_request_for_state_transition().unwrap();
+    let address = "http://127.0.0.1:3001".parse().unwrap();
+    let relay_result = match relay_error {
+        Some(status) => Err(ExecutionError {
+            possibly_accepted: true,
+            inner: DapiClientError::Transport(TransportError::Grpc(status)),
+            address: Some(address),
+            retries: 0,
+        }),
+        None => Ok(ExecutionResponse {
+            inner: BroadcastStateTransitionResponse {},
+            address,
+            retries: 0,
+        }),
+    };
+    sdk.mock_dapi()
+        .lock()
+        .await
+        .expect(&request, &relay_result)
+        .unwrap();
+    let wait = expect_wait_for_bytes(&sdk, &request.state_transition).await;
+    let settings = Some(PutSettings {
+        request_settings: RequestSettings {
+            retries: Some(0),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+
+    let result = if combined {
+        transition
+            .broadcast_and_wait::<StateTransitionProofResult>(&sdk, settings)
+            .await
+    } else {
+        transition.broadcast(&sdk, settings).await.unwrap();
+        transition
+            .wait_for_response::<StateTransitionProofResult>(&sdk, settings)
+            .await
+    };
+
+    assert!(result.is_err(), "the mock returned no proof");
+    let dapi = sdk.mock_dapi().lock().await;
+    assert_eq!(dapi.request_count(&request), 1);
+    assert_eq!(dapi.request_count(&wait), 1);
+}
+
+#[cfg(feature = "mocks")]
+#[tokio::test(start_paused = true)]
+async fn should_wait_for_the_hash_of_every_dpns_retry() {
+    let transition = document_create(SystemDataContract::DPNS.id(), "preorder");
+    // Exercise the request as the source of truth even when the signed bytes differ
+    // from a fresh serialization of the transition used for dispatch metadata.
+    let mut signed = transition.clone();
+    assert!(signed.set_signature(vec![7; 65].into()));
+    let request = signed.broadcast_request_for_state_transition().unwrap();
+    let original = transition.broadcast_request_for_state_transition().unwrap();
+    assert_ne!(
+        hash_single(&request.state_transition),
+        hash_single(&original.state_transition)
+    );
+    let submission = TransitionSubmission::from_request(&transition, request);
+    let (broadcast, sent, _) = retrying_submission(
+        &submission,
+        vec![
+            Attempt::Error(Status::unavailable("relay disconnected")),
+            Attempt::Success,
+        ],
+        2,
+    )
+    .await;
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0], sent[1]);
+    assert!(broadcast.is_ok(), "{broadcast:?}");
+
+    let sdk = Sdk::new_mock();
+    let wait = expect_wait_for_bytes(&sdk, &sent[1]).await;
+    let settings = Some(PutSettings {
+        request_settings: RequestSettings {
+            retries: Some(0),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let result = wait_after_broadcast(broadcast, submission.wait_for_outcome(&sdk, settings)).await;
+
+    assert!(result.is_err(), "the mock returned no proof");
+    assert_eq!(sdk.mock_dapi().lock().await.request_count(&wait), 1);
 }
 
 #[tokio::test]

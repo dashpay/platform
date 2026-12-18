@@ -384,7 +384,7 @@ struct CoSignProposalView: View {
         isSubmitting = true
         submitGeneration &+= 1
         let gen = submitGeneration
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
         let mode = GroupActionMode.signExisting(
             position: UInt16(position),
             actionId: proposal.actionId,
