@@ -74,9 +74,9 @@ normal Core transaction to it.
 
 - **Never pay the same address twice.** Take the next index for every payment, and treat an
   address as used from the moment a payment to it is broadcast.
-- **Keep a gap of 20.** The receiver watches 20 addresses past the last one it saw used,
-  for each contact. A payer that skips further than that pays an address the receiver is
-  not watching.
+- **Keep a gap of 10.** The reference wallets watch 10 addresses past the last one they saw
+  used, for each contact, as DIP-15 recommends. A payer that skips further than that pays
+  an address the receiver is not watching.
 - **The receiver watches each contact's addresses** like any other account of the wallet,
   and labels an incoming payment with the contact whose key the address came from.
 

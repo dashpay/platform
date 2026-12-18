@@ -108,12 +108,15 @@ for (const { identityIndex, identity } of found) {
 
 ### Top up an identity
 
+A top up is funded by an asset lock, like a new identity: the lock's value is credited to the
+identity at 1,000 credits per duff.
+
 ```typescript
-await sdk.identities.topUp({
-  identityId: 'BxPVr5...',
-  amount: 100000,                   // credits (1 credit = 1000 duffs)
-  privateKeyWif: fundingKeyWif,
-});
+// Fund an asset lock in Dash Core, then:
+const identity = await sdk.identities.fetch(identityId);
+
+const balance = await sdk.identities.topUp({ identity, assetLockProof, assetLockPrivateKey });
+// balance: the identity's new balance, in credits
 ```
 
 ### Transfer credits between identities
@@ -236,15 +239,22 @@ await sdk.tokens.transfer({
 
 ## DPNS name registration
 
+`registerName` submits the preorder, waits for it, then submits the `domain`.
+
 ```typescript
-await sdk.dpns.register({
-  name: 'alice',
-  identityId,
-  privateKeyWif: authKeyWif,
-  signingKeyIndex: 0,
-  nonce: await sdk.identities.contractNonce(identityId, dpnsContractId),
+const identity = await sdk.identities.fetch(identityId);
+const identityKey = identity.publicKeys[signingKeyIndex];
+
+const result = await sdk.dpns.registerName({
+  label: 'alice', // without .dash
+  identity,
+  identityKey,
+  signer, // holds the private key of identityKey
 });
 ```
+
+For a contested name, pass `contestFund`: the most, in credits, the registration may pay into
+the contest (see [Giving Your Users a Username](../dashpay/receiving.md#contested-names)).
 
 ## Waiting for results
 
