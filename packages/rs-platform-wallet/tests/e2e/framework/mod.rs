@@ -77,6 +77,7 @@ pub mod harness;
 pub mod harness_persister;
 pub mod identities;
 pub mod identity_sync;
+pub mod offline_core;
 pub mod platform_pool;
 pub mod registry;
 pub mod sdk;

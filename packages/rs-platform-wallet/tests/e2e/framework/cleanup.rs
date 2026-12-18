@@ -26,6 +26,7 @@ use dpp::state_transition::address_funds_transfer_transition::AddressFundsTransf
 use dpp::version::PlatformVersion;
 use key_wallet::managed_account::address_pool::DIP17_GAP_LIMIT;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
 use key_wallet::Network;
 use platform_wallet::wallet::platform_addresses::InputSelection;
 use platform_wallet::{PlatformWallet, PlatformWalletError, PlatformWalletManager};
@@ -35,7 +36,7 @@ use super::signer_derivation::from_seed_for_platform_addresses;
 
 use super::signer::SeedBackedIdentitySigner;
 
-use super::bank::{core_send, BankWallet, CORE_TX_FEE_RESERVE};
+use super::bank::{core_send, BankWallet};
 use super::bank_identity::BankIdentity;
 use super::registry::{EntryStatus, PersistentTestWalletRegistry, RegistryEntry, WalletSeedHash};
 use super::wallet_factory::{TestWallet, DEFAULT_ACCOUNT_INDEX_PUB, DEFAULT_KEY_CLASS_PUB};
@@ -93,9 +94,9 @@ pub struct SweepReport {
     /// rejected it. Each entry is a one-line description with the
     /// seed-hash + step name embedded for grep-ability.
     pub broadcast_failures: Vec<String>,
-    /// `true` once at least one broadcast attempt succeeded — used
-    /// by [`sweep_orphans`] to keep the "swept_with_broadcast"
-    /// metric distinct from the "skipped, no funds" cohort.
+    /// `true` once a sub-sweep found funds and attempted a broadcast,
+    /// whether or not it succeeded; [`Self::broadcasts_succeeded`]
+    /// counts the ones that did.
     pub had_funds_to_recover: bool,
     /// Total credits left behind on platform addresses whose balance
     /// fell below `min_input_amount` (the protocol-level sweep-fee
@@ -143,6 +144,20 @@ struct OrphanSweepSummary {
     dust_abandoned_total: Credits,
 }
 
+impl OrphanSweepSummary {
+    /// Count an entry swept without failures: as swept only when a broadcast succeeded.
+    fn record_clean(&mut self, report: &SweepReport) {
+        if report.broadcasts_succeeded > 0 {
+            self.swept_with_broadcast += 1;
+        } else {
+            self.skipped_no_funds += 1;
+        }
+        self.dust_abandoned_total = self
+            .dust_abandoned_total
+            .saturating_add(report.dust_abandoned);
+    }
+}
+
 /// Sweep wallets left over from prior (likely panicked) runs.
 /// For each registry entry: reconstruct the wallet, sync, drain to
 /// the bank if above [`min_input_amount`], then drop the entry IFF
@@ -169,14 +184,7 @@ pub async fn sweep_orphans(
     for (hash, entry) in orphans {
         match sweep_one(manager, bank, bank_identity, &hash, &entry, network).await {
             Ok(report) if !report.has_failures() => {
-                if report.had_funds_to_recover {
-                    summary.swept_with_broadcast += 1;
-                } else {
-                    summary.skipped_no_funds += 1;
-                }
-                summary.dust_abandoned_total = summary
-                    .dust_abandoned_total
-                    .saturating_add(report.dust_abandoned);
+                summary.record_clean(&report);
                 if let Err(err) = registry.remove(&hash) {
                     tracing::warn!(
                         wallet_id = %hex::encode(hash),
@@ -979,15 +987,13 @@ const IDENTITY_BALANCE_REFRESH_LOG_THRESHOLD: Credits = 100_000_000;
 
 /// Drain Core (Layer-1) UTXOs to the bank's primary BIP-44 receive
 /// address. No-op when the wallet's confirmed Core balance is at or
-/// below [`CORE_SWEEP_DUST_FLOOR`] — sweeping below the floor would
-/// either burn the entire balance to the chain fee or fail the
-/// builder's coin-selection step.
+/// below [`CORE_SWEEP_DUST_FLOOR`], or when no final coin of BIP-44
+/// account 0 pays for its own spend ([`core_sweep_amount`]).
 ///
-/// Best-effort: failures (no funded address, builder error, broadcast
-/// rejection) are logged at WARN and surfaced as
-/// [`FrameworkError::Wallet`]. The orphan-recovery loop in
-/// [`sweep_orphans`] catches that and keeps the registry entry for a
-/// later retry.
+/// Best-effort: a failed send is logged at WARN and recorded on
+/// `report`, so the registry entry is kept for a later retry, unless
+/// a fresh look finds nothing left to send
+/// ([`core_sweep_failure_keeps_entry`]).
 async fn sweep_core_addresses(
     wallet: &Arc<PlatformWallet>,
     seed: &[u8; 64],
@@ -1006,13 +1012,13 @@ async fn sweep_core_addresses(
         return Ok(());
     }
 
-    let amount = confirmed.saturating_sub(CORE_TX_FEE_RESERVE);
+    let amount = core_sweep_amount(wallet).await?;
     if amount == 0 {
         tracing::debug!(
             target: "platform_wallet::e2e::cleanup",
             wallet_id = %hex::encode(wallet.wallet_id()),
             confirmed,
-            "core sweep: balance covers fee reserve only; skipping"
+            "core sweep: no final BIP-44 coin pays for its own spend; skipping"
         );
         return Ok(());
     }
@@ -1037,22 +1043,23 @@ async fn sweep_core_addresses(
             super::funding_ledger::record_core_recovered(amount);
             Ok(())
         }
-        // Drain-class errors fire when a prior sweep step (or a sibling
-        // run already drained the address) leaves no UTXOs. That's a
-        // benign "nothing to sweep" rather than a real failure — log
-        // and return Ok WITHOUT recording a broadcast failure on the
-        // report, otherwise we'd flip the registry to Failed for a
-        // wallet that's actually clean.
-        Err(err) if is_core_drain_class(&err) => {
+        // A drain-class error is benign only when a sibling step or run
+        // has spent the coins since the amount was worked out: a fresh
+        // look must find nothing left to send. Otherwise the registry
+        // keeps the entry so a later run recovers the funds.
+        Err(err)
+            if !core_sweep_failure_keeps_entry(
+                &err,
+                core_sweep_amount(wallet).await.unwrap_or(amount),
+            ) =>
+        {
             tracing::warn!(
                 target: "platform_wallet::e2e::cleanup",
                 wallet_id = %hex::encode(wallet.wallet_id()),
                 confirmed,
                 amount,
                 error = %err,
-                "core sweep: address already drained or below coin-selection floor; \
-                 best-effort skip — registry retains entry for next-run sweep_orphans \
-                 retry if anything resurfaces"
+                "core sweep: the coins were spent elsewhere; nothing left to send"
             );
             Ok(())
         }
@@ -1072,6 +1079,25 @@ async fn sweep_core_addresses(
             Ok(())
         }
     }
+}
+
+/// What the bank can recover from `wallet`'s BIP-44 account 0, the
+/// account [`core_send`] spends: the wallet's own figure for sending
+/// its final coins to one output, net of the fee spending them costs.
+pub(crate) async fn core_sweep_amount(wallet: &Arc<PlatformWallet>) -> FrameworkResult<u64> {
+    wallet
+        .core()
+        .pooled_max_sendable(&[AccountTypePreference::BIP44], 0, None)
+        .await
+        .map_err(wallet_err)
+}
+
+/// Whether a failed Core sweep keeps the wallet's registry entry: every
+/// failure does, except a drain-class one ([`is_core_drain_class`])
+/// after which nothing is left to send (`sendable_now`, a fresh
+/// [`core_sweep_amount`]).
+fn core_sweep_failure_keeps_entry(err: &FrameworkError, sendable_now: u64) -> bool {
+    !(is_core_drain_class(err) && sendable_now == 0)
 }
 
 /// Classify whether a Core-sweep failure is a benign "address already
@@ -1094,11 +1120,9 @@ fn is_core_drain_class(err: &FrameworkError) -> bool {
         || s.contains("Coin selection error")
 }
 
-/// Below this confirmed balance the Core sweep refuses to broadcast.
-/// Sized to comfortably exceed the [`CORE_TX_FEE_RESERVE`] floor so
-/// the post-fee residual is always non-trivial — sweeping a balance
-/// of e.g. 1.5x the fee reserve burns most of the value as fee and
-/// the recovered amount is meaningless.
+/// Below this confirmed balance the Core sweep does not run: a balance
+/// of a few spend fees would mostly burn as fee, and the recovered
+/// amount is meaningless.
 const CORE_SWEEP_DUST_FLOOR: u64 = 100_000;
 
 /// Consume unspent asset-lock outputs and refund their credits to the
@@ -1206,6 +1230,94 @@ mod tests {
             report.has_failures(),
             "any broadcast failure flips the flag"
         );
+    }
+
+    /// A failed Core sweep keeps the registry entry unless a
+    /// drain-class failure leaves nothing to send.
+    #[test]
+    fn should_keep_the_entry_after_a_failed_core_sweep_that_leaves_funds() {
+        let shortfall = FrameworkError::Wallet(
+            "No spendable inputs in BIP44Account 0: Insufficient funds".into(),
+        );
+        assert!(core_sweep_failure_keeps_entry(&shortfall, 980_800));
+        assert!(!core_sweep_failure_keeps_entry(&shortfall, 0));
+        let rejected = FrameworkError::Wallet("transaction rejected by peers".into());
+        assert!(core_sweep_failure_keeps_entry(&rejected, 0));
+    }
+
+    /// An orphan swept without failures counts as swept only when a
+    /// broadcast succeeded, not when a sweep merely found funds.
+    #[test]
+    fn should_count_an_orphan_as_swept_only_after_a_successful_broadcast() {
+        let mut summary = OrphanSweepSummary::default();
+        summary.record_clean(&SweepReport {
+            had_funds_to_recover: true,
+            ..Default::default()
+        });
+        assert_eq!(
+            (summary.swept_with_broadcast, summary.skipped_no_funds),
+            (0, 1)
+        );
+        summary.record_clean(&SweepReport {
+            had_funds_to_recover: true,
+            broadcasts_succeeded: 1,
+            ..Default::default()
+        });
+        assert_eq!(
+            (summary.swept_with_broadcast, summary.skipped_no_funds),
+            (1, 1)
+        );
+    }
+
+    /// One confirmed 1,000,000-duff coin: the sweep sends what the
+    /// wallet's builder accepts for one input and one output. The
+    /// balance less a flat 10,000-duff reserve does not build, and a
+    /// sweep that failed with the coin still there keeps its entry.
+    #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 4)]
+    async fn should_sweep_a_single_coin_net_of_the_wallets_fee() {
+        use super::super::offline_core::{funded_bip44_wallet, OFFLINE_SEED};
+        use super::super::signer::SeedBackedCoreSigner;
+        use key_wallet::wallet::managed_wallet_info::fee::estimate_tx_size;
+
+        const COIN: u64 = 1_000_000;
+        let (manager, wallet) = funded_bip44_wallet(&[COIN]).await;
+        let fee = platform_wallet::core_fee_for_size(estimate_tx_size(1, 1, false) as u64)
+            .expect("a fee");
+
+        let amount = core_sweep_amount(&wallet).await.expect("a sweep amount");
+        assert_eq!(amount, COIN - fee);
+
+        let bank = wallet
+            .core()
+            .next_receive_address_for_account(0)
+            .await
+            .expect("an address to sweep to");
+        let signer = SeedBackedCoreSigner::new(OFFLINE_SEED, Network::Testnet);
+        let sweep = |amount| platform_wallet::core_transaction_builder().add_output(&bank, amount);
+        let sources = [AccountTypePreference::BIP44];
+        let short = wallet
+            .core()
+            .finalize_transaction(sweep(COIN - 10_000), &sources, 0, &signer)
+            .await;
+        assert!(short.is_err(), "{short:?}");
+        let built = wallet
+            .core()
+            .finalize_transaction(sweep(amount), &sources, 0, &signer)
+            .await
+            .expect("the sweep amount builds");
+        assert_eq!(built.transaction().output.len(), 1);
+        assert_eq!(built.fee(), fee);
+        wallet.core().abandon_transaction(&built).await;
+
+        let shortfall = FrameworkError::Wallet(format!(
+            "{}",
+            short.expect_err("the flat reserve falls short")
+        ));
+        let sendable_now = core_sweep_amount(&wallet).await.expect("a sweep amount");
+        assert!(core_sweep_failure_keeps_entry(&shortfall, sendable_now));
+
+        let shutdown = manager.shutdown().await;
+        assert!(shutdown.all_clean(), "manager teardown: {shutdown:?}");
     }
 
     /// Pin the "had_funds_to_recover vs broadcasts_succeeded"
