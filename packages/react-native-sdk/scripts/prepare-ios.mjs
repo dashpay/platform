@@ -2,7 +2,9 @@
 // Places the iOS content react-native-sdk.podspec vendors under ios/vendor/
 // (git-ignored, packed into the npm package):
 //
-// - SwiftDashSDK/: a copy of packages/swift-sdk/Sources/SwiftDashSDK.
+// - SwiftDashSDK/: packages/swift-sdk/Sources/SwiftDashSDK, exported from the
+//   commit the release's xcframework was built from (with `--local`, copied
+//   from the working tree).
 // - DashSDKFFI.xcframework: downloaded from the Platform GitHub release of
 //   this package's version, or with `--local` taken from a local build at
 //   packages/swift-sdk/DashSDKFFI.xcframework.
@@ -10,10 +12,12 @@
 // A download is refused unless its SHA-256 equals the release's published
 // checksum (DashSDKFFI-<version>.checksum.txt, written by
 // `swift package compute-checksum` in .github/workflows/release-swift-sdk.yml),
-// and unless the Swift sources being copied are the ones the release's
+// and unless the Swift sources in the working tree are the ones the release's
 // xcframework was built with (DashSDKFFI-<version>.commit.txt): the two must
 // come from the same revision, or the Swift code calls a C interface the
-// library does not have.
+// library does not have. The sources that go into the package are then
+// exported from that commit by git, not copied from the working tree, so what
+// ships is exactly what the commit holds whatever the checkout looks like.
 //
 // `prepack` runs it without flags, so a published package always holds the
 // release's verified framework: a local build is unchecked and may be a stale
@@ -88,10 +92,13 @@ async function download(url) {
 }
 
 /**
- * Throws unless the folder at `sourcesPath` holds exactly the files `commit`
- * has there. The whole folder is copied into the package and compiled, so a
- * changed tracked file and a file git does not track (ignored or not) are
- * both refused.
+ * Throws unless the folder at `sourcesPath` holds the files `commit` has
+ * there, as far as git reports it: a changed tracked file and a file git does
+ * not track (ignored or not) are both refused. This tells the packager early
+ * that the checkout, whose module glue is packed, is not the release's
+ * revision. It is not what guarantees the packed sources: a file flagged
+ * assume-unchanged or skip-worktree passes it, so the sources are exported
+ * from the commit by `exportSourcesAt`.
  */
 export function requireSourcesBuiltAt(repoRoot, commit, sourcesPath) {
   try {
@@ -120,6 +127,30 @@ export function requireSourcesBuiltAt(repoRoot, commit, sourcesPath) {
       `${sourcesPath} holds files that are not in the revision the release's xcframework was built from `
       + `(${commit}): ${untracked.join(', ')}. Remove them, or build DashSDKFFI.xcframework locally.`,
     );
+  }
+}
+
+/**
+ * Writes the folder `sourcesPath` as `commit` holds it into `destination`,
+ * which must not exist. The bytes come from git's object store, so the working
+ * tree, the index and its flags have no part in them.
+ */
+export function exportSourcesAt(repoRoot, commit, sourcesPath, destination) {
+  const staging = mkdtempSync(path.join(tmpdir(), 'dash-rn-sdk-sources-'));
+  try {
+    const archive = execFileSync(
+      'git',
+      ['-C', repoRoot, 'archive', '--format=tar', commit, '--', sourcesPath],
+      { maxBuffer: 512 * 1024 * 1024 },
+    );
+    execFileSync('tar', ['-x', '-f', '-', '-C', staging], { input: archive });
+    const exported = path.join(staging, sourcesPath);
+    if (!existsSync(exported)) {
+      throw new Error(`${commit} holds no ${sourcesPath}`);
+    }
+    cpSync(exported, destination, { recursive: true, errorOnExist: true, force: false });
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
   }
 }
 
@@ -162,6 +193,7 @@ async function xcframeworkFromRelease(version, repoRoot, sourcesPath) {
   return {
     work,
     framework,
+    commit,
     record: { xcframework: 'release', asset: names.zip, sha256: digest, builtCommit: commit },
   };
 }
@@ -182,6 +214,7 @@ async function main(argv) {
   let framework;
   let record;
   let work;
+  let commit;
   if (argv.includes('--local')) {
     if (!existsSync(localFramework)) {
       throw new Error(`--local: no local build at ${localFramework}; run packages/swift-sdk/build_ios.sh first`);
@@ -189,13 +222,19 @@ async function main(argv) {
     framework = localFramework;
     record = { xcframework: 'local build', path: path.relative(repoRoot, localFramework) };
   } else {
-    ({ work, framework, record } = await xcframeworkFromRelease(version, repoRoot, sourcesPath));
+    ({
+      work, framework, record, commit,
+    } = await xcframeworkFromRelease(version, repoRoot, sourcesPath));
   }
 
   try {
     rmSync(vendor, { recursive: true, force: true });
     mkdirSync(vendor, { recursive: true });
-    cpSync(sources, path.join(vendor, 'SwiftDashSDK'), { recursive: true });
+    if (commit === undefined) {
+      cpSync(sources, path.join(vendor, 'SwiftDashSDK'), { recursive: true });
+    } else {
+      exportSourcesAt(repoRoot, commit, sourcesPath, path.join(vendor, 'SwiftDashSDK'));
+    }
     cpSync(framework, path.join(vendor, 'DashSDKFFI.xcframework'), { recursive: true, verbatimSymlinks: true });
     writeFileSync(
       path.join(vendor, 'SOURCE.json'),

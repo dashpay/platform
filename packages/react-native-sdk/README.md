@@ -35,8 +35,11 @@ Each call needs an SDK call on each platform. Where one is missing:
 so far: the release workflow builds the library and attaches
 `dash-sdk-android-<version>.aar` to each Platform GitHub release, and its
 Maven Central step is skipped until its publishing credentials are set up.
-Until then an Android host builds the Kotlin SDK itself and publishes it to
-its local Maven repository (`packages/kotlin-sdk/PUBLISHING.md`).
+Until then an Android host builds the Kotlin SDK itself, publishes it to its
+local Maven repository (`packages/kotlin-sdk/PUBLISHING.md`) and adds
+`mavenLocal()` to the repositories its own build resolves dependencies from:
+the app's classpath is resolved with the host's repositories, not with this
+library's.
 
 ## Example
 
@@ -225,11 +228,22 @@ A `maybeSent` payment may still execute: show it as pending and never send it
 again. The codes are the SDKs' own; this package does not map them.
 
 Wallet code 85 (`shieldedTipPending`) is a refusal with `notSent`: the call
-sent nothing because an earlier payment to the same recipient is unresolved,
-and that payment may be the same tip. Neither a finished sync nor the refusal
-going away says how it ended. `shieldedActivity` does: the entry of the earlier
-payment moves from pending (status 0) to confirmed (1) or failed (2). Offer the
-tip again only after it failed.
+sent nothing. Rust gives it for two reasons and does not say which:
+
+- **Another tip from this wallet is being sent right now.** Nothing is pending
+  for this recipient and no activity entry will appear for this attempt.
+  `reviewShieldedTip` then reports `unresolved: false`, and the host has no
+  earlier payment to this recipient whose outcome it does not know. The tip
+  can be offered again once the other one has ended.
+- **An earlier payment to this recipient is unresolved**, and it may be this
+  same tip. `reviewShieldedTip` reports `unresolved: true` while that lasts.
+  Neither a finished sync nor the refusal going away says how it ended.
+  `shieldedActivity` does: the entry of the earlier payment moves from pending
+  (status 0) to confirmed (1) or failed (2). Offer the tip again only after
+  it failed.
+
+When the host cannot tell which of its attempts an entry belongs to, it treats
+the outcome as unknown and does not send again.
 
 The native contract: every promise rejects with code `DASH_SDK_ERROR`
 (`NATIVE_ERROR_CODE`) and the fields above in `userInfo`. Any other rejection
@@ -282,11 +296,13 @@ The iOS pod compiles the SwiftDashSDK sources with the module glue and links
   package version (`DashSDKFFI-<version>.xcframework.zip`).
 
 A download is refused unless its SHA-256 equals the release's published
-checksum file, and unless the Swift sources being packed are the ones the
+checksum file, and unless the Swift sources in the checkout are the ones the
 release's xcframework was built from (its `commit.txt` asset): the Swift code
 and the library must come from the same revision. That comparison covers the
-whole folder that is copied, so a file git does not track there, ignored or
-not, is refused too. The packed package is about 107 MB.
+whole folder, so a file git does not track there, ignored or not, is refused
+too. The sources that go into the package are then exported from that commit
+by git, not copied from the checkout, so they are exactly what the commit
+holds. The packed package is about 107 MB.
 
 For development, `npm run prepare:ios -- --local` takes the xcframework from a
 local build at `../swift-sdk/DashSDKFFI.xcframework` instead. Nothing checks a
