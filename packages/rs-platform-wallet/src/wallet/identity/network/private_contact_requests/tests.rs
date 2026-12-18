@@ -3586,52 +3586,56 @@ async fn should_refuse_a_second_public_send_while_one_is_being_sent() {
     );
 }
 
-#[tokio::test]
-async fn should_class_a_failed_dashpay_contract_read_as_not_sent() {
-    /// Holds DashPay for the private store read, the first lookup, and
-    /// fails every lookup after it.
-    struct FailsAfterTheStoreRead {
-        dashpay: Arc<DataContract>,
-        answered: AtomicBool,
-    }
-    impl ContextProvider for FailsAfterTheStoreRead {
-        fn get_data_contract(
-            &self,
-            _id: &Identifier,
-            _platform_version: &PlatformVersion,
-        ) -> Result<Option<Arc<DataContract>>, ContextProviderError> {
-            if self.answered.swap(true, Ordering::SeqCst) {
-                Err(ContextProviderError::Generic(
-                    "contract store offline".into(),
-                ))
-            } else {
-                Ok(Some(Arc::clone(&self.dashpay)))
-            }
-        }
+/// Holds DashPay for the first `fail_from` contract lookups and fails every lookup after them.
+struct FailsFromLookup {
+    dashpay: Arc<DataContract>,
+    fail_from: usize,
+    lookups: Arc<AtomicUsize>,
+}
 
-        fn get_token_configuration(
-            &self,
-            _token_id: &Identifier,
-        ) -> Result<Option<TokenConfiguration>, ContextProviderError> {
-            Ok(None)
-        }
-
-        fn get_quorum_public_key(
-            &self,
-            _quorum_type: u32,
-            _quorum_hash: [u8; 32],
-            _core_chain_locked_height: u32,
-        ) -> Result<[u8; 48], ContextProviderError> {
-            Err(ContextProviderError::Config(
-                "no quorum keys in this test".into(),
+impl ContextProvider for FailsFromLookup {
+    fn get_data_contract(
+        &self,
+        _id: &Identifier,
+        _platform_version: &PlatformVersion,
+    ) -> Result<Option<Arc<DataContract>>, ContextProviderError> {
+        if self.lookups.fetch_add(1, Ordering::SeqCst) >= self.fail_from {
+            Err(ContextProviderError::Generic(
+                "contract store offline".into(),
             ))
-        }
-
-        fn get_platform_activation_height(&self) -> Result<u32, ContextProviderError> {
-            Ok(1)
+        } else {
+            Ok(Some(Arc::clone(&self.dashpay)))
         }
     }
 
+    fn get_token_configuration(
+        &self,
+        _token_id: &Identifier,
+    ) -> Result<Option<TokenConfiguration>, ContextProviderError> {
+        Ok(None)
+    }
+
+    fn get_quorum_public_key(
+        &self,
+        _quorum_type: u32,
+        _quorum_hash: [u8; 32],
+        _core_chain_locked_height: u32,
+    ) -> Result<[u8; 48], ContextProviderError> {
+        Err(ContextProviderError::Config(
+            "no quorum keys in this test".into(),
+        ))
+    }
+
+    fn get_platform_activation_height(&self) -> Result<u32, ContextProviderError> {
+        Ok(1)
+    }
+}
+
+/// Alice's public send to Bob with DashPay lookups failing from the `fail_from`-th one: the
+/// error, the lookups made and the signatures produced.
+async fn send_public_with_lookups_failing_from(
+    fail_from: usize,
+) -> (PlatformWalletError, usize, usize) {
     let (alice, bob) = participants();
     let alice_crypto = crypto_for(ALICE_PHRASE);
     let signed = Arc::new(AtomicUsize::new(0));
@@ -3640,12 +3644,14 @@ async fn should_class_a_failed_dashpay_contract_read_as_not_sent() {
         signed: Arc::clone(&signed),
     };
     let (_manager, alice_wallet) = alice_with(&alice, &bob).await;
+    let lookups = Arc::new(AtomicUsize::new(0));
     alice_wallet
         .identity()
         .sdk
-        .set_context_provider(FailsAfterTheStoreRead {
+        .set_context_provider(FailsFromLookup {
             dashpay: dashpay_contract().unwrap(),
-            answered: AtomicBool::new(false),
+            fail_from,
+            lookups: Arc::clone(&lookups),
         })
         .unwrap();
 
@@ -3654,6 +3660,19 @@ async fn should_class_a_failed_dashpay_contract_read_as_not_sent() {
         .send_public(&alice, &bob, &alice_signer, &alice_crypto)
         .await
         .unwrap_err();
+    (
+        error,
+        lookups.load(Ordering::SeqCst),
+        signed.load(Ordering::SeqCst),
+    )
+}
+
+#[tokio::test]
+async fn should_class_a_failed_dashpay_contract_read_as_not_sent() {
+    // Lookups 0 and 1 are the two private store reads; lookup 2 is the SDK's preparation.
+    let (error, lookups, signed) = send_public_with_lookups_failing_from(2).await;
+
+    assert_eq!(lookups, 3, "the send reached the SDK's preparation");
     assert_matches!(
         error.dispatched_source(),
         PlatformWalletError::Sdk(dash_sdk::Error::ContextProviderError(
@@ -3661,7 +3680,22 @@ async fn should_class_a_failed_dashpay_contract_read_as_not_sent() {
         ))
     );
     assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
-    assert_eq!(signed.load(Ordering::SeqCst), 0);
+    assert_eq!(signed, 0);
+}
+
+#[tokio::test]
+async fn should_return_a_failed_second_private_store_read_as_the_sdk_error() {
+    let (error, lookups, signed) = send_public_with_lookups_failing_from(1).await;
+
+    assert_eq!(lookups, 2, "the send failed in the second store read");
+    assert_matches!(
+        error,
+        PlatformWalletError::Sdk(dash_sdk::Error::ContextProviderError(
+            ContextProviderError::Generic(_)
+        ))
+    );
+    assert_eq!(error.payment_delivery(), crate::PaymentDelivery::MaybeSent);
+    assert_eq!(signed, 0);
 }
 
 #[tokio::test]

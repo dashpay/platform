@@ -760,18 +760,20 @@ impl Sdk {
         Hut: std::future::Future<Output = Result<Vec<u8>, Error>>,
     {
         check_auto_accept_proof(input.contact_request.auto_accept_proof.as_deref())?;
-        let (sender, recipient) = self
-            .refuse_keys_not_current_on_platform(&input.contact_request)
+        self.use_keys_current_on_platform(&mut input.contact_request)
             .await?;
-        input.contact_request.sender_identity = sender;
-        if let Some(recipient) = recipient {
-            input.contact_request.recipient = RecipientIdentity::Identity(recipient);
-        }
         let prepared = self
             .prepare_contact_request(input.contact_request.shielded_address)
             .await?;
-        self.submit_contact_request(prepared, input, ecdh_provider, get_extended_public_key)
-            .await
+        self.check_prepared_submission(&prepared, &input.contact_request)
+            .await?;
+        self.sign_and_submit_contact_request(
+            prepared,
+            input,
+            ecdh_provider,
+            get_extended_public_key,
+        )
+        .await
     }
 
     /// Send a contact request like [`Sdk::send_contact_request`], building and submitting
@@ -780,11 +782,13 @@ impl Sdk {
     /// `input` may leave it unset.
     ///
     /// Refuses before signing or broadcasting if this SDK's context provider cannot resolve
-    /// the prepared contract at the SDK's version to verify the confirmation proof.
+    /// the prepared contract at the SDK's version to verify the confirmation proof. Like the
+    /// send, it then refuses a key Platform holds absent or disabled and keys the request from
+    /// the keys Platform holds, not from the snapshots' bytes.
     pub async fn submit_contact_request<S: Signer<IdentityPublicKey>, F, Fut, G, Gut, H, Hut>(
         &self,
         prepared: PreparedContactRequest,
-        input: SendContactRequestInput<S>,
+        mut input: SendContactRequestInput<S>,
         ecdh_provider: EcdhProvider<F, Fut, G, Gut>,
         get_extended_public_key: H,
     ) -> Result<SendContactRequestResult, Error>
@@ -796,8 +800,28 @@ impl Sdk {
         H: FnOnce(u32) -> Hut,
         Hut: std::future::Future<Output = Result<Vec<u8>, Error>>,
     {
-        prepared.shielded_address(input.contact_request.shielded_address)?;
-        check_auto_accept_proof(input.contact_request.auto_accept_proof.as_deref())?;
+        self.check_prepared_submission(&prepared, &input.contact_request)
+            .await?;
+        self.use_keys_current_on_platform(&mut input.contact_request)
+            .await?;
+        self.sign_and_submit_contact_request(
+            prepared,
+            input,
+            ecdh_provider,
+            get_extended_public_key,
+        )
+        .await
+    }
+
+    /// The checks a submission of `prepared` passes before the keys are judged: the request's
+    /// address, its auto-accept proof, and the contract the confirmation proof needs.
+    async fn check_prepared_submission(
+        &self,
+        prepared: &PreparedContactRequest,
+        input: &ContactRequestInput,
+    ) -> Result<(), Error> {
+        prepared.shielded_address(input.shielded_address)?;
+        check_auto_accept_proof(input.auto_accept_proof.as_deref())?;
         // An unpinned SDK learns the network's version first, so the provider is asked for
         // DashPay at the version the request's address needs.
         if prepared.with_shielded_address() {
@@ -813,7 +837,26 @@ impl Sdk {
                      the contact request"
                 ))
             })?;
+        Ok(())
+    }
 
+    /// Sign `input` as `prepared`'s request, submit it and wait for the proof of the same
+    /// signed transition.
+    async fn sign_and_submit_contact_request<S: Signer<IdentityPublicKey>, F, Fut, G, Gut, H, Hut>(
+        &self,
+        prepared: PreparedContactRequest,
+        input: SendContactRequestInput<S>,
+        ecdh_provider: EcdhProvider<F, Fut, G, Gut>,
+        get_extended_public_key: H,
+    ) -> Result<SendContactRequestResult, Error>
+    where
+        F: FnOnce(&IdentityPublicKey, u32) -> Fut,
+        Fut: std::future::Future<Output = Result<SecretKey, Error>>,
+        G: FnOnce(&PublicKey) -> Gut,
+        Gut: std::future::Future<Output = Result<[u8; 32], Error>>,
+        H: FnOnce(u32) -> Hut,
+        Hut: std::future::Future<Output = Result<Vec<u8>, Error>>,
+    {
         let SignedContactRequest {
             state_transition,
             recipient_id,
@@ -846,15 +889,15 @@ impl Sdk {
 
     /// The keys `input` names, checked in the caller's copies and in the
     /// identities as Platform holds them now: the sender, and the recipient
-    /// when it is supplied as an identity (one supplied by id is fetched by
-    /// `create_contact_request`). A key either copy shows absent or disabled is
+    /// when it is supplied as an identity (one supplied by id is fetched when
+    /// the request is built). A key either copy shows absent or disabled is
     /// refused, so a node answering from an older block never overrides a
-    /// disable the caller already holds. Returns Platform's sender, and its
-    /// recipient when that is supplied as an identity.
-    async fn refuse_keys_not_current_on_platform(
+    /// disable the caller already holds. Replaces `input`'s sender, and its
+    /// recipient when that is supplied as an identity, with Platform's.
+    async fn use_keys_current_on_platform(
         &self,
-        input: &ContactRequestInput,
-    ) -> Result<(Identity, Option<Identity>), Error> {
+        input: &mut ContactRequestInput,
+    ) -> Result<(), Error> {
         use crate::platform::Fetch;
         refuse_key_not_current(&input.sender_identity, input.sender_key_index)?;
         if let RecipientIdentity::Identity(snapshot) = &input.recipient {
@@ -871,9 +914,10 @@ impl Sdk {
                 .await?
                 .ok_or(Error::ContactRequestIdentityNotFound(recipient_id))?;
             refuse_key_not_current(&recipient, input.recipient_key_index)?;
-            return Ok((sender, Some(recipient)));
+            input.recipient = RecipientIdentity::Identity(recipient);
         }
-        Ok((sender, None))
+        input.sender_identity = sender;
+        Ok(())
     }
 
     /// Sign a contact request without broadcasting it: what
@@ -1340,6 +1384,27 @@ mod tests {
         answers: &[(Identifier, Option<Identity>)],
         sdk_side: bool,
     ) -> Error {
+        deliver_reporting(
+            sender,
+            RecipientIdentity::Identity(recipient),
+            answers,
+            sdk_side,
+            false,
+        )
+        .await
+        .0
+    }
+
+    /// [`send_reporting`] to `recipient` as given, also returning the signatures made; with
+    /// `via_submit` the request is prepared and then submitted rather than sent in one step.
+    #[cfg(feature = "mocks")]
+    async fn deliver_reporting(
+        sender: Identity,
+        recipient: RecipientIdentity,
+        answers: &[(Identifier, Option<Identity>)],
+        sdk_side: bool,
+        via_submit: bool,
+    ) -> (Error, usize) {
         use crate::sdk::put_test_support::CountingSigner;
         use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
         let mut sdk = sdk_holding_dashpay();
@@ -1349,12 +1414,13 @@ mod tests {
                 .await
                 .expect("identity expectation");
         }
+        let signer = Arc::new(CountingSigner::default());
         let identity_public_key = sender.public_keys()[&0].clone();
         assert_eq!(identity_public_key.id(), 0);
         let input = SendContactRequestInput {
             contact_request: ContactRequestInput {
                 sender_identity: sender,
-                recipient: RecipientIdentity::Identity(recipient),
+                recipient,
                 sender_key_index: 0,
                 recipient_key_index: 0,
                 account_reference: 0,
@@ -1363,9 +1429,14 @@ mod tests {
                 shielded_address: None,
             },
             identity_public_key,
-            signer: CountingSigner::default(),
+            signer: Arc::clone(&signer),
         };
         let xpub = |_| async { Ok(vec![0; COMPACT_XPUB_LEN]) };
+        let prepared = if via_submit {
+            Some(sdk.prepare_contact_request(None).await.expect("prepared"))
+        } else {
+            None
+        };
         let sent = if sdk_side {
             type NoSecret = fn(&PublicKey) -> std::future::Ready<Result<[u8; 32], Error>>;
             let ecdh: EcdhProvider<_, _, NoSecret, _> = EcdhProvider::SdkSide {
@@ -1375,7 +1446,13 @@ mod tests {
                     async move { Err::<SecretKey, _>(reached) }
                 },
             };
-            sdk.send_contact_request(input, ecdh, xpub).await
+            match prepared {
+                Some(prepared) => {
+                    sdk.submit_contact_request(prepared, input, ecdh, xpub)
+                        .await
+                }
+                None => sdk.send_contact_request(input, ecdh, xpub).await,
+            }
         } else {
             type NoKey =
                 fn(&IdentityPublicKey, u32) -> std::future::Ready<Result<SecretKey, Error>>;
@@ -1385,9 +1462,18 @@ mod tests {
                     async move { Err::<[u8; 32], _>(reached) }
                 },
             };
-            sdk.send_contact_request(input, ecdh, xpub).await
+            match prepared {
+                Some(prepared) => {
+                    sdk.submit_contact_request(prepared, input, ecdh, xpub)
+                        .await
+                }
+                None => sdk.send_contact_request(input, ecdh, xpub).await,
+            }
         };
-        sent.expect_err("the send must fail")
+        (
+            sent.expect_err("the send must fail"),
+            signer.0.load(std::sync::atomic::Ordering::SeqCst),
+        )
     }
 
     fn with_id(identity: Identity, id: u8) -> Identity {
@@ -1643,6 +1729,114 @@ mod tests {
                 .contains(&format!("ECDH reached with {platform_key}")),
             "{error}"
         );
+    }
+
+    /// A prepared request submitted from stale snapshots: a key Platform holds disabled on
+    /// either side, with the recipient supplied as an identity or by id, is refused before
+    /// any ECDH, so nothing is signed or broadcast.
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_refuse_a_submission_whose_key_platform_holds_disabled() {
+        use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
+        let disabled = |identity: &Identity| {
+            let mut identity = identity.clone();
+            let mut key = identity.public_keys()[&0].clone();
+            key.set_disabled_at(1_700_000_000_000);
+            identity.add_public_key(key);
+            identity
+        };
+        let sender = identity_with_key(Purpose::ENCRYPTION, None);
+        let recipient = with_id(identity_with_key(Purpose::DECRYPTION, None), 3);
+        let by_id = || RecipientIdentity::Identifier(recipient.id());
+        let as_identity = || RecipientIdentity::Identity(recipient.clone());
+
+        for (recipient_as, on_platform, refused_id) in [
+            (
+                as_identity(),
+                [disabled(&sender), recipient.clone()],
+                sender.id(),
+            ),
+            (
+                as_identity(),
+                [sender.clone(), disabled(&recipient)],
+                recipient.id(),
+            ),
+            (by_id(), [disabled(&sender), recipient.clone()], sender.id()),
+            (
+                by_id(),
+                [sender.clone(), disabled(&recipient)],
+                recipient.id(),
+            ),
+        ] {
+            let answers: Vec<_> = on_platform
+                .iter()
+                .map(|identity| (identity.id(), Some(identity.clone())))
+                .collect();
+            for sdk_side in [false, true] {
+                let (error, signatures) = deliver_reporting(
+                    sender.clone(),
+                    recipient_as.clone(),
+                    &answers,
+                    sdk_side,
+                    true,
+                )
+                .await;
+                assert_eq!(signatures, 0, "{error}");
+                assert!(
+                    matches!(
+                        error,
+                        Error::ContactRequestKeyNotValid {
+                            identity_id,
+                            key_id: 0,
+                            disabled_at: Some(1_700_000_000_000),
+                        } if identity_id == refused_id
+                    ),
+                    "{error}"
+                );
+            }
+        }
+    }
+
+    /// A prepared request submitted from snapshots holding other bytes under the key indexes
+    /// Platform holds enabled is keyed from the keys Platform holds.
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_key_a_submission_from_the_keys_platform_holds_not_the_snapshots() {
+        let sender_on_platform = identity_with_key(Purpose::ENCRYPTION, None);
+        let sender_snapshot = identity_with_key(Purpose::ENCRYPTION, None);
+        let recipient_on_platform = with_id(identity_with_key(Purpose::DECRYPTION, None), 3);
+        let recipient_snapshot = with_id(identity_with_key(Purpose::DECRYPTION, None), 3);
+        let key_of = |identity: &Identity| {
+            PublicKey::from_slice(identity.public_keys()[&0].data().as_slice()).unwrap()
+        };
+        let answers = [
+            (sender_on_platform.id(), Some(sender_on_platform.clone())),
+            (
+                recipient_on_platform.id(),
+                Some(recipient_on_platform.clone()),
+            ),
+        ];
+
+        for (sdk_side, reached) in [
+            (
+                true,
+                format!("ECDH reached with sender {}", key_of(&sender_on_platform)),
+            ),
+            (
+                false,
+                format!("ECDH reached with {}", key_of(&recipient_on_platform)),
+            ),
+        ] {
+            let (error, _) = deliver_reporting(
+                sender_snapshot.clone(),
+                RecipientIdentity::Identity(recipient_snapshot.clone()),
+                &answers,
+                sdk_side,
+                true,
+            )
+            .await;
+            assert!(error.to_string().contains(&reached), "{error}");
+        }
     }
 
     #[test]
@@ -2056,13 +2250,25 @@ mod tests {
             .build()
             .expect("the submitting SDK builds");
         crate::sdk::test::expect_epoch_refresh(&mut submitting).await;
+        let contact_request = contact_request_input(Some([3u8; SHIELDED_ADDRESS_LEN]));
+        let RecipientIdentity::Identity(recipient) = contact_request.recipient.clone() else {
+            unreachable!("the input names its recipient as an identity");
+        };
+        // Platform holds both keys as the caller's copies do.
+        for identity in [contact_request.sender_identity.clone(), recipient] {
+            submitting
+                .mock()
+                .expect_fetch(identity.id(), Some(identity))
+                .await
+                .expect("identity expectation");
+        }
         let signer = Arc::new(CountingSigner::default());
 
         let refusal = submitting
             .submit_contact_request(
                 prepared,
                 SendContactRequestInput {
-                    contact_request: contact_request_input(Some([3u8; SHIELDED_ADDRESS_LEN])),
+                    contact_request,
                     identity_public_key:
                         IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
                             3,

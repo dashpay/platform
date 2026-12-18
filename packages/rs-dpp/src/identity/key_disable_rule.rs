@@ -14,9 +14,8 @@
 use crate::identity::accessors::IdentityGettersV0;
 use crate::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use crate::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
-use crate::identity::{Identity, IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
+use crate::identity::{Identity, IdentityPublicKey, KeyID, Purpose, SecurityLevel};
 use crate::prelude::TimestampMillis;
-use crate::version::feature_initial_protocol_versions::ML_DSA_65_KEY_INITIAL_PROTOCOL_VERSION;
 use crate::version::PlatformVersion;
 
 /// An identity update would disable the last valid authentication key of a security level,
@@ -73,7 +72,6 @@ pub fn check_keys_can_be_disabled(
     now_ms: Option<TimestampMillis>,
     platform_version: &PlatformVersion,
 ) -> Result<(), LastAuthenticationKeyError> {
-    let ml_dsa_active = platform_version.protocol_version >= ML_DSA_65_KEY_INITIAL_PROTOCOL_VERSION;
     let remaining_valid_keys = || {
         identity
             .public_keys()
@@ -83,7 +81,8 @@ pub fn check_keys_can_be_disabled(
             .filter(|key| {
                 key.purpose() == Purpose::AUTHENTICATION
                     && key.key_type().can_sign_state_transitions()
-                    && (ml_dsa_active || key.key_type() != KeyType::ML_DSA_65)
+                    && key.key_type().initial_protocol_version()
+                        <= platform_version.protocol_version
                     && key.disabled_at().is_none()
                     && key.total_budget().is_none()
                     && is_unexpired(key, now_ms)
@@ -133,6 +132,8 @@ pub(crate) mod tests {
     use crate::identity::identity_public_key::contract_bounds::ContractBounds;
     use crate::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use crate::identity::v0::IdentityV0;
+    use crate::identity::KeyType;
+    use crate::version::feature_initial_protocol_versions::ML_DSA_65_KEY_INITIAL_PROTOCOL_VERSION;
     use platform_value::{BinaryData, Identifier};
     use std::collections::BTreeMap;
 
@@ -544,5 +545,81 @@ pub(crate) mod tests {
             check_at_latest(&one_key_per_level(), &[hash160], &[1], None),
             Ok(())
         );
+    }
+
+    /// The signing key types protocol version 16 activates.
+    pub(crate) const PV16_SIGNING_KEY_TYPES: [KeyType; 6] = [
+        KeyType::ML_DSA_65,
+        KeyType::ML_DSA_44,
+        KeyType::SLH_DSA_SHA2_128S,
+        KeyType::ML_DSA_65_HASH256,
+        KeyType::ECDSA_P384,
+        KeyType::ML_DSA_65_ECDSA_P384,
+    ];
+
+    #[test]
+    fn should_count_a_protocol_version_16_signing_key_only_from_protocol_version_16() {
+        let refused = Err(LastAuthenticationKeyError {
+            key_id: 1,
+            security_level: SecurityLevel::CRITICAL,
+        });
+        for key_type in PV16_SIGNING_KEY_TYPES {
+            let candidate = key(
+                4,
+                Purpose::AUTHENTICATION,
+                SecurityLevel::CRITICAL,
+                key_type,
+            );
+            let mut retaining = one_key_per_level();
+            retaining.add_public_key(candidate.clone());
+            for (version, expected) in [(15, refused.clone()), (16, Ok(()))] {
+                let platform_version = PlatformVersion::get(version).unwrap();
+                let added = check_keys_can_be_disabled(
+                    &one_key_per_level(),
+                    std::slice::from_ref(&candidate),
+                    &[1],
+                    Some(NOW_MS),
+                    platform_version,
+                );
+                assert_eq!(added, expected, "added {key_type:?} at version {version}");
+                let retained = check_keys_can_be_disabled(
+                    &retaining,
+                    &[],
+                    &[1],
+                    Some(NOW_MS),
+                    platform_version,
+                );
+                assert_eq!(
+                    retained, expected,
+                    "retained {key_type:?} at version {version}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn should_never_count_an_ml_kem_key() {
+        for key_type in [
+            KeyType::ML_KEM_768,
+            KeyType::ML_KEM_1024,
+            KeyType::ML_KEM_768_ECDH_P384,
+        ] {
+            let candidate = key(
+                4,
+                Purpose::AUTHENTICATION,
+                SecurityLevel::CRITICAL,
+                key_type,
+            );
+            let mut retaining = one_key_per_level();
+            retaining.add_public_key(candidate.clone());
+            assert!(
+                check_at_latest(&one_key_per_level(), &[candidate], &[1], Some(NOW_MS)).is_err(),
+                "added {key_type:?}"
+            );
+            assert!(
+                check_at_latest(&retaining, &[], &[1], Some(NOW_MS)).is_err(),
+                "retained {key_type:?}"
+            );
+        }
     }
 }

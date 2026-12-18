@@ -1049,9 +1049,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // Preparation refreshes the sender again. Cover that snapshot before
         // signing: newly added scan keys may reveal a private relationship.
         let store_read =
-            Box::pin(self.read_private_store_before_deciding(sender_identity_id, crypto))
-                .await
-                .map_err(PlatformWalletError::before_dispatch)?;
+            Box::pin(self.read_private_store_before_deciding(sender_identity_id, crypto)).await?;
         {
             let wm = self.wallet_manager.read().await;
             let managed = self
