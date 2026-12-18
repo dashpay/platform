@@ -105,8 +105,13 @@ Filters are evaluated against what a transition itself names, so:
   to an identity's balance is not reported. A credit transfer carries its exact amount. An
   address-funded top-up credits the sum of its input amounts minus its optional output amount.
   A shielded-pool top-up credits `top_up_amount` minus the fee set by its action count and the
-  block's protocol version. An asset-lock top-up does not establish the exact credited amount
-  from the transition: it carries neither its fee nor what is left of the lock;
+  block's protocol version (`dpp::shielded::compute_shielded_identity_top_up_fee`, with the
+  `PlatformVersion` of the delivered `protocolVersion`), and from protocol version 16 also
+  minus the archive fee Drive charges for the delivered `stateTransition` bytes as they are
+  (their length, not the length of the transition re-serialized:
+  `dpp::fee::archive_fee::archive_fee` over `ArchiveBytes::legacy(length)`). An asset-lock
+  top-up does not establish the exact credited amount from the transition: it carries neither
+  its fee nor what is left of the lock;
 - a transition that failed is never delivered, even one that was charged for. Such a transition
   can still change the balance of an address it names: the fee taken from an address input, or
   the address credited when an identity cannot be created from the shielded pool. A wallet
