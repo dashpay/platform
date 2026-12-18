@@ -242,12 +242,16 @@ await sdk.tokens.transfer({
 `registerName` submits the preorder, waits for it, then submits the `domain`.
 
 ```typescript
-// An AUTHENTICATION key of level HIGH or CRITICAL. Documents cannot be signed with the
-// MASTER key (id 0).
-const signingKeyId = 1;
-
 const identity = await sdk.identities.fetch(identityId);
-const identityKey = identity.getPublicKeyById(signingKeyId);
+
+// An enabled AUTHENTICATION key of level HIGH or CRITICAL, not bound to a contract, whose
+// private key the signer holds. Documents cannot be signed with the MASTER key.
+const identityKey = identity.publicKeys.find((key) =>
+  key.purpose === 'AUTHENTICATION'
+  && (key.securityLevel === 'HIGH' || key.securityLevel === 'CRITICAL')
+  && key.disabledAt === undefined
+  && key.contractBounds === undefined);
+if (identityKey === undefined) throw new Error('the identity has no key that can sign a name');
 
 const result = await sdk.dpns.registerName({
   label: 'alice', // without .dash
