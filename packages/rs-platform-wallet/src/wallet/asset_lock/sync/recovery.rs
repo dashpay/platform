@@ -202,6 +202,7 @@ impl AssetLockCatchUpReport {
             | PlatformWalletError::IdentityFundingBelowMinimum { .. }
             | PlatformWalletError::WalletRemovedBeforeKeysStored(..)
             | PlatformWalletError::P2pqkhAddressStorageUnsupported
+            | PlatformWalletError::PendingOperationStore(..)
             | PlatformWalletError::PlatformShieldCapacityExceeded { .. }
             | PlatformWalletError::ShieldedBuildError(..)
             | PlatformWalletError::ShieldedBroadcastFailed(..)

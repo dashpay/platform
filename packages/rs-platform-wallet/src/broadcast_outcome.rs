@@ -108,7 +108,6 @@ pub(crate) async fn broadcast_tracking_delivery(
 #[derive(Debug)]
 pub(crate) struct DispatchStopped<E> {
     pub(crate) error: E,
-    #[cfg(any(test, feature = "shielded"))]
     pub(crate) may_have_been_delivered: bool,
 }
 
@@ -250,7 +249,6 @@ where
         if let Err(error) = check() {
             return Err(DispatchStopped {
                 error,
-                #[cfg(any(test, feature = "shielded"))]
                 may_have_been_delivered: maybe_delivered.is_some(),
             });
         }

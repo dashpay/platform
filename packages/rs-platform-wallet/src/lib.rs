@@ -15,6 +15,7 @@ pub mod error;
 pub mod events;
 pub mod manager;
 pub mod masternode;
+pub mod outbox;
 pub mod spv;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test_support;

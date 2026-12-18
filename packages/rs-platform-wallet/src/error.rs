@@ -1179,6 +1179,12 @@ pub enum PlatformWalletError {
     )]
     P2pqkhAddressStorageUnsupported,
 
+    /// The store of pending operations (operations sent whose outcome is not known yet) failed.
+    /// What depended on it was not done: a wallet whose records could not be removed is not
+    /// removed, and an operation that could not be recorded is not sent.
+    #[error("pending operation store: {0}")]
+    PendingOperationStore(String),
+
     /// A Platform Payment-account shield cannot be represented from the
     /// wallet's deterministic address-input set at the requested amount.
     #[error("Platform shield capacity exceeded: available {available}, required {required}")]
@@ -2036,6 +2042,7 @@ impl PlatformWalletError {
             | Self::IdentityFundingBelowMinimum { .. }
             | Self::WalletRemovedBeforeKeysStored(_)
             | Self::P2pqkhAddressStorageUnsupported
+            | Self::PendingOperationStore(_)
             | Self::PlatformShieldCapacityExceeded { .. }
             | Self::ShieldedMerkleWitnessUnavailable(_)
             | Self::ShieldedNoRecordedAnchor(_)
@@ -2359,6 +2366,7 @@ impl PlatformWalletError {
                 | Self::WalletRemovedBeforeKeysStored(_)
                 // A storage backend to change.
                 | Self::P2pqkhAddressStorageUnsupported
+                | Self::PendingOperationStore(_)
                 | Self::PlatformShieldCapacityExceeded { .. }
                 | Self::ShieldedKeyDerivation(_)
                 | Self::ShieldedNotBound

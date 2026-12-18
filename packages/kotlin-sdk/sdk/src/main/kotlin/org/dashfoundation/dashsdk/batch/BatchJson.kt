@@ -1,0 +1,205 @@
+package org.dashfoundation.dashsdk.batch
+
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNamingStrategy
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+
+/** The SDK returns an outcome directly. The wallet pairs it with its pending record. */
+internal object BatchJson {
+    @OptIn(ExperimentalSerializationApi::class)
+    private val json = Json {
+        namingStrategy = JsonNamingStrategy.SnakeCase
+        ignoreUnknownKeys = true
+    }
+
+    fun encode(items: List<BatchItem>): String = json.encodeToString(items)
+
+    private inline fun <reified T> JsonObject.field(name: String): T =
+        json.decodeFromJsonElement(getValue(name))
+
+    private inline fun <reified T> JsonObject.optional(name: String): T? =
+        get(name)?.takeUnless { it == JsonNull }?.let { json.decodeFromJsonElement<T>(it) }
+
+    // Both discriminators must be known. A future tag reusing a familiar
+    // name (or the converse) still reaches the app with its full payload.
+    private val JsonObject.kind get() = field<Int>("tag") to field<String>("type")
+
+    fun outcome(text: String): BatchResult {
+        val root = json.parseToJsonElement(text).jsonObject
+        val result = root["result"]?.jsonObject ?: root
+        return with(result) {
+            BatchResult(
+                items = getValue("items").jsonArray.map { element ->
+                    val item = element.jsonObject
+                    BatchItemResult(
+                        item.field("item_index"),
+                        item.field<JsonObject>("kind").itemKind(),
+                        item.cells("cells"),
+                    )
+                },
+                batchCells = cells("batch_cells"),
+                guarantee = field<JsonObject>("guarantee").guarantee(),
+                ownerBalance = field("owner_balance"),
+                metadata = field("metadata"),
+                receipt = field("receipt"),
+                intent = root.intent(),
+            )
+        }
+    }
+
+    // Even with no intent, BatchException.underlying.delivery == MAYBE_SENT
+    // or any non-BatchException failure during or after submission means the
+    // batch may have been signed and sent. Do not re-sign until resolved.
+    fun failure(text: String?, message: String): BatchError {
+        val root = text?.let { json.parseToJsonElement(it).jsonObject } ?: return BatchError.SdkError(message)
+        val intent = root.intent()
+        val error = root.optional<JsonObject>("error")
+        if (error == null) {
+            return if (intent == null) BatchError.SdkError(message) else BatchError.FailedAfterSigning(message, intent)
+        }
+        return when (val kind = error.kind) {
+            0 to "insufficient_balance" -> BatchError.InsufficientBalance(
+                error.field("required"), error.field("found"), intent,
+            )
+            1 to "refused" -> BatchError.Refused(
+                BatchRefusal(
+                    receipt = error.field("receipt"),
+                    provedIncludedPaid = error.field("proved_included_paid"),
+                    hints = json.decodeFromJsonElement(error),
+                ),
+                intent,
+            )
+            2 to "missing_detail" -> BatchError.MissingDetail(
+                error.field("code"), error.field("message"), error.field("item_index"),
+                error.field("receipt"), error.field("proved_included_paid"), intent,
+            )
+            3 to "execution_not_proved" -> BatchError.ExecutionNotProved(error.field("message"), intent)
+            else -> BatchError.Other(kind.first, error, intent)
+        }
+    }
+
+    private fun JsonObject.intent(): BatchIntent? = optional<JsonObject>("intent")?.run {
+        val state = field<JsonObject>("state")
+        BatchIntent(
+            intentId = field("intent_id"),
+            attempts = field("attempts"),
+            state = when (state.kind) {
+                0 to "unresolved" -> BatchIntent.State.Unresolved
+                1 to "included" -> BatchIntent.State.Included(state.field("attempt_id"), state.field("receipt"))
+                2 to "first_nonce_consumed" -> BatchIntent.State.FirstNonceConsumed
+                else -> BatchIntent.State.Other(state.kind.first, state)
+            },
+            identityId = optional("identity_id"),
+            nonces = optional("nonces"),
+            heldNonces = optional("held_nonces"),
+            consumedNonces = optional("consumed_nonces"),
+            notesSpentElsewhere = optional("notes_spent_elsewhere"),
+        )
+    }
+
+    private fun JsonObject.guarantee(): ProofGuarantee = when (val id = kind) {
+        0 to "execution_proved" -> ProofGuarantee.ExecutionProved
+        1 to "affected_state" -> ProofGuarantee.AffectedState
+        else -> ProofGuarantee.Other(id.first, this)
+    }
+
+    private fun JsonObject.itemKind(): BatchItemKind = when (val id = kind) {
+        0 to "document_create" -> BatchItemKind.DocumentCreate
+        1 to "document_replace" -> BatchItemKind.DocumentReplace
+        2 to "document_delete" -> BatchItemKind.DocumentDelete
+        3 to "document_transfer" -> BatchItemKind.DocumentTransfer
+        4 to "document_update_price" -> BatchItemKind.DocumentUpdatePrice
+        5 to "document_purchase" -> BatchItemKind.DocumentPurchase
+        6 to "document_index_only_delete" -> BatchItemKind.DocumentIndexOnlyDelete
+        7 to "document_erase" -> BatchItemKind.DocumentErase
+        8 to "token_burn" -> BatchItemKind.TokenBurn
+        9 to "token_mint" -> BatchItemKind.TokenMint
+        10 to "token_transfer" -> BatchItemKind.TokenTransfer
+        11 to "token_freeze" -> BatchItemKind.TokenFreeze
+        12 to "token_unfreeze" -> BatchItemKind.TokenUnfreeze
+        13 to "token_destroy_frozen_funds" -> BatchItemKind.TokenDestroyFrozenFunds
+        14 to "token_claim" -> BatchItemKind.TokenClaim
+        15 to "token_emergency_action" -> BatchItemKind.TokenEmergencyAction
+        16 to "token_config_update" -> BatchItemKind.TokenConfigUpdate
+        17 to "token_direct_purchase" -> BatchItemKind.TokenDirectPurchase
+        18 to "token_set_price_for_direct_purchase" -> BatchItemKind.TokenSetPriceForDirectPurchase
+        19 to "token_shield" -> BatchItemKind.TokenShield
+        20 to "token_unshield" -> BatchItemKind.TokenUnshield
+        21 to "token_shielded_transfer" -> BatchItemKind.TokenShieldedTransfer
+        22 to "token_mint_to_pool" -> BatchItemKind.TokenMintToPool
+        23 to "token_burn_from_pool" -> BatchItemKind.TokenBurnFromPool
+        24 to "token_claim_to_pool" -> BatchItemKind.TokenClaimToPool
+        25 to "token_direct_purchase_to_pool" -> BatchItemKind.TokenDirectPurchaseToPool
+        else -> BatchItemKind.Other(id.first, this)
+    }
+
+    private fun JsonObject.cells(name: String) = getValue(name).jsonArray.map { element ->
+        val cell = element.jsonObject
+        StateCell(cell.field<JsonObject>("key").key(), cell.field<JsonObject>("state").state())
+    }
+
+    private fun JsonObject.groupStatus() = when (field<JsonObject>("status").kind) {
+        0 to "active" -> GroupActionStatus.Active
+        1 to "closed" -> GroupActionStatus.Closed
+        else -> null
+    }
+
+    private fun JsonObject.key(): StateKey = when (val id = kind) {
+        0 to "document" -> StateKey.Document(
+            field("contract_id"), field("document_type"), field("document_id"), field("contested"),
+        )
+        1 to "index_only" -> StateKey.IndexOnly(
+            field("contract_id"), field("document_type"), field("path"), field("key"),
+        )
+        2 to "token_balance" -> StateKey.TokenBalance(field("token_id"), field("identity_id"))
+        3 to "token_info" -> StateKey.TokenInfo(field("token_id"), field("identity_id"))
+        4 to "token_history_document" -> StateKey.TokenHistoryDocument(
+            field("token_id"), field("document_type"), field("document_id"),
+        )
+        5 to "token_direct_purchase_price" -> StateKey.TokenDirectPurchasePrice(field("token_id"))
+        6 to "token_pool_nullifier" -> StateKey.TokenPoolNullifier(field("token_id"), field("nullifier"))
+        7 to "token_pool_state" -> StateKey.TokenPoolState(field("token_id"))
+        8 to "group_action_signer" -> groupStatus()?.let {
+            StateKey.GroupActionSigner(
+                field("contract_id"), field("group_position"), field("action_id"), it, field("signer_id"),
+            )
+        } ?: StateKey.Other(id.first, this)
+        9 to "group_action_status" -> StateKey.GroupActionStatusKey(
+            field("contract_id"), field("group_position"), field("action_id"),
+        )
+        10 to "identity_credit_balance" -> StateKey.IdentityCreditBalance(field("identity_id"))
+        else -> StateKey.Other(id.first, this)
+    }
+
+    private fun JsonObject.state(): CellState = when (val id = kind) {
+        0 to "value" -> CellState.Value(field<JsonObject>("value").stateValue())
+        1 to "absent" -> CellState.Absent
+        2 to "commitment" -> CellState.Commitment(field("stored"), field("matches_item"))
+        else -> CellState.Other(id.first, this)
+    }
+
+    private fun JsonObject.stateValue(): StateValue = when (val id = kind) {
+        0 to "document" -> StateValue.Document(field("document"))
+        1 to "credits" -> StateValue.Credits(field("credits"))
+        2 to "token_amount" -> StateValue.TokenAmount(field("amount"))
+        3 to "token_info" -> StateValue.TokenInfo(field("frozen"))
+        4 to "token_pricing_schedule" -> {
+            val pricing = field<JsonObject>("pricing")
+            when (pricing.kind) {
+                0 to "single_price", 1 to "set_prices" -> StateValue.TokenPricingSchedule(field("pricing"))
+                else -> StateValue.Other(id.first, this)
+            }
+        }
+        5 to "group_signer_power" -> StateValue.GroupSignerPower(field("member_power"), field("total_power"))
+        6 to "group_action_status" -> groupStatus()?.let { StateValue.GroupStatus(it) }
+            ?: StateValue.Other(id.first, this)
+        7 to "raw_bytes" -> StateValue.RawBytes(field("bytes"))
+        else -> StateValue.Other(id.first, this)
+    }
+}
