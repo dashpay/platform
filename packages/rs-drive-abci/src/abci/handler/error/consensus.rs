@@ -10,23 +10,39 @@ pub trait AbciResponseInfoGetter {
     fn response_info_for_version(
         &self,
         platform_version: &PlatformVersion,
+    ) -> Result<String, Error> {
+        self.response_info_with_item_index(None, platform_version)
+    }
+
+    /// Attach the member position alongside the unchanged serialized error.
+    fn response_info_with_item_index(
+        &self,
+        item_index: Option<u32>,
+        platform_version: &PlatformVersion,
     ) -> Result<String, Error>;
 }
 
 impl AbciResponseInfoGetter for ConsensusError {
-    fn response_info_for_version(
+    fn response_info_with_item_index(
         &self,
+        item_index: Option<u32>,
         platform_version: &PlatformVersion,
     ) -> Result<String, Error> {
         let consensus_error_bytes = self
             .serialize_to_bytes_with_platform_version(platform_version)
             .map_err(Error::Protocol)?;
 
-        let error_data_buffer = platform_value!({
-            "data": {
-                "serializedError": consensus_error_bytes
-            }
-        })
+        let error_data_buffer = match item_index {
+            Some(index) => platform_value!({"data": {
+                "serializedError": consensus_error_bytes,
+                "itemIndex": index
+            }}),
+            None => platform_value!({
+                "data": {
+                    "serializedError": consensus_error_bytes
+                }
+            }),
+        }
         .to_cbor_buffer()
         .map_err(|e| Error::Protocol(e.into()))?;
 

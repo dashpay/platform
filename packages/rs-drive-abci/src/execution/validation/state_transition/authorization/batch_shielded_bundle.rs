@@ -316,6 +316,9 @@ pub(super) fn signed_split_batch(
     batch: &BatchTransition,
     sighashes: &[[u8; 32]],
 ) -> Result<SignedBundles, ShieldedBundleVerificationFailure> {
+    #[cfg(test)]
+    super::batch_shielded_bundle_tests::BUNDLE_CHECKS
+        .set(super::batch_shielded_bundle_tests::BUNDLE_CHECKS.get() + 1);
     // Bundle slots count only shielded members, unlike the wire indices used by
     // state validation. A missing or extra slot must never truncate verification.
     let mut hashes = sighashes.iter();
@@ -352,6 +355,8 @@ impl BatchShieldedBundleAuthorization for BatchTransition {
         &self,
         bundle: BatchBundleToCheck<'_>,
     ) -> Result<SimpleConsensusValidationResult, Error> {
+        #[cfg(test)]
+        super::batch_shielded_bundle_tests::PUBLIC_INPUT_MEMBER.set(Some(bundle.index));
         let expected = self
             .transitions_iter()
             .nth(bundle.index)
