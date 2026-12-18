@@ -157,6 +157,12 @@ const ADDITIONS: &[(&str, Verdict)] = &[
         "field WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV0.prove_state_before_block = 4 bool",
         Verdict::NoGate("a node that drops it answers with a proof of current state and no state_before_block, which the result allows"),
     ),
+    // Added in 5.2: version 1 wait carries multi-item batch proofs and item-level refusals.
+    // A node before protocol 16 refuses V1, which gets it banned.
+    (
+        "field WaitForStateTransitionResultRequest.v1 = 2 WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV1",
+        Verdict::Gate(16),
+    ),
 ];
 
 /// The Rust request type of each method, as `TransportRequest::method_name` names it.

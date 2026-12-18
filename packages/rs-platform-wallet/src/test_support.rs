@@ -1,10 +1,11 @@
 //! Shared unit-test scaffolding: mock broadcasters, a seed-backed signer,
 //! and a funded in-memory wallet manager.
-//!
-//! Used by the broadcast-failure regression tests in `wallet::core::broadcast`
-//! and `wallet::asset_lock::build`.
 
-use std::collections::BTreeMap;
+#[cfg(test)]
+pub(crate) mod fixtures;
+#[cfg(test)]
+pub(crate) mod prelude;
+
 #[cfg(test)]
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -22,14 +23,15 @@ use dashcore::PublicKey as AddressPublicKey;
 #[cfg(test)]
 use dashcore::Txid;
 use dashcore::{Address, Network, ScriptBuf, Transaction, TxOut};
+#[cfg(all(test, feature = "shielded"))]
+use dpp::shielded::builder::OrchardProver;
+#[cfg(all(test, feature = "shielded"))]
+use grovedb_commitment_tree::ProvingKey;
 use key_wallet::account::account_type::StandardAccountType;
 use key_wallet::bip32::{ChildIndex, ExtendedPubKey};
-use key_wallet::managed_account::transaction_record::TransactionRecord;
-// Only the `#[cfg(test)]` CoinJoin fixture needs the trait (for
-// `next_address_with_info` on a non-standard account); gate it to match so a
-// `test-utils`-only build does not flag it unused.
 #[cfg(test)]
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
+use key_wallet::managed_account::transaction_record::TransactionRecord;
 use key_wallet::signer::{ExtendedPubKeySigner, Signer, SignerMethod};
 use key_wallet::test_utils::TestWalletContext;
 use key_wallet::transaction_checking::WalletTransactionChecker;
@@ -40,9 +42,13 @@ use key_wallet_manager::WalletManager;
 use tokio::sync::RwLock;
 
 #[cfg(test)]
+use crate::wallet::identity::DashPayView;
+#[cfg(test)]
 use dash_sdk::sdk::min_protocol_version;
 #[cfg(test)]
 use dash_sdk::SdkBuilder;
+#[cfg(test)]
+use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 #[cfg(test)]
 use tokio::sync::Notify;
 
@@ -58,6 +64,7 @@ use crate::changeset::{
 };
 #[cfg(test)]
 use crate::events::PlatformEventManager;
+use crate::outbox::store::{InMemoryOutboxStore, OutboxStore};
 #[cfg(test)]
 use crate::spv::SpvRuntime;
 #[cfg(test)]
@@ -71,15 +78,101 @@ use crate::wallet::platform_wallet::PlatformWallet;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 #[cfg(test)]
 use crate::wallet::PlatformAddressWallet;
+#[cfg(test)]
+use crate::PlatformWalletManager;
 
-/// Broadcaster whose first call fails with a definitive pre-send rejection
-/// and which succeeds afterwards, to model a transient broadcast error
-/// followed by a user retry.
+/// Constructors the tests are written against; they take the place of the ones the wallet state
+/// does not offer itself.
+pub(crate) trait PlatformWalletInfoFixture: Sized {
+    fn from_core(core_wallet: ManagedWalletInfo, generation: Arc<WalletGeneration>) -> Self;
+
+    #[cfg(test)]
+    fn fixture(core_wallet: ManagedWalletInfo) -> Self {
+        Self::from_core(core_wallet, Arc::new(WalletGeneration::new()))
+    }
+}
+
+impl PlatformWalletInfoFixture for PlatformWalletInfo {
+    fn from_core(core_wallet: ManagedWalletInfo, generation: Arc<WalletGeneration>) -> Self {
+        Self {
+            core_wallet,
+            generation,
+            identity_manager: IdentityManager::new(),
+            tracked_asset_locks: Default::default(),
+            observed_input_conflicts: Default::default(),
+            finalized_spends: Default::default(),
+            dpns_name_states: Default::default(),
+            dashpay_backfill: Default::default(),
+            rewind_barrier: Default::default(),
+            tracked_collaterals: Default::default(),
+            funding_issuance_floors: Default::default(),
+        }
+    }
+}
+
+#[cfg(test)]
+impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
+    pub(crate) async fn seeded_wallet(
+        &self,
+        network: Network,
+        seed: &[u8; 64],
+    ) -> Arc<PlatformWallet> {
+        self.create_wallet_from_seed_bytes(
+            network,
+            seed,
+            WalletAccountCreationOptions::Default,
+            Some(0),
+        )
+        .await
+        .unwrap()
+    }
+
+    pub(crate) async fn registered_wallet(&self, id: &WalletId) -> Arc<PlatformWallet> {
+        self.get_wallet(id)
+            .await
+            .expect("fixture wallet is registered")
+    }
+}
+
+#[cfg(test)]
+impl PlatformWallet {
+    pub(crate) fn test_dashpay(&self) -> DashPayView<'_> {
+        self.identity().dashpay()
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn mock_testnet() -> dash_sdk::Sdk {
+    SdkBuilder::new_mock()
+        .with_network(Network::Testnet)
+        .build()
+        .unwrap()
+}
+
+/// The live generation of `wallet_id` in `wallet_manager`, for a test that
+/// builds an `AssetLockManager` over a wallet it registered itself: the
+/// manager refuses to build on any other generation.
+#[cfg(test)]
+pub(crate) fn wallet_generation(
+    wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
+    wallet_id: &WalletId,
+) -> Arc<WalletGeneration> {
+    let wm = wallet_manager
+        .try_read()
+        .expect("fixture wallet manager is not locked");
+    Arc::clone(
+        &wm.get_wallet_info(wallet_id)
+            .expect("fixture wallet is registered")
+            .generation,
+    )
+}
+
+/// Broadcaster whose first call fails with a definitive pre-send rejection and which succeeds
+/// afterwards, to model a transient broadcast error followed by a user retry.
 ///
-/// Only consumed by this crate's own `#[cfg(test)]` unit tests (never via
-/// the `test-utils` feature alone), so it's gated on `cfg(test)` directly —
-/// otherwise `--all-features` builds without `--tests` compile this with no
-/// consumer and clippy flags it as dead code.
+/// Only consumed by this crate's own `#[cfg(test)]` unit tests (never via the `test-utils` feature
+/// alone), so it's gated on `cfg(test)` directly — otherwise `--all-features` builds without
+/// `--tests` compile this with no consumer and clippy flags it as dead code.
 #[cfg(test)]
 pub(crate) struct RejectFirstBroadcaster {
     failed_once: AtomicBool,
@@ -135,9 +228,8 @@ impl TransactionBroadcaster for AlwaysRejectedBroadcaster {
     }
 }
 
-/// Broadcaster that always fails with an *ambiguous* result — the network
-/// may already have accepted the transaction — so its inputs must NOT be
-/// released on failure.
+/// Broadcaster that always fails with an *ambiguous* result — the network may already have accepted
+/// the transaction — so its inputs must NOT be released on failure.
 #[cfg(test)]
 pub(crate) struct AlwaysMaybeSentBroadcaster;
 
@@ -160,7 +252,6 @@ pub struct WalletSigner {
 
 #[cfg(test)]
 impl WalletSigner {
-    /// A signer over `wallet`'s seed.
     pub(crate) fn for_wallet(wallet: Wallet) -> Self {
         Self { wallet }
     }
@@ -183,7 +274,6 @@ impl Signer for WalletSigner {
             .wallet
             .derive_private_key(path)
             .map_err(|e| e.to_string())?;
-        // Match message-signing vectors without low-R nonce grinding.
         Ok((
             key.sign_recoverable(&sighash)
                 .signature()
@@ -207,10 +297,6 @@ impl ExtendedPubKeySigner for WalletSigner {
         &self,
         path: &DerivationPath,
     ) -> Result<ExtendedPubKey, Self::Error> {
-        // The test wallet is full-signable, so it can derive an extended
-        // public key at a hardened path from its root xpriv — mirroring
-        // what `MnemonicResolverCoreSigner` does via the Keychain mnemonic
-        // in production.
         self.wallet
             .derive_extended_public_key(path)
             .map_err(|e| e.to_string())
@@ -328,11 +414,10 @@ pub mod core_fixtures {
     }
 }
 
-/// Builds a testnet wallet manager whose `account_type`/index-0 account
-/// holds a single spendable UTXO (10_000_000 duffs) — the whole balance
-/// rides on that one input, so a leaked reservation strands it. Returns
-/// the manager, the wallet id, the shared balance handle, and a soft
-/// signer over the wallet's seed.
+/// Builds a testnet wallet manager whose `account_type`/index-0 account holds a single spendable
+/// UTXO (10_000_000 duffs) — the whole balance rides on that one input, so a leaked reservation
+/// strands it. Returns the manager, the wallet id, the shared balance handle, and a soft signer
+/// over the wallet's seed.
 pub async fn funded_wallet_manager(
     account_type: StandardAccountType,
 ) -> (
@@ -359,8 +444,6 @@ pub async fn funded_wallet_manager_with_outputs(
     funded_wallet_manager_of(TestWalletContext::new_random(), account_type, outputs).await
 }
 
-/// [`funded_wallet_manager`] for the wallet of `seed`, for tests that bind its
-/// shielded side: a bind takes only the seed the wallet was created from.
 #[cfg(all(test, feature = "shielded"))]
 pub(crate) async fn funded_wallet_manager_from_seed(
     seed: [u8; 64],
@@ -401,8 +484,6 @@ pub(crate) async fn funded_wallet_manager_from_seed(
     funded_wallet_manager_of(ctx, account_type, &[10_000_000]).await
 }
 
-/// The wallet manager [`funded_wallet_manager_with_outputs`] builds, for the wallet of
-/// `ctx`.
 async fn funded_wallet_manager_of(
     mut ctx: TestWalletContext,
     account_type: StandardAccountType,
@@ -413,8 +494,6 @@ async fn funded_wallet_manager_of(
     Arc<WalletGeneration>,
     WalletSigner,
 ) {
-    // `new_random()` already derives a BIP44 receive address; only the
-    // BIP32 arm needs a hand-rolled derivation.
     let receive_address = match account_type {
         StandardAccountType::BIP44Account => ctx.receive_address.clone(),
         StandardAccountType::BIP32Account => {
@@ -446,19 +525,7 @@ async fn funded_wallet_manager_of(
     };
 
     let generation = Arc::new(WalletGeneration::new());
-    let info = PlatformWalletInfo {
-        observed_input_conflicts: Default::default(),
-        finalized_spends: Default::default(),
-        core_wallet: ctx.managed_wallet,
-        generation: Arc::clone(&generation),
-        identity_manager: IdentityManager::new(),
-        tracked_asset_locks: BTreeMap::new(),
-        dpns_name_states: BTreeMap::new(),
-        dashpay_backfill: Default::default(),
-        rewind_barrier: Default::default(),
-        tracked_collaterals: Default::default(),
-        funding_issuance_floors: Default::default(),
-    };
+    let info = PlatformWalletInfo::from_core(ctx.managed_wallet, Arc::clone(&generation));
 
     let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
     let wallet_id = wm.insert_wallet(ctx.wallet, info).expect("insert wallet");
@@ -466,14 +533,9 @@ async fn funded_wallet_manager_of(
     (Arc::new(RwLock::new(wm)), wallet_id, generation, signer)
 }
 
-/// 1,000 DASH in duffs: the collateral of a regular masternode.
 #[cfg(test)]
 pub(crate) const MASTERNODE_COLLATERAL_DUFFS: u64 = 100_000_000_000;
 
-/// A masternode registration (ProRegTx) naming `collateral`, with no inputs
-/// or outputs of its own and keys that belong to no test wallet: the shape
-/// of a registration funded and signed elsewhere, which touches a wallet
-/// only through the collateral it names.
 #[cfg(test)]
 pub(crate) fn masternode_registration(collateral: dashcore::OutPoint) -> Transaction {
     let mut registration = Transaction::dummy_provider_registration(
@@ -486,8 +548,6 @@ pub(crate) fn masternode_registration(collateral: dashcore::OutPoint) -> Transac
     registration
 }
 
-/// The outpoint of the coin worth `value` in the wallet's `account_type`
-/// index-0 account.
 #[cfg(test)]
 pub(crate) async fn coin_worth(
     manager: &RwLock<WalletManager<PlatformWalletInfo>>,
@@ -510,12 +570,6 @@ pub(crate) async fn coin_worth(
         .expect("a coin of that value")
 }
 
-/// Like [`funded_wallet_manager_with_outputs`], with the account holding a
-/// 1,000 DASH masternode collateral and one `spare` coin, and the wallet
-/// having processed the ProRegTx that registers the collateral, through the
-/// same `check_transaction_in_all_wallets` path block processing takes. The
-/// ProRegTx is otherwise irrelevant to the wallet. Returns the manager
-/// fixture plus the collateral and spare outpoints.
 #[cfg(test)]
 pub(crate) async fn wallet_manager_with_registered_collateral(
     account_type: StandardAccountType,
@@ -561,19 +615,6 @@ pub(crate) async fn wallet_manager_with_registered_collateral(
     (manager, wallet_id, generation, signer, collateral, spare)
 }
 
-/// The `WalletEvent` the wallet emits when it first observes `tx` spending
-/// its outpoints — the real shape the spend-observation seam
-/// ([`SpendObservationHandler`](crate::wallet::core::SpendObservationHandler))
-/// consumes off the event fan-out.
-///
-/// `input_details` claims EVERY input as ours, which is what upstream
-/// populates for inputs that spent this wallet's outpoints — and the only
-/// part of the record either the in-broadcast fence or
-/// `CoreChangeSet::spent_utxos` reads.
-///
-/// Shared between the broadcast-fence release tests
-/// (`wallet::core::broadcast`) and the manager-level fan-out wiring test
-/// (`manager::tests`), so the two cannot drift onto different event shapes.
 #[cfg(test)]
 pub(crate) fn observed_spend_event(
     wallet_id: WalletId,
@@ -618,12 +659,6 @@ pub(crate) fn observed_spend_event(
     }
 }
 
-/// Funds BOTH standard families — BIP44 account 0 and BIP32 account 0 — each
-/// with its own chain-locked UTXO set, for the pooled-send tests: a spend
-/// larger than either family's balance must draw from both.
-///
-/// `cfg(test)`-gated like [`RejectFirstBroadcaster`]: only this crate's own
-/// unit tests consume it, so a `test-utils`-only build would flag it unused.
 #[cfg(test)]
 pub(crate) async fn funded_wallet_manager_dual_standard(
     bip44_outputs: &[u64],
@@ -674,33 +709,12 @@ pub(crate) async fn funded_wallet_manager_dual_standard(
         wallet: ctx.wallet.clone(),
     };
     let generation = Arc::new(WalletGeneration::new());
-    let info = PlatformWalletInfo {
-        observed_input_conflicts: Default::default(),
-        finalized_spends: Default::default(),
-        core_wallet: ctx.managed_wallet,
-        generation: Arc::clone(&generation),
-        identity_manager: IdentityManager::new(),
-        tracked_asset_locks: BTreeMap::new(),
-        dpns_name_states: BTreeMap::new(),
-        dashpay_backfill: Default::default(),
-        rewind_barrier: Default::default(),
-        tracked_collaterals: Default::default(),
-        funding_issuance_floors: Default::default(),
-    };
+    let info = PlatformWalletInfo::from_core(ctx.managed_wallet, Arc::clone(&generation));
     let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
     let wallet_id = wm.insert_wallet(ctx.wallet, info).expect("insert wallet");
     (Arc::new(RwLock::new(wm)), wallet_id, generation, signer)
 }
 
-/// Funds BIP44 account 0 and a real `DashpayReceivingFunds` contact account,
-/// so the pooled-send tests can prove that contact funds are actually SPENT —
-/// the point of pulling `AllDashpayReceivingFunds` into `SEND_FUNDING_SOURCES`.
-///
-/// The contact account is built exactly as `DashPayView::register_contact_account`
-/// builds it (DIP-15 xpub, `Account` in the key collection, funds-bearing managed
-/// account in the managed collection) minus the persistence round, which needs a
-/// full manager the fixture does not have. Returns the contact's `AccountType`
-/// so the test can assert on the recorded funding accounts by identity.
 #[cfg(test)]
 pub(crate) async fn funded_wallet_manager_with_contact(
     bip44_outputs: &[u64],
@@ -744,8 +758,6 @@ pub(crate) async fn funded_wallet_manager_with_contact(
         is_watch_only: false,
     })
     .expect("managed contact account");
-    // DashPay accounts are non-standard: one external pool via
-    // `next_address_with_info`, not the standard receive/change split.
     let contact_address = managed
         .next_address_with_info(Some(&account_xpub))
         .expect("contact receive address")
@@ -783,19 +795,7 @@ pub(crate) async fn funded_wallet_manager_with_contact(
         wallet: ctx.wallet.clone(),
     };
     let generation = Arc::new(WalletGeneration::new());
-    let info = PlatformWalletInfo {
-        observed_input_conflicts: Default::default(),
-        finalized_spends: Default::default(),
-        core_wallet: ctx.managed_wallet,
-        generation: Arc::clone(&generation),
-        identity_manager: IdentityManager::new(),
-        tracked_asset_locks: BTreeMap::new(),
-        dpns_name_states: BTreeMap::new(),
-        dashpay_backfill: Default::default(),
-        rewind_barrier: Default::default(),
-        tracked_collaterals: Default::default(),
-        funding_issuance_floors: Default::default(),
-    };
+    let info = PlatformWalletInfo::from_core(ctx.managed_wallet, Arc::clone(&generation));
     let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
     let wallet_id = wm.insert_wallet(ctx.wallet, info).expect("insert wallet");
     (
@@ -807,15 +807,6 @@ pub(crate) async fn funded_wallet_manager_with_contact(
     )
 }
 
-/// Like [`funded_wallet_manager`] but funds the wallet's CoinJoin account 0
-/// (created by `WalletAccountCreationOptions::Default`) with a single spendable
-/// UTXO. Lets the deferred-payment tests exercise a CoinJoin-funded reservation,
-/// which has no `StandardAccountType` yet must still be released immediately on
-/// rejection/abandon rather than stranded until the TTL backstop.
-///
-/// Only the crate's own `#[cfg(test)]` unit tests consume it, so it is gated on
-/// `cfg(test)` directly — under the `test-utils` feature alone (the FFI crate's
-/// build) it would compile with no user and trip `dead_code`.
 #[cfg(test)]
 pub(crate) async fn funded_coinjoin_wallet_manager() -> (
     Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
@@ -832,9 +823,6 @@ pub(crate) async fn funded_coinjoin_wallet_manager() -> (
         .get(&ChildIndex::ZERO)
         .expect("default wallet has CoinJoin account 0")
         .account_xpub;
-    // CoinJoin is a non-standard account type: its addresses come from the
-    // single external pool via `next_address_with_info`, not the standard
-    // receive/change split that `next_receive_address` serves.
     let receive_address = ctx
         .managed_wallet
         .first_coinjoin_managed_account_mut()
@@ -856,19 +844,7 @@ pub(crate) async fn funded_coinjoin_wallet_manager() -> (
     };
 
     let generation = Arc::new(WalletGeneration::new());
-    let info = PlatformWalletInfo {
-        observed_input_conflicts: Default::default(),
-        finalized_spends: Default::default(),
-        core_wallet: ctx.managed_wallet,
-        generation: Arc::clone(&generation),
-        identity_manager: IdentityManager::new(),
-        tracked_asset_locks: BTreeMap::new(),
-        dpns_name_states: BTreeMap::new(),
-        dashpay_backfill: Default::default(),
-        rewind_barrier: Default::default(),
-        tracked_collaterals: Default::default(),
-        funding_issuance_floors: Default::default(),
-    };
+    let info = PlatformWalletInfo::from_core(ctx.managed_wallet, Arc::clone(&generation));
 
     let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
     let wallet_id = wm.insert_wallet(ctx.wallet, info).expect("insert wallet");
@@ -876,10 +852,6 @@ pub(crate) async fn funded_coinjoin_wallet_manager() -> (
     (Arc::new(RwLock::new(wm)), wallet_id, generation, signer)
 }
 
-/// Credits `outputs` to `address` in a chain-locked block, the funding every
-/// asset-lock fixture uses. Chain-locked, not `Mempool`: asset-lock builders
-/// only select final (confirmed / InstantSend-locked) inputs since
-/// rust-dashcore#836, so a mempool-funded fixture leaves no eligible UTXO.
 async fn credit_chain_locked(
     managed_wallet: &mut ManagedWalletInfo,
     wallet: &mut Wallet,
@@ -907,12 +879,6 @@ async fn credit_chain_locked(
     assert!(result.is_new_transaction);
 }
 
-/// Credits one chain-locked coin of `value` duffs to the first BIP44 account of
-/// the wallet [`test_platform_wallet_manager`] created, and returns a signer
-/// over that wallet's seed. The manager keeps the wallet without private
-/// keys, so the signer is built from the same mnemonic.
-///
-/// `#[cfg(test)]` for the same reason as [`funded_coinjoin_wallet_manager`].
 #[cfg(test)]
 pub(crate) async fn fund_test_platform_wallet(
     wallet_manager: &RwLock<WalletManager<PlatformWalletInfo>>,
@@ -972,17 +938,11 @@ pub async fn funded_spv_core_wallet(
     )
 }
 
-/// Advance `core`'s `last_processed_height` to just past the reservation age
-/// guard bound ([`RESERVATION_MAX_AGE_BLOCKS`](crate::wallet::reservations::RESERVATION_MAX_AGE_BLOCKS))
-/// but below key-wallet's `ReservationSet` TTL, so a handle finalized at the
-/// current height ages enough to trip the software guard while its underlying
-/// reservation is provably still held (no key-wallet sweep yet). Returns the new
-/// height.
-///
-/// FFI lifecycle tests use this to exercise aged owner-guarded cleanup — the
-/// deinit/GC backstop and the broadcast/abandon failure paths that route their
-/// cleanup through `abandon_transaction`, which releases owner-guarded at any
-/// age (only a token-less build skips its by-outpoint release).
+/// Advance `core`'s `last_processed_height` to just past the reservation age guard bound
+/// ([`RESERVATION_MAX_AGE_BLOCKS`](crate::wallet::reservations::RESERVATION_MAX_AGE_BLOCKS)) but
+/// below key-wallet's `ReservationSet` TTL, so a handle finalized at the current height ages enough
+/// to trip the software guard while its underlying reservation is provably still held (no
+/// key-wallet sweep yet). Returns the new height.
 pub async fn age_core_past_reservation_guard<B>(core: &crate::CoreWallet<B>) -> u32
 where
     B: crate::broadcaster::TransactionBroadcaster + ?Sized,
@@ -1005,9 +965,46 @@ where
 }
 
 pub mod persistence_conformance;
+#[cfg(test)]
+mod persister_doubles_guard;
 pub mod persisters;
 
 pub use persisters::{Gate, GatedPersister, RecordingPersister, RecordingStore};
+
+#[cfg(test)]
+macro_rules! noop_persistence {
+    (store) => {
+        fn store(
+            &self,
+            _: $crate::wallet::platform_wallet::WalletId,
+            _: $crate::changeset::PlatformWalletChangeSet,
+        ) -> Result<(), $crate::changeset::PersistenceError> {
+            Ok(())
+        }
+    };
+    (flush) => {
+        fn flush(
+            &self,
+            _: $crate::wallet::platform_wallet::WalletId,
+        ) -> Result<(), $crate::changeset::PersistenceError> {
+            Ok(())
+        }
+    };
+    (load) => {
+        fn load(
+            &self,
+        ) -> Result<$crate::changeset::ClientStartState, $crate::changeset::PersistenceError> {
+            Ok(Default::default())
+        }
+    };
+    ($first:ident, $($rest:ident),+) => {
+        noop_persistence!($first);
+        noop_persistence!($($rest),+);
+    };
+}
+
+#[cfg(test)]
+pub(crate) use noop_persistence;
 
 /// No-op persister satisfying [`PlatformWalletManager`] construction for tests
 /// that need a full [`PlatformWallet`] but no real persistence pipeline.
@@ -1071,15 +1068,13 @@ pub(crate) enum FlushAnswer {
     Commits,
     /// The flush fails with this kind.
     Fails(PersistenceErrorKind),
-    /// The flush succeeds over a buffer another drain of the backend emptied
-    /// and dropped, which the backend reports
-    /// ([`PlatformWalletPersistence::buffered_writes_dropped`]).
+    /// The flush succeeds over a buffer another drain of the backend emptied and dropped, which the
+    /// backend reports ([`PlatformWalletPersistence::buffered_writes_dropped`]).
     FindsTheBufferDropped,
 }
 
-/// A backend for tests of a write that has to be durable: it buffers or
-/// commits a store inline as it is built, answers every flush as it was last
-/// told to, and counts its stores and flushes.
+/// A backend for tests of a write that has to be durable: it buffers or commits a store inline as
+/// it is built, answers every flush as it was last told to, and counts its stores and flushes.
 #[cfg(test)]
 #[derive(Default)]
 pub(crate) struct DurabilityTestPersister {
@@ -1095,7 +1090,6 @@ pub(crate) struct DurabilityTestPersister {
 
 #[cfg(test)]
 impl DurabilityTestPersister {
-    /// One that buffers what is stored until a flush.
     pub(crate) fn buffered(capabilities: PersistenceCapabilities) -> Self {
         Self {
             capabilities,
@@ -1103,7 +1097,6 @@ impl DurabilityTestPersister {
         }
     }
 
-    /// One whose store is the commit.
     pub(crate) fn inline(capabilities: PersistenceCapabilities) -> Self {
         Self {
             commits_inline: true,
@@ -1112,8 +1105,6 @@ impl DurabilityTestPersister {
         }
     }
 
-    /// One that stores and commits a changeset in one step
-    /// ([`PlatformWalletPersistence::store_and_commit`]).
     pub(crate) fn one_step(capabilities: PersistenceCapabilities) -> Self {
         Self {
             commits_in_one_step: true,
@@ -1122,13 +1113,10 @@ impl DurabilityTestPersister {
         }
     }
 
-    /// Refuse every one-step store from now on before staging it, with
-    /// `kind`.
     pub(crate) fn refuse_before_staging_with(&self, kind: PersistenceErrorKind) {
         *self.refuses_before_staging.lock().expect("refusal") = Some(kind);
     }
 
-    /// Answer every flush from now on with `answer`.
     pub(crate) fn answer_flushes_with(&self, answer: FlushAnswer) {
         *self.flush_answer.lock().expect("flush answer") = answer;
     }
@@ -1205,11 +1193,30 @@ pub(crate) struct NoopTestEventHandler;
 impl crate::events::EventHandler for NoopTestEventHandler {}
 impl crate::events::PlatformEventHandler for NoopTestEventHandler {}
 
-/// Build a full [`PlatformWallet`] over a mock SDK and a no-op persister, wired
-/// through a real [`PlatformWalletManager`] so its `wallet_manager` `Arc` and
-/// `wallet_id` are production-shaped. Returns the manager (which the caller must
-/// keep alive — it owns the wallet-event adapter task and the registered
-/// `Arc<PlatformWallet>`) alongside the wallet id.
+#[cfg(all(test, feature = "shielded"))]
+pub(crate) struct UnreachableProver;
+
+#[cfg(all(test, feature = "shielded"))]
+impl OrchardProver for UnreachableProver {
+    fn proving_key(&self) -> &ProvingKey {
+        panic!("nothing is proved")
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn empty_manager() -> Arc<PlatformWalletManager<NoopTestPersister>> {
+    let sdk = Arc::new(SdkBuilder::new_mock().build().expect("mock sdk"));
+    Arc::new(PlatformWalletManager::new(
+        sdk,
+        Arc::new(NoopTestPersister),
+        Arc::new(NoopTestEventHandler),
+    ))
+}
+
+/// Build a full [`PlatformWallet`] over a mock SDK and a no-op persister, wired through a real
+/// [`PlatformWalletManager`] so its `wallet_manager` `Arc` and `wallet_id` are production-shaped.
+/// Returns the manager (which the caller must keep alive — it owns the wallet-event adapter task
+/// and the registered `Arc<PlatformWallet>`) alongside the wallet id.
 ///
 /// Used by FFI-layer tests that need genuine `PlatformWallet` aliases, e.g. the
 /// `platform_wallet_destroy` regression asserting that destroying wrapper
@@ -1294,23 +1301,35 @@ pub async fn test_platform_wallet_manager_on<P>(
 where
     P: crate::changeset::PlatformWalletPersistence + 'static,
 {
+    test_platform_wallet_manager_over(sdk, persister, Arc::new(InMemoryOutboxStore::new())).await
+}
+
+/// [`test_platform_wallet_manager_on`] keeping its pending operations in
+/// `pending_operations`, for tests of what the manager does with that store.
+pub async fn test_platform_wallet_manager_over<P>(
+    sdk: dash_sdk::Sdk,
+    persister: Arc<P>,
+    pending_operations: Arc<dyn OutboxStore>,
+) -> (Arc<crate::PlatformWalletManager<P>>, WalletId)
+where
+    P: crate::changeset::PlatformWalletPersistence + 'static,
+{
     use key_wallet::mnemonic::Mnemonic;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 
     let sdk = Arc::new(sdk);
     let event_handler: Arc<dyn crate::events::PlatformEventHandler> =
         Arc::new(NoopTestEventHandler);
-    let manager = Arc::new(crate::PlatformWalletManager::new(
+    let manager = Arc::new(crate::PlatformWalletManager::with_pending_operation_store(
         sdk,
         persister,
         event_handler,
+        pending_operations,
     ));
 
     let mnemonic =
         Mnemonic::from_phrase(TEST_PLATFORM_WALLET_MNEMONIC).expect("valid test mnemonic");
     let seed_bytes = mnemonic.to_seed("");
-    // `Some(0)` skips the SPV birth-height lookup so the create never hits the
-    // network.
     let wallet = manager
         .create_wallet_from_seed_bytes(
             Network::Testnet,
@@ -1324,10 +1343,6 @@ where
     (manager, wallet_id)
 }
 
-/// Synchronous wrapper over [`test_platform_wallet_manager`] for blocking
-/// tests: builds the manager on its own runtime, resolves the wallet handle
-/// outside it, and leaks the manager so the registered `Arc<PlatformWallet>`
-/// stays alive — the same threading shape the FFI worker gives these calls.
 #[cfg(test)]
 pub(crate) fn sync_test_platform_wallet() -> Arc<crate::wallet::platform_wallet::PlatformWallet> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -1342,26 +1357,11 @@ pub(crate) fn sync_test_platform_wallet() -> Arc<crate::wallet::platform_wallet:
     wallet
 }
 
-/// Canonical all-`abandon` BIP-39 test vector. Fixed (not
-/// `TestWalletContext::new_random`) so every key it derives is a stable golden —
-/// which is what lets the signed-message tests pin an RFC6979-deterministic
-/// signature and cross-check it against dashj.
 #[cfg(test)]
 pub(crate) const MESSAGE_SIGNING_TEST_MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon \
      abandon abandon abandon abandon abandon about";
 
-/// Builds a testnet wallet manager from a KNOWN mnemonic with one derived BIP44
-/// external address, and NO funding.
-///
-/// The unfunded counterpart of [`funded_wallet_manager`], for operations that
-/// prove key ownership rather than move value — signing a message needs a
-/// derivation path and a signer, never a UTXO. Returns the manager, the wallet
-/// id, a soft signer over the wallet's seed, and that first receive address.
-///
-/// `#[cfg(test)]` rather than `test-utils`-gated: only this crate's own unit
-/// tests consume it, so under the FFI crate's `test-utils` build it would
-/// compile with no user and trip `dead_code`.
 #[cfg(test)]
 pub(crate) async fn mnemonic_wallet_manager(
     phrase: &str,
@@ -1390,9 +1390,6 @@ pub(crate) async fn mnemonic_wallet_manager(
         .get(&ChildIndex::ZERO)
         .expect("default options create BIP44 account 0")
         .account_xpub;
-    // `true` registers the address in the external pool, which is what makes it
-    // findable by `address_derivation_path` — an unregistered gap-limit address
-    // is deliberately not signable.
     let receive_address = managed_wallet
         .first_bip44_managed_account_mut()
         .expect("managed BIP44 account 0")
@@ -1402,19 +1399,7 @@ pub(crate) async fn mnemonic_wallet_manager(
     let signer = WalletSigner {
         wallet: wallet.clone(),
     };
-    let info = PlatformWalletInfo {
-        observed_input_conflicts: Default::default(),
-        finalized_spends: Default::default(),
-        core_wallet: managed_wallet,
-        generation: Arc::new(WalletGeneration::new()),
-        identity_manager: IdentityManager::new(),
-        tracked_asset_locks: BTreeMap::new(),
-        dpns_name_states: BTreeMap::new(),
-        dashpay_backfill: Default::default(),
-        rewind_barrier: Default::default(),
-        tracked_collaterals: Default::default(),
-        funding_issuance_floors: Default::default(),
-    };
+    let info = PlatformWalletInfo::fixture(managed_wallet);
 
     let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
     let wallet_id = wm.insert_wallet(wallet, info).expect("insert wallet");
@@ -1427,23 +1412,56 @@ pub(crate) async fn mnemonic_wallet_manager(
     )
 }
 
-/// A `PlatformWallet` over the wallet `wallet_id` that `wallet_manager` holds.
 #[cfg(test)]
 pub(crate) async fn platform_wallet_in(
     wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     wallet_id: WalletId,
 ) -> PlatformWallet {
-    let (network, generation) = {
+    let network = {
         let manager = wallet_manager.read().await;
-        let (wallet, info) = manager
+        let (wallet, _) = manager
             .get_wallet_and_info(&wallet_id)
             .expect("wallet present");
-        (wallet.network, Arc::clone(&info.generation))
+        wallet.network
     };
     let sdk = SdkBuilder::new_mock()
         .with_network(network)
         .build()
         .expect("mock sdk");
+    platform_wallet_with_sdk(wallet_manager, wallet_id, sdk).await
+}
+
+/// [`platform_wallet_in`] over a caller-built (for example, mock-primed) SDK.
+#[cfg(test)]
+pub(crate) async fn platform_wallet_with_sdk(
+    wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
+    wallet_id: WalletId,
+    sdk: dash_sdk::Sdk,
+) -> PlatformWallet {
+    platform_wallet_with_sdk_and_persister(
+        wallet_manager,
+        wallet_id,
+        sdk,
+        Arc::new(NoopTestPersister),
+    )
+    .await
+}
+
+/// [`platform_wallet_with_sdk`] over a caller-chosen persister.
+#[cfg(test)]
+pub(crate) async fn platform_wallet_with_sdk_and_persister(
+    wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
+    wallet_id: WalletId,
+    sdk: dash_sdk::Sdk,
+    persister: Arc<dyn PlatformWalletPersistence>,
+) -> PlatformWallet {
+    let generation = {
+        let manager = wallet_manager.read().await;
+        let (_, info) = manager
+            .get_wallet_and_info(&wallet_id)
+            .expect("wallet present");
+        Arc::clone(&info.generation)
+    };
     let spv = Arc::new(SpvRuntime::new(
         Arc::clone(&wallet_manager),
         Arc::new(PlatformEventManager::new(Vec::new())),
@@ -1454,17 +1472,13 @@ pub(crate) async fn platform_wallet_in(
         wallet_manager,
         generation,
         Arc::new(Notify::new()),
-        Arc::new(NoopTestPersister) as Arc<dyn PlatformWalletPersistence>,
+        persister,
         Arc::new(SpvBroadcaster::new(spv)),
         Arc::new(AtomicBool::new(false)),
         DurableCursors::default(),
     )
 }
 
-/// A `PlatformAddressWallet` over the wallet `wallet_id` that `wallet_manager`
-/// holds, on `sdk`, with no persistence. The address provider is left
-/// uninitialised, so it suits operations that read only the SDK and the
-/// wallet manager (input planning, address enumeration, history queries).
 #[cfg(test)]
 pub(crate) fn platform_address_wallet_in(
     sdk: Arc<dash_sdk::Sdk>,
@@ -1483,13 +1497,11 @@ pub(crate) fn platform_address_wallet_in(
         Arc::new(Notify::new()),
         Arc::new(SpvBroadcaster::new(spv)),
         persister.clone(),
+        wallet_generation(&wallet_manager, &wallet_id),
     ));
     PlatformAddressWallet::new_unbound(sdk, wallet_manager, wallet_id, asset_locks, persister)
 }
 
-/// An unpinned testnet mock SDK still at its starting protocol version (14), as an SDK is
-/// before its first proved read, on a network a verified answer has shown at `network`
-/// (`Sdk::mock_verified_protocol_version`, which leaves the SDK's own version where it is).
 #[cfg(test)]
 pub(crate) fn cold_mock_sdk_on_network_at(network: u32) -> dash_sdk::Sdk {
     let sdk = SdkBuilder::new_mock()
@@ -1506,9 +1518,6 @@ pub(crate) fn cold_mock_sdk_on_network_at(network: u32) -> dash_sdk::Sdk {
     sdk
 }
 
-/// A testnet mock SDK pinned at the latest protocol version this build knows, on a network a
-/// verified answer has shown at `network`, which may be below the SDK's own version
-/// (`Sdk::mock_verified_protocol_version`; a pinned SDK never moves).
 #[cfg(test)]
 pub(crate) fn pinned_mock_sdk_on_network_at(network: u32) -> dash_sdk::Sdk {
     let latest = dpp::version::PlatformVersion::latest();
@@ -1527,10 +1536,6 @@ pub(crate) fn pinned_mock_sdk_on_network_at(network: u32) -> dash_sdk::Sdk {
     sdk
 }
 
-/// A valid Orchard payment address, deterministic in `seed_byte`, for tests
-/// that need a recipient without a shielded key set: the external address
-/// at diversifier index 0 of the spending key whose 32 bytes all equal
-/// `seed_byte`. Two different seed bytes give two different addresses.
 #[cfg(all(test, feature = "shielded"))]
 pub fn orchard_address_fixture(seed_byte: u8) -> dpp::address_funds::OrchardAddress {
     use grovedb_commitment_tree::{FullViewingKey, Scope, SpendingKey};
@@ -1562,13 +1567,10 @@ pub(crate) mod tracing_capture {
         on_event: Option<EventHook>,
     }
 
-    /// What runs, inline on the emitting thread, for every recorded event's message.
     type EventHook = Arc<dyn Fn(&str) + Send + Sync>;
 
     impl RecordedEvents {
-        /// A recorder that also runs `hook` with the message of every event, the moment it
-        /// is emitted: for a test that needs the world to change at a chosen point of the
-        /// code under test.
+        #[cfg(feature = "shielded")]
         pub(crate) fn with_hook(hook: impl Fn(&str) + Send + Sync + 'static) -> Self {
             Self {
                 events: Arc::default(),
@@ -1602,22 +1604,18 @@ pub(crate) mod tracing_capture {
     }
 
     thread_local! {
-        /// Where events from THIS thread go. Set only by [`RecordingGuard`].
         static ACTIVE_RECORDER: RefCell<Option<RecordedEvents>> = const { RefCell::new(None) };
     }
 
-    /// Routes every event to whichever [`RecordedEvents`] the emitting thread
-    /// registered in [`ACTIVE_RECORDER`]. Installed as the process-wide
-    /// default exactly once — never per-test.
+    /// Routes every event to whichever [`RecordedEvents`] the emitting thread registered in
+    /// [`ACTIVE_RECORDER`]. Installed as the process-wide default exactly once — never per-test.
     ///
-    /// A per-test `tracing::subscriber::set_default` swap is flaky under
-    /// `cargo test`'s parallel harness: tracing's per-callsite `Interest` cache
-    /// is process-global, so a concurrent test's swap/drop can race the
-    /// interest rebuild yours triggers and the event silently never reaches
-    /// your subscriber — even though dispatch stays correctly on your own
-    /// thread (confirmed: emitting and installing thread IDs matched on a
-    /// captured failure). Installing once, before any callsite is hit,
-    /// sidesteps the race: routing then goes through a thread-local this code
+    /// A per-test `tracing::subscriber::set_default` swap is flaky under `cargo test`'s parallel
+    /// harness: tracing's per-callsite `Interest` cache is process-global, so a concurrent test's
+    /// swap/drop can race the interest rebuild yours triggers and the event silently never reaches
+    /// your subscriber — even though dispatch stays correctly on your own thread (confirmed:
+    /// emitting and installing thread IDs matched on a captured failure). Installing once, before
+    /// any callsite is hit, sidesteps the race: routing then goes through a thread-local this code
     /// owns rather than tracing's default-swap machinery.
     struct RecorderRouter;
 
@@ -1640,11 +1638,6 @@ pub(crate) mod tracing_capture {
         pub(crate) fn install(recorder: RecordedEvents) -> Self {
             GLOBAL_ROUTER_INIT.get_or_init(|| {
                 let subscriber = tracing_subscriber::registry().with(RecorderRouter);
-                // `get_or_init` runs this exactly once, so the only way to
-                // fail is something outside it having installed a process-wide
-                // default first. Discarding that would leave the router
-                // uninstalled while this latch still reports success, and every
-                // guard below would capture nothing at all.
                 tracing::subscriber::set_global_default(subscriber).expect(
                     "the event-recording subscriber must become the process-wide default: \
                      another global subscriber is already installed, so no test can capture",
@@ -1662,12 +1655,9 @@ pub(crate) mod tracing_capture {
     }
 }
 
-/// Blocks processed again for addresses a later transaction derives, the way
-/// dash-spv's filter sync delivers them, for a wallet whose events the test
-/// reads from the manager's persistence channel.
 #[cfg(test)]
 pub(crate) mod block_rescan {
-    use std::collections::{BTreeMap, BTreeSet, HashSet};
+    use std::collections::{BTreeSet, HashSet};
     use std::sync::Arc;
 
     use dashcore::{Address, Block, Network, OutPoint, ScriptBuf, Transaction, TxIn, TxOut, Txid};
@@ -1682,19 +1672,14 @@ pub(crate) mod block_rescan {
     use tokio::sync::mpsc::UnboundedReceiver;
     use tokio::sync::RwLock;
 
-    use crate::wallet::core::WalletGeneration;
-    use crate::wallet::identity::IdentityManager;
+    use crate::test_support::PlatformWalletInfoFixture;
     use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 
-    /// A new testnet wallet with the default accounts.
     pub(crate) fn new_wallet() -> Wallet {
         Wallet::new_random(Network::Testnet, WalletAccountCreationOptions::Default)
             .expect("a random wallet")
     }
 
-    /// A testnet wallet manager holding `wallet` with fresh managed state,
-    /// and the receiver of the manager's persistence channel, which the event
-    /// adapter drains in production.
     pub(crate) fn wallet_manager_with_events(
         wallet: Wallet,
     ) -> (
@@ -1702,19 +1687,7 @@ pub(crate) mod block_rescan {
         WalletId,
         UnboundedReceiver<WalletEvent>,
     ) {
-        let info = PlatformWalletInfo {
-            observed_input_conflicts: Default::default(),
-            finalized_spends: Default::default(),
-            core_wallet: ManagedWalletInfo::from_wallet(&wallet, 0),
-            generation: Arc::new(WalletGeneration::new()),
-            identity_manager: IdentityManager::new(),
-            tracked_asset_locks: BTreeMap::new(),
-            dpns_name_states: BTreeMap::new(),
-            dashpay_backfill: Default::default(),
-            rewind_barrier: Default::default(),
-            tracked_collaterals: Default::default(),
-            funding_issuance_floors: Default::default(),
-        };
+        let info = PlatformWalletInfo::fixture(ManagedWalletInfo::from_wallet(&wallet, 0));
         let mut manager = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
         let wallet_id = manager.insert_wallet(wallet, info).expect("insert wallet");
         let receiver = manager
@@ -1723,14 +1696,10 @@ pub(crate) mod block_rescan {
         (Arc::new(RwLock::new(manager)), wallet_id, receiver)
     }
 
-    /// The gap limit of the external pool of `wallet`'s funds account
-    /// `account`.
     pub(crate) fn external_gap_limit(wallet: &Wallet, account: AccountType) -> u32 {
         external_pool(wallet, account).gap_limit()
     }
 
-    /// The addresses at indexes `0..count` of the external pool of `wallet`'s
-    /// funds account `account`, derived from the account's key.
     pub(crate) fn external_addresses(
         wallet: &Wallet,
         account: AccountType,
@@ -1761,8 +1730,6 @@ pub(crate) mod block_rescan {
             .clone()
     }
 
-    /// A transaction paying `value` to each of `addresses`, spending an
-    /// outpoint no wallet holds (one per `input_vout`).
     pub(crate) fn transaction_paying(
         addresses: &[Address],
         value: u64,
@@ -1778,8 +1745,6 @@ pub(crate) mod block_rescan {
         )
     }
 
-    /// A transaction spending `input` and paying `value` to each of
-    /// `addresses`.
     pub(crate) fn transaction_spending(
         input: OutPoint,
         addresses: &[Address],
@@ -1805,8 +1770,6 @@ pub(crate) mod block_rescan {
         }
     }
 
-    /// Processes `block` for `wallet_id` once, without the re-scans its
-    /// derivations ask for.
     pub(crate) async fn process_block_once(
         manager: &RwLock<WalletManager<PlatformWalletInfo>>,
         wallet_id: WalletId,
@@ -1828,10 +1791,6 @@ pub(crate) mod block_rescan {
             .unwrap_or_default()
     }
 
-    /// Processes `block` for `wallet_id` the way dash-spv's filter sync does:
-    /// once, then again while a pass derives scripts the block pays (the
-    /// rescan for new scripts fetches a block whose filter matches them).
-    /// Returns how many passes ran.
     pub(crate) async fn process_block_with_rescans(
         manager: &RwLock<WalletManager<PlatformWalletInfo>>,
         wallet_id: WalletId,
@@ -1853,8 +1812,6 @@ pub(crate) mod block_rescan {
         }
     }
 
-    /// Hands `transaction` to the manager as a mempool sighting with no
-    /// InstantSend lock.
     pub(crate) async fn see_in_mempool(
         manager: &RwLock<WalletManager<PlatformWalletInfo>>,
         transaction: &Transaction,

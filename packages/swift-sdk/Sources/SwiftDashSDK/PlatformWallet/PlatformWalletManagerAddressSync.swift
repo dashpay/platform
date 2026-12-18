@@ -312,6 +312,12 @@ extension PlatformWalletManager {
     /// callers re-arm via `startPlatformAddressSync` or one-shot
     /// `syncPlatformAddressNow`. Runs off the main actor because the
     /// quiesce drains any in-flight pass.
+    ///
+    /// Resets the wallets in memory and changes no stored row: the host
+    /// clears those itself once this returns, or the old balances are back
+    /// after a restart. Of the network's `PersistentPlatformP2pqkhAddress`
+    /// rows it clears the proven state (`clearProvenState()`) and keeps the
+    /// rows, which hold the addresses and which of them were used.
     public func resetPlatformAddressSyncState() async throws {
         guard isConfigured, handle != NULL_HANDLE else {
             throw PlatformWalletError.invalidHandle(

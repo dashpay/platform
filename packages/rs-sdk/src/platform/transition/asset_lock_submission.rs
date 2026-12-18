@@ -17,6 +17,8 @@
 //!   with a ChainLock proof for the same outpoint: a stale islock, or an
 //!   InstantSend proof that made the transition too large or whose
 //!   transaction has more inputs than an InstantSend proof may carry.
+//! - [`chain_lock_proof_covers_archive_shortfall`] — whether switching proofs
+//!   saves enough archive fees to cover a reported balance shortfall.
 //! - [`submit_with_cl_height_retry`] — retry-on-10506 wrapper that bumps
 //!   `user_fee_increase` between attempts so Tenderdash's invalid-tx hash
 //!   cache (24h on mainnet/testnet) can't silently drop resubmits.
@@ -28,10 +30,13 @@ use dpp::consensus::basic::identity::{
 };
 use dpp::consensus::basic::state_transition::StateTransitionMaxSizeExceededError;
 use dpp::consensus::basic::BasicError;
+use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
 use dpp::dashcore::OutPoint;
+use dpp::fee::archive_fee::{archive_fee, ArchiveBytes};
 use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
 use dpp::prelude::AssetLockProof;
+use dpp::version::PlatformVersion;
 
 use super::put_settings::PutSettings;
 use crate::Error;
@@ -243,6 +248,38 @@ fn chain_lock_proof_fits(error: &Error, proof: &AssetLockProof) -> bool {
     chain_lock_proof_saving(proof).is_some_and(|saving| {
         exceeded.actual_size_bytes().saturating_sub(saving) <= exceeded.max_size_bytes()
     })
+}
+
+/// Whether switching to a ChainLock proof saves enough archive fees to cover
+/// the shortfall reported for this submission. Address fee strategies can
+/// draw on outputs too, so input balances alone do not establish a shortfall.
+pub fn chain_lock_proof_covers_archive_shortfall(
+    error: &Error,
+    proof: &AssetLockProof,
+    platform_version: &PlatformVersion,
+) -> bool {
+    let AssetLockProof::Instant(instant) = proof else {
+        return false;
+    };
+    let (balance, required) = match error.consensus_error() {
+        Some(ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(e))) => {
+            (e.balance(), e.required_balance())
+        }
+        Some(ConsensusError::BasicError(
+            BasicError::IdentityAssetLockTransactionOutPointNotEnoughBalanceError(e),
+        )) if e.transaction_id() == instant.transaction().txid()
+            && e.output_index() == instant.output_index() as usize =>
+        {
+            (e.credits_left(), e.credits_required())
+        }
+        _ => return false,
+    };
+    let shortfall = required.saturating_sub(balance);
+    shortfall > 0
+        && chain_lock_proof_saving(proof).is_some_and(|bytes| {
+            archive_fee(ArchiveBytes::legacy(bytes), platform_version)
+                .is_ok_and(|saving| saving >= shortfall)
+        })
 }
 
 /// The proof's length in a serialized state transition, as DPP measures it.
@@ -631,11 +668,15 @@ mod asset_lock_already_consumed_tests {
 
 #[cfg(test)]
 mod chain_lock_fallback_tests {
+    use dpp::consensus::basic::identity::IdentityAssetLockTransactionOutPointNotEnoughBalanceError;
     use dpp::consensus::basic::identity::IdentityAssetLockTransactionTooManyInputsError;
     use dpp::consensus::basic::state_transition::StateTransitionMaxSizeExceededError;
+    use dpp::consensus::state::address_funds::AddressesNotEnoughFundsError;
+    use dpp::consensus::state::identity::IdentityInsufficientBalanceError;
     use dpp::consensus::ConsensusError;
     use dpp::dashcore::{InstantLock, ScriptBuf, Transaction, TxIn};
     use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
+    use dpp::prelude::Identifier;
 
     use super::*;
 
@@ -671,6 +712,80 @@ mod chain_lock_fallback_tests {
             core_chain_locked_height: 100,
             out_point: OutPoint::from([11u8; 36]),
         })
+    }
+
+    fn insufficient_balance(balance: u64, required: u64) -> Error {
+        ConsensusError::from(IdentityInsufficientBalanceError::new(
+            Identifier::default(),
+            balance,
+            required,
+        ))
+        .into()
+    }
+
+    #[test]
+    fn should_retry_only_when_the_smaller_proof_covers_the_archive_shortfall() {
+        let proof = instant_proof(50);
+        let pv = PlatformVersion::latest();
+        let saving = archive_fee(
+            ArchiveBytes::legacy(chain_lock_proof_saving(&proof).unwrap()),
+            pv,
+        )
+        .unwrap();
+        let balance = 500_000_000;
+        let retry = |required| {
+            chain_lock_proof_covers_archive_shortfall(
+                &insufficient_balance(balance, required),
+                &proof,
+                pv,
+            )
+        };
+        assert!(retry(balance + saving));
+        assert!(retry(balance + 1));
+        assert!(!retry(balance + saving + 1));
+        assert!(!retry(balance));
+        assert!(!retry(balance - 1));
+    }
+
+    #[test]
+    fn should_not_retry_without_an_archive_saving_or_a_structured_shortfall() {
+        let proof = instant_proof(50);
+        let error = insufficient_balance(1, 2);
+        let latest = PlatformVersion::latest();
+        let retry = chain_lock_proof_covers_archive_shortfall;
+        assert!(!retry(&error, &proof, PlatformVersion::get(15).unwrap()));
+        assert!(!retry(&error, &chain_proof(), latest));
+        assert!(!retry(&Error::Generic(error.to_string()), &proof, latest));
+        let addresses =
+            ConsensusError::from(AddressesNotEnoughFundsError::new(Default::default(), 2));
+        assert!(!retry(&addresses.into(), &proof, latest));
+        let mut unknown = latest.clone();
+        unknown.dpp.methods.archive_fee = Some(99);
+        assert!(!retry(&error, &proof, &unknown));
+    }
+
+    #[test]
+    fn should_match_an_archive_shortfall_only_for_the_submitted_outpoint() {
+        let proof = instant_proof(50);
+        let txid = proof.transaction().unwrap().txid();
+        let retry = |index| {
+            let error = ConsensusError::from(
+                IdentityAssetLockTransactionOutPointNotEnoughBalanceError::new(
+                    txid,
+                    index,
+                    100_000_000,
+                    67_499_999,
+                    67_500_000,
+                ),
+            );
+            chain_lock_proof_covers_archive_shortfall(
+                &error.into(),
+                &proof,
+                PlatformVersion::latest(),
+            )
+        };
+        assert!(retry(0));
+        assert!(!retry(1));
     }
 
     /// The SDK's pre-broadcast refusal of a transition of `actual_size_bytes`.

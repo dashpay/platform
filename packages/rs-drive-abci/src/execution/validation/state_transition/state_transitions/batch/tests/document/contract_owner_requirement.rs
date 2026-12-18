@@ -519,6 +519,7 @@ mod contract_owner_requirement_tests {
             .validate_document_references(
                 data,
                 writer,
+                writer,
                 // Neither fixture declares a creator reference
                 None,
                 &DocumentSystemValues::default(),

@@ -31,6 +31,7 @@ pub(in crate::data_contract::document_type::class_methods) use v0::{
 
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::class_methods::compile_role::RoleCompilations;
+use crate::data_contract::document_type::class_methods::shared_validation::SharedValidation;
 use crate::data_contract::document_type::class_methods::validate_permissions::validate_declared_roles;
 use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
 use crate::data_contract::document_type::{ContestedPatterns, DocumentType};
@@ -86,7 +87,7 @@ impl DocumentType {
             contract_config_version,
             name,
             definition,
-            schema_definitions,
+            schema_definitions.map(SharedValidation::new).as_mut(),
             token_configurations,
             data_contact_config,
             &mut RoleCompilations::default(),
@@ -98,17 +99,18 @@ impl DocumentType {
     }
 
     /// [`Self::try_from_definition`] for a document type built with the others of its
-    /// contract: `roles` holds the shared roles the build has compiled, which a generation
-    /// reading permissions (1) takes a role from, compiling it only where no type before named
-    /// it. Generation 0 reads no role.
+    /// contract. `shared` keeps successful checks of the contract's definitions and `roles`
+    /// holds the roles compiled on first use by generation 1. Generation 0 reads no role.
     #[allow(clippy::too_many_arguments)]
-    pub(in crate::data_contract::document_type::class_methods) fn try_from_definition_in_contract(
+    pub(in crate::data_contract::document_type::class_methods) fn try_from_definition_in_contract<
+        'a,
+    >(
         data_contract_id: Identifier,
         data_contract_system_version: u16,
         contract_config_version: u16,
         name: &str,
-        definition: &DocumentTypeDefinition,
-        schema_definitions: Option<&SchemaDefinitions>,
+        definition: &'a DocumentTypeDefinition,
+        shared: Option<&mut SharedValidation<'a>>,
         token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
         data_contact_config: &DataContractConfig,
         roles: &mut RoleCompilations,
@@ -145,7 +147,7 @@ impl DocumentType {
                 contract_config_version,
                 name,
                 definition,
-                schema_definitions,
+                shared.map(|shared| shared.definitions),
                 token_configurations,
                 data_contact_config,
                 full_validation,
@@ -159,7 +161,7 @@ impl DocumentType {
                 contract_config_version,
                 name,
                 definition,
-                schema_definitions,
+                shared,
                 token_configurations,
                 data_contact_config,
                 roles,

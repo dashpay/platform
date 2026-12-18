@@ -36,6 +36,8 @@ pub const SYSTEM_LIMITS_V1: SystemLimits = SystemLimits {
     max_property_constraint_nodes: 32,
     max_property_constraint_aggregates: 4,
     max_state_transition_size: 20480, //20 KiB
+    max_witness_size: None,
+    max_contract_state_transition_size: 20_480,
     // TODO: this is currently capped at 1 because the batch state-transition
     // pipeline has known correctness issues with multi-transition batches:
     //   - It is not atomic: when one transition errors, earlier successful
@@ -62,6 +64,9 @@ pub const SYSTEM_LIMITS_V1: SystemLimits = SystemLimits {
     // nonce semantics fixed. Pulling the cap higher today would expose
     // those bugs to mainnet traffic.
     max_transitions_in_documents_batch: 1,
+    max_paid_rewinds_per_block: None,
+    max_batch_proof_keys: 0,
+    max_batch_proof_bytes: 0,
     withdrawal_transactions_per_block_limit: 4,
     withdrawal_pooling_candidates_per_block_limit: None,
     retry_signing_expired_withdrawal_documents_per_block_limit: 1,

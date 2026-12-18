@@ -13,6 +13,12 @@ platform enforces a minimum.
 This chapter explains the fee model, how it is validated, and how it differs from
 the transparent and address-based fee systems.
 
+From protocol version 16, add the [archive fee](overview.md#archive-fee)
+to the flat fee before proving a pool spend. Exact-fee transitions bind
+that sum in the bundle. For withdrawals, top-ups and unshielding, subtract
+both fees from the gross amount to find the net payout. A change of wire
+form can require a new proof.
+
 ## The Problem: Fees in a Privacy System
 
 In a transparent state transition like `AddressFundsTransfer`, the platform can see

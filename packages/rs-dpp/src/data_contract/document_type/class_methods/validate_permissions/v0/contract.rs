@@ -369,7 +369,10 @@ fn validate_roles_and_rules(
 /// references' check, on a role's own expressions, which may hold the by-id leaves the shipped
 /// grammar has no place for. The depth and the length of each list are judged before the role
 /// is compiled ([`declared_expression_error`]).
-fn repeated_operand_error(target: &RoleTarget, contract_id: Identifier) -> Option<String> {
+pub(in crate::data_contract::document_type::class_methods::validate_permissions) fn repeated_operand_error(
+    target: &RoleTarget,
+    contract_id: Identifier,
+) -> Option<String> {
     for (list_path, operands) in target.operand_lists() {
         let normalized: Vec<RoleTarget> = operands
             .iter()
@@ -908,8 +911,10 @@ impl<'a> Classifier<'a> {
     /// The chain `leaf` is closed through given its source `source` with `permissions`, judged
     /// relative to `scope_key` (`None` for globally): one more than the highest chain of the
     /// subjects that create source documents and that may change what the leaf reads, with
-    /// `$owner` and `$creator` standing for `owner_height`. Nothing it reads may sit under a
-    /// moderator's field.
+    /// `$owner` and `$creator` standing for `owner_height`. A property a `generatedFrom`
+    /// function fills changes with its parameters, so the parameters of one the leaf reads,
+    /// unless it never changes, count as read. Nothing it reads may sit under a moderator's
+    /// field.
     fn source_height(
         &mut self,
         leaf: RoleLeaf<'a>,
@@ -918,7 +923,22 @@ impl<'a> Classifier<'a> {
         scope_key: Option<&str>,
         owner_height: Option<u16>,
     ) -> Result<Option<u16>, DataContractError> {
-        let reads = leaf.source_reads();
+        let mut reads = leaf.source_reads();
+        let parameters: Vec<&'a str> = source
+            .generated_from_fields()
+            .iter()
+            .filter(|(generated, _)| {
+                !is_frozen(source, generated)
+                    && reads.iter().any(|read| {
+                        generated == read
+                            || generated
+                                .strip_prefix(*read)
+                                .is_some_and(|rest| rest.starts_with('.'))
+                    })
+            })
+            .flat_map(|(_, declaration)| declaration.property_params())
+            .collect();
+        reads.extend(parameters);
         let moderated = reads.iter().any(|read| {
             let top_level = read.split('.').next().unwrap_or(read);
             source.moderator_changeable_fields.contains(top_level)
@@ -1033,7 +1053,9 @@ fn owner_check_error(
 
 /// Every reference of the contract `data_contract_id` consuming a document of a type of it that
 /// has permissions needs that type to grant `$owner` an unconditional delete. A reference
-/// naming the contract's own id is one within it.
+/// naming the contract's own id is one within it. No create rule of the consuming type may total
+/// the consumed type: its decision reads the totals before the create deletes what it consumes,
+/// so it would count the document the create deletes.
 fn validate_consumes(
     document_types: &BTreeMap<String, DocumentType>,
     types: &BTreeMap<&str, &DocumentTypeV2>,
@@ -1056,6 +1078,34 @@ fn validate_consumes(
                 if !consumes || !in_contract {
                     continue;
                 }
+                let at = if leaf_path.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {leaf_path}")
+                };
+                let totalling_rule = types
+                    .get(name.as_str())
+                    .and_then(|declaring| declaring.permissions.as_ref())
+                    .and_then(|permissions| {
+                        permissions
+                            .rules_granting(DocumentAction::Create)
+                            .find(|(_, rule)| {
+                                rule.when.as_ref().is_some_and(|when| {
+                                    when.aggregate_reads().iter().any(|read| {
+                                        read.document_type == declaration.document_type_name
+                                    })
+                                })
+                            })
+                    });
+                if let Some((rule_name, _)) = totalling_rule {
+                    return Err(DataContractError::InvalidContractStructure(format!(
+                        "document type \"{name}\" permissions rule \"{rule_name}\" totals \"{}\", \
+                         whose documents its create consumes through {}{at}: the decision would \
+                         count the document the create deletes",
+                        declaration.document_type_name,
+                        holder.describe()
+                    )));
+                }
                 let Some(consumed) = types.get(declaration.document_type_name) else {
                     continue;
                 };
@@ -1066,11 +1116,6 @@ fn validate_consumes(
                     .rules_granting(DocumentAction::Delete)
                     .any(|(_, rule)| rule.names(&PermissionSubject::Owner) && rule.when.is_none());
                 if !owner_deletes_unconditionally {
-                    let at = if leaf_path.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" {leaf_path}")
-                    };
                     return Err(DataContractError::InvalidContractStructure(format!(
                         "document type \"{name}\" {}{at} consumes a document of \"{}\", which \
                          has permissions but grants $owner no unconditional delete: a consume \

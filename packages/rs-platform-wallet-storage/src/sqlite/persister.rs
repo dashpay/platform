@@ -2,15 +2,20 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use rusqlite::{Connection, OptionalExtension};
 
+use dashcore::{Address, OutPoint};
 use dpp::prelude::Identifier;
+use key_wallet::account::AccountType;
+use key_wallet::managed_account::address_pool::AddressPoolType;
 use platform_wallet::changeset::{
     ClientStartState, ClientWalletStartState, IdentityChangeSet, PersistenceCapabilities,
-    PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence, StoreAndCommitError,
+    PersistenceError, PersistenceErrorKind, PlatformWalletChangeSet, PlatformWalletPersistence,
+    StoreAndCommitError,
 };
+use platform_wallet::outbox::store::OutboxStoreError;
 use platform_wallet::wallet::identity::ManagedIdentity;
 use platform_wallet::wallet::platform_wallet::WalletId;
 
@@ -20,12 +25,14 @@ use crate::sqlite::buffer::{Buffer, PendingWrites};
 use crate::sqlite::config::{FlushMode, LoadPolicy, SqlitePersisterConfig, Synchronous};
 use crate::sqlite::error::{AutoBackupOperation, WalletStorageError};
 use crate::sqlite::load_ctx::{LoadCtx, LoadDegradation, LoadSite};
+use crate::sqlite::outbox::{self, SqliteOutboxStore};
 use crate::sqlite::rehydrate::{
     apply_persisted_core_state_with_stale_contacts, build_wallet,
-    restore_provider_platform_node_pool,
+    extend_funding_pools_past_locks_on_chain, restore_provider_platform_node_pool,
 };
 use crate::sqlite::reports::{CommitReport, DeleteWalletReport};
 use crate::sqlite::schema;
+use crate::sqlite::schema::asset_locks::IdentityRecipientAssignment;
 use crate::sqlite::schema::core_pool::StaleContactAddresses;
 use crate::sqlite::util::permissions::{
     apply_secure_permissions, create_owner_only_dirs, precreate_secure,
@@ -241,6 +248,10 @@ pub struct SqlitePersister {
     /// What the most recent `load()` tolerated. Replaced per `load()`, so
     /// a repaired database that reloads clean reports clean.
     last_load_degradation: Mutex<LoadDegradation>,
+    /// The pending operation store of this database, once it was asked for.
+    /// One per persister: opening it drops what was recorded and never
+    /// dispatched, which a second one would do to the first one's records.
+    pending_operations: Mutex<Option<Arc<SqliteOutboxStore>>>,
     /// Test-only one-shot injector for `flush_inner`.
     #[cfg(any(test, feature = "__test-helpers"))]
     primed_flush_error: Mutex<Option<WalletStorageError>>,
@@ -402,6 +413,7 @@ impl SqlitePersister {
             conn: Arc::new(Mutex::new(conn)),
             buffer: Buffer::new(),
             last_load_degradation: Mutex::new(LoadDegradation::default()),
+            pending_operations: Mutex::new(None),
             #[cfg(any(test, feature = "__test-helpers"))]
             primed_flush_error: Mutex::new(None),
             #[cfg(any(test, feature = "__test-helpers"))]
@@ -431,6 +443,48 @@ impl SqlitePersister {
             return Err(WalletStorageError::ReadOnlyRecoveryMode { operation });
         }
         Ok(())
+    }
+
+    /// The pending operation store of this database: where a wallet manager
+    /// built over this persister keeps the operations it sent and does not
+    /// know the outcome of
+    /// (`PlatformWalletManager::with_pending_operation_store`), so that they
+    /// are still known after a restart.
+    ///
+    /// Every call returns the same store. The first one opens it, which
+    /// drops the operations an earlier process recorded and never
+    /// dispatched and the closed ones past their retention. Its writes are
+    /// synced to disk before they return, whatever
+    /// [`SqlitePersisterConfig::synchronous`] is. [`delete_wallet`] removes
+    /// the wallet's pending operations with the rest of its rows.
+    ///
+    /// The store uses this persister's connection and does not keep the
+    /// database open: once the persister is dropped, every call of the store
+    /// answers [`OutboxStoreError::Storage`].
+    ///
+    /// # Errors
+    ///
+    /// [`OutboxStoreError::Storage`] in [`LoadPolicy::Recovery`], which
+    /// writes nothing, and when the database refuses the opening write.
+    ///
+    /// [`delete_wallet`]: Self::delete_wallet
+    pub fn pending_operation_store(&self) -> Result<Arc<SqliteOutboxStore>, OutboxStoreError> {
+        let refused = |error: WalletStorageError| OutboxStoreError::Storage(error.to_string());
+        self.ensure_writable("pending_operation_store")
+            .map_err(refused)?;
+        let mut opened = self
+            .pending_operations
+            .lock()
+            .map_err(|_| refused(WalletStorageError::LockPoisoned))?;
+        if let Some(store) = opened.as_ref() {
+            return Ok(Arc::clone(store));
+        }
+        let store = Arc::new(SqliteOutboxStore::open(
+            Arc::downgrade(&self.conn),
+            self.config.synchronous,
+        )?);
+        *opened = Some(Arc::clone(&store));
+        Ok(store)
     }
 
     /// What the most recent [`load`](PlatformWalletPersistence::load)
@@ -833,7 +887,10 @@ impl SqlitePersister {
                 )
                 .optional()?
                 .is_some();
-            if !had_buffered && !exists_pre_flush {
+            // Pending operations are written apart from the buffer, so a
+            // wallet whose row never reached the disk can still have them.
+            let has_pending_operations = outbox::wallet_has_rows(&conn, wallet_id)?;
+            if !had_buffered && !exists_pre_flush && !has_pending_operations {
                 return Err(WalletStorageError::WalletNotFound { wallet_id });
             }
 
@@ -938,6 +995,9 @@ impl SqlitePersister {
             // triggers reap the `meta_*` rows (the completeness test
             // asserts nothing survives).
             crate::sqlite::schema::wallets::delete(&tx, &wallet_id)?;
+            // The trigger on the wallet's row removes its pending
+            // operations; a wallet with no row has them removed here.
+            outbox::purge_wallet_rows(&tx, wallet_id)?;
             tx.commit()?;
             // The wallet is gone, so anything still staged for it — a
             // changeset the carve-out above could not persist — dies
@@ -1345,6 +1405,19 @@ impl SqlitePersister {
 /// would be worse than a loud log. `Immediate` mode never trips this.
 impl Drop for SqlitePersister {
     fn drop(&mut self) {
+        // Close the pending operation store before the path is free again:
+        // under the connection's lock, so a call of it in flight is over,
+        // and no later one runs on this connection.
+        {
+            let _conn = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
+            let store = self
+                .pending_operations
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(store) = store.as_ref() {
+                store.close();
+            }
+        }
         // Release the path claim FIRST so it happens regardless of flush
         // mode (the warning below early-returns for Immediate).
         release_open_path(&self.registered_path);
@@ -1432,6 +1505,7 @@ impl PlatformWalletPersistence for SqlitePersister {
             .union(PersistenceCapabilities::DPNS_NAME_STATES)
             .union(PersistenceCapabilities::TRACKED_ASSET_LOCKS)
             .union(PersistenceCapabilities::ASSET_LOCK_SHIELDED_RECIPIENTS)
+            .union(PersistenceCapabilities::ASSET_LOCK_IDENTITY_RECIPIENTS)
             .union(PersistenceCapabilities::TRACKED_MASTERNODES)
             .union(PersistenceCapabilities::CORE_SWEEP_REMOVAL)
             .union(PersistenceCapabilities::DASHPAY_PAYMENTS)
@@ -1550,6 +1624,69 @@ impl PlatformWalletPersistence for SqlitePersister {
 
     fn flush(&self, wallet_id: WalletId) -> Result<(), PersistenceError> {
         self.flush_inner(&wallet_id)
+    }
+
+    /// The wallet's buffered writes are committed first, under the same
+    /// connection guard, so a removal stored before the assignment lands
+    /// before it; then the recipient alone is set in a transaction of its
+    /// own ([`schema::asset_locks::assign_identity_recipient`]). Nothing of it
+    /// is buffered, so a failure leaves nothing to commit later.
+    fn assign_asset_lock_identity_recipient(
+        &self,
+        wallet_id: WalletId,
+        out_point: OutPoint,
+        identity: Identifier,
+    ) -> Result<(), PersistenceError> {
+        self.ensure_writable("assign_asset_lock_identity_recipient")
+            .map_err(PersistenceError::from)?;
+        let mut conn = self.conn().map_err(PersistenceError::from)?;
+        self.flush_locked(&mut conn, &wallet_id)?;
+        // Past the commit above, a failure or refusal dropped nothing buffered.
+        let refusal = match schema::asset_locks::assign_identity_recipient(
+            &mut conn, &wallet_id, &out_point, &identity,
+        )
+        .map_err(|e| PersistenceError::from(e).after_buffer_committed())?
+        {
+            IdentityRecipientAssignment::Assigned
+            | IdentityRecipientAssignment::AlreadyRecorded => return Ok(()),
+            IdentityRecipientAssignment::NoRow => "the wallet stores no asset lock at it",
+            IdentityRecipientAssignment::RecordsAnother => {
+                "its asset lock already records another identity recipient"
+            }
+            IdentityRecipientAssignment::Consumed => "its asset lock is consumed",
+        };
+        Err(PersistenceError::backend_with_kind(
+            PersistenceErrorKind::Constraint,
+            format!("identity recipient not assigned at {out_point}: {refusal}"),
+        )
+        .after_buffer_committed())
+    }
+
+    /// The wallet's buffered writes are committed first, under the same
+    /// connection guard, so a used mark buffered for the address lands before
+    /// the release clears it; then the mark alone is cleared in a transaction
+    /// of its own ([`schema::core_pool::release_unsent_address`]).
+    fn release_unsent_pool_address(
+        &self,
+        wallet_id: WalletId,
+        account_type: &AccountType,
+        pool_type: AddressPoolType,
+        index: u32,
+        address: &Address,
+    ) -> Result<(), PersistenceError> {
+        self.ensure_writable("release_unsent_pool_address")
+            .map_err(PersistenceError::from)?;
+        let mut conn = self.conn().map_err(PersistenceError::from)?;
+        self.flush_locked(&mut conn, &wallet_id)?;
+        schema::core_pool::release_unsent_address(
+            &conn,
+            &wallet_id,
+            account_type,
+            pool_type,
+            index,
+            address.script_pubkey().as_bytes(),
+        )
+        .map_err(|e| PersistenceError::from(e).after_buffer_committed())
     }
 
     /// Drops the wallet's platform address balance rows and sync watermark
@@ -2067,6 +2204,14 @@ fn load_wallet_snapshot(
         ctx,
     )
     .map_err(PersistenceError::from)?;
+    extend_funding_pools_past_locks_on_chain(
+        &wallet,
+        &mut wallet_info,
+        &core_state.records,
+        &wallet_id,
+        ctx,
+    )
+    .map_err(PersistenceError::from)?;
     Ok(platform_wallet::changeset::ClientWalletStartState {
         wallet,
         wallet_info,
@@ -2201,7 +2346,7 @@ fn validate_config(config: &SqlitePersisterConfig) -> Result<(), WalletStorageEr
 /// asked for the wallet to be gone, and refusing to remove it because the file
 /// cannot be scrubbed leaves them strictly worse off. The residue that survives
 /// is the same residue the steady-state mode already leaves.
-fn raise_secure_delete_for_erase(conn: &Connection, wallet_id: WalletId) {
+pub(crate) fn raise_secure_delete_for_erase(conn: &Connection, wallet_id: WalletId) {
     set_secure_delete(
         conn,
         wallet_id,
@@ -2215,7 +2360,7 @@ fn raise_secure_delete_for_erase(conn: &Connection, wallet_id: WalletId) {
 ///
 /// A failure here leaves the connection MORE aggressive than configured, never
 /// less, so it costs I/O rather than confidentiality — logged and tolerated.
-fn restore_secure_delete_steady_state(conn: &Connection, wallet_id: WalletId) {
+pub(crate) fn restore_secure_delete_steady_state(conn: &Connection, wallet_id: WalletId) {
     set_secure_delete(
         conn,
         wallet_id,
@@ -2462,6 +2607,9 @@ fn apply_changeset_to_tx(
     if let Some(scan_state) = cs.identity_scan_state.as_ref() {
         schema::identity_scan_states::apply(tx, wallet_id, scan_state)?;
     }
+    if let Some(key_exchanges) = cs.key_exchanges.as_ref() {
+        schema::key_exchanges::apply(tx, wallet_id, key_exchanges)?;
+    }
     if let Some(balances) = cs.token_balances.as_ref() {
         schema::token_balances::apply(tx, wallet_id, balances)?;
     }
@@ -2580,14 +2728,21 @@ mod tests {
             "core_sync_state",
             "core_transactions",
             "core_utxos",
+            "exchange_document_cursors",
             "identities",
             "identity_keys",
             "identity_scan_failed_indices",
             "identity_scan_states",
             "ignored_senders",
+            "key_exchange_channel_counters",
+            "key_exchange_cursors",
+            "key_exchange_read_heights",
+            "key_exchange_tag_keys",
+            "key_exchanges",
             "platform_address_sync",
             "platform_addresses",
             "platform_p2pqkh_addresses",
+            "private_contact_requests_v2",
             "wallets",
         ];
         // Not rehydrated by `load()`, but read on demand by a production
@@ -2603,6 +2758,9 @@ mod tests {
             "meta_store_generation",   // schema::versions
             "meta_token",              // the kv object store
             "meta_wallet",             // the kv object store
+            "outbox_attempts",         // pending_operation_store
+            "outbox_gates",            // pending_operation_store
+            "outbox_operations",       // pending_operation_store
             "tracked_masternodes",     // load_tracked_masternodes
         ];
         const INFRASTRUCTURE: &[&str] = &["refinery_schema_history"];

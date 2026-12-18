@@ -119,10 +119,12 @@ pub unsafe extern "C" fn dash_sdk_signer_from_private_key_supports_key_type(key_
 /// signer) answer "can I sign for this key?" on its preflight path, before it reads any
 /// secret, instead of keeping a list of key types of its own. Returns `true` exactly for the
 /// key types `KeyType::signs_with_private_key` accepts: `ECDSA_SECP256K1`, `ECDSA_HASH160`,
-/// `ML_DSA_65`, `SLH_DSA_SHA2_128S`, `ML_DSA_65_HASH256` and `ML_DSA_44`. Every other key
-/// type, and a byte
-/// that is no key type, is `false`; that includes `ECDSA_P384` (10) and `ML_DSA_65_ECDSA_P384`
-/// (11), which dpp does not sign from a stored private key yet, so a signer refuses them.
+/// `ML_DSA_65`, `SLH_DSA_SHA2_128S`, `ML_DSA_65_HASH256`, `ML_DSA_44` and
+/// `ML_DSA_65_ECDSA_P384` (11, from its 80 byte private key: the ML-DSA-65 seed, then the
+/// P-384 scalar). Every other key type, and a byte that is no key type, is `false`; that
+/// includes `ECDSA_P384` (10), which dpp does not sign from a stored private key yet, and the
+/// key types that sign nothing (`ML_KEM_768_ECDH_P384`, 13, among them), so a signer refuses
+/// them.
 ///
 /// # Safety
 /// Takes only a plain `u8` by value and touches no pointers, so it is always safe to call.
@@ -219,10 +221,13 @@ pub unsafe extern "C" fn dash_sdk_sign_with_identity_private_key(
             DashSDKError::new(DashSDKErrorCode::InvalidParameter, e.to_string()),
         ),
         // The private key handed in is not this key's, or not of its size: no private key of
-        // this key was found, which a host reports as the key being unavailable.
+        // this key was found, which a host reports as the key being unavailable. A 32-byte key's
+        // size is refused as `PrivateKeySizeError`, an `ML_DSA_65_ECDSA_P384` key's (80 bytes)
+        // as `PrivateKeyWrongSizeError`.
         Err(
             e @ (ProtocolError::InvalidSignaturePublicKeyError(_)
-            | ProtocolError::PrivateKeySizeError { .. }),
+            | ProtocolError::PrivateKeySizeError { .. }
+            | ProtocolError::PrivateKeyWrongSizeError { .. }),
         ) => DashSDKResult::error(DashSDKError::new(
             DashSDKErrorCode::NotFound,
             format!("No private key of the {key_type} key: {e}"),
@@ -722,7 +727,8 @@ mod tests {
             .expect("expected the SLH-DSA-SHA2-128s signature to verify");
     }
 
-    /// A private key stored under another key's public key, or of the wrong size, gives
+    /// A private key stored under another key's public key, or of the wrong size for its type
+    /// (32 bytes, or 80 for an `ML_DSA_65_ECDSA_P384` key), gives
     /// `NotFound` (the key is unavailable) and no signature, not `CryptoError`, which is kept
     /// for a failed signature.
     #[test]
@@ -739,6 +745,22 @@ mod tests {
         assert!(
             matches!(wrong_size, Err((DashSDKErrorCode::NotFound, _))),
             "{wrong_size:?}"
+        );
+
+        // An ML_DSA_65_ECDSA_P384 key takes an 80-byte private key; a 32-byte one stored for it
+        // is not its private key either.
+        let composite_data = KeyType::ML_DSA_65_ECDSA_P384
+            .public_key_data_from_private_key_slice(&[0x21u8; 80], Network::Testnet)
+            .expect("expected the key data of the private key");
+        let composite_wrong_size = sign_through_ffi(
+            KeyType::ML_DSA_65_ECDSA_P384,
+            &composite_data,
+            &[0x21u8; 32],
+            b"data",
+        );
+        assert!(
+            matches!(composite_wrong_size, Err((DashSDKErrorCode::NotFound, _))),
+            "{composite_wrong_size:?}"
         );
     }
 

@@ -9,7 +9,8 @@
 use dash_sdk::platform::address_sync::AddressFunds;
 use dpp::identity::KeyType;
 use platform_wallet::{
-    P2pqkhAddressBranch, P2pqkhAddressEntry, P2pqkhAddressHash, P2pqkhAddressSlot,
+    P2pqkhAddressBranch, P2pqkhAddressEntry, P2pqkhAddressHash, P2pqkhAddressRecord,
+    P2pqkhAddressSlot,
 };
 
 /// One `P2pqkh` address of a wallet: where its key is derived, its hash,
@@ -51,25 +52,42 @@ pub struct P2pqkhAddressEntryFFI {
     pub hash: [u8; 32],
 }
 
-impl From<&P2pqkhAddressEntry> for P2pqkhAddressEntryFFI {
-    fn from(entry: &P2pqkhAddressEntry) -> Self {
-        let funds = entry.funds.unwrap_or(AddressFunds {
+impl P2pqkhAddressEntryFFI {
+    fn new(
+        slot: P2pqkhAddressSlot,
+        hash: P2pqkhAddressHash,
+        funds: Option<AddressFunds>,
+        used: bool,
+    ) -> Self {
+        let proven = funds.unwrap_or(AddressFunds {
             nonce: 0,
             balance: 0,
             as_of_height: 0,
         });
         Self {
-            account_index: entry.slot.branch.account_index,
-            key_class: entry.slot.branch.key_class,
-            address_index: entry.slot.address_index,
-            key_type: entry.slot.branch.key_type as u8,
-            used: entry.used,
-            has_funds: entry.funds.is_some(),
-            nonce: funds.nonce,
-            balance: funds.balance,
-            as_of_height: funds.as_of_height,
-            hash: entry.hash,
+            account_index: slot.branch.account_index,
+            key_class: slot.branch.key_class,
+            address_index: slot.address_index,
+            key_type: slot.branch.key_type as u8,
+            used,
+            has_funds: funds.is_some(),
+            nonce: proven.nonce,
+            balance: proven.balance,
+            as_of_height: proven.as_of_height,
+            hash,
         }
+    }
+}
+
+impl From<&P2pqkhAddressEntry> for P2pqkhAddressEntryFFI {
+    fn from(entry: &P2pqkhAddressEntry) -> Self {
+        Self::new(entry.slot, entry.hash, entry.funds, entry.used)
+    }
+}
+
+impl From<&P2pqkhAddressRecord> for P2pqkhAddressEntryFFI {
+    fn from(record: &P2pqkhAddressRecord) -> Self {
+        Self::new(record.slot, record.hash, record.funds, record.used)
     }
 }
 

@@ -4,6 +4,7 @@ import lodash from 'lodash';
 import path from 'path';
 
 import {
+  NETWORK_DEVNET,
   NETWORK_LOCAL,
   NETWORK_MAINNET,
   NETWORK_TESTNET,
@@ -2026,18 +2027,13 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
       },
       // Re-render bootstrap peers even for configurations with current stock seeds.
       '5.1.1': (configFile) => configFile,
-      // Re-render the Tenderdash config: the template raises `max-tx-bytes` from
-      // 20480 to 65535, the state transition size of protocol version 16. No stored
-      // option changes. Every node needs the new value in place before protocol
-      // version 16 activates; until then Drive still refuses a transition over
-      // 20480 bytes, so the larger Tenderdash cap admits nothing new.
+      // Re-render the Tenderdash config for the larger transactions of protocol version 16.
       '5.2.0-dev.1': (configFile) => configFile,
       // The bytes all pending transactions may take together (`maxTxsBytes`) go
       // from 1 GiB to 100 MiB. 1 GiB was never reached: 5000 transactions of 20480
       // bytes are 102.4 MB, so the transaction count was the mempool's byte budget
-      // too. At 65535 bytes, the largest state transition of protocol version 16,
-      // the count allows 327.7 MB, and the byte limit takes the budget back to what
-      // a mempool could hold before. Only the previous default is replaced: a value
+      // too. With larger transactions the byte budget keeps pending bytes near
+      // the previous maximum. Only the previous default is replaced so any value
       // an operator chose stays.
       //
       // An entry of its own, after the one above: a config a development build
@@ -2055,6 +2051,22 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
               mempool.maxTxsBytes = maxTxsBytes;
             }
           });
+
+        return configFile;
+      },
+      // Re-render max-tx-bytes at 113024 even on nodes already using the new mempool budget.
+      '5.2.0-dev.3': (configFile) => configFile,
+      // Pin the genesis version when upgrading private networks so a later
+      // change to the default cannot silently change their starting state.
+      '5.2.0-dev.4': (configFile) => {
+        for (const options of Object.values(configFile.configs)) {
+          const tenderdash = options.platform?.drive?.tenderdash;
+          if (tenderdash && [NETWORK_LOCAL, NETWORK_DEVNET].includes(options.network)) {
+            const legacy = Number(tenderdash.genesis?.consensus_params?.version?.app_version);
+            const legacyVersion = Number.isSafeInteger(legacy) && legacy > 0 ? legacy : undefined;
+            tenderdash.initialProtocolVersion ??= legacyVersion ?? 16;
+          }
+        }
 
         return configFile;
       },

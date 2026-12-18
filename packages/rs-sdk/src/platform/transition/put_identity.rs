@@ -2,11 +2,13 @@ use crate::platform::transition::address_inputs::collect_address_infos_from_proo
 use crate::platform::transition::address_inputs::{fetch_inputs_with_nonce, nonce_inc};
 use crate::platform::transition::broadcast::{wait_after_broadcast, BroadcastStateTransition};
 use crate::platform::transition::broadcast_identity::BroadcastRequestForNewIdentity;
+use crate::platform::transition::broadcast_request::TransitionSubmission;
 use crate::{Error, Sdk};
 
 use super::put_settings::PutSettings;
 use super::validation::ensure_valid_state_transition_structure;
 use super::waitable::Waitable;
+use dapi_grpc::platform::v0::BroadcastStateTransitionRequest;
 use dpp::address_funds::{AddressFundsFeeStrategy, AddressFundsFeeStrategyStep, PlatformAddress};
 use dpp::dashcore::PrivateKey;
 use dpp::fee::Credits;
@@ -23,6 +25,12 @@ use drive_proof_verifier::types::AddressInfos;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Trait for creating identities on the platform.
+///
+/// These puts do not check the new identity's keys at the network's protocol version, and
+/// Platform charges a refused key set to the asset lock or to the input addresses. Register
+/// through [`CheckedIdentityCreate`](super::checked_identity_create::CheckedIdentityCreate),
+/// which checks the keys once before any of these puts, unless the keys were checked already
+/// (`identity_keys::check_identity_create_keys_now`).
 #[async_trait::async_trait]
 pub trait PutIdentity<IS: Signer<IdentityPublicKey>>: Waitable {
     /// Creates an identity using an asset lock proof whose private key
@@ -155,7 +163,7 @@ impl<IS: Signer<IdentityPublicKey>> PutIdentity<IS> for Identity {
         signer: &IS,
         settings: Option<PutSettings>,
     ) -> Result<StateTransition, Error> {
-        let state_transition = identity_create_with_asset_lock_and_private_key(
+        let (state_transition, request) = identity_create_with_asset_lock_and_private_key(
             self,
             sdk,
             asset_lock_proof,
@@ -164,7 +172,9 @@ impl<IS: Signer<IdentityPublicKey>> PutIdentity<IS> for Identity {
             settings,
         )
         .await?;
-        state_transition.broadcast(sdk, settings).await?;
+        let (_, broadcast) =
+            TransitionSubmission::submit_request(&state_transition, request, sdk, settings).await?;
+        broadcast?;
         Ok(state_transition)
     }
 
@@ -176,7 +186,7 @@ impl<IS: Signer<IdentityPublicKey>> PutIdentity<IS> for Identity {
         signer: &IS,
         settings: Option<PutSettings>,
     ) -> Result<Identity, Error> {
-        let state_transition = identity_create_with_asset_lock_and_private_key(
+        let (state_transition, request) = identity_create_with_asset_lock_and_private_key(
             self,
             sdk,
             asset_lock_proof,
@@ -185,9 +195,10 @@ impl<IS: Signer<IdentityPublicKey>> PutIdentity<IS> for Identity {
             settings,
         )
         .await?;
-        let broadcast = state_transition.broadcast(sdk, settings).await;
-        broadcast_then_wait(broadcast, state_transition, |st| {
-            Self::wait_for_response(sdk, st, settings)
+        let (submission, broadcast) =
+            TransitionSubmission::submit_request(&state_transition, request, sdk, settings).await?;
+        broadcast_then_wait(broadcast, submission, |submission| async move {
+            submission.wait_for_identity(sdk, settings).await
         })
         .await
     }
@@ -205,7 +216,7 @@ impl<IS: Signer<IdentityPublicKey>> PutIdentity<IS> for Identity {
     where
         AS: dpp::key_wallet::signer::Signer + Send + Sync,
     {
-        let state_transition = identity_create_with_asset_lock_and_signer(
+        let (state_transition, request) = identity_create_with_asset_lock_and_signer(
             self,
             sdk,
             asset_lock_proof,
@@ -215,7 +226,9 @@ impl<IS: Signer<IdentityPublicKey>> PutIdentity<IS> for Identity {
             settings,
         )
         .await?;
-        state_transition.broadcast(sdk, settings).await?;
+        let (_, broadcast) =
+            TransitionSubmission::submit_request(&state_transition, request, sdk, settings).await?;
+        broadcast?;
         Ok(state_transition)
     }
 
@@ -232,7 +245,7 @@ impl<IS: Signer<IdentityPublicKey>> PutIdentity<IS> for Identity {
     where
         AS: dpp::key_wallet::signer::Signer + Send + Sync,
     {
-        let state_transition = identity_create_with_asset_lock_and_signer(
+        let (state_transition, request) = identity_create_with_asset_lock_and_signer(
             self,
             sdk,
             asset_lock_proof,
@@ -242,9 +255,10 @@ impl<IS: Signer<IdentityPublicKey>> PutIdentity<IS> for Identity {
             settings,
         )
         .await?;
-        let broadcast = state_transition.broadcast(sdk, settings).await;
-        broadcast_then_wait(broadcast, state_transition, |st| {
-            Self::wait_for_response(sdk, st, settings)
+        let (submission, broadcast) =
+            TransitionSubmission::submit_request(&state_transition, request, sdk, settings).await?;
+        broadcast_then_wait(broadcast, submission, |submission| async move {
+            submission.wait_for_identity(sdk, settings).await
         })
         .await
     }
@@ -301,16 +315,16 @@ impl<IS: Signer<IdentityPublicKey>> PutIdentity<IS> for Identity {
 /// injected so it can be tested without a Platform: the same signed
 /// transition is waited for after a successful or ambiguous acknowledgement.
 /// Definite broadcast refusals are returned without invoking the wait.
-async fn broadcast_then_wait<W, WFut>(
+async fn broadcast_then_wait<'a, W, WFut>(
     broadcast: Result<(), Error>,
-    state_transition: StateTransition,
+    submission: TransitionSubmission<'a>,
     wait: W,
 ) -> Result<Identity, Error>
 where
-    W: FnOnce(StateTransition) -> WFut,
+    W: FnOnce(TransitionSubmission<'a>) -> WFut,
     WFut: std::future::Future<Output = Result<Identity, Error>>,
 {
-    wait_after_broadcast(broadcast, async move { wait(state_transition).await }).await
+    wait_after_broadcast(broadcast, async move { wait(submission).await }).await
 }
 
 /// Build and structurally validate the identity create, without broadcasting.
@@ -321,7 +335,7 @@ async fn identity_create_with_asset_lock_and_private_key<S: Signer<IdentityPubli
     asset_lock_proof_private_key: &PrivateKey,
     signer: &S,
     settings: Option<PutSettings>,
-) -> Result<StateTransition, Error> {
+) -> Result<(StateTransition, BroadcastStateTransitionRequest), Error> {
     // `broadcast_request_for_new_identity_with_private_key` reads
     // `PutSettings::user_fee_increase` internally; threading
     // `settings` straight through honours that knob without the
@@ -329,7 +343,7 @@ async fn identity_create_with_asset_lock_and_private_key<S: Signer<IdentityPubli
     // `platform-wallet` relies on `user_fee_increase` to change the
     // ST's signable bytes (Tenderdash's 24h invalid-tx hash cache
     // would silently drop identical-bytes resubmits).
-    let (state_transition, _) = identity
+    identity
         .broadcast_request_for_new_identity_with_private_key(
             asset_lock_proof,
             asset_lock_proof_private_key,
@@ -337,9 +351,7 @@ async fn identity_create_with_asset_lock_and_private_key<S: Signer<IdentityPubli
             sdk.version(),
             settings,
         )
-        .await?;
-    ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
-    Ok(state_transition)
+        .await
 }
 
 /// Signer-driven counterpart to
@@ -354,7 +366,7 @@ async fn identity_create_with_asset_lock_and_signer<IS, AS>(
     asset_lock_signer: &AS,
     identity_signer: &IS,
     settings: Option<PutSettings>,
-) -> Result<StateTransition, Error>
+) -> Result<(StateTransition, BroadcastStateTransitionRequest), Error>
 where
     IS: Signer<IdentityPublicKey>,
     AS: dpp::key_wallet::signer::Signer + Send + Sync,
@@ -363,7 +375,7 @@ where
     // `PutSettings::user_fee_increase` internally; thread `settings`
     // through to honour the CL-height retry's hash-bumping mechanism
     // (see the matching block in `identity_create_with_asset_lock_and_private_key`).
-    let (state_transition, _) = identity
+    identity
         .broadcast_request_for_new_identity_with_signer(
             asset_lock_proof,
             asset_lock_proof_path,
@@ -372,9 +384,7 @@ where
             sdk.version(),
             settings,
         )
-        .await?;
-    ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
-    Ok(state_transition)
+        .await
 }
 
 async fn put_identity_with_address_funding<
@@ -467,6 +477,10 @@ mod tests {
         )
     }
 
+    fn test_submission(transition: &StateTransition) -> TransitionSubmission<'_> {
+        TransitionSubmission::for_legacy_wait(transition).unwrap()
+    }
+
     fn created() -> Identity {
         use dpp::identity::v0::IdentityV0;
         Identity::V0(IdentityV0 {
@@ -492,10 +506,15 @@ mod tests {
         assert_eq!(sent.len(), 2);
         assert_eq!(executions, 1);
         let expected = submitted.clone();
-        let identity = broadcast_then_wait(broadcast, submitted, |transition| async move {
-            assert_eq!(transition, expected);
-            Ok(created())
-        })
+        let identity = broadcast_then_wait(
+            broadcast,
+            test_submission(&submitted),
+            |submission| async move {
+                assert_eq!(submission.transition, &expected);
+                assert_eq!(submission.request().state_transition, sent[0]);
+                Ok(created())
+            },
+        )
         .await
         .expect("identity from the existing verified-result wait");
         assert_eq!(identity, created());
@@ -509,9 +528,9 @@ mod tests {
             Err(Error::AlreadyExists(
                 "tx already exists in cache".to_string(),
             )),
-            submitted.clone(),
-            |st| {
-                *waited_for.lock().unwrap() = Some(st);
+            test_submission(&submitted),
+            |submission| {
+                *waited_for.lock().unwrap() = Some(submission.transition);
                 async { Ok(created()) }
             },
         )
@@ -522,7 +541,7 @@ mod tests {
             "the wait's identity is the result"
         );
         assert_eq!(
-            waited_for.lock().unwrap().as_ref(),
+            *waited_for.lock().unwrap(),
             Some(&submitted),
             "the wait must be for the transition that was broadcast"
         );
@@ -534,7 +553,7 @@ mod tests {
             Err(Error::AlreadyExists(
                 "state transition already in mempool".to_string(),
             )),
-            signed_create(),
+            test_submission(&signed_create()),
             |_| async { Err(Error::Generic("rejected by Platform".to_string())) },
         )
         .await;
@@ -548,7 +567,7 @@ mod tests {
         let waited = std::sync::atomic::AtomicBool::new(false);
         let result = broadcast_then_wait(
             Err(Error::Generic("broadcast rejected".to_string())),
-            signed_create(),
+            test_submission(&signed_create()),
             |_| {
                 waited.store(true, std::sync::atomic::Ordering::SeqCst);
                 async { Ok(created()) }
@@ -584,11 +603,14 @@ mod tests {
             let expected = submitted.clone();
             let identity = broadcast_then_wait(
                 Err(error.into_unconfirmed()),
-                submitted,
-                |transition| async move {
-                    assert_eq!(transition, expected, "wait for the original signed bytes");
-                    // The production closure is Identity::wait_for_response, whose
-                    // proof gate owns this identity result; this seam tests that the
+                test_submission(&submitted),
+                |submission| async move {
+                    assert_eq!(
+                        submission.transition, &expected,
+                        "wait for the original signed bytes"
+                    );
+                    // The identity wait's
+                    // proof gate owns this result. This seam tests that the
                     // result is awaited and propagated without another broadcast.
                     Ok(created())
                 },
@@ -606,7 +628,7 @@ mod tests {
                 std::time::Duration::from_secs(10),
                 "relay timed out".into(),
             )),
-            signed_create(),
+            test_submission(&signed_create()),
             |_| async {
                 Err(Error::InvalidProvedResponse(
                     "invalid identity proof".into(),
@@ -622,9 +644,11 @@ mod tests {
     #[tokio::test]
     async fn should_wait_after_successful_identity_broadcast() {
         assert_eq!(
-            broadcast_then_wait(Ok(()), signed_create(), |_| async { Ok(created()) })
-                .await
-                .unwrap(),
+            broadcast_then_wait(Ok(()), test_submission(&signed_create()), |_| async {
+                Ok(created())
+            })
+            .await
+            .unwrap(),
             created()
         );
     }

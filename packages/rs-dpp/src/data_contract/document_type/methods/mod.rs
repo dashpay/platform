@@ -453,6 +453,51 @@ pub trait DocumentTypeBasicMethods: DocumentTypeV0Getters {
         }
     }
 
+    /// Whether two documents of this type holding the properties `a` and `b` store the same
+    /// ones, the type's transient properties left out: each holds every property the other
+    /// does, and each declared property is stored the same, its two values encoded as the
+    /// document serializer encodes them, so an integer a `number` property stores as the same
+    /// float matches it and a negative zero does not match zero. A value holding an object
+    /// member the type does not declare, at any depth, matches nothing: the serializer would
+    /// leave the member out, so this type, such as a copy of the contract from before an
+    /// update added the member, cannot tell what was stored for it. Nor does a value naming a
+    /// member twice, at any depth: the serializer would keep one of the two, and document
+    /// validation refuses such a write. A property the type does
+    /// not declare, a `$` key such as `$price` included, is compared by value. A proof
+    /// verifier rebuilds the document a create or a replace wrote and compares it with the
+    /// proved one this way, as the document stores it.
+    fn stores_the_same_properties(
+        &self,
+        a: &BTreeMap<String, Value>,
+        b: &BTreeMap<String, Value>,
+    ) -> bool {
+        let transient = self.transient_fields();
+        let kept = |properties: &'_ BTreeMap<String, Value>| {
+            properties
+                .iter()
+                .filter(|(field, _)| !transient.contains(*field))
+                .count()
+        };
+        kept(a) == kept(b)
+            && a.iter()
+                .filter(|(field, _)| !transient.contains(*field))
+                .all(|(field, value)| {
+                    b.get(field)
+                        .is_some_and(|other| match self.properties().get(field) {
+                            Some(property) => {
+                                let stores_all_of = |value: &Value| {
+                                    property.property_type.declares_every_member(value)
+                                        && value.first_repeated_text_key().is_none()
+                                };
+                                stores_all_of(value)
+                                    && stores_all_of(other)
+                                    && property.stores_the_same(value, other)
+                            }
+                            None => value.equal_underlying_data(other),
+                        })
+                })
+    }
+
     /// `fill_generated_properties` (`replace_present` false) and
     /// `regenerate_generated_properties` (`replace_present` true).
     fn generate_properties(
@@ -1578,6 +1623,112 @@ mod tests {
             platform_version,
         )
         .expect("should build doc type")
+    }
+
+    // --------------------------------------------------------------
+    // DocumentTypeBasicMethods::stores_the_same_properties
+    // --------------------------------------------------------------
+
+    /// Properties are compared as their type stores them: an integer for a `number`, a byte
+    /// array in either form and a nested `number` sent as an integer store the same, a
+    /// negative zero does not store as zero, transient properties are left out, and a property
+    /// the type does not declare is compared by value.
+    #[test]
+    fn should_compare_properties_by_what_their_type_stores() {
+        let reading = build_doc_type(
+            "reading",
+            platform_value!({
+                "type": "object",
+                "properties": {
+                    "amount": {"type": "number", "position": 0},
+                    "digest": {"type": "array", "byteArray": true, "maxItems": 32, "position": 1},
+                    "meta": {
+                        "type": "object",
+                        "position": 2,
+                        "properties": {"level": {"type": "number", "position": 0}},
+                        "required": ["level"],
+                        "additionalProperties": false,
+                    },
+                    "draft": {"type": "string", "maxLength": 20, "position": 3},
+                },
+                "transient": ["draft"],
+                "additionalProperties": false,
+            }),
+        );
+        let level = |value: Value| Value::Map(vec![(Value::Text("level".to_string()), value)]);
+        let properties = |entries: Vec<(&str, Value)>| -> BTreeMap<String, Value> {
+            entries
+                .into_iter()
+                .map(|(field, value)| (field.to_string(), value))
+                .collect()
+        };
+        let stored = properties(vec![
+            ("amount", Value::Float(5.0)),
+            ("digest", Value::Bytes(vec![1, 2, 3])),
+            ("meta", level(Value::Float(2.0))),
+            ("$price", Value::U64(10)),
+        ]);
+        let written = properties(vec![
+            ("amount", Value::U64(5)),
+            (
+                "digest",
+                Value::Array(vec![Value::U8(1), Value::U8(2), Value::U8(3)]),
+            ),
+            ("meta", level(Value::U64(2))),
+            ("$price", Value::U32(10)),
+            ("draft", Value::Text("never stored".to_string())),
+        ]);
+        assert!(reading.stores_the_same_properties(&stored, &written));
+        assert!(reading.stores_the_same_properties(&written, &stored));
+
+        let zero = |amount: f64| {
+            let mut zero = stored.clone();
+            zero.insert("amount".to_string(), Value::Float(amount));
+            zero
+        };
+        assert!(reading.stores_the_same_properties(&zero(-0.0), &zero(-0.0)));
+        assert!(
+            !reading.stores_the_same_properties(&zero(0.0), &zero(-0.0)),
+            "a negative zero is stored apart from zero"
+        );
+
+        // A member the type does not declare, which the serializer would leave out, as a copy
+        // of the contract from before an update that added it reads
+        let with_undeclared_member = Value::Map(vec![
+            (Value::Text("level".to_string()), Value::Float(2.0)),
+            (
+                Value::Text("unit".to_string()),
+                Value::Text("kg".to_string()),
+            ),
+        ]);
+        // A member named twice, of which the serializer would keep one
+        let with_repeated_member = Value::Map(vec![
+            (Value::Text("level".to_string()), Value::Float(1.0)),
+            (Value::Text("level".to_string()), Value::Float(2.0)),
+        ]);
+        for (field, value) in [
+            ("amount", Some(Value::U64(6))),
+            ("digest", None),
+            ("meta", Some(level(Value::Float(2.5)))),
+            ("meta", Some(with_undeclared_member)),
+            ("meta", Some(with_repeated_member)),
+            ("$price", Some(Value::U64(11))),
+            ("note", Some(Value::Text("undeclared".to_string()))),
+        ] {
+            let mut changed = written.clone();
+            match value {
+                Some(value) => changed.insert(field.to_string(), value),
+                None => changed.remove(field),
+            };
+            assert!(
+                !reading.stores_the_same_properties(&stored, &changed),
+                "{field} changed"
+            );
+            assert!(
+                !reading.stores_the_same_properties(&changed, &stored),
+                "{field} changed, the other way round"
+            );
+        }
     }
 
     // --------------------------------------------------------------

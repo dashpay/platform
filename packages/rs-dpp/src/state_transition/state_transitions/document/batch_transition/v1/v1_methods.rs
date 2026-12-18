@@ -67,7 +67,7 @@ use crate::state_transition::batch_transition::token_set_price_for_direct_purcha
 #[cfg(feature = "state-transition-signing")]
 use crate::state_transition::batch_transition::token_transfer_transition::TokenTransferTransitionV0;
 #[cfg(feature = "state-transition-signing")]
-use crate::shielded::OrchardBundleParams;
+use crate::shielded::{OrchardBundleParams, TokenClaimToPoolBundle};
 #[cfg(feature = "state-transition-signing")]
 use crate::state_transition::batch_transition::token_shield_transition::TokenShieldTransitionV0;
 #[cfg(feature = "state-transition-signing")]
@@ -591,7 +591,7 @@ impl DocumentsBatchTransitionMethodsV1 for BatchTransitionV1 {
         token_contract_position: u16,
         distribution_type: TokenDistributionType,
         claim_up_to: Option<u64>,
-        bundle: OrchardBundleParams,
+        bundle: impl Into<TokenClaimToPoolBundle>,
         public_note: Option<String>,
         identity_public_key: &IdentityPublicKey,
         identity_contract_nonce: IdentityNonce,
@@ -600,6 +600,7 @@ impl DocumentsBatchTransitionMethodsV1 for BatchTransitionV1 {
         _platform_version: &PlatformVersion,
         options: Option<StateTransitionCreationOptions>,
     ) -> Result<StateTransition, ProtocolError> {
+        let TokenClaimToPoolBundle { bundle, amount } = bundle.into();
         let OrchardBundleParams {
             actions,
             anchor,
@@ -607,22 +608,25 @@ impl DocumentsBatchTransitionMethodsV1 for BatchTransitionV1 {
             binding_signature,
         } = bundle;
 
-        let transition = TokenClaimToPoolTransition::V0(TokenClaimToPoolTransitionV0 {
-            base: TokenBaseTransition::V0(TokenBaseTransitionV0 {
-                identity_contract_nonce,
-                token_contract_position,
-                data_contract_id,
-                token_id,
-                using_group_info: None,
-            }),
-            distribution_type,
-            claim_up_to,
-            actions,
-            anchor,
-            proof,
-            binding_signature,
-            public_note,
-        });
+        let transition = TokenClaimToPoolTransition::new(
+            TokenClaimToPoolTransitionV0 {
+                base: TokenBaseTransition::V0(TokenBaseTransitionV0 {
+                    identity_contract_nonce,
+                    token_contract_position,
+                    data_contract_id,
+                    token_id,
+                    using_group_info: None,
+                }),
+                distribution_type,
+                claim_up_to,
+                actions,
+                anchor,
+                proof,
+                binding_signature,
+                public_note,
+            },
+            amount,
+        );
 
         let documents_batch_transition: BatchTransition = BatchTransitionV1 {
             owner_id,

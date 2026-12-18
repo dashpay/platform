@@ -62,7 +62,11 @@ pub const PLATFORM_V9: PlatformVersion = PlatformVersion {
     fee_version: FEE_VERSION2, //changed to have data contract pay registration fees
     system_limits: SYSTEM_LIMITS_V1,
     consensus: ConsensusVersions {
+        segregated_witness_active: false,
+        max_witness_bytes: 0,
+        witness_retention: 0,
         tenderdash_consensus_version: 1,
+        block: None,
         evidence: None,
     },
 };

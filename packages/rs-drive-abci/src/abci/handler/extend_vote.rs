@@ -117,6 +117,7 @@ mod tests {
             )
             .expect("should create default platform state"),
             proposer_results: None,
+            consensus_params_record: None,
         })
     }
 

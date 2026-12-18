@@ -22,14 +22,21 @@ use dpp::dashcore::blockdata::script::ScriptBuf;
 use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey;
 use dpp::dashcore::hashes::{sha256, Hash};
 use dpp::dashcore::PublicKey;
+use dpp::fee::archive_fee::{archive_fee, ArchiveBytes};
 use dpp::fee::Credits;
 use dpp::identity::signer::Signer;
 use dpp::identity::KeyType;
 use dpp::platform_value::BinaryData;
 use dpp::prelude::AddressNonce;
 use dpp::serialization::PlatformSerializable;
+use dpp::shielded::builder::pricing::{PoolSpend, SpendAmount};
 use dpp::shielded::builder::OrchardProver;
+use dpp::shielded::compute_minimum_shielded_fee;
 use dpp::shielded::SerializedAction;
+use dpp::state_transition::shielded_transfer_transition::{
+    v0::ShieldedTransferTransitionV0, ShieldedTransferTransition,
+};
+use dpp::state_transition::split_form::StateTransitionForm;
 use dpp::state_transition::StateTransition;
 use dpp::version::ProtocolVersion;
 use dpp::ProtocolError;
@@ -1227,4 +1234,59 @@ fn serialize_bundle_actions(
             }
         })
         .collect()
+}
+
+/// The dummy proofs used for admission tests are shorter than Orchard proofs.
+/// Price their actual serialized length so the test reaches proof verification.
+pub fn dummy_transfer_fee(actions: usize, pv: &PlatformVersion) -> Credits {
+    let flat = compute_minimum_shielded_fee(actions, pv).unwrap();
+    let st = dummy_transfer(actions, flat);
+    let bytes = ArchiveBytes::legacy(st.serialize_to_bytes().unwrap().len() as u64);
+    flat.checked_add(archive_fee(bytes, pv).unwrap()).unwrap()
+}
+
+fn dummy_transfer(actions: usize, value_balance: Credits) -> StateTransition {
+    StateTransition::ShieldedTransfer(ShieldedTransferTransition::V0(
+        ShieldedTransferTransitionV0 {
+            actions: vec![create_dummy_serialized_action(); actions],
+            value_balance,
+            anchor: [42; 32],
+            proof: vec![0; 100],
+            binding_signature: [0; 64],
+        },
+    ))
+}
+
+#[test]
+fn should_price_dummy_transfer_fee_only_when_archive_fees_are_enabled() {
+    let previous = PlatformVersion::get(15).unwrap();
+    let latest = PlatformVersion::latest();
+    let mut disabled = latest.clone();
+    disabled.dpp.methods.archive_fee = None;
+    for pv in [previous, &disabled] {
+        assert_eq!(
+            dummy_transfer_fee(1, pv),
+            compute_minimum_shielded_fee(1, pv).unwrap()
+        );
+    }
+    let fee = dummy_transfer_fee(1, latest);
+    let flat = compute_minimum_shielded_fee(1, latest).unwrap();
+    let bytes = dummy_transfer(1, fee).serialize_to_bytes().unwrap();
+    let archive = archive_fee(ArchiveBytes::legacy(bytes.len() as u64), latest).unwrap();
+    assert!(archive > 0);
+    assert_eq!(fee, flat.checked_add(archive).unwrap());
+}
+
+/// Quote a transfer carrying an Orchard proof before committing to its balance.
+pub fn proved_transfer_fee(actions: usize, pv: &PlatformVersion) -> Credits {
+    PoolSpend::Transfer
+        .quote(
+            actions,
+            compute_minimum_shielded_fee(actions, pv).unwrap(),
+            SpendAmount::Net(0),
+            StateTransitionForm::Legacy,
+            pv,
+        )
+        .unwrap()
+        .fee
 }
