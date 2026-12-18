@@ -138,13 +138,488 @@ fn classifies_sent_when_outgoing_to_external_address() {
 }
 
 #[test]
+fn should_preserve_receipts_beside_recorded_and_reconstructed_sends() {
+    let own = addr(1);
+    let input = ScanDeriveInput {
+        notes: vec![
+            own_note(1, 11, 100, 7000, true),
+            own_note(2, 12, 100, 3000, false),
+            own_note_with_rho(3, 13, 100, 1900, [11; 32]),
+        ],
+        outgoing: vec![
+            outgoing(4, addr(2), 100, 5000, vec![]),
+            outgoing(3, own.clone(), 100, 1900, vec![]),
+        ],
+        own_addresses: vec![own],
+    };
+    let send_id = compute_activity_id(&[[3; 32], [4; 32]]);
+    let rows = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
+    assert_eq!(rows.len(), 3);
+    let send = rows.iter().find(|row| row.id == send_id).unwrap();
+    assert_eq!(send.kind, ShieldedActivityKind::Sent);
+    assert_eq!((send.amount, send.fee), (5000, None));
+
+    let mut existing = BTreeMap::from([([3; 32], send_id), ([4; 32], send_id)]);
+    let derived = derive_activity_from_scan_data(&input, &existing);
+    assert_eq!(derived.confirmations, [(send_id, 100)]);
+    assert_eq!(derived.new_entries.len(), 2);
+    for receipt in &derived.new_entries {
+        let note = input
+            .notes
+            .iter()
+            .find(|note| receipt.note_cmxs == [note.cmx])
+            .expect("receipt note");
+        assert_eq!(receipt.kind, ShieldedActivityKind::Received);
+        assert_eq!(receipt.id, compute_activity_id(&[note.cmx]));
+        assert_eq!(receipt.amount, note.value);
+        assert!(rows.contains(receipt));
+        existing.insert(note.cmx, receipt.id);
+    }
+    assert!(derive_activity_from_scan_data(&input, &existing)
+        .new_entries
+        .is_empty());
+}
+
+#[test]
+fn should_exclude_padding_and_rho_linked_change_even_without_ovk_recovery() {
+    let input = ScanDeriveInput {
+        notes: vec![
+            own_note(1, 11, 100, 7000, true),
+            own_note(2, 12, 100, 0, false),
+            own_note_with_rho(3, 13, 100, 1900, [11; 32]),
+        ],
+        ..Default::default()
+    };
+    let rows = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
+    assert_eq!(rows.len(), 2);
+    assert!(rows
+        .iter()
+        .any(|row| row.kind == ShieldedActivityKind::ShieldedSpend && row.amount == 5100));
+    assert!(rows
+        .iter()
+        .any(|row| row.kind == ShieldedActivityKind::Received && row.amount == 7000));
+}
+
+#[test]
+fn should_split_a_cached_receipt_total_only_when_all_notes_are_available() {
+    let first = own_note(1, 11, 100, 7000, false);
+    let second = own_note(2, 12, 100, 3000, false);
+    let cmxs = vec![first.cmx, second.cmx];
+    let aggregate = ShieldedActivityEntry {
+        id: compute_activity_id(&cmxs),
+        kind: ShieldedActivityKind::Received,
+        direction: ShieldedDirection::In,
+        amount: first.value + second.value,
+        fee: None,
+        counterparty: None,
+        memo: None,
+        block_height: None,
+        status: ShieldedActivityStatus::Confirmed,
+        created_at_ms: 0,
+        min_note_position: Some(0),
+        note_cmxs: cmxs,
+        spent_nullifiers: vec![],
+    };
+    let mut state = SubwalletState::default();
+    state.save_note(&first);
+    let snapshot = std::slice::from_ref(&aggregate);
+    let partial = restore_activity(&mut state, snapshot, |_| false);
+    assert!(partial.removed.is_empty() && partial.upserts.is_empty() && partial.deferred);
+    assert_eq!(state.activity[&aggregate.id], aggregate);
+    state.save_note(&second);
+    let complete = restore_activity(&mut state, snapshot, |_| false);
+    assert!(!complete.deferred);
+    let retry = restore_activity(&mut state, snapshot, |_| false);
+    assert_eq!(retry.removed, complete.removed);
+    assert_eq!(retry.upserts, complete.upserts);
+    let rows = complete.upserts;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        rows.iter().map(|row| row.amount).sum::<u64>(),
+        aggregate.amount
+    );
+    for note in &state.notes {
+        assert!(rows
+            .iter()
+            .any(|row| row.note_cmxs == [note.cmx] && row.amount == note.value));
+    }
+}
+
+#[test]
+fn should_wait_for_outgoing_recovery_before_splitting_a_change_commitment_seen_twice() {
+    let receipt = own_note(1, 11, 100, 7000, false);
+    let change = own_note(2, 12, 100, 3000, false);
+    let cmxs = vec![receipt.cmx, change.cmx, change.cmx];
+    let aggregate = ShieldedActivityEntry {
+        id: compute_activity_id(&cmxs),
+        kind: ShieldedActivityKind::ShieldedSpend,
+        direction: ShieldedDirection::SelfTransfer,
+        amount: receipt.value + change.value,
+        fee: None,
+        counterparty: None,
+        memo: None,
+        block_height: None,
+        status: ShieldedActivityStatus::Confirmed,
+        created_at_ms: 0,
+        min_note_position: Some(0),
+        note_cmxs: cmxs,
+        spent_nullifiers: vec![],
+    };
+    let mut state = SubwalletState::default();
+    state.save_note(&own_note(3, 13, 99, 5000, true));
+    state.save_note(&receipt);
+    state.save_note(&change);
+    let snapshot = std::slice::from_ref(&aggregate);
+    let partial = restore_activity(&mut state, snapshot, |_| true);
+    assert!(partial.removed.is_empty() && partial.upserts.is_empty() && partial.deferred);
+    assert_eq!(state.activity[&aggregate.id], aggregate);
+
+    state.record_outgoing_note(&outgoing(2, addr(1), 100, change.value, vec![]));
+    let complete = restore_activity(&mut state, snapshot, |_| true);
+    assert!(!complete.deferred);
+    assert_eq!(complete.removed, BTreeSet::from([aggregate.id]));
+    assert_eq!(complete.upserts.len(), 2);
+    let received: Vec<_> = complete
+        .upserts
+        .iter()
+        .filter(|row| row.kind == ShieldedActivityKind::Received)
+        .map(|row| row.amount)
+        .collect();
+    assert_eq!(received, [receipt.value]);
+}
+
+#[test]
+fn should_keep_an_aggregate_until_its_spent_parent_is_restored() {
+    let parent = own_note(3, 13, 99, 5000, true);
+    let receipt = own_note(1, 11, 100, 7000, false);
+    let change = own_note_with_rho(2, 12, 100, 3000, parent.nullifier);
+    let cmxs = vec![receipt.cmx, change.cmx, change.cmx];
+    let aggregate = ShieldedActivityEntry {
+        id: compute_activity_id(&cmxs),
+        kind: ShieldedActivityKind::ShieldedSpend,
+        direction: ShieldedDirection::Out,
+        amount: 0,
+        fee: None,
+        counterparty: None,
+        memo: None,
+        block_height: None,
+        status: ShieldedActivityStatus::Confirmed,
+        created_at_ms: 0,
+        min_note_position: Some(0),
+        note_cmxs: cmxs,
+        spent_nullifiers: vec![parent.nullifier],
+    };
+    let mut state = SubwalletState::default();
+    state.save_note(&receipt);
+    state.save_note(&change);
+    state.record_outgoing_note(&outgoing(2, addr(1), 100, change.value, vec![]));
+    let snapshot = std::slice::from_ref(&aggregate);
+    let partial = restore_activity(&mut state, snapshot, |_| true);
+    assert!(partial.removed.is_empty() && partial.upserts.is_empty() && partial.deferred);
+    assert_eq!(state.activity.len(), 1);
+    assert_eq!(state.activity[&aggregate.id], aggregate);
+
+    state.save_note(&parent);
+    let complete = restore_activity(&mut state, snapshot, |_| true);
+    assert!(!complete.deferred);
+    assert_eq!(complete.removed, BTreeSet::from([aggregate.id]));
+    assert_eq!(complete.upserts.len(), 2);
+    let received: Vec<_> = state
+        .activity
+        .values()
+        .filter(|row| row.kind == ShieldedActivityKind::Received)
+        .map(|row| row.note_cmxs.clone())
+        .collect();
+    assert_eq!(received, [vec![receipt.cmx]]);
+    let spend = state
+        .activity
+        .values()
+        .find(|row| row.note_cmxs.contains(&change.cmx))
+        .expect("change row");
+    assert_eq!(spend.kind, ShieldedActivityKind::ShieldedSpend);
+    assert_eq!(spend.spent_nullifiers, [parent.nullifier]);
+}
+
+#[test]
+fn should_not_split_own_change_into_a_receipt_without_spend_evidence() {
+    let receipt = own_note(1, 11, 100, 7000, false);
+    let change = own_note(2, 12, 100, 3000, false);
+    let cmxs = vec![receipt.cmx, change.cmx, change.cmx];
+    let aggregate = ShieldedActivityEntry {
+        id: compute_activity_id(&cmxs),
+        kind: ShieldedActivityKind::ShieldedSpend,
+        direction: ShieldedDirection::SelfTransfer,
+        amount: receipt.value + change.value,
+        fee: None,
+        counterparty: None,
+        memo: None,
+        block_height: None,
+        status: ShieldedActivityStatus::Confirmed,
+        created_at_ms: 0,
+        min_note_position: Some(0),
+        note_cmxs: cmxs,
+        spent_nullifiers: vec![],
+    };
+    let mut state = SubwalletState::default();
+    state.save_note(&receipt);
+    state.save_note(&change);
+    state.record_outgoing_note(&outgoing(2, addr(1), 100, change.value, vec![]));
+    let changes = restore_activity(&mut state, std::slice::from_ref(&aggregate), |_| true);
+    assert_eq!(changes.removed, BTreeSet::from([aggregate.id]));
+    let received: Vec<_> = state
+        .activity
+        .values()
+        .filter(|row| row.direction == ShieldedDirection::In)
+        .map(|row| (row.note_cmxs.clone(), row.amount))
+        .collect();
+    assert_eq!(received, [(vec![receipt.cmx], receipt.value)]);
+    let own = state
+        .activity
+        .values()
+        .find(|row| row.note_cmxs.contains(&change.cmx))
+        .expect("change row");
+    assert_eq!(own.kind, ShieldedActivityKind::ShieldedSpend);
+    assert_eq!(own.direction, ShieldedDirection::SelfTransfer);
+}
+
+#[test]
+fn should_keep_a_self_shield_as_income_when_the_legacy_row_read_it_so() {
+    let receipt = own_note(1, 11, 100, 7000, false);
+    let shield = own_note(2, 12, 100, 3000, false);
+    let cmxs = vec![receipt.cmx, shield.cmx, shield.cmx];
+    let aggregate = ShieldedActivityEntry {
+        id: compute_activity_id(&cmxs),
+        kind: ShieldedActivityKind::Received,
+        direction: ShieldedDirection::In,
+        amount: receipt.value + shield.value,
+        fee: None,
+        counterparty: None,
+        memo: None,
+        block_height: None,
+        status: ShieldedActivityStatus::Confirmed,
+        created_at_ms: 0,
+        min_note_position: Some(0),
+        note_cmxs: cmxs,
+        spent_nullifiers: vec![],
+    };
+    let mut state = SubwalletState::default();
+    state.save_note(&receipt);
+    state.save_note(&shield);
+    state.save_note(&own_note(3, 13, 101, 500, true));
+    state.record_outgoing_note(&outgoing(2, addr(1), 100, shield.value, vec![]));
+    let changes = restore_activity(&mut state, std::slice::from_ref(&aggregate), |_| true);
+    assert_eq!(changes.removed, BTreeSet::from([aggregate.id]));
+    let mut received: Vec<_> = state
+        .activity
+        .values()
+        .filter(|row| row.kind == ShieldedActivityKind::Received)
+        .map(|row| row.amount)
+        .collect();
+    received.sort_unstable();
+    assert_eq!(received, [shield.value, receipt.value]);
+}
+
+#[test]
+fn should_defer_an_aggregate_when_a_recovered_send_has_no_row() {
+    let receipt = own_note(1, 11, 100, 7000, false);
+    let first = outgoing(2, addr(1), 100, 500, vec![]);
+    let cmxs = vec![receipt.cmx, first.cmx];
+    let aggregate = ShieldedActivityEntry {
+        id: compute_activity_id(&cmxs),
+        kind: ShieldedActivityKind::Sent,
+        direction: ShieldedDirection::Out,
+        amount: first.value,
+        fee: None,
+        counterparty: Some(addr(1)),
+        memo: None,
+        block_height: None,
+        status: ShieldedActivityStatus::Confirmed,
+        created_at_ms: 0,
+        min_note_position: Some(0),
+        note_cmxs: cmxs,
+        spent_nullifiers: vec![],
+    };
+    let mut state = SubwalletState::default();
+    state.save_note(&receipt);
+    state.record_outgoing_note(&first);
+    state.record_outgoing_note(&outgoing(3, addr(2), 100, 600, vec![]));
+    let changes = restore_activity(&mut state, std::slice::from_ref(&aggregate), |_| false);
+    assert!(changes.removed.is_empty() && changes.upserts.is_empty() && changes.deferred);
+    assert_eq!(state.activity[&aggregate.id], aggregate);
+}
+
+#[test]
+fn should_keep_a_confirmed_aggregate_while_its_send_row_is_unconfirmed() {
+    let receipt = own_note(1, 11, 100, 7000, false);
+    let send = outgoing(2, addr(1), 100, 500, vec![]);
+    let cmxs = vec![receipt.cmx, send.cmx];
+    let aggregate = ShieldedActivityEntry {
+        id: compute_activity_id(&cmxs),
+        kind: ShieldedActivityKind::Sent,
+        direction: ShieldedDirection::Out,
+        amount: send.value,
+        fee: None,
+        counterparty: Some(addr(1)),
+        memo: None,
+        block_height: None,
+        status: ShieldedActivityStatus::Confirmed,
+        created_at_ms: 0,
+        min_note_position: Some(0),
+        note_cmxs: cmxs,
+        spent_nullifiers: vec![],
+    };
+    let live = ShieldedActivityEntry {
+        id: compute_activity_id(&[send.cmx]),
+        note_cmxs: vec![send.cmx],
+        created_at_ms: 123,
+        status: ShieldedActivityStatus::Failed,
+        ..aggregate.clone()
+    };
+    for (status, splits) in [
+        (ShieldedActivityStatus::Failed, false),
+        (ShieldedActivityStatus::Pending, false),
+        (ShieldedActivityStatus::Confirmed, true),
+    ] {
+        let owned = ShieldedActivityEntry {
+            status,
+            ..live.clone()
+        };
+        let mut state = SubwalletState::default();
+        state.save_note(&receipt);
+        state.record_outgoing_note(&send);
+        let snapshot = [aggregate.clone(), owned.clone()];
+        let changes = restore_activity(&mut state, &snapshot, |_| false);
+        assert_eq!(changes.removed.contains(&aggregate.id), splits);
+        assert_eq!(changes.deferred, !splits);
+        assert_eq!(state.activity[&owned.id], owned);
+    }
+}
+
+#[test]
+fn should_defer_an_aggregate_whose_later_cluster_has_an_unconfirmed_owner() {
+    let receipt = own_note(1, 11, 100, 7000, false);
+    let first = outgoing(2, addr(1), 100, 500, vec![]);
+    let second = outgoing(3, addr(2), 100, 600, vec![]);
+    let cmxs = vec![receipt.cmx, first.cmx, second.cmx];
+    let aggregate = ShieldedActivityEntry {
+        id: compute_activity_id(&cmxs),
+        kind: ShieldedActivityKind::Sent,
+        direction: ShieldedDirection::Out,
+        amount: 1100,
+        fee: None,
+        counterparty: Some(addr(1)),
+        memo: None,
+        block_height: None,
+        status: ShieldedActivityStatus::Confirmed,
+        created_at_ms: 0,
+        min_note_position: Some(0),
+        note_cmxs: cmxs,
+        spent_nullifiers: vec![],
+    };
+    let live = |cmx: [u8; 32], status| ShieldedActivityEntry {
+        id: compute_activity_id(&[cmx]),
+        note_cmxs: vec![cmx],
+        created_at_ms: 123,
+        status,
+        ..aggregate.clone()
+    };
+    let mut state = SubwalletState::default();
+    state.save_note(&receipt);
+    state.record_outgoing_note(&first);
+    state.record_outgoing_note(&second);
+    let snapshot = [
+        aggregate.clone(),
+        live(first.cmx, ShieldedActivityStatus::Confirmed),
+        live(receipt.cmx, ShieldedActivityStatus::Pending),
+    ];
+    let changes = restore_activity(&mut state, &snapshot, |_| false);
+    assert!(changes.removed.is_empty() && changes.upserts.is_empty());
+    assert!(changes.deferred);
+    assert_eq!(state.activity[&aggregate.id], aggregate);
+}
+
+#[test]
+fn should_keep_an_aggregate_while_another_row_owns_part_of_a_send() {
+    let receipt = own_note(1, 11, 100, 7000, false);
+    let first = outgoing(2, addr(1), 100, 500, vec![]);
+    let second = outgoing(3, addr(2), 100, 600, vec![]);
+    let cmxs = vec![receipt.cmx, first.cmx, second.cmx];
+    let aggregate = ShieldedActivityEntry {
+        id: compute_activity_id(&cmxs),
+        kind: ShieldedActivityKind::Sent,
+        direction: ShieldedDirection::Out,
+        amount: 1100,
+        fee: None,
+        counterparty: Some(addr(1)),
+        memo: None,
+        block_height: None,
+        status: ShieldedActivityStatus::Confirmed,
+        created_at_ms: 0,
+        min_note_position: Some(0),
+        note_cmxs: cmxs,
+        spent_nullifiers: vec![],
+    };
+    let live = |sends: &[&ShieldedOutgoingNote]| {
+        let cmxs: Vec<_> = sends.iter().map(|send| send.cmx).collect();
+        ShieldedActivityEntry {
+            id: compute_activity_id(&cmxs),
+            note_cmxs: cmxs,
+            created_at_ms: 123,
+            block_height: Some(99),
+            ..aggregate.clone()
+        }
+    };
+    for (owned, splits) in [(live(&[&first]), false), (live(&[&first, &second]), true)] {
+        let mut state = SubwalletState::default();
+        state.save_note(&receipt);
+        state.record_outgoing_note(&first);
+        state.record_outgoing_note(&second);
+        let snapshot = [aggregate.clone(), owned.clone()];
+        let changes = restore_activity(&mut state, &snapshot, |_| false);
+        assert_eq!(changes.removed.contains(&aggregate.id), splits);
+        assert_eq!(state.activity.contains_key(&aggregate.id), !splits);
+        assert_eq!(state.activity[&owned.id], owned);
+        if splits {
+            assert_eq!(changes.upserts.len(), 1);
+            assert_eq!(changes.upserts[0].note_cmxs, [receipt.cmx]);
+        } else {
+            assert!(changes.upserts.is_empty());
+        }
+    }
+}
+
+#[test]
+fn should_preserve_a_new_receipt_at_an_already_seen_height() {
+    let input = ScanDeriveInput {
+        notes: vec![
+            own_note(1, 11, 100, 7000, false),
+            own_note(2, 12, 100, 3000, false),
+        ],
+        ..Default::default()
+    };
+    let first = compute_activity_id(&[[1; 32]]);
+    let derived = derive_activity_from_scan_data(&input, &BTreeMap::from([([1; 32], first)]));
+    assert_eq!(derived.confirmations, [(first, 100)]);
+    assert_eq!(derived.new_entries.len(), 1);
+    assert_eq!(derived.new_entries[0].amount, 3000);
+    assert_eq!(derived.new_entries[0].id, compute_activity_id(&[[2; 32]]));
+    let existing = BTreeMap::from([([1; 32], first), ([2; 32], first)]);
+    let both = derive_activity_from_scan_data(&input, &existing);
+    assert!(both.new_entries.is_empty());
+    assert_eq!(both.confirmations, [(first, 100)]);
+}
+
+#[test]
 fn sent_with_own_change_in_same_cluster_excludes_change_from_amount() {
     // A send that also produced an own change note at the same height:
     // the change receipt must NOT inflate the amount, and the cluster
     // classifies as Sent (not Received).
     let input = ScanDeriveInput {
         notes: vec![own_note(0x40, 0x41, 300, 9_999, false)], // change
-        outgoing: vec![outgoing(0x42, addr(0xEE), 300, 600, vec![])], // payment
+        outgoing: vec![
+            outgoing(0x42, addr(0xEE), 300, 600, vec![]),
+            outgoing(0x40, addr(0x01), 300, 9_999, vec![]),
+        ],
         own_addresses: vec![addr(0x01)],
     };
     let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
@@ -445,7 +920,46 @@ fn rho_linked_change_classifies_as_spend_with_exact_amount() {
 }
 
 #[test]
-fn rho_linked_external_send_recovers_exact_fee() {
+fn should_not_count_an_unshield_in_the_same_batch_as_a_send_fee() {
+    let own = addr(1);
+    let input = ScanDeriveInput {
+        notes: vec![
+            own_note(1, 11, 10, 7_000, true),
+            own_note(2, 12, 10, 20_000, true),
+            own_note_with_rho(3, 13, 20, 1_900, [11; 32]),
+            own_note_with_rho(4, 14, 20, 4_900, [12; 32]),
+        ],
+        outgoing: vec![
+            outgoing(5, addr(2), 20, 5_000, vec![]),
+            outgoing(3, own.clone(), 20, 1_900, vec![]),
+            outgoing(4, own.clone(), 20, 4_900, vec![]),
+        ],
+        own_addresses: vec![own],
+    };
+    let rows = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
+    let sent = rows
+        .iter()
+        .find(|row| row.kind == ShieldedActivityKind::Sent)
+        .unwrap();
+    assert_eq!(sent.amount, 5_000);
+    assert_eq!(sent.fee, None);
+
+    let mut cached = sent.clone();
+    cached.fee = Some(15_200);
+    let mut state = SubwalletState {
+        notes: input.notes,
+        outgoing_notes: input.outgoing,
+        ..Default::default()
+    };
+    let changes = restore_activity(&mut state, &[cached], |recipient| {
+        is_own_recipient(recipient, &input.own_addresses)
+    });
+    assert_eq!(state.activity.get(&sent.id), Some(sent));
+    assert_eq!(changes.upserts.as_slice(), std::slice::from_ref(sent));
+}
+
+#[test]
+fn should_recover_the_spent_note_but_not_assume_a_payment_fee_from_rho() {
     let own = addr(0xAA);
     let foreign = addr(0xBB);
     let spent = own_note(1, 7, 10, 50_000_000_000, true);
@@ -464,7 +978,8 @@ fn rho_linked_external_send_recovers_exact_fee() {
         .find(|e| e.kind == ShieldedActivityKind::Sent)
         .unwrap();
     assert_eq!(sent.amount, 10_000_000_000);
-    assert_eq!(sent.fee, Some(100_000_000));
+    assert_eq!(sent.spent_nullifiers, [[7; 32]]);
+    assert_eq!(sent.fee, None);
     assert_eq!(sent.counterparty.as_deref(), Some(foreign.as_slice()));
 }
 

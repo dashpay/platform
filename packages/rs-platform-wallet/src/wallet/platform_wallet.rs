@@ -1744,7 +1744,10 @@ impl PlatformWallet {
         // may have failed transiently), and
         // skipping on registration match alone would leave notes and
         // the watermark absent until a full rescan or restart.
-        if identical && install.is_hydrated().await {
+        if identical
+            && install.is_hydrated().await
+            && !install.restore_outstanding(&start.shielded).await
+        {
             return Ok(());
         }
 
@@ -1776,7 +1779,11 @@ impl PlatformWallet {
         }
 
         match install.restore(&start.shielded).await {
-            Ok(()) => install.mark_hydrated(true).await,
+            Ok(corrections) => {
+                install.mark_hydrated(true).await;
+                drop(_shield_guard);
+                install.publish_corrections(corrections).await;
+            }
             Err(e) => {
                 install.mark_hydrated(false).await;
                 tracing::warn!(

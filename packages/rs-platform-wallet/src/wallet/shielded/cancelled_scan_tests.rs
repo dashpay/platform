@@ -21,7 +21,7 @@ use rand::{rngs::OsRng, RngCore};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    activity::ShieldedActivityEntry,
+    activity::{ShieldedActivityEntry, ShieldedActivityKind},
     balance::{ShieldedBalanceSource, ShieldedLocalBalanceState},
     keys::AccountViewingKeys,
     NetworkShieldedCoordinator, ShieldedStore, SubwalletId,
@@ -195,6 +195,7 @@ pub(super) fn opaque_note(pos: u64) -> ShieldedEncryptedNote {
     }
 }
 
+/// Both chunks are proven at the mock's one block height.
 async fn two_chunk_pool(
     first: &ShieldedEncryptedNote,
     second: &ShieldedEncryptedNote,
@@ -347,9 +348,15 @@ async fn should_publish_nothing_when_cancelled_and_match_an_uninterrupted_scan_a
         "the uninterrupted scan finds both receipts: {summary:?}"
     );
     let expected = activity(&baseline).await;
-    assert_eq!(expected.len(), 1);
-    assert_eq!(expected[0].amount, FIRST_VALUE + SECOND_VALUE);
-    assert_eq!(expected[0].note_cmxs.len(), 2);
+    assert_eq!(expected.len(), 2);
+    for (note, amount) in [(&first, FIRST_VALUE), (&second, SECOND_VALUE)] {
+        assert!(expected.iter().any(|row| {
+            row.kind == ShieldedActivityKind::Received
+                && row.amount == amount
+                && row.note_cmxs.len() == 1
+                && row.note_cmxs[0].as_slice() == note.cmx.as_slice()
+        }));
+    }
 
     let (sdk, count) = two_chunk_pool(&first, &second).await;
     let (coordinator, host) = coordinator_over(sdk, &keys).await;

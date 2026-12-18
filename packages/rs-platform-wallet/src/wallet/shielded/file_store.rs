@@ -16,6 +16,7 @@ use grovedb_commitment_tree::{ClientPersistentCommitmentTree, Position, Retentio
 use rusqlite::OptionalExtension;
 use tokio::sync::watch;
 
+use super::activity::{restore_activity, ActivityCorrections, ShieldedActivityEntry};
 use super::balance::{ShieldedBalanceSource, ShieldedLocalAccountBalance};
 use super::store::{
     PendingRedrive, PrivateContactPayment, PrivatePaymentEntry, PrivatePaymentRecord, ShieldedNote,
@@ -188,6 +189,15 @@ impl super::token_pool::TokenPoolConnection for FileBackedShieldedStore {
 }
 
 impl FileBackedShieldedStore {
+    pub(super) fn restore_activity(
+        &mut self,
+        id: SubwalletId,
+        snapshot: &[ShieldedActivityEntry],
+        is_own: impl Fn(&[u8]) -> bool,
+    ) -> ActivityCorrections {
+        restore_activity(self.subwallets.entry(id).or_default(), snapshot, is_own)
+    }
+
     fn evict_private_contact_payments(&mut self, id: SubwalletId) {
         let live = self.subwallets.get(&id);
         self.private_contact_payments

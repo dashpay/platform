@@ -9,6 +9,7 @@ import kotlinx.coroutines.withTimeout
 import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.config.SdkConfig
+import org.dashfoundation.dashsdk.ffi.ShieldedActivityRoundTestHook
 import org.dashfoundation.dashsdk.ffi.VerdictRoundTestHook
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.encodeOutPointHex
@@ -946,6 +947,62 @@ class WalletManagerRoundTripTest {
         // fresh row unspent, and the held coin is cleared and comes back.
         assertEquals(listOf(DOOMED, HELD), shifted.restoredAmounts)
         assertEquals(DOOMED + HELD, shifted.reloadedEngineBalance)
+    }
+
+    /**
+     * A restore correction round through JNI: the wallet retires a superseded
+     * scan aggregate and writes its replacements in one round. Only the
+     * named wallet and account lose the aggregate; another account and
+     * another wallet holding the same entry id keep theirs.
+     */
+    @Test
+    fun shieldedActivityCorrectionRetiresOnlyTheNamedRowThroughJni() = runBlocking {
+        val walletId = ByteArray(32) { 0xA1.toByte() }
+        val otherWallet = ByteArray(32) { 0xA2.toByte() }
+        val aggregate = ByteArray(32) { 0xB1.toByte() }
+        val receipt = ByteArray(32) { 0xB2.toByte() }
+        val send = ByteArray(32) { 0xB3.toByte() }
+        val none = ByteArray(0)
+        PlatformWalletPersistenceHandler(db, network = Network.TESTNET).use { handler ->
+            fun deliver(wallet: ByteArray, account: Int, removed: ByteArray, upserted: ByteArray) =
+                ShieldedActivityRoundTestHook.nativeDeliverShieldedActivityRound(
+                    handler, wallet, account, removed, upserted, amount = 7_000,
+                )
+            try {
+                deliver(walletId, 1, none, aggregate)
+            } catch (e: UnsatisfiedLinkError) {
+                val required = InstrumentationRegistry.getArguments()
+                    .getString("requireTestHooks")
+                    ?.toBoolean() == true
+                if (required) {
+                    throw AssertionError(
+                        "requireTestHooks is set but the library has no test hook; " +
+                            "build with ./build_android.sh --test-hooks",
+                        e,
+                    )
+                }
+                throw AssumptionViolatedException(
+                    "library built without the test-hooks feature; run ./build_android.sh --test-hooks",
+                    e,
+                )
+            }
+            deliver(walletId, 2, none, aggregate)
+            deliver(otherWallet, 1, none, aggregate)
+
+            deliver(walletId, 1, aggregate, receipt + send)
+        }
+
+        val dao = db.shieldedDao()
+        assertNull(dao.getActivity(walletId, 1, aggregate))
+        for (entry in listOf(receipt, send)) {
+            val row = dao.getActivity(walletId, 1, entry)
+            assertNotNull(row)
+            assertEquals(7_000L, row!!.amount)
+            assertTrue(row.noteCmxs.contentEquals(entry))
+        }
+        assertNotNull(dao.getActivity(walletId, 2, aggregate))
+        assertNotNull(dao.getActivity(otherWallet, 1, aggregate))
+        assertEquals(4, dao.getAllActivity().size)
     }
 
     private class VerdictOutcome(

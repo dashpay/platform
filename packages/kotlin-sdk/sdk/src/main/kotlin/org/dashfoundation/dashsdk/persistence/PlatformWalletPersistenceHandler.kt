@@ -4645,6 +4645,15 @@ class PlatformWalletPersistenceHandler(
         0
     }
 
+    override fun onRemoveShieldedActivity(walletId: ByteArray, accountIndex: Int, entryId: ByteArray): Int = guarded {
+        checkNotNull(openRound(walletId))
+        stage(walletId) { db ->
+            val dao = db.shieldedDao()
+            dao.getActivity(walletId, accountIndex, entryId)?.let { dao.deleteActivity(it) }
+        }
+        0
+    }
+
     override fun onPersistShieldedActivity(
         walletId: ByteArray,
         noteWalletId: ByteArray,

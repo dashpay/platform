@@ -1,4 +1,5 @@
 use super::*;
+use crate::changeset::{ShieldedSubwalletStartState, ShieldedSyncStartState};
 use crate::test_support::prelude::*;
 
 use crate::wallet::shielded::{
@@ -11,7 +12,10 @@ use crate::wallet::shielded::{
         settle_affected_state_spend, shielded_actions, PrivateDocumentPurpose,
     },
     prover::CachedOrchardProver,
-    store::{InMemoryShieldedStore, PendingRedrive, PrivateContactPayment, ShieldedNote},
+    store::{
+        InMemoryShieldedStore, PendingRedrive, PrivateContactPayment, ShieldedNote,
+        ShieldedOutgoingNote,
+    },
     sync::sync_notes_from_stream,
 };
 use dash_sdk::platform::shielded::{
@@ -491,7 +495,7 @@ async fn should_reconcile_identity_debit_outputs_without_live_activity_in_merged
         let mut store = coordinator.store().write().await;
         store.arm_redrive(id, guard.clone()).unwrap();
         for (position, cmx) in [unrelated, cmxs[0]].into_iter().enumerate() {
-            let mut note = test_note([position as u8; 32], position as u64, false);
+            let mut note = test_note([position as u8 + 1; 32], position as u64, false);
             note.cmx = cmx;
             store.save_note(id, &note).unwrap();
         }
@@ -505,9 +509,13 @@ async fn should_reconcile_identity_debit_outputs_without_live_activity_in_merged
         let mut store = coordinator.store().write().await;
         assert_eq!(store.pending_redrives(id).unwrap(), vec![guard.clone()]);
         let entries = store.get_activity(id, 0, usize::MAX).unwrap();
-        assert_eq!(entries.len(), 1);
-        assert_ne!(entries[0].id, guard.activity_id);
-        let mut note = test_note([2; 32], 2, false);
+        assert_eq!(entries.len(), 2);
+        for cmx in [unrelated, cmxs[0]] {
+            let receipt_id = compute_activity_id(&[cmx]);
+            assert_ne!(receipt_id, guard.activity_id);
+            assert!(entries.iter().any(|entry| entry.id == receipt_id));
+        }
+        let mut note = test_note([3; 32], 2, false);
         note.cmx = cmxs[1];
         store.save_note(id, &note).unwrap();
     }
@@ -516,13 +524,15 @@ async fn should_reconcile_identity_debit_outputs_without_live_activity_in_merged
             .derive_activity_into_changeset(&subwallets, &mut changeset)
             .await
             .unwrap();
-        assert!(coordinator
-            .store()
-            .read()
-            .await
-            .pending_redrives(id)
-            .unwrap()
-            .is_empty());
+        let store = coordinator.store().read().await;
+        assert!(store.pending_redrives(id).unwrap().is_empty());
+        let entries = store.get_activity(id, 0, usize::MAX).unwrap();
+        assert_eq!(entries.len(), 3);
+        for cmx in [unrelated, cmxs[0], cmxs[1]] {
+            assert!(entries
+                .iter()
+                .any(|entry| entry.id == compute_activity_id(&[cmx])));
+        }
     }
     let path = coordinator.db_path.clone();
     drop(coordinator);
@@ -2044,6 +2054,387 @@ fn test_note(
         value: 1_000,
         note_data: vec![0u8; 115],
     }
+}
+
+#[tokio::test]
+async fn should_split_legacy_scan_activity_across_restarts_without_replacing_live_rows() {
+    let dir = temp_dir("legacy_activity");
+    let id = SubwalletId::new([0x11; 32], 0);
+    let receipt = test_note([1; 32], 0, false);
+    let send = ShieldedOutgoingNote {
+        cmx: [2; 32],
+        recipient: vec![3; 43],
+        value: 500,
+        memo: vec![0; 36],
+        block_height: receipt.block_height,
+    };
+    let cmxs = vec![receipt.cmx, send.cmx];
+    let aggregate = ShieldedActivityEntry {
+        id: compute_activity_id(&cmxs),
+        kind: ShieldedActivityKind::Sent,
+        direction: ShieldedDirection::Out,
+        amount: send.value,
+        fee: None,
+        counterparty: Some(send.recipient.clone()),
+        memo: None,
+        block_height: None,
+        status: ShieldedActivityStatus::Confirmed,
+        created_at_ms: 0,
+        min_note_position: Some(0),
+        note_cmxs: cmxs,
+        spent_nullifiers: vec![],
+    };
+    let live = ShieldedActivityEntry {
+        id: compute_activity_id(&[send.cmx]),
+        note_cmxs: vec![send.cmx],
+        created_at_ms: 123,
+        block_height: Some(99),
+        fee: Some(42),
+        ..aggregate.clone()
+    };
+    let mut snapshot = ShieldedSyncStartState::default();
+    snapshot.per_subwallet.insert(
+        id,
+        ShieldedSubwalletStartState {
+            notes: vec![receipt.clone()],
+            outgoing_notes: vec![send.clone()],
+            activity: vec![aggregate.clone()],
+            ..Default::default()
+        },
+    );
+    for restart in 0..3 {
+        let coordinator = coordinator_with_one_wallet(&dir).await;
+        let keys = coordinator.accounts.read().await[&id].clone();
+        let recorder = Arc::new(RecordingPersistence::default());
+        coordinator.persisters.write().await.insert(
+            id.wallet_id,
+            WalletPersister::new(id.wallet_id, recorder.clone()),
+        );
+        if restart == 0 {
+            let outgoing =
+                std::mem::take(&mut snapshot.per_subwallet.get_mut(&id).unwrap().outgoing_notes);
+            coordinator
+                .restore_for_wallet(id.wallet_id, &snapshot)
+                .await
+                .unwrap();
+            assert!(recorder.0.lock().unwrap().is_empty());
+            snapshot.per_subwallet.get_mut(&id).unwrap().outgoing_notes = outgoing;
+        }
+        coordinator
+            .restore_for_wallet(id.wallet_id, &snapshot)
+            .await
+            .unwrap();
+        let restored = coordinator
+            .store()
+            .read()
+            .await
+            .get_activity(id, 0, usize::MAX)
+            .unwrap();
+        coordinator
+            .derive_activity_into_changeset(&[(id, keys)], &mut ShieldedChangeSet::default())
+            .await
+            .unwrap();
+        let rows = coordinator
+            .store()
+            .read()
+            .await
+            .get_activity(id, 0, usize::MAX)
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows, restored);
+        let corrections = recorder.0.lock().unwrap();
+        if restart == 2 {
+            assert!(corrections.is_empty());
+            break;
+        }
+        assert_eq!(corrections.len(), 1);
+        assert_eq!(
+            corrections[0].removed_activity_ids[&id],
+            BTreeSet::from([aggregate.id])
+        );
+        let received = rows
+            .iter()
+            .find(|row| row.kind == ShieldedActivityKind::Received)
+            .unwrap();
+        assert_eq!(received.note_cmxs, [receipt.cmx]);
+        assert_eq!(received.amount, receipt.value);
+        let sent = rows
+            .iter()
+            .find(|row| row.kind == ShieldedActivityKind::Sent)
+            .unwrap();
+        assert_eq!(sent.note_cmxs, [send.cmx]);
+        assert_eq!(sent.amount, send.value);
+        if restart == 0 {
+            let replacements = &corrections[0].activity_entries[&id];
+            assert_eq!(replacements.len(), 2);
+            assert!(replacements.contains(received) && replacements.contains(sent));
+            snapshot
+                .per_subwallet
+                .get_mut(&id)
+                .unwrap()
+                .activity
+                .extend([received.clone(), live.clone()]);
+        } else {
+            assert_eq!(sent, &live);
+            assert!(corrections[0].activity_entries.is_empty());
+            snapshot
+                .per_subwallet
+                .get_mut(&id)
+                .unwrap()
+                .activity
+                .retain(|row| row.id != aggregate.id);
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn should_rebuild_restore_corrections_on_the_next_bind_after_the_host_refuses_them() {
+    let dir = temp_dir("refused_corrections");
+    let (id, snapshot, aggregate) = legacy_aggregate_snapshot();
+    let coordinator = coordinator_with_one_wallet(&dir).await;
+    let host = refusing_first();
+    coordinator.persisters.write().await.insert(
+        id.wallet_id,
+        WalletPersister::new(id.wallet_id, host.clone()),
+    );
+
+    for bind in 0..2 {
+        let install = coordinator.begin_install(id.wallet_id).await;
+        let corrections = install.restore(&snapshot).await.unwrap();
+        assert_eq!(
+            corrections.removed_activity_ids[&id],
+            BTreeSet::from([aggregate.id])
+        );
+        assert_eq!(corrections.activity_entries[&id].len(), 2);
+        install.mark_hydrated(true).await;
+        install.publish_corrections(corrections).await;
+        coordinator
+            .restore_for_wallet(id.wallet_id, &ShieldedSyncStartState::default())
+            .await
+            .unwrap();
+        let install = coordinator.begin_install(id.wallet_id).await;
+        assert!(install.is_hydrated().await);
+        assert_eq!(install.restore_outstanding(&snapshot).await, bind == 0);
+        // A snapshot without activity rows does not show the refused
+        // correction applied: it is published again, not settled.
+        let mut notes_only = ShieldedSyncStartState::default();
+        let mut sub = snapshot.per_subwallet[&id].clone();
+        sub.activity.clear();
+        notes_only.per_subwallet.insert(id, sub);
+        let again = install.restore(&notes_only).await.unwrap();
+        assert_eq!(again.is_empty(), bind == 1);
+        if bind == 0 {
+            assert_eq!(
+                again.removed_activity_ids[&id],
+                BTreeSet::from([aggregate.id])
+            );
+            assert_eq!(again.activity_entries[&id].len(), 2);
+            assert!(install.restore_outstanding(&notes_only).await);
+        }
+    }
+    let delivered = accepted(&host);
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(
+        delivered[0].removed_activity_ids[&id],
+        BTreeSet::from([aggregate.id])
+    );
+    assert_eq!(delivered[0].activity_entries[&id].len(), 2);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn should_restore_again_after_a_bind_dropped_before_publishing_its_corrections() {
+    let dir = temp_dir("dropped_corrections");
+    let (id, mut snapshot, aggregate) = legacy_aggregate_snapshot();
+    let coordinator = coordinator_with_one_wallet(&dir).await;
+    let install = coordinator.begin_install(id.wallet_id).await;
+    let corrections = install.restore(&snapshot).await.unwrap();
+    install.mark_hydrated(true).await;
+    drop(install);
+    let install = coordinator.begin_install(id.wallet_id).await;
+    assert!(install.restore_outstanding(&snapshot).await);
+
+    let activity = &mut snapshot.per_subwallet.get_mut(&id).unwrap().activity;
+    activity.retain(|row| row.id != aggregate.id);
+    activity.extend(corrections.activity_entries[&id].iter().cloned());
+    assert!(install.restore(&snapshot).await.unwrap().is_empty());
+    assert!(!install.restore_outstanding(&snapshot).await);
+    drop(install);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn should_keep_a_newer_restore_s_mark_when_an_older_publish_lands() {
+    let dir = temp_dir("older_publish");
+    let (id, snapshot, _) = legacy_aggregate_snapshot();
+    let coordinator = coordinator_with_one_wallet(&dir).await;
+    let install = coordinator.begin_install(id.wallet_id).await;
+    let older = install.restore(&snapshot).await.unwrap();
+    let fan_out = coordinator.fan_out.lock().await;
+    let mut publish = Box::pin(install.publish_corrections(older));
+    assert!(futures::poll!(&mut publish).is_pending());
+
+    let install = coordinator.begin_install(id.wallet_id).await;
+    assert!(!install.restore(&snapshot).await.unwrap().is_empty());
+    drop(install);
+    drop(fan_out);
+    publish.await;
+    let install = coordinator.begin_install(id.wallet_id).await;
+    assert!(install.restore_outstanding(&snapshot).await);
+    drop(install);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A host that refuses the first changeset it is handed.
+fn refusing_first() -> Arc<crate::test_support::RecordingPersister> {
+    let host = Arc::new(crate::test_support::RecordingPersister::new());
+    host.fail_next_store(crate::changeset::traits::PersistenceErrorKind::Fatal);
+    host
+}
+
+/// The shielded part of every changeset the host took after the refused one.
+fn accepted(host: &crate::test_support::RecordingPersister) -> Vec<ShieldedChangeSet> {
+    host.stored_changesets()
+        .into_iter()
+        .skip(1)
+        .map(|changeset| changeset.shielded.unwrap_or_default())
+        .collect()
+}
+
+#[tokio::test]
+async fn should_keep_a_refused_removal_only_correction_across_a_notes_only_restore() {
+    let dir = temp_dir("removal_only_correction");
+    let (id, mut snapshot, aggregate) = legacy_aggregate_snapshot();
+    let live = |cmx: [u8; 32]| ShieldedActivityEntry {
+        id: compute_activity_id(&[cmx]),
+        note_cmxs: vec![cmx],
+        created_at_ms: 123,
+        ..aggregate.clone()
+    };
+    let sub = snapshot.per_subwallet.get_mut(&id).unwrap();
+    sub.activity
+        .extend(aggregate.note_cmxs.iter().map(|cmx| live(*cmx)));
+    let coordinator = coordinator_with_one_wallet(&dir).await;
+    let host = refusing_first();
+    coordinator.persisters.write().await.insert(
+        id.wallet_id,
+        WalletPersister::new(id.wallet_id, host.clone()),
+    );
+    let mut notes_only = ShieldedSyncStartState::default();
+    let mut sub = snapshot.per_subwallet[&id].clone();
+    sub.activity.clear();
+    notes_only.per_subwallet.insert(id, sub);
+
+    let install = coordinator.begin_install(id.wallet_id).await;
+    let corrections = install.restore(&snapshot).await.unwrap();
+    assert_eq!(
+        corrections.removed_activity_ids[&id],
+        BTreeSet::from([aggregate.id])
+    );
+    assert!(corrections.activity_entries.is_empty());
+    install.publish_corrections(corrections).await;
+
+    let install = coordinator.begin_install(id.wallet_id).await;
+    let again = install.restore(&notes_only).await.unwrap();
+    assert_eq!(
+        again.removed_activity_ids[&id],
+        BTreeSet::from([aggregate.id])
+    );
+    assert!(install.restore_outstanding(&notes_only).await);
+    install.publish_corrections(again).await;
+    let install = coordinator.begin_install(id.wallet_id).await;
+    assert!(!install.restore_outstanding(&notes_only).await);
+    drop(install);
+    assert_eq!(accepted(&host).len(), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A legacy scan row folding a receipt into a send, with the notes
+/// that split it.
+fn legacy_aggregate_snapshot() -> (SubwalletId, ShieldedSyncStartState, ShieldedActivityEntry) {
+    let id = SubwalletId::new([0x11; 32], 0);
+    let receipt = test_note([1; 32], 0, false);
+    let send = ShieldedOutgoingNote {
+        cmx: [2; 32],
+        recipient: vec![3; 43],
+        value: 500,
+        memo: vec![0; 36],
+        block_height: receipt.block_height,
+    };
+    let cmxs = vec![receipt.cmx, send.cmx];
+    let aggregate = ShieldedActivityEntry {
+        id: compute_activity_id(&cmxs),
+        kind: ShieldedActivityKind::Sent,
+        direction: ShieldedDirection::Out,
+        amount: send.value,
+        fee: None,
+        counterparty: Some(send.recipient.clone()),
+        memo: None,
+        block_height: None,
+        status: ShieldedActivityStatus::Confirmed,
+        created_at_ms: 0,
+        min_note_position: Some(0),
+        note_cmxs: cmxs,
+        spent_nullifiers: vec![],
+    };
+    let mut snapshot = ShieldedSyncStartState::default();
+    snapshot.per_subwallet.insert(
+        id,
+        ShieldedSubwalletStartState {
+            notes: vec![receipt],
+            outgoing_notes: vec![send],
+            activity: vec![aggregate.clone()],
+            ..Default::default()
+        },
+    );
+    (id, snapshot, aggregate)
+}
+
+#[tokio::test]
+async fn should_not_publish_restore_corrections_a_live_write_overtook() {
+    let dir = temp_dir("overtaken_corrections");
+    let (id, snapshot, aggregate) = legacy_aggregate_snapshot();
+    let coordinator = coordinator_with_one_wallet(&dir).await;
+    let host = Arc::new(RecordingPersistence::default());
+    coordinator.persisters.write().await.insert(
+        id.wallet_id,
+        WalletPersister::new(id.wallet_id, host.clone()),
+    );
+
+    let install = coordinator.begin_install(id.wallet_id).await;
+    let corrections = install.restore(&snapshot).await.unwrap();
+    let replacements = &corrections.activity_entries[&id];
+    assert_eq!(replacements.len(), 2);
+    let sent = replacements
+        .iter()
+        .find(|row| row.kind == ShieldedActivityKind::Sent)
+        .unwrap();
+    let received = replacements
+        .iter()
+        .find(|row| row.kind == ShieldedActivityKind::Received)
+        .unwrap()
+        .clone();
+    {
+        let mut store = coordinator.store().write().await;
+        for live in [&aggregate, sent] {
+            let live = ShieldedActivityEntry {
+                created_at_ms: 123,
+                fee: Some(42),
+                ..live.clone()
+            };
+            store.save_activity(id, &live).unwrap();
+        }
+    }
+    install.mark_hydrated(true).await;
+    install.publish_corrections(corrections).await;
+
+    assert!(coordinator.is_hydrated(id.wallet_id).await);
+    let delivered = host.0.lock().unwrap();
+    assert_eq!(delivered.len(), 1);
+    assert!(delivered[0].removed_activity_ids.is_empty());
+    assert_eq!(delivered[0].activity_entries[&id], [received]);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[tokio::test]
