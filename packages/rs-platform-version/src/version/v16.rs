@@ -1,6 +1,7 @@
 use crate::version::dpp_versions::dpp_contract_versions::v8::CONTRACT_VERSIONS_V8;
 use crate::version::dpp_versions::dpp_method_versions::v5::DPP_METHOD_VERSIONS_V5;
 use crate::version::dpp_versions::dpp_state_transition_method_versions::v4::STATE_TRANSITION_METHOD_VERSIONS_V4;
+use crate::version::dpp_versions::dpp_state_transition_serialization_versions::v5::STATE_TRANSITION_SERIALIZATION_VERSIONS_V5;
 use crate::version::dpp_versions::dpp_state_transition_versions::v6::STATE_TRANSITION_VERSIONS_V6;
 use crate::version::dpp_versions::dpp_validation_versions::v7::DPP_VALIDATION_VERSIONS_V7;
 use crate::version::dpp_versions::dpp_voting_versions::v4::VOTING_VERSION_V4;
@@ -10,6 +11,7 @@ use crate::version::drive_abci_versions::drive_abci_query_versions::v4::DRIVE_AB
 use crate::version::drive_abci_versions::drive_abci_validation_versions::v12::DRIVE_ABCI_VALIDATION_VERSIONS_V12;
 use crate::version::drive_abci_versions::DriveAbciVersion;
 use crate::version::drive_versions::v11::DRIVE_VERSION_V11;
+use crate::version::fee::v5::FEE_VERSION5;
 use crate::version::protocol_version::PlatformVersion;
 use crate::version::system_data_contract_versions::v5::SYSTEM_DATA_CONTRACT_VERSIONS_V5;
 use crate::version::system_limits::v6::SYSTEM_LIMITS_V6;
@@ -85,8 +87,9 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      `DRIVE_VERIFY_METHOD_VERSIONS_V5`.
 ///
 /// 3. **A document type from its typed definition**: `CONTRACT_VERSIONS_V8` selects
-///    `try_from_definition` 0, which builds a document type from a `DocumentTypeDefinition`, the
-///    typed form of its schema, to the document type its schema builds, and
+///    `try_from_definition` 1, which builds a document type from a `DocumentTypeDefinition`, the
+///    typed form of its schema, to the document type its schema builds (through parser
+///    generation 5, note 28), and
 ///    `create_document_types_from_definitions` 0, which builds every document type of a
 ///    contract from its definitions, as serialization format version 3 holds them.
 ///    - A contract create or update transition carries its contract in format version 3
@@ -263,25 +266,19 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      key type costs what it did.
 ///    - The key type has its own emergency switch, `KeyTypeMlDsa65Hash256`, id 13 (note 2).
 ///
-/// 9. **State transitions of up to 65,535 bytes**: a serialized state transition takes at most
-///    65,535 bytes (`max_state_transition_size`, `SYSTEM_LIMITS_V6`), where every earlier
-///    version takes 20,480. The keys of notes 4, 7 and 8 sign with 3,309 and 7,856 bytes, and
-///    20,480 bytes held three signatures of the first size and two of the second. 65,535 is
-///    the largest length a 16-bit number holds, so a length a transition bounds still fits the
-///    16-bit counts and sizes the code keeps.
-///    - `decode_raw_state_transitions` 1 reads the number and is unchanged: a larger transition
-///      is refused unpaid before it is decoded (`StateTransitionMaxSizeExceededError`, 10602),
-///      in check tx and in a block. Protocol version 15 and earlier keep 20,480.
-///    - No other limit is raised, and none is added. Where 20,480 bytes was what held a
-///      quantity, its own limit holds it now: a shielded transition carries the 16 actions
-///      of `max_shielded_transition_actions` where 6 fit; an identity transition adds the 6
-///      keys of `max_public_keys_in_creation` of any type; a contract a transition carries
-///      is held to the 65,000 bytes of `max_serialized_size`, refused with
-///      `DataContractMaxSerializedSizeExceededError` (10285) where the transition's size
-///      refused it before. A private document create appends 13 entries of 4,096 bytes where
-///      2 fit, its 16 only when they are smaller.
-///      A document, a token price schedule and the other containers a transition carries
-///      whole have no count of their own and grow with the transition.
+/// 9. **State transition sizes**: `SYSTEM_LIMITS_V6` allows 112,000 bytes for contract
+///    creates and updates (`max_contract_state_transition_size`) and 65,535 for all other
+///    transitions (`max_state_transition_size`), whose counts and lengths still fit 16 bits.
+///    Earlier versions allow 20,480 bytes for every transition.
+///    - `decode_raw_state_transitions` 2 selects the limit by the first byte. A larger
+///      transition is refused unpaid before decoding (`StateTransitionMaxSizeExceededError`,
+///      10602) in check tx and in a block.
+///    - A contract is held to 100,000 bytes after the node writes its time fields
+///      (`max_serialized_size`). Exceeding this cap is a paid refusal in a block
+///      (`DataContractMaxSerializedSizeExceededError`, 10285). The wire limit leaves room
+///      for the full group registration, memberships and a post-quantum signature.
+///    - A shielded transition can carry the 16 actions of `max_shielded_transition_actions`
+///      and an identity transition the 6 keys of `max_public_keys_in_creation` of any type.
 ///    - There is no per-byte fee for a transition itself: what is stored is paid per byte
 ///      stored, and each signature and each shielded action is paid per check. Where a
 ///      transition's processing hashes something (the signable bytes of an asset lock funded
@@ -290,15 +287,15 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      `DRIVE_ABCI_VALIDATION_VERSIONS_V12`), where earlier versions narrowed the length to 16
 ///      bits first; the stored document is not held to the transition size.
 ///    - Tenderdash holds a transaction to `max-tx-bytes` of its own configuration, which is
-///      not versioned. A node needs it at 65,535 before this version activates; it admits
-///      nothing new until then, since check tx refuses a transition over 20,480 bytes at
-///      protocol version 15. Dashmate renders it.
+///      not versioned. Dashmate sets it to 113,024 for peer message headroom before
+///      activation. Until then check tx refuses a transition over 20,480 bytes.
 ///
 /// 10. **What a contract's document types expand to**: a definition shared through `$defs` is
 ///     written once and built into every document type that refers to it, so a contract within
 ///     `max_serialized_size` could be built into far more than it takes. The typed definitions
 ///     of a contract's document types, each `$ref` the build follows counted at the size the
-///     definition it names expands to, take at most 262,144 bytes
+///     definition it names expands to, take at most 262,144 bytes independently of the
+///     serialized contract limit
 ///     (`max_expanded_definitions_size`, `SYSTEM_LIMITS_V6`, `None` before).
 ///    - Contract create and update refuse a contract over it before any of its definitions is
 ///      built (`create_document_types_from_definitions` 0), with
@@ -687,10 +684,11 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       identity, as a client that has not yet verified an answer of this version sends them.
 ///
 /// 22. **A DashPay profile publishes a post-quantum Platform address**:
-///     `SYSTEM_DATA_CONTRACT_VERSIONS_V5` selects DashPay contract v4, loaded at genesis from
-///     this version and written over v3 by the upgrade to it (`transition_to_version_16`), as
-///     the upgrade to 15 wrote v3: without the contract update checks and without storage
-///     flags. Only `profile` changes. Since note 13 the Platform address a v3 profile
+///     `SYSTEM_DATA_CONTRACT_VERSIONS_V5` selects DashPay contract
+///     v4, loaded at genesis from this version and written over v3 by the upgrade to it
+///     (`transition_to_version_16`), as the upgrade to 15 wrote v3: without the contract
+///     update checks and without storage flags. `profile` changes, and one private type is
+///     added (note 26). Since note 13 the Platform address a v3 profile
 ///     publishes, a `P2pkh` or a `P2sh` one, can no longer be paid.
 ///     - `postQuantumPlatformPaymentAddress` is a new property of 33 bytes, last in position:
 ///       the storage form of a `P2pqkh` (type byte 2) or a `P2pqsh` (type byte 3) address
@@ -705,29 +703,325 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       holds, byte for byte, or none. A create that carries one, and a replace that adds
 ///       or changes one, is refused (10422). An address already published stays until its
 ///       owner removes it.
-///     - `corePaymentAddress`, `shieldedAddress` and every other document type are as v3 has
-///       them. The contract has no data trigger, as from protocol version 15.
+///     - `corePaymentAddress`, `shieldedAddress` and every other document type, the 589-byte
+///       `privateContactRequest` included, are as v3 has them. The contract has no data
+///       trigger, as from protocol version 15.
 ///     - No fee number changes. The rule reads the stored profile a replace has fetched
 ///       already, so it adds no state read.
+///
+/// 23. **ML_KEM_768_ECDH_P384 identity keys**: the composite of an ML-KEM-768 key and a P-384
+///     key exchange, the key encapsulation mechanism `id-MLKEM768-ECDH-P384-SHA3-256` of the
+///     IETF Composite ML-KEM specification (draft-ietf-lamps-pq-composite-kem), exists from
+///     this version (`ML_KEM_768_ECDH_P384_KEY_INITIAL_PROTOCOL_VERSION`). The secret it shares
+///     stays hidden while either scheme holds. Like note 4 it names no table of its own: the
+///     key type is refused while a transition is decoded before this version. It is held to
+///     the rules of an ML-KEM key (note 5).
+///     - `KeyType::ML_KEM_768_ECDH_P384` is 13, which is also the branch of the hardened tree
+///       a wallet derives the key under. Its data is 1,233 bytes: the 1,184 byte ML-KEM-768
+///       encapsulation key, then the 49 byte compressed P-384 point. The specification writes
+///       the point uncompressed; the encoding differs only there, as that of an
+///       ML_DSA_65_ECDSA_P384 key does (note 16), and the shared secret is the specified one.
+///       It is one key type and not an ML_KEM_768 key beside an ECDSA_P384 key: the
+///       specification forbids using either half by itself or in another key.
+///     - A transition registering one (`IdentityCreate`, `IdentityUpdate`,
+///       `IdentityCreateFromAddresses`, `IdentityCreateFromShieldedPool`) is not active before
+///       this version and is refused unpaid there (`StateTransitionNotActiveError`, 10603).
+///     - Key structure validation 1 refuses a key of the type registered for a purpose other
+///       than ENCRYPTION or DECRYPTION (`IdentityPublicKeyTypeNotAllowedForPurposeError`,
+///       10540), and key data that is not an encapsulation key: another size, a first half
+///       that fails the encapsulation key check of FIPS 203 section 7.2, or a second half that
+///       is no compressed point of the curve, checked in that order
+///       (`InvalidIdentityPublicKeyDataError`, 10511). Key structure validation 2 (note 15)
+///       allows it: it is a post-quantum key.
+///     - The key signs nothing. It carries no proof of possession: a signature beside one is
+///       refused (`SignatureShouldNotBePresentError`, 20008). A transition that names one as
+///       its signing key is refused unpaid (`InvalidIdentityPublicKeyTypeError`, 20001).
+///     - Without a proof of possession the type is not unique, as an ML-KEM key type is not:
+///       any number of identities may register the same key, which is found by its hash among
+///       the non-unique key hashes. An update adding a key the identity already holds is
+///       refused with a fee by identity update state validation 2
+///       (`DuplicatedIdentityPublicKeyStateError`, 40206).
+///     - `KeyType::signature_verify_cost` is 0: there is no signature to check. Adding a key
+///       is charged for the bytes it stores and for the hash it is found by, which the node
+///       computes from the key's 1,233 bytes (`insert_reference_to_non_unique_key` 1):
+///       106,000 credits at the hashing rates of the fee schedule, 6,000 and 5,000 for each
+///       of 20 blocks of 64 bytes. No fee number is added or changed. Checking the key data
+///       takes about 18 microseconds, 16 of them for the point, where an ECDSA_P384 signature
+///       check priced at 400,000 credits takes about 350 on the same machine; it is not
+///       charged by itself, as the check of an ML-KEM key and the point check of an
+///       ECDSA_P384 key are not.
+///     - No limit changes. A key fits the 4,096 bytes one stored key may take, and a
+///       transition adding the six keys `max_public_keys_in_creation` allows carries 7,398
+///       bytes of key data.
+///     - The key type has its own emergency switch, `KeyTypeMlKem768EcdhP384`, id 17 (note
+///       2), which refuses adding a key of the type; the switches of ML_KEM_768 and
+///       ECDSA_P384 do not reach it. Keys already registered stay readable, and encrypting to
+///       one happens in clients, outside consensus.
+///     - It is not a key type of platform addresses (note 12): it signs nothing.
+///
+/// 24. **Private document entries of up to 16,384 bytes**: a private document type may declare
+///     entries of up to 16,384 bytes (`max_private_document_entry_size`, `SYSTEM_LIMITS_V6`),
+///     four times the 4,096 of protocol version 15, so that one entry can hold an
+///     ML_KEM_768_ECDH_P384 ciphertext (1,137 bytes, note 23) and a post-quantum signature (an
+///     ML_DSA_65 signature is 3,309 bytes) beside its payload and its envelope.
+///     - Registration refuses a type declaring a larger `entrySize` as it refused one above
+///       4,096 (`InvalidContractStructure`), and the basic structure of a
+///       `PrivateDocumentCreateFromShieldedPool` refuses a larger entry
+///       (`InvalidPrivateDocumentEntrySizeError`, 10427). Protocol version 15 keeps 4,096.
+///     - A type keeps the `entrySize` it was registered with: an update cannot change it.
+///     - A store of 16,384-byte entries keeps 32 of them to a chunk (chunk power 5), within the
+///       store limits protocol version 15 set. Drive stores each entry after a 16-byte header,
+///       and GroveDB takes a stored entry of up to 65,535 bytes.
+///     - No fee number changes. Each entry pays its bytes at the storage rate and the flat
+///       entry fee of `fee_version.private_document`, and the fixed fee of a create covers
+///       what its operations meter at every entry size up to 16,384.
+///     - A transition of 65,535 bytes (note 9) carries three entries of 16,384 bytes.
+///
+/// 25. **The key exchange contract**: a system contract in which two identities establish one
+///     secret, for any application to use from its own documents
+///     (`SystemDataContract::KeyExchange`, `KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION`).
+///     `SYSTEM_DATA_CONTRACT_VERSIONS_V5`'s `key_exchange: 1` selects its schema: it is
+///     registered at genesis from this version (`create_genesis_state` v1, behind a `>= 16`
+///     branch) and written to state by the upgrade to it (`transition_to_version_16`), without
+///     storage flags, as every system contract is. Below this version it does not exist.
+///     - Its only type, `keyExchange`, is private. The shielded pool pays for an append of
+///       5,120-byte entries to one of 256 buckets (note 27). The schema declares one 32-byte
+///       property, `exchangeId`, because a private type needs a property to register. Clients
+///       derive it from the shared secret. The entry omits it. A Batch cannot create a public
+///       exchange. There are no indexes, owners, references, replacements or deletions.
+///     - `requiresIdentityDecryptionBoundedKey` 2 lets a recipient bind decryption keys to the
+///       type and keeps a pointer to the newest. Clients check the recipient key (note 23),
+///       the sender's authentication and the contents. Consensus sees only the opaque entry,
+///       so there is no identity-key lookup on append and the ordinary private entry fee applies.
+///     - `parse_private_document` 1 reads the optional `buckets` in the contract's JSON source
+///       and in a schema written back from a typed definition. Protocol version 15 keeps
+///       generation 0, which accepts only `entrySize`.
+///
+/// 26. **DashPay contact requests through a key exchange**: DashPay v4 (note 22) adds the
+///     private type `privateContactRequestV2`: 784-byte entries in 256 buckets (note 27),
+///     immutable, not deletable, with no bounded key requirement. Its entries are keyed by a
+///     key exchange between the two identities (note 25; version 2 of the private document
+///     envelope), and its plaintext carries the 16 script tree roots of Core post-quantum
+///     addresses in place of an extended public key. The upgrade creates its 256 stores, as a
+///     contract update adding a private type does. Where an entry is appended and which address
+///     a payer uses are client rules; the chain stores the entries without reading them.
+///     - The 589-byte `privateContactRequest` of protocol version 15 is as v3 has it.
+///     - No fee number changes: an append pays the ordinary private entry fee for its size.
+///
+/// 27. **Private document types in buckets**: a private document type may spread its entries
+///     over up to 256 stores, its buckets (`private: { "entrySize": n, "buckets": b }`,
+///     `max_private_document_buckets`, `SYSTEM_LIMITS_V6`), so that a reader downloads only the
+///     buckets it needs. Which bucket an entry is for is the clients' convention: the chain
+///     never reads an entry.
+///     - `buckets` is an optional keyword of the typed definition of `private`, available from
+///       this version, the first that carries definitions; a type that leaves it out has one
+///       bucket, bucket 0. Registration refuses 0 and more than 256 (`InvalidContractStructure`)
+///       and protocol version 15's schemas keep refusing the key. The private types of one
+///       contract hold at most 1024 stores together
+///       (`max_private_document_stores_per_contract`): about 30 bytes declare a type of 256
+///       buckets, so the size of a contract alone would let it carry over 500,000, each of
+///       which admitting the contract builds to estimate its fee. Both limits are checked after
+///       the parse in check tx too (`DataContract::ensure_private_document_limits`), where the
+///       parse does not validate, with the error a block gives. A type keeps its buckets: an
+///       update cannot change `private`. The compiled form of a type of one bucket is the bytes
+///       it was before (`StoredDocumentStorage::Private`); one of more is
+///       `StoredDocumentStorage::PrivateInBuckets`, the variant appended for it.
+///     - Drive creates one store for each bucket, at the one-byte key of its number under the
+///       type: bucket 0 at `[0]`, where a type without buckets has its one store, which is
+///       unchanged (`insert_empty_private_document_store_operations` 0, edited in place: a type
+///       of one bucket gets the one store it got before).
+///     - `PrivateDocumentCreateFromShieldedPool` version 1 names the bucket its entries go to
+///       (`STATE_TRANSITION_SERIALIZATION_VERSIONS_V5`, which keeps version 0 the default). Its
+///       sighash binds the bucket: `29 || 1 || SHA-256(contract || type name || bucket ||
+///       entries)`, 34 bytes, so it never equals the 33-byte data of a version 0
+///       (`private_document_create_in_bucket_extra_sighash_data`). Version 1 is not active
+///       before this version and is refused there without a fee
+///       (`PRIVATE_DOCUMENT_BUCKETS_INITIAL_PROTOCOL_VERSION`). Version 0 appends to bucket 0.
+///     - The transform refuses a bucket the type does not have without a fee
+///       (`PrivateDocumentBucketNotFoundError`, 40155), as it refuses every other mismatch of
+///       the target. A version 0 transition can never fail that check, so it is judged as
+///       before (`transform_into_action` 0 of the private create, edited in place).
+///     - `getPrivateDocumentEntries` accepts request V1, which names the bucket a page reads
+///       (`DRIVE_ABCI_QUERY_VERSIONS_V4`); request V0 reads bucket 0. A bucket the type does
+///       not have is refused as an invalid argument. A proof of a page binds the bucket's store
+///       element, so one bucket's proof does not verify as another's.
+///     - No fee number changes: the fee of a create is the same in every bucket, and it covers
+///       what an append to the deepest of 256 buckets meters.
+///
+/// 28. **Document permissions are registered**: a document type may declare `permissions`,
+///     named rules granting the actions on its documents to subjects, and a contract may
+///     declare shared roles in its config (`config.roles`) for the rules to name. This version
+///     parses, checks, freezes and stores them; no generation it selects evaluates them on a
+///     document write, which comes with write enforcement.
+///     - Parser generation 5 (`try_from_schema` 5, `CONTRACT_VERSIONS_V8`) parses a type's
+///       `permissions`, the `when` of a rule (`parse_permission_condition` `Some(0)`), and
+///       compiles the roles its rules name (`compile_role` `Some(0)`); a type declaring none
+///       parses as with generation 4. `try_from_definition` `Some(1)` builds a definition
+///       through it, and the native schema check 3 (`check_document_type_schema`) admits the
+///       keyword.
+///     - `validate_permissions` `Some(0)` holds the rules and the roles, under full validation,
+///       to `max_permission_rules_per_document_type` (16), `max_contract_roles` (16),
+///       `max_role_delegation_depth` (4) and `max_role_classification_steps` (2,000,000), in
+///       `SYSTEM_LIMITS_V6`, and a role's leaves to the limits of a `refersTo` reference.
+///     - Config V3 carries the roles (`config` at most 3). The default stays 2: a contract
+///       carries a V3 config where it declares one, and one that does not, a system contract
+///       included, carries a V2 config as at protocol version 15, so a chain born at this
+///       version stores its contracts as a chain upgraded to it does. A contract create or
+///       update carrying a V3 config is active from this version, in format version 3; below
+///       it, and in formats 0 and 1, it is refused unpaid as not active
+///       (`StateTransitionNotActiveError`, 10603). Contract create and update check the leaves
+///       of the roles against state (`data_contract_reference_validation` 1,
+///       `DRIVE_ABCI_VALIDATION_VERSIONS_V12`).
+///     - The rules and the roles are frozen once registered: document type `validate_update` 4
+///       and `validate_config_update` 3 (`DPP_VALIDATION_VERSIONS_V7`), and
+///       `validate_schema_compatibility` 3. An update never sends a config of a lower version
+///       than the stored one.
+///     - A document type stored compiled, in a contract stored as JSON schemas (format version
+///       2), is stored in form 1 (`contract_storage_document_type_version` 1), which holds its
+///       parsed permissions.
+///     - `apply_property_reference` `Some(2)` reads `$actorId`, the identity that signs the
+///       transition, in a `refersTo` or `ownerRefersTo` `findBy` or `where` wherever it reads
+///       the writer, and shared roles name the actor so. Document reference validation 2
+///       (`DRIVE_ABCI_VALIDATION_VERSIONS_V12`) is handed the actor beside the owner a lookup
+///       reads, and checks a document write against such a reference with the identity
+///       signing it; every place naming `$ownerId` reads the owner as before. It bills each
+///       element of a list an `inList` reference or role leaf collects
+///       (`where_list_credits_per_element`), once per list for a write's references and once
+///       for a permission decision's role leaves, before the check. A role leaf does not hold by
+///       a document past its `ttl`, whether or not the block-end cleanup has removed it.
+///     - `parse_property_constraints` 2 reads `$actorId` in a `propertyConstraints` or
+///       `deleteConstraints` rule and in the `when` of an `immutable` entry, as an identifier
+///       compared by `equal`, `notEqual`, `in`, `notIn` and `contains` (the needle of an
+///       identifier array), and the native schema check 3
+///       admits it there; a document write judges such a rule with the identity signing it,
+///       the sender of a transfer and the buyer of a purchase among them. A moderator's change
+///       of fields and a restore are decided by moderation's own authority, so no such rule is
+///       judged on them. A `retractedWhen` condition, an indexOnly type's rules and a read
+///       through `$old.` do not read it.
+///     - `authorize_document_action` `Some(0)` (`CONTRACT_VERSIONS_V8`) is the decision whether
+///       a document type's permissions permit one document action by one identity, and its
+///       read-free part.
+///     - `DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6` (`DRIVE_VERSION_V11`): the replace and the
+///       price update conversions write in the name of the stored document's owner, its
+///       storage flags naming whoever holds its storage, and bump the signer's nonce. A write
+///       by the owner is written as before. `document_from_replace_transition_action` 2 records
+///       as `$editorId` the identity writing a replace when it is not the document's owner.
+///     - `$editorId`: on a document type with permissions a replace, a price update or a
+///       transfer by an identity other than the stored owner records it as the revision's
+///       editor, behind presence bit 2048 of document serialization format 3; one by the owner
+///       and a purchase record none, and a moderator's change of fields keeps the stored one.
+///       Neither indexable nor read by a rule. Only such a type sets the bit, so every document
+///       written before is serialized as before.
+///     - `verify_state_transition_was_executed_with_proof` 2 (`DRIVE_VERIFY_METHOD_VERSIONS_V5`)
+///       checks a replace on a document type with permissions against the owner and the price
+///       of the proved document, refuses a document older than the revision a transfer, a price
+///       update or a purchase gave it, checks the document a replace, a price update, a transfer
+///       and a purchase there leave at that revision, unlisted after a transfer or a purchase and
+///       its `$editorId` included, and reports every write there but a create as the affected
+///       state: the proof does not say which identity signed it. Generations 0 and 1 apply the
+///       same rules to a proof whose producer writes in the owner's name. On every document
+///       type generation 2 compares the document a create or a replace describes with the
+///       proved one as the type stores each property, so an integer sent for a `number` is the
+///       float it is stored as, and a negative zero is not zero; generations 0 and 1 compare by
+///       value.
+///     - The batch `transform_into_action` 3, `contract_moderation_gate` `Some(1)`, create and
+///       replace structure validations 3 and 1, and create, replace, delete, erase, transfer,
+///       price update and purchase state validations 4, 3, 2, `Some(1)`, 1, 1 and 1
+///       (`DRIVE_ABCI_VALIDATION_VERSIONS_V12`) enforce a document type's permissions on every
+///       document action: the decision reads roles and totals billed to the transition, a write
+///       no rule could permit is refused before the permission reads, a grantee's replace and
+///       price update are written in the owner's name, a grantee's replace keeps the
+///       document's listing unless the grantee may reprice it, and a barred identity acts on
+///       its own documents only. A purchase keeps its listing, price and seller checks. Check
+///       tx reserves, for a document action whose state it does not validate, an allowance for
+///       each role leaf and total its decision may read, and, for each other contract a leaf
+///       reads, the fetch of a stored contract of the most it can take, estimated without
+///       state (`permission_reservation` `Some(0)`, `estimated_contract_fetch_cost` `Some(0)`).
+///
+/// 29. **Token claims into a shielded pool can sign an amount**. The active version range
+///     of a batch carrying `TokenClaimToPool` version 1 starts at protocol version 16,
+///     independently of the batch version. The serialization table selects version 1 by
+///     default for the claim builder. The signed amount must be in `1..=i64::MAX`.
+///     The transform compares it with the distribution before proof verification. A mismatch
+///     (40727) costs nothing in CheckTx and reserves no nonce. In a block it costs the fee
+///     and advances the identity contract nonce. On a match, CheckTx and block execution
+///     both verify the bundle against the negative of the signed amount. Version 0 remains
+///     valid and only block execution verifies its bundle.
+///
+/// 30. **A P2SH witness has one encoding, for a script whose keys are distinct**: witnesses are not signed, so before this version
+///     anyone relaying a transition that spends from a P2SH address could rewrite its witness
+///     and keep it valid: append up to the 17 entries a witness holds, empty or `[0x00]` or
+///     junk of any size after the signatures the check needs (a 1-of-1 spend padded to 65,535
+///     bytes executed), or rewrite the header byte of a signature, which the check never read.
+///     `verify_p2sh_witness` 1 (`STATE_TRANSITION_METHOD_VERSIONS_V4`, in place) takes exactly
+///     `threshold` entries, each a 65-byte compact signature whose header names a compressed
+///     key and the recovery id of the script key it verifies with, and whose S is low; no
+///     placeholder entry, leading or not. A witness that breaks it is refused unpaid, as a P2SH
+///     witness that does not verify is. A witness the signers make (the `threshold`
+///     signatures, in the order of their keys) verifies as before, with the same operations
+///     and fee. Protocol version 15 keeps generation 0, for replay.
+///     - A script naming one key twice (`OP_2 <K1> <K2> <K1> OP_3 OP_CHECKMULTISIG`) still has a
+///       few orderings of its signatures that verify (`[s1, s2]`, `[s1, s1]`, `[s2, s1]`), each
+///       exactly `threshold` signatures in their one form, the walk trying at most the
+///       script's keys. Such a script is only an address funded before this version, since a
+///       P2SH address can no longer be credited (note 13), so no rule is added for it.
+///
+/// 31. **Archive fee distribution and epoch payouts**. Blocks collect archive credits in a
+///     separate pool. Epoch changes recover shares from skipped epochs, spread the pool over
+///     future epochs starting with the current one, and include archive shares in proposer
+///     payouts. Proposer and reward-share products use `u128` before division. The protocol
+///     executing the payout selects `FinalizedEpochInfo::V1` with both archive totals, so the
+///     first payout under protocol 16 can write V1 for an epoch recorded as protocol 15.
+///
+/// 32. **Archive fee settlement**. `validate_fees_of_event` (2) and `execute_event` (3)
+///     include the archive fee in the charge to the identity, address inputs or asset lock
+///     paying for a transition, or in the shielded pool fee. `FEE_VERSION5` charges 6,750
+///     credits per transaction byte and 844 per declared witness byte. Pool spends report
+///     their flat fee plus the archive fee as gas wanted.
+///
+/// 33. **Epoch query bounds**. Storage pool updates match balances by two-byte epoch key.
+///     Epoch reads and proofs exclude pool root keys before applying row limits, including
+///     descending reads through epoch zero (`CREDIT_POOL_METHOD_VERSIONS_V2` and
+///     `DRIVE_VERIFY_METHOD_VERSIONS_V5`).
+///
+/// 34. **Batch content rules and contract nonce validation 1**. Batch `revision` 1 checks
+///     the item count before reading any identity contract nonce. Each item must fit the
+///     window at the start of the batch. As in Drive's merge, zero and values using the
+///     bitmap bits are `InvalidNonce`. The first nonce must be 1 through 23. Later jumps may
+///     advance by 24. Larger advances and first nonces of 24 or more are `NonceTooFarInFuture`.
+///     A gap 24 or more positions behind the tip is `NonceTooFarInPast`, even if marked missing.
+///     - `validate_base_structure` 1 keeps V0 at one item. In a multi-item V1 batch, nonces
+///       must increase in wire order per contract across documents and tokens. At most one
+///       shielded bundle is allowed, including document payments. History erasure must
+///       stand alone and a token mint must name its recipient.
+///     - The network cap remains one item and `process_batch` is `None`.
+///       The limit of four paid rewinds per block is therefore unused.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
-    drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the emergency switches' storage, and register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20)
+    fee_version: FEE_VERSION5,
+    drive: DRIVE_VERSION_V11, // changed: epoch query bounds and keyed storage updates (note 33), create_initial_state_structure 5 creates the archive fee pool, generation 1 epoch readers skip root items and include archive shares in totals; create_initial_state_structure 5 creates the emergency switches' storage, and register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20); document_replace_transition 1 and document_update_price_transition 2 write in the document owner's name, and document_from_replace_transition_action 2 records the editor (note 28)
     drive_abci: DriveAbciVersion {
-        methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2); pool_withdrawals_into_transactions_queue 3 also passes over a queued withdrawal that does not fit the limits (note 19)
-        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_large_withdrawal_total_credits Some(0) refuses a withdrawal above 1500 Dash while Platform holds less than 50,000 Dash (note 19); validate_address_witnesses 1 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 12); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 12)
-        query: DRIVE_ABCI_QUERY_VERSIONS_V4, // changed: getIdentity and getIdentityByPublicKeyHash accept request V1 and getIdentityByNonUniquePublicKeyHash request V2, which say which keys of the identity they want, and getIdentityKeys accepts request V1, which pages all keys with a proof (note 21)
+        methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: add_distribute_block_fees_into_pools_operations 2 collects archive fees, add_process_epoch_change_operations 1 spreads them with add_distribute_archive_fee_to_epochs_operations Some(0), add_epoch_pool_to_proposers_payout_operations 2 widens payout products and add_distribute_fees_from_oldest_unpaid_epoch_pool_to_proposers_operations 2 records archive totals in finalized epochs. validate_fees_of_event (2) and execute_event (3) check and collect the archive fee (note 32). decode_raw_state_transitions 2 selects the wire limit by type (note 9), evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2); pool_withdrawals_into_transactions_queue 3 also passes over a queued withdrawal that does not fit the limits (note 19)
+        // With archive pricing, validate_minimum_shielded_fee 1 and the transform_into_action
+        // generations for unshield 1, identity_top_up_from_shielded_pool 1, shielded_withdrawal 2
+        // and shield_from_asset_lock 3 include the byte charge. identity_create_from_shielded_pool.state
+        // 2 includes it in the fallback penalty before the denomination cap.
+        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_large_withdrawal_total_credits Some(0) refuses a withdrawal above 1500 Dash while Platform holds less than 50,000 Dash (note 19); validate_address_witnesses 1 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 12); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 12); data_contract_reference_validation 1 also checks the leaves of shared roles, and the batch document_reference_validation 2 checks a reference reading the actor with the identity signing, and the batch transform_into_action 3, contract_moderation_gate Some(1), create and replace structure 3 and 1, and create, replace, delete, erase, transfer, update price and purchase state 4, 3, 2, Some(1), 1, 1 and 1 enforce document permissions, and permission_reservation Some(0) reserves their reads in check tx (note 28); the batch token_claim_to_pool_transition_structure_validation 1 bounds the signed amount of a claim to pool (note 29). Batch revision 1 checks the item count before reading contract nonces and matches Drive's merge rules and refusal reasons (note 34)
+        query: DRIVE_ABCI_QUERY_VERSIONS_V4, // changed: getIdentity and getIdentityByPublicKeyHash accept request V1 and getIdentityByNonUniquePublicKeyHash request V2, which say which keys of the identity they want, and getIdentityKeys accepts request V1, which pages all keys with a proof (note 21); getPrivateDocumentEntries accepts request V1, which names a bucket (note 27)
         ..PLATFORM_V15.drive_abci
     },
     dpp: DPPVersion {
-        contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(0) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3); validate_document 3 lets a type an elected team moderates hold larger values and measures a declared byte array as one value in either form (note 11); integer_type_names Some(0) reads the name of the type an integer property is stored as (note 18)
+        contract_versions: CONTRACT_VERSIONS_V8, // changed: max_serialized_size is 100,000 bytes (note 9), try_from_definition Some(1) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3); validate_document 3 lets a type an elected team moderates hold larger values and measures a declared byte array as one value in either form (note 11); integer_type_names Some(0) reads the name of the type an integer property is stored as (note 18); parse_private_document 1 reads buckets from a schema (note 25); try_from_schema 5, parse_permission_condition, validate_permissions and compile_role Some(0), check_document_type_schema 3, apply_property_reference Some(2), validate_schema_compatibility 3, config up to V3 and compiled document type form 1 register document permissions, parse_property_constraints Some(2) reads the actor in a rule, and authorize_document_action Some(0) decides a document action under permissions (note 28)
         methods: DPP_METHOD_VERSIONS_V5, // changed: max_withdrawal_amount_with_core_fee Some(0) applies the largest withdrawal after the Core fee, and daily_withdrawal_limit 3 floors the daily limit at the most one withdrawal may reserve (note 19)
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
-        validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3)
-        state_transition_method_versions: STATE_TRANSITION_METHOD_VERSIONS_V4, // changed: validate_identity_public_keys_structure 2 refuses a new key of a classical type outside its exceptions (note 15)
-        state_transitions: STATE_TRANSITION_VERSIONS_V6, // changed: deprecated_output_address_types Some(0) refuses a P2pkh or a P2sh address a transition credits (note 13)
+        validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3); document type update 4 and config update 3 freeze permissions and shared roles (note 28)
+        state_transition_method_versions: STATE_TRANSITION_METHOD_VERSIONS_V4, // changed: validate_identity_public_keys_structure 2 refuses a new key of a classical type outside its exceptions (note 15); verify_p2sh_witness 1 takes exactly threshold signatures, each in its one form, so the witness of a script with distinct keys has one encoding (note 30)
+        // validate_withdrawal_structure 2 defers net bounds to the shielded fee gate.
+        state_transitions: STATE_TRANSITION_VERSIONS_V6, // changed: deprecated_output_address_types Some(0) refuses a P2pkh or a P2sh address a transition credits (note 13). Batch validate_base_structure 1 checks multi-item content (note 34)
+        state_transition_serialization_versions: STATE_TRANSITION_SERIALIZATION_VERSIONS_V5, // a private document create of version 1 names a bucket (note 27), and the token claim to pool builder defaults to version 1 to sign the amount (note 29)
         ..PLATFORM_V15.dpp
     },
-    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: DashPay v4, whose profile publishes a post-quantum Platform address (note 22)
-    system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 19)
+    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: DashPay v4, whose profile publishes a post-quantum Platform address and whose `privateContactRequestV2` goes through key exchanges (notes 22 and 26); the key exchange contract (note 25)
+    system_limits: SYSTEM_LIMITS_V6, // changed: max_contract_state_transition_size is 112,000 bytes and max_state_transition_size is 65,535 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 19); max_private_document_entry_size is 16,384 bytes, where protocol version 15 takes 4096 (note 24); max_private_document_buckets holds a private type to 256 buckets and max_private_document_stores_per_contract a contract's private types to 1024 stores (note 27). max_paid_rewinds_per_block: Some(4) stays unread while the item cap is 1 (note 34)
     ..PLATFORM_V15
 };

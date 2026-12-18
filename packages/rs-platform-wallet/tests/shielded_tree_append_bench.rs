@@ -80,12 +80,11 @@ fn shielded_tree_append_bench() {
     fn bench_one(label: &str, leaves: &[[u8; 32]], setup: impl FnOnce() -> Connection) {
         let conn = setup();
         let shared = Arc::new(Mutex::new(conn));
-        let mut tree = ClientPersistentCommitmentTree::open_on_shared_connection(shared, 100)
-            .expect("open commitment tree");
+        let mut tree =
+            ClientPersistentCommitmentTree::open_on_shared_connection(shared, 100).unwrap();
         let start = Instant::now();
         for cmx in leaves {
-            tree.append(*cmx, Retention::Marked)
-                .expect("append commitment");
+            tree.append(*cmx, Retention::Marked).unwrap();
         }
         let elapsed = start.elapsed();
         let per_us = elapsed.as_micros() as f64 / leaves.len() as f64;
@@ -110,19 +109,17 @@ fn shielded_tree_append_bench() {
     // Variant 1: default (what the wallet does today)
     let p1 = path.clone();
     bench_one("default (DELETE + sync=FULL)", &leaves, || {
-        Connection::open(&p1).expect("open sqlite default")
+        Connection::open(&p1).unwrap()
     });
     let _ = std::fs::remove_file(&path);
 
     // Variant 2: WAL + sync=NORMAL
     let p2 = path.clone();
     bench_one("WAL + sync=NORMAL", &leaves, || {
-        let c = Connection::open(&p2).expect("open sqlite wal");
-        c.pragma_update(None, "journal_mode", "WAL").expect("WAL");
-        c.pragma_update(None, "synchronous", "NORMAL")
-            .expect("sync");
-        c.pragma_update(None, "temp_store", "MEMORY")
-            .expect("temp_store");
+        let c = Connection::open(&p2).unwrap();
+        c.pragma_update(None, "journal_mode", "WAL").unwrap();
+        c.pragma_update(None, "synchronous", "NORMAL").unwrap();
+        c.pragma_update(None, "temp_store", "MEMORY").unwrap();
         c
     });
     let _ = std::fs::remove_file(&path);
@@ -131,7 +128,7 @@ fn shielded_tree_append_bench() {
 
     // Variant 3: in-memory (CPU only, no I/O)
     bench_one(":memory: (CPU only)", &leaves, || {
-        Connection::open_in_memory().expect("open in-memory")
+        Connection::open_in_memory().unwrap()
     });
 
     // Variant 4: the wallet's actual path via `FileBackedShieldedStore::open_path`.
@@ -141,13 +138,10 @@ fn shielded_tree_append_bench() {
         use platform_wallet::wallet::shielded::file_store::FileBackedShieldedStore;
         use platform_wallet::wallet::shielded::store::ShieldedStore;
         let p4 = path.clone();
-        let mut store =
-            FileBackedShieldedStore::open_path(&p4, 100).expect("open FileBackedShieldedStore");
+        let mut store = FileBackedShieldedStore::open_path(&p4, 100).unwrap();
         let start = Instant::now();
         for cmx in &leaves {
-            store
-                .append_commitment(cmx, true)
-                .expect("append_commitment");
+            store.append_commitment(cmx, true).unwrap();
         }
         let elapsed = start.elapsed();
         let per_us = elapsed.as_micros() as f64 / count as f64;

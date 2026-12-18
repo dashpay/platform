@@ -23,6 +23,7 @@ use crate::execution::types::execution_operation::ValidationOperation;
 use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
 };
+use crate::execution::validation::state_transition::authorization::TransitionForm;
 use crate::execution::validation::state_transition::common::seated_moderation_charter::fetch_seated_moderation_charter;
 use crate::execution::validation::state_transition::state_transitions::batch::transformer::v0::BatchTransitionTransformerV0;
 use crate::platform_types::platform::PlatformStateRef;
@@ -45,11 +46,13 @@ use crate::platform_types::platform_state::PlatformStateV0Methods;
 /// carries its own) and is billed by the check that uses them.
 pub(in crate::execution::validation::state_transition::state_transitions::batch) trait DocumentsBatchStateTransitionStateValidationV2
 {
+    #[allow(clippy::too_many_arguments)]
     fn transform_into_action_v2(
         &self,
         platform: &PlatformStateRef,
         block_info: &BlockInfo,
         signer_identity: Option<&PartialIdentity>,
+        form: TransitionForm,
         validate_against_state: bool,
         execution_context: &mut StateTransitionExecutionContext,
         tx: TransactionArg,
@@ -57,11 +60,13 @@ pub(in crate::execution::validation::state_transition::state_transitions::batch)
 }
 
 impl DocumentsBatchStateTransitionStateValidationV2 for BatchTransition {
+    #[allow(clippy::too_many_arguments)]
     fn transform_into_action_v2(
         &self,
         platform: &PlatformStateRef,
         block_info: &BlockInfo,
         signer_identity: Option<&PartialIdentity>,
+        form: TransitionForm,
         validate_against_state: bool,
         execution_context: &mut StateTransitionExecutionContext,
         tx: TransactionArg,
@@ -80,6 +85,7 @@ impl DocumentsBatchStateTransitionStateValidationV2 for BatchTransition {
         let mut validation_result = self.try_into_action_v0(
             platform,
             block_info,
+            form,
             validate_against_state,
             tx,
             execution_context,

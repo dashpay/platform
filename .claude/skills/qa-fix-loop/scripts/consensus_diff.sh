@@ -52,6 +52,7 @@ paths=(
   packages/moderation-charters-contract
   packages/document-history-contract
   packages/token-market-contract
+  packages/key-exchange-contract
   packages/app-connect-contract
 )
 

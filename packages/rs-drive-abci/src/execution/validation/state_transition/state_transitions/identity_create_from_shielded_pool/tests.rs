@@ -21,6 +21,11 @@
 //! shielded transition (the shielded `OperationType` build handlers are commented out in
 //! `strategy.rs`).
 
+use super::state::v2::IdentityCreateFromShieldedPoolStateTransitionStateValidationV2;
+use dpp::fee::archive_fee::ArchiveBytes;
+use dpp::fee::fee_result::FeeResult;
+use crate::execution::types::execution_operation::ValidationOperation;
+use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContextMethodsV0;
 use super::state::v0::IdentityCreateFromShieldedPoolStateTransitionStateValidationV0;
 use super::transform_into_action::v0::IdentityCreateFromShieldedPoolStateTransitionTransformIntoActionValidationV0;
 use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
@@ -470,12 +475,27 @@ fn validate_state_returns_unshield_fallback_on_duplicate_key_hash() {
 /// `execute_event` path (the prior conservation test bypassed it by applying converter ops directly).
 #[test]
 fn failure_path_charge_executes_through_execute_event() {
+    fallback_charge(PlatformVersion::latest(), 0, DENOMINATION);
+}
+
+#[test]
+fn should_book_archive_before_capping_the_shielded_fallback_penalty() {
+    let pv = PlatformVersion::latest();
+    let base = fallback_charge(pv, 0, DENOMINATION);
+    let bytes = 15000;
+    let archive = bytes * 6750;
+    assert_eq!(fallback_charge(pv, bytes, DENOMINATION), base + archive);
+    let floor = dpp::shielded::compute_shielded_identity_create_fee(2, 1, pv).unwrap() + archive;
+    assert!(base + archive < floor);
+    assert_eq!(fallback_charge(pv, bytes, floor), floor);
+}
+
+fn fallback_charge(platform_version: &PlatformVersion, bytes: u64, denomination: u64) -> u64 {
     use crate::execution::validation::state_transition::state_transitions::shielded_common::read_pool_total_balance;
     use crate::platform_types::event_execution_result::EventExecutionResult;
     use dpp::block::epoch::Epoch;
     use dpp::identity::accessors::IdentitySettersV0;
 
-    let platform_version = PlatformVersion::latest();
     let platform = setup_platform();
     let block_info = BlockInfo::default();
     let seed = DENOMINATION * 10;
@@ -526,10 +546,23 @@ fn failure_path_charge_executes_through_execute_event() {
     });
 
     // Run validate_state to obtain the real fallback UnshieldAction + the collision errors.
-    let st = transition(vec![dup_key], vec![action(30), action(31)]);
+    let mut st = transition(vec![dup_key], vec![action(30), action(31)]);
+    let IdentityCreateFromShieldedPoolTransition::V0(v0) = &mut st;
+    v0.denomination = denomination;
     let mut execution_context =
         StateTransitionExecutionContext::default_for_platform_version(platform_version)
             .expect("execution context");
+    execution_context.set_archive_bytes(ArchiveBytes {
+        tx_bytes: bytes,
+        declared_witness_bytes: 0,
+    });
+    if denomination < DENOMINATION {
+        // The operation cost puts the penalty just over the cap after archive pricing.
+        execution_context.add_operation(ValidationOperation::PrecalculatedOperation(FeeResult {
+            processing_fee: denomination - bytes * 6750 - 1,
+            ..Default::default()
+        }));
+    }
     let success_action =
         build_success_action(&platform, &st, &mut execution_context, platform_version);
     let platform_state = platform.state.load();
@@ -540,8 +573,9 @@ fn failure_path_charge_executes_through_execute_event() {
         core_rpc: &platform.core_rpc,
     };
     let result = st
-        .validate_state_v0(
+        .validate_state_v2(
             &platform_ref,
+            &block_info,
             success_action,
             &mut execution_context,
             None,
@@ -583,6 +617,13 @@ fn failure_path_charge_executes_through_execute_event() {
     // THE FIX: the charge executes (`UnsuccessfulPaidExecution`), NOT `UnpaidConsensusExecutionError`.
     let booked_fee = match exec_result {
         EventExecutionResult::UnsuccessfulPaidExecution(_, fee_result, _) => {
+            assert_eq!(fee_result.archive_fee, bytes * 6750);
+            if denomination == fee_result.total_base_fee() {
+                assert_eq!(
+                    fee_result.processing_fee,
+                    denomination - fee_result.archive_fee - fee_result.storage_fee
+                );
+            }
             fee_result.total_base_fee()
         }
         other => panic!(
@@ -607,9 +648,17 @@ fn failure_path_charge_executes_through_execute_event() {
     .expect("read pool balance");
     assert_eq!(
         pool_after,
-        seed - DENOMINATION,
+        seed - denomination,
         "the pool must be debited by the full denomination when the fallback charge executes"
     );
+    let credited = platform
+        .drive
+        .fetch_balance_and_nonce(&FALLBACK_ADDRESS, Some(&transaction), platform_version)
+        .unwrap()
+        .unwrap_or_default()
+        .1;
+    assert_eq!(credited, denomination - booked_fee);
+    booked_fee
 }
 
 /// BLOCKING regression for the 2026-06-10 devnet paloma chain halt (height 788): CheckTx fee

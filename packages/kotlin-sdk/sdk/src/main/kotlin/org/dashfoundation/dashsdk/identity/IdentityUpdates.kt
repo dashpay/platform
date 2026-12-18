@@ -95,6 +95,20 @@ enum class KeyType(val ffiValue: Int) {
      * stored private key, through Rust.
      */
     ML_DSA_44(12),
+
+    /**
+     * Post-quantum composite key to encrypt to, of ML-KEM-768 and a P-384 key
+     * exchange (`id-MLKEM768-ECDH-P384-SHA3-256` of the IETF Composite ML-KEM
+     * specification), from protocol version 16; the secret it shares stays
+     * hidden while either scheme holds. Its data is 1,233 bytes (the
+     * 1,184-byte ML-KEM-768 encapsulation key, then the 49-byte compressed
+     * P-384 point) and its private key 112 bytes (the 64-byte ML-KEM seed,
+     * then the 48-byte P-384 scalar). Same rules as [ML_KEM_768]: it signs
+     * nothing and is registered for ENCRYPTION or DECRYPTION only. The wallet
+     * derives it from its seed (Rust's hardened tree) and stores its private
+     * key.
+     */
+    ML_KEM_768_ECDH_P384(13),
 }
 
 /**
@@ -293,6 +307,10 @@ class IdentityUpdates internal constructor(
      * Add [addPublicKeys] and/or disable [disablePublicKeyIds] on
      * [identityId] in a single `IdentityUpdateTransition`, signed via
      * [signerHandle]. At least one of add / disable must be non-empty.
+     *
+     * An update that completed is returned even when the caller is cancelled while it runs
+     * (`opReturningCompletedResult`), so a landed update is not mistaken for one that never
+     * happened and retried; the caller is still cancelled at its next suspension point.
      */
     suspend fun update(
         walletHandle: Long,
@@ -300,7 +318,7 @@ class IdentityUpdates internal constructor(
         addPublicKeys: List<IdentityPubkey> = emptyList(),
         disablePublicKeyIds: List<Int> = emptyList(),
         signerHandle: Long,
-    ) = gate.op {
+    ) = gate.opReturningCompletedResult {
         require(identityId.size == 32) {
             "identityId must be 32 bytes, got ${identityId.size}"
         }

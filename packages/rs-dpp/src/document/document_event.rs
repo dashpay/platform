@@ -16,7 +16,8 @@ use crate::block::block_info::BlockInfo;
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub enum DocumentEvent {
     /// The document was transferred to another identity without a trade.
-    /// The history document is owned by the sender.
+    /// The history document is owned by the identity signing the transfer: its owner, or an
+    /// identity the document type's permissions let transfer it.
     Transfer {
         /// The identity the document was transferred to
         to_identity_id: Identifier,
@@ -29,8 +30,9 @@ pub enum DocumentEvent {
         /// The price paid in credits
         price: Credits,
     },
-    /// The document's asking price was updated by its owner.
-    /// The history document is owned by the seller.
+    /// The document's asking price was updated by the identity signing the update: its
+    /// owner, or an identity the document type's permissions let reprice it.
+    /// The history document is owned by that identity.
     PriceUpdate {
         /// The new asking price in credits
         price: Credits,
@@ -120,6 +122,7 @@ impl DocumentEvent {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         }
         .into()
     }

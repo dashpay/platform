@@ -50,4 +50,6 @@ pub struct DPPMethodVersions {
     /// `token_pool_paid_fee_binding_should_agree_with_the_selected_verifier_at_every_protocol_version`
     /// holds the field and the selected verifier together.
     pub token_pool_paid_fee_binding: OptionalFeatureVersion,
+    /// Charge for transaction and declared witness bytes. Disabled when absent.
+    pub archive_fee: OptionalFeatureVersion,
 }

@@ -351,25 +351,41 @@ impl DataContractConfig {
     }
 
     /// A config version below 3 has no `roles` key and would parse a value around one,
-    /// dropping it. Refused instead, like lowering a config declaring roles.
+    /// dropping it. Where the platform version admits no config of version 3, a config
+    /// declaring roles is refused instead, like lowering a config declaring roles.
     fn refuse_roles_the_version_can_not_parse(
         declares_roles: bool,
         platform_version: &PlatformVersion,
     ) -> Result<(), ProtocolError> {
-        if declares_roles
-            && platform_version
-                .dpp
-                .contract_versions
-                .config
-                .default_current_version
-                < 3
-        {
+        if declares_roles && platform_version.dpp.contract_versions.config.max_version < 3 {
             return Err(ProtocolError::NotSupported(format!(
                 "contract roles are not supported at protocol version {}",
                 platform_version.protocol_version
             )));
         }
         Ok(())
+    }
+
+    /// The config version a config without a format version is read as at `platform_version`:
+    /// the platform version's default, or 3, the version carrying shared roles, for one
+    /// declaring them (`declares_roles`: its `roles` is present and not null). A platform
+    /// version admitting no config of version 3 refuses one declaring roles. A client tagging
+    /// a config it assembles asks this rather than keeping a rule of its own.
+    pub fn version_to_read(
+        declares_roles: bool,
+        platform_version: &PlatformVersion,
+    ) -> Result<u16, ProtocolError> {
+        Self::refuse_roles_the_version_can_not_parse(declares_roles, platform_version)?;
+        let default = platform_version
+            .dpp
+            .contract_versions
+            .config
+            .default_current_version;
+        Ok(if declares_roles {
+            default.max(3)
+        } else {
+            default
+        })
     }
 
     /// A config version below 2 has no `moderation` key and would parse a value around one,
@@ -399,10 +415,20 @@ impl DataContractConfig {
     /// it dispatches the config variant on `platform_version` (the input map
     /// carries no `$formatVersion` tag in the contract-creation flow), so
     /// canonical `ValueConvertible::from_object` cannot replace it.
+    ///
+    /// A config is read as the platform version's default config version, except one declaring
+    /// shared roles, which is read as version 3, the version carrying them, where the platform
+    /// version admits it: from protocol version 16 the default stays 2, and a contract carries
+    /// a version 3 config only where it declares roles.
     pub fn from_value(
         value: Value,
         platform_version: &PlatformVersion,
     ) -> Result<DataContractConfig, ProtocolError> {
+        let mut read_as = platform_version
+            .dpp
+            .contract_versions
+            .config
+            .default_current_version;
         if let Value::Map(map) = &value {
             let declares_moderation = map.iter().any(|(key, value)| {
                 key.as_text() == Some(property::MODERATION) && !value.is_null()
@@ -414,22 +440,10 @@ impl DataContractConfig {
             let declares_roles = map
                 .iter()
                 .any(|(key, value)| key.as_text() == Some(property::ROLES) && !value.is_null());
-            Self::refuse_roles_the_version_can_not_parse(declares_roles, platform_version)?;
-            v3::refuse_unread_roles(
-                &value,
-                platform_version
-                    .dpp
-                    .contract_versions
-                    .config
-                    .default_current_version,
-            )?;
+            read_as = Self::version_to_read(declares_roles, platform_version)?;
+            v3::refuse_unread_roles(&value, read_as)?;
         }
-        match platform_version
-            .dpp
-            .contract_versions
-            .config
-            .default_current_version
-        {
+        match read_as {
             0 => {
                 let config: DataContractConfigV0 = platform_value::from_value(value)?;
                 Ok(config.into())
@@ -483,18 +497,13 @@ impl DataContractConfig {
                 .is_some_and(|value| !value.is_null()),
             platform_version,
         )?;
-        Self::refuse_roles_the_version_can_not_parse(
+        let read_as = Self::version_to_read(
             contract
                 .get(property::ROLES)
                 .is_some_and(|value| !value.is_null()),
             platform_version,
         )?;
-        match platform_version
-            .dpp
-            .contract_versions
-            .config
-            .default_current_version
-        {
+        match read_as {
             0 => Ok(
                 DataContractConfigV0::get_contract_configuration_properties_v0(contract)?.into(),
             ),
@@ -1029,17 +1038,14 @@ mod tests {
             });
             let unmoderated = DataContractConfig::V2(DataContractConfigV2::default());
 
-            // Protocol version 14 admits V2, so both stay V2: the version is the platform
-            // version's, not a function of whether moderation is declared.
-            let latest = PlatformVersion::latest();
+            // Protocol versions 14 and 15 admit V2, so both stay V2: the version is the
+            // platform version's, not a function of whether moderation is declared.
+            let v15 = PlatformVersion::get(15).expect("protocol version 15");
             for config in [moderated.clone(), unmoderated.clone()] {
-                assert_eq!(
-                    config.config_valid_for_platform_version(latest).version(),
-                    2
-                );
+                assert_eq!(config.config_valid_for_platform_version(v15).version(), 2);
             }
             assert_eq!(
-                DataContractConfig::default_for_version(latest)
+                DataContractConfig::default_for_version(v15)
                     .expect("default config")
                     .version(),
                 2

@@ -532,7 +532,9 @@ mod replacement_tests {
             // From protocol version 16 the profile holds the post-quantum Platform address
             // of DashPay v4, 33 bytes where v3's address is 21, after the presence byte of
             // the 21-byte property it leaves out: 13 bytes more to write (+5_980).
-            1507700,
+            // DashPay v4's privateContactRequestV2 type, in the contract this path reads,
+            // makes its billed reads larger (+2_360).
+            1510060,
         )
         .await;
     }
@@ -1682,6 +1684,7 @@ mod replacement_tests {
         let check_tx_result = state_transition_to_execution_event_for_check_tx(
             &platform_ref,
             &replayed_state_transition,
+            Default::default(),
             CheckTxLevel::FirstTimeCheck,
             &platform.check_tx_proof_verifier,
             platform_version,

@@ -735,6 +735,7 @@ mod creation_tests {
                     fee_refunds: FeeRefunds::default(),
                     removed_bytes_from_system: 0,
                     lifetime_storage_fees: Default::default(),
+                    archive_fee: 43_544_250,
                 },
                 address_balance_changes: std::collections::BTreeMap::new()
             }

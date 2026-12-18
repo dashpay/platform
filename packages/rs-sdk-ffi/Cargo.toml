@@ -16,6 +16,8 @@ secp256k1 = { workspace = true }
 dash-sdk = { path = "../rs-sdk", features = [
     "dpns-contract",
     "dashpay-contract",
+    # the sender recovery path (`platform::identity_keys::sender_recovery_path`)
+    "core_key_wallet",
 ] }
 drive-proof-verifier = { path = "../rs-drive-proof-verifier" }
 dash-context-provider = { path = "../rs-context-provider" }
@@ -31,6 +33,7 @@ rs-sdk-trusted-context-provider = { path = "../rs-sdk-trusted-context-provider",
     "moderation-charters-contract",
     "decision-proposals-contract",
     "token-market-contract",
+    "key-exchange-contract",
 ] }
 simple-signer = { path = "../simple-signer" }
 async-trait = { version = "0.1.83" }

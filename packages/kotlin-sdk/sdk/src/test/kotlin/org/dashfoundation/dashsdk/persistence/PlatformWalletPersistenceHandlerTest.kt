@@ -241,13 +241,15 @@ class PlatformWalletPersistenceHandlerTest {
         assertEquals(0L, noOpBridge.persistenceCapabilitiesBits())
 
         assertEquals(1, handler.persistenceCapabilitiesVersion())
-        // The private contact request scan state is bit 15 (0x8000), the
-        // asset-lock shielded recipients bit 14 (0x4000), the asset-lock
-        // operation ids bit 13 (0x2000) and chain truncation bit 18 (0x40000).
-        assertEquals(0x4ebbfL, handler.persistenceCapabilitiesBits())
+        // The private contact request scan state is bit 15 (0x8000); the
+        // asset-lock sidecars are bits 13, 14 and 18 (0x2000, 0x4000, 0x40000)
+        // and chain truncation is bit 19 (0x80000).
+        assertEquals(0xcebbfL, handler.persistenceCapabilitiesBits())
         // Android has no pending-contact-crypto callback, so it must not
         // attest that semantic contract.
         assertEquals(0L, handler.persistenceCapabilitiesBits() and 0x40L)
+        // Bit 16 (OUTPOINT_LOCKS) is not declared.
+        assertEquals(0L, handler.persistenceCapabilitiesBits() and 0x10000L)
 
         val diagnostic = PlatformWalletPersistenceCapabilities(
             handler.persistenceCapabilitiesVersion(),
@@ -261,9 +263,9 @@ class PlatformWalletPersistenceHandlerTest {
         assertTrue(
             diagnostic.contains(PlatformWalletPersistenceCapabilities.PRIVATE_CONTACT_REQUEST_SCAN_STATE),
         )
-        assertTrue(
-            diagnostic.contains(PlatformWalletPersistenceCapabilities.ASSET_LOCK_SHIELDED_RECIPIENTS),
-        )
+        assertTrue(diagnostic.contains(PlatformWalletPersistenceCapabilities.ASSET_LOCK_OPERATION_IDS))
+        assertTrue(diagnostic.contains(PlatformWalletPersistenceCapabilities.ASSET_LOCK_SHIELDED_RECIPIENTS))
+        assertTrue(diagnostic.contains(PlatformWalletPersistenceCapabilities.ASSET_LOCK_IDENTITY_RECIPIENTS))
         assertTrue(diagnostic.contains(PlatformWalletPersistenceCapabilities.CORE_CHAIN_TRUNCATION))
         assertEquals(
             NativePersistenceBridge.CAPABILITY_CORE_CHAIN_TRUNCATION,
@@ -1139,6 +1141,21 @@ class PlatformWalletPersistenceHandlerTest {
         assertTrue(core.contentEquals(profile.corePaymentAddress!!))
         assertNull(profile.platformPaymentAddress)
         assertTrue(shielded.contentEquals(profile.shieldedAddress!!))
+    }
+
+    @Test
+    fun shouldReplaceTheOwnPlatformAddressWithAPostQuantumOneAtItsLength() = runTest {
+        handler.onPersistWalletMetadata(walletId, testnet, groupId, 0)
+        val identityId = ByteArray(32) { 16 }
+        val older = byteArrayOf(0x00) + ByteArray(20) { 2 }
+        val postQuantum = byteArrayOf(0x03) + ByteArray(32) { 4 }
+        persistOwnProfile(identityId, null, older, null)
+
+        persistOwnProfile(identityId, null, postQuantum, null)
+
+        val profile = db.dashpayDao().getProfile(testnet, identityId)!!
+        assertEquals(33, profile.platformPaymentAddress!!.size)
+        assertTrue(postQuantum.contentEquals(profile.platformPaymentAddress!!))
     }
 
     @Test
@@ -7761,6 +7778,27 @@ class PlatformWalletPersistenceHandlerTest {
         assertNull(restored.corePaymentAddress)
         assertTrue(platform.contentEquals(restored.platformPaymentAddress!!))
         assertTrue(shielded.contentEquals(restored.shieldedAddress!!))
+    }
+
+    @Test
+    fun shouldPersistAndRestoreAContactsPostQuantumPlatformAddressAtItsLength() = runTest {
+        // From protocol version 16 a profile publishes a post-quantum
+        // Platform address: type byte 2 or 3 and a 32-byte hash, 33 bytes.
+        handler.onPersistWalletMetadata(walletId, testnet, groupId, 0)
+        handler.onPersistAccountRegistration(
+            walletId, 0, 0, 0, 0, 0, ByteArray(0), ByteArray(0), ByteArray(78) { 30 },
+        )
+        val ownerId = ByteArray(32) { 36 }
+        val contactId = ByteArray(32) { 37 }
+        val platform = byteArrayOf(0x02) + ByteArray(32) { 9 }
+        seedIdentity(ownerId)
+        persistContactProfile(ownerId, contactId, platformPaymentAddress = platform)
+
+        val row = db.dashpayDao().getContactProfilesByOwner(ownerId).single()
+        assertTrue(platform.contentEquals(row.platformPaymentAddress!!))
+
+        val restored = handler.onLoadWalletList().single().identities.single().contactProfiles.single()
+        assertTrue(platform.contentEquals(restored.platformPaymentAddress!!))
     }
 
     @Test

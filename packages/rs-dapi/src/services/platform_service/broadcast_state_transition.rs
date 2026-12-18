@@ -9,8 +9,9 @@
 use crate::error::DapiError;
 use crate::services::PlatformServiceImpl;
 use crate::services::platform_service::TenderdashStatus;
-use crate::services::platform_service::error_mapping::decode_consensus_error;
-use crate::services::platform_service::error_mapping::map_tenderdash_message;
+use crate::services::platform_service::error_mapping::{
+    decode_abci_error_info, map_tenderdash_message, resource_exhausted_with_reset,
+};
 use crate::services::platform_service::shielded_proof_failure_budget::{
     INVALID_SHIELDED_PROOF_CODE, SourceKey, bundle_action_limit, orchard_action_count,
 };
@@ -21,12 +22,11 @@ use dapi_grpc::platform::v0::{
     BroadcastStateTransitionRequest, BroadcastStateTransitionResponse, GetStatusRequest,
     GetStatusResponse,
 };
-use dpp::state_transition::validate_state_transition_size;
+use dpp::state_transition;
 use dpp::version::{PLATFORM_VERSIONS, PlatformVersion};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 use tonic::Request;
-use tonic::metadata::MetadataValue;
 use tracing::{Instrument, debug, trace};
 
 impl PlatformServiceImpl {
@@ -341,6 +341,7 @@ const fn limits_are_uniform(versions: &[PlatformVersion]) -> bool {
         let first = &versions[0].system_limits;
         let other = &versions[index].system_limits;
         if other.max_state_transition_size != first.max_state_transition_size
+            || other.max_contract_state_transition_size != first.max_contract_state_transition_size
             || other.max_shielded_transition_actions != first.max_shielded_transition_actions
         {
             return false;
@@ -350,21 +351,24 @@ const fn limits_are_uniform(versions: &[PlatformVersion]) -> bool {
     true
 }
 
-/// The known protocol version with the largest `max_state_transition_size`.
+/// Fallback for unavailable status. Both limits must cover every earlier version.
 const MOST_PERMISSIVE_SIZE_VERSION: &PlatformVersion =
     &PLATFORM_VERSIONS[most_permissive_size_index(PLATFORM_VERSIONS)];
 
-/// The index in `versions` of the first version with the largest
-/// `max_state_transition_size`.
+const fn largest_limit(version: &PlatformVersion) -> u64 {
+    let limits = &version.system_limits;
+    if limits.max_contract_state_transition_size > limits.max_state_transition_size {
+        limits.max_contract_state_transition_size
+    } else {
+        limits.max_state_transition_size
+    }
+}
+
 const fn most_permissive_size_index(versions: &[PlatformVersion]) -> usize {
     let mut most_permissive = 0;
     let mut index = 1;
     while index < versions.len() {
-        if versions[index].system_limits.max_state_transition_size
-            > versions[most_permissive]
-                .system_limits
-                .max_state_transition_size
-        {
+        if largest_limit(&versions[index]) > largest_limit(&versions[most_permissive]) {
             most_permissive = index;
         }
         index += 1;
@@ -387,7 +391,7 @@ fn validate_state_transition_bytes_size(
     tx: &[u8],
     platform_version: &PlatformVersion,
 ) -> Result<(), DapiError> {
-    if let Err(e) = validate_state_transition_size(tx.len() as u64, platform_version) {
+    if let Err(e) = state_transition::validate_state_transition_bytes_size(tx, platform_version) {
         let max_size = e.max_size_bytes();
         debug!(actual = tx.len(), max_size, "State transition is too large");
         return Err(DapiError::InvalidArgument(format!(
@@ -402,14 +406,13 @@ fn validate_state_transition_bytes_size(
 /// `ratelimit-reset` header is the one Envoy's rate limiter sends, so the
 /// SDK stops sending to this node for that long and tries another one.
 fn proof_failure_budget_refusal(retry_after: Duration) -> DapiError {
-    let mut status = tonic::Status::resource_exhausted(
+    let seconds = retry_after
+        .as_secs()
+        .saturating_add(u64::from(retry_after.subsec_nanos() > 0));
+    resource_exhausted_with_reset(
         "too many rejected shielded state transitions from this address; retry later",
-    );
-    let seconds = retry_after.as_secs() + u64::from(retry_after.subsec_nanos() > 0);
-    status
-        .metadata_mut()
-        .insert("ratelimit-reset", MetadataValue::from(seconds));
-    DapiError::Status(status)
+        seconds,
+    )
 }
 
 /// Convert Tenderdash broadcast error details into a structured `DapiError`.
@@ -425,28 +428,47 @@ fn map_broadcast_error(code: u32, error_message: &str, info: Option<&str>) -> Da
         return mapped_error;
     }
 
-    let consensus_error = info.and_then(|x| decode_consensus_error(x.to_string()));
+    let abci_info = info.map(decode_abci_error_info).unwrap_or_default();
     let message = if error_message.is_empty() {
         None
     } else {
         Some(error_message.to_string())
     };
-    DapiError::TenderdashClientError(TenderdashStatus::new(
+    DapiError::TenderdashClientError(TenderdashStatus::with_item_index(
         i64::from(code),
         message,
-        consensus_error,
+        abci_info.consensus_error,
+        abci_info.item_index,
     ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::extract::State;
+    use axum::routing::post;
+    use axum::{Json, Router};
+    use dapi_grpc::platform::v0::platform_server::Platform;
+    use dpp::platform_value::{BinaryData, Identifier};
+    use dpp::serialization::PlatformSerializable;
+    use dpp::shielded::SerializedAction;
+    use dpp::state_transition::StateTransition;
+    use dpp::state_transition::shield_from_identity_transition::ShieldFromIdentityTransition;
+    use dpp::state_transition::shield_from_identity_transition::v0::ShieldFromIdentityTransitionV0;
+    use serde_json::{Value, json};
+    use std::collections::VecDeque;
+    use std::net::Ipv4Addr;
+    use std::sync::{Arc, Mutex};
+    use tokio::net::TcpListener;
+    use tokio::task::JoinHandle;
+    use tonic::metadata::MetadataValue;
 
     #[test]
     fn should_pick_the_version_with_the_largest_size_limit() {
         let with_limit = |limit| {
             let mut version = PlatformVersion::latest().clone();
             version.system_limits.max_state_transition_size = limit;
+            version.system_limits.max_contract_state_transition_size = limit;
             version
         };
 
@@ -466,11 +488,48 @@ mod tests {
         let mut version = PlatformVersion::latest().clone();
         version.system_limits.max_state_transition_size = 100;
 
-        assert!(validate_state_transition_bytes_size(&[1; 100], &version).is_ok());
+        assert!(validate_state_transition_bytes_size(&[2; 100], &version).is_ok());
         assert!(matches!(
-            validate_state_transition_bytes_size(&[1; 101], &version),
+            validate_state_transition_bytes_size(&[2; 101], &version),
             Err(DapiError::InvalidArgument(message)) if message.contains("maximum size of 100 bytes")
         ));
+    }
+
+    #[test]
+    fn should_check_the_contract_limit_at_the_active_version_or_fall_back_on_missing_status() {
+        let old = status_with_current_version(15);
+        let current = status_with_current_version(16);
+        for (status, admits) in [(Some(&old), false), (Some(&current), true), (None, true)] {
+            let version = active_platform_version(status).unwrap_or(MOST_PERMISSIVE_SIZE_VERSION);
+            for tag in [0, 1, 2] {
+                let tx = vec![tag; 100_000];
+                assert_eq!(
+                    validate_state_transition_bytes_size(&tx, version).is_ok(),
+                    admits && tag < 2
+                );
+            }
+        }
+        for version in PLATFORM_VERSIONS {
+            for tag in [0, 2] {
+                assert!(
+                    state_transition::state_transition_size_limit(&[tag], version)
+                        <= state_transition::state_transition_size_limit(
+                            &[tag],
+                            MOST_PERMISSIVE_SIZE_VERSION
+                        )
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn should_compare_contract_limits_even_when_general_limits_match() {
+        let first = PlatformVersion::latest().clone();
+        let mut second = first.clone();
+        second.system_limits.max_contract_state_transition_size += 1;
+        let versions = [first, second];
+        assert!(!limits_are_uniform(&versions));
+        assert_eq!(most_permissive_size_index(&versions), 1);
     }
 
     #[test]
@@ -560,5 +619,576 @@ mod tests {
                 .and_then(|value| value.to_str().ok()),
             Some("3")
         );
+    }
+
+    #[tokio::test]
+    async fn should_carry_the_item_index_of_a_check_tx_refusal_through_broadcast() {
+        use crate::clients::TenderdashClient;
+        use crate::services::platform_service::error_mapping::{
+            ABCI_RESPONSE_INFO_ITEM_INDEX_KEY, GRPC_METADATA_BATCH_ITEM_INDEX_KEY,
+        };
+        use axum::{Json, Router, routing::post};
+        use dpp::consensus::ConsensusError;
+        use dpp::platform_value::platform_value;
+        use dpp::serialization::PlatformSerializableWithPlatformVersion;
+        use serde::Deserialize;
+        use serde_json::{Value, json};
+        use std::sync::{Arc, Mutex};
+        use tokio::net::TcpListener;
+
+        let consensus_error = ConsensusError::DefaultError;
+        let consensus_error_bytes = consensus_error
+            .serialize_to_bytes_with_platform_version(PlatformVersion::latest())
+            .expect("serialize consensus error");
+
+        let info_with_index = {
+            let cbor = platform_value!({
+                "data": {
+                    "serializedError": consensus_error_bytes.clone(),
+                    ABCI_RESPONSE_INFO_ITEM_INDEX_KEY: 2u32,
+                }
+            })
+            .to_cbor_buffer()
+            .expect("encode cbor");
+            BASE64_STANDARD.encode(cbor)
+        };
+        let info_without_index = {
+            let cbor = platform_value!({
+                "data": {
+                    "serializedError": consensus_error_bytes.clone(),
+                }
+            })
+            .to_cbor_buffer()
+            .expect("encode cbor");
+            BASE64_STANDARD.encode(cbor)
+        };
+
+        let reply: Arc<Mutex<Value>> = Arc::new(Mutex::new(json!({})));
+        let reply_ref = Arc::clone(&reply);
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind test tenderdash");
+        let addr = listener.local_addr().expect("local addr");
+        let router = Router::new().route(
+            "/",
+            post(move |Json(call): Json<Value>| {
+                let reply_ref = Arc::clone(&reply_ref);
+                async move {
+                    let mut body = reply_ref.lock().unwrap().clone();
+                    body["id"] = call["id"].clone();
+                    Json(body)
+                }
+            }),
+        );
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router).await.expect("serve");
+        });
+
+        let mut service = PlatformServiceImpl::without_backends();
+        service.tenderdash_client = Arc::new(TenderdashClient::with_test_base_url(format!(
+            "http://{addr}"
+        )));
+
+        #[derive(Deserialize)]
+        struct DriveErrorDataBin {
+            code: i64,
+            item_index: Option<u32>,
+        }
+
+        // 1. Immediate CheckTx refusal carrying `itemIndex`: propagates
+        // `item_index` in gRPC metadata and `drive-error-data-bin` while
+        // preserving the exact serialized `ConsensusError` bytes untouched.
+        *reply.lock().unwrap() = json!({
+            "jsonrpc": "2.0",
+            "result": {
+                "code": 10001,
+                "data": "item refused at check_tx",
+                "info": info_with_index,
+                "hash": "00"
+            }
+        });
+        let err = service
+            .broadcast_state_transition_impl(Request::new(BroadcastStateTransitionRequest {
+                state_transition: vec![2u8; 32],
+            }))
+            .await
+            .expect_err("expected immediate CheckTx refusal");
+        let status = err.to_status();
+        assert_eq!(status.code(), tonic::Code::InvalidArgument);
+        assert_eq!(
+            status
+                .metadata()
+                .get(GRPC_METADATA_BATCH_ITEM_INDEX_KEY)
+                .and_then(|v| v.to_str().ok()),
+            Some("2")
+        );
+        assert_eq!(
+            status
+                .metadata()
+                .get_bin("dash-serialized-consensus-error-bin")
+                .expect("consensus error metadata")
+                .to_bytes()
+                .expect("consensus error bytes")
+                .as_ref(),
+            consensus_error_bytes.as_slice()
+        );
+        let drive_error_bytes = status
+            .metadata()
+            .get_bin("drive-error-data-bin")
+            .expect("drive error data metadata")
+            .to_bytes()
+            .expect("drive error bytes");
+        let parsed: DriveErrorDataBin =
+            ciborium::de::from_reader(drive_error_bytes.as_ref()).expect("parse cbor");
+        assert_eq!(parsed.code, 10001);
+        assert_eq!(parsed.item_index, Some(2));
+
+        // 2. Batch-level CheckTx refusal (without `itemIndex`): no
+        // `dash-batch-item-index` header, consensus error bytes still intact.
+        *reply.lock().unwrap() = json!({
+            "jsonrpc": "2.0",
+            "result": {
+                "code": 10001,
+                "data": "batch refused at check_tx",
+                "info": info_without_index,
+                "hash": "00"
+            }
+        });
+        let err = service
+            .broadcast_state_transition_impl(Request::new(BroadcastStateTransitionRequest {
+                state_transition: vec![2u8; 32],
+            }))
+            .await
+            .expect_err("expected batch-level CheckTx refusal");
+        let status = err.to_status();
+        assert!(
+            status
+                .metadata()
+                .get(GRPC_METADATA_BATCH_ITEM_INDEX_KEY)
+                .is_none()
+        );
+        assert_eq!(
+            status
+                .metadata()
+                .get_bin("dash-serialized-consensus-error-bin")
+                .expect("consensus error metadata")
+                .to_bytes()
+                .expect("consensus error bytes")
+                .as_ref(),
+            consensus_error_bytes.as_slice()
+        );
+
+        // 3. `WitnessesForbidden` (-32008) RPC error preserves its distinct
+        // code and reason without injecting item_index or consensus error bytes.
+        *reply.lock().unwrap() = json!({
+            "jsonrpc": "2.0",
+            "error": {
+                "code": -32008,
+                "message": "WitnessesForbidden",
+                "data": "witnesses are forbidden while block.max_witness_bytes is 0"
+            }
+        });
+        let err = service
+            .broadcast_state_transition_impl(Request::new(BroadcastStateTransitionRequest {
+                state_transition: vec![2u8; 32],
+            }))
+            .await
+            .expect_err("expected WitnessesForbidden refusal");
+        let status = err.to_status();
+        assert_eq!(
+            status.metadata().get("code").and_then(|v| v.to_str().ok()),
+            Some("-32008")
+        );
+        assert_eq!(status.message(), "WitnessesForbidden");
+        assert!(
+            status
+                .metadata()
+                .get(GRPC_METADATA_BATCH_ITEM_INDEX_KEY)
+                .is_none()
+        );
+        assert!(
+            status
+                .metadata()
+                .get_bin("dash-serialized-consensus-error-bin")
+                .is_none()
+        );
+
+        server.abort();
+    }
+
+    struct StubTenderdashState {
+        methods_seen: Mutex<Vec<String>>,
+        replies: Mutex<VecDeque<Value>>,
+    }
+
+    struct StubTenderdash {
+        url: String,
+        state: Arc<StubTenderdashState>,
+        server: JoinHandle<()>,
+    }
+
+    impl Drop for StubTenderdash {
+        fn drop(&mut self) {
+            self.server.abort();
+        }
+    }
+
+    impl StubTenderdash {
+        async fn start(replies: Vec<Value>) -> Self {
+            let state = Arc::new(StubTenderdashState {
+                methods_seen: Mutex::new(Vec::new()),
+                replies: Mutex::new(replies.into()),
+            });
+            let app =
+                Router::new()
+                    .route(
+                        "/",
+                        post(
+                            |State(state): State<Arc<StubTenderdashState>>,
+                             Json(body): Json<Value>| async move {
+                                let id = body.get("id").cloned().unwrap_or(json!("1"));
+                                let method = body
+                                    .get("method")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .to_string();
+                                // Answer the status/net_info calls active_version() makes before an
+                                // uncached broadcast without consuming scripted replies.
+                                if matches!(method.as_str(), "status" | "net_info") {
+                                    return Json(json!({
+                                        "jsonrpc": "2.0",
+                                        "id": id,
+                                        "error": {
+                                            "code": -32601,
+                                            "message": "status unavailable in test"
+                                        }
+                                    }));
+                                }
+                                state
+                                    .methods_seen
+                                    .lock()
+                                    .expect("methods lock")
+                                    .push(method);
+                                let mut reply = state
+                                    .replies
+                                    .lock()
+                                    .expect("replies lock")
+                                    .pop_front()
+                                    .expect("scripted Tenderdash reply");
+                                reply["id"] = id;
+                                Json(reply)
+                            },
+                        ),
+                    )
+                    .with_state(Arc::clone(&state));
+            let listener = TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind stub Tenderdash listener");
+            let addr = listener.local_addr().expect("stub Tenderdash local addr");
+            let server = tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+            Self {
+                url: format!("http://{addr}"),
+                state,
+                server,
+            }
+        }
+
+        fn methods_seen(&self) -> Vec<String> {
+            self.state
+                .methods_seen
+                .lock()
+                .expect("methods lock")
+                .clone()
+        }
+    }
+
+    fn action_bearing_shield_from_identity_bytes() -> Vec<u8> {
+        let action = SerializedAction {
+            nullifier: [1; 32],
+            rk: [2; 32],
+            cmx: [3; 32],
+            encrypted_note: vec![4; 16],
+            cv_net: [5; 32],
+            spend_auth_sig: [6; 64],
+        };
+        let transition = StateTransition::ShieldFromIdentity(ShieldFromIdentityTransition::V0(
+            ShieldFromIdentityTransitionV0 {
+                identity_id: Identifier::from([7; 32]),
+                amount: 1_000,
+                actions: vec![action.clone(), action],
+                anchor: [8; 32],
+                proof: vec![9; 64],
+                binding_signature: [10; 64],
+                nonce: 1,
+                user_fee_increase: 0,
+                signature_public_key_id: 1,
+                signature: BinaryData::new(vec![11; 65]),
+            },
+        ));
+        let bytes = transition
+            .serialize_to_bytes()
+            .expect("serialize ShieldFromIdentity transition");
+        assert_eq!(orchard_action_count(&bytes, bundle_action_limit(None)), 2);
+        bytes
+    }
+
+    fn broadcast_request_from_source(
+        tx: Vec<u8>,
+        forwarded_ip: &str,
+    ) -> Request<BroadcastStateTransitionRequest> {
+        let mut request = Request::new(BroadcastStateTransitionRequest {
+            state_transition: tx,
+        });
+        request.metadata_mut().insert(
+            "x-forwarded-for",
+            MetadataValue::try_from(forwarded_ip).expect("valid x-forwarded-for"),
+        );
+        request
+    }
+
+    #[tokio::test]
+    async fn should_refund_the_proof_failure_budget_for_admission_refusals() {
+        let replies = vec![
+            json!({
+                "jsonrpc": "2.0",
+                "error": {
+                    "code": -32010,
+                    "message": "Tx from the same sender already exists in mempool",
+                    "data": "tx from the same sender already exists in mempool: sender \"id:1\", pending tx DEADBEEF"
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "error": {
+                    "code": -32002,
+                    "message": "Mempool is full",
+                    "data": "mempool is full: number of txs 100 (max: 100), total txs bytes 5000 (max: 5000)"
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "error": {
+                    "code": -32603,
+                    "message": "Internal error",
+                    "data": "rpc error: code = ResourceExhausted desc = check tx admission for this identity nonce is cooling down; retry_after_secs=42"
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "error": {
+                    "code": -32603,
+                    "message": "Internal error",
+                    "data": "rpc error: code = ResourceExhausted desc = check tx verification capacity is temporarily unavailable"
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "result": {
+                    "code": INVALID_SHIELDED_PROOF_CODE,
+                    "data": "invalid shielded proof",
+                    "info": ""
+                }
+            }),
+        ];
+
+        let stub = StubTenderdash::start(replies).await;
+        let service = PlatformServiceImpl::with_test_tenderdash(&stub.url);
+        let tx = action_bearing_shield_from_identity_bytes();
+        let source = SourceKey::V4(Ipv4Addr::new(203, 0, 113, 10));
+
+        for _ in 0..4 {
+            let _ = service
+                .broadcast_state_transition_impl(broadcast_request_from_source(
+                    tx.clone(),
+                    "203.0.113.10",
+                ))
+                .await
+                .expect_err("admission refusal returns error");
+            assert_eq!(
+                service.shielded_proof_failure_budget.source_debt(source),
+                Duration::ZERO,
+                "admission refusals must refund the proof failure budget"
+            );
+        }
+
+        let _ = service
+            .broadcast_state_transition_impl(broadcast_request_from_source(tx, "203.0.113.10"))
+            .await
+            .expect_err("40902 returns error");
+        assert!(
+            service.shielded_proof_failure_budget.source_debt(source) > Duration::ZERO,
+            "40902 invalid shielded proof must still charge the proof failure budget"
+        );
+    }
+
+    #[tokio::test]
+    async fn should_answer_admission_refusals_through_the_real_rpc_parser() {
+        let tx = action_bearing_shield_from_identity_bytes();
+
+        // 1. Direct broadcast_tx_sync JSON-RPC error objects, including verifying
+        //    that -32010 never triggers unconfirmed_tx, tx, or check_tx.
+        let direct_cases = [
+            (
+                json!({
+                    "jsonrpc": "2.0",
+                    "error": {
+                        "code": -32010,
+                        "message": "Tx from the same sender already exists in mempool",
+                        "data": "tx from the same sender already exists in mempool: sender \"id:1\", pending tx DEADBEEF"
+                    }
+                }),
+                tonic::Code::FailedPrecondition,
+                None,
+                "already pending on this node",
+            ),
+            (
+                json!({
+                    "jsonrpc": "2.0",
+                    "error": {
+                        "code": -32002,
+                        "message": "Mempool is full",
+                        "data": "mempool is full: number of txs 100 (max: 100), total txs bytes 5000 (max: 5000)"
+                    }
+                }),
+                tonic::Code::ResourceExhausted,
+                Some("5"),
+                "mempool is full",
+            ),
+            (
+                json!({
+                    "jsonrpc": "2.0",
+                    "error": {
+                        "code": -32603,
+                        "message": "Internal error",
+                        "data": "rpc error: code = ResourceExhausted desc = check tx admission for this identity nonce is cooling down; retry_after_secs=42"
+                    }
+                }),
+                tonic::Code::FailedPrecondition,
+                None,
+                "retry after 42 seconds",
+            ),
+            (
+                json!({
+                    "jsonrpc": "2.0",
+                    "error": {
+                        "code": -32603,
+                        "message": "Internal error",
+                        "data": "rpc error: code = ResourceExhausted desc = check tx verification capacity is temporarily unavailable"
+                    }
+                }),
+                tonic::Code::ResourceExhausted,
+                Some("1"),
+                "temporarily unavailable; retry",
+            ),
+        ];
+
+        for (reply, expected_code, expected_reset, expected_substr) in direct_cases {
+            let stub = StubTenderdash::start(vec![reply]).await;
+            let service = PlatformServiceImpl::with_test_tenderdash(&stub.url);
+            let status = service
+                .broadcast_state_transition(Request::new(BroadcastStateTransitionRequest {
+                    state_transition: tx.clone(),
+                }))
+                .await
+                .expect_err("broadcast_state_transition must return mapped status");
+
+            assert_eq!(status.code(), expected_code);
+            assert!(
+                status.message().contains(expected_substr),
+                "expected {:?} in {:?}",
+                expected_substr,
+                status.message()
+            );
+            assert_eq!(
+                status
+                    .metadata()
+                    .get("ratelimit-reset")
+                    .and_then(|value| value.to_str().ok()),
+                expected_reset
+            );
+            assert!(status.metadata().get("code").is_none());
+            assert_eq!(stub.methods_seen(), vec!["broadcast_tx_sync"]);
+        }
+
+        // 2. Synthetic duplicate fallback path: broadcast_tx_sync returns an Ok
+        //    result that maps to AlreadyExists, unconfirmed_tx misses, tx returns
+        //    a synthetic empty result, and check_tx answers Drive busy or cooldown.
+        let fallback_cases = [
+            (
+                "rpc error: code = ResourceExhausted desc = check tx verification capacity is temporarily unavailable",
+                tonic::Code::ResourceExhausted,
+                Some("1"),
+                "temporarily unavailable; retry",
+            ),
+            (
+                "rpc error: code = ResourceExhausted desc = check tx admission for this identity nonce is cooling down; retry_after_secs=19",
+                tonic::Code::FailedPrecondition,
+                None,
+                "retry after 19 seconds",
+            ),
+        ];
+
+        for (check_tx_data, expected_code, expected_reset, expected_substr) in fallback_cases {
+            let stub = StubTenderdash::start(vec![
+                json!({
+                    "jsonrpc": "2.0",
+                    "result": {
+                        "code": 1,
+                        "data": "tx already exists in cache",
+                        "info": ""
+                    }
+                }),
+                json!({
+                    "jsonrpc": "2.0",
+                    "error": {
+                        "code": -32603,
+                        "message": "Internal error",
+                        "data": "tx not found"
+                    }
+                }),
+                json!({
+                    "jsonrpc": "2.0",
+                    "result": {}
+                }),
+                json!({
+                    "jsonrpc": "2.0",
+                    "error": {
+                        "code": -32603,
+                        "message": "Internal error",
+                        "data": check_tx_data
+                    }
+                }),
+            ])
+            .await;
+            let service = PlatformServiceImpl::with_test_tenderdash(&stub.url);
+            let status = service
+                .broadcast_state_transition(Request::new(BroadcastStateTransitionRequest {
+                    state_transition: tx.clone(),
+                }))
+                .await
+                .expect_err("duplicate fallback check_tx refusal must return mapped status");
+
+            assert_eq!(status.code(), expected_code);
+            assert_ne!(status.code(), tonic::Code::Internal);
+            assert!(
+                status.message().contains(expected_substr),
+                "expected {:?} in {:?}",
+                expected_substr,
+                status.message()
+            );
+            assert_eq!(
+                status
+                    .metadata()
+                    .get("ratelimit-reset")
+                    .and_then(|value| value.to_str().ok()),
+                expected_reset
+            );
+            assert_eq!(
+                stub.methods_seen(),
+                vec!["broadcast_tx_sync", "unconfirmed_tx", "tx", "check_tx"]
+            );
+        }
     }
 }

@@ -133,7 +133,9 @@ mod tests {
     #[test]
     fn empty_actions_are_rejected() {
         let mut transition = make_transition(100);
-        let TokenClaimToPoolTransition::V0(v0) = &mut transition;
+        let TokenClaimToPoolTransition::V0(v0) = &mut transition else {
+            panic!("expected version 0")
+        };
         v0.actions.clear();
         let result = transition
             .validate_structure_v0(PlatformVersion::latest())
@@ -149,7 +151,9 @@ mod tests {
     #[test]
     fn empty_proof_is_rejected() {
         let mut transition = make_transition(100);
-        let TokenClaimToPoolTransition::V0(v0) = &mut transition;
+        let TokenClaimToPoolTransition::V0(v0) = &mut transition else {
+            panic!("expected version 0")
+        };
         v0.proof.clear();
         let result = transition
             .validate_structure_v0(PlatformVersion::latest())

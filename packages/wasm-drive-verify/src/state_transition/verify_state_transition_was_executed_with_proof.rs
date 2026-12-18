@@ -1,15 +1,18 @@
+use super::batch::snapshot;
+use crate::native;
 use crate::utils::getters::VecU8ToUint8Array;
-use crate::utils::proof::supported_grovedb_proof;
 use dpp::block::block_info::BlockInfo;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::DataContract;
 use dpp::identifier::Identifier;
-use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::state_transition::proof_result::{
+    StateTransitionProofGuarantee, StateTransitionProofResult,
+};
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
-use drive::drive::Drive;
 use drive::query::ContractLookupFn;
 use js_sys::{Object, Reflect, Uint8Array};
+use serde::Serialize;
 use serde_wasm_bindgen::{from_value, to_value};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -18,26 +21,50 @@ use wasm_bindgen::prelude::*;
 // Import the partial identity serialization function from the identity module
 use crate::identity::verify_identity_keys_by_identity_id::partial_identity_to_js;
 
+/// Computed state root and proof contents. No quorum signature is checked.
+/// Authenticate rootHash and the producer metadata independently before use.
 #[wasm_bindgen]
 pub struct VerifyStateTransitionWasExecutedWithProofResult {
     root_hash: Vec<u8>,
-    execution_proved: bool,
+    guarantee: StateTransitionProofGuarantee,
+    batch: bool,
     proof_result: JsValue,
     owner_balance: Option<u64>,
 }
 
 #[wasm_bindgen]
 impl VerifyStateTransitionWasExecutedWithProofResult {
-    #[wasm_bindgen(getter)]
+    /// The computed GroveDB root. This verifier does not authenticate a quorum signature.
+    #[wasm_bindgen(getter = rootHash)]
     pub fn root_hash(&self) -> Uint8Array {
         self.root_hash.to_uint8array()
     }
 
-    /// The credit balance of the transition's owner after it executed, when
+    /// Preserve the original snake_case property for existing callers.
+    #[wasm_bindgen(getter = root_hash)]
+    pub fn legacy_root_hash(&self) -> Uint8Array {
+        self.root_hash()
+    }
+
+    #[wasm_bindgen(getter, unchecked_return_type = "'ExecutionProved' | 'AffectedState'")]
+    pub fn guarantee(&self) -> String {
+        self.guarantee.to_string()
+    }
+
+    #[wasm_bindgen(getter = batchFinalState, unchecked_return_type = "VerifiedBatchFinalState | undefined")]
+    pub fn batch_final_state(&self) -> JsValue {
+        if self.batch {
+            self.proof_result.clone()
+        } else {
+            JsValue::UNDEFINED
+        }
+    }
+
+    /// The credit balance of the transition's owner at the proof height, when
     /// the proof carried it (from protocol version 14, for owned fee-paying
     /// transitions), as a decimal string; `undefined` otherwise. A snapshot at
     /// the proof's block.
-    #[wasm_bindgen(getter, js_name = ownerBalance)]
+    #[wasm_bindgen(getter, js_name = ownerBalance, unchecked_return_type = "string | undefined")]
     pub fn owner_balance(&self) -> JsValue {
         match self.owner_balance {
             Some(owner_balance) => JsValue::from_str(&owner_balance.to_string()),
@@ -53,7 +80,7 @@ impl VerifyStateTransitionWasExecutedWithProofResult {
     /// token operations) — NOT evidence that the transition executed.
     #[wasm_bindgen(getter)]
     pub fn execution_proved(&self) -> bool {
-        self.execution_proved
+        self.guarantee == StateTransitionProofGuarantee::ExecutionProved
     }
 
     #[wasm_bindgen(getter)]
@@ -62,6 +89,8 @@ impl VerifyStateTransitionWasExecutedWithProofResult {
     }
 }
 
+/// Computes a root from a state proof, including generation 2 merged batches.
+/// Verify the quorum signature separately. A batch authenticates affected state only.
 #[wasm_bindgen(js_name = "verifyStateTransitionWasExecutedWithProof")]
 pub fn verify_state_transition_was_executed_with_proof(
     state_transition_js: &JsValue,
@@ -95,16 +124,16 @@ pub fn verify_state_transition_was_executed_with_proof(
     let platform_version = PlatformVersion::get(platform_version_number)
         .map_err(|e| JsValue::from_str(&format!("Invalid platform version: {:?}", e)))?;
 
-    let (root_hash, outcome) = Drive::verify_state_transition_was_executed_with_proof(
+    let (root_hash, outcome) = native::verify_state_transition_was_executed_with_proof(
         &state_transition,
         &block_info,
-        supported_grovedb_proof(&proof_vec)?,
-        &contract_lookup_fn,
+        &proof_vec,
+        contract_lookup_fn.as_ref(),
         platform_version,
     )
     .map_err(|e| JsValue::from_str(&format!("Verification failed: {:?}", e)))?;
 
-    let execution_proved = outcome.is_execution_proved();
+    let guarantee = outcome.guarantee();
     let owner_balance = outcome.owner_balance();
 
     // Convert proof result to JS value
@@ -112,13 +141,17 @@ pub fn verify_state_transition_was_executed_with_proof(
 
     Ok(VerifyStateTransitionWasExecutedWithProofResult {
         root_hash: root_hash.to_vec(),
-        execution_proved,
+        guarantee,
+        batch: matches!(
+            outcome.result(),
+            StateTransitionProofResult::VerifiedBatchFinalState(_)
+        ),
         proof_result: proof_result_js,
         owner_balance,
     })
 }
 
-/// The root hash the proof of a contract create or update computes to, with no contract
+/// The root hash a contract create, update or merged batch computes to, with no contract
 /// built; `undefined` for a transition of any other kind.
 ///
 /// `verifyStateTransitionWasExecutedWithProof` builds the contract such a proof carries
@@ -214,6 +247,12 @@ fn convert_proof_result_to_js(
     let obj = Object::new();
 
     match proof_result {
+        StateTransitionProofResult::VerifiedBatchFinalState(state) => {
+            return snapshot(state)
+                .map_err(|e| JsValue::from_str(&e.to_string()))?
+                .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
+                .map_err(Into::into);
+        }
         StateTransitionProofResult::VerifiedDataContract(_contract) => {
             Reflect::set(
                 &obj,
@@ -308,5 +347,167 @@ mod tests {
         let error = bind_known_contract(alias, contract).expect_err("alias must be rejected");
 
         assert!(error.contains("does not match embedded contract ID"));
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod merged_tests {
+    use super::*;
+    use crate::native::verify_state_transition_proof_root_before_contract_build;
+    use dpp::data_contract::accessors::v1::DataContractV1Getters;
+    use dpp::data_contract::conversion::json::DataContractJsonConversionMethodsV0;
+    use dpp::state_transition::batch_transition::batched_transition::TokenTransition;
+    use dpp::state_transition::batch_transition::token_base_transition::v0::TokenBaseTransitionV0;
+    use dpp::state_transition::batch_transition::token_mint_transition::TokenMintTransitionV0;
+    use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
+    use drive::drive::RootTree;
+    use drive::grovedb::Element;
+    use drive::util::test_helpers::setup::setup_drive_with_initial_state_structure;
+
+    #[test]
+    fn should_compute_the_root_and_owner_balance_for_a_real_merged_batch_proof() {
+        let mut version = PlatformVersion::latest().clone();
+        version.system_limits.max_transitions_in_documents_batch = 2;
+        let drive = setup_drive_with_initial_state_structure(Some(&version));
+        let json = serde_json::from_str(include_str!(
+            "../../../rs-drive/tests/supporting_files/contract/tokens/token-example-contract.json"
+        ))
+        .unwrap();
+        let contract = Arc::new(DataContract::from_json(json, true, &version).unwrap());
+        let block = BlockInfo::default();
+        drive
+            .apply_contract(&contract, block, true, None, None, &version)
+            .unwrap();
+        let owner = Identifier::new([37; 32]);
+        drive
+            .grove
+            .insert(
+                &[&[RootTree::Balances as u8][..]][..],
+                owner.as_bytes(),
+                Element::new_sum_item(1234),
+                None,
+                None,
+                &version.drive.grove_version,
+            )
+            .unwrap()
+            .unwrap();
+        let transitions = [1u8, 2]
+            .into_iter()
+            .map(|nonce| {
+                TokenTransition::Mint(
+                    TokenMintTransitionV0 {
+                        base: TokenBaseTransitionV0 {
+                            identity_contract_nonce: nonce.into(),
+                            token_contract_position: 0,
+                            data_contract_id: contract.id(),
+                            token_id: contract.token_id(0).unwrap(),
+                            using_group_info: None,
+                        }
+                        .into(),
+                        issued_to_identity_id: Some(Identifier::new([nonce; 32])),
+                        amount: 1,
+                        public_note: None,
+                    }
+                    .into(),
+                )
+                .into()
+            })
+            .collect();
+        let st = StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
+            owner_id: owner,
+            transitions,
+            ..Default::default()
+        }));
+        let proof = drive
+            .prove_state_transition(&st, None, &version)
+            .unwrap()
+            .into_data()
+            .unwrap();
+        let expected = drive
+            .grove
+            .root_hash(None, &version.drive.grove_version)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            verify_state_transition_proof_root_before_contract_build(&st, &proof, &version)
+                .unwrap(),
+            Some(expected)
+        );
+        let (root, outcome) = native::verify_state_transition_was_executed_with_proof(
+            &st,
+            &block,
+            &proof,
+            &|id| Ok((*id == contract.id()).then(|| contract.clone())),
+            &version,
+        )
+        .unwrap();
+        assert_eq!(root, expected);
+        assert_eq!(outcome.owner_balance(), Some(1234));
+        assert_eq!(
+            outcome.guarantee(),
+            StateTransitionProofGuarantee::AffectedState
+        );
+        let StateTransitionProofResult::VerifiedBatchFinalState(state) = outcome.result() else {
+            panic!("expected merged proof")
+        };
+        let result = snapshot(state).unwrap();
+        assert_eq!(result["type"], "VerifiedBatchFinalState");
+        assert_eq!(result["items"][1]["itemIndex"], 1);
+        assert_eq!(result["items"][0]["kind"]["type"], "TokenMint");
+        let cell = &result["items"][0]["cells"][0];
+        assert_eq!(cell["state"]["type"], "absent");
+        assert_eq!(cell["key"]["type"], "TokenBalance");
+        assert!(cell["key"]["token_id"].is_string(), "{cell}");
+        assert_eq!(result["batchCells"], serde_json::json!([]));
+    }
+}
+
+#[cfg(all(test, target_arch = "wasm32"))]
+mod wasm_tests {
+    use super::*;
+    use dpp::state_transition::proof_result::{
+        BatchItemKind, BatchItemResult, CellState, StateCell, StateKey, StateValue,
+        VerifiedBatchFinalState,
+    };
+    use wasm_bindgen_test::wasm_bindgen_test;
+
+    #[wasm_bindgen_test]
+    fn should_deliver_a_kind_the_sdk_does_not_model_as_other() {
+        let proof = StateTransitionProofResult::VerifiedBatchFinalState(VerifiedBatchFinalState {
+            items: vec![BatchItemResult {
+                item_index: 0,
+                kind: BatchItemKind::Other(222),
+                cells: vec![StateCell {
+                    key: StateKey::Other {
+                        path: vec![vec![7]],
+                        key: vec![8],
+                    },
+                    state: CellState::Value(StateValue::Other {
+                        tag: 223,
+                        bytes: vec![9],
+                    }),
+                }],
+            }],
+            batch_cells: vec![StateCell {
+                key: StateKey::Other {
+                    path: vec![],
+                    key: vec![10],
+                },
+                state: CellState::Value(StateValue::Credits(u64::MAX)),
+            }],
+        });
+        let js = convert_proof_result_to_js(&proof).unwrap();
+        let result: serde_json::Value = from_value(js).unwrap();
+        let item = &result["items"][0];
+        assert_eq!(item["kind"]["type"], "other");
+        assert_eq!(item["kind"]["tag"], 222);
+        let cell = &item["cells"][0];
+        assert_eq!(cell["key"]["type"], "other");
+        assert_eq!(cell["key"]["path"][0][0], 7);
+        assert_eq!(cell["state"]["value"]["tag"], 223);
+        assert_eq!(
+            result["batchCells"][0]["state"]["value"]["value"],
+            u64::MAX.to_string()
+        );
     }
 }

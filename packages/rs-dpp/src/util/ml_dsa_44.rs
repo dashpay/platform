@@ -177,6 +177,31 @@ pub fn verify_data_signature(
         .map_err(|error| MlDsa44Error::from_library(error, MlDsa44Error::VerifyFailed))
 }
 
+/// Verifies that `signature` is a signature over `data` made by the owner of `public_key`
+/// under the context string `context` (FIPS 204, `ctx`). The checks run in the order
+/// [`verify_data_signature`] runs them; a context string longer than 255 bytes is not one, and
+/// verifying under it fails.
+#[inline(never)]
+pub fn verify_data_signature_with_context(
+    data: &[u8],
+    signature: &[u8],
+    public_key: &[u8],
+    context: &[u8],
+) -> Result<(), MlDsa44Error> {
+    // Both sizes are checked before the library reads the key, which expands its matrix.
+    if public_key.len() != PUBLIC_KEY_SIZE {
+        return Err(MlDsa44Error::InvalidPublicKeySize(public_key.len()));
+    }
+    if signature.len() != SIGNATURE_SIZE {
+        return Err(MlDsa44Error::InvalidSignatureSize(signature.len()));
+    }
+    let public_key = MlDsa44PublicKey::from_bytes(public_key)
+        .map_err(|error| MlDsa44Error::from_library(error, MlDsa44Error::VerifyFailed))?;
+    public_key
+        .verify(data, context, signature)
+        .map_err(|error| MlDsa44Error::from_library(error, MlDsa44Error::VerifyFailed))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

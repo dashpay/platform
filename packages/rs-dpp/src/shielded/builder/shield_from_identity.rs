@@ -1,16 +1,31 @@
 use crate::address_funds::OrchardAddress;
 use crate::identity::accessors::IdentityGettersV0;
+use crate::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use crate::identity::signer::Signer;
-use crate::identity::{Identity, IdentityPublicKey};
-use crate::prelude::{IdentityNonce, UserFeeIncrease};
+use crate::identity::{Identity, IdentityPublicKey, KeyID};
+use crate::prelude::{Identifier, IdentityNonce, UserFeeIncrease};
 use crate::shielded::shield_from_identity_extra_sighash_data;
 use crate::state_transition::shield_from_identity_transition::methods::ShieldFromIdentityTransitionMethodsV0;
+use crate::state_transition::shield_from_identity_transition::v0::{
+    shield_from_identity_signing_key, ShieldFromIdentityTransitionV0,
+};
 use crate::state_transition::shield_from_identity_transition::ShieldFromIdentityTransition;
-use crate::state_transition::StateTransition;
+use crate::state_transition::split_form::{
+    require_split_form, split_signed_part, RawStateTransition,
+};
+use crate::state_transition::{
+    GetDataContractSecurityLevelRequirementFn, StateTransition, StateTransitionSigningOptions,
+};
 use crate::ProtocolError;
 use platform_version::version::PlatformVersion;
 
-use super::{build_output_only_bundle, serialize_authorized_bundle, OrchardProver};
+use super::split_form::{
+    check_pool_amount, check_value_balance, prove_and_sign_bundles, single_bundle, UnprovenBundle,
+};
+use super::{
+    build_output_only_bundle, output_only_bundle_builder, serialize_authorized_bundle,
+    OrchardProver, SerializedBundle,
+};
 
 /// Build a `ShieldFromIdentity` transition: prove an outputs-only Orchard bundle
 /// paying `shield_amount` to `recipient`, then identity-sign it with a TRANSFER key.
@@ -69,6 +84,113 @@ pub async fn build_shield_from_identity_transition<
         platform_version,
     )
     .await
+}
+
+/// Builds the split form of a `ShieldFromIdentity`: the transaction and its witness. The
+/// parameters, the key choice and the outputs-only bundle are those of
+/// [`build_shield_from_identity_transition`]. The signed part declares the signing key id and
+/// the hash of the proof, so the key is chosen and the bundle proved first; the bundle then
+/// signs the split sighash of its slot, which binds the identity, the amount and the nonce,
+/// and the identity key signs the signed part. The split form must be available at
+/// `platform_version`; that is checked before proving.
+#[allow(clippy::too_many_arguments)]
+pub async fn build_split_shield_from_identity_transition<
+    S: Signer<IdentityPublicKey>,
+    P: OrchardProver,
+>(
+    identity: &Identity,
+    recipient: &OrchardAddress,
+    shield_amount: u64,
+    nonce: IdentityNonce,
+    signer: &S,
+    signing_transfer_key_to_use: Option<&IdentityPublicKey>,
+    user_fee_increase: UserFeeIncrease,
+    prover: &P,
+    memo: [u8; 36],
+    sender_ovk: Option<grovedb_commitment_tree::OutgoingViewingKey>,
+    platform_version: &PlatformVersion,
+) -> Result<RawStateTransition, ProtocolError> {
+    require_split_form(platform_version)?;
+    check_pool_amount("shield amount", shield_amount)?;
+    let identity_public_key =
+        shield_from_identity_signing_key(identity, signer, signing_transfer_key_to_use)?;
+    let identity_id = identity.id();
+    let signature_public_key_id = identity_public_key.id();
+    // The unproved bundle is not `Send`; it ends with this block, before the signer is
+    // awaited, so the future stays `Send`.
+    let (mut transition, _) = {
+        let builder = output_only_bundle_builder(recipient, shield_amount, memo, sender_ovk, 0)?;
+        let bundle = UnprovenBundle::build(builder, &[])?;
+        check_value_balance("shield from identity", &bundle, -(shield_amount as i64))?;
+        prove_and_sign_bundles(
+            vec![bundle],
+            prover,
+            |bundles| {
+                unsigned_shield_from_identity(
+                    identity_id,
+                    shield_amount,
+                    single_bundle(bundles)?,
+                    nonce,
+                    user_fee_increase,
+                    signature_public_key_id,
+                    platform_version,
+                )
+            },
+            |transition| split_signed_part(transition, platform_version),
+            platform_version,
+        )?
+    };
+    transition
+        .sign_external_split(
+            identity_public_key,
+            signer,
+            None::<GetDataContractSecurityLevelRequirementFn>,
+            StateTransitionSigningOptions::default(),
+            platform_version,
+        )
+        .await?;
+    RawStateTransition::split(
+        &transition,
+        Some(identity_public_key.key_type()),
+        platform_version,
+    )
+}
+
+/// The `ShieldFromIdentity` of `bundle`, declaring the signing key id and without a signature.
+fn unsigned_shield_from_identity(
+    identity_id: Identifier,
+    amount: u64,
+    bundle: SerializedBundle,
+    nonce: IdentityNonce,
+    user_fee_increase: UserFeeIncrease,
+    signature_public_key_id: KeyID,
+    platform_version: &PlatformVersion,
+) -> Result<StateTransition, ProtocolError> {
+    match platform_version
+        .dpp
+        .state_transition_serialization_versions
+        .shield_from_identity_state_transition
+        .default_current_version
+    {
+        0 => Ok(ShieldFromIdentityTransitionV0 {
+            identity_id,
+            amount,
+            actions: bundle.actions,
+            anchor: bundle.anchor,
+            proof: bundle.proof,
+            binding_signature: bundle.binding_signature,
+            nonce,
+            user_fee_increase,
+            signature_public_key_id,
+            signature: Default::default(),
+        }
+        .into()),
+        version => Err(ProtocolError::UnknownVersionMismatch {
+            method: "build_split_shield_from_identity_transition".to_string(),
+            known_versions: vec![0],
+            received: version,
+        }),
+    }
 }
 
 #[cfg(test)]

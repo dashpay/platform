@@ -27,6 +27,12 @@ internal class BlobReader(blob: ByteArray, private val what: String) {
         value
     }
 
+    /**
+     * A `u64` as its bit pattern: a value past [Long.MAX_VALUE] reads negative and round-trips
+     * unchanged ([Long.toULong] recovers it), as the SDK stores unsigned limits.
+     */
+    fun u64Bits(): Long = guard { buffer.long }
+
     /** A `u32` count, bounded by the bytes left so a corrupt count cannot allocate. */
     fun count(): Int {
         val count = u32()
