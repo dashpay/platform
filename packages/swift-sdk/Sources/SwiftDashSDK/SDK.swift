@@ -733,6 +733,13 @@ public enum SDKError: Error {
   /// The transition may have executed. Reconcile the original operation
   /// before submitting again; the associated diagnostic is not a safe retry verdict.
   case stateTransitionResultUnconfirmed(String)
+  /// The new identity was refused before anything was built, signed or sent:
+  /// Platform at the network's protocol version would refuse its keys (and
+  /// charge the asset lock or the input addresses for the refusal), or this
+  /// SDK cannot check them at that version. Nothing was paid: the asset lock
+  /// and the input addresses are untouched. Change the keys (or update the
+  /// SDK) and register again.
+  case identityCreateKeysRefused(String)
   /// Platform refused the state transition. Carries the rs-dpp consensus
   /// code and family, so a host can branch on the exact rule that refused it
   /// (`error.consensusError?.code == 10422` is a violated propertyConstraints
@@ -753,6 +760,9 @@ public enum SDKError: Error {
 
     if error.code == StateTransitionResultUnconfirmed {
       return .stateTransitionResultUnconfirmed(message)
+    }
+    if error.code == IdentityCreateKeysRefused {
+      return .identityCreateKeysRefused(message)
     }
 
     // Platform's verdict wins over the coarse code, which rs-sdk-ffi picks
@@ -790,7 +800,8 @@ public enum SDKError: Error {
 
   /// The error to throw under `message` when an FFI call that signs,
   /// broadcasts or waits for a state transition fails: an unconfirmed result
-  /// retains its submission status; `.consensusRejection` when `ffiError`
+  /// retains its submission status; a new identity's keys refused before
+  /// sending stay `.identityCreateKeysRefused`; `.consensusRejection` when `ffiError`
   /// carries Platform's definitive verdict, otherwise
   /// `fallback(message)`, the case the call site threw before the verdict
   /// crossed the FFI. Read `ffiError` before freeing it.
@@ -801,6 +812,9 @@ public enum SDKError: Error {
   ) -> SDKError {
     if let ffiError, ffiError.code == StateTransitionResultUnconfirmed {
       return .stateTransitionResultUnconfirmed(message)
+    }
+    if let ffiError, ffiError.code == IdentityCreateKeysRefused {
+      return .identityCreateKeysRefused(message)
     }
     if let ffiError, let consensus = PlatformConsensusError(ffi: ffiError) {
       return .consensusRejection(consensus, message)
@@ -834,6 +848,8 @@ extension SDKError: LocalizedError {
       return "Internal Error: \(message)"
     case .stateTransitionResultUnconfirmed(let message):
       return "Submission result is unconfirmed. Check history and reconcile the original operation before submitting again. \(message)"
+    case .identityCreateKeysRefused(let message):
+      return "Identity keys refused before sending (nothing was paid): \(message)"
     case .consensusRejection(_, let message):
       return "Rejected by Platform: \(message)"
     case .unknown(let message):

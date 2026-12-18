@@ -1,5 +1,5 @@
 use super::slots::SlotDeclaration;
-use super::wire::ENVELOPE_MARKER;
+use super::wire::{ENVELOPE_MARKER, WITNESS_HASH_LEN};
 use crate::state_transition::StateTransition;
 use crate::util::hash::hash_single;
 
@@ -45,10 +45,20 @@ pub enum SplitStateTransition {
 #[derive(Debug)]
 pub struct SplitStateTransitionV0 {
     /// Joined transition. With a pruned witness proofs and variable-length signatures are
-    /// empty, and fixed-size signatures are zeroed.
+    /// empty, and fixed-size signatures are zeroed. P2PQSH signer positions are
+    /// placeholders preserving each type's count. Only the slots retain P2SH check
+    /// bounds, so use signed_part for the exact bytes covered by the signatures.
     pub transition: StateTransition,
     pub slots: Vec<SlotDeclaration>,
     pub witness_present: bool,
     /// Exact bytes covered by signatures, including both envelope tag bytes.
     pub signed_part: Vec<u8>,
+}
+
+impl SplitStateTransitionV0 {
+    /// Wire length of the transaction, including the witness hash and excluding
+    /// the sidecar. Pruning leaves this length unchanged.
+    pub fn transaction_len(&self) -> usize {
+        self.signed_part.len() + WITNESS_HASH_LEN
+    }
 }

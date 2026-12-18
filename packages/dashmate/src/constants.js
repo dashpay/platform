@@ -14,6 +14,9 @@ export const NETWORKS = {
   NETWORK_MAINNET,
 };
 
+// Match Drive's desired protocol version for newly created chains.
+export const DEFAULT_INITIAL_PROTOCOL_VERSION = 16;
+
 export const PRESET_MAINNET = 'mainnet';
 export const PRESET_TESTNET = 'testnet';
 export const PRESET_LOCAL = 'local';

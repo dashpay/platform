@@ -94,13 +94,10 @@ impl BatchTransitionJudgedAssetActionTransformerV1 for BatchTransition {
             }
         };
         let base = transition.base();
-        // What every document transition pays and is refused for, as generation 0 charges it
-        if let Some(refusal) = Self::document_transition_preamble_v0(
-            transition,
-            owner_id,
-            execution_context,
-            platform_version,
-        )? {
+
+        if let Some(refusal) =
+            Self::document_transition_preamble_v0(transition, owner_id, platform_version)?
+        {
             return Ok(refusal);
         }
         let contract = &data_contract_fetch_info.contract;

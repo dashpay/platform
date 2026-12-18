@@ -181,6 +181,11 @@ final class ShieldedSpendAdmissionTests: XCTestCase {
                 out?.pointee.kind = kind
                 return result
             },
+            planWithdrawal: { h, w, _, _, _, _, _, out in
+                let result = r.enter("planWithdrawal", handle: h, walletId: w)
+                out?.pointee.kind = ShieldedSpendKind.withdrawal.rawValue
+                return result
+            },
             transfer: { h, w, _, _, _, _, _ in r.enter("transfer", handle: h, walletId: w) },
             transferWithPlan: { h, w, _, _, _, _, _, _ in
                 r.enter("transferWithPlan", handle: h, walletId: w)
@@ -264,6 +269,11 @@ final class ShieldedSpendAdmissionTests: XCTestCase {
                 let planned = try await m.shieldedPlanSpend(
                     walletId: wid, kind: .transfer, amount: .exact(1))
                 XCTAssertEqual(planned.kind, .transfer, "the plan must be converted from Rust's")
+            },
+            Spend(wrapper: "shieldedPlanWithdrawal", native: "planWithdrawal") { m in
+                let planned = try await m.shieldedPlanWithdrawal(
+                    walletId: wid, toCoreAddress: "destination", amount: .sweepAll, coreFeePerByte: 1)
+                XCTAssertEqual(planned.kind, .withdrawal)
             },
             Spend(wrapper: "shieldedTransfer(plan:)", native: "transferWithPlan") { m in
                 try await m.shieldedTransfer(

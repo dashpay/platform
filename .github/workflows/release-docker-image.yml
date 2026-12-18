@@ -46,6 +46,14 @@ jobs:
     name: Build ${{ matrix.platform }} image
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
+    # Docker Hub sign-in uses an OIDC connection, so no Docker credential is
+    # stored. Docker Hub issues a token only to a job whose identity is
+    # `repo:dashpay/platform:environment:release`. That match is case-sensitive
+    # and GitHub sends the name as it is spelled here, so keep it `release`.
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
     strategy:
       matrix:
         include:
@@ -59,6 +67,16 @@ jobs:
         with:
           fetch-depth: 0
 
+      # Without the ID the build would run to its end and fail at the push.
+      - name: Check the Docker Hub connection is configured
+        env:
+          CONNECTION_ID: ${{ vars.DOCKERHUB_OIDC_CONNECTIONID }}
+        run: |
+          if [ -z "$CONNECTION_ID" ]; then
+            echo "::error::DOCKERHUB_OIDC_CONNECTIONID is not set on the release environment"
+            exit 1
+          fi
+
       - name: Build and push by digest
         uses: ./.github/actions/docker
         id: docker_build
@@ -69,8 +87,11 @@ jobs:
           target: ${{ inputs.target }}
           platform: ${{ matrix.platform }}
           cargo_profile: ${{ inputs.cargo_profile }}
-          dockerhub_username: ${{ secrets.DOCKERHUB_USERNAME }}
-          dockerhub_token: ${{ secrets.DOCKERHUB_TOKEN }}
+          dockerhub_organization: ${{ inputs.image_org }}
+          dockerhub_oidc_connection_id: ${{ vars.DOCKERHUB_OIDC_CONNECTIONID }}
+          # The sign-in comes first and the push last, so the token lives as
+          # long as the job may (timeout-minutes above).
+          dockerhub_oidc_expire_in: 10800
           cache_region: ${{ vars.CACHE_REGION }}
           cache_bucket: ${{ vars.CACHE_S3_BUCKET }}
           cache_endpoint: ${{ vars.CACHE_S3_ENDPOINT }}
@@ -111,6 +132,11 @@ jobs:
     name: Publish image tags
     needs: build-image
     runs-on: ubuntu-24.04
+    # Same Docker Hub sign-in as the build job above.
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -183,10 +209,11 @@ jobs:
             latest=${{ github.event_name == 'release' }}
 
       - name: Login to Docker Hub
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          username: ${{ inputs.image_org }}
+        env:
+          DOCKERHUB_OIDC_CONNECTIONID: ${{ vars.DOCKERHUB_OIDC_CONNECTIONID }}
 
       - name: Publish and verify the merged image index
         id: merge

@@ -4,7 +4,7 @@ import semver from 'semver';
 import { STOCK_PRERELEASE_IDS } from '../../../../src/config/stockImages.js';
 import Config from '../../../../src/config/Config.js';
 import HomeDir from '../../../../src/config/HomeDir.js';
-import { PACKAGE_ROOT_DIR } from '../../../../src/constants.js';
+import { NETWORK_LOCAL, PACKAGE_ROOT_DIR } from '../../../../src/constants.js';
 import getConfigFormatVersion from '../../../../src/config/configFile/getConfigFormatVersion.js';
 import createDIContainer from '../../../../src/createDIContainer.js';
 import getConfigFileDataV0250 from '../../../../src/test/fixtures/getConfigFileDataV0250.js';
@@ -52,6 +52,10 @@ describe('migrateConfigFileFactory', () => {
         expect(whitelist, 'the default whitelist changed; update this fixture').to.include(method);
         whitelist.splice(whitelist.indexOf(method), 1);
       };
+
+      if (semver.lt(release, '5.2.0-dev.4') && options.network === NETWORK_LOCAL) {
+        delete options.platform.drive.tenderdash.initialProtocolVersion;
+      }
 
       if (semver.lt(release, '5.2.0-dev.2')) {
         options.platform.drive.tenderdash.mempool.maxTxsBytes = 1073741824;
@@ -325,6 +329,16 @@ describe('migrateConfigFileFactory', () => {
         expect(() => new Config(name, options), `migrated ${written} does not load`).to.not.throw();
       }
     }
+  });
+
+  it('should pin the initial protocol version on a local config written before 5.2.0-dev.4', () => {
+    const release = '5.2.0-dev.3';
+    const configFileData = getConfigFileDataWrittenBy(release, null);
+    expect(configFileData.configs.local.platform.drive.tenderdash)
+      .not.to.have.property('initialProtocolVersion');
+
+    const migrated = migrateConfigFile(configFileData, release, '5.2.0-dev.4');
+    expect(migrated.configs.local.platform.drive.tenderdash.initialProtocolVersion).to.equal(16);
   });
 
   it('should lower the mempool byte budget an earlier release wrote to the one this release ships', async () => {

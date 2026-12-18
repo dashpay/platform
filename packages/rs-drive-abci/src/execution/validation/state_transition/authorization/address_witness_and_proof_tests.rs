@@ -11,7 +11,7 @@ use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
 };
 use crate::execution::validation::state_transition::authorization::{
-    AddressInputDeclaration, ExecutionInput, StateTransitionAuthorization,
+    AddressInputDeclaration, AddressWitnessAuthorization, ExecutionInput, StateTransitionAuthorization,
 };
 use crate::execution::validation::state_transition::identity_update::StateTransitionAdvancedStructureValidationForIdentityUpdateTransition;
 use crate::execution::validation::state_transition::processor::address_witnesses::{
@@ -25,7 +25,9 @@ use crate::execution::validation::state_transition::processor::v1::execute_state
 use crate::execution::validation::state_transition::processor::v1::tests::{
     platform, sender, state_at,
 };
-use crate::execution::validation::state_transition::state_transitions::test_helpers::create_dummy_serialized_action;
+use crate::execution::validation::state_transition::state_transitions::test_helpers::{
+    create_dummy_serialized_action, TestAddressSigner,
+};
 use crate::platform_types::platform::PlatformRef;
 use crate::rpc::core::MockCoreRPCLike;
 use crate::test::helpers::setup::TempPlatform;
@@ -40,6 +42,7 @@ use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV
 use dpp::identity::{KeyType, PartialIdentity, Purpose, SecurityLevel};
 use dpp::platform_value::{BinaryData, Bytes32, Identifier};
 use dpp::serialization::Signable;
+use dpp::shielded::SerializedAction;
 use dpp::state_transition::identity_create_from_addresses_transition::accessors::IdentityCreateFromAddressesTransitionAccessorsV0;
 use dpp::state_transition::identity_create_transition::accessors::IdentityCreateTransitionAccessorsV0;
 use dpp::state_transition::identity_update_transition::accessors::IdentityUpdateTransitionAccessorsV0;
@@ -54,15 +57,17 @@ use dpp::address_funds::AddressFundsFeeStrategyStep;
 use dpp::identity::signer::Signer;
 use dpp::state_transition::shield_transition::v0::ShieldTransitionV0;
 use dpp::state_transition::shield_transition::ShieldTransition;
+use dpp::state_transition::split_form::{DecodedStateTransition, RawStateTransition, SlotDeclaration, SplitStateTransition};
 use dpp::state_transition::{StateTransition, StateTransitionWitnessSigned};
 use dpp::version::{DefaultForPlatformVersion, PlatformVersion};
 use drive::util::batch::drive_op_batch::AddressFundsOperationType;
 use drive::util::batch::DriveOperation;
 use platform_version::version::mocks::v7_test::{TEST_PLATFORM_V7, TEST_PROTOCOL_VERSION_7};
+use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
 use std::collections::{BTreeMap, BTreeSet};
 
 fn execution_input(transition: &StateTransition) -> ExecutionInput {
-    ExecutionInput::from_legacy_form(transition, &TEST_PLATFORM_V7)
+    ExecutionInput::from_legacy_form(transition, 0, &TEST_PLATFORM_V7)
         .expect("expected the execution input")
 }
 
@@ -171,11 +176,12 @@ async fn transfers_of_each_witness_form(
             transfer(signer, addresses.p2pqsh, 1).await,
             AddressInputDeclaration::P2pqsh {
                 threshold: 2,
-                keys: vec![
-                    (KeyType::ML_DSA_65, false),
-                    (KeyType::ML_DSA_65_ECDSA_P384, true),
-                    (KeyType::ML_DSA_65, true),
+                key_types: vec![
+                    KeyType::ML_DSA_65,
+                    KeyType::ML_DSA_65_ECDSA_P384,
+                    KeyType::ML_DSA_65,
                 ],
+                signer_counts: [(KeyType::ML_DSA_65, 1), (KeyType::ML_DSA_65_ECDSA_P384, 1)].into(),
             },
         ),
     ];
@@ -190,6 +196,101 @@ async fn transfers_of_each_witness_form(
         },
     ));
     transfers
+}
+
+fn assert_pruned_transfer(transition: &StateTransition, expected: AddressInputDeclaration) {
+    let mut raw = RawStateTransition::split(transition, None, &TEST_PLATFORM_V8).unwrap();
+    raw.witness = None;
+    let DecodedStateTransition::Split(SplitStateTransition::V0(pruned)) =
+        raw.decode(None, &TEST_PLATFORM_V8).unwrap()
+    else {
+        panic!("expected a split transfer");
+    };
+    let [SlotDeclaration::Address(slot)] = pruned.slots.as_slice() else {
+        panic!("expected one address slot");
+    };
+    let declaration = AddressInputDeclaration::of_split_slot(slot);
+    assert_eq!(declaration, expected);
+    assert_eq!(
+        pruned.transition.address_witnesses(),
+        &[declaration.witness_without_signatures()]
+    );
+    assert_eq!(
+        pruned.transition.address_witnesses(),
+        execution_input(transition)
+            .state_transition()
+            .address_witnesses()
+    );
+}
+
+#[tokio::test]
+async fn should_match_pruned_split_decoding_for_every_address_witness_form() {
+    let mut platform = platform();
+    let mut addresses = Addresses::funded(&mut platform);
+    for (transition, declaration) in transfers_of_each_witness_form(&mut addresses).await {
+        // Split encoding declares all three script keys even when two checks suffice.
+        let expected = match declaration {
+            AddressInputDeclaration::P2sh { .. } => AddressInputDeclaration::P2sh { checks: 3 },
+            other => other,
+        };
+        assert_pruned_transfer(&transition, expected);
+    }
+}
+
+#[tokio::test]
+async fn should_preserve_p2pqsh_counts_without_committing_to_signer_positions() {
+    let mut signer = TestAddressSigner::new();
+    let a = KeyType::ML_DSA_65;
+    let b = KeyType::ML_DSA_65_ECDSA_P384;
+    let address = signer.add_p2pqsh(2, &[(a, [1; 32]), (a, [2; 32]), (b, [3; 32]), (b, [4; 32])]);
+    let declaration =
+        |threshold, key_types, counts: [(KeyType, u8); 2]| AddressInputDeclaration::P2pqsh {
+            threshold,
+            key_types,
+            signer_counts: counts.into(),
+        };
+    for (positions, count_a) in [
+        ([0, 1], 2),
+        ([0, 2], 1),
+        ([0, 3], 1),
+        ([1, 2], 1),
+        ([1, 3], 1),
+        ([2, 3], 0),
+    ] {
+        signer.set_p2pqsh_signers(&address, &positions);
+        let transition = transfer(&signer, address, 1).await;
+        let counts = [(a, count_a), (b, 2 - count_a)];
+        let expected = declaration(2, vec![a, a, b, b], counts);
+        let input = execution_input(&transition);
+        assert_eq!(
+            input.address_input_declarations(),
+            std::slice::from_ref(&expected)
+        );
+        assert_pruned_transfer(&transition, expected.clone());
+
+        let signable_len = transition.signable_bytes().unwrap().len();
+        let authorizes = |decl| {
+            transition
+                .authorize_address_witnesses(
+                    input.state_transition(),
+                    &[decl],
+                    signable_len,
+                    &BTreeMap::new(),
+                    &TEST_PLATFORM_V7,
+                )
+                .unwrap()
+                .is_valid()
+        };
+        assert!(authorizes(expected));
+        assert!(!authorizes(declaration(1, vec![a, a, b, b], counts)));
+        assert!(!authorizes(declaration(2, vec![a, b, a, b], counts)));
+        let other_count = (count_a + 1) % 3;
+        assert!(!authorizes(declaration(
+            2,
+            vec![a, a, b, b],
+            [(a, other_count), (b, 2 - other_count)]
+        )));
+    }
 }
 
 /// Stores the public key of the address `p2pqkh_to_store` in the state, as a witness that asked
@@ -273,8 +374,8 @@ async fn should_take_out_the_address_witnesses_and_leave_their_declarations() {
 
 /// The execution input of an identity create, an identity create from addresses and an identity
 /// update holds the keys they add without their proofs of possession, and the rest as it is. An
-/// identity create from the shielded pool keeps its proofs: they are verified with its shielded
-/// bundle.
+/// identity create from the shielded pool loses its proofs too, with the witness of its bundle:
+/// they are verified with its bundle.
 #[tokio::test]
 async fn should_take_out_the_proofs_of_possession() {
     let mut platform = platform();
@@ -344,10 +445,26 @@ async fn should_take_out_the_proofs_of_possession() {
             identity_id: Identifier::from([5; 32]),
         })
         .into();
-    assert_eq!(
-        execution_input(&from_shielded_pool).state_transition(),
-        &from_shielded_pool
-    );
+    let StateTransition::IdentityCreateFromShieldedPool(
+        IdentityCreateFromShieldedPoolTransition::V0(executed),
+    ) = execution_input(&from_shielded_pool)
+        .state_transition()
+        .clone()
+    else {
+        panic!("expected an identity create from the shielded pool");
+    };
+    let StateTransition::IdentityCreateFromShieldedPool(
+        IdentityCreateFromShieldedPoolTransition::V0(mut expected),
+    ) = from_shielded_pool
+    else {
+        panic!("expected an identity create from the shielded pool");
+    };
+    for key in expected.public_keys.iter_mut() {
+        key.set_signature(BinaryData::default());
+    }
+    expected.proof = vec![0];
+    expected.binding_signature = [0; 64];
+    assert_eq!(executed, expected);
 }
 
 /// The result and the operations of the address witness check of `witnesses_to_check` at
@@ -450,6 +567,7 @@ fn describe(event: &ExecutionEvent) -> String {
             execution_operations,
             additional_fixed_fee_cost,
             user_fee_increase,
+            ..
         } => format!(
             "{input_current_balances:?} {added_to_balance_outputs:?} {fee_strategy:?} \
              {operations:?} {execution_operations:?} {additional_fixed_fee_cost:?} \
@@ -474,6 +592,7 @@ fn describe(event: &ExecutionEvent) -> String {
             operations,
             execution_operations,
             user_fee_increase,
+            ..
         } => format!(
             "{identity:?} {added_balance:?} {operations:?} {execution_operations:?} \
              {user_fee_increase:?}"
@@ -749,12 +868,13 @@ async fn should_refuse_proofs_of_possession_of_another_transition() {
     }
 }
 
-/// A shield spends from addresses in the legacy form only, and its address witnesses are
-/// authorization's as those of the other kinds are: its execution input holds their
-/// declarations and its shielded bundle as it is, and generation 2 of the address witness check
-/// charges them as generation 1 does, with the witness or without it.
+/// A shield spends from addresses, and its address witnesses are authorization's as those of the
+/// other kinds are: its execution input holds their declarations and its bundle without the
+/// witness the address witnesses sign, and generation 2 of the address witness check charges
+/// them as generation 1 does, with the witness or without it, over signable bytes of the length
+/// they have with the bundle witness.
 #[tokio::test]
-async fn should_take_out_and_charge_the_address_witnesses_of_a_shield_and_leave_its_bundle() {
+async fn should_take_out_and_charge_the_address_witnesses_of_a_shield_and_its_bundle_witness() {
     let mut platform = platform();
     let addresses = Addresses::funded(&mut platform);
     let signer = &addresses.signer;
@@ -793,6 +913,18 @@ async fn should_take_out_and_charge_the_address_witnesses_of_a_shield_and_leave_
     let StateTransition::Shield(ShieldTransition::V0(executed)) = input.state_transition() else {
         panic!("expected a shield");
     };
+    let actions_without_signatures: Vec<_> = original
+        .actions
+        .iter()
+        .map(|action| SerializedAction {
+            spend_auth_sig: [0; 64],
+            ..action.clone()
+        })
+        .collect();
+    assert!(original
+        .actions
+        .iter()
+        .all(|action| action.spend_auth_sig != [0; 64]));
     assert_eq!(
         (
             &executed.actions,
@@ -802,12 +934,23 @@ async fn should_take_out_and_charge_the_address_witnesses_of_a_shield_and_leave_
             executed.binding_signature
         ),
         (
-            &original.actions,
+            &actions_without_signatures,
             original.amount,
             original.anchor,
-            &original.proof,
-            original.binding_signature
+            &vec![0; original.proof.len()],
+            [0; 64]
         )
+    );
+    assert_eq!(
+        input
+            .state_transition()
+            .signable_bytes()
+            .expect("expected signable bytes")
+            .len(),
+        shield
+            .signable_bytes()
+            .expect("expected signable bytes")
+            .len()
     );
     assert_eq!(
         input.state_transition().address_witnesses(),

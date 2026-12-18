@@ -1,24 +1,21 @@
 //! A load locks the collateral of the masternodes the manager already
 //! knows, including one whose registration the wallet never processed.
 
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use crate::test_support::prelude::*;
+use std::sync::Mutex;
 
 use dashcore::{BlockHash, OutPoint, Transaction};
-use key_wallet::test_utils::TestWalletContext;
-use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
-use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
-use key_wallet::wallet::ManagedWalletInfo;
-use key_wallet::Wallet;
-
-use crate::changeset::{
-    ClientStartState, ClientWalletStartState, IdentityManagerStartState, PersistenceError,
-    PlatformWalletChangeSet, PlatformWalletPersistence,
+use key_wallet::{
+    test_utils::TestWalletContext,
+    wallet::{managed_wallet_info::transaction_building::AccountTypePreference, ManagedWalletInfo},
+    Wallet,
 };
-use crate::masternode::{RegistrationDetails, TrackedMasternode, TrackedMasternodeSnapshot};
-use crate::test_support::{NoopTestEventHandler, MASTERNODE_COLLATERAL_DUFFS};
-use crate::wallet::platform_wallet::WalletId;
-use crate::PlatformWalletManager;
+
+use crate::{
+    changeset::{ClientWalletStartState, IdentityManagerStartState},
+    masternode::{RegistrationDetails, TrackedMasternode, TrackedMasternodeSnapshot},
+    test_support::{NoopTestEventHandler, MASTERNODE_COLLATERAL_DUFFS},
+};
 
 const SPARE: u64 = 500_000_000;
 
@@ -41,7 +38,7 @@ impl PlatformWalletPersistence for TrackedCollateralPersister {
             if !core.outpoint_locks.is_empty() {
                 self.stored_locks
                     .lock()
-                    .expect("stored locks")
+                    .unwrap()
                     .push((wallet_id, core.outpoint_locks));
             }
         }
@@ -74,17 +71,12 @@ impl PlatformWalletPersistence for TrackedCollateralPersister {
 
     fn load_tracked_masternodes(
         &self,
-        _network: dashcore::Network,
+        _network: Network,
     ) -> Result<Vec<TrackedMasternode>, PersistenceError> {
         Ok(vec![self.tracked.clone()])
     }
 }
 
-/// The user tracks a masternode whose collateral sits in this wallet but
-/// whose registration the wallet never processed (funded and signed
-/// elsewhere). After a load the collateral is locked: it is out of the
-/// spendable balance and out of every send's coin selection, and the
-/// lock is stored.
 #[tokio::test]
 async fn should_lock_a_tracked_masternodes_collateral_on_load() {
     let mut ctx = TestWalletContext::new_random();
@@ -125,7 +117,7 @@ async fn should_lock_a_tracked_masternodes_collateral_on_load() {
         },
     };
 
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+    let sdk = fixtures::mock_sdk();
     let persister = Arc::new(TrackedCollateralPersister {
         wallet: ctx.wallet,
         managed: ctx.managed_wallet,
@@ -137,32 +129,21 @@ async fn should_lock_a_tracked_masternodes_collateral_on_load() {
         Arc::clone(&persister),
         Arc::new(NoopTestEventHandler) as _,
     ));
-    manager
-        .load_from_persistor()
-        .await
-        .expect("the wallet must load");
+    manager.load_from_persistor().await.unwrap();
 
-    let wallet = manager
-        .get_wallet(&wallet_id)
-        .await
-        .expect("the loaded wallet must be registered");
-    assert_eq!(
-        wallet.locked_outpoints().await.expect("locks"),
-        vec![collateral]
-    );
+    let wallet = manager.registered_wallet(&wallet_id).await;
+    assert_eq!(wallet.locked_outpoints().await.unwrap(), vec![collateral]);
     assert_eq!(wallet.balance().locked(), MASTERNODE_COLLATERAL_DUFFS);
     assert_eq!(
         wallet
             .core()
             .pooled_spendable_balance(&[AccountTypePreference::BIP44][..], 0)
             .await
-            .expect("pooled balance"),
-        SPARE,
-        "coin selection sees only the spare coin"
+            .unwrap(),
+        SPARE
     );
     assert_eq!(
-        *persister.stored_locks.lock().expect("stored locks"),
-        vec![(wallet_id, BTreeMap::from([(collateral, true)]))],
-        "the load stores the lock it made"
+        *persister.stored_locks.lock().unwrap(),
+        vec![(wallet_id, BTreeMap::from([(collateral, true)]))]
     );
 }

@@ -1,3 +1,4 @@
+use super::TransitionForm;
 use crate::error::Error;
 use dpp::serialization::PlatformMessageSignable;
 use dpp::state_transition::identity_create_from_addresses_transition::accessors::IdentityCreateFromAddressesTransitionAccessorsV0;
@@ -8,6 +9,23 @@ use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::state_transition::StateTransition;
 use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersion;
+use std::borrow::Cow;
+
+/// The proof message and its form travel together because only the split
+/// form requires proof verification before a paid refusal.
+pub struct ProofOfPossessionMessage<'a> {
+    pub(crate) form: TransitionForm,
+    pub(crate) bytes: Cow<'a, [u8]>,
+}
+
+impl From<Vec<u8>> for ProofOfPossessionMessage<'_> {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self {
+            form: TransitionForm::Legacy,
+            bytes: Cow::Owned(bytes),
+        }
+    }
+}
 
 /// Verifies the proofs of possession of the keys a state transition adds to an identity.
 pub trait ProofOfPossessionAuthorization {

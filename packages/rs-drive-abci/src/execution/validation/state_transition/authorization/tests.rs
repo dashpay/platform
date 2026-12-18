@@ -9,9 +9,9 @@ use crate::execution::types::state_transition_execution_context::{
 };
 use crate::execution::validation::state_transition::address_funding_from_asset_lock::StateTransitionAddressFundingFromAssetLockTransitionActionTransformer;
 use crate::execution::validation::state_transition::authorization::{
-    AddressInputDeclaration, AddressWitnessAuthorization, AssetLockSignatureAuthorization,
-    ExecutionInput, IdentitySignatureAuthorization, ProofOfPossessionAuthorization,
-    StateTransitionAuthorization,
+    AddressInputDeclaration, AddressWitnessAuthorization, AssetLockSignatureAuthorization, AssetLockTransitionRef,
+    BatchBundleToCheck, BatchShieldedBundleAuthorization, ExecutionInput, IdentitySignatureAuthorization, ProofOfPossessionAuthorization,
+    ShieldedBundleAuthorization, StateTransitionAuthorization,
 };
 use crate::execution::validation::state_transition::common::validate_state_transition_identity_signed::ValidateStateTransitionIdentitySignature;
 use crate::execution::validation::state_transition::identity_create::StateTransitionActionTransformerForIdentityCreateTransitionV0;
@@ -34,7 +34,7 @@ use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::{IdentityPublicKey, KeyType, PartialIdentity};
-use dpp::platform_value::BinaryData;
+use dpp::platform_value::{BinaryData, Bytes32};
 use dpp::prelude::{AssetLockProof, ConsensusValidationResult};
 use dpp::serialization::Signable;
 use dpp::state_transition::address_funding_from_asset_lock_transition::v0::AddressFundingFromAssetLockTransitionV0;
@@ -75,6 +75,7 @@ use dpp::address_funds::{AddressPublicKey, PlatformAddress};
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::state_transition::StateTransition;
 use dpp::tests::fixtures::get_data_contract_fixture;
+use dpp::util::hash::hash_double;
 use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::{DefaultForPlatformVersion, PlatformVersion, TryFromPlatformVersioned};
 use platform_version::version::mocks::v7_test::{TEST_PLATFORM_V7, TEST_PROTOCOL_VERSION_7};
@@ -82,7 +83,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Authorizes every transition, as a node that executes a transition without its witness
 /// relies on the authorization another step made.
-pub(super) struct WitnessOmitted;
+pub(in crate::execution::validation::state_transition) struct WitnessOmitted;
 
 impl IdentitySignatureAuthorization for WitnessOmitted {
     fn authorize_identity_signature(
@@ -98,6 +99,7 @@ impl IdentitySignatureAuthorization for WitnessOmitted {
 impl AssetLockSignatureAuthorization for WitnessOmitted {
     fn authorize_asset_lock_signature(
         &self,
+        _executed: AssetLockTransitionRef<'_>,
         _signable_bytes_hash: &[u8],
         _public_key_hash: &[u8],
         _platform_version: &PlatformVersion,
@@ -111,7 +113,7 @@ impl AddressWitnessAuthorization for WitnessOmitted {
         &self,
         _transition: &StateTransition,
         _declarations: &[AddressInputDeclaration],
-        _signable_bytes: &[u8],
+        _signable_bytes_len: usize,
         _stored_public_keys: &BTreeMap<PlatformAddress, AddressPublicKey>,
         _platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error> {
@@ -130,6 +132,25 @@ impl ProofOfPossessionAuthorization for WitnessOmitted {
     }
 }
 
+impl BatchShieldedBundleAuthorization for WitnessOmitted {
+    fn authorize_batch_shielded_bundle(
+        &self,
+        _bundle: BatchBundleToCheck<'_>,
+    ) -> Result<SimpleConsensusValidationResult, Error> {
+        Ok(SimpleConsensusValidationResult::new())
+    }
+}
+
+impl ShieldedBundleAuthorization for WitnessOmitted {
+    fn authorize_shielded_bundles(
+        &self,
+        _transition: &StateTransition,
+        _platform_version: &PlatformVersion,
+    ) -> Result<SimpleConsensusValidationResult, Error> {
+        Ok(SimpleConsensusValidationResult::new())
+    }
+}
+
 impl StateTransitionAuthorization for WitnessOmitted {}
 
 fn signed<T: Into<StateTransition>>(transition: T) -> StateTransition {
@@ -139,8 +160,8 @@ fn signed<T: Into<StateTransition>>(transition: T) -> StateTransition {
 }
 
 /// One transition of each kind whose signature the authorization step verifies: the twelve
-/// identity-signed kinds and the three funded by an asset lock whose execution asks for it.
-fn transitions_with_a_moved_signature() -> Vec<StateTransition> {
+/// identity-signed kinds and the four funded by an asset lock.
+pub(super) fn transitions_with_a_moved_signature() -> Vec<StateTransition> {
     let platform_version = PlatformVersion::latest();
     let contract = DataContractInSerializationFormat::try_from_platform_versioned(
         get_data_contract_fixture(None, 0, platform_version.protocol_version).data_contract_owned(),
@@ -246,13 +267,27 @@ fn transitions_with_a_moved_signature() -> Vec<StateTransition> {
         signed(AddressFundingFromAssetLockTransition::from(
             AddressFundingFromAssetLockTransitionV0::default(),
         )),
+        signed(ShieldFromAssetLockTransition::V1(
+            ShieldFromAssetLockTransitionV1 {
+                asset_lock_proof: AssetLockProof::default(),
+                actions: vec![],
+                value_balance: 5,
+                anchor: [2; 32],
+                proof: vec![3],
+                binding_signature: [4; 64],
+                surplus_output: None,
+                signature: Default::default(),
+            },
+        )),
     ]
 }
 
-/// The execution input of each of the fifteen kinds whose signature the authorization step
-/// verifies holds every byte of the transition but that signature, and the bytes the signature
-/// covers are the same, so the hash execution charges for and verifies against is the
-/// transition's.
+/// The execution input of each of the sixteen kinds whose signature the authorization step
+/// verifies holds every byte of the transition but that signature and, for a shield from
+/// identity and a shield from asset lock, the witness of its shielded bundle, which keeps its
+/// shape. The bytes the signature covers are the same for the other kinds, so the hash execution
+/// charges for and verifies against is the transition's; for the two shields their length is the
+/// same, and the execution input holds their hash.
 #[test]
 fn should_take_out_only_the_signature_of_the_transition() {
     let transitions = transitions_with_a_moved_signature();
@@ -260,9 +295,9 @@ fn should_take_out_only_the_signature_of_the_transition() {
         .iter()
         .map(|transition| transition.name())
         .collect::<BTreeSet<_>>();
-    assert_eq!(kinds.len(), 15);
+    assert_eq!(kinds.len(), 16);
     for transition in transitions {
-        let input = ExecutionInput::from_legacy_form(&transition, PlatformVersion::latest())
+        let input = ExecutionInput::from_legacy_form(&transition, 0, PlatformVersion::latest())
             .expect("expected the execution input");
         assert_eq!(
             input
@@ -273,22 +308,63 @@ fn should_take_out_only_the_signature_of_the_transition() {
             "{}",
             transition.name()
         );
+        let carries_a_bundle = matches!(
+            transition,
+            StateTransition::ShieldFromIdentity(_) | StateTransition::ShieldFromAssetLock(_)
+        );
         let mut without_signature = transition.clone();
         without_signature.set_signature(BinaryData::default());
+        if carries_a_bundle {
+            match &mut without_signature {
+                StateTransition::ShieldFromIdentity(ShieldFromIdentityTransition::V0(v0)) => {
+                    v0.proof = vec![0];
+                    v0.binding_signature = [0; 64];
+                }
+                StateTransition::ShieldFromAssetLock(ShieldFromAssetLockTransition::V1(v1)) => {
+                    v1.proof = vec![0];
+                    v1.binding_signature = [0; 64];
+                }
+                _ => unreachable!("only the two shields carry a bundle here"),
+            }
+        }
         assert_eq!(
             input.state_transition(),
             &without_signature,
             "{}",
             transition.name()
         );
+        let signable_bytes = transition
+            .signable_bytes()
+            .expect("expected signable bytes");
+        let input_signable_bytes = input
+            .state_transition()
+            .signable_bytes()
+            .expect("expected signable bytes");
+        if carries_a_bundle {
+            assert_ne!(
+                input_signable_bytes,
+                signable_bytes,
+                "{}",
+                transition.name()
+            );
+            assert_eq!(input_signable_bytes.len(), signable_bytes.len());
+        } else {
+            assert_eq!(
+                input_signable_bytes,
+                signable_bytes,
+                "{}",
+                transition.name()
+            );
+        }
+        let expected_signable_bytes_hash = match transition {
+            StateTransition::ShieldFromAssetLock(_) => {
+                Some(Bytes32::new(hash_double(&signable_bytes)))
+            }
+            _ => None,
+        };
         assert_eq!(
-            input
-                .state_transition()
-                .signable_bytes()
-                .expect("expected signable bytes"),
-            transition
-                .signable_bytes()
-                .expect("expected signable bytes"),
+            input.signable_bytes_hash(),
+            expected_signable_bytes_hash,
             "{}",
             transition.name()
         );
@@ -299,34 +375,6 @@ fn should_take_out_only_the_signature_of_the_transition() {
     }
 }
 
-/// A shield from asset lock keeps its asset lock signature: execution verifies it in the
-/// transform that verifies its shielded bundle.
-#[test]
-fn should_leave_the_asset_lock_signature_of_a_shield_from_asset_lock() {
-    let transition = signed(ShieldFromAssetLockTransition::V1(
-        ShieldFromAssetLockTransitionV1 {
-            asset_lock_proof: AssetLockProof::default(),
-            actions: vec![],
-            value_balance: 5,
-            anchor: [2; 32],
-            proof: vec![3],
-            binding_signature: [4; 64],
-            surplus_output: None,
-            signature: Default::default(),
-        },
-    ));
-    let input = ExecutionInput::from_legacy_form(&transition, PlatformVersion::latest())
-        .expect("expected the execution input");
-    assert_eq!(input.state_transition(), &transition);
-    assert_eq!(
-        input
-            .state_transition()
-            .signature()
-            .map(|signature| signature.len()),
-        Some(65)
-    );
-}
-
 /// A transition with no signature of its own, no address witness and no added key is left as
 /// it is.
 #[test]
@@ -334,7 +382,7 @@ fn should_leave_a_transition_without_a_signature_of_its_own_as_it_is() {
     let transition: StateTransition =
         AddressFundsTransferTransition::from(AddressFundsTransferTransitionV0::default()).into();
     assert_eq!(
-        ExecutionInput::from_legacy_form(&transition, PlatformVersion::latest())
+        ExecutionInput::from_legacy_form(&transition, 0, PlatformVersion::latest())
             .expect("expected the execution input")
             .state_transition(),
         &transition
@@ -397,7 +445,7 @@ async fn should_charge_the_identity_signature_check_from_execution_whatever_the_
         &sender.transfer_key,
     )
     .await;
-    let input = ExecutionInput::from_legacy_form(&transition, PlatformVersion::latest())
+    let input = ExecutionInput::from_legacy_form(&transition, 0, PlatformVersion::latest())
         .expect("expected the execution input");
 
     let (generation_2, generation_2_context) =
@@ -534,7 +582,7 @@ fn assert_asset_lock_signature_charged_from_execution(
     transition: &StateTransition,
     other_transition: &StateTransition,
 ) {
-    let input = ExecutionInput::from_legacy_form(transition, PlatformVersion::latest())
+    let input = ExecutionInput::from_legacy_form(transition, 0, PlatformVersion::latest())
         .expect("expected the execution input");
     let latest_state = state_at(platform, PlatformVersion::latest().protocol_version);
     let split_state = state_at(platform, TEST_PROTOCOL_VERSION_7);

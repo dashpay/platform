@@ -1,3 +1,4 @@
+pub mod access;
 pub mod accessors;
 
 /// The longest document type name a contract admits, in bytes: the bound the document type

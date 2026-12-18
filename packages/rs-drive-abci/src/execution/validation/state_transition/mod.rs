@@ -2,6 +2,7 @@
 pub mod authorization;
 pub(crate) mod check_tx_verification;
 mod common;
+pub(in crate::execution) use common::asset_lock::top_up::spendable_after_top_up;
 /// State transition processor.
 pub mod processor;
 mod state_transitions;

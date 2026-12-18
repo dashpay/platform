@@ -9,6 +9,7 @@ use super::token_shielded_pool_tests::{
     platform_with_latest_version, pool_balance, pool_notes_count, process,
     process_at_protocol_version, spendable_note, SHIELD_AMOUNT,
 };
+use crate::execution::validation::state_transition::authorization::TransitionForm;
 use crate::test::helpers::setup::TestPlatformBuilder;
 use super::*;
 use crate::execution::check_tx::CheckTxLevel;
@@ -543,6 +544,7 @@ impl FundedPool {
             .try_into_action_v0(
                 &platform_ref,
                 &BlockInfo::default(),
+                TransitionForm::Legacy,
                 true,
                 Some(&transaction),
                 &mut context,
@@ -666,6 +668,10 @@ fn parsed_under_debug_field(platform_version: &PlatformVersion) -> String {
     )
 }
 
+/// A zero archive fee is incidental FeeResult Debug output while archive fees are disabled.
+/// Any nonzero fee still changes the characterization hash.
+const ZERO_ARCHIVE_FEE_DEBUG_FIELD: &str = ", archive_fee: 0";
+
 #[tokio::test]
 async fn should_preserve_single_entry_full_processor_fees_and_result() {
     let pool = FundedPool::new().await;
@@ -696,7 +702,8 @@ async fn should_preserve_single_entry_full_processor_fees_and_result() {
             context.operations_slice(),
             operations
         )
-        .replace(&parsed_under_debug_field(PlatformVersion::latest()), "");
+        .replace(&parsed_under_debug_field(PlatformVersion::latest()), "")
+        .replace(ZERO_ARCHIVE_FEE_DEBUG_FIELD, "");
         println!(
             "SINGLE ENTRY VALIDATION {mode:?}/{dry_run}: {}",
             hex::encode(hash_single(snapshot.as_bytes()))
@@ -713,11 +720,13 @@ async fn should_preserve_single_entry_full_processor_fees_and_result() {
             estimated_fees: Some(FeeResult {
                 storage_fee: 40_230_000,
                 processing_fee: 102_814_620,
+                archive_fee: 56_403_000,
                 ..Default::default()
             }),
             fee_result: FeeResult {
                 storage_fee: 28_674_000,
                 processing_fee: 89_569_580,
+                archive_fee: 56_403_000,
                 ..Default::default()
             },
             address_balance_changes: Default::default(),
@@ -749,7 +758,7 @@ async fn should_preserve_single_entry_full_processor_fees_and_result() {
                 .value
                 .unwrap()
         ),
-        "41f50ec6f15487c34a08188b855658636fa65d0e97107d33c6052690f5df8f50"
+        "5fe4822f90c8feb4ff6e167f496c9ec22c19ebc33d5d9a4773f2719a2df3eb48"
     );
     assert_eq!(
         pool.platform
@@ -786,10 +795,13 @@ async fn should_reject_two_valid_spends_in_one_batch_when_test_cap_is_two() {
     let StateTransition::Batch(raw_batch) = &batch else {
         panic!("batch")
     };
-    assert!(raw_batch
-        .validate_base_structure(&cap_two())
-        .unwrap()
-        .is_valid());
+    // With the count raised, the wire rule still rejects the second bundle. Exercise
+    // the independent state-level nullifier guard directly below.
+    assert_matches!(
+        raw_batch.validate_base_structure(&cap_two()).unwrap().errors.as_slice(),
+        [ConsensusError::BasicError(BasicError::MultipleBatchShieldedBundlesError(error))]
+        if error.item_index() == 1
+    );
     assert_matches!(
         raw_batch
             .validate_base_structure(PlatformVersion::latest())
@@ -1884,7 +1896,7 @@ async fn run_real_single_payment_sponsor_at_protocol_version(
             )
             .unwrap()
             .unwrap();
-        assert_eq!(transition.relies_on_gas_sponsor_to_pay(&signing_identity, version).unwrap(), !shielded,
+        assert_eq!(transition.relies_on_gas_sponsor_to_pay(&signing_identity, 0, version).unwrap(), !shielded,
         "the current admission floor permits sponsored state-check routing only for the transparent payment");
         let state = pool.platform.state.load();
         let platform_ref = PlatformRef {
@@ -1957,11 +1969,15 @@ async fn run_real_single_payment_sponsor_at_protocol_version(
                 estimated_fees: Some(FeeResult {
                     storage_fee: estimated_storage,
                     processing_fee: estimated_processing,
+                    archive_fee: raw.len() as u64
+                        * version.fee_version.archive.transaction_credit_per_byte,
                     ..Default::default()
                 }),
                 fee_result: FeeResult {
                     storage_fee: actual_storage,
                     processing_fee: actual_processing,
+                    archive_fee: raw.len() as u64
+                        * version.fee_version.archive.transaction_credit_per_byte,
                     ..Default::default()
                 },
                 address_balance_changes: Default::default(),
@@ -1990,7 +2006,7 @@ async fn run_real_single_payment_sponsor_at_protocol_version(
                     .fetch_identity_balance(pool.contract.owner_id().to_buffer(), None, version)
                     .unwrap()
                     .unwrap(),
-            fee_result.processing_fee + fee_result.storage_fee
+            fee_result.total_base_fee()
         );
         if let Some(bundle) = bundle {
             assert_eq!(
@@ -2229,6 +2245,7 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         // A document type built from a schema holds no typed definition
         .replace(", definition: None", "")
         .replace(&parsed_under_debug_field(version), "")
+        .replace(ZERO_ARCHIVE_FEE_DEBUG_FIELD, "")
         // A document type prints the name of its validator alone, whatever it has built. The
         // pin was taken when it printed the validator it held, here one not yet built: that
         // text is put back, so the pin holds every action, charge and operation as before.
@@ -2259,7 +2276,8 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         let settled = format!(
             "{root_before:?}/{:?}/{root_after:?}/{nonce:?}",
             result.execution_results()
-        );
+        )
+        .replace(ZERO_ARCHIVE_FEE_DEBUG_FIELD, "");
         println!(
             "SINGLE ENTRY PARITY {case}: validation={}, settled={}, result={:?}",
             hex::encode(hash_single(validation.as_bytes())),
@@ -2301,42 +2319,50 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         // genesis change each state root and settled hash. No validation hash changes.
         // The longer description of its `exchangeId`, which the stored definitions keep,
         // moved every root again, and so every settled hash, and no validation hash.
+        // DashPay v4's private `privateContactRequestV2` type and its 256 stores, in the
+        // contract a chain born at protocol version 16 stores at genesis, moved every root
+        // again, and so every settled hash, and no validation hash.
+        // Protocol version 16 genesis creates the empty archive fee pool at [Pools]/0x00.
+        // It changes both state roots in every settled hash. Validation never reads the
+        // pool, so every validation hash stays unchanged.
+        // Charging the archive fee changes the settled balances and hashes.
+        // The validation hashes are independent of that charge.
         let (expected_validation, expected_settled) = match case {
             "shield" => (
                 "7e3cf25f4080c94ef028ede8d3bdc982d0055feaef0d9e75dcae11287146d425",
-                "698f10010d724799fb1e383b935a38616e1546be987e3bbd070a3c7acc05cea7",
+                "80f9892cac8e8017a2626bf606f7779819bd97fa416a960888beddde691071c0",
             ),
             "valid-payment" => (
                 "4bc230496e993385fb579b67b1158a990d4b0d3d2b762c3faa3180028145c57a",
-                "64dfb697b336a34b4ed090a8ffc5e49cb177d23f06dc15bfc5514447705321c9",
+                "d35c7bae909e604dd0180e453ae10212860d68e74ee37fe24ac2de0b23fd3f07",
             ),
             "failed-payment" => (
                 "d9b5fe191841bea952494f2a45e3833f925f4d367a1937b2ef1235a1aa01f51e",
-                "4e229bb954021c1d34f443f2b1c74a9962ac8bd900a4c8018864340d5f6c6ab4",
+                "db7480ce97b4e2c7309e09517845c35fa029af681595182185b87a04275f77a9",
             ),
             "within-bundle-repeat" => (
                 "8023e03a697a20f6a78396a05503a4bc583ca8f69e19bd7ee07a6ae0ce7be478",
-                "807613ccab25376513e90ad5f038c942988340bc245691be785ec1662bad88f6",
+                "2a4eb0cfbdda671b06d67ce44dc9f163da7736e754f59d392a619b83ec9141af",
             ),
             "stored-repeat" => (
                 "05652ac85c972902e8c09d20a7d8586e17e9434a478b335da136ad85f73def01",
-                "d5f96af193231f064088ce6361a968be8e99e008ec74a1db5fd4ce53a70ef647",
+                "e15f142261b709c5024432cbbca001c5d3f9d06ea44adb3b74b758367667207f",
             ),
             "open-mint-group" => (
                 "7f694d1f3507aaca0c5b5b1254eef3f8cd595379c23c32dea1d0a9c21d302088",
-                "61ced069d8c1f41c736c0827a22b74b39aa3c92ea05d92f23640af7bd571817c",
+                "84129f26807b886485df0d759dbbfd3d4be9d6f291106575b657f61ab784a313",
             ),
             "closing-mint-group" => (
                 "1901253314ac7c543ffa24ae22b91f6790365b66bfa9b477dce90bacd3c97e75",
-                "89f3bd40bf47669dd7076fe15bbfc28425de5b6d9434c3d619ebd2ec48cae46b",
+                "79525dd0c2813dc1d4a102c9e02ccf6e8f88a1c3118d84d9463655a72cfa616c",
             ),
             "open-burn-group" => (
                 "eb4786ab90fb36ffc33d8167e199316929ef28cceb0dcff61e6612cd6fcc1d73",
-                "3f14b6a4ed9195e213aff4a022b9b905577726562d023dc1797e83b330f94b8a",
+                "3e4325d8f8d63400434e698f1c4baee830c3cad2849b440a96fc6eb49d8a3fb7",
             ),
             "closing-burn-group" => (
                 "dbb52b37ff8c4b451cf36ee3a6a8b1d299d0f786f55cad6c700ef1b947bc1179",
-                "cbc33ff2e59d8f9086616489856432f14c6a69bba3c3d3cc1533bab6d6df650d",
+                "765a28e52a963cd6843cc0ce64b2ac4364979fe7559e82e3f3a5238e6838fde7",
             ),
             _ => unreachable!("enumerated characterization case"),
         };

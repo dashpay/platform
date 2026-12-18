@@ -4,6 +4,7 @@ import lodash from 'lodash';
 import path from 'path';
 
 import {
+  NETWORK_DEVNET,
   NETWORK_LOCAL,
   NETWORK_MAINNET,
   NETWORK_TESTNET,
@@ -2055,11 +2056,25 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
       },
       // Re-render max-tx-bytes at 113024 even on nodes already using the new mempool budget.
       '5.2.0-dev.3': (configFile) => configFile,
+      // Pin the genesis version when upgrading private networks so a later
+      // change to the default cannot silently change their starting state.
+      '5.2.0-dev.4': (configFile) => {
+        for (const options of Object.values(configFile.configs)) {
+          const tenderdash = options.platform?.drive?.tenderdash;
+          if (tenderdash && [NETWORK_LOCAL, NETWORK_DEVNET].includes(options.network)) {
+            const legacy = Number(tenderdash.genesis?.consensus_params?.version?.app_version);
+            const legacyVersion = Number.isSafeInteger(legacy) && legacy > 0 ? legacy : undefined;
+            tenderdash.initialProtocolVersion ??= legacyVersion ?? 16;
+          }
+        }
+
+        return configFile;
+      },
       // Seed `dashmate.autoUpdate` with the opt-out mode in every config that has
       // none. An entry of its own, after the ones above: a config a development
-      // build already stamped `5.2.0-dev.3` would never run an earlier one. A mode
+      // build already stamped `5.2.0-dev.4` would never run an earlier one. A mode
       // already set is kept.
-      '5.2.0-dev.4': (configFile) => {
+      '5.2.0-dev.5': (configFile) => {
         Object.entries(configFile.configs).forEach(([name, options]) => {
           configFile.configs[name] = {
             ...options,
@@ -2069,7 +2084,7 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
 
         return configFile;
       },
-      '5.2.0-dev.5': (configFile) => {
+      '5.2.0-dev.6': (configFile) => {
         const previous = {
           core: 'dashpay/dashd:24',
           core_tor: 'osminogin/tor-simple:0.4.9.11@sha256:7aef2e7d957e2236d5fac7fca8e67c15fe65e6349eb90099da1cdc26bc4caa69',

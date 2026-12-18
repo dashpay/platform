@@ -1,37 +1,33 @@
 use super::*;
-use crate::wallet::shielded::activity::{
-    ShieldedActivityEntry, ShieldedActivityKind, ShieldedDirection,
+use crate::{
+    test_support::fixtures,
+    wallet::shielded::{
+        activity::{ShieldedActivityEntry, ShieldedActivityKind, ShieldedDirection},
+        store::InMemoryShieldedStore,
+    },
 };
-use crate::wallet::shielded::store::InMemoryShieldedStore;
+use dpp::{
+    shielded::SerializedAction,
+    state_transition::{
+        identity_top_up_from_shielded_pool_transition::v0::IdentityTopUpFromShieldedPoolTransitionV0,
+        shielded_withdrawal_transition::v0::ShieldedWithdrawalTransitionV0,
+        unshield_transition::v0::UnshieldTransitionV0,
+    },
+};
 
 fn sub() -> SubwalletId {
     SubwalletId::new([0xCC; 32], 0)
 }
 
-/// The Pending entry a live recorder captures before broadcast.
 fn captured_pending() -> ShieldedActivityEntry {
     ShieldedActivityEntry {
-        id: [0xAA; 32],
-        kind: ShieldedActivityKind::Shield,
         direction: ShieldedDirection::In,
-        amount: 1_000,
         fee: Some(10),
-        counterparty: None,
-        memo: None,
-        block_height: None,
-        status: ShieldedActivityStatus::Pending,
-        created_at_ms: 1,
-        min_note_position: None,
         note_cmxs: vec![[0x01; 32]],
-        spent_nullifiers: vec![],
+        ..fixtures::outgoing([0xAA; 32], ShieldedActivityKind::Shield, 1_000)
     }
 }
 
-/// A scan pass that confirmed the row at a real height between the
-/// broadcast and the result-wait must win over the post-wait flip:
-/// the stale captured entry must not overwrite the stored
-/// `Confirmed`-with-height row (neither downgrading it to `Failed`
-/// nor erasing the scan-learned height).
 #[tokio::test]
 async fn flip_does_not_clobber_scan_confirmed_row() {
     let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
@@ -60,14 +56,11 @@ async fn flip_does_not_clobber_scan_confirmed_row() {
         .await
         .get_activity_by_entry_id(id, &[0xAA; 32])
         .unwrap()
-        .expect("row must still exist");
+        .unwrap();
     assert_eq!(stored.status, ShieldedActivityStatus::Confirmed);
     assert_eq!(stored.block_height, Some(777));
 }
 
-/// No concurrent scan: the flip applies to the stored Pending row
-/// (and falls back to the captured entry when the store has none),
-/// writing the new status into the in-memory store.
 #[tokio::test]
 async fn flip_applies_when_row_is_still_pending() {
     let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
@@ -91,14 +84,11 @@ async fn flip_applies_when_row_is_still_pending() {
         .await
         .get_activity_by_entry_id(id, &[0xAA; 32])
         .unwrap()
-        .expect("row must exist");
+        .unwrap();
     assert_eq!(stored.status, ShieldedActivityStatus::Confirmed);
     assert_eq!(stored.block_height, Some(900));
 }
 
-/// The by-id flip the sync reconcile uses: it knows only the
-/// reservation's stored `activity_id`, so it looks the row up and flips
-/// it — a released stranded spend moves Pending → Failed.
 #[tokio::test]
 async fn status_flip_by_id_flips_pending_to_failed() {
     let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
@@ -121,12 +111,10 @@ async fn status_flip_by_id_flips_pending_to_failed() {
         .await
         .get_activity_by_entry_id(id, &pending.id)
         .unwrap()
-        .expect("row must exist");
+        .unwrap();
     assert_eq!(stored.status, ShieldedActivityStatus::Failed);
 }
 
-/// A by-id flip for an entry that doesn't exist is a silent no-op
-/// (nothing to flip), never a panic.
 #[tokio::test]
 async fn status_flip_by_id_missing_entry_is_noop() {
     let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
@@ -146,4 +134,120 @@ async fn status_flip_by_id_missing_entry_is_noop() {
         .get_activity_by_entry_id(id, &[0xDE; 32])
         .unwrap()
         .is_none());
+}
+
+#[tokio::test]
+async fn should_confirm_gross_spends_at_the_execution_fee() {
+    let gross = 1_000_000_000;
+    let actions = vec![
+        SerializedAction {
+            nullifier: [1; 32],
+            rk: [2; 32],
+            cmx: [3; 32],
+            encrypted_note: vec![4; 216],
+            cv_net: [5; 32],
+            spend_auth_sig: [6; 64],
+        };
+        2
+    ];
+    let metadata = ResponseMetadata {
+        protocol_version: PlatformVersion::latest().protocol_version,
+        ..Default::default()
+    };
+    let execution = PlatformVersion::get(metadata.protocol_version).unwrap();
+    let cases: [(ShieldedFeeKind, ShieldedActivityKind, StateTransition); 3] = [
+        (
+            ShieldedFeeKind::IdentityTopUp,
+            ShieldedActivityKind::IdentityTopUp {
+                identity_id: [7; 32],
+            },
+            IdentityTopUpFromShieldedPoolTransitionV0 {
+                identity_id: [7; 32].into(),
+                top_up_amount: gross,
+                actions: actions.clone(),
+                anchor: [8; 32],
+                proof: vec![9; 1200],
+                binding_signature: [10; 64],
+            }
+            .into(),
+        ),
+        (
+            ShieldedFeeKind::Unshield,
+            ShieldedActivityKind::Unshield,
+            UnshieldTransitionV0 {
+                output_address: PlatformAddress::P2pkh([7; 20]),
+                unshielding_amount: gross,
+                actions: actions.clone(),
+                anchor: [8; 32],
+                proof: vec![9; 1300],
+                binding_signature: [10; 64],
+            }
+            .into(),
+        ),
+        (
+            ShieldedFeeKind::Withdrawal,
+            ShieldedActivityKind::Withdrawal,
+            ShieldedWithdrawalTransitionV0 {
+                output_script: CoreScript::new_p2pkh([7; 20]),
+                unshielding_amount: gross,
+                core_fee_per_byte: 1,
+                pooling: Pooling::Never,
+                actions,
+                anchor: [8; 32],
+                proof: vec![9; 1400],
+                binding_signature: [10; 64],
+            }
+            .into(),
+        ),
+    ];
+    for (kind, activity, st) in cases {
+        let quoted = kind.compute(2, PlatformVersion::get(15).unwrap()).unwrap();
+        let len = st.serialize_to_bytes().unwrap().len();
+        let fee = kind.compute(2, execution).unwrap()
+            + archive_fee(
+                ArchiveBytes {
+                    tx_bytes: len as u64,
+                    declared_witness_bytes: 0,
+                },
+                execution,
+            )
+            .unwrap();
+        assert!(fee > quoted);
+        let pending = ShieldedActivityEntry {
+            fee: Some(quoted),
+            ..fixtures::outgoing([0xAA; 32], activity, gross - quoted)
+        };
+        for height in [None, Some(777)] {
+            let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
+            let id = sub();
+            let row = match height {
+                None => pending.clone(),
+                Some(_) => with_status(&pending, ShieldedActivityStatus::Confirmed, height),
+            };
+            store.write().await.save_activity(id, &row).unwrap();
+            let execution = ExecutionAmounts::from_result(&st, len, &metadata);
+            confirm_unless_proved_failed(
+                &store,
+                None,
+                id.wallet_id,
+                id,
+                &Some(pending.clone()),
+                execution,
+            )
+            .await;
+            let actual = store
+                .read()
+                .await
+                .get_activity_by_entry_id(id, &pending.id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(actual.status, ShieldedActivityStatus::Confirmed);
+            assert_eq!(actual.block_height, height);
+            assert_eq!(
+                (actual.amount, actual.fee),
+                (gross - fee, Some(fee)),
+                "{kind:?}"
+            );
+        }
+    }
 }

@@ -1,16 +1,16 @@
 import Foundation
 import SwiftDashSDK
 
-/// Identity-registration key derivation used by the invitation-claim flow.
+/// The classical DashPay pair the create-identity and invitation-claim flows
+/// register after a new identity's own keys.
 ///
-/// Claiming an invitation is ordinary identity registration funded by the
-/// imported voucher, so the invitee's keys are derived exactly as for a normal
-/// new-identity registration — including the DashPay Encryption/Decryption pair
-/// that lets the new identity send a contact request back to the inviter.
-///
-/// `makeDashpayKeyPair` is intentionally a MIRROR of
-/// `CreateIdentityView.makeDashpayKeyPair`; any change to the DashPay-key
-/// derivation policy must be made in both (a future refactor should unify them).
+/// The pair (an Encryption and a Decryption secp256k1 key bound to DashPay's
+/// `contactRequest` documents) is added only where Rust's
+/// `NewIdentityKeySet.takesClassicalDashPayKeys` says the network takes it:
+/// before the key exchange contract (protocol version 16). From there a new
+/// identity registers the keys Rust gives it for key exchanges instead, and
+/// every registration refuses the pair. `registersClassicalDashPayPair` is
+/// the one place the app combines that answer with the user's choice.
 enum IdentityRegistrationKeys {
     /// DashPay data-contract id — the enc/dec keys are contract-bounded to it.
     static let dashpayContractId = Data([
@@ -28,6 +28,15 @@ enum IdentityRegistrationKeys {
     /// Decryption key.
     static let dashpayKeyPairCount = 2
 
+    /// Whether a registration adds the classical DashPay pair: only where the
+    /// network takes it, by Rust's answer (`networkTakesIt`, the key set's
+    /// `takesClassicalDashPayKeys`), and the user chose it. The one place the
+    /// app combines Rust's answer with the user's choice; the app never
+    /// infers the answer from the keys or the protocol version.
+    static func registersClassicalDashPayPair(networkTakesIt: Bool, userChoseIt: Bool) -> Bool {
+        networkTakesIt && userChoseIt
+    }
+
     /// The key id the DashPay pair starts at, after `baseKeys`, the rows
     /// `prePersistIdentityKeysForRegistration(identityIndex:)` returned for
     /// the new identity. Rust numbers those keys from 0 in key id order, so
@@ -43,7 +52,7 @@ enum IdentityRegistrationKeys {
     /// ECDSA-secp256k1. Each key is cross-checked against its public key and
     /// written to the Keychain by pubkey hash so the signing trampoline can find
     /// it, then returned as `IdentityPubkey` rows to append to the registration /
-    /// claim key set.
+    /// claim key set. Call it only when `registersClassicalDashPayPair` is true.
     @MainActor
     static func makeDashpayKeyPair(
         managedWallet: ManagedPlatformWallet,

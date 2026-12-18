@@ -240,6 +240,10 @@ $ dashmate start
 
 On a devnet, dashmate does not bring the new genesis. Set the genesis the devnet's operators publish with `dashmate config set platform.drive.tenderdash.genesis '<genesis JSON>'` before `dashmate start`.
 
+Dashmate preserves the published `genesis.app_state`. If it is absent, check that
+`platform.drive.tenderdash.initialProtocolVersion` matches the version the operators chose
+for the first block. This setting takes precedence over the [legacy genesis version and default](config/tenderdash.md#tenderdash-genesis-configuration).
+
 ### Do not add `--hard`
 
 `dashmate reset --platform --hard` is not needed for a chain restart, and it removes things the node still needs:
