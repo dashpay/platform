@@ -226,9 +226,12 @@ export type ShieldedTipSource =
 /**
  * What an identity's own shielded account can pay.
  *
- * - `unverified`: the wallet cannot prove now which slot the identity holds.
- * - `unavailable`: the account is known but its balance is not established.
- * - `available`: the account and its spendable credits.
+ * - `unverified`: the seed has not proved in this session which account is
+ *   the identity's; {@link prepareShieldedIdentityAddress} proves it.
+ * - `unavailable`: the account is proved but its ledger is not established
+ *   yet. Not a known zero.
+ * - `available`: the account and its spendable credits, without the notes
+ *   pending spends reserve.
  */
 export type ShieldedIdentityBalance =
   | { kind: 'unverified' }

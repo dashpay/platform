@@ -30,7 +30,7 @@
     "build": "rm -rf lib && tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint .",
-    "test": "jest && node --test scripts/",
+    "test": "jest && node --test scripts/*.test.mjs",
     "codegen:check": "node scripts/check-codegen.mjs",
     "prepare:ios": "node scripts/prepare-ios.mjs",
     "prepack": "npm run build && node scripts/prepare-ios.mjs"
