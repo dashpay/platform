@@ -7,10 +7,35 @@ use crate::rpc::core::CoreRPCLike;
 use dpp::consensus::ConsensusError;
 use dpp::fee::fee_result::FeeResult;
 use dpp::fee::Credits;
+use dpp::state_transition::split_form::RawStateTransition;
 use dpp::validation::ValidationResult;
 use dpp::version::PlatformVersion;
 
 mod v0;
+mod v1;
+
+/// A submitted CheckTx pair, or legacy transaction bytes from a caller without a sidecar.
+pub enum CheckTxInput<'a> {
+    /// Transaction and the witness supplied by Tenderdash.
+    Pair(&'a RawStateTransition),
+    /// A transaction with no witness.
+    Transaction(&'a [u8]),
+}
+
+impl<'a, T: AsRef<[u8]> + ?Sized> From<&'a T> for CheckTxInput<'a> {
+    fn from(tx: &'a T) -> Self {
+        Self::Transaction(tx.as_ref())
+    }
+}
+
+impl CheckTxInput<'_> {
+    fn transaction(&self) -> &[u8] {
+        match self {
+            Self::Pair(raw) => &raw.transaction,
+            Self::Transaction(bytes) => bytes,
+        }
+    }
+}
 
 // @append_only
 #[repr(u8)]
@@ -89,15 +114,15 @@ where
     ///
     /// # Arguments
     ///
-    /// * `raw_tx` - A raw transaction represented as a vector of bytes.
+    /// * `raw_tx` - Transaction bytes or the complete transaction and witness pair.
     ///
     /// # Returns
     ///
     /// * `Result<ValidationResult<CheckTxResult, ConsensusError>, Error>` - If the state transition passes all
     ///   checks, it returns a `ValidationResult` with fee information. If any check fails, it returns an `Error`.
-    pub fn check_tx(
+    pub fn check_tx<'a>(
         &self,
-        raw_tx: &[u8],
+        raw_tx: impl Into<CheckTxInput<'a>>,
         check_tx_level: CheckTxLevel,
         platform_ref: &PlatformRef<C>,
         platform_version: &PlatformVersion,
@@ -116,11 +141,18 @@ where
                 platform_version,
             );
 
+        let raw_tx = raw_tx.into();
         let result = match platform_version.drive_abci.methods.engine.check_tx {
-            0 => self.check_tx_v0(raw_tx, check_tx_level, platform_ref, platform_version),
+            0 => self.check_tx_v0(
+                raw_tx.transaction(),
+                check_tx_level,
+                platform_ref,
+                platform_version,
+            ),
+            1 => self.check_tx_v1(raw_tx, check_tx_level, platform_ref, platform_version),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "check_tx".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         };

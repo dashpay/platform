@@ -301,6 +301,8 @@ The example requires a network that allows two items. A lower count limit
 causes a typed refusal before submission. The SDK never splits the actions.
 
 ```js
+import { VerifiedBatchFinalState } from '@dashevo/wasm-sdk';
+
 const intent = await client.buildBatch({
   ownerId, balance, identityKey, signer,
   items: [
@@ -309,13 +311,13 @@ const intent = await client.buildBatch({
   ],
 });
 await intent.submit();
-const outcome = await intent.wait();
-if ('items' in outcome) {
-  console.log(outcome.metadata.height, outcome.guarantee, outcome.ownerBalance);
-  for (const item of outcome.items) console.log(item.itemIndex, item.kind.type, item.cells);
-  console.log(outcome.batchCells);
+const wait = await intent.wait();
+if (wait.result instanceof VerifiedBatchFinalState) {
+  for (const item of wait.result.items) console.log(item.itemIndex, item.kind.type, item.cells);
+  console.log(wait.result.batchCells);
 }
-console.log(outcome.receipt);
+console.log(wait.metadata.height, wait.guarantee, wait.ownerBalance, wait.executionProved);
+console.log(wait.receipt?.blockHeight, wait.receipt?.code, wait.receipt?.gasUsed);
 ```
 
 Use `0n` for an automatically assigned token nonce. This binding supplies an
@@ -324,13 +326,23 @@ The Rust SDK owns form selection, signing, nonce reservations and verification.
 Keep the intent for repeated waits, `submit()` retries with the same bytes,
 `resolveByHash()` and `reconcileNonces()`. Release it with `free()` when done.
 
-A `BatchResult` proves `AffectedState` at `metadata.height`. Items stay in wire
+All four full-transition waits and `BatchIntent.wait()` return a
+`StateTransitionWaitResult`. Read the payload through `wait.result`, including
+`wait.result.items` for a merged batch. The optional `wait.ownerBalance` is in
+credits at `wait.metadata.height`. Check `wait.executionProved` for evidence
+from the state proof or a verified success receipt.
+
+A merged `VerifiedBatchFinalState` has guarantee `AffectedState` at `metadata.height`. Items stay in wire
 order. A cell can be present, absent, a commitment or an unknown variant.
 Handle `other` using its original tag or raw path, key or bytes. A singleton
 retains its ordinary proof under `result`. A `VerifiedTransactionReceipt`
-independently authenticates `blockHeight`, `code` and `gasUsed`. Execution is
-unresolved without it. Strict waits reject merged batches before broadcast.
-Use `waitForAffectedState` for an already submitted transition.
+independently authenticates `blockHeight`, `code` and `gasUsed`. Merged execution is
+unresolved without it.
+Strict `broadcastAndWait` and `waitForResponse` accept a merged snapshot only
+with a verified receipt carrying code zero. A verified nonzero code proves a
+paid refusal. A V1 error without a receipt raises `ExecutionNotProved`.
+Check the original transaction before resubmitting. Use `waitForAffectedState`
+or `broadcastAndWaitForAffectedState` to accept a verified snapshot alone.
 
 Both the local floor and a higher node reserve can produce a `BatchError`
 with kind `InsufficientBalance` and `required` and `found` credits. An app can

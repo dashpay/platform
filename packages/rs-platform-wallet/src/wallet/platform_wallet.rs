@@ -33,7 +33,8 @@ use super::core::{CoreWallet, WalletBalance, WalletGeneration};
 use super::identity::network::{
     identity_create_size_for_inputs, identity_funding_fee_for_inputs,
     refuse_keys_the_network_refuses_now, stored_input_key_refusal, top_up_fee_for_selection,
-    top_up_size_for_inputs, IdentityFundingInputs, NoStoredKeyAddressSigner, TopUpScope,
+    top_up_size_for_inputs, IdentityFundingInputs, NoStoredKeyAddressSigner, PendingBatchStore,
+    StoreBatchNonces, TopUpScope,
 };
 #[cfg(feature = "shielded")]
 use super::identity::state::manager::NewIdentityKeyOrigin;
@@ -466,6 +467,67 @@ impl PlatformWallet {
     /// Access the identity wallet.
     pub fn identity(&self) -> &IdentityWallet<SpvBroadcaster> {
         &self.session.identity
+    }
+
+    /// Return the durable store used for unresolved atomic batches.
+    pub fn pending_batch_store(&self) -> Result<Arc<dyn PendingBatchStore>, PlatformWalletError> {
+        if let Some(store) = self.session.identity.operations.attached_batch_store.get() {
+            return Ok(store);
+        }
+        #[cfg(feature = "shielded")]
+        if let Some(coordinator) = self
+            .shielded_binding()
+            .and_then(|binding| binding.coordinator.upgrade())
+        {
+            return Ok(coordinator.store().clone());
+        }
+        Err(PlatformWalletError::PendingBatchStoreUnavailable)
+    }
+
+    /// Attach a durable store for unresolved atomic batches.
+    pub async fn set_pending_batch_store(
+        &self,
+        store: Arc<dyn PendingBatchStore>,
+    ) -> Result<(), PlatformWalletError> {
+        if !store.is_durable() {
+            return Err(PlatformWalletError::InvalidParameter(
+                "a pending-batch store attached to a wallet must outlive the process".into(),
+            ));
+        }
+        let attached = &self.session.identity.operations.attached_batch_store;
+        let _replacing = attached.replacing().await;
+        if attached
+            .get()
+            .is_some_and(|current| Arc::ptr_eq(&current, &store))
+        {
+            return Ok(());
+        }
+        let previous = self.pending_batch_store().ok();
+        if let Some(previous) = previous
+            .as_ref()
+            .filter(|previous| !Arc::ptr_eq(previous, &store))
+        {
+            if previous
+                .unresolved_batches()
+                .await?
+                .iter()
+                .any(|batch| batch.wallet_id == self.wallet_id() && !batch.is_resolved())
+            {
+                return Err(PlatformWalletError::InvalidParameter(
+                    "the wallet's pending-batch store still keeps unresolved batches of the wallet; it is replaced only once they are resolved".into(),
+                ));
+            }
+        }
+        self.core()
+            .sdk
+            .register_persisted_batch_source(Arc::new(StoreBatchNonces::of(&store)));
+        self.core()
+            .sdk
+            .restore_persisted_batch_nonces()
+            .await
+            .map_err(PlatformWalletError::Sdk)?;
+        attached.attach(store, previous.as_ref());
+        Ok(())
     }
 
     /// Access the platform address wallet.

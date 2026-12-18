@@ -628,10 +628,10 @@ pub struct IdentityWallet<B: TransactionBroadcaster + ?Sized = SpvBroadcaster> {
     pub(crate) core: Arc<CoreWallet<B>>,
     pub(crate) asset_locks: Arc<AssetLockManager<SpvBroadcaster>>,
     pub(crate) persister: WalletPersister,
-    pub(super) operations: Arc<IdentityOperations>,
+    pub(crate) operations: Arc<IdentityOperations>,
 }
 
-pub(super) struct IdentityOperations {
+pub(crate) struct IdentityOperations {
     /// The manager's persistence-fault latch (see
     /// [`PlatformWalletManager::sync_fault_detected`](crate::PlatformWalletManager::sync_fault_detected)).
     /// While it is set the wallet-event adapter holds the durable `synced_height` back at the last
@@ -644,6 +644,7 @@ pub(super) struct IdentityOperations {
     pub(crate) dpns_operation_gate: super::dpns_marketplace::DpnsOperationGate,
     pub(crate) dpns_sync_progress:
         StdMutex<BTreeMap<Identifier, super::dpns_marketplace::DpnsMarketplaceSyncProgress>>,
+    pub(crate) attached_batch_store: Arc<super::AttachedBatchStore>,
     #[cfg(feature = "shielded")]
     pub(crate) contact_shielded_addresses: ContactShieldedAddresses,
 }
@@ -682,6 +683,7 @@ impl IdentityWallet {
                 document_erase_gate: Default::default(),
                 dpns_operation_gate: Default::default(),
                 dpns_sync_progress: Default::default(),
+                attached_batch_store: Default::default(),
                 #[cfg(feature = "shielded")]
                 contact_shielded_addresses,
             }),
