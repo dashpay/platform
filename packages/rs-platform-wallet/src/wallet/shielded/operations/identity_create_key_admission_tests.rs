@@ -417,6 +417,40 @@ async fn should_cancel_identity_creation_at_archive_activation_when_the_anchor_r
     assert_eq!(store.read().await.get_unspent_notes(ID).unwrap().len(), 1);
 }
 
+/// A create of `key` alone, as its MASTER key, under a policy that takes it alone.
+async fn create_master_only(
+    sdk: &Arc<dash_sdk::Sdk>,
+    store: &Store,
+    key: IdentityPublicKey,
+) -> WalletResult<(Identifier, Identity)> {
+    let in_creation = IdentityPublicKeyInCreation::from(&key);
+    identity_create_from_shielded_pool(
+        sdk,
+        store,
+        &RecordedAnchorCache::new(),
+        None,
+        WALLET,
+        &fixtures::orchard_keys(&[0x42; 32], 0),
+        0,
+        vec![(key, in_creation)],
+        CreationKeyPolicy {
+            allow_missing_levels: vec![SecurityLevel::CRITICAL, SecurityLevel::HIGH],
+            ..CreationKeyPolicy::default()
+        },
+        denomination(),
+        PlatformAddress::P2pkh([3; 20]),
+        &SimpleSigner::default(),
+        &UnreachableProver,
+    )
+    .await
+}
+
+fn assert_version_moved(error: &PlatformWalletError, from: u32, to: u32) {
+    assert_matches!(error.dispatched_source(), PlatformWalletError::ShieldedBuildError(message)
+            if message.contains(&format!("moved from {from} to {to}")));
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+}
+
 /// A version the key check's proved answer moves the SDK to stops the create before any note is
 /// reserved, proved or signed: the create runs at the version it started at.
 #[tokio::test]
@@ -434,8 +468,6 @@ async fn should_cancel_identity_creation_when_the_key_check_moves_the_version() 
         .unwrap();
     let sdk = Arc::new(sdk);
     let store = store_with_a_note();
-    let key = master_key(KeyType::ECDSA_SECP256K1, vec![0x02; 33]);
-    let in_creation = IdentityPublicKeyInCreation::from(&key);
     // A verified answer the network signed at its new version, as the key check's probe gets.
     let answering = Arc::clone(&sdk);
     let answer = async move {
@@ -449,30 +481,68 @@ async fn should_cancel_identity_creation_when_the_key_check_moves_the_version() 
         .unwrap()
         .push((Arc::as_ptr(&sdk) as usize, Box::pin(answer)));
 
-    let error = identity_create_from_shielded_pool(
-        &sdk,
-        &store,
-        &RecordedAnchorCache::new(),
-        None,
-        WALLET,
-        &fixtures::orchard_keys(&[0x42; 32], 0),
-        0,
-        vec![(key, in_creation)],
-        CreationKeyPolicy {
-            allow_missing_levels: vec![SecurityLevel::CRITICAL, SecurityLevel::HIGH],
-            ..CreationKeyPolicy::default()
-        },
-        denomination(),
-        PlatformAddress::P2pkh([3; 20]),
-        &SimpleSigner::default(),
-        &UnreachableProver,
-    )
-    .await
-    .unwrap_err();
+    let key = master_key(KeyType::ECDSA_SECP256K1, vec![0x02; 33]);
+    let error = create_master_only(&sdk, &store, key).await.unwrap_err();
+
     assert_eq!(sdk.protocol_version_number(), latest);
-    assert_matches!(error.dispatched_source(), PlatformWalletError::ShieldedBuildError(message)
-            if message.contains(&format!("moved from 15 to {latest}")));
-    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert_version_moved(&error, 15, latest);
+    assert_eq!(store.read().await.get_unspent_notes(ID).unwrap().len(), 1);
+}
+
+/// An SDK at the latest version that verified the network at 15 is refused before its keys are
+/// checked, though the key check's probe would prove the network at the latest version.
+#[tokio::test]
+async fn should_cancel_identity_creation_ahead_of_the_verified_version_before_the_key_check() {
+    let latest = PlatformVersion::latest().protocol_version;
+    let sdk = SdkBuilder::new_mock()
+        .with_version(PlatformVersion::latest())
+        .build()
+        .unwrap();
+    sdk.mock_verified_protocol_version(15).unwrap();
+    let sdk = Arc::new(sdk);
+    let address = Arc::as_ptr(&sdk) as usize;
+    let probing = Arc::clone(&sdk);
+    let probe = async move { probing.mock_verified_protocol_version(latest).unwrap() };
+    AFTER_KEY_ADMISSION
+        .lock()
+        .unwrap()
+        .push((address, Box::pin(probe)));
+    let store = store_with_a_note();
+
+    let key = master_key(KeyType::ECDSA_SECP256K1, vec![0x02; 33]);
+    let error = create_master_only(&sdk, &store, key).await.unwrap_err();
+
+    let unreached = {
+        let mut answers = AFTER_KEY_ADMISSION.lock().unwrap();
+        let position = answers.iter().position(|(sdk, _)| *sdk == address);
+        position.map(|position| answers.swap_remove(position))
+    };
+    assert!(unreached.is_some(), "the keys were checked");
+    assert_version_moved(&error, latest, 15);
+    assert_eq!(store.read().await.get_unspent_notes(ID).unwrap().len(), 1);
+}
+
+/// An SDK pinned at 15 that verified the network at the latest version gets the version's
+/// refusal, not that of its keys.
+#[tokio::test]
+async fn should_cancel_identity_creation_behind_the_verified_version_before_the_key_check() {
+    let latest = PlatformVersion::latest().protocol_version;
+    let sdk = SdkBuilder::new_mock()
+        .with_version(PlatformVersion::get(15).unwrap())
+        .build()
+        .unwrap();
+    sdk.mock_verified_protocol_version(latest).unwrap();
+    let store = store_with_a_note();
+
+    let key = master_key(
+        KeyType::ML_DSA_65,
+        ml_dsa_65::public_key_from_seed(&[3; 32]),
+    );
+    let error = create_master_only(&Arc::new(sdk), &store, key)
+        .await
+        .unwrap_err();
+
+    assert_version_moved(&error, 15, latest);
     assert_eq!(store.read().await.get_unspent_notes(ID).unwrap().len(), 1);
 }
 
