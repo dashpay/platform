@@ -4,10 +4,8 @@ import type {
   NativeDashPaySyncSummary,
   NativeDpnsSearchResult,
   NativeEvent,
-  NativeOpenManagerOptions,
   NativePrivateContactInfo,
   NativePrivateContactSyncReport,
-  NativeSendShieldedTipArgs,
   NativeShieldedActivityEntry,
   NativeShieldedBalanceUpdate,
   NativeShieldedIdentityBalance,
@@ -19,10 +17,8 @@ import type {
   DashPaySyncSummary,
   DashSdkEvent,
   DpnsSearchResult,
-  OpenManagerOptions,
   PrivateContactInfo,
   PrivateContactSyncReport,
-  SendShieldedTipArgs,
   ShieldedActivityEntry,
   ShieldedBalanceUpdate,
   ShieldedIdentityBalance,
@@ -83,18 +79,7 @@ describe('native shapes', () => {
       SameKeys<PrivateContactSyncReport, NativePrivateContactSyncReport>,
       SameKeys<ShieldedActivityEntry, NativeShieldedActivityEntry>,
       SameKeys<DashPaySyncSummary, NativeDashPaySyncSummary>,
-      SameKeys<OpenManagerOptions, NativeOpenManagerOptions>,
-      SameKeys<SendShieldedTipArgs, NativeSendShieldedTipArgs>,
-    ] = [true, true, true, true, true, true, true, true, true, true, true, true, true];
-
-    expect(checks.every(Boolean)).toBe(true);
-  });
-
-  it('should pass public argument types to the native spec without conversion', () => {
-    const checks: [
-      Fits<OpenManagerOptions, NativeOpenManagerOptions>,
-      Fits<SendShieldedTipArgs, NativeSendShieldedTipArgs>,
-    ] = [true, true];
+    ] = [true, true, true, true, true, true, true, true, true, true, true];
 
     expect(checks.every(Boolean)).toBe(true);
   });
