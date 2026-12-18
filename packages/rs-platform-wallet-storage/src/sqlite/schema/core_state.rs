@@ -530,10 +530,13 @@ fn surviving_stored_input_claims(
 
         // Only an unmined record needs its lock row, so a lock row of a
         // mined transaction is never read here.
-        let verified = match record.block_info() {
-            Some(_) => None,
+        let claims_inputs = match record.block_info() {
+            Some(_) => true,
             None => match verified_instant_lock(tx, wallet_id, &key_txid) {
-                Ok(verified) => verified,
+                Ok(verified) => !matches!(
+                    effective_context(&record.context, verified.as_ref()),
+                    TransactionContext::Mempool
+                ),
                 // A verified row that no longer decodes still keeps the
                 // coins its transaction claims, without failing the batch.
                 Err(
@@ -547,31 +550,20 @@ fn surviving_stored_input_claims(
                         "sweep: a lock row stored as verified does not decode; its \
                          transaction keeps the coins it claims"
                     );
-                    claims.extend(
-                        record
-                            .transaction
-                            .input
-                            .iter()
-                            .map(|input| input.previous_output),
-                    );
-                    continue;
+                    true
                 }
                 Err(error) => return Err(error),
             },
         };
-        if matches!(
-            effective_context(&record.context, verified.as_ref()),
-            TransactionContext::Mempool
-        ) {
-            continue;
+        if claims_inputs {
+            claims.extend(
+                record
+                    .transaction
+                    .input
+                    .iter()
+                    .map(|input| input.previous_output),
+            );
         }
-        claims.extend(
-            record
-                .transaction
-                .input
-                .iter()
-                .map(|input| input.previous_output),
-        );
     }
     Ok(claims)
 }
