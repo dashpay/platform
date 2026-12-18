@@ -306,7 +306,9 @@ pub fn apply(
                         operation_id = COALESCE(operation_id, ?3), \
                         shielded_recipient = COALESCE(shielded_recipient, ?4), \
                         identity_recipient = COALESCE(identity_recipient, ?5), \
-                        platform_address_recipients = COALESCE(platform_address_recipients, ?6) \
+                        platform_address_recipients = COALESCE(platform_address_recipients, ?6), \
+                        minimum_recipient_credits = COALESCE( \
+                            MAX(minimum_recipient_credits, ?7), minimum_recipient_credits, ?7) \
                      WHERE wallet_id = ?1 AND outpoint = ?2",
                 )?
                 .execute(params![
@@ -320,6 +322,10 @@ pub fn apply(
                         .as_ref()
                         .map(|recipient| recipient.as_slice()),
                     platform_address_recipients.as_deref(),
+                    entry
+                        .minimum_recipient_credits
+                        .map(|value| u64_to_i64("asset_locks.minimum_recipient_credits", value))
+                        .transpose()?,
                 ])?;
             }
             // Both terminal variants project to SQL `consumed`, but the blob

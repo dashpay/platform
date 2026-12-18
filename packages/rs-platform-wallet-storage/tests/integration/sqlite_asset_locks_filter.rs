@@ -1227,17 +1227,19 @@ fn should_restore_consumed_external_fundings_that_record_their_recipients() {
 
 /// A late live snapshot carrying the recipients, flushed after the
 /// recipient-less `Consumed` one, leaves the row a folded write leaves: still
-/// consumed, with the recipients filled in, so the tombstone is restored.
+/// consumed, with the recipients filled in and the higher minimum payout
+/// kept, so the tombstone is restored.
 #[test]
 fn should_fill_late_recipients_on_a_consumed_row() {
     let (persister, _tmp, path) = fresh_persister();
     let w = wid(0xB3);
     ensure_wallet_meta(&persister, &w);
     let paid = op(0x42);
-    for row in [
-        external_funding(paid, AssetLockStatus::Consumed, None),
-        external_funding(paid, AssetLockStatus::Broadcast, Some(0x25)),
-    ] {
+    let mut consumed = external_funding(paid, AssetLockStatus::Consumed, None);
+    consumed.minimum_recipient_credits = Some(5_000);
+    let mut late = external_funding(paid, AssetLockStatus::Broadcast, Some(0x25));
+    late.minimum_recipient_credits = Some(9_000);
+    for row in [consumed, late] {
         persister
             .store(
                 w,
@@ -1265,6 +1267,7 @@ fn should_fill_late_recipients_on_a_consumed_row() {
         restored.platform_address_recipients,
         Some(platform_address_recipients(0x25))
     );
+    assert_eq!(restored.minimum_recipient_credits, Some(9_000));
 }
 
 #[test]

@@ -574,6 +574,48 @@ mod tests {
         assert_eq!(row, (None, vec![0xca, 0xfe]));
     }
 
+    /// V029 over a populated V028 database: the row reads back with no
+    /// recipients and keeps what the earlier columns hold; the column then
+    /// takes only a 1..=8192-byte blob, and a stored record never changes.
+    #[test]
+    fn should_migrate_existing_asset_locks_without_platform_address_recipients() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        runner()
+            .set_target(refinery::Target::Version(28))
+            .run(&mut conn)
+            .unwrap();
+        let wallet = [1u8; 32];
+        insert_test_wallet(&conn, &wallet, 0);
+        conn.execute(
+            "INSERT INTO asset_locks (wallet_id, outpoint, status, account_index, identity_index, amount_duffs, lifecycle_blob, minimum_recipient_credits)
+             VALUES (?1, zeroblob(36), 'built', 0, 0, 220112, X'CAFE', 7000)",
+            params![wallet.as_slice()],
+        ).unwrap();
+        run(&mut conn).unwrap();
+        let row: (Option<Vec<u8>>, Option<i64>, Vec<u8>) = conn
+            .query_row(
+                "SELECT platform_address_recipients, minimum_recipient_credits, lifecycle_blob FROM asset_locks",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(row, (None, Some(7000), vec![0xca, 0xfe]));
+
+        let set = |value: &str| {
+            conn.execute(
+                &format!("UPDATE asset_locks SET platform_address_recipients = {value}"),
+                [],
+            )
+        };
+        for refused in ["zeroblob(0)", "zeroblob(8193)", "'text'", "7"] {
+            assert!(set(refused).is_err(), "{refused} must be refused");
+        }
+        set("zeroblob(8192)").unwrap();
+        set("zeroblob(8192)").unwrap();
+        assert!(set("X'01'").is_err(), "a stored record must not change");
+        assert!(set("NULL").is_err(), "a stored record must not be cleared");
+    }
+
     #[test]
     fn schema_history_guard_rejects_timestamps_refinery_rejects() {
         for applied_on in ["2024-01-01T00:00:00−00:00", "2024-01-01T00:00:60Z"] {
