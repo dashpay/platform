@@ -14,10 +14,12 @@ use crate::execution::validation::state_transition::processor::traits::shielded_
     StateTransitionHasShieldedProofValidationV0,
 };
 use crate::execution::validation::state_transition::shielded_common::SignedBundles;
+use crate::platform_types::block_proposal::witness_entry_size;
 use crate::platform_types::check_tx_proof_verifier::IdentityProofVerification;
 use crate::platform_types::platform::{Platform, PlatformRef};
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::CoreRPCLike;
+use dpp::consensus::basic::state_transition::StateTransitionMaxSizeExceededError;
 use dpp::consensus::basic::{decode::SerializedObjectParsingError, UnsupportedFeatureError};
 use dpp::consensus::{signature::SignatureError, ConsensusError};
 use dpp::fee::fee_result::FeeResult;
@@ -125,7 +127,7 @@ impl<C: CoreRPCLike> Platform<C> {
         {
             return self.check_tx_v0(tx, level, platform, platform_version);
         }
-        let checked = self.check_split(&split, id, result, level, platform, platform_version);
+        let checked = self.check_split(&split, witness, id, result, platform, platform_version);
         // Tenderdash retains a busy pair, but evicts a refusal or an internal error.
         let evicted = match &checked {
             Ok(validation) => !validation.is_valid(),
@@ -153,12 +155,13 @@ impl<C: CoreRPCLike> Platform<C> {
     fn check_split(
         &self,
         split: &SplitStateTransitionV0,
+        witness: &[u8],
         id: [u8; 32],
         mut result: CheckTxResult,
-        level: CheckTxLevel,
         platform: &PlatformRef<C>,
         platform_version: &PlatformVersion,
     ) -> Result<ConsensusValidationResult<CheckTxResult>, Error> {
+        let level = result.level;
         let height = platform
             .state
             .last_committed_block_height()
@@ -177,13 +180,23 @@ impl<C: CoreRPCLike> Platform<C> {
         if !platform.state.split_form_active_at_height(height)? {
             return inactive();
         }
-        if self.effective_max_witness_bytes(None, platform_version)? == 0 {
+        let max_witness_bytes = self.effective_max_witness_bytes(None, platform_version)?;
+        if max_witness_bytes == 0 {
             return inactive();
         }
         if let Some(error) = inactive_batch_error(&split.transition, platform_version) {
             return Ok(ConsensusValidationResult::new_with_data_and_errors(
                 result,
                 vec![error],
+            ));
+        }
+        let size = witness_entry_size(witness);
+        if size > max_witness_bytes {
+            let error =
+                StateTransitionMaxSizeExceededError::new(size as u64, max_witness_bytes as u64);
+            return Ok(ConsensusValidationResult::new_with_data_and_errors(
+                result,
+                vec![error.into()],
             ));
         }
         let input = match ExecutionInput::from_split_form(split, platform_version) {

@@ -97,6 +97,39 @@ async fn transfers(p: &mut Platform) -> (RawStateTransition, RawStateTransition,
     (legacy, split, owner.identity.id(), key.id())
 }
 
+fn set_witness_limit(p: &Platform, max_witness_bytes: i64) {
+    let tx = p.drive.grove.start_transaction();
+    p.store_consensus_params(
+        &ConsensusParams {
+            block: Some(BlockParams {
+                max_witness_bytes,
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        &tx,
+        VERSION,
+    )
+    .unwrap();
+    p.drive.grove.commit_transaction(tx).value.unwrap();
+}
+
+#[tokio::test]
+async fn should_enforce_the_encoded_witness_entry_limit() {
+    let mut p = platform();
+    let (_, raw, ..) = transfers(&mut p).await;
+    let len = raw.witness.as_ref().unwrap().len();
+    let encoded = (1 + prost::length_delimiter_len(len) + len) as i64;
+    set_witness_limit(&p, encoded);
+    assert_eq!(check(&p, &raw, FirstTimeCheck, VERSION).code, 0);
+    set_witness_limit(&p, encoded - 1);
+    for level in [FirstTimeCheck, Recheck] {
+        let result = check(&p, &raw, level, VERSION);
+        assert_eq!(result.code, 10602);
+        unpaid(result);
+    }
+}
+
 #[tokio::test]
 async fn should_retry_the_same_pair_after_activation_and_pause() {
     let mut p = platform();
@@ -107,20 +140,7 @@ async fn should_retry_the_same_pair_after_activation_and_pause() {
     }
     let enabled = VERSION.consensus.max_witness_bytes;
     for max_witness_bytes in [0, enabled, 0, enabled] {
-        let tx = p.drive.grove.start_transaction();
-        p.store_consensus_params(
-            &ConsensusParams {
-                block: Some(BlockParams {
-                    max_witness_bytes,
-                    ..Default::default()
-                }),
-                ..Default::default()
-            },
-            &tx,
-            VERSION,
-        )
-        .unwrap();
-        p.drive.grove.commit_transaction(tx).value.unwrap();
+        set_witness_limit(&p, max_witness_bytes);
         let admitted = p
             .check_tx_proof_verifier
             .admitted_keys(split.id(), VERSION.protocol_version)
