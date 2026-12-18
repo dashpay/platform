@@ -102,8 +102,11 @@ Filters are evaluated against what a transition itself names, so:
   matching documents and subscribe to them by `$id`;
 - shielded senders and recipients are not public;
 - the identity recipient filter matches exactly the transitions listed above; any other change
-  to an identity's balance is not reported. Only a credit transfer says exactly what it
-  credits: a top-up does not carry its fee, nor, from an asset lock, what is left of the lock;
+  to an identity's balance is not reported. A credit transfer carries its exact amount. An
+  address-funded top-up credits the sum of its input amounts minus its optional output amount.
+  A shielded-pool top-up credits `top_up_amount` minus the fee set by its action count and the
+  block's protocol version. An asset-lock top-up does not establish the exact credited amount
+  from the transition: it carries neither its fee nor what is left of the lock;
 - a transition that failed is never delivered, even one that was charged for. Such a transition
   can still change the balance of an address it names: the fee taken from an address input, or
   the address credited when an identity cannot be created from the shielded pool. A wallet
