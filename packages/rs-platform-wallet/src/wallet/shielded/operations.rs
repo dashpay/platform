@@ -1072,6 +1072,25 @@ pub(in crate::wallet) async fn shield_from_identity_to<
     .await
     .map_err(map_shield_from_identity_build_error)?;
 
+    // Only the signed transition fixes the actual key, nonce and proof lengths.
+    let priced_fee = state_transition
+        .serialize_to_bytes()
+        .and_then(|bytes| {
+            let version = sdk.version();
+            let flat = compute_shielded_identity_balance_write_fee(2, version)?;
+            with_archive(flat, bytes.len(), version)
+        })
+        .map_err(map_shield_from_identity_build_error)?;
+    let required = amount.saturating_add(priced_fee);
+    if available < required {
+        return Err(PlatformWalletError::InsufficientIdentityCredits {
+            identity_id,
+            required,
+            available,
+        }
+        .before_dispatch());
+    }
+
     trace!("ShieldFromIdentity: state transition built, broadcasting...");
 
     let pending_entry = record_pending_activity(
@@ -3262,7 +3281,12 @@ fn test_document_context(st: &StateTransition) -> SpendContext {
         operation_version: pv.protocol_version,
         network_version: None,
         fee_kind,
-        planned_fee: fee_kind.compute(document.actions().len(), pv).unwrap(),
+        planned_fee: with_archive(
+            fee_kind.compute(document.actions().len(), pv).unwrap(),
+            st.serialize_to_bytes().unwrap().len(),
+            pv,
+        )
+        .unwrap(),
     }
 }
 

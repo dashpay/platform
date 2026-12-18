@@ -1,3 +1,4 @@
+use crate::state_transitions::batch_result::BatchErrorWasm;
 use dash_sdk::dpp::ProtocolError;
 use dash_sdk::error::SDK_AHEAD_OF_NETWORK_ADVICE;
 use dash_sdk::platform::encrypted_for::EncryptedForError;
@@ -80,11 +81,28 @@ pub struct WasmSdkError {
     code: i32,
     /// Indicates if the operation can be retried safely.
     is_retriable: bool,
+    batch_error: Option<BatchErrorWasm>,
 }
 
 // wasm-bindgen getters defined below in the second impl block
 
 impl WasmSdkError {
+    pub(crate) fn batch(error: BatchErrorWasm) -> Self {
+        let code = error
+            .refusal()
+            .and_then(|r| r.consensus_error())
+            .map(|e| e.code() as i32);
+        Self {
+            batch_error: Some(error.clone()),
+            ..Self::new(
+                WasmSdkErrorKind::StateTransitionBroadcastError,
+                error.message(),
+                code,
+                false,
+            )
+        }
+    }
+
     fn new<M: Into<String>>(
         kind: WasmSdkErrorKind,
         message: M,
@@ -96,6 +114,7 @@ impl WasmSdkError {
             message: message.into(),
             code: code.unwrap_or(-1),
             is_retriable,
+            batch_error: None,
         }
     }
 
@@ -428,12 +447,19 @@ impl From<WasmDppError> for WasmSdkError {
             message: err.to_string(),
             code: err.code(),
             is_retriable: false,
+            batch_error: None,
         }
     }
 }
 
 #[wasm_bindgen]
 impl WasmSdkError {
+    /// Details when a generic affected-state wait returned a batch refusal.
+    #[wasm_bindgen(getter = batchError)]
+    pub fn batch_error(&self) -> Option<BatchErrorWasm> {
+        self.batch_error.clone()
+    }
+
     /// Error kind (enum)
     #[wasm_bindgen(getter)]
     pub fn kind(&self) -> WasmSdkErrorKind {

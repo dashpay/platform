@@ -28,6 +28,7 @@ use dpp::data_contracts::SystemDataContract;
 use dpp::platform_value::string_encoding::Encoding;
 use dpp::platform_value::{BinaryData, Identifier};
 use dpp::serialization::PlatformSerializable;
+use dpp::shielded::builder::pricing::{PoolSpend, SpendAmount};
 use dpp::shielded::builder::{
     build_private_document_create_from_shielded_pool_transition,
     build_split_private_document_create_from_shielded_pool_transition, OrchardProver,
@@ -43,6 +44,7 @@ use dpp::state_transition::private_document_create_from_shielded_pool_transition
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentCreateFromShieldedPoolTransitionV1;
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::state_transition::split_form::StateTransitionForm;
 use dpp::state_transition::StateTransition;
 use dpp::system_data_contracts::key_exchange_contract::v1::document_types::key_exchange;
 use dpp::system_data_contracts::load_system_data_contract;
@@ -53,8 +55,7 @@ use grovedb_commitment_tree::{
     FullViewingKey, Note, NoteValue, Position, ProvingKey, RandomSeed, Retention, Rho, Scope,
     SpendAuthorizingKey, SpendingKey,
 };
-use platform_version::version::mocks::v11_test::TEST_PLATFORM_V11;
-use platform_version::version::mocks::v9_test::TEST_PLATFORM_V9;
+use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
 use platform_version::version::PlatformVersion;
 use rand::rngs::StdRng;
 use rand::SeedableRng;
@@ -140,7 +141,20 @@ fn proven_transition_in(
     bucket: Option<u16>,
     entries: Vec<BinaryData>,
 ) -> (StateTransition, [u8; 32]) {
-    let fee = fee(&entries);
+    let fee = PoolSpend::Document {
+        name: document_type_name,
+        bucket,
+        entries: &entries,
+    }
+    .quote(
+        BUNDLE_ACTIONS,
+        fee(&entries),
+        SpendAmount::Net(0),
+        StateTransitionForm::Legacy,
+        PlatformVersion::latest(),
+    )
+    .unwrap()
+    .fee;
     let mut rng = StdRng::seed_from_u64(0);
     let pk = get_proving_key();
 
@@ -398,7 +412,7 @@ fn should_append_the_entries_behind_the_block_header_and_pay_exactly_the_fee() {
     };
     let platform_state = platform.state.load();
     let (fee_results, _) = process_state_transitions(&platform, &[st], block_info, &platform_state);
-    let fee = fee(&entries);
+    let fee = fee(&entries) + fee_results[0].archive_fee;
     assert_eq!(
         fee_results[0].total_base_fee(),
         fee,
@@ -465,7 +479,10 @@ fn should_append_a_private_key_exchange_to_the_last_bucket() {
     };
     let (fee_results, _) =
         process_state_transitions(&platform, &[st], block, &platform.state.load());
-    assert_eq!(fee_results[0].total_base_fee(), fee(&entries));
+    assert_eq!(
+        fee_results[0].total_base_fee(),
+        fee(&entries) + fee_results[0].archive_fee
+    );
     // A wallet can verify the counts before deciding which pages to download. Use
     // the same multi-key proof as getPathElements, in batches below the query limit.
     let path = vec![
@@ -576,7 +593,10 @@ fn should_append_private_contact_requests_to_dashpay() {
         },
         &platform_state,
     );
-    assert_eq!(fee_results[0].total_base_fee(), fee(&entries));
+    assert_eq!(
+        fee_results[0].total_base_fee(),
+        fee(&entries) + fee_results[0].archive_fee
+    );
 
     let page = platform
         .drive
@@ -641,7 +661,10 @@ fn should_append_a_private_contact_request_v2_to_dashpay() {
         },
         &platform_state,
     );
-    assert_eq!(fee_results[0].total_base_fee(), fee(&entries));
+    assert_eq!(
+        fee_results[0].total_base_fee(),
+        fee(&entries) + fee_results[0].archive_fee
+    );
 
     for (bucket, count) in [(255, 1), (0, 0), (254, 0)] {
         let page = platform
@@ -739,7 +762,7 @@ fn should_execute_the_transition_the_sdk_builder_builds() {
 
 #[test]
 fn should_settle_shielded_document_archive_fee() {
-    let pv = &TEST_PLATFORM_V9;
+    let pv = PlatformVersion::latest();
     execute_sdk_builder(pv);
     let p = setup_platform();
     let contract = register_contract(&p);
@@ -889,6 +912,12 @@ fn should_refuse_a_value_balance_below_or_above_the_fee() {
         PlatformVersion::latest(),
     )
     .expect("fee");
+    let exact = exact
+        + dummy_transition(entries.clone(), exact)
+            .serialize_to_bytes()
+            .unwrap()
+            .len() as u64
+            * 6_750;
     assert_matches!(
         single_unpaid_error(&platform, dummy_transition(entries.clone(), exact - 1)),
         ConsensusError::StateError(StateError::InsufficientShieldedFeeError(_))
@@ -1011,7 +1040,7 @@ fn should_append_to_the_bucket_a_version_1_transition_names() {
         process_state_transitions(&platform, &[st], BlockInfo::default(), &platform_state);
     assert_eq!(
         fee_results[0].total_base_fee(),
-        fee(&entries(3, ENTRY_SIZE))
+        fee(&entries(3, ENTRY_SIZE)) + fee_results[0].archive_fee
     );
     assert_eq!(bucket_count(&platform, &contract, 5), 3);
     for bucket in [0, 4, 6, 15] {
@@ -1108,7 +1137,7 @@ fn should_refuse_version_1_before_protocol_version_16() {
 
 #[test]
 fn should_verify_split_archive_settlement_for_a_private_document() {
-    let pv = &TEST_PLATFORM_V11;
+    let pv = &TEST_PLATFORM_V8;
     let p = setup_platform();
     let contract = register_contract(&p);
     let inputs = notes(1);

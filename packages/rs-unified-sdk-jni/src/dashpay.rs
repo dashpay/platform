@@ -1975,8 +1975,8 @@ mod tests {
     #[test]
     fn should_render_an_invitation_amount_check_as_json() {
         assert_eq!(
-            amount_check_json(514_611, true),
-            "{\"estimatedDuffs\":514611,\"mayBeTooSmall\":true}"
+            amount_check_json(696_739, true),
+            "{\"estimatedDuffs\":696739,\"mayBeTooSmall\":true}"
         );
         assert_eq!(
             amount_check_json(300_000, false),

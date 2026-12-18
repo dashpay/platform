@@ -187,6 +187,8 @@ where
     let invalid_paid_tx_count = state_transitions_result.invalid_paid_count();
     let invalid_unpaid_tx_count = state_transitions_result.invalid_unpaid_count();
 
+    #[cfg(any(test, feature = "mocks"))]
+    let archive_fees = state_transitions_result.aggregated_fees().archive_fee;
     let storage_fees = state_transitions_result.aggregated_fees().storage_fee;
     let processing_fees = state_transitions_result.aggregated_fees().processing_fee;
 
@@ -285,6 +287,8 @@ where
     };
 
     block_execution_context.set_proposer_results(Some(ProposerResults {
+        #[cfg(any(test, feature = "mocks"))]
+        archive_fees,
         response: response.clone(),
         proposed_app_version,
         validator_set_quorum_hash,

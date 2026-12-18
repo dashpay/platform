@@ -5,6 +5,7 @@
 //! and writes the same; and a bundle witness authorizes only the transition it belongs to.
 
 use super::execute_state_transition;
+use super::tests::archive_settlement::exact_amount;
 use super::tests::{asset_lock, platform, sender, signed_with, state_at, Sender, Twins};
 use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::validation::state_transition::authorization::tests::WitnessOmitted;
@@ -34,6 +35,7 @@ use dpp::identity::core_script::CoreScript;
 use dpp::identity::signer::Signer;
 use dpp::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel};
 use dpp::platform_value::{BinaryData, Identifier};
+use dpp::serialization::PlatformSerializable;
 use dpp::serialization::Signable;
 use dpp::shielded::builder::{
     build_identity_create_from_shielded_pool_transition, build_shield_from_asset_lock_transition,
@@ -385,6 +387,10 @@ impl Notes {
     }
 
     pub(super) fn transfer(&self, note: usize) -> StateTransition {
+        self.transfer_at(note, PlatformVersion::latest())
+    }
+
+    pub(super) fn transfer_at(&self, note: usize, version: &PlatformVersion) -> StateTransition {
         build_shielded_transfer_transition(
             vec![self.note(note)],
             &test_orchard_recipient(),
@@ -395,7 +401,7 @@ impl Notes {
             self.anchor,
             &TestOrchardProver,
             [0; 36],
-            PlatformVersion::latest(),
+            version,
         )
         .expect("expected a shielded transfer")
         .0
@@ -796,8 +802,12 @@ async fn should_execute_shielded_transitions_alike_without_the_witness() {
         notes.identity_create(2, 4_300).await,
     ];
     for transition in transitions {
-        let input = ExecutionInput::from_legacy_form(&transition, 0, &TEST_PLATFORM_V7)
-            .expect("expected the execution input");
+        let input = ExecutionInput::from_legacy_form(
+            &transition,
+            transition.serialize_to_bytes().unwrap().len() as u64,
+            &TEST_PLATFORM_V7,
+        )
+        .expect("expected the execution input");
         let with_witness = execute(&platform, &input, &transition);
         let without_witness = execute(&platform, &input, &WitnessOmitted);
         assert!(
@@ -825,8 +835,12 @@ async fn should_refuse_a_bundle_witness_of_another_transition() {
 
     let first_transfer = notes.transfer(0);
     let second_transfer = notes.transfer(1);
-    let input = ExecutionInput::from_legacy_form(&first_transfer, 0, &TEST_PLATFORM_V7)
-        .expect("expected the execution input");
+    let input = ExecutionInput::from_legacy_form(
+        &first_transfer,
+        first_transfer.serialize_to_bytes().unwrap().len() as u64,
+        &TEST_PLATFORM_V7,
+    )
+    .expect("expected the execution input");
     let (errors, event) = execute(&platform, &input, &second_transfer);
     assert_matches!(
         errors.as_slice(),
@@ -841,8 +855,12 @@ async fn should_refuse_a_bundle_witness_of_another_transition() {
 
     let (first_from_asset_lock, _) = shield_from_asset_lock(3_500);
     let (second_from_asset_lock, _) = shield_from_asset_lock(3_600);
-    let input = ExecutionInput::from_legacy_form(&first_from_asset_lock, 0, &TEST_PLATFORM_V7)
-        .expect("expected the execution input");
+    let input = ExecutionInput::from_legacy_form(
+        &first_from_asset_lock,
+        first_from_asset_lock.serialize_to_bytes().unwrap().len() as u64,
+        &TEST_PLATFORM_V7,
+    )
+    .expect("expected the execution input");
     let (errors, event) = execute(&platform, &input, &second_from_asset_lock);
     assert_matches!(
         errors.as_slice(),
@@ -854,8 +872,12 @@ async fn should_refuse_a_bundle_witness_of_another_transition() {
 
     let first_from_identity = shield_from_identity(&sender, 1).await;
     let second_from_identity = shield_from_identity(&sender, 1).await;
-    let input = ExecutionInput::from_legacy_form(&first_from_identity, 0, &TEST_PLATFORM_V7)
-        .expect("expected the execution input");
+    let input = ExecutionInput::from_legacy_form(
+        &first_from_identity,
+        first_from_identity.serialize_to_bytes().unwrap().len() as u64,
+        &TEST_PLATFORM_V7,
+    )
+    .expect("expected the execution input");
     let (errors, event) = execute(&platform, &input, &second_from_identity);
     assert_matches!(
         errors.as_slice(),
@@ -894,7 +916,7 @@ async fn should_refuse_unproved_bundles_of_every_other_kind_alike_under_both_gen
     let document_fee =
         compute_private_document_create_from_shielded_pool_fee(2, 1, 32, platform_version)
             .expect("a fee");
-    let transitions: Vec<StateTransition> = vec![
+    let mut transitions: Vec<StateTransition> = vec![
         ShieldedWithdrawalTransition::V0(ShieldedWithdrawalTransitionV0 {
             actions: vec![unproved_action(61), unproved_action(62)],
             unshielding_amount: withdrawal_fee
@@ -1004,6 +1026,18 @@ async fn should_refuse_unproved_bundles_of_every_other_kind_alike_under_both_gen
         .into(),
     ];
 
+    for transition in &mut transitions {
+        let archive = transition.serialize_to_bytes().unwrap().len() as u64 * 6_750;
+        match transition {
+            StateTransition::ShieldedWithdrawal(ShieldedWithdrawalTransition::V0(t)) => {
+                t.unshielding_amount += archive
+            }
+            StateTransition::IdentityTopUpFromShieldedPool(
+                IdentityTopUpFromShieldedPoolTransition::V0(t),
+            ) => t.top_up_amount += archive,
+            _ => *exact_amount(transition) += archive,
+        }
+    }
     let results = twins.process(&transitions);
     for (transition, result) in transitions.iter().zip(&results) {
         assert_matches!(

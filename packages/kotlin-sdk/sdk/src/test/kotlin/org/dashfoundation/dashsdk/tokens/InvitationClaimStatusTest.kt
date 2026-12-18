@@ -40,8 +40,8 @@ class InvitationClaimStatusTest {
     @Test
     fun shouldDecodeAnAmountCheck() {
         assertEquals(
-            InvitationAmountCheck(estimatedDuffs = 514_611L, mayBeTooSmall = true),
-            InvitationAmountCheck.fromJson("""{"estimatedDuffs":514611,"mayBeTooSmall":true}"""),
+            InvitationAmountCheck(estimatedDuffs = 696_739L, mayBeTooSmall = true),
+            InvitationAmountCheck.fromJson("""{"estimatedDuffs":696739,"mayBeTooSmall":true}"""),
         )
     }
 
@@ -49,7 +49,7 @@ class InvitationClaimStatusTest {
     fun shouldRefuseAPayloadThatMissesAField() {
         assertThrows(JSONException::class.java) { InvitationClaimStatus.fromJson("{}") }
         assertThrows(JSONException::class.java) {
-            InvitationAmountCheck.fromJson("""{"estimatedDuffs":514611}""")
+            InvitationAmountCheck.fromJson("""{"estimatedDuffs":696739}""")
         }
     }
 }

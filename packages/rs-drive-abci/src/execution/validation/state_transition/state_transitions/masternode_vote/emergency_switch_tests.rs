@@ -5,7 +5,8 @@ use crate::config::{PlatformConfig, PlatformTestConfig};
 use crate::execution::check_tx::CheckTxLevel;
 use crate::execution::validation::state_transition::processor::emergency_switches::StateTransitionEmergencySwitchValidationV0;
 use crate::execution::validation::state_transition::state_transitions::test_helpers::{
-    create_dummy_serialized_action, setup_address_with_balance, TestAddressSigner,
+    create_dummy_serialized_action, dummy_transfer_fee, setup_address_with_balance,
+    TestAddressSigner,
 };
 use crate::execution::validation::state_transition::state_transitions::tests::{
     setup_identity_with_withdrawal_key_and_system_credits, setup_masternode_voting_identity,
@@ -60,7 +61,6 @@ use dpp::voting::votes::yes_no_vote::v0::YesNoVoteV0;
 use dpp::voting::votes::yes_no_vote::YesNoVote;
 use dpp::voting::votes::Vote;
 use dpp::withdrawal::Pooling;
-use platform_version::version::mocks::v9_test::TEST_PLATFORM_V9;
 use rand::prelude::StdRng;
 use rand::SeedableRng;
 use simple_signer::signer::SimpleSigner;
@@ -1075,8 +1075,7 @@ async fn should_refuse_a_shielded_transition_while_the_shielded_pools_switch_is_
     let shielded_transfer = StateTransition::ShieldedTransfer(ShieldedTransferTransition::V0(
         ShieldedTransferTransitionV0 {
             actions: vec![create_dummy_serialized_action()],
-            value_balance: dpp::shielded::compute_minimum_shielded_fee(1, platform_version)
-                .expect("expected the minimum shielded fee"),
+            value_balance: dummy_transfer_fee(1, platform_version),
             anchor: [42; 32],
             proof: vec![0; 100],
             binding_signature: [0; 64],
@@ -1282,7 +1281,9 @@ async fn should_do_nothing_before_the_switches_exist() {
 #[tokio::test]
 async fn should_exempt_an_emergency_flip_from_archive_settlement() {
     let mut fees = vec![];
-    for pv in [PlatformVersion::latest(), &TEST_PLATFORM_V9] {
+    let mut closed = PlatformVersion::latest().clone();
+    closed.dpp.methods.archive_fee = None;
+    for pv in [&closed, PlatformVersion::latest()] {
         let mut p = setup_platform();
         let voters = add_voters(&mut p, 1, true, 10);
         let voter = &voters[0];

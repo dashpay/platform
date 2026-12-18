@@ -156,9 +156,12 @@ mod tests {
 
     #[test]
     fn should_pass_the_value_balance_bound_at_i64_max() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(15).unwrap();
         let mut transition = valid_shielded_withdrawal_transition();
         transition.unshielding_amount = i64::MAX as u64;
+        assert!(transition
+            .validate_structure(PlatformVersion::latest())
+            .is_valid());
 
         // The value-balance bound admits i64::MAX; what rejects it from v14 is the withdrawal
         // maximum on the amount reserved for Core.

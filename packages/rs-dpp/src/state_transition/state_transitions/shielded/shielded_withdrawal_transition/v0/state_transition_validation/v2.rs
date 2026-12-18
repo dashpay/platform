@@ -8,9 +8,6 @@ impl ShieldedWithdrawalTransitionV0 {
         &self,
         platform_version: &PlatformVersion,
     ) -> SimpleConsensusValidationResult {
-        if platform_version.dpp.methods.archive_fee.is_none() {
-            return self.validate_structure_v1(platform_version);
-        }
         // Only the minimum-fee gate has the wire lengths needed to subtract the
         // full Platform fee before testing both bounds on the Core reserve.
         let result = self.validate_structure_v0(platform_version);

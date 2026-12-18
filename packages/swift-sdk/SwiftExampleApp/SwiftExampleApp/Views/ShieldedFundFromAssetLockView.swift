@@ -1012,6 +1012,7 @@ struct ShieldedFundFromAssetLockView: View {
             fundingAccountIndex: quote.fundingAccountIndex,
             recipientRaw43: recipient,
             minimumLockDuffs: quote.preview.estimatedLockDuffs,
+            minimumRecipientCredits: quote.preview.estimatedRecipientCredits,
             walletManager: walletManager
         ) {
         case .started(let controller):

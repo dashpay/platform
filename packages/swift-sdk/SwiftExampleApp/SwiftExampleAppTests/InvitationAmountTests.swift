@@ -6,14 +6,14 @@ import XCTest
 /// Rust's check, and nothing is claimed about an amount that was not read.
 final class InvitationAmountTests: XCTestCase {
     private func loaded(_ duffs: UInt64, mayBeTooSmall: Bool) -> InvitationAmount {
-        .loaded(duffs: duffs, check: .init(estimatedDuffs: 514_611, mayBeTooSmall: mayBeTooSmall))
+        .loaded(duffs: duffs, check: .init(estimatedDuffs: 696_739, mayBeTooSmall: mayBeTooSmall))
     }
 
     func testShouldWarnOnlyWhenRustSaysTheInvitationMayBeTooSmall() throws {
         let small = loaded(480_000, mayBeTooSmall: true)
         XCTAssertEqual(small.text, "0.0048 DASH")
         let warning = try XCTUnwrap(small.warning)
-        XCTAssertTrue(warning.contains("0.00514611 DASH"), warning)
+        XCTAssertTrue(warning.contains("0.00696739 DASH"), warning)
         XCTAssertTrue(warning.contains("You can still try"), warning)
 
         XCTAssertNil(loaded(3_000_000, mayBeTooSmall: false).warning)

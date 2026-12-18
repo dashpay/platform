@@ -13,14 +13,14 @@ import org.junit.Test
  */
 class InvitationAmountTest {
     private fun known(duffs: Long, mayBeTooSmall: Boolean) =
-        InvitationAmount.Known(duffs, InvitationAmountCheck(514_611L, mayBeTooSmall))
+        InvitationAmount.Known(duffs, InvitationAmountCheck(696_739L, mayBeTooSmall))
 
     @Test
     fun shouldWarnOnlyWhenRustSaysTheInvitationMayBeTooSmall() {
         val small = known(480_000L, mayBeTooSmall = true)
         assertEquals("0.0048 DASH", invitationAmountText(small))
         val warning = invitationAmountWarning(small).orEmpty()
-        assertTrue(warning, warning.contains("0.00514611 DASH"))
+        assertTrue(warning, warning.contains("0.00696739 DASH"))
         assertTrue(warning, warning.contains("You can still try"))
 
         assertNull(invitationAmountWarning(known(3_000_000L, mayBeTooSmall = false)))

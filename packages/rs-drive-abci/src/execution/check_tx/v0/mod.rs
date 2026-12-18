@@ -1,5 +1,6 @@
 use crate::error::Error;
 use crate::execution::check_tx::{CheckTxLevel, CheckTxResult};
+use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::execution_operation::ValidationOperation;
 use crate::execution::validation::state_transition::check_tx_verification::{
     state_transition_to_execution_event_for_check_tx, CheckTxExecutionEvent,
@@ -226,6 +227,29 @@ where
                 state_transition.user_fee_increase(),
                 platform_version,
             )?;
+            // Registration prices the right to register a contract, independently of
+            // block resources. Only fee validation generations from v2 include it
+            // in the funding estimate. PV1–15 select v0 or v1 and skip this adjustment.
+            // Keep the full estimate for settlement and bill every transaction byte.
+            if let (
+                2..,
+                StateTransition::DataContractCreate(_) | StateTransition::DataContractUpdate(_),
+                ExecutionEvent::Paid {
+                    additional_fixed_fee_cost: Some(registration),
+                    ..
+                },
+            ) = (
+                platform_version
+                    .drive_abci
+                    .methods
+                    .state_transition_processing
+                    .validate_fees_of_event,
+                &state_transition,
+                &execution_event,
+            ) {
+                check_tx_result.gas_wanted =
+                    check_tx_result.gas_wanted.saturating_sub(*registration);
+            }
             check_tx_result.fee_result = Some(estimated_fee_result);
 
             // A batch that spends a token shielded pool note the pool already records can only

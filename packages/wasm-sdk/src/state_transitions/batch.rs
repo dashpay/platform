@@ -1,0 +1,421 @@
+//! One owned, ordered input list. The SDK reserves nonces, signs and keeps
+//! the signed attempt alive across ambiguous submissions and repeated waits.
+
+use super::batch_result::{marshal_wait, BatchErrorWasm, VerifiedTransactionReceiptWasm};
+use crate::settings::PutSettingsInput;
+use crate::{sdk::WasmSdk, WasmSdkError};
+use dash_sdk::dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dash_sdk::dpp::identity::IdentityPublicKey;
+use dash_sdk::dpp::prelude::{DataContract, Identifier};
+use dash_sdk::dpp::state_transition::batch_transition::batched_transition::TokenTransition;
+use dash_sdk::dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
+use dash_sdk::dpp::tokens::token_payment_info::TokenPaymentInfo;
+use dash_sdk::platform::transition::batch::{
+    BatchBuilder, BatchError, BatchIntent, BatchItem, DocumentAction, VerifiedTransactionReceipt,
+    VerifiedWait,
+};
+use dash_sdk::platform::transition::put_settings::PutSettings;
+use dash_sdk::{Error, Sdk};
+use futures::channel::{mpsc, oneshot};
+use futures::StreamExt;
+use std::collections::{btree_map::Entry, BTreeMap};
+use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::spawn_local;
+use wasm_dpp2::state_transitions::batch::action_fee_agreement::DocumentActionFeeAgreementWasm;
+use wasm_dpp2::state_transitions::batch::token_payment_info::TokenPaymentInfoWasm;
+use wasm_dpp2::state_transitions::batch::token_transition::TokenTransitionWasm;
+use wasm_dpp2::utils::{
+    try_from_options, try_from_options_optional, try_from_options_optional_with,
+    try_from_options_with, try_to_array, try_to_string, try_to_u64, try_vec_to_fixed_bytes,
+};
+use wasm_dpp2::{
+    DocumentWasm, IdentifierWasm, IdentityPublicKeyWasm, IdentitySignerWasm, StateTransitionWasm,
+};
+
+#[wasm_bindgen(typescript_custom_section)]
+const BATCH_OPTIONS: &str = r#"
+export interface BatchDocumentOptions {
+    document: Document;
+    tokenPaymentInfo?: TokenPaymentInfo;
+    actionFeeAgreement?: DocumentActionFeeAgreement;
+    signerIdentityId?: IdentifierLike;
+}
+
+/** A token transition with nonce 0 requests automatic nonce assignment. */
+export type BatchItem =
+    | { type: 'token'; transition: TokenTransition }
+    | (BatchDocumentOptions & (
+        | { type: 'documentCreate'; contestFund?: bigint }
+        | { type: 'documentReplace' | 'documentDelete' | 'documentErase' }
+        | { type: 'documentTransfer'; recipient: IdentifierLike }
+        | { type: 'documentPurchase' | 'documentUpdatePrice'; price: bigint }
+    ));
+
+export interface BatchOptions {
+    ownerId: IdentifierLike;
+    /** Known balance in credits. Admission can require a higher reserve. */
+    balance: bigint;
+    identityKey: IdentityPublicKey;
+    signer: IdentitySigner;
+    settings?: PutSettings;
+}
+"#;
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(typescript_type = "BatchOptions & { items: BatchItem[] }")]
+    pub type BatchOptionsJs;
+}
+
+struct DocumentInput {
+    action: DocumentAction,
+    document: DocumentWasm,
+    payment: Option<TokenPaymentInfo>,
+    options: StateTransitionCreationOptions,
+}
+
+enum ItemInput {
+    Document(Box<DocumentInput>),
+    Token(Box<TokenTransition>),
+}
+
+impl ItemInput {
+    fn read(item: &JsValue, settings: PutSettings) -> Result<Self, WasmSdkError> {
+        let kind = try_from_options_with(item, "type", |v| try_to_string(v, "type"))?;
+        if kind == "token" {
+            return Ok(Self::Token(Box::new(
+                try_from_options::<TokenTransitionWasm>(item, "transition")?.into(),
+            )));
+        }
+        let document = DocumentWasm::try_from_options(item, "document")?;
+        let price = || try_from_options_with(item, "price", |v| try_to_u64(v, "price"));
+        let action = match kind.as_str() {
+            "documentCreate" => DocumentAction::Create {
+                entropy: try_vec_to_fixed_bytes(
+                    document.entropy().ok_or_else(|| {
+                        WasmSdkError::invalid_argument("Missing document entropy")
+                    })?,
+                    "entropy",
+                )?,
+            },
+            "documentReplace" => DocumentAction::Replace,
+            "documentDelete" => DocumentAction::Delete,
+            "documentErase" => DocumentAction::Erase,
+            "documentTransfer" => DocumentAction::Transfer {
+                recipient: try_from_options::<IdentifierWasm>(item, "recipient")?.into(),
+            },
+            "documentPurchase" => DocumentAction::Purchase { price: price()? },
+            "documentUpdatePrice" => DocumentAction::UpdatePrice { price: price()? },
+            _ => {
+                return Err(WasmSdkError::invalid_argument(format!(
+                    "Unknown batch item type: {kind}"
+                )))
+            }
+        };
+        let options = StateTransitionCreationOptions {
+            action_fee_agreement: try_from_options_optional::<DocumentActionFeeAgreementWasm>(
+                item,
+                "actionFeeAgreement",
+            )?
+            .map(Into::into),
+            signer_identity_id: try_from_options_optional::<IdentifierWasm>(
+                item,
+                "signerIdentityId",
+            )?
+            .map(Into::into),
+            contest_fund: try_from_options_optional_with(item, "contestFund", |v| {
+                try_to_u64(v, "contestFund")
+            })?,
+            ..settings
+                .state_transition_creation_options
+                .unwrap_or_default()
+        };
+        let payment = try_from_options_optional::<TokenPaymentInfoWasm>(item, "tokenPaymentInfo")?
+            .map(Into::into);
+        Ok(Self::Document(Box::new(DocumentInput {
+            action,
+            document,
+            payment,
+            options,
+        })))
+    }
+
+    fn into_item(
+        self,
+        contracts: &BTreeMap<Identifier, DataContract>,
+    ) -> Result<BatchItem<'_>, BatchErrorWasm> {
+        match self {
+            Self::Token(token) => Ok(BatchItem::Token(*token)),
+            Self::Document(doc) => {
+                let id: Identifier = doc.document.data_contract_id().into();
+                let contract = contracts.get(&id).ok_or_else(|| {
+                    BatchError::from(Error::InvalidRequest("Missing document contract".into()))
+                })?;
+                let document_type = contract
+                    .document_type_for_name(&doc.document.document_type_name())
+                    .map_err(|e| BatchError::from(Error::InvalidRequest(e.to_string())))?;
+                Ok(BatchItem::Document {
+                    action: doc.action,
+                    document: Box::new(doc.document.into()),
+                    document_type,
+                    payment: doc.payment,
+                    options: doc.options,
+                })
+            }
+        }
+    }
+}
+
+struct Input {
+    owner: Identifier,
+    balance: u64,
+    key: IdentityPublicKey,
+    signer: IdentitySignerWasm,
+    items: Vec<ItemInput>,
+    settings: PutSettings,
+}
+
+impl Input {
+    fn read(options: &JsValue) -> Result<Self, WasmSdkError> {
+        let settings = try_from_options_optional::<PutSettingsInput>(options, "settings")?
+            .map(Into::into)
+            .unwrap_or_default();
+        let items = try_from_options_with(options, "items", |v| try_to_array(v, "items"))?
+            .iter()
+            .map(|item| ItemInput::read(&item, settings))
+            .collect::<Result<_, _>>()?;
+        Ok(Self {
+            owner: try_from_options::<IdentifierWasm>(options, "ownerId")?.into(),
+            balance: try_from_options_with(options, "balance", |v| try_to_u64(v, "balance"))?,
+            key: IdentityPublicKeyWasm::try_from_options(options, "identityKey")?.into(),
+            signer: IdentitySignerWasm::try_from_options(options, "signer")?,
+            items,
+            settings,
+        })
+    }
+
+    async fn build<'a>(
+        self,
+        sdk: &'a Sdk,
+        contracts: &BTreeMap<Identifier, DataContract>,
+    ) -> Result<(BatchIntent<'a>, IdentitySignerWasm), BatchErrorWasm> {
+        let mut builder = BatchBuilder::new(self.owner, self.balance).with_settings(self.settings);
+        for item in self.items {
+            builder = builder.with_item(item.into_item(contracts)?);
+        }
+        let intent = builder
+            .build(sdk, &self.key, &self.signer, None)
+            .await
+            .map_err(BatchErrorWasm::from)?;
+        Ok((intent, self.signer))
+    }
+}
+
+fn missing_attempt() -> BatchError {
+    Error::InvalidRequest("Missing signed batch attempt".into()).into()
+}
+
+type Reply<T> = oneshot::Sender<Result<T, BatchError>>;
+
+enum Command {
+    Submit(Reply<()>),
+    Wait(Reply<VerifiedWait>),
+    Resolve(Reply<Option<VerifiedTransactionReceipt>>),
+    Reconcile(Reply<()>),
+}
+
+/// Retain this handle after a timeout or an unproved refusal. Reusing it sends
+/// the original signed bytes. Call free() when finished to release the signer.
+#[wasm_bindgen(js_name = BatchIntent)]
+pub struct BatchIntentWasm {
+    sdk: WasmSdk,
+    transition: StateTransitionWasm,
+    commands: mpsc::UnboundedSender<Command>,
+}
+
+impl BatchIntentWasm {
+    async fn request<T>(
+        &self,
+        command: impl FnOnce(Reply<T>) -> Command,
+    ) -> Result<T, BatchErrorWasm> {
+        let closed = || {
+            BatchErrorWasm::from(BatchError::from(Error::InvalidRequest(
+                "Batch intent closed".into(),
+            )))
+        };
+        let (tx, rx) = oneshot::channel();
+        self.commands
+            .unbounded_send(command(tx))
+            .map_err(|_| closed())?;
+        rx.await.map_err(|_| closed())?.map_err(Into::into)
+    }
+}
+
+#[wasm_bindgen(js_class = BatchIntent)]
+impl BatchIntentWasm {
+    /// A copy for inspection. Changes to it cannot alter the retained submission.
+    #[wasm_bindgen(getter)]
+    pub fn transition(&self) -> StateTransitionWasm {
+        self.transition.clone()
+    }
+
+    pub async fn submit(&self) -> Result<(), BatchErrorWasm> {
+        self.request(Command::Submit).await
+    }
+
+    /// Wait again on the same signed bytes. A singleton keeps its original proof type.
+    #[wasm_bindgen(unchecked_return_type = "BatchResult | SingleItemResult")]
+    pub async fn wait(&self) -> Result<JsValue, JsValue> {
+        self.sdk
+            .prepare_state_transition_context(&(&self.transition).into())
+            .await?;
+        marshal_wait(self.request(Command::Wait).await?)
+    }
+
+    #[wasm_bindgen(js_name = resolveByHash)]
+    pub async fn resolve_by_hash(
+        &self,
+    ) -> Result<Option<VerifiedTransactionReceiptWasm>, BatchErrorWasm> {
+        Ok(self.request(Command::Resolve).await?.map(Into::into))
+    }
+
+    #[wasm_bindgen(js_name = reconcileNonces)]
+    pub async fn reconcile_nonces(&self) -> Result<(), BatchErrorWasm> {
+        self.request(Command::Reconcile).await
+    }
+}
+
+#[wasm_bindgen]
+impl WasmSdk {
+    /// Prepare and sign one atomic batch. No witness relay or Orchard signer
+    /// is supplied by this SDK. Rust selects the form and checks the fee floor.
+    #[wasm_bindgen(js_name = buildBatch)]
+    pub async fn build_batch(&self, options: BatchOptionsJs) -> Result<BatchIntentWasm, JsValue> {
+        let input = Input::read(&options)?;
+        let mut contracts = BTreeMap::new();
+        for item in &input.items {
+            if let ItemInput::Document(doc) = item {
+                let id = doc.document.data_contract_id().into();
+                if let Entry::Vacant(entry) = contracts.entry(id) {
+                    entry.insert(self.get_or_fetch_contract(id).await?);
+                }
+            }
+        }
+        // The Rust intent borrows its SDK. Keep both in one local future so
+        // JS can wait again without leaking the SDK or rebuilding the intent.
+        let sdk = self.inner_sdk().clone();
+        let (ready, signed) = oneshot::channel();
+        let (commands, mut requests) = mpsc::unbounded();
+        spawn_local(async move {
+            let (mut intent, signer) = match input.build(&sdk, &contracts).await {
+                Ok(pair) => pair,
+                Err(e) => {
+                    let _ = ready.send(Err(JsValue::from(e)));
+                    return;
+                }
+            };
+            drop(contracts);
+            let Some(attempt) = intent.attempts().last() else {
+                let _ = ready.send(Err(BatchErrorWasm::from(missing_attempt()).into()));
+                return;
+            };
+            if ready
+                .send(Ok(StateTransitionWasm::from(attempt.transition().clone())))
+                .is_err()
+            {
+                return;
+            }
+            while let Some(command) = requests.next().await {
+                match command {
+                    Command::Submit(reply) => {
+                        let _ = reply.send(intent.submit(&signer, None, None).await);
+                    }
+                    Command::Wait(reply) => {
+                        let result = match intent.attempts().len().checked_sub(1) {
+                            Some(index) => intent.wait_for_attempt(index).await,
+                            None => Err(missing_attempt()),
+                        };
+                        let _ = reply.send(result);
+                    }
+                    Command::Resolve(reply) => {
+                        let _ = reply.send(intent.resolve_by_hash().await);
+                    }
+                    Command::Reconcile(reply) => {
+                        let _ = reply.send(intent.reconcile_nonces().await);
+                    }
+                }
+            }
+        });
+        let transition = signed
+            .await
+            .map_err(|_| WasmSdkError::generic("Batch builder closed"))??;
+        Ok(BatchIntentWasm {
+            sdk: self.clone(),
+            transition,
+            commands,
+        })
+    }
+}
+
+#[cfg(all(test, target_arch = "wasm32", feature = "dashpay-contract"))]
+mod document_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dash_sdk::dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+    use dash_sdk::dpp::identity::SecurityLevel;
+    use dash_sdk::dpp::state_transition::batch_transition::token_base_transition::v0::TokenBaseTransitionV0;
+    use dash_sdk::dpp::state_transition::batch_transition::token_mint_transition::TokenMintTransitionV0;
+    use dash_sdk::dpp::tokens::calculate_token_id;
+    use dash_sdk::SdkBuilder;
+    use drive_proof_verifier::types::IdentityContractNonceFetcher;
+
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
+    async fn should_fail_locally_below_the_floor_and_never_split_a_batch() {
+        let mut sdk = SdkBuilder::new_mock().build().unwrap();
+        let owner = Identifier::new([2; 32]);
+        let contract = Identifier::new([3; 32]);
+        // Only nonce discovery has a transport expectation. No signing key
+        // or broadcast mock exists for either an individual or a batch send.
+        sdk.mock()
+            .expect_fetch((owner, contract), Some(IdentityContractNonceFetcher(0)))
+            .await
+            .unwrap();
+        sdk.mock().set_response_height(42);
+        // The active count limit admits one item. Larger lists fail earlier.
+        let items = vec![ItemInput::Token(Box::new(TokenTransition::Mint(
+            TokenMintTransitionV0 {
+                base: TokenBaseTransitionV0 {
+                    identity_contract_nonce: 0,
+                    token_contract_position: 0,
+                    data_contract_id: contract,
+                    token_id: calculate_token_id(contract.as_bytes(), 0).into(),
+                    using_group_info: None,
+                }
+                .into(),
+                issued_to_identity_id: Some(owner),
+                amount: 100,
+                public_note: None,
+            }
+            .into(),
+        )))];
+        let input = Input {
+            owner,
+            items,
+            balance: 1,
+            key: IdentityPublicKeyV0 {
+                security_level: SecurityLevel::CRITICAL,
+                ..Default::default()
+            }
+            .into(),
+            signer: IdentitySignerWasm::default(),
+            settings: PutSettings::default(),
+        };
+        let error = input.build(&sdk, &BTreeMap::new()).await.err().unwrap();
+        assert_eq!(error.kind(), "InsufficientBalance", "{}", error.message());
+        assert_eq!(error.found(), Some(1));
+        assert!(error.required().unwrap() > 1);
+    }
+}
