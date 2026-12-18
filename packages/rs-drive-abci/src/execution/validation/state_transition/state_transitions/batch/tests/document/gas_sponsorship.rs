@@ -12,6 +12,11 @@ use super::*;
 pub(crate) mod gas_sponsorship_tests {
     use super::*;
     use crate::execution::check_tx::CheckTxLevel;
+    use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
+    use crate::execution::validation::state_transition::{authorization::TransitionForm, batch::transform_batch, ValidationMode};
+    use dpp::version::DefaultForPlatformVersion;
+    use drive::state_transition_action::StateTransitionAction;
+    use platform_version::version::v15::PLATFORM_V15;
     use crate::execution::check_tx::CheckTxLevel::{FirstTimeCheck, Recheck};
     use crate::execution::validation::state_transition::tests::setup_identity_without_adding_it;
     use crate::platform_types::platform::PlatformRef;
@@ -915,6 +920,53 @@ pub(crate) mod gas_sponsorship_tests {
             SuccessfulExecution { fee_result, .. } => fee_result.total_base_fee(),
             PaidConsensusError { actual_fees, .. } => actual_fees.total_base_fee(),
             other => panic!("expected a paid result, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn should_process_batch_with_opening_sponsor_balances_only_from_generation_three() {
+        let balance = dash_to_credits!(0.1);
+        for (version, expected) in [(&PLATFORM_V15, balance), (PlatformVersion::latest(), 123)] {
+            let setup = Sponsorship::build(
+                version,
+                GasFeesPaidBy::ContractOwner,
+                false,
+                balance,
+                balance,
+                15,
+                None,
+            );
+            let StateTransition::Batch(batch) =
+                setup.card_creation(GasFeesPaidBy::ContractOwner).await
+            else {
+                panic!("expected a batch");
+            };
+            let tx = setup.platform.drive.grove.start_transaction();
+            let platform = PlatformRef {
+                drive: &setup.platform.drive,
+                state: &setup.platform.state.load(),
+                config: &setup.platform.config,
+                core_rpc: &setup.platform.core_rpc,
+            };
+            let balances = BTreeMap::from([(setup.contract_owner.id(), 123)]);
+            let mut context =
+                StateTransitionExecutionContext::default_for_platform_version(version).unwrap();
+            let result = transform_batch(
+                &batch,
+                TransitionForm::Legacy,
+                &platform,
+                &BlockInfo::default(),
+                None,
+                Some(&balances),
+                ValidationMode::Validator,
+                &mut context,
+                Some(&tx),
+            )
+            .unwrap();
+            let StateTransitionAction::BatchAction(action) = result.into_data().unwrap() else {
+                panic!("expected a batch action");
+            };
+            assert_eq!(action.gas_sponsor().unwrap().balance, expected);
         }
     }
 

@@ -721,6 +721,7 @@ mod creation_tests {
         assert_eq!(
             processing_result.execution_results().first().unwrap(),
             &PaidConsensusError {
+                item_index: None,
                 error: ConsensusError::BasicError(BasicError::DocumentFieldMaxSizeExceededError(
                     DocumentFieldMaxSizeExceededError::new(
                         "avatar".to_string(),

@@ -1,8 +1,10 @@
+use super::super::process_batch::{eligible, BatchRewinds};
 use super::super::StateTransitionAwareError;
 #[cfg(test)]
 use super::test_fault_injection;
 use super::v0::token_shielded_pools_touched;
 use crate::error::Error;
+use crate::execution::types::batch_phase::BatchPhase;
 use crate::execution::validation::state_transition::authorization::{
     ExecutionInput, SplitStateTransitionAuthorization, StateTransitionAuthorization, WitnessOmitted,
 };
@@ -62,6 +64,8 @@ impl<C: CoreRPCLike> Platform<C> {
         // At later heights each round starts a fresh transaction and can keep savepoints.
         let rollback = proposing && block_info.height != self.config.abci.genesis_height;
         let mut results = StateTransitionsProcessingResult::default();
+        let mut rewinds = BatchRewinds::default();
+        let phase = BatchPhase::from_block(block, proposing);
         let mut mints = 0;
         // Empty entries also count once any kept transaction needs a sidecar.
         let mut encoded = 0usize;
@@ -107,102 +111,125 @@ impl<C: CoreRPCLike> Platform<C> {
             };
             let name = transition.name();
             let pools = token_shielded_pools_touched(transition);
-            let validate = || match decoded {
-                DecodedStateTransition::Legacy(st) => process_state_transition(
+            let batch_trial = eligible(transition, platform_version);
+            let witness_budget_exceeded = proposing && next_sidecar && next_size > block.budget;
+            let result = if batch_trial {
+                // The batch journal owns rollback. Never nest it inside the native
+                // proposer savepoint or swallow a fatal journal error.
+                let split = match &decoded {
+                    DecodedStateTransition::Legacy(_) => None,
+                    DecodedStateTransition::Split(SplitStateTransition::V0(pair)) => Some(pair),
+                };
+                self.process_batch(
                     &platform,
+                    transition,
+                    tx.len() as u64,
+                    split,
+                    phase,
+                    witness_budget_exceeded,
+                    &mut rewinds,
                     block_info,
-                    st,
-                    ArchiveBytes {
-                        tx_bytes: tx.len() as u64,
-                        declared_witness_bytes: 0,
-                    },
-                    Some(transaction),
-                ),
-                DecodedStateTransition::Split(SplitStateTransition::V0(split)) => {
-                    let input = match ExecutionInput::from_split_form(&split, platform_version) {
-                        Ok(input) => input,
-                        Err(ProtocolError::ConsensusError(error)) => {
-                            return Ok(ConsensusValidationResult::new_with_error(*error))
-                        }
-                        Err(error) => return Err(error.into()),
-                    };
-                    let strict = SplitStateTransitionAuthorization::new(&split, platform_version);
-                    let authorization: &dyn StateTransitionAuthorization = if witness.is_some() {
-                        &strict
-                    } else {
-                        &WitnessOmitted
-                    };
-                    execute_state_transition(
+                    transaction,
+                    platform_version,
+                )?
+            } else {
+                let validate = || match decoded {
+                    DecodedStateTransition::Legacy(st) => process_state_transition(
                         &platform,
                         block_info,
-                        &input,
-                        authorization,
+                        st,
+                        ArchiveBytes {
+                            tx_bytes: tx.len() as u64,
+                            declared_witness_bytes: 0,
+                        },
                         Some(transaction),
-                        platform_version,
-                    )
+                    ),
+                    DecodedStateTransition::Split(SplitStateTransition::V0(split)) => {
+                        let input = match ExecutionInput::from_split_form(&split, platform_version)
+                        {
+                            Ok(input) => input,
+                            Err(ProtocolError::ConsensusError(error)) => {
+                                return Ok(ConsensusValidationResult::new_with_error(*error))
+                            }
+                            Err(error) => return Err(error.into()),
+                        };
+                        let strict =
+                            SplitStateTransitionAuthorization::new(&split, platform_version);
+                        let authorization: &dyn StateTransitionAuthorization = if witness.is_some()
+                        {
+                            &strict
+                        } else {
+                            &WitnessOmitted
+                        };
+                        execute_state_transition(
+                            &platform,
+                            block_info,
+                            &input,
+                            authorization,
+                            Some(transaction),
+                            platform_version,
+                        )
+                    }
+                };
+
+                if rollback {
+                    transaction.set_savepoint();
                 }
+                let mints_at_savepoint = mints;
+                let result = validate()
+                    .map(|validation_result| {
+                        // Only an authorized transaction can be delayed for lack of
+                        // space. An unpaid refusal has no event and must be removed.
+                        if witness_budget_exceeded && validation_result.data.is_some() {
+                            return StateTransitionExecutionResult::NotExecuted(
+                                NotExecutedReason::WitnessBudgetExceeded,
+                            );
+                        }
+                        self.process_validation_result(
+                            tx,
+                            &name,
+                            validation_result,
+                            block_info,
+                            transaction,
+                            &mut mints,
+                            platform_version,
+                        )
+                        .unwrap_or_else(error_to_internal_error_execution_result)
+                    })
+                    .map_err(|error| StateTransitionAwareError {
+                        error,
+                        raw_state_transition: tx,
+                        state_transition_name: Some(name.to_string()),
+                    })
+                    .unwrap_or_else(error_to_internal_error_execution_result);
+
+                #[cfg(test)]
+                let result = test_fault_injection::maybe_override(result);
+
+                if rollback {
+                    match &result {
+                        StateTransitionExecutionResult::InternalError(_)
+                        | StateTransitionExecutionResult::UnpaidConsensusError(_) => {
+                            // A removed record must leave no writes, minted credits
+                            // or cached contract definitions in the proposed block.
+                            transaction
+                                .rollback_to_savepoint()
+                                .map_err(drive::grovedb::error::Error::StorageError)?;
+                            mints = mints_at_savepoint;
+                            self.drive
+                                .cache
+                                .data_contracts
+                                .drop_block_modified_entries();
+                        }
+                        // Kept records retain their writes. A delayed record never
+                        // reaches settlement and has no writes to rewind.
+                        StateTransitionExecutionResult::SuccessfulExecution { .. }
+                        | StateTransitionExecutionResult::PaidConsensusError { .. }
+                        | StateTransitionExecutionResult::NotExecuted(_) => {}
+                    }
+                }
+                result
             };
-
-            if rollback {
-                transaction.set_savepoint();
-            }
-            let mints_at_savepoint = mints;
-            let result = validate()
-                .map(|validation_result| {
-                    // Only an authorized transaction can be delayed for lack of
-                    // space. An unpaid refusal has no event and must be removed.
-                    if proposing
-                        && next_sidecar
-                        && next_size > block.budget
-                        && validation_result.data.is_some()
-                    {
-                        return StateTransitionExecutionResult::NotExecuted(
-                            NotExecutedReason::WitnessBudgetExceeded,
-                        );
-                    }
-                    self.process_validation_result(
-                        tx,
-                        &name,
-                        validation_result,
-                        block_info,
-                        transaction,
-                        &mut mints,
-                        platform_version,
-                    )
-                    .unwrap_or_else(error_to_internal_error_execution_result)
-                })
-                .map_err(|error| StateTransitionAwareError {
-                    error,
-                    raw_state_transition: tx,
-                    state_transition_name: Some(name.to_string()),
-                })
-                .unwrap_or_else(error_to_internal_error_execution_result);
-
-            #[cfg(test)]
-            let result = test_fault_injection::maybe_override(result);
-
-            if rollback {
-                match &result {
-                    StateTransitionExecutionResult::InternalError(_)
-                    | StateTransitionExecutionResult::UnpaidConsensusError(_) => {
-                        // A removed record must leave no writes, minted credits
-                        // or cached contract definitions in the proposed block.
-                        transaction
-                            .rollback_to_savepoint()
-                            .map_err(drive::grovedb::error::Error::StorageError)?;
-                        mints = mints_at_savepoint;
-                        self.drive
-                            .cache
-                            .data_contracts
-                            .drop_block_modified_entries();
-                    }
-                    // Kept records retain their writes. A delayed record never
-                    // reaches settlement and has no writes to rewind.
-                    StateTransitionExecutionResult::SuccessfulExecution { .. }
-                    | StateTransitionExecutionResult::PaidConsensusError { .. }
-                    | StateTransitionExecutionResult::NotExecuted(_) => {}
-                }
-            }
             let code = match &result {
                 StateTransitionExecutionResult::SuccessfulExecution { .. } => {
                     results.add_token_shielded_pools_touched(pools);
@@ -213,16 +240,20 @@ impl<C: CoreRPCLike> Platform<C> {
                 StateTransitionExecutionResult::InternalError(_)
                 | StateTransitionExecutionResult::NotExecuted(_) => 1,
             };
-            if matches!(
+            let kept = matches!(
                 result,
                 StateTransitionExecutionResult::SuccessfulExecution { .. }
                     | StateTransitionExecutionResult::PaidConsensusError { .. }
-            ) {
+            );
+            if kept {
                 encoded = next_size;
                 has_sidecar = next_sidecar;
             }
             state_transition_execution_histogram(start.elapsed(), &name, code);
             results.add(result)?;
+            if batch_trial && !proposing && !kept {
+                break;
+            }
         }
         results.set_credit_mints(mints);
         Ok(results)
