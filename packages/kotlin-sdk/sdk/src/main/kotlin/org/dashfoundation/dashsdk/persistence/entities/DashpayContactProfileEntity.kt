@@ -69,7 +69,8 @@ data class DashpayContactProfileEntity(
     val avatarFingerprint: ByteArray? = null,
     /**
      * Mirror of `ContactProfileEntry.checked_at_ms` as of the last stored
-     * snapshot; Rust decides from it when to refetch the contact.
+     * snapshot; `sync_contact_profiles` in rs-platform-wallet decides from
+     * it when to refetch the contact.
      * Round-tripped verbatim. Swift `UInt64` → [Long].
      */
     val checkedAtMs: Long,

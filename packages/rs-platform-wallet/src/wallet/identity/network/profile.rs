@@ -545,8 +545,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// is used.
     ///
     /// A restored entry is due unless it was checked within the window, so
-    /// the first sweep after a relaunch normally refetches every contact; the
-    /// restore only makes names show before that sweep.
+    /// the first sweep after a relaunch normally refetches every contact. The
+    /// restore makes names show before that sweep, and is the baseline the
+    /// sweep compares its answers to, so an unchanged profile is not stored.
     ///
     /// A changed cache is stored as a full snapshot and must be confirmed
     /// durable: until it is, every sweep stores a fresh snapshot again,
