@@ -261,6 +261,48 @@ impl DocumentProperty {
     pub fn always_required(&self) -> bool {
         self.required && self.required_since.is_none()
     }
+
+    /// Whether a document stores `a` and `b` the same in this property: their encodings as
+    /// the document serializer writes them are equal. An integer a `number` property stores
+    /// as the same float, or a byte array in either of its forms, stores the same, nested
+    /// members included, while a negative zero is stored apart from zero. When either value
+    /// does not encode as this property, they are compared by value
+    /// ([`Value::equal_underlying_data`]).
+    ///
+    /// The encoder writes only the members an object declares, so a member this property
+    /// does not declare is left out of the comparison:
+    /// [`DocumentPropertyType::declares_every_member`] tells whether a value holds one.
+    pub(crate) fn stores_the_same(&self, a: &Value, b: &Value) -> bool {
+        let encoded = |value: &Value| {
+            self.property_type
+                .encode_value_ref_with_size(value, self.required)
+        };
+        match (encoded(a), encoded(b)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => a.equal_underlying_data(b),
+        }
+    }
+}
+
+impl DocumentPropertyType {
+    /// Whether this type declares every member `value` holds, at every depth: each member of
+    /// an object is one of its declared members, and so are the members of each nested
+    /// object. Only an object has members, so a value of any other type, or one that is not
+    /// a map where an object is declared, declares nothing more and gives `true`. The
+    /// document encoder writes only the declared members of an object
+    /// ([`Self::encode_value_ref_with_size`]), so a member this gives `false` for, such as one
+    /// a later version of the contract added, is not stored by this type.
+    pub(crate) fn declares_every_member(&self, value: &Value) -> bool {
+        let (DocumentPropertyType::Object(inner_fields), Value::Map(members)) = (self, value)
+        else {
+            return true;
+        };
+        members.iter().all(|(name, member)| {
+            name.as_text()
+                .and_then(|name| inner_fields.get(name))
+                .is_some_and(|field| field.property_type.declares_every_member(member))
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

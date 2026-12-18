@@ -1368,6 +1368,7 @@ final class WalletDrainRecoveryTests: XCTestCase {
             fundingAccountIndex: stored.fundingAccountIndex,
             recipientRaw43: stored.recipientRaw43,
             minimumLockDuffs: nil,
+            minimumRecipientCredits: nil,
             walletManager: manager
         ) else {
             return XCTFail("the refused Max did not re-present the held failure")

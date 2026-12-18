@@ -17,6 +17,13 @@ package org.dashfoundation.dashsdk.ffi
 internal object CreditsNative {
 
     /**
+     * The `maxFeeDuffs` that sets no Core miner fee ceiling: -1, which the
+     * JNI passes on as the export's `u64::MAX`. Any other negative value is
+     * refused.
+     */
+    const val NO_FEE_CEILING: Long = -1L
+
+    /**
      * Resume an identity top-up from the exact tracked Core outpoint.
      *
      * JNI symbol:
@@ -161,4 +168,67 @@ internal object CreditsNative {
         accountIndex: Int,
         coreSignerHandle: Long,
     ): Long
+
+    /**
+     * Top up [identityId] (32 bytes), an identity this wallet does not
+     * manage, from a new Core asset lock whose row records the identity.
+     * Returns its proved post-transition balance. Descriptor
+     * `(J[BJJIJ[BLorg/dashfoundation/dashsdk/ffi/AssetLockBuiltBridge;)J`.
+     *
+     * [maxFeeDuffs] is the Core miner fee ceiling, non-negative, or
+     * [NO_FEE_CEILING] for none.
+     *
+     * [outOutpoint] (36 bytes) receives the built lock's outpoint
+     * (`txid[32] ‖ vout_le[4]`) on every outcome, before any exception is
+     * thrown. All zero means no lock is left to resume: either nothing was
+     * built, or the lock was built and then abandoned before send (code 93),
+     * in which case only [onAssetLockBuilt] saw its outpoint.
+     *
+     * [onAssetLockBuilt] (or null) receives the same outpoint as soon as the
+     * lock is built, before its row is stored or it is broadcast, on the
+     * SDK's runtime worker thread, inside this call (see
+     * [AssetLockBuiltBridge]).
+     *
+     * Thinly marshals
+     * `platform_wallet_top_up_external_identity_with_funding_signer`.
+     */
+    external fun topUpExternalIdentityFromCore(
+        walletHandle: Long,
+        identityId: ByteArray,
+        amountDuffs: Long,
+        maxFeeDuffs: Long,
+        accountIndex: Int,
+        coreSignerHandle: Long,
+        outOutpoint: ByteArray,
+        onAssetLockBuilt: AssetLockBuiltBridge?,
+    ): Long
+
+    /**
+     * Resume the tracked identity top-up at the outpoint to the identity the
+     * lock pays; the caller names none. Descriptor
+     * `(J[BIJ)Lorg/dashfoundation/dashsdk/ffi/IdentityTopUpNativeResult;`.
+     *
+     * Thinly marshals
+     * `platform_wallet_resume_identity_top_up_to_recorded_recipient_signer`.
+     */
+    external fun resumeTopUpToRecordedRecipient(
+        walletHandle: Long,
+        outpointTxid: ByteArray,
+        outpointVout: Int,
+        coreSignerHandle: Long,
+    ): IdentityTopUpNativeResult
+
+    /**
+     * Assign [identityId] (32 bytes) as the identity the unassigned unbound
+     * top-up lock at the outpoint pays. Descriptor `(J[BI[BZ)V`.
+     *
+     * Thinly marshals `platform_wallet_assign_identity_top_up_recipient`.
+     */
+    external fun assignTopUpRecipient(
+        walletHandle: Long,
+        outpointTxid: ByteArray,
+        outpointVout: Int,
+        identityId: ByteArray,
+        acknowledgeUnknownConsumption: Boolean,
+    )
 }

@@ -107,6 +107,16 @@ The package is structured as follows:
 - Works with `SPVWalletManager<PlatformWalletInfo>` for SPV/light client functionality
 - Fully compatible with existing `key-wallet-manager` infrastructure
 
+## Core payments spend only final coins
+
+Every Core transaction the wallet builds selects only final coins: those confirmed in a block or InstantSend-locked. A coin still waiting for either is not spent, and that includes the wallet's own change in the mempool. A payment built on change whose parent never reached the network is one no node accepts, and each further send would extend that chain. `core_transaction_builder` sets the requirement, and `CoreWallet::finalize_transaction` sets it again for a builder made any other way. A coin seeded with `TransactionBuilder::add_inputs` that is not final is left out too. It must be final both in the copy that was seeded and in the account when the transaction is finalized, so seed it just before finalizing.
+
+When the final coins fall short and the waiting ones would cover the payment, the build returns `PlatformWalletError::CoreFundsAwaitingFinality { waiting }` and not `CoreInsufficientFunds` or `CorePooledInsufficientFunds`. Nothing was reserved, signed or sent, and the same build can succeed once the coins are final, so a host tells the user to wait and not to add funds. Over the FFI it shares code 22 (`ErrorCoreInsufficientFunds`) with the shortfall; the message starts with "Core funds awaiting finality". An exhaustive `match` on `PlatformWalletError` needs an arm for the new variant.
+
+`CoreWallet::pooled_spendable_balance` and `pooled_max_sendable` count the same coins, so both can be lower than the wallet's confirmed balance, which counts the wallet's own unconfirmed change.
+
+InstantSend usually locks a transaction within seconds. When it does not, change becomes spendable with its block. The wallet sets no limit on the wait: a coin whose transaction the network dropped never becomes final, and builds that need it keep returning `CoreFundsAwaitingFinality` until that transaction is resolved.
+
 ## Identity-funded shield recovery
 
 `shielded_shield_from_identity` constructs a wallet-visible activity entry and persists the exact signed transition before broadcasting. If the activity cannot be constructed or the durable retry guard cannot be written, the call fails before broadcast. Once submitted, relay errors and nonce snapshots never make a replacement payment safe: an unused nonce may execute later, and a consumed nonce may belong to the original payment.

@@ -149,6 +149,24 @@ abstract class NativePersistenceBridge {
         const val CAPABILITY_PRIVATE_CONTACT_REQUEST_SCAN_STATE: Long = 1L shl 15
 
         /**
+         * `PersistenceCapabilities::ASSET_LOCK_IDENTITY_RECIPIENTS` (bit 18,
+         * `0x40000`): the identity an unbound identity top-up was built or
+         * assigned to pay survives store and load with its row, consumed
+         * rows included, so a resume after a restart pays that identity and
+         * refuses another. Required, not reported: together with
+         * `ATOMIC_CHANGESETS` and `ASSET_LOCK_FUNDING_INDICES`, native builds
+         * no unbound top-up lock, and assigns no recipient, for a host
+         * without it. A store declaring it implements
+         * [onPersistAssetLockIdentityRecipient] and
+         * [onLoadAssetLockIdentityRecipient]. The one Kotlin home of this
+         * bit.
+         */
+        const val CAPABILITY_ASSET_LOCK_IDENTITY_RECIPIENTS: Long = 1L shl 18
+
+        /** Bytes of an identity id. */
+        const val ASSET_LOCK_IDENTITY_RECIPIENT_SIZE: Int = 32
+
+        /**
          * Packed row widths of [onPersistPrivateContactScanState] and
          * [onLoadPrivateContactScanState]: a read position is the identity
          * id (32), the position (u64, little-endian), the key fingerprint
@@ -945,6 +963,39 @@ abstract class NativePersistenceBridge {
      * the same Swift file.
      */
     open fun onLoadAssetLockShieldedRecipient(walletId: ByteArray, outPoint: ByteArray): ByteArray? =
+        null
+
+    /**
+     * `on_persist_asset_lock_identity_recipient_fn`: associate the 32-byte
+     * [identityId] an unbound identity top-up pays with the tracked lock at
+     * [outPoint] (36 raw bytes). Descriptor `([B[B[B)I`. Fires either after
+     * the lock's [onPersistAssetLockUpsert] in the same round, or alone in a
+     * recipient-only assignment round (no upsert before it); either way the
+     * row and its recipient commit or roll back together. A recorded
+     * recipient never changes: return non-zero for a lock with no row or
+     * whose row records another identity; the same identity again
+     * succeeds. A later upsert of the row (consumption included) keeps it.
+     *
+     * Delivered only to a bridge that overrides this,
+     * [onLoadAssetLockIdentityRecipient] and [onPersistAssetLockUpsert]. See
+     * [CAPABILITY_ASSET_LOCK_IDENTITY_RECIPIENTS].
+     */
+    open fun onPersistAssetLockIdentityRecipient(
+        walletId: ByteArray,
+        outPoint: ByteArray,
+        identityId: ByteArray,
+    ): Int = 0
+
+    /**
+     * `on_load_asset_lock_identity_recipient_fn`: the 32-byte identity
+     * stored for the restored lock at [outPoint], or null when that lock
+     * records none. Descriptor `([B[B)[B`. Asked once per restored lock,
+     * terminal rows included. Throw on a store that cannot be read, on a
+     * lock that is not there and on a stored value of the wrong size: a
+     * recipient read as absent would let a resume pay whatever identity its
+     * caller names, so the whole load fails instead.
+     */
+    open fun onLoadAssetLockIdentityRecipient(walletId: ByteArray, outPoint: ByteArray): ByteArray? =
         null
 
     // ── Invitations (DIP-13) ──────────────────────────────────────────

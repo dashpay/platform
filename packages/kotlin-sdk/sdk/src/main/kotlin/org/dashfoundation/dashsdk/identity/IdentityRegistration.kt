@@ -74,6 +74,21 @@ internal fun interface NewIdentityFundingMinimumNativeCall {
     fun call(walletHandle: Long, includeDashpayKeys: Boolean): Long
 }
 
+/** The `IdentityNative.newIdentityTakesClassicalDashPayKeys` call, a seam for the JVM tests. */
+internal fun interface NewIdentityTakesClassicalDashPayKeysNativeCall {
+    fun call(walletHandle: Long): Boolean
+}
+
+/** The `IdentityNative.keyExchangeKeys` call, a seam for the JVM tests. */
+internal fun interface KeyExchangeKeysNativeCall {
+    fun call(walletHandle: Long, resolverHandle: Long, identityId: ByteArray): ByteArray
+}
+
+/** The `IdentityNative.identityNeedsKeyExchangeKeys` call, a seam for the JVM tests. */
+internal fun interface IdentityNeedsKeyExchangeKeysNativeCall {
+    fun call(walletHandle: Long, identityId: ByteArray): Boolean
+}
+
 /** The `IdentityNative.registerIdentityFromAddressesAuto` call, a seam for the JVM tests. */
 internal fun interface RegisterFromAddressesAutoNativeCall {
     fun call(
@@ -118,6 +133,12 @@ class IdentityRegistration internal constructor(
         NewIdentityKeysNativeCall(IdentityNative::newIdentityKeys),
     private val newIdentityFundingMinimumNative: NewIdentityFundingMinimumNativeCall =
         NewIdentityFundingMinimumNativeCall(IdentityNative::newIdentityFundingMinimum),
+    private val newIdentityTakesClassicalDashPayKeysNative: NewIdentityTakesClassicalDashPayKeysNativeCall =
+        NewIdentityTakesClassicalDashPayKeysNativeCall(IdentityNative::newIdentityTakesClassicalDashPayKeys),
+    private val keyExchangeKeysNative: KeyExchangeKeysNativeCall =
+        KeyExchangeKeysNativeCall(IdentityNative::keyExchangeKeys),
+    private val identityNeedsKeyExchangeKeysNative: IdentityNeedsKeyExchangeKeysNativeCall =
+        IdentityNeedsKeyExchangeKeysNativeCall(IdentityNative::identityNeedsKeyExchangeKeys),
     private val registerFromAddressesAutoNative: RegisterFromAddressesAutoNativeCall =
         RegisterFromAddressesAutoNativeCall(IdentityNative::registerIdentityFromAddressesAuto),
 ) {
@@ -319,12 +340,15 @@ class IdentityRegistration internal constructor(
      * onboarding path. ← Swift `ManagedPlatformWallet.claimInvitation`
      * (packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/ManagedPlatformWallet.swift).
      *
-     * [keys] carries the full fresh-registration set (the new identity's own
-     * keys from [newIdentityKeys] PLUS the DashPay ENCRYPTION/DECRYPTION pair
-     * after them, [RegistrationKeys.buildRegistrationRows]). Unlike
-     * asset-lock resume, a claim funds a brand-new transition, so the invitee
-     * gets DashPay capability from the start. Each row's private key must
-     * already be persisted. No core signer: the asset-lock's outer signature
+     * [keys] carries the full fresh-registration set: the new identity's own
+     * keys from [newIdentityKeys], with their contract bounds, and after them
+     * the classical DashPay ENCRYPTION/DECRYPTION pair
+     * ([RegistrationKeys.buildRegistrationRows]) only where
+     * [NewIdentityKeySet.takesClassicalDashPayKeys] is true. From protocol
+     * version 16 the own keys already include the two keys for key exchanges
+     * and Rust refuses a claim carrying the pair. Unlike asset-lock resume, a
+     * claim funds a brand-new transition, so the invitee gets its DashPay keys
+     * from the start. Each row's private key must already be persisted. No core signer: the asset-lock's outer signature
      * uses the link's raw voucher key.
      *
      * The [uri] is a bearer credential (it embeds the one-time voucher
@@ -430,9 +454,14 @@ class IdentityRegistration internal constructor(
      * The returned set owns the private keys: the caller stores each one
      * (under [NewIdentityKey.publicKeyHex], where the signer finds it) and
      * closes the set, which zeroes them. Its rows
-     * ([NewIdentityKeySet.registrationRows]) are registered as they come; a
-     * key the caller adds after them (the DashPay pair) takes the next key
-     * id, [RegistrationKeys.dashPayFirstKeyId].
+     * ([NewIdentityKeySet.registrationRows]) are registered as they come,
+     * contract bounds included. Where
+     * [NewIdentityKeySet.takesClassicalDashPayKeys] is true, a caller may add
+     * the classical DashPay pair after them at the next key ids
+     * ([RegistrationKeys.dashPayFirstKeyId]); where it is false (protocol
+     * version 16 on, where the keys include the two for key exchanges) Rust
+     * refuses a registration carrying the pair
+     * ([DashSdkError.PlatformWallet.NewIdentityClassicalDashPayKeys]).
      *
      * Throws [DashSdkError] as [mapNativeErrors] maps the native code:
      * [DashSdkError.PlatformWallet.NetworkProtocolVersionUnsupported] for a
@@ -470,8 +499,10 @@ class IdentityRegistration internal constructor(
      * the protocol version the network proves now, for the keys a new
      * identity registers there and, with [includeDashPayKeys], for the
      * DashPay pair the caller registers after them
-     * ([RegistrationKeys.buildRegistrationRows]). Needs no seed. Blocks on
-     * the network, on [Dispatchers.IO].
+     * ([RegistrationKeys.buildRegistrationRows]) where the network takes it
+     * ([newIdentityTakesClassicalDashPayKeys]); where it does not, the flag
+     * adds nothing. Needs no seed. Blocks on the network, on
+     * [Dispatchers.IO].
      *
      * Rust's figure, unchanged: in credits (divide by 1,000, rounding up, for
      * duffs). Showing it decides nothing: the asset-lock registration
@@ -498,6 +529,95 @@ class IdentityRegistration internal constructor(
         mapNativeErrors {
             newIdentityFundingMinimumNative.call(walletHandle, includeDashPayKeys)
         }
+    }
+
+    /**
+     * Whether a new identity of the wallet may register the classical
+     * DashPay pair after its keys, at the protocol version the network proves
+     * now, for a screen to show before any key is derived. One FFI call
+     * (`IdentityNative.newIdentityTakesClassicalDashPayKeys`, over
+     * `platform_wallet_new_identity_takes_classical_dashpay_keys`): Rust's
+     * answer, true where the network has no key exchange contract, false
+     * where it has (protocol version 16 on). Once the keys are derived, follow
+     * [NewIdentityKeySet.takesClassicalDashPayKeys] instead, the answer for
+     * the version they were derived at. Needs no seed. Blocks on the network,
+     * on [Dispatchers.IO].
+     *
+     * Throws [DashSdkError] as [mapNativeErrors] maps the native code:
+     * [DashSdkError.PlatformWallet.NotFound] for a wallet handle Rust does
+     * not know, [DashSdkError.PlatformWallet.WalletOperation] for a call
+     * inside a runtime,
+     * [DashSdkError.PlatformWallet.NetworkProtocolVersionUnsupported] for a
+     * network version this build has no tables for, and the SDK's error when
+     * the network's version could not be proved. Nothing is sent by this
+     * call.
+     */
+    suspend fun newIdentityTakesClassicalDashPayKeys(walletHandle: Long): Boolean = gate.op {
+        mapNativeErrors {
+            newIdentityTakesClassicalDashPayKeysNative.call(walletHandle)
+        }
+    }
+
+    /**
+     * Whether the identity [identityId] (32 bytes) of the wallet has yet to
+     * add a key for key exchanges, for a screen to offer adding them. One FFI
+     * call (`IdentityNative.identityNeedsKeyExchangeKeys`, over
+     * `platform_wallet_identity_needs_key_exchange_keys`): Rust's answer,
+     * true where the network has key exchanges (protocol version 16 on) and
+     * the identity, as the network holds it, lacks an enabled key an exchange
+     * can be written to or one that can sign an exchange. Reads no seed.
+     * Blocks on the network, on [Dispatchers.IO].
+     *
+     * Throws [DashSdkError] as [mapNativeErrors] maps the native code:
+     * [DashSdkError.NotFound] for an identity the wallet does not hold,
+     * [DashSdkError.PlatformWallet.NotFound] for a wallet handle Rust does not
+     * know, and the SDK's error when the network's version could not be
+     * proved. Nothing is sent by this call.
+     */
+    suspend fun identityNeedsKeyExchangeKeys(walletHandle: Long, identityId: ByteArray): Boolean = gate.op {
+        mapNativeErrors {
+            identityNeedsKeyExchangeKeysNative.call(walletHandle, identityId)
+        }
+    }
+
+    /**
+     * The keys the identity [identityId] (32 bytes) of the wallet lacks for
+     * key exchanges, with their private keys, for the caller to store and add
+     * with one identity update. One FFI call (`IdentityNative.keyExchangeKeys`,
+     * over `platform_wallet_key_exchange_keys_with_private_keys`): Rust decides
+     * whether a key is needed, which, at which key ids and with which bounds
+     * ([KeyExchangeKeySet]), reading the wallet's seed through
+     * [mnemonicResolverHandle] only when a key is needed. Blocks on the
+     * network, on [Dispatchers.IO].
+     *
+     * The returned set owns the private keys: the caller stores each one
+     * (under [NewIdentityKey.publicKeyHex], where the signer finds it) before
+     * the update is signed, and closes the set, which zeroes them. An empty
+     * set means the identity needs no key. An update that adds a key the
+     * identity holds by then (another device added it) is refused before
+     * signing with [DashSdkError.PlatformWallet.IdentityUpdateKeysAlreadyHeld]:
+     * ask for the keys again.
+     *
+     * Throws [DashSdkError] as [mapNativeErrors] maps the native code:
+     * [DashSdkError.NotFound] for an identity the wallet does not hold,
+     * [DashSdkError.PlatformWallet.NotFound] for a wallet handle Rust does not
+     * know, [DashSdkError.PlatformWallet.SdkPinnedBelowProtocolVersion] for an
+     * SDK pinned below the version that brought a key type,
+     * [DashSdkError.PlatformWallet.WalletOperation] for a resolver failure,
+     * and [DashSdkError.SerializationError] for a blob that does not decode.
+     * Nothing is sent by this call.
+     */
+    suspend fun keyExchangeKeys(
+        walletHandle: Long,
+        mnemonicResolverHandle: Long,
+        identityId: ByteArray,
+    ): KeyExchangeKeySet = gate.opWithCleanupOnCancellation(
+        cleanup = { keys -> keys.close() },
+    ) {
+        val blob = mapNativeErrors {
+            keyExchangeKeysNative.call(walletHandle, mnemonicResolverHandle, identityId)
+        }
+        KeyExchangeKeySet.decode(blob)
     }
 
     /**

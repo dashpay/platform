@@ -391,11 +391,11 @@ mod tests {
         let platform_state = platform.state.load();
         let (fee_results, _) =
             process_state_transitions(&platform, &[st], BlockInfo::default(), &platform_state);
-        let fee = top_up_fee(num_actions);
+        let fee = top_up_fee(num_actions) + fee_results[0].archive_fee;
         assert_eq!(
             fee_results[0].total_base_fee(),
             fee,
-            "the flat pool-paid fee must be booked exactly"
+            "the flat and archive fees must be booked exactly"
         );
 
         let credits_after = platform
@@ -589,7 +589,9 @@ mod tests {
             .expect("commit");
         assert_eq!(
             identity_balance(&platform, winner.id()),
-            initial_balance + GROSS_AMOUNT - top_up_fee(num_actions)
+            initial_balance + GROSS_AMOUNT
+                - top_up_fee(num_actions)
+                - processing_result.aggregated_fees().archive_fee
         );
         assert_eq!(identity_balance(&platform, loser.id()), initial_balance);
 

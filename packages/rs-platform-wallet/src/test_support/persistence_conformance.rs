@@ -1,21 +1,5 @@
 //! The persistence conformance kit: one set of checks of the
 //! [`PlatformWalletPersistence`] contract that every backend runs.
-//!
-//! Each `should_…` function checks one obligation of the contract against a
-//! [`ConformanceBackend`], which opens the backend under test and can open it
-//! again over the same storage. "Durable" always means the same thing here:
-//! still there after the persister is dropped and the backend opened again.
-//!
-//! A backend runs the whole kit with [`persistence_conformance_tests!`](crate::persistence_conformance_tests),
-//! which makes one test of each obligation. Where a backend is known to
-//! differ from the contract, it says so in its [`Expectations`] and the kit
-//! pins that behaviour instead of failing; an obligation that does not apply
-//! to a backend (it keeps no buffer, it cannot be made to fail) returns
-//! without asserting, saying why on stderr.
-//!
-//! What the kit does not cover: obligations of an FFI host (its rollback, its
-//! upserts), the ban on re-entry, concurrent flushes, and the changeset kinds
-//! not listed in [`Kind`].
 
 use std::collections::BTreeSet;
 use std::fmt::{Debug, Display};
@@ -55,19 +39,16 @@ pub trait ConformanceBackend {
         Expectations::default()
     }
 
-    /// Make the next write of `persister` to its storage fail with `kind`:
-    /// the next `flush`, or the next `store` of a backend that writes in it.
-    /// `false`, the default, when the backend cannot be made to fail; the
-    /// obligations about failed writes are then not checked.
+    /// Make the next write of `persister` to its storage fail with `kind`: the next `flush`, or the
+    /// next `store` of a backend that writes in it. `false`, the default, when the backend cannot
+    /// be made to fail; the obligations about failed writes are then not checked.
     fn fail_next_write(&self, persister: &Self::Persister, kind: PersistenceErrorKind) -> bool {
         let _ = (persister, kind);
         false
     }
 
     /// The platform address cursor `persister` holds for `wallet_id`, which
-    /// is how the kit tells whether a changeset it stored was written. The
-    /// default reads it from `load`; a persister that keeps changesets
-    /// without rebuilding a start state from them answers from what it kept.
+    /// is how the kit tells whether a changeset it stored was written.
     fn durable_cursor(&self, persister: &Self::Persister, wallet_id: &WalletId) -> Option<Cursor> {
         cursor_in(&loaded(persister), wallet_id)
     }
@@ -88,8 +69,6 @@ impl Kind {
     /// The capabilities a backend attests when it restores this kind.
     pub fn required(self) -> PersistenceCapabilities {
         match self {
-            // The cursor has no bit of its own: it comes back with the
-            // wallet it belongs to.
             Kind::Wallet | Kind::PlatformAddressCursor => PersistenceCapabilities::WALLET_RESTORE,
             Kind::TrackedMasternodes => PersistenceCapabilities::TRACKED_MASTERNODES,
         }
@@ -119,8 +98,6 @@ struct FixtureWallet {
 }
 
 impl FixtureWallet {
-    /// A testnet wallet with the default accounts, a different one per
-    /// `seed`.
     fn new(seed: u8) -> Self {
         let wallet = Wallet::from_seed_bytes(
             [seed; 64],
@@ -157,8 +134,6 @@ impl FixtureWallet {
         }
     }
 
-    /// The wallet's registration with `cursor`: a changeset of more than one
-    /// kind, which a backend that wrote half of it would show.
     fn write(&self, cursor: Cursor) -> PlatformWalletChangeSet {
         PlatformWalletChangeSet {
             platform_addresses: Some(PlatformAddressChangeSet {
@@ -194,8 +169,6 @@ impl FixtureWallet {
     }
 }
 
-/// An account as the kit compares it: its type and the extended public key
-/// its addresses derive from.
 fn account_key(account_type: &impl Debug, account_xpub: &impl Display) -> String {
     format!("{account_type:?} {account_xpub}")
 }
@@ -233,8 +206,7 @@ fn cursor_in(state: &ClientStartState, wallet_id: &WalletId) -> Option<Cursor> {
 }
 
 /// The cursor a list of committed changesets leaves, each part the last one
-/// stored. For a [`ConformanceBackend::durable_cursor`] that answers from the
-/// changesets a persister kept.
+/// stored.
 pub fn cursor_of(changesets: &[PlatformWalletChangeSet]) -> Option<Cursor> {
     let mut cursor = None;
     for addresses in changesets
@@ -266,8 +238,6 @@ fn skipped(obligation: &str, why: &str) {
     eprintln!("persistence conformance: `{obligation}` is not checked: {why}");
 }
 
-/// Store `changeset` and ask for it to be written: the store alone for a
-/// backend that commits inline, the store and a flush otherwise.
 fn write<P: PlatformWalletPersistence>(
     persister: &P,
     wallet_id: WalletId,
@@ -280,8 +250,6 @@ fn write<P: PlatformWalletPersistence>(
     persister.flush(wallet_id)
 }
 
-/// Whether the backend restores `kind` after a restart, checked against what
-/// it attests and what it is known to do otherwise.
 fn check_round_trip<B: ConformanceBackend>(
     backend: &B,
     persister: &B::Persister,
@@ -384,7 +352,6 @@ pub fn should_leave_what_it_does_not_restore_empty<B: ConformanceBackend>(backen
         assert!(state.retained_private_contact_scan_states.is_empty());
     }
     for slice in state.wallets.values() {
-        // Nothing stored here wrote one of these.
         assert!(slice.unconfirmed_outgoing_txs.is_empty());
         assert!(slice.funding_issuance_floors.is_empty());
         assert!(slice.dashpay_backfill.is_empty());
@@ -465,8 +432,7 @@ pub fn should_restore_the_tracked_masternodes_when_it_attests_them<B: Conformanc
 }
 
 /// A successful store is durable before any flush when the backend says its
-/// stores commit inline. When it does not say so, the store is durable after
-/// the flush at the latest.
+/// stores commit inline.
 pub fn should_make_a_store_durable_when_it_says_it_does<B: ConformanceBackend>(backend: &B) {
     let wallet = FixtureWallet::new(0x10);
     let persister = backend.open();
@@ -485,8 +451,6 @@ pub fn should_make_a_store_durable_when_it_says_it_does<B: ConformanceBackend>(b
         );
         return;
     }
-    // A backend that does not say so may still write at once: only the
-    // flush is owed.
     assert!(
         found.is_none() || found == Some(CURSOR),
         "what is durable before a flush is what was stored"
@@ -526,8 +490,6 @@ pub fn should_flush_one_wallet_without_another<B: ConformanceBackend>(backend: &
             .store(wallet.id, wallet.write(CURSOR))
             .expect("the changeset is stored");
     }
-    // A backend may write a store at once without saying so, and then has
-    // no buffer for the flush to leave alone.
     let buffers = backend.durable_cursor(&persister, &left.id).is_none();
     persister.flush(flushed.id).expect("one wallet is flushed");
     assert_eq!(
@@ -614,9 +576,8 @@ pub fn should_report_a_store_durable_only_when_it_survives_a_restart<B: Conforma
     }
 }
 
-/// A write that failed for good leaves none of its changeset behind, neither
-/// at once nor at a later flush, and a backend that counts the buffers it
-/// drops counts this one.
+/// A write that failed for good leaves none of its changeset behind, neither at once nor at a later
+/// flush, and a backend that counts the buffers it drops counts this one.
 pub fn should_keep_nothing_of_a_write_that_failed_for_good<B: ConformanceBackend>(backend: &B) {
     let wallet = FixtureWallet::new(0x16);
     let persister = backend.open();
@@ -727,12 +688,12 @@ pub fn should_store_a_changeset_twice_as_once<B: ConformanceBackend>(backend: &B
     }
 }
 
+#[macro_export]
 /// Make one test of every obligation of the persistence conformance kit for
 /// a backend. `$backend` builds a fresh
 /// [`ConformanceBackend`](crate::test_support::persistence_conformance::ConformanceBackend)
 /// and is evaluated once per test. Put each use in a module of its own: the
 /// tests have fixed names.
-#[macro_export]
 macro_rules! persistence_conformance_tests {
     ($backend:expr) => {
         $crate::persistence_conformance_tests!(@each $backend;
@@ -764,163 +725,4 @@ macro_rules! persistence_conformance_tests {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::test_support::{GatedPersister, RecordingPersister, RecordingStore};
-
-    /// A [`RecordingPersister`] shaped by `shape`, over one store for the
-    /// life of the backend.
-    struct Recording {
-        store: Arc<RecordingStore>,
-        shape: fn(RecordingPersister) -> RecordingPersister,
-    }
-
-    impl Recording {
-        fn shaped(shape: fn(RecordingPersister) -> RecordingPersister) -> Self {
-            Self {
-                store: Arc::default(),
-                shape,
-            }
-        }
-    }
-
-    impl ConformanceBackend for Recording {
-        type Persister = RecordingPersister;
-
-        fn open(&self) -> RecordingPersister {
-            (self.shape)(RecordingPersister::over(Arc::clone(&self.store)))
-        }
-
-        fn fail_next_write(
-            &self,
-            persister: &RecordingPersister,
-            kind: PersistenceErrorKind,
-        ) -> bool {
-            persister.fail_next_write(kind);
-            true
-        }
-
-        fn durable_cursor(
-            &self,
-            persister: &RecordingPersister,
-            wallet_id: &WalletId,
-        ) -> Option<Cursor> {
-            cursor_of(&persister.committed(wallet_id))
-        }
-    }
-
-    /// A buffering [`RecordingPersister`] behind an open gate.
-    struct Gated(Recording);
-
-    impl ConformanceBackend for Gated {
-        type Persister = GatedPersister<RecordingPersister>;
-
-        fn open(&self) -> Self::Persister {
-            GatedPersister::new(self.0.open())
-        }
-
-        fn fail_next_write(&self, persister: &Self::Persister, kind: PersistenceErrorKind) -> bool {
-            self.0.fail_next_write(persister.inner(), kind)
-        }
-
-        fn durable_cursor(
-            &self,
-            persister: &Self::Persister,
-            wallet_id: &WalletId,
-        ) -> Option<Cursor> {
-            self.0.durable_cursor(persister.inner(), wallet_id)
-        }
-    }
-
-    mod buffering {
-        use super::*;
-        crate::persistence_conformance_tests!(Recording::shaped(|persister| persister));
-    }
-
-    mod committing_inline {
-        use super::*;
-        crate::persistence_conformance_tests!(Recording::shaped(
-            RecordingPersister::committing_inline
-        ));
-    }
-
-    mod offering_the_one_step_commit {
-        use super::*;
-        crate::persistence_conformance_tests!(Recording::shaped(
-            RecordingPersister::offering_store_and_commit
-        ));
-    }
-
-    mod committing_inline_and_offering_the_step {
-        use super::*;
-        crate::persistence_conformance_tests!(Recording::shaped(|persister| persister
-            .committing_inline()
-            .offering_store_and_commit()));
-    }
-
-    mod reissuing_a_store_after_a_transient_failure {
-        use super::*;
-        crate::persistence_conformance_tests!(Recording::shaped(
-            RecordingPersister::reissuing_a_store_after_a_transient_failure
-        ));
-    }
-
-    mod gated {
-        use super::*;
-        crate::persistence_conformance_tests!(Gated(Recording::shaped(|persister| persister)));
-    }
-
-    /// A persister that says its stores commit inline and buffers them: the
-    /// kit has to catch it, or it checks nothing.
-    struct ClaimsInline(RecordingPersister);
-
-    impl PlatformWalletPersistence for ClaimsInline {
-        fn store_commits_inline(&self) -> bool {
-            true
-        }
-
-        fn store(
-            &self,
-            wallet_id: WalletId,
-            changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            self.0.store(wallet_id, changeset)
-        }
-
-        fn flush(&self, wallet_id: WalletId) -> Result<(), PersistenceError> {
-            self.0.flush(wallet_id)
-        }
-
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            self.0.load()
-        }
-    }
-
-    struct Lying(Arc<RecordingStore>);
-
-    impl ConformanceBackend for Lying {
-        type Persister = ClaimsInline;
-
-        fn open(&self) -> ClaimsInline {
-            ClaimsInline(RecordingPersister::over(Arc::clone(&self.0)))
-        }
-
-        fn durable_cursor(&self, persister: &ClaimsInline, wallet_id: &WalletId) -> Option<Cursor> {
-            cursor_of(&persister.0.committed(wallet_id))
-        }
-    }
-
-    #[test]
-    #[should_panic(expected = "a store that commits inline is durable without a flush")]
-    fn should_fail_a_backend_that_buffers_a_store_it_says_it_commits() {
-        should_make_a_store_durable_when_it_says_it_does(&Lying(Arc::default()));
-    }
-
-    #[test]
-    #[should_panic(expected = "TrackedMasternodes restored after a restart")]
-    fn should_fail_a_backend_that_attests_a_kind_it_does_not_restore() {
-        should_restore_the_tracked_masternodes_when_it_attests_them(&Recording::shaped(
-            |persister| persister.attesting(PersistenceCapabilities::TRACKED_MASTERNODES),
-        ));
-    }
-}
+mod tests;

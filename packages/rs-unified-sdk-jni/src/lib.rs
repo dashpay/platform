@@ -29,9 +29,12 @@ mod dpns_marketplace;
 mod emergency_switches;
 mod events;
 mod funding;
+#[cfg(test)]
+mod golden_v16;
 mod handback;
 mod identity;
 mod identity_key_limits;
+mod identity_public_keys;
 mod identity_removal;
 mod identity_withdrawals;
 mod masternode_voting_key;

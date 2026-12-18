@@ -1,0 +1,285 @@
+use crate::error::execution::ExecutionError;
+use crate::error::Error;
+use crate::execution::types::execution_operation::signature_verification_operation::SignatureVerificationOperation;
+use crate::execution::types::execution_operation::{RetrieveIdentityInfo, ValidationOperation};
+use crate::execution::types::signing_key_limits::SigningKeyLimits;
+use crate::execution::types::state_transition_execution_context::{
+    StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
+};
+use crate::execution::validation::state_transition::authorization::IdentitySignatureAuthorization;
+use dpp::consensus::signature::{
+    ContractBoundedKeyNonBatchError, IdentityNotFoundError, InvalidIdentityPublicKeyTypeError,
+    InvalidSignaturePublicKeyPurposeError, InvalidSignaturePublicKeySecurityLevelError,
+    MissingPublicKeyError, PublicKeyBudgetExhaustedError, PublicKeyIsDisabledError,
+    PublicKeyWithLimitsCannotSignDataContractTransitionError,
+    PublicKeyWithLimitsCannotUpdateKeyLimitsError, SignatureError,
+};
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
+use dpp::identity::{PartialIdentity, Purpose};
+use dpp::state_transition::StateTransition;
+use dpp::validation::ConsensusValidationResult;
+use dpp::version::PlatformVersion;
+use dpp::ProtocolError;
+use drive::drive::identity::key::fetch::IdentityKeysRequest;
+use drive::drive::Drive;
+use drive::grovedb::TransactionArg;
+
+pub(super) trait ValidateStateTransitionIdentitySignatureV3 {
+    #[allow(clippy::too_many_arguments)] // Keep explicit versioned validation inputs.
+    fn validate_state_transition_identity_signed_v3(
+        &self,
+        drive: &Drive,
+        request_identity_balance: bool,
+        request_identity_revision: bool,
+        authorization: &dyn IdentitySignatureAuthorization,
+        transaction: TransactionArg,
+        execution_context: &mut StateTransitionExecutionContext,
+        platform_version: &PlatformVersion,
+    ) -> Result<ConsensusValidationResult<PartialIdentity>, Error>;
+}
+
+impl ValidateStateTransitionIdentitySignatureV3 for StateTransition {
+    /// Generation 2's checks, in its order, with the signature verified by `authorization`
+    /// instead of read from the transition.
+    ///
+    /// The fetch of the identity with its signing key, every refusal of a key that may not sign
+    /// the transition, and the charges for the retrieval and for verifying a signature of the
+    /// key's type are execution's, and read nothing the witness holds. Only the verification
+    /// is the authorization step's, at the point where generation 2 verified the signature it
+    /// read: after the key checks, before the checks of a contract-bound or a limited key. So a
+    /// transition refused for several reasons is refused for the same one, and every refusal
+    /// is without a fee, as in generation 2.
+    fn validate_state_transition_identity_signed_v3(
+        &self,
+        drive: &Drive,
+        request_identity_balance: bool,
+        request_identity_revision: bool,
+        authorization: &dyn IdentitySignatureAuthorization,
+        transaction: TransactionArg,
+        execution_context: &mut StateTransitionExecutionContext,
+        platform_version: &PlatformVersion,
+    ) -> Result<ConsensusValidationResult<PartialIdentity>, Error> {
+        let key_id =
+            self.signature_public_key_id()
+                .ok_or(ProtocolError::CorruptedCodeExecution(
+                    "state_transition does not have a public key Id to verify".to_string(),
+                ))?;
+
+        let Some(owner_id) = self.owner_id() else {
+            return Err(ProtocolError::CorruptedCodeExecution(
+                "state_transition must have an owner id to be identity signed".to_string(),
+            )
+            .into());
+        };
+
+        let allowed_purposes =
+            self.purpose_requirement()
+                .ok_or(ProtocolError::CorruptedCodeExecution(
+                    "state_transition does not have a key purpose requirement".to_string(),
+                ))?;
+
+        let key_request = IdentityKeysRequest::new_specific_key_query(owner_id.as_bytes(), key_id);
+
+        let maybe_partial_identity = match (request_identity_balance, request_identity_revision) {
+            (true, true) => {
+                // An identity update
+                execution_context.add_operation(ValidationOperation::RetrieveIdentity(
+                    RetrieveIdentityInfo::one_key_and_balance_and_revision(),
+                ));
+                drive.fetch_identity_balance_with_keys_and_revision(
+                    key_request,
+                    transaction,
+                    platform_version,
+                )?
+            }
+            (true, false) => {
+                // Most state transitions
+                execution_context.add_operation(ValidationOperation::RetrieveIdentity(
+                    RetrieveIdentityInfo::one_key_and_balance(),
+                ));
+                drive.fetch_identity_balance_with_keys(
+                    key_request,
+                    transaction,
+                    platform_version,
+                )?
+            }
+            (false, true) => {
+                // No state transition requests this
+                execution_context.add_operation(ValidationOperation::RetrieveIdentity(
+                    RetrieveIdentityInfo::one_key_and_revision(),
+                ));
+                drive.fetch_identity_revision_with_keys(
+                    key_request,
+                    transaction,
+                    platform_version,
+                )?
+            }
+            (false, false) => {
+                // A masternode vote
+                execution_context.add_operation(ValidationOperation::RetrieveIdentity(
+                    RetrieveIdentityInfo::one_key(),
+                ));
+                drive.fetch_identity_keys_as_partial_identity(
+                    key_request,
+                    transaction,
+                    platform_version,
+                )?
+            }
+        };
+
+        let Some(partial_identity) = maybe_partial_identity else {
+            return Ok(ConsensusValidationResult::new_with_error(
+                SignatureError::IdentityNotFoundError(IdentityNotFoundError::new(owner_id)).into(),
+            ));
+        };
+
+        if !partial_identity.not_found_public_keys.is_empty() {
+            return Ok(ConsensusValidationResult::new_with_error(
+                SignatureError::MissingPublicKeyError(MissingPublicKeyError::new(key_id)).into(),
+            ));
+        }
+
+        let Some(public_key) = partial_identity.loaded_public_keys.get(&key_id) else {
+            return Ok(ConsensusValidationResult::new_with_error(
+                SignatureError::MissingPublicKeyError(MissingPublicKeyError::new(key_id)).into(),
+            ));
+        };
+
+        if !public_key.key_type().signs_identity_signed_transitions() {
+            return Ok(ConsensusValidationResult::new_with_error(
+                SignatureError::InvalidIdentityPublicKeyTypeError(
+                    InvalidIdentityPublicKeyTypeError::new(public_key.key_type()),
+                )
+                .into(),
+            ));
+        }
+
+        if !allowed_purposes.contains(&public_key.purpose()) {
+            return Ok(ConsensusValidationResult::new_with_error(
+                SignatureError::InvalidSignaturePublicKeyPurposeError(
+                    InvalidSignaturePublicKeyPurposeError::new(
+                        public_key.purpose(),
+                        allowed_purposes,
+                    ),
+                )
+                .into(),
+            ));
+        }
+
+        let security_levels = self
+            .security_level_requirement(public_key.purpose())
+            .ok_or(ProtocolError::CorruptedCodeExecution(
+                "state_transition does not have security level".to_string(),
+            ))?;
+
+        if !security_levels.contains(&public_key.security_level()) {
+            return Ok(ConsensusValidationResult::new_with_error(
+                SignatureError::InvalidSignaturePublicKeySecurityLevelError(
+                    InvalidSignaturePublicKeySecurityLevelError::new(
+                        public_key.security_level(),
+                        security_levels,
+                    ),
+                )
+                .into(),
+            ));
+        }
+
+        if public_key.is_disabled() {
+            return Ok(ConsensusValidationResult::new_with_error(
+                SignatureError::PublicKeyIsDisabledError(PublicKeyIsDisabledError::new(
+                    public_key.id(),
+                ))
+                .into(),
+            ));
+        }
+
+        // Charged by the key type, which the state holds, whatever the witness carries
+        execution_context.add_operation(ValidationOperation::SignatureVerification(
+            SignatureVerificationOperation::new(public_key.key_type()),
+        ));
+
+        let authorization_result =
+            authorization.authorize_identity_signature(self, public_key, platform_version)?;
+        if !authorization_result.is_valid() {
+            return Ok(ConsensusValidationResult::new_with_errors(
+                authorization_result.errors,
+            ));
+        }
+
+        // A contract-bound AUTHENTICATION key may only act inside its contract; batch members
+        // are checked against the bounds in batch advanced-structure validation.
+        if public_key.purpose() == Purpose::AUTHENTICATION
+            && public_key.contract_bounds().is_some()
+            && !matches!(self, StateTransition::Batch(_))
+        {
+            return Ok(ConsensusValidationResult::new_with_error(
+                ContractBoundedKeyNonBatchError::new(public_key.id()).into(),
+            ));
+        }
+
+        // Only a key without limits may raise the limits of a key, so a limited key can never
+        // top itself up. Refused before the remaining budget is read and billed.
+        if public_key.has_limits() && matches!(self, StateTransition::IdentityKeyLimitsUpdate(_)) {
+            return Ok(ConsensusValidationResult::new_with_error(
+                PublicKeyWithLimitsCannotUpdateKeyLimitsError::new(public_key.id()).into(),
+            ));
+        }
+
+        // A limited signing key's limits are recorded for fee validation, which judges the
+        // expiry and whether the rest of the budget covers the fee; a spent budget is refused
+        // here.
+        if public_key.has_limits() {
+            let remaining_budget = if public_key.total_budget().is_some() {
+                // Priced like the retrieval of one more key of the identity.
+                execution_context.add_operation(ValidationOperation::RetrieveIdentity(
+                    RetrieveIdentityInfo::one_key(),
+                ));
+                let remaining_budget = drive
+                    .fetch_identity_key_remaining_budget(
+                        partial_identity.id.to_buffer(),
+                        public_key.id(),
+                        transaction,
+                        platform_version,
+                    )?
+                    .ok_or_else(|| {
+                        Error::Execution(ExecutionError::CorruptedDriveResponse(format!(
+                            "key {} of identity {} is budgeted but has no remaining budget in state",
+                            public_key.id(),
+                            partial_identity.id
+                        )))
+                    })?;
+                if remaining_budget == 0 {
+                    return Ok(ConsensusValidationResult::new_with_error(
+                        PublicKeyBudgetExhaustedError::new(public_key.id()).into(),
+                    ));
+                }
+                Some(remaining_budget)
+            } else {
+                None
+            };
+
+            execution_context.set_signing_key_limits(SigningKeyLimits {
+                key_id: public_key.id(),
+                expires_at: public_key.expires_at(),
+                remaining_budget,
+            });
+        }
+
+        // A data contract commits its owner beyond the transition that sets it up or changes
+        // it, so only a key without limits may sign one.
+        if public_key.has_limits()
+            && matches!(
+                self,
+                StateTransition::DataContractCreate(_) | StateTransition::DataContractUpdate(_)
+            )
+        {
+            return Ok(ConsensusValidationResult::new_with_error(
+                PublicKeyWithLimitsCannotSignDataContractTransitionError::new(public_key.id())
+                    .into(),
+            ));
+        }
+
+        Ok(ConsensusValidationResult::new_with_data(partial_identity))
+    }
+}

@@ -8,8 +8,8 @@ use crate::platform::documents::document_query::DocumentQuery;
 use crate::platform::documents::transitions::{
     DocumentCreateTransitionBuilder, DocumentReplaceTransitionBuilder,
 };
-use crate::platform::transition::broadcast::BroadcastStateTransition;
-use crate::platform::transition::waitable::wait_for_document_and_owner_balance_with_metadata;
+use crate::platform::transition::broadcast_request::TransitionSubmission;
+use crate::platform::transition::waitable::DocumentProofRequirement;
 use crate::platform::FetchMany;
 use crate::{Error, Sdk};
 use dapi_grpc::platform::v0::ResponseMetadata;
@@ -307,8 +307,12 @@ impl Sdk {
         &self,
         state_transition: StateTransition,
     ) -> Result<(Document, Option<Credits>, ResponseMetadata), Error> {
-        state_transition.broadcast(self, None).await?;
-        wait_for_document_and_owner_balance_with_metadata(self, state_transition, None, true).await
+        let (submission, broadcast) =
+            TransitionSubmission::submit(&state_transition, self, None).await?;
+        broadcast?;
+        submission
+            .wait_for_document_with_metadata(self, None, DocumentProofRequirement::Execution)
+            .await
     }
 
     async fn fetch_profile_documents(

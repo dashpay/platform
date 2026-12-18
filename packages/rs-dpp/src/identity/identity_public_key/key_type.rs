@@ -589,27 +589,30 @@ impl KeyType {
     /// The key types [`KeyType::signs_with_private_key`] accepts, in the order a client that
     /// picks a key itself takes them: smallest signature first, so an identity that holds an
     /// eligible ECDSA key keeps signing with it. `ECDSA_SECP256K1` and `ECDSA_HASH160` (65
-    /// bytes), `ML_DSA_44` (2,420), `ML_DSA_65` (3,309), `ML_DSA_65_HASH256` (5,261, the public
-    /// key with it), `SLH_DSA_SHA2_128S` (7,856, and slow to make). So an identity that holds an
-    /// eligible `ML_DSA_44` key and an eligible `ML_DSA_65` key signs with the first. This is
-    /// not the order of the fee for checking the signature, which is higher for `ML_DSA_65`
-    /// than for `SLH_DSA_SHA2_128S`.
-    pub const PRIVATE_KEY_SIGNING_TYPES: [KeyType; 6] = [
+    /// bytes), `ML_DSA_44` (2,420), `ML_DSA_65` (3,309), `ML_DSA_65_ECDSA_P384` (3,405, both
+    /// halves), `ML_DSA_65_HASH256` (5,261, the public key with it), `SLH_DSA_SHA2_128S` (7,856,
+    /// and slow to make). So an identity that holds an eligible `ML_DSA_44` key and an eligible
+    /// `ML_DSA_65` key signs with the first. This is not the order of the fee for checking the
+    /// signature, which is higher for `ML_DSA_65` than for `SLH_DSA_SHA2_128S`.
+    pub const PRIVATE_KEY_SIGNING_TYPES: [KeyType; 7] = [
         KeyType::ECDSA_SECP256K1,
         KeyType::ECDSA_HASH160,
         KeyType::ML_DSA_44,
         KeyType::ML_DSA_65,
+        KeyType::ML_DSA_65_ECDSA_P384,
         KeyType::ML_DSA_65_HASH256,
         KeyType::SLH_DSA_SHA2_128S,
     ];
 
     /// Whether [`KeyType::sign_with_private_key`] signs for a key of this type: the two
-    /// secp256k1 ECDSA forms and the post-quantum signature types, each signed from its 32 byte
-    /// private key alone. A BLS key is signed through a `BlsModule`, which that function does
-    /// not take; Platform checks no signature by an EdDSA or a script hash key, and an ML-KEM
-    /// key signs nothing, by itself or in the composite with a P-384 key exchange. A signer that holds the private key of a key answers whether it can
-    /// sign for the key's type here, before it reads any secret. The match is exhaustive on
-    /// purpose: a key type added later does not compile until it is placed.
+    /// secp256k1 ECDSA forms and the post-quantum signature types, each signed from its
+    /// private key alone ([`KeyType::private_key_size`]: 32 bytes, or the 80 byte seed and
+    /// scalar of an `ML_DSA_65_ECDSA_P384` key). A BLS key is signed through a `BlsModule`,
+    /// which that function does not take; Platform checks no signature by an EdDSA or a script
+    /// hash key, and an ML-KEM key signs nothing, by itself or in the composite with a P-384
+    /// key exchange. A signer that holds the private key of a key answers whether it can sign
+    /// for the key's type here, before it reads any secret. The match is exhaustive on purpose:
+    /// a key type added later does not compile until it is placed.
     pub const fn signs_with_private_key(&self) -> bool {
         match self {
             KeyType::ECDSA_SECP256K1
@@ -617,18 +620,17 @@ impl KeyType {
             | KeyType::ML_DSA_65
             | KeyType::SLH_DSA_SHA2_128S
             | KeyType::ML_DSA_65_HASH256
-            | KeyType::ML_DSA_44 => true,
-            // An ECDSA_P384 key signs from its 48 byte scalar and an ML_DSA_65_ECDSA_P384 key
-            // from its 80 byte seed and scalar, through
+            | KeyType::ML_DSA_44
+            | KeyType::ML_DSA_65_ECDSA_P384 => true,
+            // An ECDSA_P384 key signs from its 48 byte scalar through
             // `PlatformMessageSignable::sign_by_private_key`; wallet and mobile signers take
-            // their answer from here and do not sign them yet.
+            // their answer from here and do not sign it yet.
             KeyType::BLS12_381
             | KeyType::BIP13_SCRIPT_HASH
             | KeyType::EDDSA_25519_HASH160
             | KeyType::ML_KEM_768
             | KeyType::ML_KEM_1024
             | KeyType::ECDSA_P384
-            | KeyType::ML_DSA_65_ECDSA_P384
             | KeyType::ML_KEM_768_ECDH_P384 => false,
         }
     }
@@ -645,13 +647,15 @@ impl KeyType {
     ///   holds only the hash of the public key.
     /// - `SLH_DSA_SHA2_128S`: the 7,856 byte SLH-DSA-SHA2-128s signature by the key pair of the
     ///   32 byte seed.
+    /// - `ML_DSA_65_ECDSA_P384`: the 3,405 byte composite signature, both halves, by the 80 byte
+    ///   private key: the ML-DSA-65 seed, then the P-384 scalar.
     ///
     /// Every key type [`KeyType::signs_with_private_key`] refuses is refused here with
     /// `InvalidSigningKeyTypeError`. A failed post-quantum signature keeps its scheme's error
     /// (`ProtocolError::Error`). This does not check that `private_key` belongs to any public
     /// key: `IdentityPublicKey::sign_with_private_key` does. Signing a message by private key
-    /// (`PlatformMessageSignable::sign_by_private_key`) signs every type but BLS, ECDSA_P384
-    /// and ML_DSA_65_ECDSA_P384 through here.
+    /// (`PlatformMessageSignable::sign_by_private_key`) signs every type but BLS and ECDSA_P384
+    /// through here.
     #[cfg(feature = "message-signing")]
     pub fn sign_with_private_key(
         &self,
@@ -681,13 +685,16 @@ impl KeyType {
                 slh_dsa_sha2_128s::seed_from_private_key(private_key)?,
             )
             .map_err(|e| ProtocolError::Error(e.into())),
+            KeyType::ML_DSA_65_ECDSA_P384 => {
+                ml_dsa_65_ecdsa_p384::sign(data, ml_dsa_65_ecdsa_p384_private_key(private_key)?)
+                    .map_err(|e| ProtocolError::Error(e.into()))
+            }
             KeyType::BLS12_381
             | KeyType::BIP13_SCRIPT_HASH
             | KeyType::EDDSA_25519_HASH160
             | KeyType::ML_KEM_768
             | KeyType::ML_KEM_1024
             | KeyType::ECDSA_P384
-            | KeyType::ML_DSA_65_ECDSA_P384
             | KeyType::ML_KEM_768_ECDH_P384 => Err(ProtocolError::InvalidSigningKeyTypeError(
                 format!("key type {self} can not sign with a private key alone"),
             )),
@@ -2566,7 +2573,7 @@ mod tests {
             .iter()
             .map(|key_type| {
                 key_type
-                    .sign_with_private_key(&[5u8; 32], b"data")
+                    .sign_with_private_key(&vec![5u8; key_type.private_key_size()], b"data")
                     .expect("expected a signature")
                     .len()
             })
@@ -2580,6 +2587,7 @@ mod tests {
         };
         assert!(position(KeyType::ML_DSA_44) < position(KeyType::ML_DSA_65));
         assert!(position(KeyType::ECDSA_HASH160) < position(KeyType::ML_DSA_44));
+        assert!(position(KeyType::ML_DSA_65) < position(KeyType::ML_DSA_65_ECDSA_P384));
     }
 
     /// The ordered list holds exactly the key types a private key signs for.
@@ -2653,6 +2661,10 @@ mod tests {
                     slh_dsa_sha2_128s::verify_data_signature(data, signature, key_data)
                         .map_err(|e| e.to_string())
                 }
+                KeyType::ML_DSA_65_ECDSA_P384 => {
+                    ml_dsa_65_ecdsa_p384::verify_data_signature(data, signature, key_data)
+                        .map_err(|e| e.to_string())
+                }
                 other => panic!("{other} signs nothing with a private key"),
             };
             assert_eq!(verified, Ok(()), "{key_type}");
@@ -2662,7 +2674,6 @@ mod tests {
         /// size, which verifies against the key data that private key gives.
         #[test]
         fn should_sign_with_the_private_key_in_the_form_platform_checks() {
-            let private_key = [5u8; 32];
             let data = b"signable bytes of a state transition";
             let expected_sizes = [
                 (KeyType::ECDSA_SECP256K1, 65),
@@ -2677,11 +2688,16 @@ mod tests {
                     KeyType::SLH_DSA_SHA2_128S,
                     slh_dsa_sha2_128s::SIGNATURE_SIZE,
                 ),
+                (
+                    KeyType::ML_DSA_65_ECDSA_P384,
+                    ml_dsa_65_ecdsa_p384::SIGNATURE_SIZE,
+                ),
             ];
             for (key_type, expected_size) in expected_sizes {
                 assert!(key_type.signs_with_private_key(), "{key_type}");
+                let private_key = vec![5u8; key_type.private_key_size()];
                 let key_data = key_type
-                    .public_key_data_from_private_key_data(&private_key, Network::Testnet)
+                    .public_key_data_from_private_key_slice(&private_key, Network::Testnet)
                     .expect("expected the key data of the private key");
                 let signature = key_type
                     .sign_with_private_key(&private_key, data)
@@ -2713,9 +2729,20 @@ mod tests {
             }
         }
 
-        /// A post-quantum seed of the wrong size is refused rather than cut or padded.
+        /// A post-quantum seed of the wrong size is refused rather than cut or padded, and so is
+        /// an `ML_DSA_65_ECDSA_P384` private key that is not its 80 byte seed and scalar.
         #[test]
         fn should_refuse_a_post_quantum_seed_that_is_not_32_bytes() {
+            let composite = KeyType::ML_DSA_65_ECDSA_P384;
+            for size in [32, 79, 81] {
+                assert!(
+                    matches!(
+                        composite.sign_with_private_key(&vec![5u8; size], b"data"),
+                        Err(ProtocolError::PrivateKeyWrongSizeError { expected: 80, .. })
+                    ),
+                    "{size}"
+                );
+            }
             for key_type in [
                 KeyType::ML_DSA_44,
                 KeyType::ML_DSA_65,

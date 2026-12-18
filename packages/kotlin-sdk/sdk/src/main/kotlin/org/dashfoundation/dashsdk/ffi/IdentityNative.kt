@@ -123,9 +123,14 @@ internal object IdentityNative {
      * [org.dashfoundation.dashsdk.identity.NewIdentityKeySet.decode]:
      * `u64 fundingMinimumCredits` (for these keys only, without the DashPay
      * pair the host adds; [newIdentityFundingMinimum] gives the figure with
-     * it), `u32 count`, then per key `u32 keyId, u8 keyType, u8 purpose,
-     * u8 securityLevel`, a `u16` length and the public key, a `u16` length and
-     * the UTF-8 derivation path, a `u16` length and the private key. The blob
+     * it), `u8 takesClassicalDashPayKeys` (Rust's answer at the version the
+     * keys were derived at, 0 or 1), `u32 count`, then per key `u32 keyId,
+     * u8 keyType, u8 purpose, u8 securityLevel`, a `u16` length and the
+     * public key, a `u16` length and the UTF-8 derivation path, a `u16` length
+     * and the private key, then the key's contract bounds: `u8 kind` (0 none,
+     * 1 a contract, 2 a document type, 3 a contract group), the 32-byte id
+     * unless the kind is 0, and for kind 2 a `u16` length and the UTF-8
+     * document type. The blob
      * carries the private keys: the caller zeroes it. The Rust copies are
      * wiped before this returns.
      *
@@ -167,6 +172,79 @@ internal object IdentityNative {
         walletHandle: Long,
         includeDashpayKeys: Boolean,
     ): Long
+
+    /**
+     * Whether a new identity of the wallet may register the classical DashPay
+     * pair after its keys, at the protocol version the network proves now,
+     * for a screen to decide before any key is derived. JNI symbol:
+     * `Java_org_dashfoundation_dashsdk_ffi_IdentityNative_newIdentityTakesClassicalDashPayKeys`;
+     * descriptor `(J)Z`. Thin marshaler over
+     * `platform_wallet_new_identity_takes_classical_dashpay_keys`: true where
+     * the network has no key exchange contract, false where it has (protocol
+     * version 16 on). The [newIdentityKeys] blob carries the same answer for
+     * the version its keys were derived at, the one to follow once the keys
+     * are at hand. Needs no seed. Blocks on the network, so it is called off
+     * the main thread.
+     *
+     * Throws [DashSDKException] with the platform-wallet code offset by 1000:
+     * 98 for a wallet handle Rust does not know, 6 for a call inside a
+     * runtime, 81 for a network protocol version this build has no tables
+     * for, and the SDK's code when the network's version could not be proved.
+     */
+    external fun newIdentityTakesClassicalDashPayKeys(walletHandle: Long): Boolean
+
+    /**
+     * The keys the identity [identityId] (32 bytes) of the wallet lacks for
+     * key exchanges (protocol version 16), with their private keys. JNI
+     * symbol: `Java_org_dashfoundation_dashsdk_ffi_IdentityNative_keyExchangeKeys`;
+     * descriptor `(JJ[B)[B`. Thin marshaler over
+     * `platform_wallet_key_exchange_keys_with_private_keys`: Rust decides
+     * whether a key is needed (the network proves a version with key
+     * exchanges and the identity, as the network holds it, lacks an enabled
+     * key of either role), picks the key ids (normally after the identity's
+     * highest, otherwise a lower free id the wallet can derive at), and
+     * derives the keys from the wallet's seed,
+     * resolved through [resolverHandle] only when a key is needed. Blocks on
+     * the network, so it is called off the main thread.
+     *
+     * Returns the [newIdentityKeys] blob layout, decoded by
+     * [org.dashfoundation.dashsdk.identity.KeyExchangeKeySet.decode]: a
+     * funding minimum of 0 and a classical DashPay pair byte of 0, then the
+     * rows in key id order (a key's role is its type and purpose, not its
+     * position), each with its private key (112 bytes for the
+     * `ML_KEM_768_ECDH_P384` key, 80 for the `ML_DSA_65_ECDSA_P384` key) and
+     * its bounds (kind 2, the key exchange contract, `keyExchange`); no rows
+     * when the identity needs no key. The caller zeroes the array once it has
+     * stored the keys.
+     *
+     * Throws [DashSDKException]: code 1 for an [identityId] that is not 32
+     * bytes; otherwise the platform-wallet code offset by 1000 (7 for an
+     * identity the wallet does not hold, 98 for an unknown wallet handle, 75
+     * for an SDK pinned below the version that brought a key type).
+     */
+    external fun keyExchangeKeys(
+        walletHandle: Long,
+        resolverHandle: Long,
+        identityId: ByteArray,
+    ): ByteArray
+
+    /**
+     * Whether the identity [identityId] (32 bytes) of the wallet has yet to
+     * add a key for key exchanges. JNI symbol:
+     * `Java_org_dashfoundation_dashsdk_ffi_IdentityNative_identityNeedsKeyExchangeKeys`;
+     * descriptor `(J[B)Z`. Thin marshaler over
+     * `platform_wallet_identity_needs_key_exchange_keys`: true where the
+     * network proves a protocol version with key exchanges and the identity,
+     * as the network holds it, lacks an enabled key an exchange can be
+     * written to or one that can sign an exchange; false where the network
+     * has no key exchanges. Reads no seed. Blocks on the network, so it is
+     * called off the main thread.
+     *
+     * Throws [DashSDKException]: code 1 for an [identityId] that is not 32
+     * bytes; otherwise the platform-wallet code offset by 1000 (7 for an
+     * identity the wallet does not hold, 98 for an unknown wallet handle).
+     */
+    external fun identityNeedsKeyExchangeKeys(walletHandle: Long, identityId: ByteArray): Boolean
 
     /**
      * Resolver-keyed derive of the identity key of [keyType] at

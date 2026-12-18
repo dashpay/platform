@@ -91,9 +91,17 @@ pub(super) fn reference_lookup_reservation_v0(
                 // A key's `"."` reads the identifier the reference holds, any of which is as
                 // long as the writer's id, or names the property carrying the reference
                 let reference_id = reads_an_identifier.then_some(writer_id);
+                // A key reading the actor reads the writer, who signs its create: only
+                // `apply_property_reference` 2 (protocol version 16) parses such a key, so
+                // handing it is inert for every earlier version this generation serves
                 if let (None, Some((_, key))) = (&lookup.choose_first, lookup.hash_key()) {
-                    if let Ok(preimage) = key.preimage(document_type, reference_id, writer_id, data)
-                    {
+                    if let Ok(preimage) = key.preimage(
+                        document_type,
+                        reference_id,
+                        writer_id,
+                        Some(writer_id),
+                        data,
+                    ) {
                         let hash = ValidationOperation::DoubleSha256(
                             key.function.block_count(preimage.len()),
                         );

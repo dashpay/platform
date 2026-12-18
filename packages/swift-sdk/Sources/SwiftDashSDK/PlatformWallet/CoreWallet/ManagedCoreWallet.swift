@@ -61,9 +61,12 @@ public class ManagedCoreWallet {
 
     /// Core wallet balance breakdown (lock-free atomic reads).
     public struct CoreBalance {
-        /// Confirmed balance (in a block or InstantSend-locked).
+        /// Confirmed balance: coins in a block or InstantSend-locked, and the
+        /// wallet's own change in the mempool before it is either. A payment
+        /// does not spend that change yet, so this is not what a send can use:
+        /// see ``pooledSpendableBalance(accountType:accountIndex:)``.
         public let confirmed: UInt64
-        /// Unconfirmed balance (mempool-only, also spendable).
+        /// Unconfirmed balance (mempool-only). A payment does not spend it.
         public let unconfirmed: UInt64
         /// Immature balance (coinbase UTXOs not yet mature).
         public let immature: UInt64
@@ -101,6 +104,10 @@ public class ManagedCoreWallet {
     /// account the wallet has, CoinJoin included, so a wallet holding mixed
     /// coins is offered money the build then refuses.
     ///
+    /// Only final coins count: confirmed in a block or InstantSend-locked. A
+    /// coin still waiting for either, the wallet's own change included, is left
+    /// out until it is final, because a build does not spend it.
+    ///
     /// Reservations are not subtracted — an in-flight build's inputs still
     /// count here. That is transient; the account-set difference is not.
     ///
@@ -126,7 +133,8 @@ public class ManagedCoreWallet {
     /// as an amount fails: coin selection clears its available-versus-amount
     /// check and then cannot cover `amount + fee`. This prices the fee off the
     /// inputs that spending everything would take, so it needs no host-side
-    /// headroom guess on top.
+    /// headroom guess on top. Only final coins are priced in, as in
+    /// ``pooledSpendableBalance(accountType:accountIndex:)``.
     ///
     /// `feeRateSatPerKb` defaults to 0, meaning the same rate a builder starts
     /// from; pass the host's rate if it sets one on its builders, or the answer

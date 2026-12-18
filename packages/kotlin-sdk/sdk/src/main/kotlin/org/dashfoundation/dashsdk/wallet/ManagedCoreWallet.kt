@@ -109,6 +109,86 @@ class ManagedCoreWallet internal constructor(handle: Long) : AutoCloseable {
         WalletManagerNative.coreWalletBroadcastSignedPayment(handle, token)
 
     /**
+     * The balance a build funded by [accountType] could actually select
+     * from: the same accounts the builder funds from, counting only UTXOs
+     * coin selection accepts. Port of Swift's
+     * `ManagedCoreWallet.pooledSpendableBalance(accountType:accountIndex:)`
+     * (`packages/swift-sdk/.../CoreWallet/ManagedCoreWallet.swift`).
+     *
+     * This is the gross figure, for display. Entering it as an amount fails,
+     * because a build needs `amount + fee`. Reservations held by in-flight
+     * builds are not subtracted.
+     *
+     * A negative [accountIndex] is rejected with
+     * [org.dashfoundation.dashsdk.errors.DashSdkError.InvalidParameter].
+     */
+    fun pooledSpendableBalance(
+        accountType: CoreTransactionBuilder.AccountType =
+            CoreTransactionBuilder.AccountType.ALL_SPENDABLE,
+        accountIndex: Int = 0,
+    ): Long = mapNativeErrors {
+        WalletManagerNative.coreWalletPooledSpendableBalance(
+            handle,
+            accountType.ffiValue,
+            accountIndex,
+        )
+    }
+
+    /**
+     * An estimate of the largest amount a **plain send** funded by
+     * [accountType] could pay out: one P2PKH output, no change, no memo and
+     * no special payload. Port of Swift's
+     * `ManagedCoreWallet.pooledMaxSendable(accountType:accountIndex:feeRateSatPerKb:)`.
+     *
+     * Rust prices the fee off the inputs spending everything would take, caps
+     * the pool at the builder's input limit and returns 0 when the net amount
+     * would be dust. It does not subtract reservations held by in-flight
+     * builds, so a build can still come up short while another one is pending.
+     *
+     * Do not use it as the amount for other transaction shapes, which cost
+     * more bytes than it prices:
+     * - A MAYAChain deposit carries an OP_RETURN memo. Build it with
+     *   [ManagedPlatformWallet.buildSignedPayment], passing
+     *   `selectionStrategy = SelectionStrategy.ALL`, `opReturnData = memo`
+     *   and `preserveOutputOrder = true`. An `ALL` build spends every input
+     *   and has no change output, so `changeToFirstInput` has no effect.
+     *   Without `preserveOutputOrder` the builder sorts outputs by amount
+     *   and puts the zero-value memo first. Before broadcasting, check that
+     *   the signed transaction has the vault payment at VOUT0 and the memo
+     *   at VOUT1, and read the amount actually sent from
+     *   [ManagedPlatformWallet.SignedCoreTransaction.deliverableAmountDuffs].
+     * - Asset locks (shielding, identity funding, credit purchases) carry a
+     *   special payload and take only confirmed or InstantSend-locked
+     *   inputs. To shield everything, use the wallet drain: offer or start a
+     *   new one only when [WalletDrainRules.startOffered] is true for the
+     *   network (false on mainnet until dashpay/platform#5580), preview it with
+     *   [shieldedWalletDrainPreview], start it only when
+     *   [WalletDrainRules.previewAllowsStart] allows the preview's status,
+     *   then run it with [shieldedFundFromWalletDrain].
+     *
+     * [feeRateSatPerKb] defaults to 0, meaning the rate a new builder starts
+     * at ([CoreTransactionBuilder.defaultFeeRateSatPerKb]), which is what the
+     * SDK's own sends pay. Pass another rate only for a build that pays that
+     * rate, or the answer will not match what the build charges.
+     *
+     * A negative [accountIndex] or [feeRateSatPerKb] is rejected with
+     * [org.dashfoundation.dashsdk.errors.DashSdkError.InvalidParameter].
+     */
+    fun pooledMaxSendable(
+        accountType: CoreTransactionBuilder.AccountType =
+            CoreTransactionBuilder.AccountType.ALL_SPENDABLE,
+        accountIndex: Int = 0,
+        feeRateSatPerKb: Long = 0,
+    ): Long = mapNativeErrors {
+        WalletManagerNative.coreWalletPooledMaxSendable(
+            handle,
+            accountType.ffiValue,
+            accountIndex,
+            feeRateSatPerKb,
+        )
+    }
+
+    /**
      * The engine's next unused BIP-44 EXTERNAL (receive) address for
      * [accountIndex], base58-encoded — Android port of Swift's
      * `ManagedCoreWallet.nextReceiveAddress(accountIndex:)`

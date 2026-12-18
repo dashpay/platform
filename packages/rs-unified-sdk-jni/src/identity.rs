@@ -38,7 +38,7 @@ use crate::support::{
     throw_handback_failure, throw_sdk_exception, JCStringError,
 };
 use jni::objects::{JByteArray, JClass, JString, JValue};
-use jni::sys::{jboolean, jbyteArray, jint, jlong, jobject};
+use jni::sys::{jboolean, jbyteArray, jint, jlong, jobject, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use platform_wallet_ffi::core_wallet_types::OutPointFFI;
 use platform_wallet_ffi::derive_connect_key::ConnectDerivedKeyFFI;
@@ -216,7 +216,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_previe
 /// `count < 0` derives the canonical default set
 /// (`IDENTITY_REGISTRATION_KEY_SET_COUNT` = 4: MASTER auth, CRITICAL
 /// auth, HIGH auth, TRANSFER/CRITICAL). The create-identity flow may request
-/// more (e.g. 6, appending the DashPay ENCRYPTION/DECRYPTION pair). Every row
+/// more (e.g. 6, appending the classical DashPay ENCRYPTION/DECRYPTION pair,
+/// which a registration takes only where the network has no key exchange
+/// contract yet: from protocol version 16 Rust refuses it). Every row
 /// is an ECDSA_SECP256K1 keypair; the DPP role for each keyId is stamped by
 /// the Kotlin side (`RegistrationKeys`) and shipped on the registration wire,
 /// not carried on this derived row.
@@ -319,8 +321,9 @@ unsafe fn encode_preview_rows(previews: &IdentityKeyPreviewsFFI) -> Vec<u8> {
 
 /// The keys the identity at `identityIndex` of the wallet registers, with their private keys:
 /// thin marshaler over `platform_wallet_new_identity_keys`. Rust decides the keys at the
-/// protocol version the network proves now (the SDK's `ML_DSA_65` keys where the network admits
-/// them, the classical secp256k1 set before), resolving the wallet's seed through
+/// protocol version the network proves now (the SDK's post-quantum keys where the network admits
+/// them, with the two keys for key exchanges where it has their contract, the classical secp256k1
+/// set before), resolving the wallet's seed through
 /// `resolverHandle` and checking it is the wallet's, and estimates the credits an asset lock
 /// funding them must hold. Kotlin stores and registers each row as it comes, and stamps nothing.
 ///
@@ -328,19 +331,36 @@ unsafe fn encode_preview_rows(previews: &IdentityKeyPreviewsFFI) -> Vec<u8> {
 ///
 /// ```text
 /// u64  funding_minimum_credits   (for exactly these keys; see `newIdentityFundingMinimum`
-///                                 for the figure with the DashPay pair)
+///                                 for the figure with the classical DashPay pair, which
+///                                 counts only before the key exchange contract)
+/// u8   takes_classical_dashpay_keys (1 where a new identity created with these keys may also
+///                                 register the classical DashPay pair, at the protocol
+///                                 version they were derived at: the network has no key
+///                                 exchange contract; 0 where it has, as every registration
+///                                 refuses the pair there. Rust's answer: add the pair only
+///                                 on 1, never infer it; see
+///                                 `newIdentityTakesClassicalDashPayKeys`)
 /// u32  row_count
 /// repeat row_count times, in key id order:
 ///   u32  key_id
-///   u8   key_type          (DPP KeyType discriminant: 0 ECDSA_SECP256K1, 5 ML_DSA_65)
+///   u8   key_type          (DPP KeyType discriminant: 0 ECDSA_SECP256K1; post-quantum
+///                           11 ML_DSA_65_ECDSA_P384, 12 ML_DSA_44, 5 ML_DSA_65)
 ///   u8   purpose           (DPP Purpose discriminant)
 ///   u8   security_level    (DPP SecurityLevel discriminant)
 ///   u16  public_key_len
-///   u8[public_key_len]   public key data (33 bytes secp256k1, 1,952 bytes ML_DSA_65)
+///   u8[public_key_len]   public key data (33 bytes secp256k1; 2,001 ML_DSA_65_ECDSA_P384,
+///                        1,312 ML_DSA_44, 1,952 ML_DSA_65)
 ///   u16  path_len
 ///   u8[path_len]         derivation path (UTF-8)
 ///   u16  private_key_len
-///   u8[private_key_len]  private key (32 bytes for both key sets)
+///   u8[private_key_len]  private key (32 bytes, or 80 for ML_DSA_65_ECDSA_P384: its
+///                        ML-DSA-65 seed, then its P-384 scalar)
+///   u8   contract_bounds_kind (0 none, 1 contract, 2 document type, 3 contract group)
+///   u8[32]               contract (or group) id, when contract_bounds_kind is not 0
+///   u16  document_type_len, when contract_bounds_kind is 2
+///   u8[document_type_len] document type name (UTF-8), when contract_bounds_kind is 2
+///                        (the two keys for key exchanges: the key exchange contract's
+///                        `keyExchange`)
 /// ```
 ///
 /// The blob carries the private keys: the caller zeroes the array once it has stored them.
@@ -365,6 +385,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_newIde
             items: ptr::null_mut(),
             count: 0,
             funding_minimum_credits: 0,
+            takes_classical_dashpay_keys: false,
         };
         let result = unsafe {
             platform_wallet_ffi::platform_wallet_new_identity_keys(
@@ -433,11 +454,18 @@ unsafe fn encode_new_identity_keys(
     let count = u32::try_from(rows.len()).map_err(|_| "too many keys".to_string())?;
     // Reserve the whole blob up front, so the private keys are never left behind in a
     // buffer a reallocation freed.
-    let capacity = rows.iter().fold(12usize, |total, row| {
+    let capacity = rows.iter().fold(13usize, |total, row| {
         total
-            .saturating_add(13)
+            .saturating_add(13 + 1 + 32 + 2)
             .saturating_add(row.public_key_len)
             .saturating_add(row.private_key_len)
+            .saturating_add(if row.contract_bounds_document_type.is_null() {
+                0
+            } else {
+                CStr::from_ptr(row.contract_bounds_document_type)
+                    .to_bytes()
+                    .len()
+            })
             .saturating_add(if row.derivation_path.is_null() {
                 0
             } else {
@@ -446,6 +474,7 @@ unsafe fn encode_new_identity_keys(
     });
     out.reserve_exact(capacity);
     out.extend_from_slice(&keys.funding_minimum_credits.to_be_bytes());
+    out.push(u8::from(keys.takes_classical_dashpay_keys));
     out.extend_from_slice(&count.to_be_bytes());
     for row in rows {
         out.extend_from_slice(&row.key_id.to_be_bytes());
@@ -468,6 +497,18 @@ unsafe fn encode_new_identity_keys(
             bytes(row.private_key, row.private_key_len),
             "a private key",
         )?;
+        out.push(row.contract_bounds_kind);
+        if row.contract_bounds_kind != 0 {
+            out.extend_from_slice(&row.contract_bounds_id);
+        }
+        if row.contract_bounds_kind == 2 {
+            let document_type: &[u8] = if row.contract_bounds_document_type.is_null() {
+                &[]
+            } else {
+                CStr::from_ptr(row.contract_bounds_document_type).to_bytes()
+            };
+            push_u16_prefixed(&mut out, document_type, "a contract bounds document type")?;
+        }
     }
     Ok(out)
 }
@@ -476,7 +517,10 @@ unsafe fn encode_new_identity_keys(
 /// show before any key is derived: thin marshaler over
 /// `platform_wallet_new_identity_funding_minimum`. Rust estimates it at the protocol version the
 /// network proves now for the keys a new identity registers there, and with
-/// `includeDashpayKeys` for the DashPay pair the app registers after them too. Needs no seed.
+/// `includeDashpayKeys` for the classical DashPay pair the app registers after them too where
+/// the network has no key exchange contract yet. Where it has the contract (protocol version 16
+/// on) the flag adds nothing: a new identity registers no pair there, and Rust refuses a
+/// registration carrying one. Needs no seed.
 /// Returns the credits (divide by 1,000, rounding up, for duffs). Throws `DashSDKException`
 /// with the platform-wallet code offset by 1000 on a failure.
 #[no_mangle]
@@ -504,6 +548,142 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_newIde
                 throw_sdk_exception(env, 99, "the funding minimum does not fit a Long");
                 0
             }
+        }
+    })
+}
+
+/// Whether a new identity of the wallet may register the classical DashPay pair after its keys,
+/// at the protocol version the network proves now, for the create screen to decide whether to
+/// offer the pair before any key is derived: thin marshaler over
+/// `platform_wallet_new_identity_takes_classical_dashpay_keys`. Rust answers: `true` where the
+/// network has no key exchange contract, `false` where it has (protocol version 16 on), as
+/// every registration refuses the pair there. The `newIdentityKeys` blob carries the same answer
+/// for the version its keys were derived at, which is the one to follow once the keys are at
+/// hand. Kotlin never infers it from the keys or the funding minimum. Needs no seed. Throws
+/// `DashSDKException` with the platform-wallet code offset by 1000 on a failure.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_newIdentityTakesClassicalDashPayKeys(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+) -> jboolean {
+    guard(&mut env, JNI_FALSE, |env| {
+        let mut takes = false;
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_new_identity_takes_classical_dashpay_keys(
+                wallet_handle as Handle,
+                &mut takes,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return JNI_FALSE;
+        }
+        if takes {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
+    })
+}
+
+/// The keys the identity `identityId` (32 bytes) of the wallet lacks for key exchanges
+/// (protocol version 16), with their private keys, for Kotlin to store and add with one
+/// identity update: thin marshaler over
+/// `platform_wallet_key_exchange_keys_with_private_keys`. Rust decides whether a key is needed
+/// (the network proves a version with key exchanges and the identity, as the network holds it,
+/// lacks an enabled key of either role), picks the key ids after the identity's highest,
+/// recipient key first, and derives the keys there from the wallet's seed, resolved through
+/// `resolverHandle` and checked to be the wallet's: the `ML_KEM_768_ECDH_P384` key an exchange is
+/// written to (DECRYPTION, MEDIUM) and the `ML_DSA_65_ECDSA_P384` key that signs the exchanges
+/// the identity writes (AUTHENTICATION, HIGH), each bound to the key exchange contract's
+/// `keyExchange` type, whichever it lacks. Where none is needed the resolver is not called.
+///
+/// Returns the blob of `newIdentityKeys`, in the same layout: `funding_minimum_credits` 0 and
+/// `takes_classical_dashpay_keys` 0 (the keys go in an update, paid from the identity's
+/// balance), then the rows, each with its private key (112 bytes for the `ML_KEM_768_ECDH_P384`
+/// key, 80 for the `ML_DSA_65_ECDSA_P384` key) and its bounds. No rows (`row_count` 0) when the
+/// identity needs no key. The caller zeroes the array once it has stored the keys; the Rust
+/// rows and the blob's Rust copy are wiped before this returns. Throws `DashSDKException` with
+/// the platform-wallet code offset by 1000 on a failure (`ErrorIdentityNotFound` for an
+/// identity the wallet does not hold), and code 1 for an `identityId` that is not 32 bytes.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_keyExchangeKeys(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    resolver_handle: jlong,
+    identity_id: JByteArray,
+) -> jbyteArray {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let Some(identity_id) = read_id32(env, &identity_id, "identityId") else {
+            return ptr::null_mut();
+        };
+        let mut keys = NewIdentityKeysFFI {
+            items: ptr::null_mut(),
+            count: 0,
+            funding_minimum_credits: 0,
+            takes_classical_dashpay_keys: false,
+        };
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_key_exchange_keys_with_private_keys(
+                wallet_handle as Handle,
+                identity_id.as_ptr(),
+                resolver_handle as *mut MnemonicResolverHandle,
+                &mut keys,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        let blob = unsafe { encode_new_identity_keys(&keys) };
+        unsafe { platform_wallet_ffi::platform_wallet_new_identity_keys_free(&mut keys) };
+        let blob = match blob {
+            Ok(blob) => blob,
+            Err(message) => {
+                throw_sdk_exception(env, 99, &message);
+                return ptr::null_mut();
+            }
+        };
+        env.byte_array_from_slice(&blob)
+            .map(|a| a.into_raw())
+            .unwrap_or(ptr::null_mut())
+    })
+}
+
+/// Whether the identity `identityId` (32 bytes) of the wallet has yet to add a key for key
+/// exchanges: thin marshaler over `platform_wallet_identity_needs_key_exchange_keys`. Rust
+/// answers from the identity as the network holds it now: `true` where the network proves a
+/// version with key exchanges and the identity lacks an enabled key an exchange can be written
+/// to or one that can sign an exchange; `false` where the network has no key exchanges.
+/// `keyExchangeKeys` gives what it lacks. Reads no seed. Throws `DashSDKException` with the
+/// platform-wallet code offset by 1000 on a failure, and code 1 for an `identityId` that is not
+/// 32 bytes.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_identityNeedsKeyExchangeKeys(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    identity_id: JByteArray,
+) -> jboolean {
+    guard(&mut env, JNI_FALSE, |env| {
+        let Some(identity_id) = read_id32(env, &identity_id, "identityId") else {
+            return JNI_FALSE;
+        };
+        let mut needs = false;
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_identity_needs_key_exchange_keys(
+                wallet_handle as Handle,
+                identity_id.as_ptr(),
+                &mut needs,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return JNI_FALSE;
+        }
+        if needs {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
         }
     })
 }
@@ -1072,7 +1252,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_regist
         // Kotlin side stamps them from the canonical registration key policy,
         // so keyId 0 arrives MASTER/AUTH, keyId 1 CRITICAL/AUTH, keyId 2
         // HIGH/AUTH, keyId 3 TRANSFER/CRITICAL, plus any DashPay
-        // ENCRYPTION/DECRYPTION keys with their contract-document bounds.
+        // ENCRYPTION/DECRYPTION keys with their contract-document bounds,
+        // which Rust refuses where the network has the key exchange contract.
         let Some(decoded) = decode_registration_pubkeys_blob(env, &pubkeys_blob) else {
             return ptr::null_mut();
         };
@@ -1650,6 +1831,11 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_update
 #[cfg(test)]
 mod tests {
     use super::{encode_new_identity_keys, NewIdentityKeyFFI, NewIdentityKeysFFI};
+    use crate::golden_v16;
+    use dpp::data_contracts::SystemDataContract;
+    use dpp::identity::contract_bounds::ContractBounds;
+    use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+    use dpp::identity::KeyType;
     use platform_wallet_ffi::derive_connect_key::{
         CONNECT_KEY_PURPOSE_DECRYPTION, CONNECT_KEY_PURPOSE_ENCRYPTION,
         CONNECT_KEY_SUB_FEATURE_APP_ENCRYPTION, CONNECT_KEY_SUB_FEATURE_SESSION_AUTHENTICATION,
@@ -1666,11 +1852,14 @@ mod tests {
         public_key: Vec<u8>,
         path: String,
         private_key: Vec<u8>,
+        /// `(kind, contract id, document type)`: the id when the kind is not 0, the type when
+        /// it is 2.
+        bounds: (u8, Option<[u8; 32]>, Option<String>),
     }
 
     /// The decoder Kotlin mirrors: strict, refusing trailing bytes. Returns the funding minimum
     /// and the rows.
-    fn decode(blob: &[u8]) -> (u64, Vec<DecodedKey>) {
+    fn decode(blob: &[u8]) -> (u64, bool, Vec<DecodedKey>) {
         fn take<'a>(blob: &mut &'a [u8], n: usize) -> &'a [u8] {
             let (head, tail) = blob.split_at(n);
             *blob = tail;
@@ -1682,6 +1871,11 @@ mod tests {
         }
         let mut blob = blob;
         let funding_minimum = u64::from_be_bytes(take(&mut blob, 8).try_into().unwrap());
+        let takes_classical_dashpay_keys = match take(&mut blob, 1)[0] {
+            0 => false,
+            1 => true,
+            other => panic!("takes_classical_dashpay_keys is {other}, not 0 or 1"),
+        };
         let count = u32::from_be_bytes(take(&mut blob, 4).try_into().unwrap());
         let rows = (0..count)
             .map(|_| {
@@ -1695,11 +1889,19 @@ mod tests {
                     public_key: u16_prefixed(&mut blob),
                     path: String::from_utf8(u16_prefixed(&mut blob)).unwrap(),
                     private_key: u16_prefixed(&mut blob),
+                    bounds: {
+                        let kind = take(&mut blob, 1)[0];
+                        let id =
+                            (kind != 0).then(|| <[u8; 32]>::try_from(take(&mut blob, 32)).unwrap());
+                        let document_type = (kind == 2)
+                            .then(|| String::from_utf8(u16_prefixed(&mut blob)).unwrap());
+                        (kind, id, document_type)
+                    },
                 }
             })
             .collect();
         assert!(blob.is_empty(), "no trailing bytes");
-        (funding_minimum, rows)
+        (funding_minimum, takes_classical_dashpay_keys, rows)
     }
 
     /// A row borrowing `public_key`, `path` and `private_key`.
@@ -1721,12 +1923,16 @@ mod tests {
             derivation_path: path.as_ptr() as *mut _,
             private_key: private_key.as_mut_ptr(),
             private_key_len: private_key.len(),
+            contract_bounds_kind: 0,
+            contract_bounds_id: [0; 32],
+            contract_bounds_document_type: std::ptr::null_mut(),
         }
     }
 
     /// Variable-length keys round-trip through the blob: a 1,952 byte `ML_DSA_65` key and a
-    /// 33 byte secp256k1 key, each with its path and 32 byte private key, in row order, after
-    /// the funding minimum.
+    /// 33 byte secp256k1 key, each with its path and 32 byte private key, and a 2,001 byte
+    /// `ML_DSA_65_ECDSA_P384` key with its 80 byte private key, bound to a document type, in
+    /// row order, after the funding minimum.
     #[test]
     fn should_encode_new_identity_keys_with_variable_length_keys() {
         let mut ml_dsa = vec![0xA5; 1952];
@@ -1735,6 +1941,20 @@ mod tests {
         let mut secp256k1 = vec![0x02; 33];
         let mut secp256k1_private = vec![0x22; 32];
         let secp256k1_path = CString::new("m/9'/1'/5'/0'/0'/2'/1'").unwrap();
+        let mut composite = vec![0x5A; 2001];
+        let mut composite_private = vec![0x33; 80];
+        let composite_path = CString::new("m/9'/1'/5'/0'/11'/2'/5'").unwrap();
+        let document_type = CString::new("keyExchange").unwrap();
+        let mut bound = row(
+            5,
+            11,
+            &mut composite,
+            &composite_path,
+            &mut composite_private,
+        );
+        bound.contract_bounds_kind = 2;
+        bound.contract_bounds_id = [0x4B; 32];
+        bound.contract_bounds_document_type = document_type.as_ptr() as *mut _;
         let mut rows = [
             row(0, 5, &mut ml_dsa, &ml_dsa_path, &mut ml_dsa_private),
             row(
@@ -1744,19 +1964,25 @@ mod tests {
                 &secp256k1_path,
                 &mut secp256k1_private,
             ),
+            bound,
         ];
         let keys = NewIdentityKeysFFI {
             items: rows.as_mut_ptr(),
             count: rows.len(),
             funding_minimum_credits: 366_788_400,
+            takes_classical_dashpay_keys: true,
         };
 
         let blob = unsafe { encode_new_identity_keys(&keys) }.expect("a blob");
+        // The answer is one byte right after the big-endian funding minimum
+        assert_eq!(&blob[..8], &366_788_400u64.to_be_bytes());
+        assert_eq!(blob[8], 1);
 
         assert_eq!(
             decode(&blob),
             (
                 366_788_400,
+                true,
                 vec![
                     DecodedKey {
                         key_id: 0,
@@ -1766,6 +1992,7 @@ mod tests {
                         public_key: ml_dsa.clone(),
                         path: "m/9'/1'/5'/0'/5'/2'/0'".to_string(),
                         private_key: ml_dsa_private.clone(),
+                        bounds: (0, None, None),
                     },
                     DecodedKey {
                         key_id: 1,
@@ -1775,22 +2002,144 @@ mod tests {
                         public_key: secp256k1.clone(),
                         path: "m/9'/1'/5'/0'/0'/2'/1'".to_string(),
                         private_key: secp256k1_private.clone(),
+                        bounds: (0, None, None),
+                    },
+                    DecodedKey {
+                        key_id: 5,
+                        key_type: 11,
+                        purpose: 0,
+                        security_level: 2,
+                        public_key: composite.clone(),
+                        path: "m/9'/1'/5'/0'/11'/2'/5'".to_string(),
+                        private_key: composite_private.clone(),
+                        bounds: (2, Some([0x4B; 32]), Some("keyExchange".to_string())),
                     },
                 ]
             )
         );
     }
 
-    /// No rows encode as a zero minimum and a zero count.
+    /// The protocol version 16 golden fixture (`new_identity_keys_v16.bin`): the
+    /// `newIdentityKeys` blob for the six keys a new identity registers there, as Rust encodes
+    /// them, Kotlin's decoder reading the same file. It pins the byte after the funding minimum
+    /// (0: no classical DashPay pair at 16), each row's type and roles, the private key sizes (80
+    /// bytes for the two `ML_DSA_65_ECDSA_P384` keys, 112 for the `ML_KEM_768_ECDH_P384` key, 32
+    /// for the ML-DSA keys) and the bounds at the end of each row. The funding minimum is a fixed
+    /// figure, so a fee change does not move the fixture.
+    #[test]
+    fn should_encode_the_v16_keys_as_the_cross_language_golden_fixture() {
+        const FUNDING_MINIMUM: u64 = 514_610_140;
+        let keys = golden_v16::keys();
+        let mut public_keys: Vec<Vec<u8>> = keys
+            .keys
+            .iter()
+            .map(|key| key.key.data().to_vec())
+            .collect();
+        let mut private_keys: Vec<Vec<u8>> = keys
+            .keys
+            .iter()
+            .map(|key| key.private_key.to_vec())
+            .collect();
+        let paths: Vec<CString> = keys
+            .keys
+            .iter()
+            .map(|key| CString::new(key.derivation_path.to_string()).expect("a path"))
+            .collect();
+        let document_types: Vec<Option<CString>> = keys
+            .keys
+            .iter()
+            .map(|key| match key.key.contract_bounds() {
+                Some(ContractBounds::SingleContractDocumentType {
+                    document_type_name, ..
+                }) => Some(CString::new(document_type_name.as_str()).expect("a name")),
+                None => None,
+                Some(other) => panic!("a new identity's key is bound as {other:?}"),
+            })
+            .collect();
+        let mut rows: Vec<NewIdentityKeyFFI> = keys
+            .keys
+            .iter()
+            .zip(public_keys.iter_mut())
+            .zip(private_keys.iter_mut())
+            .zip(paths.iter().zip(&document_types))
+            .map(
+                |(((key, public_key), private_key), (path, document_type))| {
+                    let mut row = row(
+                        key.key.id(),
+                        key.key.key_type() as u8,
+                        public_key,
+                        path,
+                        private_key,
+                    );
+                    row.purpose = key.key.purpose() as u8;
+                    row.security_level = key.key.security_level() as u8;
+                    if let Some(ContractBounds::SingleContractDocumentType { id, .. }) =
+                        key.key.contract_bounds()
+                    {
+                        row.contract_bounds_kind = 2;
+                        row.contract_bounds_id = id.to_buffer();
+                        row.contract_bounds_document_type = document_type
+                            .as_ref()
+                            .map_or(std::ptr::null_mut(), |name| name.as_ptr() as *mut _);
+                    }
+                    row
+                },
+            )
+            .collect();
+        let ffi = NewIdentityKeysFFI {
+            items: rows.as_mut_ptr(),
+            count: rows.len(),
+            funding_minimum_credits: FUNDING_MINIMUM,
+            takes_classical_dashpay_keys: keys.takes_classical_dashpay_keys().expect("known"),
+        };
+
+        let blob = unsafe { encode_new_identity_keys(&ffi) }.expect("a blob");
+        golden_v16::check_or_write("new_identity_keys_v16.bin", &blob);
+
+        let (funding_minimum, takes_classical_dashpay_keys, decoded) = decode(&blob);
+        assert_eq!(funding_minimum, FUNDING_MINIMUM);
+        assert!(!takes_classical_dashpay_keys);
+        assert_eq!(
+            decoded
+                .iter()
+                .map(|key| (key.key_id, key.key_type, key.private_key.len()))
+                .collect::<Vec<_>>(),
+            vec![
+                (0, KeyType::ML_DSA_65_ECDSA_P384 as u8, 80),
+                (1, KeyType::ML_DSA_44 as u8, 32),
+                (2, KeyType::ML_DSA_65 as u8, 32),
+                (3, KeyType::ML_DSA_65 as u8, 32),
+                (4, KeyType::ML_KEM_768_ECDH_P384 as u8, 112),
+                (5, KeyType::ML_DSA_65_ECDSA_P384 as u8, 80),
+            ]
+        );
+        let key_exchange = SystemDataContract::KeyExchange.id().to_buffer();
+        for key in &decoded {
+            let expected = if key.key_id >= 4 {
+                (2, Some(key_exchange), Some("keyExchange".to_string()))
+            } else {
+                (0, None, None)
+            };
+            assert_eq!(key.bounds, expected, "key {}", key.key_id);
+        }
+        assert_eq!(
+            golden_v16::PROTOCOL_VERSION,
+            keys.network_version,
+            "the fixture's protocol version"
+        );
+    }
+
+    /// No rows encode as a zero minimum, a zero answer and a zero count.
     #[test]
     fn should_encode_no_keys_as_a_zero_count() {
         let keys = NewIdentityKeysFFI {
             items: std::ptr::null_mut(),
             count: 0,
             funding_minimum_credits: 0,
+            takes_classical_dashpay_keys: false,
         };
         let blob = unsafe { encode_new_identity_keys(&keys) }.expect("a blob");
-        assert_eq!(blob.as_slice(), &[0u8; 12]);
+        assert_eq!(blob.as_slice(), &[0u8; 13]);
     }
 
     /// A field longer than a `u16` length is refused, never cut.
@@ -1804,6 +2153,7 @@ mod tests {
             items: rows.as_mut_ptr(),
             count: rows.len(),
             funding_minimum_credits: 366_788_400,
+            takes_classical_dashpay_keys: false,
         };
         let refused = unsafe { encode_new_identity_keys(&keys) }.expect_err("too long");
         assert!(refused.contains("public key"), "{refused}");
