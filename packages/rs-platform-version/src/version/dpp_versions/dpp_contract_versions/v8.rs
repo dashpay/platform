@@ -1,14 +1,45 @@
 use crate::version::dpp_versions::dpp_contract_versions::v7::CONTRACT_VERSIONS_V7;
 use crate::version::dpp_versions::dpp_contract_versions::{
     DPPContractVersions, DataContractMethodVersions, DocumentTypeClassMethodVersions,
-    DocumentTypeSchemaVersions, DocumentTypeVersions,
+    DocumentTypeMethodVersions, DocumentTypeSchemaVersions, DocumentTypeVersions,
 };
+use versioned_feature_core::FeatureVersionBounds;
 
 /// Introduced in protocol version 16. Differs from v7 in:
-/// - `try_from_definition`, `Some(0)` rather than `None`: a document type can be built from its
+/// - `max_serialized_size`, 100,000 bytes including the time fields written by the node.
+/// - `try_from_definition`, `Some(1)` rather than `None`: a document type can be built from its
 ///   typed definition (`DocumentTypeDefinition`) as well as from its schema, to the same
-///   document type. No state transition carries a definition yet, so registration still goes
-///   through `try_from_schema` 4, unchanged.
+///   document type. Generation 1 builds through parser generation 5 (`try_from_schema` 5
+///   below), so a definition may declare `permissions`.
+/// - `try_from_schema`, 5 rather than 4: document permissions. A document type's `permissions`
+///   are parsed, and the shared roles of the contract config (`config.roles`) its rules name
+///   are compiled with them; a type declaring none parses as with generation 4.
+/// - `parse_permission_condition`, `validate_permissions` and `compile_role`, `Some(0)` rather
+///   than `None`: the `when` of a rule; the registration checks of the rules and the roles,
+///   held to the permission limits of `SystemLimits` under full validation; and a shared role
+///   compiled into the target a rule naming it reads.
+/// - `check_document_type_schema`, 3 rather than 1: the native schema check admits
+///   `permissions` and the writer `$actorId`.
+/// - `apply_property_reference`, `Some(2)` rather than `Some(1)`: a reference reads `$actorId`,
+///   the identity that signs the transition, wherever it reads the writer, and shared roles
+///   name the actor so. The document reference validation this version selects (2) is handed
+///   the actor beside the owner a lookup reads.
+/// - `methods.authorize_document_action`, `Some(0)` rather than `None`: the decision whether a
+///   document type's `permissions` permit one document action by one identity
+///   (`DocumentPermissions::authorize`), and its read-free part.
+/// - `parse_property_constraints`, `Some(2)` rather than `Some(1)`: a `propertyConstraints` or
+///   `deleteConstraints` rule, and the `when` of an `immutable` entry, read `$actorId`, the
+///   identity that signs the transition, as an identifier operand, which a document write
+///   judges them with. `retractedWhen` and an indexOnly type's rules do not read it.
+/// - `validate_schema_compatibility`, 3 rather than 2: an update's schema diff freezes
+///   `permissions`.
+/// - `config`, at most 3 rather than 2: config V3 carries the shared roles. The default stays 2:
+///   a contract carries a V3 config where it declares one, and a contract that does not, a
+///   system contract included, carries a V2 config as at protocol version 15, so a chain born
+///   at this version stores its contracts as a chain upgraded to it does.
+/// - `contract_storage_document_type_version`, 1 rather than 0: a document type stored
+///   compiled, in a contract stored as JSON schemas (format version 2), stores its parsed
+///   permissions with it.
 /// - `create_document_types_from_definitions`, `Some(0)` rather than `None`: the document types
 ///   of a contract can be built from their typed definitions, as a contract in serialization
 ///   format version 3 holds them.
@@ -42,8 +73,9 @@ use crate::version::dpp_versions::dpp_contract_versions::{
 ///   stored nowhere, and the cap is what bounds how large a contract builds once a definition
 ///   shared through `$defs` is built into every document type that refers to it. One held as
 ///   JSON schemas, stored before this version or a system contract built from its JSON, is
-///   stored as protocol version 15 stores it (format version 2), also when it is stored
-///   again, and held to the same two caps as there. No schema is read as a definition to
+///   stored as protocol version 15 stores it (format version 2) but for its document types,
+///   compiled in form 1 (`contract_storage_document_type_version` below), also when it is
+///   stored again, and held to the same two caps as there. No schema is read as a definition to
 ///   store a contract. Proof verification at this version reads a format version 3 contract
 ///   after the depth, `$ref` cycle and reference walk of its definitions, builds its document
 ///   types one at a time against a lower bound of what they compile to, stopping past
@@ -62,7 +94,14 @@ use crate::version::dpp_versions::dpp_contract_versions::{
 ///   public, and `max_field_value_size` (5,120) on any other, as before; a byte array the
 ///   type declares is measured as one value whether it arrives as bytes or as a list of
 ///   bytes, where generation 2 measures a list one element at a time. The rest of the checks
-///   are generation 2's.
+///   are generation 2's, and it runs them in generation 2's order, with one difference in how
+///   and none in what: the document type's schema is checked on the document's properties as
+///   the platform values they are (`DocumentSchemaValidator::validate_value`), where
+///   generation 2 converts them to JSON first. Every document gets the same verdict and,
+///   refused, the same error; a value with no JSON form is refused with the error of the
+///   conversion.
+/// - `schema.parse_private_document` 1: the JSON source of a system contract and the
+///   schema a client reads back can declare the same `private.buckets` as a typed definition.
 /// - `schema.integer_type_names`, `Some(0)` rather than `None`: an integer property names the
 ///   type it is stored as (`"type": "u16"`). A typed definition, which a contract transition
 ///   carries from this version, holds the name and no bare `"type": "integer"` outside
@@ -73,9 +112,19 @@ use crate::version::dpp_versions::dpp_contract_versions::{
 ///
 /// v7 remains unchanged for `PROTOCOL_VERSION_15`.
 pub const CONTRACT_VERSIONS_V8: DPPContractVersions = DPPContractVersions {
+    max_serialized_size: 100_000,
     contract_storage_serialization_version: 3,
     contract_transition_serialization_version: 3,
     contract_client_serialization_version: 1,
+    contract_storage_document_type_version: 1, // a compiled document type stores its parsed permissions
+    // Config V3 carries the shared roles of document permissions. The default stays 2, so a
+    // contract carries a V3 config only where it declares one, and a chain born at this
+    // version stores its system contracts as a chain upgraded to it does
+    config: FeatureVersionBounds {
+        min_version: 1,
+        max_version: 3,
+        default_current_version: 2,
+    },
     methods: DataContractMethodVersions {
         validate_update: 3,
         validate_gained_requirements: Some(1),
@@ -85,7 +134,8 @@ pub const CONTRACT_VERSIONS_V8: DPPContractVersions = DPPContractVersions {
     },
     document_type_versions: DocumentTypeVersions {
         class_method_versions: DocumentTypeClassMethodVersions {
-            try_from_definition: Some(0),
+            try_from_schema: 5, // parses `permissions` and the shared roles its rules name
+            try_from_definition: Some(1), // builds a definition through parser generation 5
             create_document_types_from_definitions: Some(0),
             ..CONTRACT_VERSIONS_V7
                 .document_type_versions
@@ -93,7 +143,19 @@ pub const CONTRACT_VERSIONS_V8: DPPContractVersions = DPPContractVersions {
         },
         schema: DocumentTypeSchemaVersions {
             integer_type_names: Some(0),
+            parse_private_document: Some(1),
+            check_document_type_schema: 3, // admits `permissions` and the writer `$actorId`
+            apply_property_reference: Some(2), // a reference reads `$actorId`, the signer
+            parse_property_constraints: Some(2), // a rule reads `$actorId`, the signer
+            parse_permission_condition: Some(0), // the `when` of a permission rule
+            validate_permissions: Some(0), // registration checks of the rules and the roles
+            compile_role: Some(0),         // a shared role compiled into the target a rule reads
+            validate_schema_compatibility: 3, // an update's schema diff freezes `permissions`
             ..CONTRACT_VERSIONS_V7.document_type_versions.schema
+        },
+        methods: DocumentTypeMethodVersions {
+            authorize_document_action: Some(0), // decides a document action under permissions
+            ..CONTRACT_VERSIONS_V7.document_type_versions.methods
         },
         ..CONTRACT_VERSIONS_V7.document_type_versions
     },

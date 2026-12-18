@@ -2,6 +2,23 @@
 
 ### Changed
 
+- **dpp, drive (breaking Rust API)** Struct literals must include
+  `StorageAndProcessingPoolCredits.archive_pool_credits`, and implementors must
+  provide `EpochOperations::delete_archive_credits_for_distribution_operation`.
+  Protocol versions before 16 report zero archive credits. Archive fee charging
+  remains disabled.
+- **dpp (Rust API)** Exhaustive matches on `StateTransitionProofResult` must
+  handle the new `VerifiedBatchFinalState` variant. It carries the `AffectedState`
+  guarantee for a batch's final values and absences. The production batch limit
+  remains one item, including at protocol version 16.
+- **dpp (protocol version 16):** a document's properties are checked against
+  their document type's schema as the platform values they are, where they
+  were converted to JSON first. No verdict and no error changes: every
+  document is accepted or refused as before, with the same error. The check
+  takes less time, about a third to a fifth of it on the documents of mainnet
+  and testnet. New: `platform_value::Value::validating_json_error`, the error
+  `try_into_validating_json` refuses a value with, found without converting
+  it. Protocol version 15 and below are unchanged.
 - **dpp, drive (breaking, protocol version 16):** an integer property of a
   data contract names the type it is stored as. Write `"type": "u8"`, `"u16"`,
   `"u32"`, `"u64"`, `"i8"`, `"i16"`, `"i32"` or `"i64"` where a schema said
@@ -26,6 +43,19 @@
   from a contract of protocol version 16 shows the names, so a client that
   switches on `"integer"` to find integer fields has to take the eight names
   too. Protocol version 15 and below are unchanged, and refuse the names.
+- **dpp (breaking API):** rules and references may read `$actorId`, the
+  identity that signs the transition (protocol version 16). The Rust API
+  changes at every protocol version, though consensus changes at 16 only:
+  `LookupHashKey::preimage`, `key_value`, `writer_preimage`,
+  `check_preimage` and `ensure_evaluable`, `DocumentReferenceLookup::key_values`
+  and `first_unrevealable_lookup_key` take the actor
+  (`actor_id: Option<Identifier>`), and
+  `DocumentSystemValues` has two new fields, `actor_id` and
+  `decided_by_moderation`. Pass `Some(signer)` when the signer is known; a
+  lookup that does not read the actor may be handed `None`, and one that does
+  refuses it. A struct literal of `DocumentSystemValues` sets `actor_id` to
+  the signer (or `None`) and `decided_by_moderation` to `false`, or ends with
+  `..Default::default()`.
 - **platform-wallet (breaking):** a new identity registers the keys the
   wallet decides from the network's proved protocol version: the SDK's four
   ML_DSA_65 keys (`dash_sdk::platform::identity_keys::derive_new_identity_keys`)

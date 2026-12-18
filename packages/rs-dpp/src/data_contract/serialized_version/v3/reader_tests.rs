@@ -96,7 +96,8 @@ fn should_answer_every_reader_from_definitions_as_from_the_schemas_they_write_ba
         tally.add(&answers);
     }
     // No contract of the network declares moderation, `requiredSince` or action fees: the
-    // tests below reach those readers' answers
+    // tests below reach those readers' answers. The system contracts are those of the latest
+    // protocol version, which has the key exchange contract and no token market contract
     assert_eq!(
         tally,
         Tally {

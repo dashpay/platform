@@ -48,7 +48,9 @@ use crate::serialization::{
     PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted,
     PlatformSerializableWithPlatformVersion,
 };
-use crate::system_data_contracts::{load_system_data_contract, SystemDataContract};
+use crate::system_data_contracts::{
+    load_system_data_contract, system_data_contracts_at_latest, SystemDataContract,
+};
 use crate::validation::operations::ProtocolValidationOperation;
 use crate::version::PlatformVersion;
 use platform_serialization::PLATFORM_BINCODE_CONFIG;
@@ -101,10 +103,8 @@ fn corpus_contracts() -> Vec<(String, DataContract)> {
 /// read from state stored before protocol version 16 does. A system contract is loaded held
 /// as its definitions from that version, so each is given the schemas they write back to.
 fn system_contracts() -> Vec<(String, DataContract)> {
-    SystemDataContract::ALL
+    system_data_contracts_at_latest()
         .into_iter()
-        // A reserved slot, with no contract at any version
-        .filter(|system_contract| *system_contract != SystemDataContract::FeatureFlags)
         .map(|system_contract| {
             let contract = load_system_data_contract(system_contract, PlatformVersion::latest())
                 .unwrap_or_else(|error| panic!("{system_contract:?} does not load: {error}"))
@@ -630,7 +630,7 @@ fn should_read_every_contract_back_from_its_stored_definitions_as_it_was_built()
     );
     assert_eq!(
         contracts,
-        SystemDataContract::ALL.len() - 1 + CORPUS_CONTRACTS + written_contracts().len()
+        system_data_contracts_at_latest().len() + CORPUS_CONTRACTS + written_contracts().len()
     );
     assert_eq!(fully_validated + refused_under_full_validation, contracts);
     assert!(fully_validated > contracts / 2, "{fully_validated}");
@@ -954,12 +954,12 @@ fn should_read_a_stored_contracts_declaration_as_from_its_schemas() {
 
 // ---- the format itself ----
 
-/// A contract holding JSON schemas is stored in the form it is held
-/// in: with its schemas, in format version 2 and the bytes protocol version 15 stores, and
-/// read back it is the contract stored. Nothing reads its schemas as definitions to store
-/// it. The same contract held as the definitions its schemas read as is stored as them, in
-/// format version 3: read back it holds them, declares the same document types, and is
-/// stored again as the same bytes.
+/// A contract holding JSON schemas is stored in the form it is held in: with its schemas, in format
+/// version 2 as protocol version 15 stores it, its document types compiled in form 1, and read back
+/// it is the contract stored. Nothing reads its schemas as definitions to store it. The same
+/// contract held as the definitions its schemas read as is stored as them, in format version 3:
+/// read back it holds them, declares the same document types, and is stored again as the same
+/// bytes.
 #[test]
 fn should_store_a_contract_built_from_schemas_with_its_schemas_and_one_held_as_definitions_as_them()
 {
@@ -967,16 +967,30 @@ fn should_store_a_contract_built_from_schemas_with_its_schemas_and_one_held_as_d
     let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
 
     // A contract a node of protocol version 15 holds, its schemas saying `"type": "integer"`,
-    // is stored from protocol version 16 in the bytes protocol version 15 stores it in. The
-    // contracts below name their integer types, which protocol version 15 does not read
+    // is stored from protocol version 16 as protocol version 15 stores it but for the form its
+    // document types are compiled in (form 1, which holds their permissions): with that form at
+    // 0, the bytes are protocol version 15's. The contracts below name their integer types,
+    // which protocol version 15 does not read
+    let mut compiled_form_0 = platform_version.clone();
+    compiled_form_0
+        .dpp
+        .contract_versions
+        .contract_storage_document_type_version = 0;
     let mut stored_as_at_15 = 0;
     for system_contract in SystemDataContract::ALL {
         let Ok(contract) = load_system_data_contract(system_contract, version_15) else {
             continue;
         };
+        let bytes = contract
+            .serialize_to_storage_bytes(platform_version)
+            .unwrap_or_else(|error| panic!("{system_contract:?} is not stored: {error}"));
+        assert_eq!(bytes[0], 2, "{system_contract:?}");
+        let read_back = loaded_from_storage(&bytes, platform_version)
+            .unwrap_or_else(|error| panic!("{system_contract:?} is not read back: {error}"));
+        assert_eq!(read_back, contract, "{system_contract:?}");
         assert_eq!(
             contract
-                .serialize_to_storage_bytes(platform_version)
+                .serialize_to_storage_bytes(&compiled_form_0)
                 .unwrap_or_else(|error| panic!("{system_contract:?} is not stored: {error}")),
             contract
                 .serialize_to_storage_bytes(version_15)
@@ -1134,8 +1148,9 @@ fn note_with_a_ref_into_a_definition() -> DataContract {
 /// as no definition (a property keyword no definition holds, an index property declared
 /// `"desc"`) and a schema whose property is declared through a `$ref` to a place inside a
 /// definition, which the typed readers do not read as the schema readers do. Each is stored
-/// at the latest version in format version 2 with its schemas, the bytes protocol version 15
-/// stores, and read back it is the contract stored. Reading a schema as a definition is no
+/// at the latest version in format version 2 with its schemas, as protocol version 15 stores
+/// it but for the form its document types are compiled in, and read back it is the contract
+/// stored. Reading a schema as a definition is no
 /// part of storing a contract, and a schema that does not read is no error of the store.
 #[test]
 fn should_store_a_contract_held_as_schemas_with_its_schemas_whatever_they_read_as() {
@@ -1199,8 +1214,17 @@ fn should_store_a_contract_held_as_schemas_with_its_schemas_whatever_they_read_a
             "{case}"
         );
         assert_eq!(format.schema_defs(), contract.schema_defs(), "{case}");
+        // As protocol version 15 stores it, but for the form its document types are compiled
+        // in
+        let mut compiled_form_0 = platform_version.clone();
+        compiled_form_0
+            .dpp
+            .contract_versions
+            .contract_storage_document_type_version = 0;
         assert_eq!(
-            bytes,
+            contract
+                .serialize_to_storage_bytes(&compiled_form_0)
+                .unwrap_or_else(|error| panic!("{case} is not stored: {error}")),
             contract
                 .serialize_to_storage_bytes(version_15)
                 .unwrap_or_else(|error| panic!("{case} is not stored at 15: {error}")),
@@ -1346,7 +1370,10 @@ fn should_measure_every_contract_stored_as_definitions_with_its_compiled_documen
         }
         contracts += 1;
     }
-    assert_eq!(contracts, CORPUS_CONTRACTS + 12 + 2);
+    assert_eq!(
+        contracts,
+        CORPUS_CONTRACTS + system_data_contracts_at_latest().len() + 2
+    );
 }
 
 /// Contracts written for the floor of a compiled document type: objects nested in objects,

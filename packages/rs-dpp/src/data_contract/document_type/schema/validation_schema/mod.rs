@@ -64,6 +64,7 @@
 
 use crate::data_contract::accessors::v0::DataContractV0Getters;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
+use crate::data_contract::document_type::class_methods::shared_validation::SharedValidation;
 use crate::data_contract::document_type::definition::v0::property::{Property, ValueType};
 use crate::data_contract::document_type::definition::v0::support::SortedMap;
 use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
@@ -446,19 +447,20 @@ impl ValidationSchema {
         definitions: Option<&SortedMap<Property>>,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
-        Self::try_from_definition_v0(definition, definitions, platform_version)
+        Self::try_from_definition_v0(definition, definitions, None, platform_version)
     }
 
     /// The validation schema of a typed definition, built by the generation of the builder
     /// `platform_version` selects (`validation_schema`), as [`Self::build`] builds one of a
     /// schema.
-    pub(crate) fn build_from_definition(
+    fn build_from_definition(
         definition: &DocumentTypeDefinitionV0,
         definitions: Option<&SortedMap<Property>>,
+        shared: Option<&mut SharedValidation<'_>>,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
         match builder_generation(platform_version)? {
-            0 => Self::try_from_definition_v0(definition, definitions, platform_version),
+            0 => Self::try_from_definition_v0(definition, definitions, shared, platform_version),
             version => Err(ProtocolError::UnknownVersionMismatch {
                 method: "ValidationSchema::build_from_definition".to_string(),
                 known_versions: vec![0],
@@ -508,6 +510,7 @@ impl DataContract {
                 } => ValidationSchema::build_from_definition(
                     definition,
                     definitions,
+                    None,
                     platform_version,
                 ),
             }
@@ -532,6 +535,18 @@ impl DataContract {
 pub(crate) fn native_validator_of<'v>(
     validators: &'v StatelessJsonSchemaLazyValidator,
     declared: DeclaredRef<'_>,
+    platform_version: &PlatformVersion,
+) -> Result<Result<&'v DocumentSchemaValidator, &'v DataContractError>, ProtocolError> {
+    native_validator_with_shared_validation(validators, declared, None, platform_version)
+}
+
+/// The same lookup while compiling a contract's document types. A cold slot can
+/// reuse the identifier check of an earlier type with the same definitions.
+#[cfg(feature = "validation")]
+pub(in crate::data_contract) fn native_validator_with_shared_validation<'v>(
+    validators: &'v StatelessJsonSchemaLazyValidator,
+    declared: DeclaredRef<'_>,
+    shared: Option<&mut SharedValidation<'_>>,
     platform_version: &PlatformVersion,
 ) -> Result<Result<&'v DocumentSchemaValidator, &'v DataContractError>, ProtocolError> {
     // The generation that built the stored schema, or that this version selects. A stored
@@ -579,6 +594,7 @@ pub(crate) fn native_validator_of<'v>(
             } => DocumentSchemaValidator::try_from_definition(
                 definition,
                 definitions,
+                shared,
                 platform_version,
             ),
         },
@@ -645,13 +661,18 @@ impl DocumentSchemaValidator {
     /// writes back to, built by the builder `platform_version` selects
     /// ([`ValidationSchema::build_from_definition`]). Refuses a protocol version that selects
     /// none.
-    pub(crate) fn try_from_definition(
+    pub(in crate::data_contract) fn try_from_definition(
         definition: &DocumentTypeDefinitionV0,
         definitions: Option<&SortedMap<Property>>,
+        shared: Option<&mut SharedValidation<'_>>,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
-        let schema =
-            ValidationSchema::build_from_definition(definition, definitions, platform_version)?;
+        let schema = ValidationSchema::build_from_definition(
+            definition,
+            definitions,
+            shared,
+            platform_version,
+        )?;
         Self::with_patterns(Arc::new(schema), builder_generation(platform_version)?)
     }
 }

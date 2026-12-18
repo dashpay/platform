@@ -24,6 +24,8 @@ pub const SYSTEM_LIMITS_V1: SystemLimits = SystemLimits {
     private_document_store_min_chunk_power: None,
     private_document_store_max_chunk_power: None,
     max_private_document_entries_per_transition: None,
+    max_private_document_buckets: None,
+    max_private_document_stores_per_contract: None,
     max_references_per_document: 256,
     max_reference_operands: 4,
     max_reference_expression_depth: 4,
@@ -34,6 +36,8 @@ pub const SYSTEM_LIMITS_V1: SystemLimits = SystemLimits {
     max_property_constraint_nodes: 32,
     max_property_constraint_aggregates: 4,
     max_state_transition_size: 20480, //20 KiB
+    max_witness_size: None,
+    max_contract_state_transition_size: 20_480,
     // TODO: this is currently capped at 1 because the batch state-transition
     // pipeline has known correctness issues with multi-transition batches:
     //   - It is not atomic: when one transition errors, earlier successful
@@ -60,12 +64,16 @@ pub const SYSTEM_LIMITS_V1: SystemLimits = SystemLimits {
     // nonce semantics fixed. Pulling the cap higher today would expose
     // those bugs to mainnet traffic.
     max_transitions_in_documents_batch: 1,
+    max_batch_proof_keys: 0,
+    max_batch_proof_bytes: 0,
     withdrawal_transactions_per_block_limit: 4,
+    withdrawal_pooling_candidates_per_block_limit: None,
     retry_signing_expired_withdrawal_documents_per_block_limit: 1,
     max_withdrawal_amount: 50_000_000_000_000, //500 Dash
     daily_withdrawal_limit_percent: None,      // relative daily withdrawal limit arrives in v14
     core_credit_pool_unlock_limit_percent: None,
     core_credit_pool_unlock_limit_floor: None,
+    large_withdrawal_min_total_credits: None, // large withdrawals are held to Platform's total credits from v16
     core_credit_pool_window_blocks: None,
     regtest_core_credit_pool_window_blocks: None,
     // = dpp MIN_WITHDRAWAL_AMOUNT: ASSET_UNLOCK_TX_SIZE(190) * MIN_CORE_FEE_PER_BYTE(1)

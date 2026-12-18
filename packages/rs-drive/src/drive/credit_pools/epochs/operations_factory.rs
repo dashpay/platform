@@ -9,8 +9,9 @@ use crate::error::Error;
 use crate::util::batch::GroveDbOpBatch;
 
 use crate::drive::credit_pools::epochs::epoch_key_constants::{
-    KEY_FEE_MULTIPLIER, KEY_POOL_PROCESSING_FEES, KEY_POOL_STORAGE_FEES, KEY_PROPOSERS,
-    KEY_PROTOCOL_VERSION, KEY_START_BLOCK_CORE_HEIGHT, KEY_START_BLOCK_HEIGHT, KEY_START_TIME,
+    KEY_FEE_MULTIPLIER, KEY_POOL_ARCHIVE_FEES, KEY_POOL_PROCESSING_FEES, KEY_POOL_STORAGE_FEES,
+    KEY_PROPOSERS, KEY_PROTOCOL_VERSION, KEY_START_BLOCK_CORE_HEIGHT, KEY_START_BLOCK_HEIGHT,
+    KEY_START_TIME,
 };
 use crate::drive::credit_pools::epochs::paths::EpochProposers;
 use crate::util::batch::grovedb_op_batch::GroveDbOpBatchV0Methods;
@@ -81,6 +82,8 @@ pub trait EpochOperations {
     ) -> Result<QualifiedGroveDbOp, Error>;
     /// Returns a groveDB op which deletes the epoch storage credits for distribution tree.
     fn delete_storage_credits_for_distribution_operation(&self) -> QualifiedGroveDbOp;
+    /// Removes the archive share when this epoch is paid or its share is recycled.
+    fn delete_archive_credits_for_distribution_operation(&self) -> QualifiedGroveDbOp;
     /// Returns a groveDB op which updates the given epoch proposer's block count.
     fn update_proposer_block_count_operation(
         &self,
@@ -275,6 +278,11 @@ impl EpochOperations for Epoch {
     /// Returns a groveDB op which deletes the epoch storage credits for distribution tree.
     fn delete_storage_credits_for_distribution_operation(&self) -> QualifiedGroveDbOp {
         QualifiedGroveDbOp::delete_op(self.get_path_vec(), KEY_POOL_STORAGE_FEES.to_vec())
+            .dont_check_for_backwards_references()
+    }
+
+    fn delete_archive_credits_for_distribution_operation(&self) -> QualifiedGroveDbOp {
+        QualifiedGroveDbOp::delete_op(self.get_path_vec(), KEY_POOL_ARCHIVE_FEES.to_vec())
             .dont_check_for_backwards_references()
     }
 

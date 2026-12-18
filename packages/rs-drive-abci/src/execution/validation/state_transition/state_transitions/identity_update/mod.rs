@@ -24,6 +24,12 @@ use crate::execution::types::state_transition_execution_context::StateTransition
 use crate::platform_types::platform::PlatformRef;
 use crate::rpc::core::CoreRPCLike;
 
+use crate::execution::validation::state_transition::authorization::{
+    ProofOfPossessionMessage, StateTransitionAuthorization,
+};
+use crate::execution::validation::state_transition::identity_update::advanced_structure::v0::IdentityUpdateStateTransitionIdentityAndSignaturesValidationV0;
+use crate::execution::validation::state_transition::identity_update::advanced_structure::v1::IdentityUpdateStateTransitionIdentityAndSignaturesValidationV1;
+use crate::execution::validation::state_transition::identity_update::advanced_structure::v2::IdentityUpdateStateTransitionIdentityAndSignaturesValidationV2;
 use crate::execution::validation::state_transition::identity_update::basic_structure::v0::IdentityUpdateStateTransitionStructureValidationV0;
 use crate::execution::validation::state_transition::identity_update::state::v0::IdentityUpdateStateTransitionStateValidationV0;
 use crate::execution::validation::state_transition::identity_update::state::v1::IdentityUpdateStateTransitionStateValidationV1;
@@ -33,6 +39,7 @@ use crate::execution::validation::state_transition::processor::state::StateTrans
 use crate::execution::validation::state_transition::transformer::StateTransitionActionTransformer;
 use crate::execution::validation::state_transition::ValidationMode;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
+use dpp::identity::PartialIdentity;
 
 impl StateTransitionActionTransformer for IdentityUpdateTransition {
     fn transform_into_action<C: CoreRPCLike>(
@@ -60,6 +67,76 @@ impl StateTransitionActionTransformer for IdentityUpdateTransition {
                 method: "identity update transition: transform_into_action".to_string(),
                 known_versions: vec![0],
                 received: version,
+            })),
+        }
+    }
+}
+
+/// A trait for the advanced structure validation of an identity update, which reads the
+/// identity the update was signed for
+pub(in crate::execution::validation::state_transition) trait StateTransitionAdvancedStructureValidationForIdentityUpdateTransition
+{
+    /// The revision the update moves the identity to, and the proofs of possession of the keys
+    /// it adds, over the message for the transition form. From generation 2
+    /// `authorization` verifies the proofs; the earlier generations read them from `self`.
+    fn validate_advanced_structure_for_identity_update_transition(
+        &self,
+        message: impl Into<ProofOfPossessionMessage>,
+        identity: &PartialIdentity,
+        authorization: &dyn StateTransitionAuthorization,
+        execution_context: &mut StateTransitionExecutionContext,
+        platform_version: &PlatformVersion,
+    ) -> Result<ConsensusValidationResult<StateTransitionAction>, Error>;
+}
+
+impl StateTransitionAdvancedStructureValidationForIdentityUpdateTransition
+    for IdentityUpdateTransition
+{
+    fn validate_advanced_structure_for_identity_update_transition(
+        &self,
+        message: impl Into<ProofOfPossessionMessage>,
+        identity: &PartialIdentity,
+        authorization: &dyn StateTransitionAuthorization,
+        execution_context: &mut StateTransitionExecutionContext,
+        platform_version: &PlatformVersion,
+    ) -> Result<ConsensusValidationResult<StateTransitionAction>, Error> {
+        let ProofOfPossessionMessage {
+            form,
+            bytes: signable_bytes,
+        } = message.into();
+        match platform_version
+            .drive_abci
+            .validation_and_processing
+            .state_transitions
+            .identity_update_state_transition
+            .advanced_structure
+        {
+            Some(0) => self.validate_identity_update_state_transition_signatures_v0(
+                signable_bytes,
+                identity,
+                execution_context,
+            ),
+            Some(1) => self.validate_identity_update_state_transition_signatures_v1(
+                signable_bytes,
+                identity,
+                execution_context,
+            ),
+            Some(2) => self.validate_identity_update_state_transition_signatures_v2(
+                signable_bytes,
+                identity,
+                form,
+                authorization,
+                execution_context,
+                platform_version,
+            ),
+            Some(version) => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
+                method: "identity update transition: validate_advanced_structure".to_string(),
+                known_versions: vec![0, 1, 2],
+                received: version,
+            })),
+            None => Err(Error::Execution(ExecutionError::VersionNotActive {
+                method: "identity update transition: validate_advanced_structure".to_string(),
+                known_versions: vec![0, 1, 2],
             })),
         }
     }
@@ -4144,6 +4221,39 @@ mod tests {
             );
         }
 
+        /// An added ML_DSA_65 key is found by a hash the node computes from its 1,952 bytes,
+        /// and the update that adds it pays for that hash: 161,000 credits of processing more
+        /// than with the method that writes a unique key's reference set back to its
+        /// generation 0, which built the hash operation and left it out of what it returned.
+        /// Storage costs the same.
+        #[tokio::test]
+        async fn should_charge_an_update_for_hashing_the_ml_dsa_65_key_it_adds() {
+            let platform_version = PlatformVersion::latest();
+            let mut generation_0 = platform_version.clone();
+            generation_0
+                .drive
+                .methods
+                .identity
+                .keys
+                .insert_key_hash_identity_reference
+                .insert_reference_to_unique_key = 0;
+
+            let mut fees = vec![];
+            for version in [&generation_0, platform_version] {
+                let platform = new_platform(version);
+                let owner = owner(&platform, KeyType::ML_DSA_65, version);
+                let transition = update_adding_an_ml_dsa_65_key(&owner, ADDED_KEY_SEED).await;
+                let StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. } =
+                    process_block(&platform, &transition, version)
+                else {
+                    panic!("expected the update to be executed");
+                };
+                fees.push(fee_result);
+            }
+            assert_eq!(fees[1].processing_fee, fees[0].processing_fee + 161_000);
+            assert_eq!(fees[1].storage_fee, fees[0].storage_fee);
+        }
+
         /// An identity whose master key is an ML_DSA_65 key signs its transitions with it: the
         /// signature is 3,309 bytes over the transition's signable bytes.
         #[tokio::test]
@@ -4997,14 +5107,24 @@ mod tests {
         use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
         use dpp::identity::{Identity, IdentityPublicKey, IdentityV0, KeyID};
         use dpp::serialization::PlatformDeserializableUntrusted;
-        use dpp::util::ml_kem;
+        use dpp::system_data_contracts::SystemDataContract;
+        use dpp::util::{ml_kem, ml_kem_768_ecdh_p384};
         use simple_signer::signer::SimpleSigner;
         use std::collections::BTreeMap;
 
-        const ML_KEM_KEY_TYPES: [KeyType; 2] = [KeyType::ML_KEM_768, KeyType::ML_KEM_1024];
+        /// The key types to encrypt to, which sign nothing: the two ML-KEM parameter sets, and
+        /// the composite of ML-KEM-768 with a P-384 key exchange, which is held to the same
+        /// rules.
+        const ML_KEM_KEY_TYPES: [KeyType; 3] = [
+            KeyType::ML_KEM_768,
+            KeyType::ML_KEM_1024,
+            KeyType::ML_KEM_768_ECDH_P384,
+        ];
         const ADDED_KEY_ID: KeyID = 1;
-        /// The private key of an ML-KEM key is the 64 byte seed its key pair is expanded from.
-        const ADDED_KEY_SEED: [u8; ml_kem::SEED_SIZE] = [0x4b; ml_kem::SEED_SIZE];
+        /// The byte the private key of the added key is filled with: the 64 byte seed of an
+        /// ML-KEM key, and for an ML_KEM_768_ECDH_P384 key that seed and then a 48 byte P-384
+        /// scalar.
+        const ADDED_KEY_SEED_BYTE: u8 = 0x4b;
 
         /// An identity, its master key and the signer holding that key.
         struct Owner {
@@ -5020,14 +5140,26 @@ mod tests {
                 .set_genesis_state()
         }
 
-        /// The encapsulation key of `ADDED_KEY_SEED` for `key_type`.
+        /// The encapsulation key for `key_type` of the private key filled with `seed_byte`.
+        fn encapsulation_key_of(key_type: KeyType, seed_byte: u8) -> Vec<u8> {
+            match key_type.ml_kem_parameter_set() {
+                Some(parameter_set) => ml_kem::encapsulation_key_from_seed(
+                    parameter_set,
+                    &[seed_byte; ml_kem::SEED_SIZE],
+                ),
+                None => {
+                    assert_eq!(key_type, KeyType::ML_KEM_768_ECDH_P384);
+                    ml_kem_768_ecdh_p384::encapsulation_key_from_private_key(
+                        &[seed_byte; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE],
+                    )
+                    .expect("expected an encapsulation key")
+                }
+            }
+        }
+
+        /// The encapsulation key of the added key for `key_type`.
         fn encapsulation_key(key_type: KeyType) -> Vec<u8> {
-            ml_kem::encapsulation_key_from_seed(
-                key_type
-                    .ml_kem_parameter_set()
-                    .expect("expected an ML-KEM key type"),
-                &ADDED_KEY_SEED,
-            )
+            encapsulation_key_of(key_type, ADDED_KEY_SEED_BYTE)
         }
 
         /// Adds to the platform an identity at revision 0 holding an ECDSA_SECP256K1 master key
@@ -5324,8 +5456,9 @@ mod tests {
         }
 
         /// An added ML-KEM key is found by a hash the node computes from its 1,184 or 1,568
-        /// bytes, and the update that adds it pays for that hash: 101,000 and 131,000 credits
-        /// of processing more than with the method that writes the key's reference set back to
+        /// bytes, and an added ML_KEM_768_ECDH_P384 key by one of its 1,233, and the update
+        /// that adds it pays for that hash: 101,000, 131,000 and 106,000 credits of processing
+        /// more than with the method that writes the key's reference set back to
         /// its generation 0, which built the hash operation and left it out of what it
         /// returned. Storage costs the same.
         #[tokio::test]
@@ -5343,6 +5476,7 @@ mod tests {
             for (key_type, hash_price) in [
                 (KeyType::ML_KEM_768, 101_000),
                 (KeyType::ML_KEM_1024, 131_000),
+                (KeyType::ML_KEM_768_ECDH_P384, 106_000),
             ] {
                 let mut fees = vec![];
                 for version in [&generation_0, platform_version] {
@@ -5462,13 +5596,7 @@ mod tests {
                             contract_bounds: Some(bounds.clone()),
                             // A key pair of its own for each purpose: the same key data twice
                             // in one transition is refused for every key type.
-                            data: ml_kem::encapsulation_key_from_seed(
-                                key_type
-                                    .ml_kem_parameter_set()
-                                    .expect("expected an ML-KEM key type"),
-                                &[id as u8; ml_kem::SEED_SIZE],
-                            )
-                            .into(),
+                            data: encapsulation_key_of(key_type, id as u8).into(),
                             ..key_to_add(id, key_type, purpose, vec![])
                         })
                         .collect(),
@@ -5496,6 +5624,68 @@ mod tests {
             }
         }
 
+        /// The key an exchange of the key exchange contract is for: an identity adds an
+        /// ML_KEM_768_ECDH_P384 DECRYPTION key bound to that contract's `keyExchange` type,
+        /// which lets a decryption key be bound to it and no encryption key.
+        #[tokio::test]
+        async fn should_add_a_decryption_key_bound_to_the_key_exchange_type() {
+            let platform_version = PlatformVersion::latest();
+            let key_type = KeyType::ML_KEM_768_ECDH_P384;
+            let bounds = ContractBounds::SingleContractDocumentType {
+                id: SystemDataContract::KeyExchange.id(),
+                document_type_name: "keyExchange".to_string(),
+            };
+            let bound_key = |id: KeyID, purpose: Purpose| IdentityPublicKeyInCreationV0 {
+                contract_bounds: Some(bounds.clone()),
+                data: encapsulation_key_of(key_type, id as u8).into(),
+                ..key_to_add(id, key_type, purpose, vec![])
+            };
+
+            let platform = new_platform(platform_version);
+            let owner = owner(&platform, 15, vec![], platform_version);
+            // Two keys, one after the other: the type takes any number of them
+            for (id, revision) in [(1, 1), (2, 2)] {
+                let transition = update(
+                    &owner,
+                    revision,
+                    vec![bound_key(id, Purpose::DECRYPTION)],
+                    None,
+                )
+                .await;
+                let errors = check_tx(&platform, &transition, platform_version);
+                assert!(errors.is_empty(), "key {id}: {errors:?}");
+                assert_matches!(
+                    process_block(&platform, &transition, platform_version),
+                    StateTransitionExecutionResult::SuccessfulExecution { .. },
+                    "key {id}"
+                );
+            }
+            let identity = stored_identity(&platform, &owner, platform_version);
+            for id in [1, 2] {
+                let key = identity
+                    .public_keys()
+                    .get(&id)
+                    .expect("expected the bound key to be stored");
+                assert_eq!(key.key_type(), key_type);
+                assert_eq!(key.purpose(), Purpose::DECRYPTION);
+                assert_eq!(key.contract_bounds(), Some(&bounds));
+            }
+
+            // The sender of an exchange needs no key of its own, so the type binds none
+            let platform = new_platform(platform_version);
+            let owner = self::owner(&platform, 16, vec![], platform_version);
+            let transition = update(&owner, 1, vec![bound_key(1, Purpose::ENCRYPTION)], None).await;
+            assert_matches!(
+                process_block(&platform, &transition, platform_version),
+                StateTransitionExecutionResult::PaidConsensusError {
+                    error: ConsensusError::BasicError(
+                        BasicError::DataContractBoundsNotPresentError(_)
+                    ),
+                    ..
+                }
+            );
+        }
+
         /// The data of an ML-KEM key must pass the encapsulation key check of FIPS 203 section
         /// 7.2: the size of its parameter set, and every coefficient below the modulus. Data
         /// that fails it fails basic structure validation, so the key is never stored.
@@ -5504,11 +5694,22 @@ mod tests {
             let platform_version = PlatformVersion::latest();
             for key_type in ML_KEM_KEY_TYPES {
                 let valid = encapsulation_key(key_type);
-                let other_key_type = if key_type == KeyType::ML_KEM_768 {
-                    KeyType::ML_KEM_1024
-                } else {
-                    KeyType::ML_KEM_768
+                let other_key_type = match key_type {
+                    KeyType::ML_KEM_768 => KeyType::ML_KEM_1024,
+                    // For the composite, its own ML-KEM-768 half alone.
+                    _ => KeyType::ML_KEM_768,
                 };
+                // An ML_KEM_768_ECDH_P384 key ends with a compressed P-384 point; here the
+                // first byte of an uncompressed one. For an ML-KEM key the last 32 bytes are
+                // the seed of the matrix, which may be any bytes, so this stands for a second
+                // key with a coefficient above the modulus.
+                let mut point_not_compressed = valid.clone();
+                if key_type == KeyType::ML_KEM_768_ECDH_P384 {
+                    point_not_compressed[ml_kem::ML_KEM_768_ENCAPSULATION_KEY_SIZE] = 0x04;
+                } else {
+                    point_not_compressed[2] = 0xff;
+                    point_not_compressed[3] |= 0x0f;
+                }
                 // The first coefficient is the low 12 bits of the first two bytes: 0xfff is
                 // above the modulus, 3329.
                 let mut coefficient_above_the_modulus = valid.clone();
@@ -5527,6 +5728,10 @@ mod tests {
                     (
                         coefficient_above_the_modulus,
                         "a coefficient above the modulus",
+                    ),
+                    (
+                        point_not_compressed,
+                        "a P-384 half that is no compressed point",
                     ),
                     (
                         vec![0xff; valid.len()],

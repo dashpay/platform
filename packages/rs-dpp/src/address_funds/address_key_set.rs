@@ -115,7 +115,7 @@ fn key_type_not_allowed(key_type: KeyType) -> ProtocolError {
 /// The number of bytes the variable-length integer encoding of bincode, which state
 /// transitions are encoded with (`PLATFORM_BINCODE_CONFIG`), takes for the length `len`: one
 /// byte below 251, else a marker byte followed by the length as a `u16`, a `u32` or a `u64`.
-const fn encoded_length_size(len: usize) -> usize {
+pub(crate) const fn encoded_length_size(len: usize) -> usize {
     if len < 251 {
         1
     } else if len <= u16::MAX as usize {
@@ -288,24 +288,33 @@ impl AddressKeySet {
         threshold: u8,
         keys: &[AddressKeySetKey],
     ) -> Result<usize, ProtocolError> {
-        let mut signing_sizes = keys
-            .iter()
-            .map(|key| {
-                key_sizes(key.key_type)
+        Self::largest_witness_size_for_types(threshold, keys.iter().map(|key| key.key_type))
+    }
+
+    /// A split declaration carries the key types but omits the hashes. Sizes depend only
+    /// on those types, so the same legacy witness bound applies before the witness arrives.
+    pub(crate) fn largest_witness_size_for_types(
+        threshold: u8,
+        key_types: impl Iterator<Item = KeyType>,
+    ) -> Result<usize, ProtocolError> {
+        let mut signing_sizes = key_types
+            .map(|key_type| {
+                key_sizes(key_type)
                     .map(signing_key_witness_size)
-                    .ok_or_else(|| key_type_not_allowed(key.key_type))
+                    .ok_or_else(|| key_type_not_allowed(key_type))
             })
             .collect::<Result<Vec<usize>, ProtocolError>>()?;
         // The largest first.
         signing_sizes.sort_unstable_by(|a, b| b.cmp(a));
-        let signers = usize::from(threshold).min(keys.len());
+        let key_count = signing_sizes.len();
+        let signers = usize::from(threshold).min(key_count);
         // A set holds at most `max_p2pqsh_keys` keys, a byte, of under 8,000 bytes each, so
         // no sum here comes near overflowing.
         let signing: usize = signing_sizes.iter().take(signers).sum();
         Ok(WITNESS_HEAD_SIZE
-            + encoded_length_size(keys.len())
+            + encoded_length_size(key_count)
             + signing
-            + (keys.len() - signers) * HASH_KEY_WITNESS_SIZE)
+            + (key_count - signers) * HASH_KEY_WITNESS_SIZE)
     }
 
     /// The number of keys that sign a spend.
@@ -447,6 +456,7 @@ impl AddressKeySet {
             | KeyType::EDDSA_25519_HASH160
             | KeyType::ML_KEM_768
             | KeyType::ML_KEM_1024
+            | KeyType::ML_KEM_768_ECDH_P384
             | KeyType::ML_DSA_65_HASH256
             | KeyType::ECDSA_P384
             | KeyType::ML_DSA_44 => Err(key_type_not_allowed(key_type)),
@@ -492,6 +502,7 @@ impl AddressKeySet {
             | KeyType::EDDSA_25519_HASH160
             | KeyType::ML_KEM_768
             | KeyType::ML_KEM_1024
+            | KeyType::ML_KEM_768_ECDH_P384
             | KeyType::ML_DSA_65_HASH256
             | KeyType::ECDSA_P384
             | KeyType::ML_DSA_44 => Err(key_type_not_allowed(key_type)),
@@ -537,6 +548,7 @@ impl AddressKeySet {
             | KeyType::EDDSA_25519_HASH160
             | KeyType::ML_KEM_768
             | KeyType::ML_KEM_1024
+            | KeyType::ML_KEM_768_ECDH_P384
             | KeyType::ML_DSA_65_HASH256
             | KeyType::ECDSA_P384
             | KeyType::ML_DSA_44 => Err(key_type_not_allowed(key_type)),

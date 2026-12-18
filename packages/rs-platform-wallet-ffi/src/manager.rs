@@ -10,19 +10,20 @@ use crate::event_handler::{
 use crate::handle::*;
 use crate::persistence::{
     FFIPersister, FreePrivateContactScanStateFn, FreePrivateContactScanStateWalletsFn,
-    FreeTrackedMasternodesFn, FreeWalletLockedOutpointsFn, LoadAssetLockIdentityRecipientFn,
-    LoadAssetLockOperationIdFn, LoadAssetLockPlatformAddressRecipientsFn,
-    LoadAssetLockShieldedRecipientFn, LoadIdentityBalanceBlockTimeFn,
-    LoadPrivateContactScanStateFn, LoadPrivateContactScanStateWalletsFn, LoadTrackedMasternodesFn,
-    LoadWalletLockedOutpointsFn, PersistAssetLockIdentityRecipientFn,
+    FreeTrackedMasternodesFn, FreeWalletLockedOutpointsFn, FreeWalletP2pqkhAddressesFn,
+    LoadAssetLockIdentityRecipientFn, LoadAssetLockOperationIdFn, LoadAssetLockPlatformAddressRecipientsFn,
+    LoadAssetLockShieldedRecipientFn,
+    LoadIdentityBalanceBlockTimeFn, LoadPrivateContactScanStateFn,
+    LoadPrivateContactScanStateWalletsFn, LoadTrackedMasternodesFn, LoadWalletLockedOutpointsFn,
+    LoadWalletP2pqkhAddressesFn, PersistAssetLockIdentityRecipientFn,
     PersistAssetLockOperationIdFn, PersistAssetLockPlatformAddressRecipientsFn,
     PersistAssetLockShieldedRecipientFn, PersistDpnsNameStatesFn,
-    PersistIdentityBalanceBlockTimeFn, PersistPrivateContactScanStateFn,
+    PersistIdentityBalanceBlockTimeFn, PersistP2pqkhAddressesFn, PersistPrivateContactScanStateFn,
     PersistTrackedMasternodesFn, PersistWalletChangesetChainLockHeightFn,
     PersistWalletChangesetOutpointLocksFn, PersistWalletChangesetSweepsFn,
     PersistWalletChangesetUtxoVerdictsFn, PersistWalletDashPayBackfillFn, PersistenceCallbacks,
     PersistenceCallbacksExtension, PersistenceCapabilitiesFFI, PersistenceExtensionCallbacks,
-    PLATFORM_WALLET_PERSISTENCE_CALLBACKS_EXTENSION_VERSION,
+    ResetAccountAddressPoolsFn, PLATFORM_WALLET_PERSISTENCE_CALLBACKS_EXTENSION_VERSION,
 };
 use crate::runtime::{big_stack_spawn_failed, run_on_big_stack_thread, runtime};
 use crate::types::{FFINetwork, Network};
@@ -424,6 +425,19 @@ unsafe fn persistence_extension_callbacks(
             on_load_wallet_locked_outpoints_free_fn,
             FreeWalletLockedOutpointsFn
         ),
+        reset_account_address_pools: slot!(
+            on_reset_account_address_pools_fn,
+            ResetAccountAddressPoolsFn
+        ),
+        persist_p2pqkh_addresses: slot!(on_persist_p2pqkh_addresses_fn, PersistP2pqkhAddressesFn),
+        load_wallet_p2pqkh_addresses: slot!(
+            on_load_wallet_p2pqkh_addresses_fn,
+            LoadWalletP2pqkhAddressesFn
+        ),
+        load_wallet_p2pqkh_addresses_free: slot!(
+            on_load_wallet_p2pqkh_addresses_free_fn,
+            FreeWalletP2pqkhAddressesFn
+        ),
         persist_asset_lock_identity_recipient: slot!(
             on_persist_asset_lock_identity_recipient_fn,
             PersistAssetLockIdentityRecipientFn
@@ -684,11 +698,14 @@ unsafe fn create_wallet_from_seed_impl(
 
 /// Shared body for the mnemonic-based wallet-creation exports.
 ///
-/// `birth_height_override` is threaded verbatim into
+/// `passphrase` is the wallet's BIP-39 passphrase, null for none; the exports
+/// without one pass null. `birth_height_override` is threaded verbatim into
 /// `create_wallet_from_mnemonic`; the no-override export passes `None`.
+#[allow(clippy::too_many_arguments)]
 unsafe fn create_wallet_from_mnemonic_impl(
     manager_handle: Handle,
     mnemonic: *const std::os::raw::c_char,
+    passphrase: *const std::os::raw::c_char,
     network: FFINetwork,
     account_options: u32,
     birth_height_override: Option<u32>,
@@ -700,6 +717,11 @@ unsafe fn create_wallet_from_mnemonic_impl(
     check_ptr!(out_wallet_id);
 
     let mnemonic_str = unwrap_result_or_return!(std::ffi::CStr::from_ptr(mnemonic).to_str());
+    // Borrowed from the caller's buffer: the passphrase is never copied here.
+    // The wallet signs through a mnemonic resolver, so a passphrase no
+    // resolver could return is refused: the wallet could never derive a key
+    // again.
+    let passphrase_str = unwrap_result_or_return!(resolver_passphrase_from_c_str(passphrase));
 
     let network: Network = network.into();
 
@@ -713,6 +735,7 @@ unsafe fn create_wallet_from_mnemonic_impl(
         PLATFORM_WALLET_MANAGER_STORAGE.with_item(manager_handle, |manager| {
             runtime().block_on(manager.create_wallet_from_mnemonic(
                 mnemonic_str,
+                passphrase_str,
                 network,
                 accounts,
                 birth_height_override,
@@ -809,6 +832,7 @@ pub unsafe extern "C" fn platform_wallet_manager_create_wallet_from_mnemonic(
     create_wallet_from_mnemonic_impl(
         manager_handle,
         mnemonic,
+        std::ptr::null(),
         network,
         account_options,
         None,
@@ -842,6 +866,53 @@ pub unsafe extern "C" fn platform_wallet_manager_create_wallet_from_mnemonic_wit
     create_wallet_from_mnemonic_impl(
         manager_handle,
         mnemonic,
+        std::ptr::null(),
+        network,
+        account_options,
+        birth_height_override_opt(has_birth_height_override, birth_height_override),
+        out_wallet_handle,
+        out_wallet_id,
+    )
+}
+
+/// Create a wallet from a BIP39 mnemonic phrase and an optional BIP-39
+/// passphrase (the "25th word"), with an optional birth-height override.
+///
+/// `passphrase` is a NUL-terminated UTF-8 string, taken as the user typed it
+/// (BIP-39's NFKD normalization is applied while deriving). Null or empty
+/// creates the wallet
+/// [`platform_wallet_manager_create_wallet_from_mnemonic_with_birth_height`]
+/// creates, with the same wallet id. Any other value creates a different
+/// wallet with a different id. The passphrase is not stored: the host keeps it
+/// and returns it from the passphrase callback of the mnemonic resolver it
+/// builds with `dash_sdk_mnemonic_resolver_create_with_passphrase`, or the
+/// wallet cannot sign.
+///
+/// A passphrase of `PASSPHRASE_RESOLVER_BUFFER_CAPACITY` bytes or more is
+/// refused with `ErrorInvalidParameter`: no resolver could return it.
+///
+/// `has_birth_height_override` and `birth_height_override` are as in
+/// [`platform_wallet_manager_create_wallet_from_mnemonic_with_birth_height`].
+///
+/// On success, `out_wallet_handle` is set to a `PlatformWallet` handle and
+/// `out_wallet_id` is filled with the 32-byte wallet ID.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_create_wallet_from_mnemonic_with_passphrase(
+    manager_handle: Handle,
+    mnemonic: *const std::os::raw::c_char,
+    passphrase: *const std::os::raw::c_char,
+    network: FFINetwork,
+    account_options: u32,
+    has_birth_height_override: bool,
+    birth_height_override: u32,
+    out_wallet_handle: *mut Handle,
+    out_wallet_id: *mut [u8; 32],
+) -> PlatformWalletFFIResult {
+    create_wallet_from_mnemonic_impl(
+        manager_handle,
+        mnemonic,
+        passphrase,
         network,
         account_options,
         birth_height_override_opt(has_birth_height_override, birth_height_override),
@@ -1068,6 +1139,7 @@ mod tests {
     use crate::contact_persistence::{
         ContactRequestRemovalFFI, PrivateContactRequestsPositionFFI, PrivateShieldedAddressFFI,
     };
+    use crate::platform_address_p2pqkh_types::P2pqkhAddressEntryFFI;
     use dash_context_provider::{
         ContextProvider, ContextProviderError, ContractSource, SpvContextProvider,
     };
@@ -2021,6 +2093,94 @@ mod tests {
         assert!(read.wallet_changeset_utxo_verdicts.is_some());
     }
 
+    /// A host whose `struct_size` stops right before the pool-reset slot
+    /// (built before it existed) keeps every earlier slot and is never asked
+    /// to reset a pool; a host declaring the full size yields the slot.
+    #[test]
+    fn should_gate_the_account_pool_reset_slot_by_struct_size() {
+        use crate::core_wallet_types::OutPointFFI;
+        use crate::wallet_restore_types::AccountSpecFFI;
+
+        unsafe extern "C" fn free_locks(_: *mut c_void, _: *const OutPointFFI, _: usize) {}
+        unsafe extern "C" fn reset(
+            _: *mut c_void,
+            _: *const u8,
+            _: *const AccountSpecFFI,
+            _: usize,
+        ) -> i32 {
+            0
+        }
+        let mut ext = PersistenceCallbacksExtension {
+            on_load_wallet_locked_outpoints_free_fn: Some(free_locks),
+            on_reset_account_address_pools_fn: Some(reset),
+            ..Default::default()
+        };
+        let read = unsafe { persistence_extension_callbacks(&ext) };
+        assert!(read.load_wallet_locked_outpoints_free.is_some());
+        assert!(read.reset_account_address_pools.is_some());
+
+        ext.struct_size = std::mem::offset_of!(
+            PersistenceCallbacksExtension,
+            on_reset_account_address_pools_fn
+        );
+        let read = unsafe { persistence_extension_callbacks(&ext) };
+        assert!(read.load_wallet_locked_outpoints_free.is_some());
+        assert!(read.reset_account_address_pools.is_none());
+    }
+
+    /// A host built before the `P2pqkh` platform address trio existed stops
+    /// its `struct_size` at the first of the three slots: none is read, so
+    /// the capability cannot be attested and the wallet holds no such
+    /// address. A host declaring the full size yields all three.
+    #[test]
+    fn should_size_gate_the_p2pqkh_address_slots() {
+        unsafe extern "C" fn persist(
+            _context: *mut c_void,
+            _wallet_id: *const u8,
+            _entries: *const P2pqkhAddressEntryFFI,
+            _entries_count: usize,
+        ) -> i32 {
+            0
+        }
+        unsafe extern "C" fn load(
+            _context: *mut c_void,
+            _wallet_id: *const u8,
+            _out_entries: *mut *const P2pqkhAddressEntryFFI,
+            _out_count: *mut usize,
+        ) -> i32 {
+            0
+        }
+        unsafe extern "C" fn free(
+            _context: *mut c_void,
+            _entries: *const P2pqkhAddressEntryFFI,
+            _count: usize,
+        ) {
+        }
+        let wired = PersistenceCallbacksExtension {
+            on_persist_p2pqkh_addresses_fn: Some(persist),
+            on_load_wallet_p2pqkh_addresses_fn: Some(load),
+            on_load_wallet_p2pqkh_addresses_free_fn: Some(free),
+            ..Default::default()
+        };
+
+        let before = PersistenceCallbacksExtension {
+            struct_size: std::mem::offset_of!(
+                PersistenceCallbacksExtension,
+                on_persist_p2pqkh_addresses_fn
+            ),
+            ..wired
+        };
+        let read = unsafe { persistence_extension_callbacks(&before) };
+        assert!(read.persist_p2pqkh_addresses.is_none());
+        assert!(read.load_wallet_p2pqkh_addresses.is_none());
+        assert!(read.load_wallet_p2pqkh_addresses_free.is_none());
+
+        let read = unsafe { persistence_extension_callbacks(&wired) };
+        assert!(read.persist_p2pqkh_addresses.is_some());
+        assert!(read.load_wallet_p2pqkh_addresses.is_some());
+        assert!(read.load_wallet_p2pqkh_addresses_free.is_some());
+    }
+
     /// A caller whose `struct_size` covers only the dpns field (an
     /// older host recompiled before the tracked-masternode trio existed)
     /// yields the dpns callback and nothing else — additive size gating.
@@ -2913,6 +3073,8 @@ mod big_stack_polling_tests {
     use crate::test_fixtures::mock_manager_with;
     use crate::wallet::platform_wallet_destroy;
     use crate::wallet_restore_types::WalletRestoreEntryFFI;
+    use platform_wallet::wallet_id_for_mnemonic;
+    use rs_sdk_ffi::PASSPHRASE_RESOLVER_BUFFER_CAPACITY;
     use std::ffi::CString;
     use std::os::raw::c_char;
     use std::sync::{Arc, Mutex, PoisonError};
@@ -3108,6 +3270,90 @@ mod big_stack_polling_tests {
             &mut wallet_id,
         );
         (result, wallet_handle, wallet_id)
+    }
+
+    /// The result of creating a wallet from [`TEST_MNEMONIC`] and `passphrase`
+    /// (`None` passes a null pointer) through the passphrase export, with the
+    /// wallet's handle and id.
+    unsafe fn create_from_mnemonic_with_passphrase(
+        handle: Handle,
+        passphrase: Option<&str>,
+    ) -> (PlatformWalletFFIResult, Handle, [u8; 32]) {
+        let mnemonic = CString::new(TEST_MNEMONIC).expect("no interior NUL");
+        let passphrase = passphrase.map(|p| CString::new(p).expect("no interior NUL"));
+        let mut wallet_handle: Handle = 0;
+        let mut wallet_id = [0u8; 32];
+        let result = platform_wallet_manager_create_wallet_from_mnemonic_with_passphrase(
+            handle,
+            mnemonic.as_ptr(),
+            passphrase.as_ref().map_or(std::ptr::null(), |p| p.as_ptr()),
+            FFINetwork::Testnet,
+            1,
+            false,
+            0,
+            &mut wallet_handle,
+            &mut wallet_id,
+        );
+        (result, wallet_handle, wallet_id)
+    }
+
+    /// The id of the wallet the passphrase export creates in a manager of
+    /// its own.
+    fn wallet_id_created_with_passphrase(passphrase: Option<&str>) -> [u8; 32] {
+        let mut manager = ProbedManager::new();
+        let (result, wallet_handle, wallet_id) =
+            unsafe { create_from_mnemonic_with_passphrase(manager.handle, passphrase) };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+        manager.wallets.push(wallet_handle);
+        wallet_id
+    }
+
+    #[test]
+    fn should_create_the_same_wallet_without_a_passphrase_as_the_export_without_one() {
+        let without_passphrase = ProbedManager::new().create_wallet();
+        assert_eq!(
+            without_passphrase,
+            wallet_id_for_mnemonic(TEST_MNEMONIC, "", Network::Testnet).expect("id")
+        );
+        assert_eq!(wallet_id_created_with_passphrase(None), without_passphrase);
+        assert_eq!(
+            wallet_id_created_with_passphrase(Some("")),
+            without_passphrase
+        );
+    }
+
+    #[test]
+    fn should_create_the_wallet_of_the_mnemonic_and_its_passphrase() {
+        let with_passphrase = wallet_id_created_with_passphrase(Some("TREZOR"));
+        assert_eq!(
+            with_passphrase,
+            wallet_id_for_mnemonic(TEST_MNEMONIC, "TREZOR", Network::Testnet).expect("id")
+        );
+        assert_ne!(
+            with_passphrase,
+            wallet_id_for_mnemonic(TEST_MNEMONIC, "", Network::Testnet).expect("id")
+        );
+    }
+
+    #[test]
+    fn should_refuse_a_passphrase_no_resolver_could_return() {
+        let manager = ProbedManager::new();
+        let longest = "a".repeat(PASSPHRASE_RESOLVER_BUFFER_CAPACITY - 1);
+        let too_long = "a".repeat(PASSPHRASE_RESOLVER_BUFFER_CAPACITY);
+
+        let (result, wallet_handle, wallet_id) =
+            unsafe { create_from_mnemonic_with_passphrase(manager.handle, Some(&too_long)) };
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorInvalidParameter
+        );
+        assert_eq!(wallet_handle, 0);
+        assert_eq!(wallet_id, [0u8; 32]);
+
+        assert_eq!(
+            wallet_id_created_with_passphrase(Some(&longest)),
+            wallet_id_for_mnemonic(TEST_MNEMONIC, &longest, Network::Testnet).expect("id")
+        );
     }
 
     #[test]

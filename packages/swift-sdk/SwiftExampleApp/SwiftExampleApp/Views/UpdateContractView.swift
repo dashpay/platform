@@ -542,7 +542,7 @@ struct UpdateContractView: View {
         isSubmitting = true
         defer { isSubmitting = false }
 
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: owner.network)
         do {
             let contractId = try await wallet.updateDataContract(
                 ownerIdentityId: owner.identityId,

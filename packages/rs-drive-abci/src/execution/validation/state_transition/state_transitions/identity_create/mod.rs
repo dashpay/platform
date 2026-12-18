@@ -2,6 +2,7 @@ mod advanced_structure;
 mod basic_structure;
 pub(crate) mod identity_and_signatures;
 mod state;
+mod transform_into_action;
 
 use crate::error::Error;
 use dpp::dashcore::Network;
@@ -12,6 +13,7 @@ use crate::execution::validation::state_transition::identity_create::basic_struc
 use crate::execution::validation::state_transition::identity_create::basic_structure::v1::IdentityCreateStateTransitionBasicStructureValidationV1;
 use crate::execution::validation::state_transition::identity_create::state::v0::IdentityCreateStateTransitionStateValidationV0;
 use crate::execution::validation::state_transition::identity_create::state::v1::IdentityCreateStateTransitionStateValidationV1;
+use crate::execution::validation::state_transition::identity_create::transform_into_action::v1::IdentityCreateStateTransitionTransformIntoActionV1;
 use crate::platform_types::platform::PlatformRef;
 
 use crate::rpc::core::CoreRPCLike;
@@ -23,9 +25,14 @@ use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersion;
 
 use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
+use crate::execution::validation::state_transition::authorization::{
+    AssetLockSignatureAuthorization, AssetLockSigningMessage, ProofOfPossessionMessage,
+    StateTransitionAuthorization,
+};
 use crate::execution::validation::state_transition::identity_create::advanced_structure::v0::IdentityCreateStateTransitionAdvancedStructureValidationV0;
 use crate::execution::validation::state_transition::identity_create::advanced_structure::v1::IdentityCreateStateTransitionAdvancedStructureValidationV1;
 use crate::execution::validation::state_transition::identity_create::advanced_structure::v2::IdentityCreateStateTransitionAdvancedStructureValidationV2;
+use crate::execution::validation::state_transition::identity_create::advanced_structure::v3::IdentityCreateStateTransitionAdvancedStructureValidationV3;
 use crate::execution::validation::state_transition::processor::basic_structure::StateTransitionBasicStructureValidationV0;
 use crate::execution::validation::state_transition::ValidationMode;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
@@ -35,11 +42,13 @@ use drive::state_transition_action::StateTransitionAction;
 
 /// A trait for transforming into an action for the identity create transition
 pub trait StateTransitionActionTransformerForIdentityCreateTransitionV0 {
-    /// Transforming into the action
+    /// Transforming into the action. `authorization` verifies the asset lock signature from
+    /// generation 1; generation 0 verifies the signature the transition carries.
     fn transform_into_action_for_identity_create_transition<C: CoreRPCLike>(
         &self,
         platform: &PlatformRef<C>,
-        signable_bytes: Vec<u8>,
+        signable_bytes: impl Into<AssetLockSigningMessage>,
+        authorization: &dyn AssetLockSignatureAuthorization,
         validation_mode: ValidationMode,
         execution_context: &mut StateTransitionExecutionContext,
         tx: TransactionArg,
@@ -50,7 +59,8 @@ impl StateTransitionActionTransformerForIdentityCreateTransitionV0 for IdentityC
     fn transform_into_action_for_identity_create_transition<C: CoreRPCLike>(
         &self,
         platform: &PlatformRef<C>,
-        signable_bytes: Vec<u8>,
+        signable_bytes: impl Into<AssetLockSigningMessage>,
+        authorization: &dyn AssetLockSignatureAuthorization,
         validation_mode: ValidationMode,
         execution_context: &mut StateTransitionExecutionContext,
         tx: TransactionArg,
@@ -63,9 +73,20 @@ impl StateTransitionActionTransformerForIdentityCreateTransitionV0 for IdentityC
             .identity_create_state_transition
             .transform_into_action
         {
+            // Generation 0 receives only legacy messages. Into wraps the original
+            // Vec and legacy_bytes returns it unchanged, without re-encoding.
             0 => self.transform_into_action_v0(
                 platform,
-                signable_bytes,
+                signable_bytes.into().legacy_bytes()?,
+                validation_mode,
+                execution_context,
+                tx,
+                platform_version,
+            ),
+            1 => self.transform_into_action_v1(
+                platform,
+                signable_bytes.into(),
+                authorization,
                 validation_mode,
                 execution_context,
                 tx,
@@ -73,7 +94,7 @@ impl StateTransitionActionTransformerForIdentityCreateTransitionV0 for IdentityC
             ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "identity create transition: transform_into_action".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }
@@ -113,11 +134,13 @@ impl StateTransitionBasicStructureValidationV0 for IdentityCreateTransition {
 
 /// A trait for advanced structure validation after transforming into an action
 pub trait StateTransitionStructureKnownInStateValidationForIdentityCreateTransitionV0 {
-    /// Validation of the advanced structure
+    /// Validation of the advanced structure. From generation 3 `authorization` verifies the
+    /// proofs of possession of the keys; the earlier generations read them from `self`.
     fn validate_advanced_structure_from_state_for_identity_create_transition(
         &self,
         action: &IdentityCreateTransitionAction,
-        signable_bytes: Vec<u8>,
+        message: impl Into<ProofOfPossessionMessage>,
+        authorization: &dyn StateTransitionAuthorization,
         execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
     ) -> Result<ConsensusValidationResult<StateTransitionAction>, Error>;
@@ -129,10 +152,15 @@ impl StateTransitionStructureKnownInStateValidationForIdentityCreateTransitionV0
     fn validate_advanced_structure_from_state_for_identity_create_transition(
         &self,
         action: &IdentityCreateTransitionAction,
-        signable_bytes: Vec<u8>,
+        message: impl Into<ProofOfPossessionMessage>,
+        authorization: &dyn StateTransitionAuthorization,
         execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
     ) -> Result<ConsensusValidationResult<StateTransitionAction>, Error> {
+        let ProofOfPossessionMessage {
+            form,
+            bytes: signable_bytes,
+        } = message.into();
         match platform_version
             .drive_abci
             .validation_and_processing
@@ -158,16 +186,24 @@ impl StateTransitionStructureKnownInStateValidationForIdentityCreateTransitionV0
                 execution_context,
                 platform_version,
             ),
+            Some(3) => self.validate_advanced_structure_from_state_v3(
+                action,
+                signable_bytes,
+                form,
+                authorization,
+                execution_context,
+                platform_version,
+            ),
             Some(version) => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "identity create transition: validate_advanced_structure_from_state"
                     .to_string(),
-                known_versions: vec![0, 1, 2],
+                known_versions: vec![0, 1, 2, 3],
                 received: version,
             })),
             None => Err(Error::Execution(ExecutionError::VersionNotActive {
                 method: "identity create transition: validate_advanced_structure_from_state"
                     .to_string(),
-                known_versions: vec![0, 1, 2],
+                known_versions: vec![0, 1, 2, 3],
             })),
         }
     }
@@ -374,8 +410,9 @@ mod tests {
             PlatformVersion::latest().protocol_version,
             // From protocol version 16 the identity's keys are ML_DSA_65 keys (a new classical key
             // is refused), whose proofs of possession and 1,952 byte data cost more to process.
-            3976780,
-            99807914220,
+            // Each of the two also pays for the hash it is found by, 161,000 credits.
+            4298780,
+            99807592220,
         )
         .await;
     }
@@ -1709,8 +1746,9 @@ mod tests {
             10555700,
             // From protocol version 16 the identity's keys are ML_DSA_65 keys (a new classical key
             // is refused), whose proofs of possession and 1,952 byte data cost more to process.
-            4182800,
-            99802903500,
+            // Each of the two also pays for the hash it is found by, 161,000 credits.
+            4504800,
+            99802581500,
         )
         .await;
     }
@@ -2695,8 +2733,9 @@ mod tests {
             10555700,
             // From protocol version 16 the identity's keys are ML_DSA_65 keys (a new classical key
             // is refused), whose proofs of possession and 1,952 byte data cost more to process.
-            4182800,
-            99802903500,
+            // Each of the two also pays for the hash it is found by, 161,000 credits.
+            4504800,
+            99802581500,
         )
         .await;
     }
@@ -3153,7 +3192,7 @@ mod tests {
             /// keys
             MlDsa65,
             /// The valid keys, and an ENCRYPTION key (id 3) and a DECRYPTION key (id 4) of this
-            /// ML-KEM key type
+            /// key type to encrypt to: an ML-KEM key type, or ML_KEM_768_ECDH_P384
             MlKem(KeyType),
             /// The valid keys, except that the master key and the critical key are
             /// SLH_DSA_SHA2_128S keys
@@ -4073,13 +4112,18 @@ mod tests {
         }
 
         /// An identity is created with ML-KEM keys to encrypt to beside the keys it signs with:
-        /// an ENCRYPTION and a DECRYPTION key of 1,184 bytes (ML_KEM_768) or 1,568 bytes
-        /// (ML_KEM_1024), neither with a proof of possession. check_tx admits it, and a block
+        /// an ENCRYPTION and a DECRYPTION key of 1,184 bytes (ML_KEM_768), 1,568 bytes
+        /// (ML_KEM_1024) or 1,233 bytes (ML_KEM_768_ECDH_P384, the composite with a P-384 key
+        /// exchange), neither with a proof of possession. check_tx admits it, and a block
         /// creates the identity with both keys.
         #[tokio::test]
         async fn should_create_an_identity_with_ml_kem_keys() {
             let platform_version = PlatformVersion::latest();
-            for key_type in [KeyType::ML_KEM_768, KeyType::ML_KEM_1024] {
+            for key_type in [
+                KeyType::ML_KEM_768,
+                KeyType::ML_KEM_1024,
+                KeyType::ML_KEM_768_ECDH_P384,
+            ] {
                 let platform = new_platform(platform_version.protocol_version);
                 let registration = registration(Keys::MlKem(key_type), platform_version).await;
 
@@ -4127,7 +4171,11 @@ mod tests {
         async fn should_refuse_unpaid_an_identity_create_with_ml_kem_keys_before_protocol_version_16(
         ) {
             let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
-            for key_type in [KeyType::ML_KEM_768, KeyType::ML_KEM_1024] {
+            for key_type in [
+                KeyType::ML_KEM_768,
+                KeyType::ML_KEM_1024,
+                KeyType::ML_KEM_768_ECDH_P384,
+            ] {
                 let platform = new_platform(platform_version.protocol_version);
                 let registration = registration(Keys::MlKem(key_type), platform_version).await;
 

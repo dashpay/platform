@@ -5,9 +5,16 @@ use crate::execution::types::execution_operation::ValidationOperation;
 use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
 };
+use crate::execution::validation::state_transition::authorization::{
+    declared_verification_operations, AddressInputDeclaration, ExecutionInput,
+    StateTransitionAuthorization, TransitionForm,
+};
 use dpp::address_funds::{AddressPublicKey, AddressWitnessVerificationOperations, PlatformAddress};
 use dpp::consensus::basic::state_transition::TransitionOverMaxInputsError;
 use dpp::consensus::basic::BasicError;
+use dpp::consensus::signature::InvalidStateTransitionSignatureError;
+use dpp::fee::Credits;
+use dpp::prelude::AddressNonce;
 use dpp::serialization::Signable;
 use dpp::state_transition::{
     StateTransition, StateTransitionWitnessValidation, WitnessValidationResult,
@@ -56,6 +63,7 @@ pub(crate) trait StateTransitionHasAddressWitnessValidationV0 {
     ) -> Result<bool, Error>;
 }
 
+/// A transition in the legacy form carries its witnesses and authorizes itself.
 impl StateTransitionAddressWitnessValidationV0 for StateTransition {
     fn validate_address_witnesses(
         &self,
@@ -64,26 +72,100 @@ impl StateTransitionAddressWitnessValidationV0 for StateTransition {
         execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error> {
-        match platform_version
-            .drive_abci
-            .validation_and_processing
-            .validate_address_witnesses
-        {
-            // Generation 0 reads no state, so it takes neither the drive nor the transaction.
-            0 => validate_address_witnesses_v0(self, execution_context, platform_version),
-            1 => validate_address_witnesses_v1(
-                self,
+        validate_address_witnesses(
+            AddressWitnessesToCheck::LegacyForm(self),
+            drive,
+            transaction,
+            execution_context,
+            platform_version,
+        )
+    }
+}
+
+/// The transition whose address witnesses are checked, as the caller holds it.
+#[derive(Clone, Copy)]
+pub(crate) enum AddressWitnessesToCheck<'a> {
+    /// A transition in the legacy form, which carries its witnesses and authorizes itself: what
+    /// check tx admits and generation 0 of the processing executes
+    LegacyForm(&'a StateTransition),
+    /// The execution input of a transition, whose witnesses `authorization` verifies
+    ExecutionInput {
+        execution_input: &'a ExecutionInput,
+        authorization: &'a dyn StateTransitionAuthorization,
+    },
+}
+
+impl<'a> AddressWitnessesToCheck<'a> {
+    /// The transition in the legacy form, for the generations that verify the witnesses it
+    /// carries. An execution input carries none, and no protocol version selects such a
+    /// generation with the processing that executes one.
+    fn legacy_form(self) -> Result<&'a StateTransition, Error> {
+        match self {
+            AddressWitnessesToCheck::LegacyForm(state_transition) => Ok(state_transition),
+            AddressWitnessesToCheck::ExecutionInput { .. } => {
+                Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                    "generations 0 and 1 of the address witness check verify the witnesses a transition carries, and an execution input carries none",
+                )))
+            }
+        }
+    }
+}
+
+/// Checks the address witnesses of `witnesses_to_check` by the generation `platform_version`
+/// selects.
+pub(crate) fn validate_address_witnesses(
+    witnesses_to_check: AddressWitnessesToCheck,
+    drive: &Drive,
+    transaction: TransactionArg,
+    execution_context: &mut StateTransitionExecutionContext,
+    platform_version: &PlatformVersion,
+) -> Result<SimpleConsensusValidationResult, Error> {
+    match platform_version
+        .drive_abci
+        .validation_and_processing
+        .validate_address_witnesses
+    {
+        // Generation 0 reads no state, so it takes neither the drive nor the transaction.
+        0 => validate_address_witnesses_v0(
+            witnesses_to_check.legacy_form()?,
+            execution_context,
+            platform_version,
+        ),
+        1 => validate_address_witnesses_v1(
+            witnesses_to_check.legacy_form()?,
+            drive,
+            transaction,
+            execution_context,
+            platform_version,
+        ),
+        2 => match witnesses_to_check {
+            // The legacy form is its own authorization, and execution reads it without its
+            // witnesses, as generation 1 of the processing does
+            AddressWitnessesToCheck::LegacyForm(state_transition) => validate_address_witnesses_v2(
+                &ExecutionInput::from_legacy_form(state_transition, platform_version)?,
+                state_transition,
                 drive,
                 transaction,
                 execution_context,
                 platform_version,
             ),
-            version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
-                method: "StateTransition::validate_address_witnesses".to_string(),
-                known_versions: vec![0, 1],
-                received: version,
-            })),
-        }
+            AddressWitnessesToCheck::ExecutionInput {
+                execution_input,
+                authorization,
+            } => validate_address_witnesses_v2(
+                execution_input,
+                authorization,
+                drive,
+                transaction,
+                execution_context,
+                platform_version,
+            ),
+        },
+        version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
+            method: "StateTransition::validate_address_witnesses".to_string(),
+            known_versions: vec![0, 1, 2],
+            received: version,
+        })),
     }
 }
 
@@ -136,6 +218,113 @@ fn validate_address_witnesses_v1(
         execution_context,
         platform_version,
     )
+}
+
+/// Generation 2: generation 1 over the execution input, with the witnesses verified by the
+/// authorization step.
+///
+/// Execution reads the inputs, the declaration of each input and the public keys stored for
+/// the inputs whose declaration uses them, in generation 1's order, and refuses a transition
+/// with more inputs than the limit or with another number of declarations than of inputs, with
+/// generation 1's errors. It then asks the authorization step to verify the witnesses, where
+/// generation 1 verified them, and charges what verifying them costs from the declarations: the
+/// same operations the verification counts for witnesses that match them. A refusal of the
+/// authorization step is returned as it is, without a fee.
+fn validate_address_witnesses_v2(
+    execution_input: &ExecutionInput,
+    authorization: &dyn StateTransitionAuthorization,
+    drive: &Drive,
+    transaction: TransactionArg,
+    execution_context: &mut StateTransitionExecutionContext,
+    platform_version: &PlatformVersion,
+) -> Result<SimpleConsensusValidationResult, Error> {
+    let state_transition = execution_input.state_transition();
+    if let Some(over_the_limit) = refuse_over_the_input_limit(state_transition, platform_version) {
+        return Ok(over_the_limit);
+    }
+    let Some(inputs) = state_transition.inputs() else {
+        // This state transition doesn't have address witness validation
+        return Ok(SimpleConsensusValidationResult::new());
+    };
+    let declarations = execution_input.address_input_declarations();
+    let stored_public_keys = fetch_declared_stored_public_keys(
+        inputs,
+        declarations,
+        drive,
+        transaction,
+        execution_context,
+        platform_version,
+    )?;
+    let signable_bytes_len = match execution_input.form() {
+        // A legacy shield signs its bundle witness. Execution zeroes its bytes
+        // but preserves their encoded length, so the signed length is unchanged.
+        TransitionForm::Legacy => state_transition.signable_bytes()?.len(),
+        TransitionForm::Split => execution_input.split_transaction_len()?,
+    };
+    if declarations.len() != inputs.len() {
+        // The error the verification of the witnesses gives
+        return Ok(SimpleConsensusValidationResult::new_with_error(
+            InvalidStateTransitionSignatureError::new(format!(
+                "Number of witnesses ({}) does not match number of inputs ({})",
+                declarations.len(),
+                inputs.len()
+            ))
+            .into(),
+        ));
+    }
+
+    let result = authorization.authorize_address_witnesses(
+        state_transition,
+        declarations,
+        signable_bytes_len,
+        &stored_public_keys,
+        platform_version,
+    )?;
+    if !result.is_valid() {
+        return Ok(result);
+    }
+
+    let Some(operations) = declared_verification_operations(declarations, signable_bytes_len)
+    else {
+        return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
+            "an authorized address witness names a key type no witness of its form is verified with",
+        )));
+    };
+    add_witness_verification_operations_to_context(
+        &operations,
+        execution_context,
+        platform_version,
+    );
+    Ok(result)
+}
+
+/// Reads the public keys stored for the `P2pqkh` input addresses whose declaration uses the
+/// stored key, and counts the read for the fee, as generation 1 reads them for the witnesses
+/// that leave the public key out. Nothing is read when there is none. The caller has held the
+/// inputs to `max_address_inputs`.
+fn fetch_declared_stored_public_keys(
+    inputs: &BTreeMap<PlatformAddress, (AddressNonce, Credits)>,
+    declarations: &[AddressInputDeclaration],
+    drive: &Drive,
+    transaction: TransactionArg,
+    execution_context: &mut StateTransitionExecutionContext,
+    platform_version: &PlatformVersion,
+) -> Result<BTreeMap<PlatformAddress, AddressPublicKey>, Error> {
+    let addresses: Vec<&PlatformAddress> = inputs
+        .keys()
+        .zip(declarations)
+        .filter(|(address, declaration)| {
+            address.is_p2pqkh() && declaration.uses_stored_public_key()
+        })
+        .map(|(address, _)| address)
+        .collect();
+    if addresses.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    execution_context.add_operation(ValidationOperation::RetrieveAddressPublicKeys(
+        addresses.len().min(u16::MAX as usize) as u16,
+    ));
+    Ok(drive.fetch_address_public_keys(addresses, transaction, platform_version)?)
 }
 
 /// Refuses a transition with more inputs than `max_address_inputs`, before any witness is
@@ -225,7 +414,7 @@ fn fetch_stored_public_keys_of_inputs(
 /// Verifies the address witnesses of `state_transition` against its signable bytes, with the
 /// stored public keys the caller read for its inputs. `None` for a transition that has no
 /// address witness validation.
-fn validate_address_witnesses_with_stored_public_keys(
+pub(in crate::execution::validation::state_transition) fn validate_address_witnesses_with_stored_public_keys(
     state_transition: &StateTransition,
     signable_bytes: &[u8],
     stored_public_keys: &BTreeMap<PlatformAddress, AddressPublicKey>,
@@ -851,7 +1040,7 @@ mod tests {
             platform_version
                 .drive_abci
                 .validation_and_processing
-                .validate_address_witnesses = 2;
+                .validate_address_witnesses = 3;
             let st = signed_transfer(1, PlatformVersion::latest()).await;
             let mut exec_ctx =
                 StateTransitionExecutionContext::default_for_platform_version(&platform_version)
@@ -861,7 +1050,7 @@ mod tests {
             assert_matches!(
                 result,
                 Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
-                    received: 2,
+                    received: 3,
                     ..
                 }))
             );

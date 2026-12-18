@@ -81,6 +81,7 @@ pub const DRIVE_ABCI_METHOD_VERSIONS_V7: DriveAbciMethodVersions = DriveAbciMeth
     },
     fee_pool_inwards_distribution: DriveAbciFeePoolInwardsDistributionMethodVersions {
         add_distribute_block_fees_into_pools_operations: 0,
+        add_distribute_archive_fee_to_epochs_operations: None,
         add_distribute_storage_fee_to_epochs_operations: 0,
     },
     fee_pool_outwards_distribution: DriveAbciFeePoolOutwardsDistributionMethodVersions {

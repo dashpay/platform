@@ -86,6 +86,18 @@ regexes = [
 ]
 
 [[rules.allowlists]]
+description = "Public secp256k1 points G and 2G in the Kotlin keystore signer test"
+condition = "AND"
+regexTarget = "match"
+paths = [
+  '''^packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/security/KeystoreSignerInstrumentedTest\.kt$''',
+]
+regexes = [
+  '''^keyOneHex[ \t]*=[ \t]*"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"$''',
+  '''^keyTwoHex[ \t]*=[ \t]*"02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5"$''',
+]
+
+[[rules.allowlists]]
 description = "Deterministic database keys in the root hash test"
 condition = "AND"
 regexTarget = "match"
@@ -367,6 +379,18 @@ condition = "AND"
 regexTarget = "match"
 paths = ['''^packages/wasm-sdk/tests/unit/identity-keys\.spec\.ts$''']
 regexes = ['''^PINNED_PRIVATE_KEY[ \t]*=[ \t]*'[a-f0-9]{64}'$''']
+
+[[rules.allowlists]]
+description = "ML-KEM-768 + ECDH P-384 test public key: the compressed P-384 point of a fixed scalar"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^packages/wasm-dpp2/tests/unit/mocks/MlKem/index\.(?:ts|js)$''']
+regexes = ['''^mlKem768EncapsulationKeyHex,\r?\n[ \t]+'03b01bfc4a2d7fe2095e6627cc5caf9abd153d5b551fe7f6da615da9d1bfd101e8'$''']
+
+[[rules.allowlists]]
+description = "The ML_KEM_768_ECDH_P384 key type name: an exact public identifier repeated across bindings and tests, so not path-scoped"
+regexTarget = "secret"
+regexes = ['''^ML_KEM_768_ECDH_P384$''']
 
 [[rules]]
 id = "private-key"

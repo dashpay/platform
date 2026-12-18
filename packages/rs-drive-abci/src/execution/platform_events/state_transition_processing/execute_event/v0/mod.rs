@@ -75,7 +75,8 @@ where
                     .saturating_add(additional_fixed_fee_cost);
             }
 
-            let balance_change = individual_fee_result.into_balance_change(identity.id);
+            // Archive fees are zero in this generation, so conversion is infallible.
+            let balance_change = individual_fee_result.into_balance_change(identity.id)?;
 
             let outcome = self.drive.apply_balance_change_from_fee_to_identity(
                 balance_change,

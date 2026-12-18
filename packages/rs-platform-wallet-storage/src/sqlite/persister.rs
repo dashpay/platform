@@ -11,8 +11,9 @@ use dpp::prelude::Identifier;
 use key_wallet::account::AccountType;
 use key_wallet::managed_account::address_pool::AddressPoolType;
 use platform_wallet::changeset::{
-    ClientStartState, IdentityChangeSet, PersistenceCapabilities, PersistenceError,
-    PersistenceErrorKind, PlatformWalletChangeSet, PlatformWalletPersistence, StoreAndCommitError,
+    ClientStartState, ClientWalletStartState, IdentityChangeSet, PersistenceCapabilities,
+    PersistenceError, PersistenceErrorKind, PlatformWalletChangeSet, PlatformWalletPersistence,
+    StoreAndCommitError,
 };
 use platform_wallet::wallet::identity::ManagedIdentity;
 use platform_wallet::wallet::platform_wallet::WalletId;
@@ -24,12 +25,13 @@ use crate::sqlite::config::{FlushMode, LoadPolicy, SqlitePersisterConfig, Synchr
 use crate::sqlite::error::{AutoBackupOperation, WalletStorageError};
 use crate::sqlite::load_ctx::{LoadCtx, LoadDegradation, LoadSite};
 use crate::sqlite::rehydrate::{
-    apply_persisted_core_state, build_wallet, extend_funding_pools_past_locks_on_chain,
-    restore_provider_platform_node_pool,
+    apply_persisted_core_state_with_stale_contacts, build_wallet,
+    extend_funding_pools_past_locks_on_chain, restore_provider_platform_node_pool,
 };
 use crate::sqlite::reports::{CommitReport, DeleteWalletReport};
 use crate::sqlite::schema;
 use crate::sqlite::schema::asset_locks::IdentityRecipientAssignment;
+use crate::sqlite::schema::core_pool::StaleContactAddresses;
 use crate::sqlite::util::permissions::{
     apply_secure_permissions, create_owner_only_dirs, precreate_secure,
 };
@@ -1442,7 +1444,7 @@ impl PlatformWalletPersistence for SqlitePersister {
             .union(PersistenceCapabilities::DASHPAY_PAYMENTS)
             .union(PersistenceCapabilities::OUTPOINT_LOCKS)
             // `platform_addrs::apply` writes the `P2pqkh` entries and
-            // `platform_addrs::load_all` hands every row back.
+            // `platform_addrs::load_entry` hands every row back.
             .union(PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES);
         #[cfg(feature = "shielded")]
         {
@@ -1735,11 +1737,12 @@ impl PlatformWalletPersistence for SqlitePersister {
     /// and counted on [`last_load_degradation`](Self::last_load_degradation)
     /// instead, and the persister is read-only for the rest of its life.
     ///
-    /// Four sites degrade in **both** policies: `OrphanedUtxoOwner` for
+    /// Sites that degrade in **both** policies include `OrphanedUtxoOwner` for
     /// unavailable owners, `UnresolvedUtxoAddress` for addresses unresolved
     /// against funding accounts, `PoolRowBeyondDerivationBudget` for pool
     /// rows above the bounded derivation range, and `UnrestoredPoolReservation`
-    /// for reservations no restored pool took back. Used or reserved
+    /// for reservations no restored pool took back. External contact rows and coins
+    /// outside the current key are reported and left on disk. Used or reserved
     /// one-time funding keys that cannot be restored instead fail the wallet
     /// (abort under Strict, drop the wallet under Recovery), preventing reuse.
     ///
@@ -1810,46 +1813,26 @@ impl PlatformWalletPersistence for SqlitePersister {
                 .map_err(PersistenceError::from)?;
         }
 
-        let addrs_all = schema::platform_addrs::load_all(&conn).map_err(PersistenceError::from)?;
+        schema::platform_addrs::validate_wallet_ids(&conn).map_err(PersistenceError::from)?;
         let mut addresses_loaded: usize = 0;
-        // Wallets whose platform-address rows could not be read. They are
-        // already counted here, so the loop below skips them rather than
-        // rebuilding a wallet whose platform balance would be understated.
-        let mut unreadable: std::collections::BTreeSet<WalletId> =
-            std::collections::BTreeSet::new();
-        for (wallet_id, entry) in addrs_all {
-            let (addrs, count) = match entry {
-                Ok(entry) => entry,
-                Err(original) => {
-                    degrade_whole_wallet(&ctx, wallet_id, &original)
-                        .map_err(|_| PersistenceError::from(original))?;
-                    unreadable.insert(wallet_id);
-                    continue;
-                }
-            };
-            // Skip a wallet with no platform state at all (no addresses,
-            // no registrations, all sync watermarks zero).
-            if count > 0
-                || !addrs.per_account.is_empty()
-                || addrs.sync_height > 0
-                || addrs.sync_timestamp > 0
-                || addrs.last_known_recent_block > 0
-            {
-                addresses_loaded += count;
-                state.platform_addresses.insert(wallet_id, addrs);
-            }
-        }
 
         // Per-wallet keyless rehydration payload; the manager rebuilds each
         // wallet watch-only and derives signing keys later on demand.
         let wallet_ids = schema::wallets::list_ids(&conn).map_err(PersistenceError::from)?;
         let wallets_seen = wallet_ids.len();
         for wallet_id in wallet_ids {
-            if unreadable.contains(&wallet_id) {
-                continue;
-            }
             match load_one_wallet(&mut conn, wallet_id, &ctx) {
-                Ok(wallet_state) => {
+                Ok((wallet_state, (addrs, count))) => {
+                    // Publish both halves only after the wallet's transaction succeeds.
+                    if count > 0
+                        || !addrs.per_account.is_empty()
+                        || addrs.sync_height > 0
+                        || addrs.sync_timestamp > 0
+                        || addrs.last_known_recent_block > 0
+                    {
+                        addresses_loaded += count;
+                        state.platform_addresses.insert(wallet_id, addrs);
+                    }
                     state.wallets.insert(wallet_id, wallet_state);
                 }
                 // The isolation boundary. One wallet's failure is recorded
@@ -1965,16 +1948,18 @@ fn load_one_wallet(
     conn: &mut Connection,
     wallet_id: WalletId,
     ctx: &LoadCtx,
-) -> Result<platform_wallet::changeset::ClientWalletStartState, PersistenceError> {
+) -> Result<(ClientWalletStartState, schema::platform_addrs::LoadAllEntry), PersistenceError> {
     let tx = conn
         .transaction()
         .map_err(WalletStorageError::from)
         .map_err(PersistenceError::from)?;
+    let platform_state =
+        schema::platform_addrs::load_entry(&tx, &wallet_id).map_err(PersistenceError::from)?;
     let state = load_wallet_snapshot(&tx, wallet_id, ctx)?;
     tx.commit()
         .map_err(WalletStorageError::from)
         .map_err(PersistenceError::from)?;
-    Ok(state)
+    Ok((state, platform_state))
 }
 
 fn load_wallet_snapshot(
@@ -2000,7 +1985,7 @@ fn load_wallet_snapshot(
 
     let account_manifest =
         schema::accounts::load_state(conn, &wallet_id, ctx).map_err(PersistenceError::from)?;
-    let (core_state, utxo_accounts) =
+    let (core_state, mut utxo_accounts) =
         schema::core_state::load_state(conn, &wallet_id, network, ctx)
             .map_err(PersistenceError::from)?;
     // Pre-keyed rehydration: each `ManagedIdentity` leaves the loader
@@ -2027,19 +2012,24 @@ fn load_wallet_snapshot(
     // resolved-but-disagreeing owners for one script means the store
     // cannot say which account may re-issue the address, so the
     // policy decides: strict aborts, recovery keeps the pool owner.
-    let used_core_addresses = {
+    // Decode before restoring pools so malformed used scripts keep their original error.
+    // Merge after restore, when the excluded external contact addresses are known.
+    let pool = schema::core_pool::load_used_addresses_with_ctx(conn, &wallet_id, network, ctx)?;
+    let utxo = schema::core_state::load_used_addresses_with_ctx(conn, &wallet_id, network, ctx)?;
+    let merge_used = |excluded: &StaleContactAddresses| {
         let mut union: std::collections::HashMap<
             dashcore::Address,
             Option<schema::core_pool::OwningAccount>,
         > = std::collections::HashMap::new();
-        let pool = schema::core_pool::load_used_addresses_with_ctx(conn, &wallet_id, network, ctx)
-            .map_err(PersistenceError::from)?;
         for (addr, owner) in pool {
-            union.entry(addr).or_insert(Some(owner));
+            let owner = (!excluded.contains_key(&addr)).then_some(owner);
+            union.entry(addr).or_insert(owner);
         }
-        let utxo = schema::core_state::load_used_addresses_with_ctx(conn, &wallet_id, network, ctx)
-            .map_err(PersistenceError::from)?;
         for (addr, owner) in utxo {
+            if excluded.contains_key(&addr) {
+                union.insert(addr, None);
+                continue;
+            }
             match union.entry(addr) {
                 std::collections::hash_map::Entry::Occupied(existing) => {
                     if let (Some(pool_owner), Some(utxo_owner)) = (existing.get(), &owner) {
@@ -2065,7 +2055,7 @@ fn load_wallet_snapshot(
                 }
             }
         }
-        union
+        Ok::<_, PersistenceError>(union)
     };
 
     // Reconstruct a populated `ManagedWalletInfo` from typed rows:
@@ -2125,16 +2115,25 @@ fn load_wallet_snapshot(
         restore_provider_platform_node_pool(&mut wallet_info, conn, &wallet_id, network, ctx)
             .map_err(PersistenceError::from)?;
     }
-    schema::core_pool::restore_pools(conn, &wallet_id, &wallet, &mut wallet_info, ctx)
-        .map_err(PersistenceError::from)?;
+    let excluded =
+        schema::core_pool::restore_pools(conn, &wallet_id, &wallet, &mut wallet_info, ctx)?;
+    let used_core_addresses = merge_used(&excluded)?;
+    // A stale row cannot identify the owner: the bounded funds-account search places
+    // these coins, and one it does not reach is withheld instead of falling back.
+    for coin in &core_state.new_utxos {
+        if excluded.contains_key(&coin.address) {
+            utxo_accounts.remove(&coin.outpoint);
+        }
+    }
     // Provider key-material accounts hold no funds, so only the ECDSA
     // half feeds the UTXO/balance projection here.
-    apply_persisted_core_state(
+    apply_persisted_core_state_with_stale_contacts(
         &mut wallet_info,
         &account_manifest.ecdsa,
         &core_state,
         &utxo_accounts,
         &used_core_addresses,
+        &excluded,
         ctx,
     )
     .map_err(PersistenceError::from)?;
@@ -2204,16 +2203,6 @@ fn record_wallet_degradation(
     })?;
     ctx.note_wallet_degraded(wallet_id, cause);
     Ok(())
-}
-
-/// [`record_wallet_degradation`] for a failure that is already a typed
-/// storage error, so its own kind tag is the cause.
-fn degrade_whole_wallet(
-    ctx: &LoadCtx,
-    wallet_id: WalletId,
-    original: &WalletStorageError,
-) -> Result<(), WalletStorageError> {
-    record_wallet_degradation(ctx, wallet_id, original.error_kind_str(), original)
 }
 
 /// The kind tag of the typed storage error inside a persistence error.
@@ -2551,6 +2540,9 @@ fn apply_changeset_to_tx(
     if let Some(scan_state) = cs.identity_scan_state.as_ref() {
         schema::identity_scan_states::apply(tx, wallet_id, scan_state)?;
     }
+    if let Some(key_exchanges) = cs.key_exchanges.as_ref() {
+        schema::key_exchanges::apply(tx, wallet_id, key_exchanges)?;
+    }
     if let Some(balances) = cs.token_balances.as_ref() {
         schema::token_balances::apply(tx, wallet_id, balances)?;
     }
@@ -2669,14 +2661,21 @@ mod tests {
             "core_sync_state",
             "core_transactions",
             "core_utxos",
+            "exchange_document_cursors",
             "identities",
             "identity_keys",
             "identity_scan_failed_indices",
             "identity_scan_states",
             "ignored_senders",
+            "key_exchange_channel_counters",
+            "key_exchange_cursors",
+            "key_exchange_read_heights",
+            "key_exchange_tag_keys",
+            "key_exchanges",
             "platform_address_sync",
             "platform_addresses",
             "platform_p2pqkh_addresses",
+            "private_contact_requests_v2",
             "wallets",
         ];
         // Not rehydrated by `load()`, but read on demand by a production

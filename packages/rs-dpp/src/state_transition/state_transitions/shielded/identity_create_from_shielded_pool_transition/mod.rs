@@ -7,7 +7,10 @@ pub mod v0;
 mod version;
 
 use crate::state_transition::identity_create_from_shielded_pool_transition::v0::IdentityCreateFromShieldedPoolTransitionV0;
-use crate::state_transition::identity_create_from_shielded_pool_transition::v0::IdentityCreateFromShieldedPoolTransitionV0Signable;
+use crate::state_transition::identity_create_from_shielded_pool_transition::v0::{
+    IdentityCreateFromShieldedPoolTransitionV0Signable,
+    IdentityCreateFromShieldedPoolTransitionV0SplitContent,
+};
 use crate::state_transition::StateTransitionFieldTypes;
 
 pub type IdentityCreateFromShieldedPoolTransitionLatest =
@@ -25,6 +28,7 @@ use bincode::{Decode, DecodeUntrusted, Encode};
 use derive_more::From;
 use platform_serialization_derive::{
     PlatformDeserializeTrusted, PlatformDeserializeUntrusted, PlatformSerialize, PlatformSignable,
+    PlatformSplitContent,
 };
 use platform_value::Identifier;
 use platform_versioning::PlatformVersioned;
@@ -40,6 +44,7 @@ use serde::{Deserialize, Serialize};
     PlatformDeserializeUntrusted,
     PlatformSerialize,
     PlatformSignable,
+    PlatformSplitContent,
     PlatformVersioned,
     From,
     PartialEq,
@@ -61,6 +66,7 @@ use serde::{Deserialize, Serialize};
 )]
 pub enum IdentityCreateFromShieldedPoolTransition {
     #[cfg_attr(feature = "serde-conversion", serde(rename = "0"))]
+    #[platform_split(fields)]
     V0(IdentityCreateFromShieldedPoolTransitionV0),
 }
 

@@ -18,6 +18,8 @@ use platform_version::version::PlatformVersion;
 
 mod byte_arrays;
 pub(super) use byte_arrays::is_refusal as is_unreadable_byte_array_refusal;
+// Generation 3 runs the same check of a document's byte arrays
+pub(super) use byte_arrays::unreadable_byte_array;
 #[cfg(test)]
 mod tests;
 
@@ -135,7 +137,7 @@ impl DataContract {
     /// typed validation schema stored with it, by the generation that built it, or refused when
     /// it was stored without one; any other against the one the builder `platform_version`
     /// selects builds from its schema, or from its typed definition where it holds one.
-    fn native_validator<'v>(
+    pub(super) fn native_validator<'v>(
         &self,
         document_type: &'v DocumentTypeRef,
         platform_version: &PlatformVersion,

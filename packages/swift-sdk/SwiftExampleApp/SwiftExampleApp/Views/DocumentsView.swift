@@ -662,7 +662,7 @@ struct ReplaceDocumentView: View {
         }
 
         isSubmitting = true
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: owner.network)
         let ownerId = owner.identityId
         let contractId = document.contractIdData
         let typeName = document.documentType
@@ -792,7 +792,7 @@ struct DeleteDocumentView: View {
         }
 
         isSubmitting = true
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: owner.network)
         let ownerId = owner.identityId
         let contractId = document.contractIdData
         let typeName = document.documentType
@@ -1084,7 +1084,7 @@ struct EraseDocumentView: View {
         }
 
         isSubmitting = true
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: owner.network)
         let ownerId = owner.identityId
         // The erase runs on the owner's network; captured before awaiting it.
         let eraseNetworkRaw = owner.networkRaw
@@ -1269,7 +1269,7 @@ struct TransferDocumentView: View {
         }
 
         isSubmitting = true
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: owner.network)
         let ownerId = owner.identityId
         let contractId = document.contractIdData
         let typeName = document.documentType
@@ -1417,7 +1417,7 @@ struct SetDocumentPriceView: View {
         }
 
         isSubmitting = true
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: owner.network)
         let ownerId = owner.identityId
         let contractId = document.contractIdData
         let typeName = document.documentType
@@ -1612,7 +1612,7 @@ struct PurchaseDocumentView: View {
         }
 
         isSubmitting = true
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: purchaser.network)
         let purchaserId = purchaser.identityId
         let contractId = document.contractIdData
         let typeName = document.documentType
@@ -2113,11 +2113,11 @@ struct CreateDocumentView: View {
         // Fresh `KeychainSigner` per submit pass, same as
         // `TransferCreditsView` / `RegisterNameView`: the trampoline
         // derives the signing key on demand — no bytes leave Rust.
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let network = ownerIdentity.network
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: network)
         let ownerId = ownerIdentity.identityId
         let contractId = docType.contractId
         let typeName = docType.name
-        let network = appState.currentNetwork
         let parentContract = docType.dataContract
 
         Task {

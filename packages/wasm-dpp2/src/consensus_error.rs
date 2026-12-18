@@ -382,6 +382,61 @@ impl DocumentGeneratedFromErrorCodeWasm {
     }
 }
 
+/// Consensus error codes emitted by a document type's `permissions` (protocol
+/// version 16+), which decide who may create, replace, delete, erase,
+/// transfer, reprice or buy its documents.
+///
+/// Branch on an error's `code` against this instead of matching its message:
+///
+/// ```js
+/// try {
+///   await sdk.documents.replace({ document, identityKey, signer });
+/// } catch (e) {
+///   if (e.code === DocumentPermissionErrorCode.DocumentActionNotPermitted) {
+///     // no rule of the type grants the signer this action on the document
+///   }
+/// }
+/// ```
+///
+/// The code is there when the node refuses the transition as it is broadcast: no rule could
+/// permit it whatever the roles and totals, the transition never enters the mempool, and
+/// nothing is paid and no nonce spent. A batch whose signer can pay only through a gas
+/// sponsor is judged in full when it is broadcast, so a refusal found then comes back that
+/// way. The state can change while such a batch waits in the mempool, for example when its
+/// signer loses a role: a refusal that arises then is not reported to the broadcast, since the
+/// recheck only drops the batch, and the wait for its result gets none. Any other refusal that needs the roles or totals a block reads is made in the block, paid
+/// with the nonce spent, and comes back while the SDK waits for the result, as an
+/// unconfirmed result whose `code` is -1 and whose message carries the node's error: that
+/// message is what the node reported, not a proved refusal.
+#[wasm_bindgen(js_name = "DocumentPermissionErrorCode")]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum DocumentPermissionErrorCodeWasm {
+    /// The document type's `permissions` refuse the action: no rule granting
+    /// it covers every top-level property the create sets or the replace
+    /// changes, or none names the signer as a subject it holds with a `when`
+    /// that holds. A refusal at mempool admission is unpaid and spends no
+    /// nonce; a refusal processed in a block is paid and spends the nonce.
+    DocumentActionNotPermitted = 40156,
+}
+
+impl DocumentPermissionErrorCodeWasm {
+    /// The permissions error a code names, or `None` for any other code.
+    fn from_code(code: u32) -> Option<Self> {
+        match code {
+            40156 => Some(Self::DocumentActionNotPermitted),
+            _ => None,
+        }
+    }
+}
+
+/// Paid failures specific to claims into a token pool.
+#[wasm_bindgen(js_name = "TokenClaimToPoolErrorCode")]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum TokenClaimToPoolErrorCodeWasm {
+    /// The distribution no longer pays the amount the claimant proved.
+    AmountMismatch = 40727,
+}
+
 #[wasm_bindgen(js_name = "ConsensusError")]
 pub struct ConsensusErrorWasm(ConsensusError);
 
@@ -457,6 +512,20 @@ impl ConsensusErrorWasm {
     pub fn document_generated_from_error_code(&self) -> Option<DocumentGeneratedFromErrorCodeWasm> {
         DocumentGeneratedFromErrorCodeWasm::from_code(self.0.code())
     }
+
+    /// The claim error, or undefined for an unrelated consensus error.
+    #[wasm_bindgen(getter = "tokenClaimToPoolErrorCode")]
+    pub fn token_claim_to_pool_error_code(&self) -> Option<TokenClaimToPoolErrorCodeWasm> {
+        let mismatch = TokenClaimToPoolErrorCodeWasm::AmountMismatch;
+        (self.0.code() == mismatch as u32).then_some(mismatch)
+    }
+
+    /// The permissions error this is, or `undefined` when it is not code
+    /// 40156.
+    #[wasm_bindgen(getter = "documentPermissionErrorCode")]
+    pub fn document_permission_error_code(&self) -> Option<DocumentPermissionErrorCodeWasm> {
+        DocumentPermissionErrorCodeWasm::from_code(self.0.code())
+    }
 }
 
 impl From<ConsensusError> for ConsensusErrorWasm {
@@ -492,6 +561,7 @@ mod tests {
     use dpp::consensus::state::document::referenced_identity_key_requirement_not_met_error::ReferencedIdentityKeyRequirementNotMetError;
     use dpp::consensus::state::document::referenced_key_id_property_invalid_error::ReferencedKeyIdPropertyInvalidError;
     use dpp::consensus::state::state_error::StateError;
+    use dpp::consensus::state::token::TokenClaimToPoolAmountMismatchError;
     use dpp::data_contract::document_type::DocumentPropertyReferenceTarget;
     use dpp::prelude::Identifier;
 
@@ -529,6 +599,44 @@ mod tests {
         );
         // A neighbouring code is not claimed.
         assert_eq!(DocumentImmutabilityErrorCodeWasm::from_code(40127), None);
+    }
+
+    #[test]
+    fn should_mirror_the_claim_to_pool_amount_mismatch_code() {
+        let error = TokenClaimToPoolAmountMismatchError::new(id(), 444, 445);
+        assert_eq!(
+            ConsensusErrorWasm(error.into()).token_claim_to_pool_error_code(),
+            Some(TokenClaimToPoolErrorCodeWasm::AmountMismatch)
+        );
+    }
+
+    /// Built from the real DPP error, for the same reason as the test above.
+    #[test]
+    fn permission_error_code_mirrors_the_dpp_error() {
+        use dpp::consensus::state::document::document_action_not_permitted_error::{
+            DocumentActionNotPermittedError, DocumentActionRefusal,
+        };
+
+        let error: ConsensusError =
+            StateError::DocumentActionNotPermittedError(DocumentActionNotPermittedError::new(
+                id(),
+                "page".to_string(),
+                "replace".to_string(),
+                Identifier::from([2u8; 32]),
+                DocumentActionRefusal::NotPermitted,
+            ))
+            .into();
+
+        assert_eq!(
+            DocumentPermissionErrorCodeWasm::DocumentActionNotPermitted as u32,
+            error.code()
+        );
+        assert_eq!(
+            ConsensusErrorWasm(error).document_permission_error_code(),
+            Some(DocumentPermissionErrorCodeWasm::DocumentActionNotPermitted)
+        );
+        // A neighbouring code is not claimed.
+        assert_eq!(DocumentPermissionErrorCodeWasm::from_code(40154), None);
     }
 
     /// Built from the real DPP error, for the same reason as the test above.

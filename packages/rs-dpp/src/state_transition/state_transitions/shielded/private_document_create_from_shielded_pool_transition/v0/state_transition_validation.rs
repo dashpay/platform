@@ -4,6 +4,7 @@ use crate::consensus::basic::document::{
 };
 use crate::consensus::basic::state_transition::ShieldedInvalidValueBalanceError;
 use crate::consensus::basic::BasicError;
+use crate::shielded::SerializedAction;
 use crate::state_transition::private_document_create_from_shielded_pool_transition::v0::PrivateDocumentCreateFromShieldedPoolTransitionV0;
 use crate::state_transition::state_transitions::shielded::common_validation::{
     validate_actions_count, validate_anchor_not_zero, validate_encrypted_note_sizes,
@@ -70,29 +71,51 @@ pub fn validate_private_document_create_entries(
 }
 
 impl StateTransitionStructureValidation for PrivateDocumentCreateFromShieldedPoolTransitionV0 {
-    /// Checks what needs no state: the entries (`validate_private_document_create_entries`),
-    /// then the bundle's actions, value balance, proof and anchor.
+    /// Checks what needs no state (`validate_private_document_create_structure`).
     fn validate_structure(
         &self,
         platform_version: &PlatformVersion,
     ) -> SimpleConsensusValidationResult {
-        let result = validate_private_document_create_entries(&self.entries, platform_version);
+        validate_private_document_create_structure(
+            &self.entries,
+            &self.actions,
+            self.value_balance,
+            &self.proof,
+            &self.anchor,
+            platform_version,
+        )
+    }
+}
+
+/// What a private document create's structure check covers, the same in every version: the
+/// entries (`validate_private_document_create_entries`), then the bundle's actions, value
+/// balance, proof and anchor.
+pub fn validate_private_document_create_structure(
+    entries: &[BinaryData],
+    actions: &[SerializedAction],
+    value_balance: u64,
+    proof: &[u8],
+    anchor: &[u8; 32],
+    platform_version: &PlatformVersion,
+) -> SimpleConsensusValidationResult {
+    {
+        let result = validate_private_document_create_entries(entries, platform_version);
         if !result.is_valid() {
             return result;
         }
         let limits = &platform_version.system_limits;
 
-        let result = validate_actions_count(&self.actions, limits.max_shielded_transition_actions);
+        let result = validate_actions_count(actions, limits.max_shielded_transition_actions);
         if !result.is_valid() {
             return result;
         }
 
-        let result = validate_encrypted_note_sizes(&self.actions);
+        let result = validate_encrypted_note_sizes(actions);
         if !result.is_valid() {
             return result;
         }
 
-        if self.value_balance == 0 {
+        if value_balance == 0 {
             return SimpleConsensusValidationResult::new_with_error(
                 BasicError::ShieldedInvalidValueBalanceError(
                     ShieldedInvalidValueBalanceError::new(
@@ -104,7 +127,7 @@ impl StateTransitionStructureValidation for PrivateDocumentCreateFromShieldedPoo
             );
         }
 
-        if self.value_balance > i64::MAX as u64 {
+        if value_balance > i64::MAX as u64 {
             return SimpleConsensusValidationResult::new_with_error(
                 BasicError::ShieldedInvalidValueBalanceError(
                     ShieldedInvalidValueBalanceError::new(
@@ -116,12 +139,12 @@ impl StateTransitionStructureValidation for PrivateDocumentCreateFromShieldedPoo
             );
         }
 
-        let result = validate_proof_not_empty(&self.proof);
+        let result = validate_proof_not_empty(proof);
         if !result.is_valid() {
             return result;
         }
 
-        validate_anchor_not_zero(&self.anchor)
+        validate_anchor_not_zero(anchor)
     }
 }
 
@@ -244,6 +267,33 @@ mod tests {
             BinaryData::new(vec![1u8; 584]),
         ];
         assert_eq!(entry_size_error(&t), Some((2, 584)));
+    }
+
+    /// Protocol version 16 admits an entry of 16,384 bytes, four times what protocol version 15
+    /// admits.
+    #[test]
+    fn should_admit_an_entry_of_16384_bytes_from_protocol_version_16_only() {
+        let pv15 = PlatformVersion::get(15).expect("protocol version 15");
+        let pv16 = PlatformVersion::get(16).expect("protocol version 16");
+        let mut t = valid();
+        for (size, at_15, at_16) in [
+            (4_096, true, true),
+            (4_097, false, true),
+            (16_384, false, true),
+            (16_385, false, false),
+        ] {
+            t.entries = vec![BinaryData::new(vec![1u8; size])];
+            assert_eq!(
+                t.validate_structure(pv15).is_valid(),
+                at_15,
+                "{size} bytes at 15"
+            );
+            assert_eq!(
+                t.validate_structure(pv16).is_valid(),
+                at_16,
+                "{size} bytes at 16"
+            );
+        }
     }
 
     #[test]

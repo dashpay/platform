@@ -355,6 +355,8 @@ fn validate_document_type_references_v1(
                             document_type,
                             None,
                             owner_id,
+                            // No actor: no protocol version selecting this generation parses a key reading it
+                            None,
                             document_data,
                             execution_context,
                         )?
@@ -1443,6 +1445,8 @@ fn validate_reference_target_v1(
                         reference_value,
                         document_data,
                         owner_id,
+                        // No actor: no protocol version selecting this generation parses a key reading it
+                        None,
                         revealed.and_then(|revealed| revealed.billed_key),
                         &block_info.epoch,
                         execution_context,
@@ -1977,7 +1981,14 @@ fn validate_choose_first_v1(
     // owner in the `"$ownerId"` slots. The function reads no `"."`, which registration refuses
     let mut valid_when_preimage = choose_first
         .valid_when
-        .writer_preimage(declaring_document_type, None, owner_id, document_data)
+        .writer_preimage(
+            declaring_document_type,
+            None,
+            owner_id,
+            // No actor: no protocol version selecting this generation parses a key reading it
+            None,
+            document_data,
+        )
         .map_err(|_| {
             Error::Execution(ExecutionError::CorruptedCodeExecution(
                 "structure validation refuses a create whose validWhen preimage it cannot \
@@ -2732,4 +2743,35 @@ fn kept_value_changed_fields<'a>(
 /// Whether the write changed the property at `path`, or an object around it.
 fn is_changed_field(changed_fields: &BTreeSet<String>, path: &str) -> bool {
     is_path_listed(changed_fields, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dpp::data_contract::document_type::{WhereContainsBound, WhereNotEqualBound};
+
+    /// This generation is handed the writer alone: a gate or a bound naming `$actorId`, which
+    /// only `apply_property_reference` 2 parses, is an internal error, never read as the writer.
+    #[test]
+    fn should_not_read_the_actor_as_the_writer() {
+        let owner_id = Identifier::from([4; 32]);
+        assert!(matches!(
+            writer_named(ACTOR_ID, owner_id),
+            Err(Error::Execution(ExecutionError::CorruptedCodeExecution(_)))
+        ));
+        assert_eq!(
+            writer_named(OWNER_ID, owner_id).expect("the writer is read"),
+            owner_id.to_buffer()
+        );
+        let system = DocumentSystemValues::default();
+        for condition in [
+            WhereCondition::NotEqual(WhereNotEqualBound::Actor),
+            WhereCondition::Contains(WhereContainsBound::Actor),
+        ] {
+            assert!(matches!(
+                where_bound_value(&condition, &BTreeMap::new(), owner_id, &system),
+                Err(Error::Execution(ExecutionError::CorruptedCodeExecution(_)))
+            ));
+        }
+    }
 }

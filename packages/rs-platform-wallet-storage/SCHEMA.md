@@ -270,7 +270,7 @@ erDiagram
         BLOB lifecycle_blob "bincode-encoded AssetLockEntry"
         BLOB operation_id "nullable, 16 bytes; wallet-drain operation (V019), immutable once set"
         BLOB shielded_recipient "nullable, 43 bytes; Orchard recipient (V020), immutable once set"
-        BLOB identity_recipient "nullable, 32 bytes; unbound top-up recipient (V026), immutable once set"
+        BLOB identity_recipient "nullable, 32 bytes; unbound top-up recipient (V027), immutable once set"
         BLOB platform_address_recipients "nullable, 1-8192 bytes; external Platform-address payees (V027), immutable once set"
     }
 ```
@@ -423,6 +423,38 @@ row.
 - PK: `(wallet_id, txid)`.
 - FK: `wallet_id → wallets(wallet_id) ON DELETE CASCADE`.
 - Index: `idx_core_transactions_height(wallet_id, height)`.
+
+### `core_address_pool`
+
+A live reservation (`used = 0` and `reserved_at IS NOT NULL`) on a
+`standard_bip44` or `standard_bip32` receive or change address must have
+`key_class = 0`. Strict refuses the file if a standard reservation has another
+class. Recovery skips the affected wallet. The check runs when at least one
+account of the wallet is restored; without one, nothing can hand the address
+out. A release writes to the class-zero primary key,
+so restoring a reservation from another class in memory would leave the
+original claim on disk.
+
+For an external DashPay payment account, both policies compare each stored
+address with the child at its index under the contact's current extended
+public key. An address known at a different index in the same pool fails
+validation, as does a typed row whose public key does not produce its script.
+For a stale contact address, the row stays on disk and the wallet issues
+addresses from the current key. Its coins and used marks go through the
+bounded funds-account search, so a reciprocal receiving account still claims
+them. The loader withholds the unspent outputs no funds account reaches. Load
+diagnostics count mismatched rows and withheld outputs per contact using a
+wallet-scoped contact tag.
+
+**Known limitation.** This exclusion lasts only while the stale row survives.
+The load derives the contact pool through its highest stored index, so the next
+payment to that contact persists the whole pool and overwrites every stale row
+within the derivation budget. On the next load, if no funds account derives the
+old address within the bounded search, `fallback_account`
+places its coin in the first funds account and the loader reports
+`UnresolvedUtxoAddress`. The balance then includes a coin the wallet cannot
+sign for. The contact-account lifecycle writer work tracks this overwrite.
+[#6264](https://github.com/dashpay/platform/pull/6264)
 
 ### `core_utxos`
 
@@ -730,7 +762,7 @@ changes; a later snapshot that leaves one NULL keeps the stored value.
 |---|---|---|---|
 | `operation_id` | V019 | The wallet-drain operation the lock funds (16-byte UUID); unique per wallet (`asset_locks_wallet_operation_id`). | `asset_locks_operation_id_immutable` |
 | `shielded_recipient` | V020 | The raw Orchard address (43 bytes) a shielded funding was built to pay; a resume pays it and refuses another. | `asset_locks_shielded_recipient_immutable` |
-| `identity_recipient` | V026 | The identity (32-byte id) an unbound identity top-up (`IdentityTopUpNotBound`) was built, or later assigned, to pay; a resume pays it and refuses another. NULL on such a row means unassigned (rebuilt from the chain or recovered from a host's record). Written either with the lifecycle snapshot or on its own by `assign_identity_recipient`, which refuses to overwrite another recipient. | `asset_locks_identity_recipient_immutable` |
+| `identity_recipient` | V027 | The identity (32-byte id) an unbound identity top-up (`IdentityTopUpNotBound`) was built, or later assigned, to pay; a resume pays it and refuses another. NULL on such a row means unassigned (rebuilt from the chain or recovered from a host's record). Written either with the lifecycle snapshot or on its own by `assign_identity_recipient`, which refuses to overwrite another recipient. | `asset_locks_identity_recipient_immutable` |
 | `platform_address_recipients` | V027 | The Platform addresses and amounts an external Platform-address funding (`fund_from_asset_lock_external`) was built to pay (1–8192 bytes, `PlatformAddressRecipients::to_bytes`); after a restart the lock still reads as paying them, not as an owned funding. NULL means an owned funding, or an external funding tracked before this column existed, whose payees only the host recorded. | `asset_locks_platform_address_recipients_immutable` |
 
 The rehydration feed reads through `schema::asset_locks::load_unconsumed`,
@@ -1003,5 +1035,5 @@ table-rebuild migration, as V004 does.
 | V023 | `V023__core_locked_outpoints.rs` | Adds `core_locked_outpoints`, one row per `(wallet_id, outpoint)` the wallet keeps out of coin selection: the collateral of a registered masternode, or an outpoint locked by hand. A table of its own rather than a `core_utxos` column, because a lock can exist before its coin and outlives the coin's spend. Deleting the row unlocks the outpoint. Purely additive; an upgraded database starts with no locks. |
 | V024 | `V024__contact_request_columns.rs` | Adds one nullable column per `ContactRequest` field for each of a row's two requests (`contacts.outgoing_<field>`, `contacts.incoming_<field>`; 22 columns), including `encrypted_shielded_address` (the DashPay v3 `encryptedShieldedAddress` of a contact request), which no stored request has. A typed step (`sqlite::migrations::v024`) then moves each bincode record in `outgoing_request` / `incoming_request` into the columns and sets the record column NULL. A record that does not decode fails the migration under `Strict`; under `Recovery` it is skipped and stays in its record column, and that side of the row reads as having no request. The two record columns are retired, not dropped. |
 | V025 | `V025__platform_p2pqkh_addresses.rs` | Adds `platform_p2pqkh_addresses`, one row per `P2pqkh` platform address a wallet derived, keyed by `(wallet_id, account_index, key_class, key_type, address_index)` with the 32-byte address hash and the address's proven `balance` / `nonce` / `as_of_height` (all NULL until a proof has spoken for it), and a `used` marker that is only ever set. A table of its own rather than rows of `platform_addresses`, whose address is a 20-byte HASH160 and whose index is one of the account's BIP32 pool. Purely additive; an upgraded database starts with no such address. |
-| V026 | `V026__asset_lock_identity_recipient.rs` | Adds the nullable `asset_locks.identity_recipient BLOB` column (CHECK: NULL or exactly 32 bytes, the identity id) recording the identity an unbound identity top-up (`IdentityTopUpNotBound`) was built, or later assigned, to pay, so a resume after restart pays that identity and refuses another; the lifecycle blob is untouched. Adds the `asset_locks_identity_recipient_immutable` BEFORE UPDATE trigger, which aborts any change to a non-NULL `identity_recipient`. Purely additive; existing rows read back NULL, and an unbound top-up row without a recipient is unassigned until one is assigned. |
+| V027 | `V027__asset_lock_identity_recipient.rs` | Adds the nullable `asset_locks.identity_recipient BLOB` column (CHECK: NULL or exactly 32 bytes, the identity id) recording the identity an unbound identity top-up (`IdentityTopUpNotBound`) was built, or later assigned, to pay, so a resume after restart pays that identity and refuses another; the lifecycle blob is untouched. Adds the `asset_locks_identity_recipient_immutable` BEFORE UPDATE trigger, which aborts any change to a non-NULL `identity_recipient`. Purely additive; existing rows read back NULL, and an unbound top-up row without a recipient is unassigned until one is assigned. |
 | V027 | `V027__asset_lock_platform_address_recipients.rs` | Adds the nullable `asset_locks.platform_address_recipients BLOB` column (CHECK: NULL or 1–8192 bytes, the wallet's opaque `PlatformAddressRecipients::to_bytes` form) recording the Platform addresses an external Platform-address funding (`fund_from_asset_lock_external`) was built to pay, so after a restart the lock still reads as paying them, not as an owned funding; the lifecycle blob is untouched. Adds the `asset_locks_platform_address_recipients_immutable` BEFORE UPDATE trigger, which aborts any change to a non-NULL `platform_address_recipients`. A stored value that cannot be read fails the load. Consumed rows that record recipients stay in the unconsumed feed as tombstones, like consumed identity-recipient rows. Purely additive; existing rows read back NULL: an owned funding, or an external funding tracked before this column existed, whose payees only the host recorded. |

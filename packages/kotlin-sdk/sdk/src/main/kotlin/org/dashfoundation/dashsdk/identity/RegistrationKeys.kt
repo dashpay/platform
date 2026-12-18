@@ -21,18 +21,25 @@ class RegistrationKeySet(
 
 /**
  * What the registration rows add after a new identity's own keys: the
- * optional DashPay ENCRYPTION + DECRYPTION pair. The identity's own keys
- * (how many, and each key's type, purpose and security level) are Rust's,
- * decided from the network's protocol version
+ * optional classical DashPay ENCRYPTION + DECRYPTION pair. The identity's own
+ * keys (how many, each key's type, purpose and security level, and any
+ * contract bounds) are Rust's, decided from the network's protocol version
  * ([IdentityRegistration.newIdentityKeys]); their rows are registered as they
  * come and nothing here stamps or counts them.
+ *
+ * The pair is for networks without the key exchange contract (below protocol
+ * version 16). Where the network has it, Rust's own keys already include the
+ * two keys for key exchanges, bound to that contract's `keyExchange` type,
+ * and Rust refuses a registration that carries the pair
+ * (`NewIdentityClassicalDashPayKeys`). Whether a network takes the pair is
+ * Rust's answer, not something these rows decide.
  *
  * The DashPay pair, mirroring the iOS reference
  * (`IdentityRegistrationKeys.makeDashpayKeyPair` in SwiftExampleApp):
  *
  * | keyId        | keyType         | purpose    | securityLevel | bounds                   |
  * |--------------|-----------------|------------|---------------|--------------------------|
- * | own keys     | Rust's          | Rust's     | Rust's        | none                     |
+ * | own keys     | Rust's          | Rust's     | Rust's        | Rust's                   |
  * | count        | ECDSA_SECP256K1 | ENCRYPTION | MEDIUM        | DashPay / contactRequest |
  * | count + 1    | ECDSA_SECP256K1 | DECRYPTION | MEDIUM        | DashPay / contactRequest |
  *

@@ -201,5 +201,8 @@ keywords! {
             /// The size of an entry, in bytes.
             "entrySize" => entry_size: u32,
         }
+        /// How many buckets, stores of their own, the entries are spread over. One when left
+        /// out.
+        "buckets" => buckets: u16,
     }
 }

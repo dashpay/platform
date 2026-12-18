@@ -442,16 +442,14 @@ pub fn embedded_migrations_sql() -> Vec<String> {
         .collect()
 }
 
-/// Rewind the schema to V021: undo V022 and every later migration (V023
-/// `core_locked_outpoints`, V024's `contacts` request columns, V025
-/// `platform_p2pqkh_addresses`, V026 `asset_locks.identity_recipient`, V027
-/// `asset_locks.platform_address_recipients`) so the next [`run`] replays them
-/// over the current rows. Refinery refuses to apply V022 below a higher applied
-/// version, so each later migration is undone here too; a new migration adds
-/// its own undo here. Named for the version it leaves, so it does not go stale
-/// when one is added. The contact requests in V024's columns and the `P2pqkh`
-/// addresses in V025's table are lost, so only a database with neither rewinds
-/// without loss.
+/// Undo V022 and the migrations after it, so the next [`run`] replays them
+/// over the current rows. That includes every request column of `contacts`
+/// (V024 and whatever later migration added one); the requests in them are
+/// lost, so only a database with no contact requests rewinds without loss.
+/// The `P2pqkh` addresses of V025 and the key exchange books of V026 are
+/// lost with their tables too, V027's `asset_locks.identity_recipient`
+/// with its column, and V027's `asset_locks.platform_address_recipients`
+/// with its column.
 #[cfg(test)]
 pub(crate) fn rewind_to_v021(conn: &rusqlite::Connection) {
     use crate::sqlite::schema::contacts::RequestSide;
@@ -469,6 +467,10 @@ pub(crate) fn rewind_to_v021(conn: &rusqlite::Connection) {
          DROP TRIGGER asset_locks_platform_address_recipients_immutable; \
          ALTER TABLE asset_locks DROP COLUMN platform_address_recipients; \
          DROP TABLE platform_p2pqkh_addresses; \
+         DROP TABLE private_contact_requests_v2; DROP TABLE key_exchange_channel_counters; \
+         DROP TABLE key_exchange_tag_keys; DROP TABLE exchange_document_cursors; \
+         DROP TABLE key_exchange_read_heights; \
+         DROP TABLE key_exchange_cursors; DROP TABLE key_exchanges; \
          {request_columns}\
          DELETE FROM refinery_schema_history WHERE version >= 22;",
     ))

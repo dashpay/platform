@@ -114,16 +114,20 @@ impl StateTransition {
         )
     }
 
-    /// The identity keys this transition adds to an identity, new or existing. The match is
-    /// exhaustive on purpose, and the decoder of a build without `validation` reads the keys
-    /// through it too: a transition added later does not compile until it says which keys it
-    /// registers, for the switches and for the activation of key types alike.
-    pub(super) fn public_keys_in_creation(&self) -> &[IdentityPublicKeyInCreation] {
+    /// The keys this transition adds to an identity, or an empty slice if it adds none.
+    pub fn public_keys_in_creation(&self) -> &[IdentityPublicKeyInCreation] {
+        self.public_keys_in_creation_field().unwrap_or_default()
+    }
+
+    /// The key list in content order. An update adding no keys has an empty list,
+    /// while a transition without a key field returns `None`. Authorization needs
+    /// this distinction to bind the proof list to the right kind of transition.
+    pub fn public_keys_in_creation_field(&self) -> Option<&[IdentityPublicKeyInCreation]> {
         match self {
-            StateTransition::IdentityCreate(st) => st.public_keys(),
-            StateTransition::IdentityUpdate(st) => st.public_keys_to_add(),
-            StateTransition::IdentityCreateFromAddresses(st) => st.public_keys(),
-            StateTransition::IdentityCreateFromShieldedPool(st) => st.public_keys(),
+            StateTransition::IdentityCreate(st) => Some(st.public_keys()),
+            StateTransition::IdentityUpdate(st) => Some(st.public_keys_to_add()),
+            StateTransition::IdentityCreateFromAddresses(st) => Some(st.public_keys()),
+            StateTransition::IdentityCreateFromShieldedPool(st) => Some(st.public_keys()),
             StateTransition::DataContractCreate(_)
             | StateTransition::DataContractUpdate(_)
             | StateTransition::Batch(_)
@@ -149,14 +153,14 @@ impl StateTransition {
             | StateTransition::Unshield(_)
             | StateTransition::ShieldFromAssetLock(_)
             | StateTransition::ShieldedWithdrawal(_)
-            | StateTransition::ShieldFromIdentity(_) => &[],
+            | StateTransition::ShieldFromIdentity(_) => None,
         }
     }
 
     /// Whether this transition carries a shielded bundle: it moves value into a shielded pool,
     /// inside one or out of one, the credit pool or the pool of a token. In a batch that is a
     /// token action on a token's pool, and a document whose token cost is paid from one.
-    fn carries_a_shielded_bundle(&self) -> bool {
+    pub(super) fn carries_a_shielded_bundle(&self) -> bool {
         match self {
             StateTransition::Shield(_)
             | StateTransition::ShieldedTransfer(_)
@@ -674,6 +678,52 @@ mod tests {
         }
         assert!(!switches(&batch(), Some(KeyType::ML_DSA_44))
             .contains(&EmergencySwitch::KeyTypeMlDsa65));
+    }
+
+    /// An ML_KEM_768_ECDH_P384 key has a switch of its own, which gates a transition adding a
+    /// key of the type and nothing else: the key signs nothing. The switches of ML_KEM_768 and
+    /// ECDSA_P384, the types of its two halves, do not reach it, and it does not reach them.
+    #[test]
+    fn should_gate_adding_an_ml_kem_768_ecdh_p384_key_with_its_own_switch() {
+        let update_adding = |key_type| {
+            StateTransition::IdentityUpdate(IdentityUpdateTransition::V0(
+                IdentityUpdateTransitionV0 {
+                    add_public_keys: vec![IdentityPublicKeyInCreation::V0(
+                        IdentityPublicKeyInCreationV0 {
+                            key_type,
+                            ..Default::default()
+                        },
+                    )],
+                    ..Default::default()
+                },
+            ))
+        };
+        assert_eq!(EmergencySwitch::KeyTypeMlKem768EcdhP384.id(), 17);
+        assert_eq!(
+            switches(
+                &update_adding(KeyType::ML_KEM_768_ECDH_P384),
+                Some(KeyType::ML_DSA_65)
+            ),
+            vec![
+                EmergencySwitch::KeyTypeMlDsa65,
+                EmergencySwitch::KeyTypeMlKem768EcdhP384
+            ]
+        );
+        for other in [
+            KeyType::ML_KEM_768,
+            KeyType::ML_KEM_1024,
+            KeyType::ECDSA_P384,
+            KeyType::ML_DSA_65_ECDSA_P384,
+        ] {
+            assert!(!switches(&update_adding(other), Some(KeyType::ML_DSA_65))
+                .contains(&EmergencySwitch::KeyTypeMlKem768EcdhP384));
+        }
+        let gating = switches(
+            &update_adding(KeyType::ML_KEM_768_ECDH_P384),
+            Some(KeyType::ML_DSA_65),
+        );
+        assert!(!gating.contains(&EmergencySwitch::KeyTypeMlKem768));
+        assert!(!gating.contains(&EmergencySwitch::KeyTypeEcdsaP384));
     }
 
     #[test]

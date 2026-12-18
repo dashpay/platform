@@ -1,10 +1,15 @@
 use super::*;
+use crate::execution::validation::state_transition::authorization::batch_shielded_bundle_tests::{
+    assert_batch_authorization, assert_batch_outcome, assert_changed_group_actions,
+};
 use drive::util::grove_operations::DirectQueryType;
 
+mod claim_to_pool;
 mod gas_sponsored_bundle;
 mod minimum_pool_notes;
 mod nullifier_batch_guard;
 mod pool_nullifier_admission;
+mod split_batch;
 mod token_pool_paid_fee_binding;
 
 /// Token shielded pool transitions: shield, unshield and shielded transfer inside a batch.
@@ -577,6 +582,7 @@ mod token_shielded_pool_tests {
         .await
         .expect("token shield transition");
 
+        assert_batch_authorization(&platform, &shield, &signer, &key).await;
         let result = process(&platform, &shield);
         assert_matches!(
             result.execution_results().as_slice(),
@@ -657,6 +663,7 @@ mod token_shielded_pool_tests {
         .expect("token unshield transition");
 
         assert_check_tx_accepts(&platform, &unshield);
+        assert_batch_authorization(&platform, &unshield, &signer, &key).await;
         let result = process(&platform, &unshield);
         assert_matches!(
             result.execution_results().as_slice(),
@@ -736,6 +743,7 @@ mod token_shielded_pool_tests {
         .expect("token shielded transfer transition");
 
         assert_check_tx_accepts(&platform, &transfer);
+        assert_batch_authorization(&platform, &transfer, &signer, &key).await;
         let result = process(&platform, &transfer);
         assert_matches!(
             result.execution_results().as_slice(),
@@ -1994,6 +2002,7 @@ mod token_pool_mint_burn_claim_purchase_tests {
         // reached for the wrong tag there would drop every honest transition of this kind
         // at admission while block-level tests stayed green.
         assert_check_tx_accepts(&platform, &mint);
+        assert_batch_authorization(&platform, &mint, &signer, &key).await;
         let result = process(&platform, &mint);
         assert_matches!(
             result.execution_results().as_slice(),
@@ -2265,6 +2274,7 @@ mod token_pool_mint_burn_claim_purchase_tests {
         .expect("token burn from pool transition");
 
         assert_check_tx_accepts(&platform, &burn);
+        assert_batch_authorization(&platform, &burn, &signer, &key).await;
         let result = process(&platform, &burn);
         assert_matches!(
             result.execution_results().as_slice(),
@@ -2417,6 +2427,7 @@ mod token_pool_mint_burn_claim_purchase_tests {
         .await
         .expect("token burn from pool proposal");
         assert_check_tx_accepts(&platform, &proposal);
+        assert_batch_authorization(&platform, &proposal, &proposer_signer, &proposer_key).await;
         let result = process(&platform, &proposal);
         assert_matches!(
             result.execution_results().as_slice(),
@@ -2484,6 +2495,7 @@ mod token_pool_mint_burn_claim_purchase_tests {
         )
         .await
         .expect("token burn from pool confirmation with a substituted bundle");
+        assert_batch_outcome(&platform, &substituted, Some(40804));
         let result = process(&platform, &substituted);
         assert_matches!(
             result.execution_results().as_slice(),
@@ -2540,6 +2552,7 @@ mod token_pool_mint_burn_claim_purchase_tests {
         )
         .await
         .expect("confirmation with an invalid binding signature");
+        assert_batch_outcome(&platform, &corrupted, Some(40902));
         assert!(corrupted
             .validate_shielded_proof(platform_version)
             .expect("stateless proof check")
@@ -2568,6 +2581,10 @@ mod token_pool_mint_burn_claim_purchase_tests {
             }]
         );
         drop(transaction);
+        assert_batch_authorization(&platform, &confirmation, &confirmer_signer, &confirmer_key)
+            .await;
+        assert_changed_group_actions(&platform, &confirmation, &confirmer_signer, &confirmer_key)
+            .await;
         let result = process(&platform, &confirmation);
         assert_matches!(
             result.execution_results().as_slice(),
@@ -3564,6 +3581,7 @@ mod token_pool_mint_burn_claim_purchase_tests {
         // reached for the wrong tag there would drop every honest transition of this kind
         // at admission while block-level tests stayed green.
         assert_check_tx_accepts(&platform, &purchase);
+        assert_batch_authorization(&platform, &purchase, &signer, &key).await;
         let result = process(&platform, &purchase);
         assert_matches!(
             result.execution_results().as_slice(),
@@ -3686,14 +3704,27 @@ mod document_shielded_token_payment_tests {
     use dpp::data_contract::accessors::v0::DataContractV0Setters;
     use dpp::data_contract::accessors::v1::DataContractV1Setters;
     use dpp::data_contract::associated_token::token_configuration::accessors::v1::TokenConfigurationV1Setters;
+    use dpp::data_contract::config::moderation::{
+        ContractModerationConfig, ContractModerationReason, ContractModerators,
+    };
     use dpp::data_contract::document_type::DocumentTypeRef;
     use dpp::data_contract::DataContract;
     use dpp::document::{Document, DocumentV0Getters};
     use dpp::identity::accessors::IdentityGettersV0;
+    use dpp::identity::identity_nonce::IDENTITY_NONCE_VALUE_FILTER;
+    use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
     use dpp::identity::{Identity, IdentityPublicKey};
     use dpp::prelude::IdentityNonce;
-    use dpp::shielded::{document_token_payment_extra_sighash_data_v0, OrchardBundleParams};
+    use dpp::shielded::{
+        compute_shielded_verification_fee, document_token_payment_extra_sighash_data_v0,
+        OrchardBundleParams,
+    };
     use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
+    use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
+    use dpp::state_transition::contract_user_moderation_transition::methods::ContractUserModerationTransitionMethodsV0;
+    use dpp::state_transition::contract_user_moderation_transition::{
+        ContractUserModerationAction, ContractUserModerationTransition,
+    };
     use dpp::tokens::calculate_token_id;
     use dpp::tokens::gas_fees_paid_by::GasFeesPaidBy;
     use dpp::tokens::token_payment_info::v1::{TokenPaymentInfoV1, TokenShieldedPayment};
@@ -3708,7 +3739,7 @@ mod document_shielded_token_payment_tests {
 
     /// The card game contract with an in-game currency: creating a `card` costs `CARD_COST` of
     /// token 0, burned (`burn`) or paid to the contract owner. `pool` gives token 0 a shielded pool.
-    fn card_game_contract(
+    pub(super) fn card_game_contract(
         platform: &TempPlatform<MockCoreRPCLike>,
         owner_id: Identifier,
         burn: bool,
@@ -3917,6 +3948,7 @@ mod document_shielded_token_payment_tests {
         .expect("document create transition");
 
         assert_check_tx_accepts(&platform, &transition);
+        assert_batch_authorization(&platform, &transition, &signer, &key).await;
         let result = process(&platform, &transition);
         assert_matches!(
             result.execution_results().as_slice(),
@@ -3972,6 +4004,192 @@ mod document_shielded_token_payment_tests {
             }]
         );
         assert_eq!(pool_balance(&platform, token_id), SHIELDED - CARD_COST);
+        assert_tokens_conserved(&platform);
+    }
+
+    /// A contract whose `card`, a document type with permissions (protocol version 16), anyone
+    /// creates and anyone annotates, a replace costing `CARD_COST` of token 0, burned; token 0
+    /// has a shielded pool. Built from the card game contract's tokens.
+    fn annotated_card_contract(
+        platform: &TempPlatform<MockCoreRPCLike>,
+        owner_id: Identifier,
+        platform_version: &PlatformVersion,
+    ) -> (DataContract, Identifier) {
+        let data_contract_id = DataContract::generate_data_contract_id_v0(owner_id, 1);
+        let mut contract: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(
+                "tests/supporting_files/contract/crypto-card-game/crypto-card-game-in-game-currency-burn-tokens.json",
+            )
+            .expect("the card game contract"),
+        )
+        .expect("the card game contract is JSON");
+        contract["documentSchemas"] = serde_json::json!({
+            "card": {
+                "type": "object",
+                "documentsMutable": true,
+                "canBeDeleted": true,
+                "tokenCost": {
+                    "replace": { "tokenPosition": 0, "amount": CARD_COST, "effect": 1 }
+                },
+                "properties": {
+                    "name": { "type": "string", "maxLength": 63, "position": 0 },
+                    "note": { "type": "string", "maxLength": 63, "position": 1 }
+                },
+                "required": ["name"],
+                "additionalProperties": false,
+                "permissions": {
+                    "anyoneMints": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+                    "anyoneAnnotates": { "roles": "$authenticated", "actions": ["replace"], "fields": ["note"] }
+                }
+            }
+        });
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let path = directory.path().join("annotated-card-contract.json");
+        std::fs::write(&path, contract.to_string()).expect("the contract is written");
+        let contract = setup_contract(
+            &platform.drive,
+            path.to_str().expect("a path"),
+            Some(data_contract_id.to_buffer()),
+            Some(owner_id.to_buffer()),
+            Some(|data_contract: &mut DataContract| {
+                data_contract.set_created_at_epoch(Some(0));
+                data_contract.set_created_at(Some(0));
+                data_contract.set_created_at_block_height(Some(0));
+                data_contract
+                    .tokens_mut()
+                    .and_then(|tokens| tokens.get_mut(&0))
+                    .expect("token 0")
+                    .set_has_shielded_pool(true);
+            }),
+            None,
+            Some(platform_version),
+        );
+        (
+            contract,
+            calculate_token_id(data_contract_id.as_bytes(), 0).into(),
+        )
+    }
+
+    /// An identity the type's permissions let annotate another's card pays the replace's token
+    /// cost out of the shielded pool: the replace, written in the card's owner's name, spends the
+    /// note, and pays for the verification of the bundle it made the validators check, as every
+    /// document transition paying from the pool does.
+    #[tokio::test]
+    async fn should_charge_the_pool_payment_of_a_grantees_replace_on_a_type_with_permissions() {
+        let platform_version = PlatformVersion::latest();
+        let mut platform = platform_with_latest_version();
+        let mut rng = StdRng::seed_from_u64(9311);
+
+        let (contract_owner, _, _) = setup_identity(&mut platform, 961, dash_to_credits!(0.1));
+        let (author, author_signer, author_key) =
+            setup_identity(&mut platform, 962, dash_to_credits!(0.5));
+        let (annotator, signer, key) = setup_identity(&mut platform, 963, dash_to_credits!(0.5));
+        let (contract, token_id) =
+            annotated_card_contract(&platform, contract_owner.id(), platform_version);
+        let card_type = contract.document_type_for_name("card").expect("card type");
+
+        let entropy = Bytes32::random_with_rng(&mut rng);
+        let mut card = card_type
+            .random_document_with_identifier_and_entropy(
+                &mut rng,
+                author.id(),
+                entropy,
+                DocumentFieldFillType::DoNotFillIfNotRequired,
+                DocumentFieldFillSize::AnyDocumentFillSize,
+                platform_version,
+            )
+            .expect("expected a random document");
+        card.set_id_for_creation(card_type, &entropy.0, 1, platform_version)
+            .expect("creation document id");
+        card.properties_mut().clear();
+        card.set("name", "ace".into());
+        let create = BatchTransition::new_document_creation_transition_from_document(
+            card.clone(),
+            card_type,
+            entropy.0,
+            &author_key,
+            1,
+            0,
+            None,
+            &author_signer,
+            platform_version,
+            None,
+        )
+        .await
+        .expect("document create transition");
+        assert_matches!(
+            process(&platform, &create).execution_results().as_slice(),
+            [StateTransitionExecutionResult::SuccessfulExecution { .. }]
+        );
+
+        fund_and_shield(
+            &mut platform,
+            &contract,
+            token_id,
+            &annotator,
+            &key,
+            &signer,
+            43,
+            platform_version,
+        )
+        .await;
+        let (note, anchor, merkle_path) = spendable_note(SHIELDED, 5);
+        insert_token_pool_anchor(&platform, token_id, &anchor);
+        let extra = document_token_payment_extra_sighash_data_v0(
+            &token_id.to_buffer(),
+            &annotator.id().to_buffer(),
+            &contract.id().to_buffer(),
+            &card.id().to_buffer(),
+            CARD_COST,
+        );
+        let (bundle, _) = build_spend_bundle(note, merkle_path, anchor, CARD_COST, &extra, 44);
+        let payment = shielded_payment(bundle, CARD_COST);
+        let verification_fee =
+            compute_shielded_verification_fee(payment.actions.len(), platform_version)
+                .expect("the verification fee");
+
+        let mut annotated = card.clone();
+        annotated.set("note", "mint".into());
+        annotated.increment_revision().expect("revision increments");
+        let replace = BatchTransition::new_document_replacement_transition_from_document(
+            annotated,
+            card_type,
+            &key,
+            2,
+            0,
+            Some(payment_info(payment.clone())),
+            &signer,
+            platform_version,
+            Some(StateTransitionCreationOptions {
+                signer_identity_id: Some(annotator.id()),
+                ..Default::default()
+            }),
+        )
+        .await
+        .expect("document replace transition");
+        let result = process(&platform, &replace);
+        let processing_fee = match result.execution_results().as_slice() {
+            [StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. }] => {
+                fee_result.processing_fee
+            }
+            other => panic!("expected the annotator's replace to execute, got {other:?}"),
+        };
+        // Charged once: the rest of the replace costs far less than a second verification
+        assert!(
+            processing_fee >= verification_fee && processing_fee < 2 * verification_fee,
+            "the bundle's verification is paid once: {processing_fee} for {verification_fee}"
+        );
+        assert!(payment.actions.iter().all(|action| nullifier_is_spent(
+            &platform,
+            token_id,
+            &action.nullifier
+        )));
+        assert_eq!(pool_balance(&platform, token_id), SHIELDED - CARD_COST);
+        assert_eq!(
+            total_supply(&platform, token_id),
+            SHIELDED - CARD_COST,
+            "the cost is burned"
+        );
         assert_tokens_conserved(&platform);
     }
 
@@ -4056,6 +4274,94 @@ mod document_shielded_token_payment_tests {
     }
 
     #[tokio::test]
+    async fn should_charge_only_the_moderation_refusal_before_batch_bundle_authorization() {
+        let version = PlatformVersion::latest();
+        let mut platform = platform_with_latest_version();
+        let (owner, owner_signer, owner_key) =
+            setup_identity(&mut platform, 9381, dash_to_credits!(1.0));
+        let (writer, signer, key) = setup_identity(&mut platform, 9382, dash_to_credits!(1.0));
+        let contract_id = DataContract::generate_data_contract_id_v0(owner.id(), 1);
+        let contract = setup_contract(
+            &platform.drive,
+            "tests/supporting_files/contract/crypto-card-game/crypto-card-game-in-game-currency-burn-tokens.json",
+            Some(contract_id.to_buffer()),
+            Some(owner.id().to_buffer()),
+            Some(|contract: &mut DataContract| {
+                contract.set_config(contract.config().clone().with_moderation(Some(ContractModerationConfig {
+                    banlist: true, suspensions: false, warnings: false, moderators: ContractModerators::ContractOwner,
+                })));
+                contract.tokens_mut().unwrap().get_mut(&0).unwrap().set_has_shielded_pool(true);
+            }),
+            None,
+            Some(version),
+        );
+        let ban = ContractUserModerationTransition::try_from_identity_with_signer(
+            &owner,
+            &owner_key.id(),
+            contract.id(),
+            ContractUserModerationAction::Ban {
+                identity_id: writer.id(),
+                reason: ContractModerationReason::from_text("spam"),
+            },
+            1,
+            0,
+            &owner_signer,
+            version,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_matches!(
+            process(&platform, &ban).execution_results().as_slice(),
+            [StateTransitionExecutionResult::SuccessfulExecution { .. }]
+        );
+        let card = contract.document_type_for_name("card").unwrap();
+        let (document, entropy) = random_card(
+            &mut StdRng::seed_from_u64(9383),
+            card,
+            writer.id(),
+            1,
+            version,
+        );
+        // A proof that cannot verify must not displace the earlier moderation refusal.
+        let transition = BatchTransition::new_document_creation_transition_from_document(
+            document,
+            card,
+            entropy.0,
+            &key,
+            1,
+            0,
+            Some(payment_info(shielded_payment(dummy_bundle(), CARD_COST))),
+            &signer,
+            version,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_batch_outcome(&platform, &transition, Some(41107));
+        let result = process(&platform, &transition);
+        assert_matches!(
+            result.execution_results().as_slice(),
+            [StateTransitionExecutionResult::PaidConsensusError {
+                error: ConsensusError::StateError(StateError::ContractUserBannedError(_)),
+                ..
+            }]
+        );
+        let nonce = platform
+            .drive
+            .fetch_identity_contract_nonce(
+                writer.id().to_buffer(),
+                contract.id().to_buffer(),
+                true,
+                None,
+                version,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(nonce & IDENTITY_NONCE_VALUE_FILTER, 1);
+    }
+
+    #[tokio::test]
     async fn test_document_creation_shielded_payment_must_match_the_token_cost() {
         let platform_version = PlatformVersion::latest();
         let mut platform = platform_with_latest_version();
@@ -4117,6 +4423,7 @@ mod document_shielded_token_payment_tests {
         .await
         .expect("document create transition");
 
+        assert_batch_outcome(&platform, &transition, Some(40724));
         let result = process(&platform, &transition);
         assert_matches!(
             result.execution_results().as_slice(),
@@ -5126,7 +5433,7 @@ mod token_pool_paid_transitions_tests {
 /// Somebody else's copy is refused by the sighash instead, before it can land; those tests are
 /// the front-running ones below. Where the pool's record is read first, the record refuses a
 /// copy too: block validation checks the dummy nullifiers before it verifies the bundle, and
-/// CheckTx cannot verify a claim's bundle at all, so another claimant's copy of a claim that
+/// CheckTx skips a version 0 claim's bundle, so another claimant's version 0 copy of a claim that
 /// has already landed is refused on its nullifier.
 ///
 /// Every test first builds the original through the public builder and shows it admitted by
@@ -5991,6 +6298,7 @@ mod token_pool_outputs_only_copy_tests {
         .await
         .expect("client-built token mint to pool proposal");
         assert_check_tx_accepts(&platform, &proposal);
+        assert_batch_authorization(&platform, &proposal, &proposer_signer, &proposer_key).await;
         assert_matches!(
             process(&platform, &proposal).execution_results().as_slice(),
             [StateTransitionExecutionResult::SuccessfulExecution { .. }]
@@ -6038,6 +6346,10 @@ mod token_pool_outputs_only_copy_tests {
         .await
         .expect("token mint to pool confirmation");
         assert_check_tx_accepts(&platform, &confirmation);
+        assert_batch_authorization(&platform, &confirmation, &confirmer_signer, &confirmer_key)
+            .await;
+        assert_changed_group_actions(&platform, &confirmation, &confirmer_signer, &confirmer_key)
+            .await;
         assert_matches!(
             process(&platform, &confirmation)
                 .execution_results()
@@ -6671,7 +6983,7 @@ mod token_pool_outputs_only_copy_tests {
         assert_tokens_conserved(&platform);
     }
 
-    /// CheckTx cannot verify a claim's bundle, whose amount is only known against state, so the
+    /// A version 0 copy omits the amount, so CheckTx cannot verify its bundle and the
     /// pool's record is all it has to go on for another claimant's copy — and once the original
     /// has landed, that record refuses the copy. In the block, the same record refuses it again,
     /// before its proof is looked at.
@@ -7110,7 +7422,7 @@ mod token_pool_outputs_only_copy_tests {
     }
 
     /// A claim into the pool taken from the mempool and submitted by another identity due the
-    /// same release, ahead of its author. CheckTx cannot verify a claim's bundle, so it admits
+    /// same release, ahead of its author. CheckTx cannot verify a version 0 claim, so it admits
     /// the copy; block validation refuses it on the owner the bundle names, before the author's
     /// claim has recorded anything the pool could refuse it with.
     #[tokio::test]

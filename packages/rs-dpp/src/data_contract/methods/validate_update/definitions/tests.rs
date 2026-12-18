@@ -56,7 +56,7 @@ use crate::data_contract::serialized_version::v3::DataContractInSerializationFor
 use crate::data_contract::serialized_version::DataContractInSerializationFormat;
 use crate::data_contract::DataContract;
 use crate::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted;
-use crate::system_data_contracts::{load_system_data_contract, SystemDataContract};
+use crate::system_data_contracts::{load_system_data_contract, system_data_contracts_at_latest};
 use crate::validation::SimpleConsensusValidationResult;
 use crate::ProtocolError;
 use platform_value::string_encoding::{decode, Encoding};
@@ -316,10 +316,8 @@ fn corpus_contracts() -> Vec<(String, DataContract)> {
 
 /// Every system contract the latest protocol version has.
 fn system_contracts() -> Vec<(String, DataContract)> {
-    SystemDataContract::ALL
+    system_data_contracts_at_latest()
         .into_iter()
-        // A reserved slot, with no contract at any version
-        .filter(|system_contract| *system_contract != SystemDataContract::FeatureFlags)
         .map(|system_contract| {
             let contract = load_system_data_contract(system_contract, PlatformVersion::latest())
                 .unwrap_or_else(|error| panic!("{system_contract:?} does not load: {error}"));

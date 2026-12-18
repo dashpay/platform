@@ -1,6 +1,7 @@
 use advanced_structure::v1::DocumentsBatchStateTransitionStructureValidationV1;
 use advanced_structure::v2::DocumentsBatchStateTransitionStructureValidationV2;
 pub(in crate::execution::validation::state_transition::state_transitions) mod action_validation;
+pub(in crate::execution::validation::state_transition) use action_validation::token::token_shielded_pool_common::verify_token_pool_bundle;
 mod advanced_structure;
 mod data_triggers;
 mod identity_contract_nonce;
@@ -21,6 +22,9 @@ pub(in crate::execution::validation::state_transition) use action_validation::do
 // Check tx reserves, for an erase it does not validate the state of, the work its refunds cause
 // for other identities, which the block's state validation bills.
 pub(in crate::execution::validation::state_transition) use action_validation::document::document_erase_transition_action::erase_refund_recipient_reservation;
+// And what the block's permission decisions may bill it: the role leaves they read for the
+// actor and the totals their rules' conditions read (protocol version 16).
+pub(in crate::execution::validation::state_transition) use action_validation::document::document_permissions::permission_reservation::permission_reservation;
 // Moderator field changes and restores judge the document's `propertyConstraints`, with
 // the totals after the replace or insertion respectively.
 pub(in crate::execution::validation::state_transition) use transformer::v0::property_constraint_aggregates::{
@@ -35,6 +39,9 @@ pub(in crate::execution::validation::state_transition) use action_validation::do
 #[cfg(test)]
 mod tests;
 
+use crate::execution::validation::state_transition::authorization::{
+    BatchMemberAuthorization, ExecutionInput, StateTransitionAuthorization,
+};
 use dpp::address_funds::PlatformAddress;
 use dpp::block::block_info::BlockInfo;
 use dpp::dashcore::Network;
@@ -45,6 +52,7 @@ use dpp::state_transition::batch_transition::BatchTransition;
 use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersion;
 use drive::state_transition_action::StateTransitionAction;
+use state::v0::validate_state_v1::validate_state_v1;
 use std::collections::BTreeMap;
 
 use drive::grovedb::TransactionArg;
@@ -150,7 +158,9 @@ impl StateTransitionSignerAwareActionTransformer for BatchTransition {
             // group, `_v2` also resolves the contract group memberships of the
             // batch's contracts into the action, so the key is judged from the
             // action.
-            2 => self.transform_into_action_v2(
+            // PROTOCOL_VERSION_16+: `_v2`, each document transition transformed by the
+            // per-document generation 1, which a document type's `permissions` change.
+            2 | 3 => self.transform_into_action_v2(
                 &platform.into(),
                 block_info,
                 signer_identity,
@@ -160,7 +170,7 @@ impl StateTransitionSignerAwareActionTransformer for BatchTransition {
             ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "documents batch transition: transform_into_action".to_string(),
-                known_versions: vec![0, 1, 2],
+                known_versions: vec![0, 1, 2, 3],
                 received: version,
             })),
         }
@@ -206,7 +216,7 @@ impl BatchTransitionCheckTxStateValidatingTransformer for BatchTransition {
             .batch_state_transition
             .transform_into_action
         {
-            2 => self.transform_into_action_v2(
+            2 | 3 => self.transform_into_action_v2(
                 &platform.into(),
                 block_info,
                 signer_identity,
@@ -233,24 +243,38 @@ impl StateTransitionBasicStructureValidationV0 for BatchTransition {
         _network_type: Network,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error> {
-        match platform_version
-            .drive_abci
-            .validation_and_processing
-            .state_transitions
-            .batch_state_transition
-            .basic_structure
-        {
-            0 => {
-                // There is nothing expensive here
-                self.validate_base_structure(platform_version)
-                    .map_err(Error::Protocol)
-            }
-            version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
-                method: "documents batch transition: base structure".to_string(),
-                known_versions: vec![0],
-                received: version,
-            })),
-        }
+        validate_batch_basic_structure(self, None, platform_version)
+    }
+}
+
+/// Admission has the witnessed legacy batch. Execution supplies the original group
+/// digests because its copy of the batch no longer carries spend signatures.
+pub(in crate::execution::validation::state_transition) fn validate_batch_basic_structure(
+    batch: &BatchTransition,
+    input: Option<&ExecutionInput>,
+    platform_version: &PlatformVersion,
+) -> Result<SimpleConsensusValidationResult, Error> {
+    match platform_version
+        .drive_abci
+        .validation_and_processing
+        .state_transitions
+        .batch_state_transition
+        .basic_structure
+    {
+        0 => batch
+            .validate_base_structure(platform_version)
+            .map_err(Error::Protocol),
+        1 => batch
+            .validate_base_structure_with_group_digests(
+                input.map(ExecutionInput::group_actions_digests),
+                platform_version,
+            )
+            .map_err(Error::Protocol),
+        version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
+            method: "documents batch transition: base structure".to_string(),
+            known_versions: vec![0, 1],
+            received: version,
+        })),
     }
 }
 
@@ -377,7 +401,10 @@ impl StateTransitionStateValidation for BatchTransition {
             .batch_state_transition
             .state
         {
-            0 => {
+            // This entry point receives a witnessed action, including when admission
+            // validates a sponsored batch. Block processing with stripped inputs uses
+            // validate_batch_state instead.
+            0 | 1 => {
                 let action =
                     action.ok_or(Error::Execution(ExecutionError::CorruptedCodeExecution(
                         "documents batch structure validation should have an action",
@@ -400,9 +427,73 @@ impl StateTransitionStateValidation for BatchTransition {
             }
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "documents batch transition: validate_state".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }
+    }
+}
+
+/// State validation for a block whose processor separates authorization from execution.
+/// A validator expecting a witnessed action cannot be used with a stripped batch.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::execution::validation::state_transition) fn validate_batch_state(
+    batch: &BatchTransition,
+    input: &ExecutionInput,
+    authorization: &dyn StateTransitionAuthorization,
+    action: Option<StateTransitionAction>,
+    platform: &PlatformStateRef,
+    block_info: &BlockInfo,
+    execution_context: &mut StateTransitionExecutionContext,
+    tx: TransactionArg,
+    platform_version: &PlatformVersion,
+) -> Result<ConsensusValidationResult<StateTransitionAction>, Error> {
+    let Some(StateTransitionAction::BatchAction(action)) = action else {
+        return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
+            "batch state validation requires a batch action",
+        )));
+    };
+    match platform_version
+        .drive_abci
+        .validation_and_processing
+        .state_transitions
+        .batch_state_transition
+        .state
+    {
+        1 => validate_state_v1(
+            batch,
+            input,
+            authorization,
+            action,
+            platform,
+            block_info,
+            execution_context,
+            tx,
+            platform_version,
+        ),
+        version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
+            method: "batch state validation without witnesses".to_string(),
+            known_versions: vec![1],
+            received: version,
+        })),
+    }
+}
+
+/// The legacy validator receives a witnessed action. A block processing a stripped batch
+/// supplies the authorization for this member instead.
+pub(crate) enum BatchMemberValidation<'a> {
+    LegacyForm(ValidationMode),
+    ExecutionInput(BatchMemberAuthorization<'a>),
+}
+
+impl From<ValidationMode> for BatchMemberValidation<'_> {
+    fn from(mode: ValidationMode) -> Self {
+        Self::LegacyForm(mode)
+    }
+}
+
+impl<'a> From<BatchMemberAuthorization<'a>> for BatchMemberValidation<'a> {
+    fn from(member: BatchMemberAuthorization<'a>) -> Self {
+        Self::ExecutionInput(member)
     }
 }

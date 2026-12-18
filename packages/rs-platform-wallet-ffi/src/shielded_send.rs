@@ -763,7 +763,8 @@ unsafe fn shielded_unshield_inner(
 /// Base58Check NUL-terminated UTF-8 string (e.g.
 /// `"yL...."` on testnet); the Rust side parses it and verifies
 /// the network matches the wallet's. `core_fee_per_byte` is the
-/// L1 fee rate in duffs/byte (`1` is the dashmate default).
+/// L1 fee rate in duffs/byte: a non-zero Fibonacci number, usually
+/// `platform_wallet_default_withdrawal_core_fee_per_byte()`.
 ///
 /// `mnemonic_resolver_handle` supplies the per-operation Orchard
 /// spend authority (see `platform_wallet_manager_shielded_transfer`).
@@ -1284,6 +1285,9 @@ fn map_asset_lock_funding_result(
         | PlatformWalletError::AssetLockFeeAboveCeiling { .. } => e.into(),
         PlatformWalletError::TransactionBroadcast(_)
         | PlatformWalletError::TransactionBroadcastUnconfirmed(_) => e.into(),
+        // A lock whose recipient row could not be made durable was removed
+        // before anything was sent: code 93, as the CoinJoin drain reports.
+        PlatformWalletError::AssetLockAbandonedBeforeSend { .. } => e.into(),
         // The fold keeps the error's own payment-delivery class: a
         // `FinalityTimeout` here holds its asset lock (`LockHeld`), a
         // pre-dispatch failure never sent anything (`NotSent`).
@@ -1623,6 +1627,10 @@ fn map_identity_create_result(
         // Proven unable to execute: every nullifier it publishes is spent and its identity is absent.
         // No id is returned, as the identity does not exist.
         Err(e @ PlatformWalletError::ShieldedIdentityCreateInputsConsumed { .. }) => e.into(),
+        // The wallet refused the new identity's keys before building anything: the classical
+        // DashPay pair on a network with key exchanges. It keeps its own code (105) and its
+        // key ids and protocol version, as on every other identity create.
+        Err(e @ PlatformWalletError::NewIdentityClassicalDashPayKeys { .. }) => e.into(),
         // Everything else is a note spend's outcome like any other, so it
         // takes the spend contract's codes and messages.
         Err(e) => map_spend_result(Err(e), IDENTITY_CREATE_FROM_POOL_OPERATION),
@@ -6297,6 +6305,30 @@ mod tests {
         assert_eq!(written, None);
     }
 
+    /// The wallet's refusal of the classical DashPay pair keeps its own code and detail on an
+    /// identity create from the pool, as on the other creates, and says nothing was sent.
+    #[test]
+    fn should_keep_the_classical_dashpay_pair_refusal_on_an_identity_create_from_the_pool() {
+        let (refused, written) =
+            map_identity_create_result(Err(PlatformWalletError::NewIdentityClassicalDashPayKeys {
+                key_ids: vec![4, 5],
+                network_version: 16,
+            }));
+        assert_eq!(
+            refused.code,
+            PlatformWalletFFIResultCode::ErrorNewIdentityClassicalDashPayKeys
+        );
+        assert_eq!(
+            refused.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        assert_eq!(written, None);
+        assert_eq!(
+            message_of(&refused),
+            r#"{"keyIds":[4,5],"networkVersion":16}"#
+        );
+    }
+
     /// A key-unavailable signer completion preserved under `Sdk` by the wallet
     /// layer must keep code 31 through `map_spend_result` (the shield from
     /// identity path) instead of flattening to `ErrorWalletOperation`; a
@@ -6502,6 +6534,25 @@ mod tests {
         assert_eq!(
             detail,
             serde_json::json!({"feeDuffs": 37_400, "maxFeeDuffs": 22_600})
+        );
+
+        // A lock removed before send keeps its own code, not the generic
+        // wallet-operation fold, as the CoinJoin drain export reports it.
+        let abandoned = map_asset_lock_funding_result(
+            Err(PlatformWalletError::AssetLockAbandonedBeforeSend {
+                out_point,
+                reason: "recipient row not durable".to_string(),
+                retryable: false,
+            }),
+            "shielded fund-from-asset-lock",
+        );
+        assert_eq!(
+            abandoned.code,
+            PlatformWalletFFIResultCode::ErrorAssetLockAbandonedBeforeSend
+        );
+        assert_eq!(
+            abandoned.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
         );
 
         // The resume endpoint is where the double-spend screen fires, and
