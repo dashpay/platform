@@ -8,6 +8,7 @@
 //! own `Received` row dated at that pass, and the restored row must stay
 //! undated.
 
+use crate::test_support::prelude::*;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -134,17 +135,17 @@ async fn should_keep_a_pass_sighting_until_its_notes_get_rows() {
 
     // A pass whose derivation did not run keeps its sighting for the next.
     assert_eq!(
-        coordinator.record_sightings(&pass(5, 1), &scanned)[&sub],
+        coordinator.record_sightings(&pass(5, 1), &scanned, |_| true)[&sub],
         vec![seen(5, 1)]
     );
     assert_eq!(
-        coordinator.record_sightings(&pass(7, 2), &scanned)[&sub],
+        coordinator.record_sightings(&pass(7, 2), &scanned, |_| true)[&sub],
         vec![seen(5, 1), seen(7, 2)]
     );
     // A pass that starts where the last sighting did is the first to see
     // what lies past it.
     assert_eq!(
-        coordinator.record_sightings(&pass(7, 3), &scanned)[&sub],
+        coordinator.record_sightings(&pass(7, 3), &scanned, |_| true)[&sub],
         vec![seen(5, 1), seen(7, 3)]
     );
     // A pass that found nothing of the subwallet adds no sighting.
@@ -154,37 +155,38 @@ async fn should_keep_a_pass_sighting_until_its_notes_get_rows() {
         ..Default::default()
     };
     assert_eq!(
-        coordinator.record_sightings(&idle, &scanned)[&sub],
+        coordinator.record_sightings(&idle, &scanned, |_| true)[&sub],
         vec![seen(5, 1), seen(7, 3)]
     );
     // A pass the subwallet is not part of keeps its sightings.
     assert_eq!(
-        coordinator.record_sightings(&MultiSyncNotesResult::default(), &scanned)[&sub],
+        coordinator.record_sightings(&MultiSyncNotesResult::default(), &scanned, |_| true)[&sub],
         vec![seen(5, 1), seen(7, 3)]
     );
     // A first scan (no completed scan before, e.g. after Clear) stays
     // undated.
     assert!(!coordinator
-        .record_sightings(&pass(0, 4), &BTreeSet::new())
+        .record_sightings(&pass(0, 4), &BTreeSet::new(), |_| true)
         .contains_key(&sub));
     // A completed scan of an empty pool leaves the watermark at 0: what
     // the next pass finds is seen then.
     assert_eq!(
-        coordinator.record_sightings(&pass(0, 5), &scanned)[&sub],
+        coordinator.record_sightings(&pass(0, 5), &scanned, |_| true)[&sub],
         vec![seen(0, 5)]
     );
-    coordinator.record_sightings(&pass(0, 6), &BTreeSet::new());
+    coordinator.record_sightings(&pass(0, 6), &BTreeSet::new(), |_| true);
     // Nor does an idle pass give a subwallet without sightings an entry.
     assert!(!coordinator
-        .record_sightings(&idle, &scanned)
+        .record_sightings(&idle, &scanned, |_| true)
         .contains_key(&sub));
 
     // While derivation keeps leaving entries unsaved the list stays
     // bounded: past the cap, the newest notes share the last sighting.
     for from in 1..=MAX_UNDATED_SIGHTINGS as u64 {
-        coordinator.record_sightings(&pass(from, from), &scanned);
+        coordinator.record_sightings(&pass(from, from), &scanned, |_| true);
     }
-    let capped = coordinator.record_sightings(&pass(1_000, 1_000), &scanned)[&sub].clone();
+    let capped =
+        coordinator.record_sightings(&pass(1_000, 1_000), &scanned, |_| true)[&sub].clone();
     assert_eq!(capped.len(), MAX_UNDATED_SIGHTINGS);
     assert_eq!(
         capped.last(),
@@ -195,6 +197,78 @@ async fn should_keep_a_pass_sighting_until_its_notes_get_rows() {
 #[tokio::test]
 async fn should_forget_the_sightings_of_a_purged_store() {
     let keys = viewing_keys();
+    let path = tree_path();
+    let (sdk, _) = chunked_pool_at(&[vec![]], 100).await;
+    let coordinator =
+        coordinator_at(sdk, &path, &keys, Arc::new(RecordingPersistence::default())).await;
+    let sub = SubwalletId::new(WALLET, 0);
+    let other = SubwalletId::new([0xEE; 32], 0);
+    let pass = MultiSyncNotesResult {
+        start_watermarks: [(sub, 5), (other, 5)].into(),
+        per_subwallet_new_notes: [(sub, 1), (other, 1)].into(),
+        committed_at_ms: 1,
+        ..Default::default()
+    };
+    coordinator.record_sightings(&pass, &[sub, other].into(), |_| true);
+    let held = || {
+        coordinator.record_sightings(&MultiSyncNotesResult::default(), &BTreeSet::new(), |_| true)
+    };
+
+    // Unregistering a wallet purges its store state, and its sightings
+    // with it; another wallet's stay.
+    coordinator.unregister_wallet(WALLET).await;
+    let after_unregister = held();
+    assert!(!after_unregister.contains_key(&sub));
+    assert!(after_unregister.contains_key(&other));
+
+    // A Clear that fails keeps the store state, and its sightings with it.
+    let db = rusqlite::Connection::open(&path).expect("open the store file");
+    db.execute_batch("ALTER TABLE shielded_pending_spends RENAME TO unavailable_pending_spends")
+        .expect("break the purge");
+    assert!(coordinator.clear().await.is_err());
+    db.execute_batch("ALTER TABLE unavailable_pending_spends RENAME TO shielded_pending_spends")
+        .expect("repair");
+    assert!(held().contains_key(&other));
+
+    // A Clear that succeeds purges every subwallet.
+    coordinator.clear().await.expect("clear");
+    assert!(held().is_empty());
+}
+
+#[tokio::test]
+async fn should_forget_the_sightings_of_a_re_keyed_account() {
+    let keys = viewing_keys();
+    let (sdk, _) = chunked_pool_at(&[vec![]], 100).await;
+    let host = Arc::new(RecordingPersistence::default());
+    let coordinator = coordinator_at(sdk, &tree_path(), &keys, Arc::clone(&host)).await;
+    let sub = SubwalletId::new(WALLET, 0);
+    let pass = MultiSyncNotesResult {
+        start_watermarks: [(sub, 5)].into(),
+        per_subwallet_new_notes: [(sub, 1)].into(),
+        committed_at_ms: 1,
+        ..Default::default()
+    };
+    coordinator.record_sightings(&pass, &[sub].into(), |_| true);
+
+    // Account 0 re-bound under another key: its store state is the old
+    // key's and is purged, and so are its sightings.
+    let rekeyed = fixtures::orchard_keys(&[7; 64], 0).viewing_keys();
+    coordinator
+        .register_wallet(
+            WALLET,
+            [(0, rekeyed)].into_iter().collect(),
+            WalletPersister::new(WALLET, host),
+        )
+        .await
+        .expect("re-register");
+    assert!(!coordinator
+        .record_sightings(&MultiSyncNotesResult::default(), &BTreeSet::new(), |_| true)
+        .contains_key(&sub));
+}
+
+#[tokio::test]
+async fn should_not_record_the_sightings_of_a_subwallet_purged_during_the_pass() {
+    let keys = viewing_keys();
     let (sdk, _) = chunked_pool_at(&[vec![]], 100).await;
     let coordinator = coordinator_at(
         sdk,
@@ -204,26 +278,18 @@ async fn should_forget_the_sightings_of_a_purged_store() {
     )
     .await;
     let sub = SubwalletId::new(WALLET, 0);
-    let other = SubwalletId::new([0xEE; 32], 0);
-    let pass = MultiSyncNotesResult {
-        start_watermarks: [(sub, 5), (other, 5)].into(),
-        per_subwallet_new_notes: [(sub, 1), (other, 1)].into(),
-        committed_at_ms: 1,
+    let pass = |at_ms: u64| MultiSyncNotesResult {
+        start_watermarks: [(sub, 5)].into(),
+        per_subwallet_new_notes: [(sub, 1)].into(),
+        committed_at_ms: at_ms,
         ..Default::default()
     };
-    coordinator.record_sightings(&pass, &[sub, other].into());
-    let held = || coordinator.record_sightings(&MultiSyncNotesResult::default(), &BTreeSet::new());
-
-    // Unregistering a wallet purges its store state, and its sightings
-    // with it; another wallet's stay.
-    coordinator.unregister_wallet(WALLET).await;
-    let after_unregister = held();
-    assert!(!after_unregister.contains_key(&sub));
-    assert!(after_unregister.contains_key(&other));
-
-    // Clear purges every subwallet.
-    coordinator.clear().await.expect("clear");
-    assert!(held().is_empty());
+    coordinator.record_sightings(&pass(1), &[sub].into(), |_| true);
+    // A pass whose subwallet a purge removed after it began records
+    // nothing for it, and drops what was there.
+    assert!(!coordinator
+        .record_sightings(&pass(2), &[sub].into(), |_| false)
+        .contains_key(&sub));
 }
 
 #[tokio::test]
