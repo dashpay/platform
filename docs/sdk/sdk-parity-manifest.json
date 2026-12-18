@@ -29,6 +29,8 @@
     "core_wallet_tx_builder_change_to_first_input": "packages/rs-platform-wallet-ffi/src/core_wallet/transaction_builder.rs",
     "core_wallet_tx_builder_finalize": "packages/rs-platform-wallet-ffi/src/core_wallet/transaction_builder.rs",
     "core_wallet_tx_builder_preserve_output_order": "packages/rs-platform-wallet-ffi/src/core_wallet/transaction_builder.rs",
+    "core_wallet_pooled_max_sendable": "packages/rs-platform-wallet-ffi/src/core_wallet/transaction_builder.rs",
+    "core_wallet_pooled_spendable_balance": "packages/rs-platform-wallet-ffi/src/core_wallet/transaction_builder.rs",
     "dash_sdk_contested_resource_cast_vote_with_signer": "packages/rs-sdk-ffi/src/contested_resource/transitions/cast_vote.rs",
     "dash_sdk_contract_get_fee_pots": "packages/rs-sdk-ffi/src/contract_moderation/queries.rs",
     "dash_sdk_contract_moderation_get_action_counts": "packages/rs-sdk-ffi/src/contract_moderation/queries.rs",
@@ -3162,6 +3164,150 @@
           "kind": "manual",
           "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
           "id": "CORE-06",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "core.pooled_max_sendable",
+      "title": "Pooled Core spendable balance and max sendable amount",
+      "area": "correctness",
+      "shared_apis": [
+        "core_wallet_pooled_spendable_balance",
+        "core_wallet_pooled_max_sendable"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "The example app shows pooledSpendableBalance() as the DashPay sender's spendable balance (DP-03); nothing in the app uses pooledMaxSendable(), and there is no Max/send-all flow."
+        },
+        "kotlin": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "The example app shows pooledSpendableBalance() as the DashPay sender's spendable balance (DP-03); nothing in the app uses pooledMaxSendable(), and there is no Max/send-all flow."
+        }
+      },
+      "verification": [
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/ManagedCoreWalletPooledTests.swift",
+          "id": "testShouldReportZeroForAnUnfundedWalletThroughThePublicApi",
+          "command": "swift test --package-path packages/swift-sdk --filter ManagedCoreWalletPooledTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/ManagedCoreWalletPooledTests.swift",
+          "id": "testShouldMapAMissingAccountToATypedPlatformWalletError",
+          "command": "swift test --package-path packages/swift-sdk --filter ManagedCoreWalletPooledTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "DP-03",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/CoreWalletPooledMaxSendableBindingTest.kt",
+          "id": "shouldReportZeroForAnUnfundedWalletThroughThePublicApi",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/CoreWalletPooledMaxSendableBindingTest.kt",
+          "id": "shouldMapAMissingAccountToATypedPlatformWalletError",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/wallet/ManagedCoreWalletPooledTest.kt",
+          "id": "ManagedCoreWalletPooledTest",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "DP-03",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/core/transaction/tests.rs",
+          "id": "pooled_spendable_balance_reports_the_funding_set_and_stays_strict",
+          "command": "cargo test -p platform-wallet pooled_spendable_balance_reports_the_funding_set_and_stays_strict",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/core/transaction/tests.rs",
+          "id": "pooled_spendable_balance_counts_contacts_and_excludes_coinjoin",
+          "command": "cargo test -p platform-wallet pooled_spendable_balance_counts_contacts_and_excludes_coinjoin",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/core/transaction/tests.rs",
+          "id": "pooled_max_sendable_is_an_amount_a_build_accepts",
+          "command": "cargo test -p platform-wallet pooled_max_sendable_is_an_amount_a_build_accepts",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/core/transaction/tests.rs",
+          "id": "pooled_max_sendable_respects_the_input_cap",
+          "command": "cargo test -p platform-wallet pooled_max_sendable_respects_the_input_cap",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/core/transaction/tests.rs",
+          "id": "pooled_max_sendable_reports_nothing_when_the_net_output_would_be_dust",
+          "command": "cargo test -p platform-wallet pooled_max_sendable_reports_nothing_when_the_net_output_would_be_dust",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/core/transaction/tests.rs",
+          "id": "should_count_only_final_coins_in_the_pooled_balance_and_max_sendable",
+          "command": "cargo test -p platform-wallet should_count_only_final_coins_in_the_pooled_balance_and_max_sendable",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/core_wallet/transaction_builder.rs",
+          "id": "pooled_spendable_balance_resolves_the_core_wallet_handle",
+          "command": "cargo test -p platform-wallet-ffi pooled_spendable_balance_resolves_the_core_wallet_handle",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/core_wallet/transaction_builder.rs",
+          "id": "pooled_max_sendable_resolves_the_core_wallet_handle",
+          "command": "cargo test -p platform-wallet-ffi pooled_max_sendable_resolves_the_core_wallet_handle",
           "covers_restart": false
         }
       ]
