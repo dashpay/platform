@@ -430,7 +430,9 @@ async fn should_fetch_a_profile_without_a_wallet_in_its_cached_form() {
     use dpp::document::DocumentV0;
 
     let owner = Identifier::from([0x51; 32]);
-    let core_address = [0x4c_u8; 21];
+    // A P2PKH Core address in its stored form: type byte, then HASH160.
+    let mut core_address = [0x22_u8; 21];
+    core_address[0] = 0x00;
     let stored = Document::V0(DocumentV0 {
         id: Identifier::from([0x62; 32]),
         owner_id: owner,
@@ -459,6 +461,11 @@ async fn should_fetch_a_profile_without_a_wallet_in_its_cached_form() {
     assert_eq!(Some(&profile), expected.as_ref());
     assert_eq!(profile.display_name.as_deref(), Some("Alice"));
     assert_eq!(profile.avatar_url, None, "an http avatar URL is dropped");
+    assert_eq!(
+        profile.core_payment_address.as_deref(),
+        Some(&core_address[..]),
+        "the payment address is kept"
+    );
 }
 
 /// An identity without a profile document, which includes an identity the

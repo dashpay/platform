@@ -1017,6 +1017,9 @@ mod tests {
         use dpp::platform_value::Value;
 
         let owner = Identifier::from([0x31; 32]);
+        // A P2PKH Core address in its stored form: type byte, then HASH160.
+        let mut core_address = [0x22; 21];
+        core_address[0] = 0x00;
         let platform_address = dpp::address_funds::PlatformAddress::P2pqkh([7; 32]).to_bytes();
         let stored = Document::V0(DocumentV0 {
             id: Identifier::from([0x62; 32]),
@@ -1029,7 +1032,10 @@ mod tests {
                     "avatarUrl".into(),
                     Value::Text("http://example.com/a.png".to_string()),
                 ),
-                ("corePaymentAddress".into(), Value::Bytes(vec![0x4c; 21])),
+                (
+                    "corePaymentAddress".into(),
+                    Value::Bytes(core_address.to_vec()),
+                ),
                 (
                     "postQuantumPlatformPaymentAddress".into(),
                     Value::Bytes(platform_address.clone()),
@@ -1058,7 +1064,7 @@ mod tests {
         assert!(out.public_message.is_null(), "the NUL field is absent");
         assert!(out.avatar_url.is_null(), "an http avatar URL is dropped");
         assert!(out.core_payment_address_is_some);
-        assert_eq!(out.core_payment_address, [0x4c; 21]);
+        assert_eq!(out.core_payment_address, core_address);
         assert!(out.platform_payment_address_is_some);
         assert_eq!(out.platform_payment_address_len, 33);
         assert_eq!(out.platform_payment_address.to_vec(), platform_address);
