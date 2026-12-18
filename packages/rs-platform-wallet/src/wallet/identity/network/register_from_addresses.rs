@@ -30,6 +30,7 @@ use dpp::ProtocolError;
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::network::key_admission::refuse_keys_the_network_refuses_now;
 use crate::wallet::identity::state::manager::NewIdentityKeyOrigin;
+use crate::wallet::platform_addresses::ArchiveReserve;
 
 use super::*;
 
@@ -43,7 +44,8 @@ pub enum IdentityFundingInputs {
     /// The wallet picks the inputs among the platform addresses of `account_index`: they give
     /// the new identity `amount` credits (and the output, when there is one, its credits), and
     /// the first of them keeps enough to pay the fee Drive takes from it, by the estimate for
-    /// the identity's keys at the network's protocol version.
+    /// the identity's keys at the network's protocol version, and the archive fee of the
+    /// registration's bytes where that version charges one.
     Auto {
         /// The platform-payment account whose addresses fund the identity.
         account_index: u32,
@@ -63,13 +65,7 @@ pub(crate) fn identity_funding_fee_for_inputs<'a>(
     user_fee_increase: UserFeeIncrease,
     network_version: u32,
 ) -> Result<impl Fn(usize) -> Credits, PlatformWalletError> {
-    let platform_version = PlatformVersion::get(network_version).map_err(|_| {
-        PlatformWalletError::NetworkProtocolVersionUnsupported {
-            network: network_version,
-            latest_supported: PlatformVersion::latest().protocol_version,
-        }
-        .before_dispatch()
-    })?;
+    let platform_version = known_network_version(network_version)?;
     let keys: Vec<&IdentityPublicKey> = keys.into_iter().collect();
     let max_inputs = usize::from(platform_version.dpp.state_transitions.max_address_inputs);
     let fees = (0..=max_inputs)
@@ -90,6 +86,49 @@ pub(crate) fn identity_funding_fee_for_inputs<'a>(
             .before_dispatch()
         })?;
     Ok(move |input_count: usize| fees.get(input_count).copied().unwrap_or(Credits::MAX))
+}
+
+/// The size of an address-funded identity create spending the inputs it is given, with the key
+/// type of each `P2pqkh` one ([`identity_create_size_for_inputs`]).
+type IdentityCreateSize<'a> = dyn Fn(
+        &BTreeMap<PlatformAddress, Credits>,
+        &BTreeMap<PlatformAddress, KeyType>,
+    ) -> Result<usize, PlatformWalletError>
+    + 'a;
+
+/// What the first input of an address-funded identity create keeps for a selection of
+/// `candidates`: `fee_for_inputs` for its number of inputs, and the archive fee at
+/// `network_version` of its bytes as `create_size` measures them.
+pub(crate) fn identity_funding_fee_for_selection<F>(
+    fee_for_inputs: F,
+    create_size: &IdentityCreateSize<'_>,
+    candidates: &[(PlatformAddress, Credits)],
+    p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
+    network_version: u32,
+) -> Result<impl Fn(&Vec<(PlatformAddress, Credits)>) -> Credits + use<F>, PlatformWalletError>
+where
+    F: Fn(usize) -> Credits,
+{
+    let archive = ArchiveReserve::new(
+        candidates,
+        |inputs| create_size(inputs, p2pqkh_key_types),
+        known_network_version(network_version)?,
+    )?;
+    Ok(move |inputs: &Vec<(PlatformAddress, Credits)>| {
+        fee_for_inputs(inputs.len()).saturating_add(archive.for_inputs(inputs))
+    })
+}
+
+fn known_network_version(
+    network_version: u32,
+) -> Result<&'static PlatformVersion, PlatformWalletError> {
+    PlatformVersion::get(network_version).map_err(|_| {
+        PlatformWalletError::NetworkProtocolVersionUnsupported {
+            network: network_version,
+            latest_supported: PlatformVersion::latest().protocol_version,
+        }
+        .before_dispatch()
+    })
 }
 
 const SECP256K1_SIGNATURE_SIZE: usize = AddressWitness::P2PKH_SIGNATURE_SIZE;

@@ -2,7 +2,8 @@ use super::*;
 use crate::{
     test_support::prelude::*,
     wallet::identity::network::{
-        identity_create_size_for_inputs, identity_funding_fee_for_inputs, new_identity_keys,
+        identity_create_size_for_inputs, identity_funding_fee_for_inputs,
+        identity_funding_fee_for_selection, new_identity_keys,
     },
 };
 use dpp::version::LATEST_PLATFORM_VERSION;
@@ -112,6 +113,88 @@ fn should_refuse_before_signing_when_no_selection_fits() {
     .unwrap_err();
     assert_matches!(&error, PlatformWalletError::AddressOperation(message)
             if message.contains("state transition of") && message.contains("65535"));
+}
+
+/// The first input keeps the archive fee of the registration's bytes on top of the estimate for
+/// its number of inputs, for the inputs selected, and nothing more where no archive fee is
+/// charged.
+#[test]
+fn should_keep_the_archive_fee_of_the_selected_inputs_on_top_of_the_estimate() {
+    let keys = new_identitys_keys();
+    let create_size = identity_create_size_for_inputs(&keys, None, 0);
+    let candidates = vec![(p2pkh(1), DASH), (p2pqkh(2), DASH)];
+    let key_types = BTreeMap::from([(p2pqkh(2), KeyType::ML_DSA_65)]);
+    let charging = LATEST_PLATFORM_VERSION;
+    assert!(charging.dpp.methods.archive_fee.is_some());
+    let before = PlatformVersion::get(15).unwrap();
+    assert!(before.dpp.methods.archive_fee.is_none());
+    for version in [charging, before] {
+        let fee_for_inputs =
+            identity_funding_fee_for_inputs(&keys, false, 0, version.protocol_version).unwrap();
+        let kept = identity_funding_fee_for_selection(
+            &fee_for_inputs,
+            &create_size,
+            &candidates,
+            &key_types,
+            version.protocol_version,
+        )
+        .unwrap();
+        for inputs in [
+            vec![(p2pkh(1), DASH)],
+            vec![(p2pqkh(2), DASH)],
+            candidates.clone(),
+        ] {
+            let size = create_size(&inputs.iter().copied().collect(), &key_types).unwrap();
+            let archive = if version.dpp.methods.archive_fee.is_some() {
+                size as Credits * version.fee_version.archive.transaction_credit_per_byte
+            } else {
+                0
+            };
+            assert_eq!(kept(&inputs), fee_for_inputs(inputs.len()) + archive);
+        }
+    }
+}
+
+/// Where the archive fee is charged, an address holding the identity's credits and the
+/// estimate for one input, but not the archive fee of the registration's bytes, is refused
+/// before anything is signed instead of being sent to a network that rejects it.
+#[test]
+fn should_refuse_an_input_that_keeps_the_estimate_but_not_the_archive_fee() {
+    let latest = LATEST_PLATFORM_VERSION;
+    let keys = new_identitys_keys();
+    let fee_for_inputs =
+        identity_funding_fee_for_inputs(&keys, false, 0, latest.protocol_version).unwrap();
+    let create_size = identity_create_size_for_inputs(&keys, None, 0);
+    let key_types = BTreeMap::new();
+    let amount = DASH;
+    let select = |balance: Credits| {
+        let candidates = vec![(p2pkh(1), balance)];
+        let kept = identity_funding_fee_for_selection(
+            &fee_for_inputs,
+            &create_size,
+            &candidates,
+            &key_types,
+            latest.protocol_version,
+        )
+        .unwrap();
+        select_identity_funding_inputs_within_limits(
+            candidates,
+            amount,
+            kept,
+            |selected| create_size(selected, &key_types),
+            &key_types,
+            latest,
+        )
+    };
+    let archive = create_size(&BTreeMap::from([(p2pkh(1), amount)]), &key_types).unwrap()
+        as Credits
+        * latest.fee_version.archive.transaction_credit_per_byte;
+    assert!(archive > 0);
+
+    let error = select(amount + fee_for_inputs(1)).unwrap_err();
+    assert_matches!(error, PlatformWalletError::AddressOperation(_));
+    let selected = select(amount + fee_for_inputs(1) + archive).unwrap();
+    assert_eq!(selected, BTreeMap::from([(p2pkh(1), amount)]));
 }
 
 #[test]
