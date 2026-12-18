@@ -628,7 +628,9 @@ fn dpns_registration_document_type(transition: &StateTransition) -> Option<&str>
     }
 }
 
-pub(super) fn guard_strict_wait(transition: &StateTransition) -> Result<(), Error> {
+/// Check that a strict execution wait is eligible before connecting or broadcasting.
+/// A merged proof can only authenticate the affected state.
+pub fn guard_strict_wait(transition: &StateTransition) -> Result<(), Error> {
     if Drive::state_transition_may_have_merged_proof(transition) {
         return Err(Error::ExecutionNotProved(
             "a batch proves affected state only, use the batch wait".into(),

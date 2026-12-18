@@ -294,6 +294,51 @@ await sdk.tokenTransfer('contractId', 0, '1000', 'senderIdentityId', 'recipientI
 client.free();
 ```
 
+### Atomic batches
+
+`WasmSdk.buildBatch` takes one ordered array of `BatchItem` actions.
+The example requires a network that allows two items. A lower count limit
+causes a typed refusal before submission. The SDK never splits the actions.
+
+```js
+const intent = await client.buildBatch({
+  ownerId, balance, identityKey, signer,
+  items: [
+    { type: 'documentReplace', document },
+    { type: 'token', transition },
+  ],
+});
+await intent.submit();
+const outcome = await intent.wait();
+if ('items' in outcome) {
+  console.log(outcome.metadata.height, outcome.guarantee, outcome.ownerBalance);
+  for (const item of outcome.items) console.log(item.itemIndex, item.kind.type, item.cells);
+  console.log(outcome.batchCells);
+}
+console.log(outcome.receipt);
+```
+
+Use `0n` for an automatically assigned token nonce. This binding supplies an
+identity signer and has no Orchard bundle signer or separate witness relay.
+The Rust SDK owns form selection, signing, nonce reservations and verification.
+Keep the intent for repeated waits, `submit()` retries with the same bytes,
+`resolveByHash()` and `reconcileNonces()`. Release it with `free()` when done.
+
+A `BatchResult` proves `AffectedState` at `metadata.height`. Items stay in wire
+order. A cell can be present, absent, a commitment or an unknown variant.
+Handle `other` using its original tag or raw path, key or bytes. A singleton
+retains its ordinary proof under `result`. A `VerifiedTransactionReceipt`
+independently authenticates `blockHeight`, `code` and `gasUsed`. Execution is
+unresolved without it. Strict waits reject merged batches before broadcast.
+Use `waitForAffectedState` for an already submitted transition.
+
+Both the local floor and a higher node reserve can produce a `BatchError`
+with kind `InsufficientBalance` and `required` and `found` credits. An app can
+provide the reserve once by funding the identity or sending credits. The
+unused portion stays available after success. For `Refused` or `MissingDetail`,
+inspect `error.refusal.receipt` and `provedIncludedPaid`. A node's consensus
+detail, message and item index are unverified hints.
+
 ### Giving up a DPNS name
 
 From protocol version 15 the identity holding a DPNS name can throw it away, one of two ways. `name` is the label (`alice`) or the full name (`alice.dash`); `identityKey` and `signer` are the same as for `dpnsRegisterName`.

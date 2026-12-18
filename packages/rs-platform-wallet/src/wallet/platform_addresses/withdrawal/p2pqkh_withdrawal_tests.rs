@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     test_support::cold_mock_sdk_on_network_at,
     wallet::platform_addresses::{
+        archive_reserve::{version_charging_archive_fee, version_without_archive_fee},
         p2pqkh::signer::P2pqkhSeedSigner,
         transfer::p2pqkh_auto_select_tests::{wallet_on, SignsP2pqkhOnly},
         P2pqkhAddressBook, P2pqkhAddressBranch, DEFAULT_P2PQKH_KEY_TYPE,
@@ -103,7 +104,7 @@ async fn should_work_out_a_size_no_smaller_than_the_signed_withdrawal() {
 
 #[test]
 fn should_plan_an_amount_from_no_more_post_quantum_addresses_than_a_withdrawal_holds() {
-    let platform_version = PlatformVersion::latest();
+    let platform_version = version_without_archive_fee();
     let balances = post_quantum_balances(16);
     let key_types = ml_dsa_65(balances.keys());
 
@@ -188,7 +189,7 @@ fn should_take_a_p2pkh_address_beside_the_post_quantum_ones_that_fit() {
 
 #[test]
 fn should_leave_out_a_larger_address_whose_witness_takes_the_room_of_smaller_ones() {
-    let platform_version = PlatformVersion::latest();
+    let platform_version = version_without_archive_fee();
     let slh_dsa = p2pqkh(100);
     let mut balances: BTreeMap<PlatformAddress, Credits> =
         (1..=12).map(|index| (p2pqkh(index), DASH)).collect();
@@ -310,7 +311,16 @@ async fn should_plan_a_withdrawal_from_a_p2pqkh_address_the_signer_can_sign_for(
         .plan_withdrawal(0, None, CORE_FEE_PER_BYTE, &SignsP2pqkhOnly, None)
         .await
         .unwrap();
-    let fee = AddressCreditWithdrawalTransition::estimate_min_fee(1, false, platform.sdk.version());
+    let funded = BTreeMap::from([(addresses[0], 5 * DASH)]);
+    let version = platform.sdk.version();
+    let size = withdrawal_size_with_full_witnesses(
+        &funded,
+        &ml_dsa_65(funded.keys()),
+        CORE_FEE_PER_BYTE,
+        version,
+    )
+    .unwrap();
+    let fee = withdrawal_fee(1, size, version);
     assert_eq!(
         everything.inputs,
         BTreeMap::from([(addresses[0], 5 * DASH - fee)])
@@ -467,5 +477,50 @@ async fn should_refuse_a_named_p2pqkh_input_where_the_type_does_not_exist() {
         std::assert_matches!(&error, PlatformWalletError::AddressOperation(message)
                 if message.contains("P2PQKH addresses exist from protocol version"),
             "{error}");
+    }
+}
+
+/// Seven or more `P2pqkh` inputs are charged more for their bytes than the estimate by the number
+/// of inputs leaves spare.
+#[test]
+fn should_leave_the_archive_fee_on_the_input_that_pays_for_a_withdrawal() {
+    let version = version_charging_archive_fee();
+    for count in [1, 7, 12] {
+        let balances = post_quantum_balances(count);
+        let key_types = ml_dsa_65(balances.keys());
+        let size =
+            withdrawal_size_with_full_witnesses(&balances, &key_types, CORE_FEE_PER_BYTE, &version)
+                .unwrap() as Credits;
+        let fee =
+            AddressCreditWithdrawalTransition::estimate_min_fee(count.into(), false, &version)
+                + size * version.fee_version.archive.transaction_credit_per_byte;
+        let held: Credits = balances.values().sum();
+
+        let everything = reserve_withdrawal_fee_on_largest_input(
+            balances.clone(),
+            &key_types,
+            CORE_FEE_PER_BYTE,
+            &version,
+        )
+        .unwrap();
+        let amount = plan_withdrawal_of_amount(
+            balances.clone(),
+            &key_types,
+            held - fee,
+            CORE_FEE_PER_BYTE,
+            &version,
+        )
+        .unwrap();
+        for plan in [everything, amount] {
+            assert_eq!(plan.estimated_fee, fee);
+            assert_eq!(plan.net_withdrawable, held - fee);
+            assert_eq!(plan.max_withdrawable, held - fee);
+            let [AddressFundsFeeStrategyStep::DeductFromInput(payer)] = plan.fee_strategy[..]
+            else {
+                panic!("one input pays");
+            };
+            let (payer, spent) = plan.inputs.iter().nth(payer.into()).unwrap();
+            assert_eq!(balances[payer] - spent, fee);
+        }
     }
 }

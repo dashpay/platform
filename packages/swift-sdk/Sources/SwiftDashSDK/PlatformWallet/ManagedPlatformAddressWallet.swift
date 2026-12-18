@@ -506,6 +506,9 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// malformed or repeated one before anything is selected or signed, and
     /// the wallet and the protocol decide which address types may be
     /// credited. Inputs are chosen and signed as for the fixed-size overload.
+    /// Those are P2PKH addresses only;
+    /// `transferWithP2pqkh(accountIndex:inputs:destinations:signer:storage:)`
+    /// spends from the wallet's P2PQKH ones too.
     @discardableResult
     public func transfer(
         accountIndex: UInt32,
@@ -610,6 +613,32 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         /// otherwise, and when Rust could not determine it. Never `0`: an
         /// unknown limit is not a limit of zero.
         public let maxWithdrawable: UInt64?
+
+        /// The row of a full-balance preflight, with the message of its
+        /// result, which is the reason when nothing can be withdrawn.
+        init(_ row: WithdrawalPreflightFFI, message: String?) {
+            canWithdraw = row.can_withdraw
+            netWithdrawable = row.net_withdrawable
+            estimatedFee = row.estimated_fee
+            reason = row.can_withdraw ? nil : message
+            inputCount = nil
+            minWithdrawable = nil
+            maxWithdrawable = nil
+        }
+
+        /// The row of an amount preflight, with the message of its result.
+        init(_ row: WithdrawalAmountPreflightFFI, message: String?) {
+            canWithdraw = row.can_withdraw
+            netWithdrawable = row.amount
+            estimatedFee = row.estimated_fee
+            reason = row.can_withdraw ? nil : message
+            inputCount = row.input_count
+            // Rust writes 0 for a bound it could not work out (the balances
+            // could not be read, or the account cannot fund any withdrawal);
+            // that is "unknown", not a limit of zero.
+            minWithdrawable = row.min_withdrawable == 0 ? nil : row.min_withdrawable
+            maxWithdrawable = row.max_withdrawable == 0 ? nil : row.max_withdrawable
+        }
     }
 
     /// Preflight an AUTO withdrawal of a platform-payment account WITHOUT
@@ -687,18 +716,8 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
                 )
             )
             try result.throwIfError()
-            // Read the message while the wrapper is still alive; only attach it as
-            // the reason (a `canWithdraw == true` result has no reason).
-            let reason = out.can_withdraw ? nil : result.message
-            return WithdrawalPreflight(
-                canWithdraw: out.can_withdraw,
-                netWithdrawable: out.net_withdrawable,
-                estimatedFee: out.estimated_fee,
-                reason: reason,
-                inputCount: nil,
-                minWithdrawable: nil,
-                maxWithdrawable: nil
-            )
+            // Read the message while the wrapper is still alive.
+            return WithdrawalPreflight(out, message: result.message)
         }.value
     }
 
@@ -751,19 +770,28 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
                 )
             )
             try result.throwIfError()
-            return WithdrawalPreflight(
-                canWithdraw: out.can_withdraw,
-                netWithdrawable: out.amount,
-                estimatedFee: out.estimated_fee,
-                reason: out.can_withdraw ? nil : result.message,
-                inputCount: out.input_count,
-                // Rust writes 0 for a bound it could not work out (the
-                // balances could not be read, or the account cannot fund any
-                // withdrawal); that is "unknown", not a limit of zero.
-                minWithdrawable: out.min_withdrawable == 0 ? nil : out.min_withdrawable,
-                maxWithdrawable: out.max_withdrawable == 0 ? nil : out.max_withdrawable
-            )
+            return WithdrawalPreflight(out, message: result.message)
         }.value
+    }
+
+    /// `coreAddress` as the withdrawal exports take it: trimmed, and refused
+    /// when empty or holding a NUL byte.
+    ///
+    /// A Swift String can carry an embedded NUL that survives into the
+    /// `withCString` buffer; Rust's `CStr::from_ptr(...).to_str()` stops at
+    /// the first NUL, so `valid\0suffix` would withdraw to `valid` while the
+    /// Swift value differs.
+    static func coreAddressArgument(_ coreAddress: String) throws -> String {
+        let trimmed = coreAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw PlatformWalletError.invalidParameter("coreAddress is empty")
+        }
+        guard !trimmed.utf8.contains(0) else {
+            throw PlatformWalletError.invalidParameter(
+                "coreAddress contains an embedded NUL byte"
+            )
+        }
+        return trimmed
     }
 
     /// Withdraw this platform-payment account's withdrawable credit
@@ -784,6 +812,10 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// full-balance withdraw would leave zero remaining on the fee-source
     /// input and the chain would reject the transition with
     /// `fee_fully_covered = false`.
+    ///
+    /// Only P2PKH addresses are withdrawn from;
+    /// `withdrawWithP2pqkh(accountIndex:coreAddress:coreFeePerByte:signer:storage:)`
+    /// takes from the wallet's P2PQKH ones too.
     ///
     /// `coreAddress` is a base58 Core address (e.g. `yXV…` on testnet,
     /// `X…` on mainnet). It is parsed **and network-checked on the
@@ -815,19 +847,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         coreFeePerByte: UInt32,
         signer: KeychainSigner
     ) async throws -> [UpdatedBalance] {
-        let trimmed = coreAddress.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            throw PlatformWalletError.invalidParameter("coreAddress is empty")
-        }
-        // A Swift String can carry an embedded NUL that survives into the
-        // `withCString` buffer; Rust's `CStr::from_ptr(...).to_str()` stops
-        // at the first NUL, so `valid\0suffix` would withdraw to `valid`
-        // while the Swift value differs. Reject it before it can diverge.
-        guard !trimmed.utf8.contains(0) else {
-            throw PlatformWalletError.invalidParameter(
-                "coreAddress contains an embedded NUL byte"
-            )
-        }
+        let trimmed = try Self.coreAddressArgument(coreAddress)
 
         let handle = self.handle
         let signerHandle = signer.handle
@@ -894,17 +914,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         coreFeePerByte: UInt32,
         signer: KeychainSigner
     ) async throws -> [UpdatedBalance] {
-        let trimmed = coreAddress.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            throw PlatformWalletError.invalidParameter("coreAddress is empty")
-        }
-        // An embedded NUL would cut the address short on the Rust side; see
-        // the full-balance overload.
-        guard !trimmed.utf8.contains(0) else {
-            throw PlatformWalletError.invalidParameter(
-                "coreAddress contains an embedded NUL byte"
-            )
-        }
+        let trimmed = try Self.coreAddressArgument(coreAddress)
 
         let handle = self.handle
         let signerHandle = signer.handle
@@ -979,18 +989,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         coreFeePerByte: UInt32,
         signer: KeychainSigner
     ) async throws -> [UpdatedBalance] {
-        let trimmed = coreAddress.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            throw PlatformWalletError.invalidParameter("coreAddress is empty")
-        }
-        // Same embedded-NUL guard as the AUTO overload: Rust's
-        // `CStr::from_ptr(...).to_str()` stops at the first NUL, so a
-        // `valid\0suffix` value would silently withdraw to `valid`.
-        guard !trimmed.utf8.contains(0) else {
-            throw PlatformWalletError.invalidParameter(
-                "coreAddress contains an embedded NUL byte"
-            )
-        }
+        let trimmed = try Self.coreAddressArgument(coreAddress)
         guard !inputs.isEmpty else {
             throw PlatformWalletError.invalidParameter("inputs is empty")
         }
@@ -1809,7 +1808,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// Convert an FFI changeset into the Swift-facing `[UpdatedBalance]`.
     /// Shared between the wallet-balance and resume entry points so
     /// both produce identically-shaped results.
-    private static func decodeChangeset(
+    static func decodeChangeset(
         _ changeset: inout PlatformAddressChangeSetFFI
     ) -> [UpdatedBalance] {
         guard let updatedPtr = changeset.updated, changeset.updated_count > 0 else {

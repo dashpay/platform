@@ -135,6 +135,7 @@ The SDK organises its API into domain-specific facades, each accessible as a pro
 |--------|-------------|
 | [`sdk.addresses`](src/addresses/facade.ts) | Query balances and stored public keys, transfer credits, withdraw to L1 |
 | [`sdk.identities`](src/identities/facade.ts) | Fetch, create, update, and top up identities |
+| [`sdk.batch`](src/batch/facade.ts) | Sign, submit and resolve one ordered list of document and token actions |
 | [`sdk.documents`](src/documents/facade.ts) | Query, create, replace, delete, and transfer documents; aggregate `count` / `sum` / `average` over indexed fields; `ranked` top-K and `having` range queries over ranked indexes |
 | [`sdk.contracts`](src/contracts/facade.ts) | Fetch, publish, and update data contracts |
 | [`sdk.tokens`](src/tokens/facade.ts) | Mint, burn, transfer, freeze tokens and query balances |
@@ -152,6 +153,57 @@ The SDK organises its API into domain-specific facades, each accessible as a pro
 | [`sdk.decisionProposals.multipleChoice`](src/decision-proposals/multiple-choice-facade.ts) | Build, edit, list and read multiple choice proposals and their choices; read the vote among the choices and vote in it as a masternode |
 
 A `wallet` namespace is also exported with utilities for BIP39 mnemonic generation and validation, BIP44/DIP9/DIP13 key derivation (path helpers included), extended-key conversion (`xprvToXpub`, `deriveChildPublicKey`), key-pair generation and import (`generateKeyPair`, `keyPairFromWif`, `keyPairFromHex`), public-key-to-address conversion, address validation, message signing, Dashpay contact-key derivation, and post-quantum identity keys from a BIP39 seed or mnemonic (`deriveIdentityKey`, `newIdentityKeys` for the keys a new identity registers: four post-quantum keys, and its two key exchange keys where the network has the key exchange contract, and `identitySignerFromSeed`; `identities.checkCreateKeys` and `identities.findFromSeed` check those keys at the network's protocol version and find the identities a seed registered). See [`src/wallet/functions.ts`](src/wallet/functions.ts) for the full list.
+
+## Atomic batches
+
+`sdk.batch.builder(options)` returns a `BatchBuilder`. Pass each action as a tagged
+`BatchItem`, or pass the entire array to `sdk.batch.build(items, options)`.
+The active protocol limits the count. On a network capped at one, the following
+two-item example fails before submission and neither operation is sent separately.
+
+```ts
+const intent = await sdk.batch.builder({ ownerId, balance, identityKey, signer })
+  .add({ type: 'documentCreate', document })
+  .add({ type: 'token', transition })
+  .build();
+
+await intent.submit();
+const outcome = await intent.wait();
+if ('items' in outcome) {
+  const { items, batchCells, guarantee, ownerBalance, metadata } = outcome;
+  console.log(metadata.height, guarantee, ownerBalance, items, batchCells);
+}
+const receipt = outcome.receipt;
+if (receipt) console.log(receipt.blockHeight, receipt.code, receipt.gasUsed);
+```
+
+Use a document with its original entropy for a create. Supply a `TokenTransition`
+with nonce `0n` for automatic assignment. Rust reserves the nonce ranges and signs.
+Keep the intent across timeouts. Wait again, resubmit the same signed bytes or
+call `resolveByHash()` to look for a verified receipt. Call `reconcileNonces()` to
+settle reservations against proved state and `free()` when finished with the intent.
+
+A merged `BatchResult` gives the affected state at `metadata.height`. Each
+`BatchItemResult` has its wire index, kind and cells. Shared cells appear in
+`batchCells`. A value may reflect a later item. Unknown kinds use `type: 'other'`
+with the original numeric tag where available. Unknown keys retain their raw path
+and key. A single item keeps its ordinary proof under `result`.
+
+The `AffectedState` guarantee remains the same with or without a receipt.
+Only a verified receipt establishes inclusion and the execution code at its
+own block height. An absent receipt leaves execution unresolved.
+`sdk.stateTransitions.waitForAffectedState` and `broadcastAndWaitForAffectedState`
+preserve both parts for merged batches. Strict `broadcastAndWait` and
+`waitForResponse` reject them with `ExecutionNotProved` before network access.
+
+A `BatchError` with kind `InsufficientBalance` gives `required` and `found` in
+credits. The local check covers the fee floor. The node may require a higher
+reserve at admission. Fund the difference to preserve atomicity. An app can
+give each new user the reserve once by funding their identity or transferring
+credits. Success charges actual costs and leaves unused credits available.
+For a refusal, `error.refusal` carries a `consensusError` or `missingDetail`,
+an optional `itemIndex` and an optional receipt. Treat node details and the
+index as hints. Only `provedIncludedPaid` indicates a proved paid refusal.
 
 ## Document queries that need protocol version 14
 

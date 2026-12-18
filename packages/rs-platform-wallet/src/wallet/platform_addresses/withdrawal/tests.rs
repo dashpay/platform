@@ -1,4 +1,5 @@
 use super::*;
+use crate::wallet::platform_addresses::archive_reserve::version_without_archive_fee;
 use std::assert_matches;
 
 fn addr(first_byte: u8) -> PlatformAddress {
@@ -13,7 +14,7 @@ fn estimated_fee(input_count: usize, pv: &PlatformVersion) -> Credits {
 
 #[test]
 fn reserves_fee_headroom_on_single_input() {
-    let pv = PlatformVersion::latest();
+    let pv = version_without_archive_fee();
     let fee = estimated_fee(1, pv);
     let balance = fee + dpp::dash_to_credits!(1.0);
 
@@ -33,7 +34,7 @@ fn reserves_fee_headroom_on_single_input() {
 
 #[test]
 fn reserves_fee_on_largest_input_even_when_lex_smallest_is_tiny() {
-    let pv = PlatformVersion::latest();
+    let pv = version_without_archive_fee();
     let fee = estimated_fee(2, pv);
     let small = dpp::dash_to_credits!(0.001);
     let large = dpp::dash_to_credits!(10.0);
@@ -56,7 +57,7 @@ fn reserves_fee_on_largest_input_even_when_lex_smallest_is_tiny() {
 
 #[test]
 fn emitted_index_points_at_largest_input_not_last() {
-    let pv = PlatformVersion::latest();
+    let pv = version_without_archive_fee();
     let fee = estimated_fee(3, pv);
     let large = dpp::dash_to_credits!(10.0);
     let small_a = dpp::dash_to_credits!(0.01);
@@ -82,7 +83,7 @@ fn emitted_index_points_at_largest_input_not_last() {
 
 #[test]
 fn errors_when_largest_input_too_small_to_absorb_fee() {
-    let pv = PlatformVersion::latest();
+    let pv = version_without_archive_fee();
     let fee = estimated_fee(3, pv);
     let min_input = pv.dpp.state_transitions.address_funds.min_input_amount;
     let min_withdrawal = min_withdrawal_amount_for(1, pv);
@@ -104,7 +105,7 @@ fn errors_when_largest_input_too_small_to_absorb_fee() {
 
 #[test]
 fn errors_when_total_below_fee() {
-    let pv = PlatformVersion::latest();
+    let pv = version_without_archive_fee();
     let fee = estimated_fee(1, pv);
 
     let mut inputs = BTreeMap::new();
@@ -116,7 +117,7 @@ fn errors_when_total_below_fee() {
 
 #[test]
 fn plan_covers_fee_returns_expected_net() {
-    let pv = PlatformVersion::latest();
+    let pv = version_without_archive_fee();
     let fee = estimated_fee(1, pv);
     let balance = fee + dpp::dash_to_credits!(2.0);
 
@@ -132,7 +133,7 @@ fn plan_covers_fee_returns_expected_net() {
 
 #[test]
 fn plan_largest_input_below_min_plus_fee_cant_fund() {
-    let pv = PlatformVersion::latest();
+    let pv = version_without_archive_fee();
     let fee = estimated_fee(2, pv);
     let min_input = pv.dpp.state_transitions.address_funds.min_input_amount;
     let min_withdrawal = min_withdrawal_amount_for(1, pv);
@@ -154,7 +155,7 @@ fn plan_largest_input_below_min_plus_fee_cant_fund() {
 
 #[test]
 fn plan_aggregate_below_min_withdrawal_cant_fund() {
-    let pv = PlatformVersion::latest();
+    let pv = version_without_archive_fee();
     let fee = estimated_fee(1, pv);
     let min_input = pv.dpp.state_transitions.address_funds.min_input_amount;
     let min_withdrawal = min_withdrawal_amount_for(1, pv);
@@ -227,7 +228,7 @@ fn should_pay_the_default_core_fee_rate_for_a_rate_of_zero() {
 
 #[test]
 fn plan_more_than_max_inputs_cant_fund() {
-    let pv = PlatformVersion::latest();
+    let pv = version_without_archive_fee();
     let max_inputs = pv.dpp.state_transitions.max_address_inputs as usize;
     let per_input = dpp::dash_to_credits!(1.0);
 
@@ -251,7 +252,7 @@ fn plan_more_than_max_inputs_cant_fund() {
 
 #[test]
 fn plan_aggregate_above_max_withdrawal_cant_fund() {
-    let pv = PlatformVersion::latest();
+    let pv = version_without_archive_fee();
     let fee = estimated_fee(1, pv);
     let max_withdrawal = max_withdrawal_amount_with_core_fee(1, pv).unwrap();
     assert!(max_withdrawal > pv.system_limits.max_withdrawal_amount);
@@ -277,7 +278,7 @@ fn plan_aggregate_above_max_withdrawal_cant_fund() {
 
 #[test]
 fn select_withdrawable_inputs_excludes_dust_keeps_fundable() {
-    let pv = PlatformVersion::latest();
+    let pv = version_without_archive_fee();
     let min_input = pv.dpp.state_transitions.address_funds.min_input_amount;
 
     let dust = min_input - 1; // below the per-input minimum
@@ -300,7 +301,7 @@ fn select_withdrawable_inputs_excludes_dust_keeps_fundable() {
 
 #[test]
 fn select_withdrawable_inputs_only_dust_errors_typed() {
-    let pv = PlatformVersion::latest();
+    let pv = version_without_archive_fee();
     let min_input = pv.dpp.state_transitions.address_funds.min_input_amount;
 
     let dust_a = min_input - 1;
@@ -324,7 +325,7 @@ fn select_withdrawable_inputs_only_dust_errors_typed() {
 
 #[test]
 fn select_withdrawable_inputs_no_funds_errors_generic() {
-    let pv = PlatformVersion::latest();
+    let pv = version_without_archive_fee();
     let funded = vec![(addr(1), 0u64), (addr(9), 0u64)];
 
     let err = select_withdrawable_inputs(funded, pv).unwrap_err();
@@ -363,7 +364,7 @@ fn assert_plan_spendable(plan: &WithdrawalPlan, balances: &BTreeMap<PlatformAddr
 
 #[test]
 fn plan_min_input_amount_input_is_spendable_at_full_balance() {
-    let pv = PlatformVersion::latest();
+    let pv = version_without_archive_fee();
     let fee = estimated_fee(2, pv);
     let min_input = pv.dpp.state_transitions.address_funds.min_input_amount;
 
@@ -392,7 +393,7 @@ fn plan_min_input_amount_input_is_spendable_at_full_balance() {
 
 #[test]
 fn plan_does_not_over_request_small_recipient_input() {
-    let pv = PlatformVersion::latest();
+    let pv = version_without_archive_fee();
     let fee = estimated_fee(2, pv);
 
     let recipient_balance: Credits = 100_000_000;
@@ -420,7 +421,7 @@ fn plan_does_not_over_request_small_recipient_input() {
 
 #[test]
 fn plan_every_input_is_spendable_and_only_fee_source_is_reduced() {
-    let pv = PlatformVersion::latest();
+    let pv = version_without_archive_fee();
     let fee = estimated_fee(4, pv);
 
     let mut balances = BTreeMap::new();
