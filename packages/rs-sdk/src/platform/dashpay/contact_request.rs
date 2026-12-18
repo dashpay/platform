@@ -5,7 +5,6 @@
 use crate::platform::transition::broadcast::wait_after_broadcast;
 use crate::platform::transition::broadcast_request::TransitionSubmission;
 use crate::platform::transition::put_document::prepare_document_state_transition;
-use crate::platform::transition::waitable::DocumentProofRequirement;
 use crate::platform::Document;
 use crate::{Error, Sdk};
 use dash_context_provider::ContextProviderError;
@@ -23,6 +22,7 @@ use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey, SecurityLevel};
 use dpp::platform_value::{Bytes32, Value};
 use dpp::prelude::Identifier;
+use dpp::state_transition::proof_result::StateTransitionProofGuarantee;
 use dpp::state_transition::StateTransition;
 use dpp::version::feature_initial_protocol_versions::DASHPAY_CONTACT_REQUEST_SHIELDED_ADDRESS_INITIAL_PROTOCOL_VERSION;
 use platform_encryption::{
@@ -824,7 +824,11 @@ impl Sdk {
             TransitionSubmission::submit(&state_transition, self, None).await?;
         let platform_document = wait_after_broadcast(
             broadcast,
-            submission.wait_for_document(self, None, DocumentProofRequirement::Execution),
+            submission.wait_for_document(
+                self,
+                None,
+                StateTransitionProofGuarantee::ExecutionProved,
+            ),
         )
         .await?;
 

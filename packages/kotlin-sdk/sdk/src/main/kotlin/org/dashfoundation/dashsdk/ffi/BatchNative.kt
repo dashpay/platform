@@ -1,0 +1,23 @@
+package org.dashfoundation.dashsdk.ffi
+
+/** On failure JNI fills errorJson[0] before throwing [DashSDKException]. */
+internal object BatchNative {
+    external fun executeSdk(
+        sdkHandle: Long,
+        ownerId: ByteArray,
+        itemsJson: String,
+        keyHandle: Long,
+        signerHandle: Long,
+        userFeeIncrease: Int,
+        errorJson: Array<String?>,
+    ): String
+
+    external fun executeWallet(
+        walletHandle: Long,
+        identityId: ByteArray,
+        itemsJson: String,
+        userFeeIncrease: Int,
+        signerHandle: Long,
+        errorJson: Array<String?>,
+    ): String
+}

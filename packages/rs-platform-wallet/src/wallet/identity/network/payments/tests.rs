@@ -8334,6 +8334,7 @@ fn with_identity_broadcaster<B: TransactionBroadcaster>(
         document_erase_gate: Arc::clone(&real.document_erase_gate),
         dpns_operation_gate: Arc::clone(&real.dpns_operation_gate),
         dpns_sync_progress: Arc::clone(&real.dpns_sync_progress),
+        attached_batch_store: Arc::clone(&real.attached_batch_store),
         #[cfg(feature = "shielded")]
         contact_shielded_addresses: real.contact_shielded_addresses.clone(),
     }
@@ -9994,6 +9995,7 @@ async fn should_pay_a_contact_from_the_spare_coin_and_never_the_masternode_colla
         document_erase_gate: Arc::clone(&real.document_erase_gate),
         dpns_operation_gate: Arc::clone(&real.dpns_operation_gate),
         dpns_sync_progress: Arc::clone(&real.dpns_sync_progress),
+        attached_batch_store: Arc::clone(&real.attached_batch_store),
         #[cfg(feature = "shielded")]
         contact_shielded_addresses: real.contact_shielded_addresses.clone(),
     };

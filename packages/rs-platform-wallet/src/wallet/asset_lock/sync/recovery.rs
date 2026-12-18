@@ -212,6 +212,7 @@ impl AssetLockCatchUpReport {
             | PlatformWalletError::ShieldedNoRecordedAnchor(..)
             | PlatformWalletError::ShieldedKeyDerivation(..)
             | PlatformWalletError::ShieldedNotBound
+            | PlatformWalletError::PendingBatchStoreUnavailable
             | PlatformWalletError::ShieldedTooManyNotes { .. }
             | PlatformWalletError::ShieldedProtocolVersionMismatch { .. }
             | PlatformWalletError::TokenShieldedPoolDisabled { .. }

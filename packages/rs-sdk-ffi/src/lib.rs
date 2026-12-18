@@ -7,6 +7,7 @@
 
 mod address;
 mod address_sync;
+mod batch;
 mod contested_resource;
 mod context_callbacks;
 pub mod context_provider;
@@ -42,6 +43,7 @@ mod test_utils;
 
 pub use address::*;
 pub use address_sync::*;
+pub use batch::*;
 pub use contested_resource::*;
 pub use context_callbacks::*;
 pub use context_provider::*;

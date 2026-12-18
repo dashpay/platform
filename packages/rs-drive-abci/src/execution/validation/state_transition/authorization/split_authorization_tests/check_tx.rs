@@ -1,0 +1,507 @@
+use super::super::check_tx::IDENTITY_CHECKS;
+use super::super::CheckTxAuthorization;
+use super::addresses::sign_inputs;
+use super::*;
+use crate::abci::check_tx;
+use crate::execution::check_tx::CheckTxInput;
+use crate::execution::check_tx::CheckTxLevel::{self, FirstTimeCheck, Recheck};
+use crate::execution::validation::state_transition::processor::v1::address_witness_and_proof_tests::{
+    transfer as address_transfer, with_tampered_witness, Addresses,
+};
+use crate::execution::validation::state_transition::processor::v1::tests::address_funding;
+use crate::execution::validation::state_transition::test_helpers::{
+    insert_nullifier_into_state, test_orchard_recipient, TestOrchardProver,
+};
+use crate::execution::validation::state_transition::shielded_common::SignedBundles;
+use crate::platform_types::check_tx_proof_verifier::IdentityProofVerification;
+use dpp::address_funds::P2pqkhWitnessForm;
+use dpp::consensus::codes::ErrorWithCode;
+use dpp::serialization::PlatformSerializable;
+use dpp::shielded::builder::build_split_shield_from_identity_transition;
+use dpp::state_transition::shield_from_identity_transition::ShieldFromIdentityTransition;
+use dpp::util::hash::hash_single;
+use dpp::version::mocks::v7_test::TEST_PLATFORM_V7;
+use std::time::{Duration, Instant};
+use tenderdash_abci::proto::abci::{RequestCheckTx, ResponseCheckTx};
+use tenderdash_abci::proto::types::{BlockParams, ConsensusParams};
+
+pub(in crate::execution::validation::state_transition) fn check(
+    p: &Platform,
+    raw: &RawStateTransition,
+    level: CheckTxLevel,
+    version: &PlatformVersion,
+) -> ResponseCheckTx {
+    p.state.store(state_at(p, version.protocol_version).into());
+    check_tx(
+        &p.platform,
+        &p.core_rpc,
+        RequestCheckTx {
+            tx: raw.transaction.clone(),
+            witness: raw.witness.clone().unwrap_or_default(),
+            r#type: level as i32,
+        },
+    )
+    .unwrap()
+}
+
+pub(in crate::execution::validation::state_transition) fn unpaid(response: ResponseCheckTx) {
+    assert_ne!(response.code, 0);
+    assert_eq!(response.gas_wanted, 0);
+}
+
+async fn transfers(p: &mut Platform) -> (RawStateTransition, RawStateTransition, Identifier, u32) {
+    let owner = sender(p, 45, dash_to_credits!(1.0));
+    let recipient = sender(p, 60, dash_to_credits!(1.0));
+    let key = &owner.transfer_key;
+    let st = transfer(
+        owner.identity.id(),
+        recipient.identity.id(),
+        1_000_000,
+        1,
+        key.id(),
+        &owner.signer,
+        key,
+    )
+    .await;
+    let legacy = RawStateTransition {
+        transaction: st.serialize_to_bytes().unwrap(),
+        witness: Some(vec![]),
+    };
+    let split = RawStateTransition::split(
+        &sign(st, &owner.signer, key).await,
+        Some(key.key_type()),
+        VERSION,
+    )
+    .unwrap();
+    (legacy, split, owner.identity.id(), key.id())
+}
+
+#[tokio::test]
+async fn should_retry_the_same_pair_after_activation_and_pause() {
+    let mut p = platform();
+    let (legacy, split, ..) = transfers(&mut p).await;
+    for version in [PlatformVersion::latest(), &TEST_PLATFORM_V7] {
+        unpaid(check(&p, &split, FirstTimeCheck, version));
+        assert_eq!(check(&p, &legacy, FirstTimeCheck, version).code, 0);
+    }
+    let enabled = VERSION.consensus.max_witness_bytes;
+    for max_witness_bytes in [0, enabled, 0, enabled] {
+        let tx = p.drive.grove.start_transaction();
+        p.store_consensus_params(
+            &ConsensusParams {
+                block: Some(BlockParams {
+                    max_witness_bytes,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            &tx,
+            VERSION,
+        )
+        .unwrap();
+        p.drive.grove.commit_transaction(tx).value.unwrap();
+        let admitted = p
+            .check_tx_proof_verifier
+            .admitted_keys(split.id(), VERSION.protocol_version)
+            .is_some();
+        for level in [FirstTimeCheck, Recheck] {
+            let result = check(&p, &split, level, VERSION);
+            if max_witness_bytes == 0 {
+                assert_eq!(result.code, 10006);
+                unpaid(result);
+                assert_eq!(
+                    p.check_tx_proof_verifier
+                        .admitted_keys(split.id(), VERSION.protocol_version)
+                        .is_some(),
+                    admitted
+                );
+            } else {
+                assert_eq!(result.code, 0);
+            }
+        }
+        assert_eq!(check(&p, &legacy, FirstTimeCheck, VERSION).code, 0);
+    }
+}
+
+#[tokio::test]
+async fn should_refuse_malformed_pairs_and_oversize_without_fees() {
+    let mut p = platform();
+    let (mut legacy, split, ..) = transfers(&mut p).await;
+    legacy.witness = split.witness.clone();
+    unpaid(check(&p, &legacy, FirstTimeCheck, VERSION));
+    let mut limited = TEST_PLATFORM_V8;
+    limited.system_limits.max_witness_size = Some(split.witness.as_ref().unwrap().len() as u64 - 1);
+    let state = state_at(&p, VERSION.protocol_version);
+    let refused = p
+        .check_tx(
+            CheckTxInput::Pair(&split),
+            FirstTimeCheck,
+            &PlatformRef {
+                drive: &p.drive,
+                state: &state,
+                config: &p.config,
+                core_rpc: &p.core_rpc,
+            },
+            &limited,
+        )
+        .unwrap();
+    assert_eq!(refused.errors[0].code(), 10602);
+    let result = refused.data.unwrap();
+    assert_eq!(result.gas_wanted, 0);
+    assert!(result.fee_result.is_none());
+    let mut unknown_kind = split.clone();
+    // The body version precedes the transition tag after the envelope.
+    assert_eq!(unknown_kind.transaction[35], 7);
+    unknown_kind.transaction[35] = 30;
+    unpaid(check(&p, &unknown_kind, FirstTimeCheck, VERSION));
+    let mut zero_slots = split.clone();
+    let count_offset = zero_slots.transaction.len() - 3;
+    assert_eq!(zero_slots.transaction[count_offset], 1);
+    zero_slots.transaction[count_offset] = 0;
+    unpaid(check(&p, &zero_slots, FirstTimeCheck, VERSION));
+    let mut copy = split.clone();
+    copy.witness = None;
+    unpaid(check(&p, &copy, FirstTimeCheck, VERSION));
+    copy.witness = Some(vec![]);
+    unpaid(check(&p, &copy, FirstTimeCheck, VERSION));
+    assert_eq!(check(&p, &split, FirstTimeCheck, VERSION).code, 0);
+    let mut bad = split.clone();
+    bad.witness.as_mut().unwrap()[1] ^= 1;
+    unpaid(check(&p, &bad, Recheck, VERSION));
+    bad.transaction[2..34].copy_from_slice(&hash_single(bad.witness.as_ref().unwrap()));
+    unpaid(check(&p, &bad, FirstTimeCheck, VERSION));
+    legacy.witness = None;
+    for mut raw in [legacy, split] {
+        raw.transaction.resize(
+            VERSION.system_limits.max_state_transition_size as usize + 1,
+            0,
+        );
+        let response = check(&p, &raw, FirstTimeCheck, VERSION);
+        assert_eq!(response.code, 10602);
+        unpaid(response);
+    }
+}
+
+#[tokio::test]
+async fn should_recheck_an_ordinary_signing_key_after_disabling_it() {
+    let mut p = platform();
+    let (legacy, split, id, key) = transfers(&mut p).await;
+    assert_eq!(check(&p, &legacy, FirstTimeCheck, VERSION).code, 0);
+    assert_eq!(check(&p, &legacy, Recheck, VERSION).code, 0);
+    assert_eq!(check(&p, &split, FirstTimeCheck, VERSION).code, 0);
+    let before = IDENTITY_CHECKS.with(|checks| checks.get());
+    assert!(before > 0);
+    assert_eq!(check(&p, &split, Recheck, VERSION).code, 0);
+    assert_eq!(IDENTITY_CHECKS.with(|checks| checks.get()), before);
+    p.drive
+        .disable_identity_keys(
+            id.to_buffer(),
+            vec![key],
+            1,
+            &BlockInfo::default(),
+            true,
+            None,
+            VERSION,
+        )
+        .unwrap();
+    for raw in [split, legacy] {
+        let result = check(&p, &raw, Recheck, VERSION);
+        assert_eq!(result.code, 20006);
+        unpaid(result);
+    }
+}
+
+#[tokio::test]
+async fn should_verify_again_if_the_material_at_the_same_key_id_changes() {
+    let mut p = platform();
+    let (_, raw, _, key_id) = transfers(&mut p).await;
+    assert_eq!(check(&p, &raw, FirstTimeCheck, VERSION).code, 0);
+    let admitted = p
+        .check_tx_proof_verifier
+        .admitted_keys(raw.id(), VERSION.protocol_version);
+    assert!(admitted.is_some());
+    let split = decode(&raw);
+    let (other, _) = identity_with_keys(91, KeyType::ECDSA_SECP256K1);
+    let different = other.get_public_key_by_id(key_id).unwrap();
+    let before = IDENTITY_CHECKS.with(|checks| checks.get());
+    let checked = CheckTxAuthorization::new(&split, admitted, Recheck, VERSION)
+        .authorize_identity_signature(input(&split).state_transition(), different, VERSION)
+        .unwrap();
+    assert!(!checked.is_valid());
+    assert_eq!(IDENTITY_CHECKS.with(|checks| checks.get()), before + 1);
+}
+
+#[tokio::test]
+async fn should_recheck_evicted_shield_and_release_its_reservation_on_internal_error() {
+    let mut p = platform();
+    let owner = sender(&mut p, 921, dash_to_credits!(5.0));
+    let raw = build_split_shield_from_identity_transition(
+        &owner.identity,
+        &test_orchard_recipient(),
+        dash_to_credits!(0.01),
+        1,
+        &owner.signer,
+        Some(&owner.transfer_key),
+        0,
+        &TestOrchardProver,
+        [0; 36],
+        None,
+        VERSION,
+    )
+    .await
+    .unwrap();
+    assert_eq!(check(&p, &raw, FirstTimeCheck, VERSION).code, 0);
+    let verifier = &p.check_tx_proof_verifier;
+    let key = owner.identity.id().to_buffer();
+    let version = VERSION.protocol_version;
+    let reservation = || verifier.try_acquire_identity_nonce(key, None, 1, raw.id(), 1, version);
+    assert!(matches!(
+        reservation(),
+        Ok(IdentityProofVerification::Cached)
+    ));
+    verifier.evict_split_admission(raw.id(), version);
+    let shortened = Instant::now() + Duration::from_secs(60);
+    verifier.set_split_expiry(key, 1, shortened);
+    let before = SignedBundles::verification_counts();
+    let identity_checks = IDENTITY_CHECKS.get();
+    let capacity = verifier.try_acquire(usize::MAX).unwrap();
+    assert_eq!(check(&p, &raw, Recheck, VERSION).code, 0);
+    assert_eq!(IDENTITY_CHECKS.get(), identity_checks + 1);
+    assert!(verifier.admitted_keys(raw.id(), version).is_none());
+
+    let expired = Instant::now();
+    assert!(verifier.set_split_expiry(key, 1, expired) > shortened);
+    assert_eq!(check(&p, &raw, Recheck, VERSION).code, 0);
+    drop(capacity);
+    assert_eq!(verifier.set_split_expiry(key, 1, expired), expired);
+    assert!(verifier.admitted_keys(raw.id(), version).is_none());
+    assert_eq!(SignedBundles::verification_counts(), before);
+
+    assert_eq!(check(&p, &raw, FirstTimeCheck, VERSION).code, 0);
+    assert_eq!(SignedBundles::verification_counts().1, before.1 + 1);
+    let tx = p.drive.grove.start_transaction();
+    p.store_consensus_params(&ConsensusParams::default(), &tx, VERSION)
+        .unwrap();
+    p.drive.grove.commit_transaction(tx).value.unwrap();
+    assert_eq!(check(&p, &raw, Recheck, VERSION).code, 13);
+    assert!(matches!(
+        reservation(),
+        Ok(IdentityProofVerification::Required(_))
+    ));
+}
+
+#[tokio::test]
+async fn should_not_reserve_the_honest_nonce_for_a_mutated_bundle_signature() {
+    let mut p = platform();
+    let owner = sender(&mut p, 919, dash_to_credits!(5.0));
+    let honest = build_split_shield_from_identity_transition(
+        &owner.identity,
+        &test_orchard_recipient(),
+        dash_to_credits!(0.01),
+        1,
+        &owner.signer,
+        Some(&owner.transfer_key),
+        0,
+        &TestOrchardProver,
+        [0; 36],
+        None,
+        VERSION,
+    )
+    .await
+    .unwrap();
+    unpaid(check(&p, &honest, FirstTimeCheck, &TEST_PLATFORM_V7));
+    let mut copy = honest.clone();
+    let witness = copy.witness.as_mut().unwrap();
+    *witness.last_mut().unwrap() ^= 1;
+    copy.transaction[2..34].copy_from_slice(&hash_single(witness));
+    let changed = decode(&copy);
+    assert_ne!(copy.id(), honest.id());
+    assert_eq!(changed.signed_part, decode(&honest).signed_part);
+    assert!(SplitStateTransitionAuthorization::new(&changed, VERSION)
+        .authorize_identity_signature(
+            input(&changed).state_transition(),
+            &owner.transfer_key,
+            VERSION
+        )
+        .unwrap()
+        .is_valid());
+    // A bad signature must fail even when no proof permit is free.
+    let occupied = p.check_tx_proof_verifier.try_acquire(usize::MAX).unwrap();
+    let refusal = check(&p, &copy, FirstTimeCheck, VERSION);
+    drop(occupied);
+    assert_eq!(refusal.code, 40902);
+    unpaid(refusal);
+    unpaid(check(&p, &copy, FirstTimeCheck, VERSION));
+    assert!(p
+        .check_tx_proof_verifier
+        .admitted_keys(copy.id(), VERSION.protocol_version)
+        .is_none());
+    assert_eq!(check(&p, &honest, FirstTimeCheck, VERSION).code, 0);
+    let occupied = p.check_tx_proof_verifier.try_acquire(usize::MAX).unwrap();
+    for level in [Recheck, FirstTimeCheck] {
+        assert_eq!(check(&p, &honest, level, VERSION).code, 0);
+    }
+    let StateTransition::ShieldFromIdentity(ShieldFromIdentityTransition::V0(t)) =
+        decode(&honest).transition
+    else {
+        panic!("expected a shield from identity")
+    };
+    insert_nullifier_into_state(&p, &t.actions[0].nullifier);
+    unpaid(check(&p, &honest, Recheck, VERSION));
+    drop(occupied);
+    let replacement = build_split_shield_from_identity_transition(
+        &owner.identity,
+        &test_orchard_recipient(),
+        dash_to_credits!(0.02),
+        1,
+        &owner.signer,
+        Some(&owner.transfer_key),
+        0,
+        &TestOrchardProver,
+        [0; 36],
+        None,
+        VERSION,
+    )
+    .await
+    .unwrap();
+    assert_eq!(check(&p, &replacement, FirstTimeCheck, VERSION).code, 0);
+}
+
+#[tokio::test]
+async fn should_check_address_witnesses_and_recheck_the_input_after_a_spend() {
+    let mut p = platform();
+    let mut addresses = Addresses::funded(&mut p);
+    let stored = addresses.p2pqkh_to_store;
+    for (address, nonce) in [
+        (addresses.p2pkh, 1),
+        (addresses.p2sh[0], 1),
+        (addresses.p2pqkh, 1),
+        (addresses.p2pqsh, 1),
+        (stored, 1),
+        (stored, 2),
+    ] {
+        if nonce == 2 {
+            addresses
+                .signer
+                .set_p2pqkh_witness_form(&stored, P2pqkhWitnessForm::UsesStoredPublicKey);
+        }
+        let st = sign_inputs(
+            address_transfer(&addresses.signer, address, nonce).await,
+            &addresses,
+        )
+        .await;
+        let bad =
+            RawStateTransition::split(&with_tampered_witness(st.clone()), None, VERSION).unwrap();
+        unpaid(check(&p, &bad, FirstTimeCheck, VERSION));
+        let raw = RawStateTransition::split(&st, None, VERSION).unwrap();
+        assert_eq!(check(&p, &raw, FirstTimeCheck, VERSION).code, 0);
+        assert_eq!(check(&p, &raw, Recheck, VERSION).code, 0);
+        let split = decode(&raw);
+        apply(
+            &p,
+            &split,
+            &SplitStateTransitionAuthorization::new(&split, VERSION),
+            true,
+            VERSION,
+        )
+        .unwrap();
+        unpaid(check(&p, &raw, Recheck, VERSION));
+    }
+}
+
+#[tokio::test]
+async fn should_recheck_top_up_and_address_funding_without_the_instant_lock_quorum() {
+    let mut p = platform();
+    let owner = sender(&mut p, 922, dash_to_credits!(1.0));
+    for transition in [
+        sign_lock(top_up(&owner.identity, 923), 923),
+        sign_lock(address_funding(924).await, 924),
+    ] {
+        let raw = RawStateTransition::split(&transition, None, VERSION).unwrap();
+        p.config
+            .testing_configs
+            .disable_instant_lock_signature_verification = true;
+        assert_eq!(check(&p, &raw, FirstTimeCheck, VERSION).code, 0);
+        p.check_tx_proof_verifier
+            .evict_split_admission(raw.id(), VERSION.protocol_version);
+        // The fixture has no recent signing quorum. Only a fresh admission needs it.
+        p.config
+            .testing_configs
+            .disable_instant_lock_signature_verification = false;
+        let rechecked = check(&p, &raw, Recheck, VERSION);
+        assert_eq!(rechecked.code, 0);
+        assert_eq!(rechecked.gas_wanted, 0);
+        unpaid(check(&p, &raw, FirstTimeCheck, VERSION));
+    }
+}
+
+#[tokio::test]
+async fn should_recheck_asset_lock_consumption_and_refuse_bad_possession_proofs() {
+    let p = platform();
+    let st = create(902, KeyType::ML_DSA_65).await;
+    let bad = RawStateTransition::split(&with_tampered_proof(st.clone()), None, VERSION).unwrap();
+    for level in [FirstTimeCheck, Recheck] {
+        unpaid(check(&p, &bad, level, VERSION));
+    }
+    let mut invalid = st.clone();
+    invalid.set_signature(vec![0; 65].into());
+    let invalid = RawStateTransition::split(&invalid, None, VERSION).unwrap();
+    for level in [FirstTimeCheck, Recheck] {
+        unpaid(check(&p, &invalid, level, VERSION));
+    }
+    let raw = RawStateTransition::split(&st, None, VERSION).unwrap();
+    assert_eq!(check(&p, &raw, FirstTimeCheck, VERSION).code, 0);
+    assert_eq!(check(&p, &raw, Recheck, VERSION).code, 0);
+    let split = decode(&raw);
+    apply(
+        &p,
+        &split,
+        &SplitStateTransitionAuthorization::new(&split, VERSION),
+        true,
+        VERSION,
+    )
+    .unwrap();
+    unpaid(check(&p, &raw, Recheck, VERSION));
+}
+
+#[tokio::test]
+async fn should_exclude_contract_registration_fee_from_split_gas_wanted() {
+    let mut p = platform();
+    let owner = sender(&mut p, 926, dash_to_credits!(5.0));
+    let key = &owner.critical_key;
+    let create = contract_create(&owner.identity, key, &owner.signer).await;
+    let legacy = RawStateTransition {
+        transaction: create.serialize_to_bytes().unwrap(),
+        witness: Some(vec![]),
+    };
+    let split = RawStateTransition::split(
+        &sign(create, &owner.signer, key).await,
+        Some(key.key_type()),
+        VERSION,
+    )
+    .unwrap();
+    let legacy_res = check(&p, &legacy, FirstTimeCheck, VERSION);
+    let split_res = check(&p, &split, FirstTimeCheck, VERSION);
+    assert_eq!(legacy_res.code, 0);
+    assert_eq!(split_res.code, 0);
+    let max_gas = VERSION.consensus.block.unwrap().max_gas;
+    let registration = VERSION
+        .fee_version
+        .data_contract_registration
+        .base_contract_registration_fee as i64;
+    assert!(registration > 0);
+    assert!(
+        legacy_res.gas_wanted > 0
+            && legacy_res.gas_wanted < registration
+            && legacy_res.gas_wanted <= max_gas,
+        "legacy gas_wanted={} should exclude registration={registration}",
+        legacy_res.gas_wanted
+    );
+    assert!(
+        split_res.gas_wanted > 0
+            && split_res.gas_wanted < registration
+            && split_res.gas_wanted <= max_gas,
+        "split gas_wanted={} should exclude registration={registration} and stay within max_gas={max_gas}",
+        split_res.gas_wanted
+    );
+}
