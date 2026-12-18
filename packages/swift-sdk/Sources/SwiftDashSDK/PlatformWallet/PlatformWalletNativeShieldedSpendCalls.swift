@@ -28,6 +28,11 @@ struct PlatformWalletNativeShieldedSpendCalls: @unchecked Sendable {
         Handle, WalletId, UInt32, UInt8, UInt64, Bool, UInt32,
         UnsafeMutablePointer<ShieldedSpendPlanFFI>?
     ) -> PlatformWalletFFIResult
+    /// `platform_wallet_manager_shielded_plan_withdrawal`.
+    typealias PlanWithdrawal = @Sendable (
+        Handle, WalletId, UInt32, UnsafePointer<CChar>?, UInt64, Bool, UInt32,
+        UnsafeMutablePointer<ShieldedSpendPlanFFI>?
+    ) -> PlatformWalletFFIResult
     /// `platform_wallet_manager_shielded_transfer_with_plan`.
     typealias TransferWithPlan = @Sendable (
         Handle, WalletId, Resolver, UInt32, UnsafePointer<UInt8>?, UInt64,
@@ -95,6 +100,7 @@ struct PlatformWalletNativeShieldedSpendCalls: @unchecked Sendable {
     ) -> PlatformWalletFFIResult
 
     let planSpend: PlanSpend
+    let planWithdrawal: PlanWithdrawal
     let transfer: Transfer
     let transferWithPlan: TransferWithPlan
     let shield: Shield
@@ -112,6 +118,7 @@ struct PlatformWalletNativeShieldedSpendCalls: @unchecked Sendable {
 
     static let live = PlatformWalletNativeShieldedSpendCalls(
         planSpend: platform_wallet_manager_shielded_plan_spend,
+        planWithdrawal: platform_wallet_manager_shielded_plan_withdrawal,
         transfer: platform_wallet_manager_shielded_transfer,
         transferWithPlan: platform_wallet_manager_shielded_transfer_with_plan,
         shield: platform_wallet_manager_shielded_shield,

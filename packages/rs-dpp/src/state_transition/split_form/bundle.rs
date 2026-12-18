@@ -1,10 +1,22 @@
 use super::wire::{invalid, invalid_write, put_varint, take, varint};
 use crate::shielded::SerializedAction;
+use crate::state_transition::batch_transition::batched_transition::{
+    document_transition::DocumentTransitionV0Methods, token_transition::TokenTransitionV0Methods,
+    BatchedTransition, TokenTransition,
+};
+use crate::state_transition::batch_transition::token_base_transition::token_base_transition_accessors::TokenBaseTransitionAccessors;
+use crate::state_transition::batch_transition::token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods;
+use crate::state_transition::batch_transition::{
+    document_base_transition::DocumentBaseTransition, BatchTransition, TokenBurnFromPoolTransition,
+    TokenClaimToPoolTransition, TokenDirectPurchaseToPoolTransition, TokenMintToPoolTransition,
+    TokenShieldTransition, TokenShieldedTransferTransition, TokenUnshieldTransition,
+};
 use crate::state_transition::identity_create_from_shielded_pool_transition::IdentityCreateFromShieldedPoolTransition;
 use crate::state_transition::identity_top_up_from_shielded_pool_transition::IdentityTopUpFromShieldedPoolTransition;
 use crate::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
 use crate::state_transition::shield_from_asset_lock_transition::ShieldFromAssetLockTransition;
 use crate::state_transition::shield_from_identity_transition::ShieldFromIdentityTransition;
+use crate::state_transition::shield_transition::ShieldTransition;
 use crate::state_transition::shielded_transfer_transition::ShieldedTransferTransition;
 use crate::state_transition::shielded_withdrawal_transition::ShieldedWithdrawalTransition;
 use crate::state_transition::token_purchase_from_shielded_pool_transition::TokenPurchaseFromShieldedPoolTransition;
@@ -12,6 +24,7 @@ use crate::state_transition::token_shielded_transfer_with_shielded_fee_transitio
 use crate::state_transition::token_unshield_with_shielded_fee_transition::TokenUnshieldWithShieldedFeeTransition;
 use crate::state_transition::unshield_transition::UnshieldTransition;
 use crate::state_transition::StateTransition;
+use crate::tokens::token_payment_info::TokenPaymentInfo;
 use crate::util::hash::hash_single;
 use crate::ProtocolError;
 
@@ -30,15 +43,34 @@ pub(super) struct BundleMut<'a> {
 // Keep the order of borrowing and restoring witness fields in one place. Each
 // two-bundle transition lists the token bundle before the credit fee bundle.
 macro_rules! bundles {
-    ($transition:expr, $view:ident $(, $mut:tt)?) => {{
-        macro_rules! single {
+    ($transition:expr, $view:ident, $base:ident, $as_ref:ident $(, $mut:tt)?) => {{
+        macro_rules! view {
             ($st:ident) => {
-                vec![$view {
+                $view {
                     actions: & $($mut)? $st.actions,
                     proof: & $($mut)? $st.proof,
                     binding_signature: & $($mut)? $st.binding_signature,
-                }]
+                }
             };
+        }
+        macro_rules! single {
+            ($st:ident) => { vec![view!($st)] };
+        }
+        macro_rules! document {
+            ($doc:ident) => {{
+                let payment = match $doc.$base() {
+                    DocumentBaseTransition::V0(_) => None,
+                    DocumentBaseTransition::V1(base) => base.token_payment_info.$as_ref(),
+                    DocumentBaseTransition::V2(base) => base.token_payment_info.$as_ref(),
+                };
+                match payment {
+                    Some(TokenPaymentInfo::V1(info)) => {
+                        let payment = & $($mut)? *info.shielded_payment;
+                        Some(view!(payment))
+                    }
+                    Some(TokenPaymentInfo::V0(_)) | None => None,
+                }
+            }};
         }
         macro_rules! double {
             ($st:ident) => {
@@ -57,6 +89,46 @@ macro_rules! bundles {
             };
         }
         match $transition {
+            StateTransition::Batch(BatchTransition::V0(batch)) => {
+                let mut views = Vec::new();
+                for doc in & $($mut)? batch.transitions {
+                    views.extend(document!(doc));
+                }
+                views
+            }
+            StateTransition::Batch(BatchTransition::V1(batch)) => {
+                let mut views = Vec::new();
+                for item in & $($mut)? batch.transitions {
+                    let bundle = match item {
+                        BatchedTransition::Document(doc) => document!(doc),
+                        BatchedTransition::Token(token) => match token {
+                            TokenTransition::Shield(TokenShieldTransition::V0(st)) => Some(view!(st)),
+                            TokenTransition::Unshield(TokenUnshieldTransition::V0(st)) => Some(view!(st)),
+                            TokenTransition::ShieldedTransfer(TokenShieldedTransferTransition::V0(st)) => Some(view!(st)),
+                            TokenTransition::MintToPool(TokenMintToPoolTransition::V0(st)) => Some(view!(st)),
+                            TokenTransition::BurnFromPool(TokenBurnFromPoolTransition::V0(st)) => Some(view!(st)),
+                            TokenTransition::DirectPurchaseToPool(TokenDirectPurchaseToPoolTransition::V0(st)) => Some(view!(st)),
+                            TokenTransition::ClaimToPool(TokenClaimToPoolTransition::V1(st)) => Some(view!(st)),
+                            // The split content codec refuses the legacy claim tag.
+                            TokenTransition::ClaimToPool(TokenClaimToPoolTransition::V0(_))
+                            | TokenTransition::Burn(_)
+                            | TokenTransition::Mint(_)
+                            | TokenTransition::Transfer(_)
+                            | TokenTransition::Freeze(_)
+                            | TokenTransition::Unfreeze(_)
+                            | TokenTransition::DestroyFrozenFunds(_)
+                            | TokenTransition::Claim(_)
+                            | TokenTransition::EmergencyAction(_)
+                            | TokenTransition::ConfigUpdate(_)
+                            | TokenTransition::DirectPurchase(_)
+                            | TokenTransition::SetPriceForDirectPurchase(_) => None,
+                        },
+                    };
+                    views.extend(bundle);
+                }
+                views
+            }
+            StateTransition::Shield(ShieldTransition::V0(st)) => single!(st),
             StateTransition::ShieldedTransfer(ShieldedTransferTransition::V0(st)) => single!(st),
             StateTransition::Unshield(UnshieldTransition::V0(st)) => single!(st),
             StateTransition::ShieldFromAssetLock(ShieldFromAssetLockTransition::V0(st)) => single!(st),
@@ -76,11 +148,89 @@ macro_rules! bundles {
 }
 
 pub(super) fn bundles(transition: &StateTransition) -> Vec<Bundle<'_>> {
-    bundles!(transition, Bundle)
+    bundles!(transition, Bundle, base, as_ref)
+}
+
+/// The group action whose bundle signs the group sighash: the Orchard commitment of the bundle
+/// and the id of the action, both taken from the content.
+pub(super) struct GroupBundle {
+    pub commitment: [u8; 32],
+    pub action_id: [u8; 32],
+}
+
+fn group_bundle<T>(
+    transition: &T,
+    split_bundle_digest: impl Fn(&T) -> Result<[u8; 32], ProtocolError>,
+) -> Result<Option<GroupBundle>, ProtocolError>
+where
+    T: TokenBaseTransitionAccessors,
+{
+    match transition.base().using_group_info() {
+        Some(info) => Ok(Some(GroupBundle {
+            commitment: split_bundle_digest(transition)?,
+            action_id: info.action_id.to_buffer(),
+        })),
+        None => Ok(None),
+    }
+}
+
+/// For each shielded bundle of `transition`, in the order of [`bundles`], the group action it
+/// signs for, or `None` for a bundle that signs the split sighash of its slot. Only a
+/// `MintToPool` or `BurnFromPool` token transition with group information is a group bundle,
+/// the proposer's and every other signer's alike.
+pub(super) fn group_bundles(
+    transition: &StateTransition,
+) -> Result<Vec<Option<GroupBundle>>, ProtocolError> {
+    let StateTransition::Batch(BatchTransition::V1(batch)) = transition else {
+        return Ok(bundles(transition).iter().map(|_| None).collect());
+    };
+    let mut groups = Vec::new();
+    for item in &batch.transitions {
+        match item {
+            BatchedTransition::Document(doc) => {
+                let payment = match doc.base() {
+                    DocumentBaseTransition::V0(_) => None,
+                    DocumentBaseTransition::V1(base) => base.token_payment_info.as_ref(),
+                    DocumentBaseTransition::V2(base) => base.token_payment_info.as_ref(),
+                };
+                if let Some(TokenPaymentInfo::V1(_)) = payment {
+                    groups.push(None);
+                }
+            }
+            BatchedTransition::Token(TokenTransition::MintToPool(mint)) => {
+                groups.push(group_bundle(
+                    mint,
+                    TokenMintToPoolTransition::split_bundle_digest,
+                )?);
+            }
+            BatchedTransition::Token(TokenTransition::BurnFromPool(burn)) => {
+                groups.push(group_bundle(
+                    burn,
+                    TokenBurnFromPoolTransition::split_bundle_digest,
+                )?);
+            }
+            BatchedTransition::Token(TokenTransition::ClaimToPool(
+                TokenClaimToPoolTransition::V0(_),
+            )) => return Err(invalid_write("a version 0 claim to pool has no split form")),
+            BatchedTransition::Token(token) => {
+                if token.shielded_pool_actions().is_some() {
+                    groups.push(None);
+                }
+            }
+        }
+    }
+    Ok(groups)
 }
 
 pub(super) fn bundles_mut(transition: &mut StateTransition) -> Vec<BundleMut<'_>> {
-    bundles!(transition, BundleMut, mut)
+    bundles!(transition, BundleMut, base_mut, as_mut, mut)
+}
+
+/// Fill the proof fields for a pre-proving size measurement.
+pub(crate) fn fill_proof_lengths(transition: &mut StateTransition) {
+    for bundle in bundles_mut(transition) {
+        *bundle.proof = vec![0; proof_len(bundle.actions)];
+    }
 }
 
 // Orchard's Halo 2 circuit fixes the proof size. The action count is bounded
@@ -96,11 +246,17 @@ fn write_bytes(output: &mut Vec<u8>, bytes: &[u8]) -> Result<(), ProtocolError> 
 }
 
 impl Bundle<'_> {
-    pub(super) fn check_proof_len(&self) -> Result<(), ProtocolError> {
+    pub(super) fn entry_len(&self) -> Result<usize, ProtocolError> {
         if self.proof.len() != proof_len(self.actions) {
             return Err(invalid_write("wrong shielded proof length"));
         }
-        Ok(())
+        Ok(self.declared_entry_len())
+    }
+
+    pub(super) fn declared_entry_len(&self) -> usize {
+        // The allowed proofs have a three-byte length prefix. Each spend
+        // and binding signature has a one-byte prefix followed by 64 bytes.
+        3 + proof_len(self.actions) + 65 * (self.actions.len() + 1)
     }
 
     pub(super) fn write_entry(&self, output: &mut Vec<u8>) -> Result<(), ProtocolError> {

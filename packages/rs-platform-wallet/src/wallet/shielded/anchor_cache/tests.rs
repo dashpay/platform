@@ -1,9 +1,14 @@
 use super::*;
-use dash_sdk::dpp::data_contract::TokenConfiguration;
-use dash_sdk::dpp::prelude::{DataContract, Identifier};
-use dash_sdk::dpp::version::PlatformVersion;
-use dash_sdk::error::ContextProviderError;
-use dash_sdk::platform::QuorumKeySource;
+use crate::test_support::fixtures;
+use dash_sdk::{
+    dpp::{
+        data_contract::TokenConfiguration,
+        prelude::{DataContract, Identifier},
+        version::PlatformVersion,
+    },
+    error::ContextProviderError,
+    platform::QuorumKeySource,
+};
 use std::sync::atomic::Ordering;
 
 fn set(bytes: &[u8]) -> Arc<HashSet<[u8; 32]>> {
@@ -12,8 +17,8 @@ fn set(bytes: &[u8]) -> Arc<HashSet<[u8; 32]>> {
 
 #[test]
 fn should_reject_a_cache_proved_by_another_sdk() {
-    let first = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
-    let other = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let first = fixtures::mock_sdk();
+    let other = fixtures::mock_sdk();
     let cache = RecordedAnchorCache::new();
     assert!(cache.for_sdk(&first).is_some());
     cache.insert(set(&[1]), cache.stamp(), 10, 100);
@@ -21,7 +26,7 @@ fn should_reject_a_cache_proved_by_another_sdk() {
     assert_eq!(cache.for_sdk(&first).unwrap().get(10).unwrap().1, 100);
     drop(first);
     assert!(cache.for_sdk(&other).is_none());
-    assert!(cache.get(10).is_none(), "the proving SDK is gone");
+    assert!(cache.get(10).is_none());
 }
 
 #[derive(Default)]
@@ -117,10 +122,7 @@ fn should_not_store_a_fetch_that_spanned_two_policy_changes() {
     assert!(cache.get(10).is_none());
 
     cache.insert(set(&[2]), cache.stamp(), 10, 100);
-    assert!(
-        cache.get(10).is_some(),
-        "a fetch sent after the change is stored"
-    );
+    assert!(cache.get(10).is_some());
 }
 
 #[test]
@@ -137,7 +139,7 @@ fn should_bypass_the_cache_while_the_policy_cannot_be_read() {
     provider.busy.store(false, Ordering::SeqCst);
     cache.insert(set(&[2]), sent, 10, 100);
 
-    let hit = cache.get(10).expect("the earlier set's policy still holds");
+    let hit = cache.get(10).unwrap();
     assert!(hit.0.contains(&[1; 32]) && !hit.0.contains(&[2; 32]));
 }
 
@@ -170,7 +172,7 @@ fn should_report_reuse_only_with_a_ttl_and_a_readable_policy() {
     assert!(cache.can_reuse());
 
     provider.busy.store(true, Ordering::SeqCst);
-    assert!(!cache.can_reuse(), "the policy cannot be read");
+    assert!(!cache.can_reuse());
     provider.busy.store(false, Ordering::SeqCst);
 
     let unreported = Arc::new(
@@ -180,13 +182,10 @@ fn should_report_reuse_only_with_a_ttl_and_a_readable_policy() {
             .unwrap(),
     );
     let never = RecordedAnchorCache::new();
-    assert!(
-        !never.for_sdk(&unreported).unwrap().can_reuse(),
-        "the provider reports no revision"
-    );
+    assert!(!never.for_sdk(&unreported).unwrap().can_reuse());
 
     let zero_ttl = RecordedAnchorCache::with_ttl(Duration::ZERO);
-    assert!(!zero_ttl.for_sdk(&sdk).unwrap().can_reuse(), "a zero TTL");
+    assert!(!zero_ttl.for_sdk(&sdk).unwrap().can_reuse());
 }
 
 #[test]
@@ -209,13 +208,13 @@ fn should_cap_a_custom_ttl_at_the_default() {
 #[test]
 fn should_return_a_fresh_set_for_the_same_tree_size() {
     let cache = RecordedAnchorCache::new();
-    assert!(cache.get(10).is_none(), "an empty cache has nothing");
+    assert!(cache.get(10).is_none());
 
     cache.insert(set(&[1, 2]), FetchStamp::now(), 10, 100);
 
-    let hit = cache.get(10).expect("fresh set for the pinned tree size");
+    let hit = cache.get(10).unwrap();
     assert!(hit.0.contains(&[1; 32]) && hit.0.contains(&[2; 32]));
-    assert_eq!(hit.1, 100, "the set retains its own proved height");
+    assert_eq!(hit.1, 100);
 }
 
 #[test]
@@ -223,10 +222,7 @@ fn should_miss_when_the_tree_grew_since_the_fetch() {
     let cache = RecordedAnchorCache::new();
     cache.insert(set(&[1]), FetchStamp::now(), 10, 100);
 
-    assert!(
-        cache.get(11).is_none(),
-        "a sync appended after the fetch: the set may lack the newest checkpoint"
-    );
+    assert!(cache.get(11).is_none());
 }
 
 #[test]
@@ -234,12 +230,9 @@ fn should_expire_after_the_ttl() {
     let cache = RecordedAnchorCache::with_ttl(Duration::from_secs(30));
     cache.insert(set(&[1]), FetchStamp::ago(Duration::from_secs(31)), 10, 100);
 
-    assert!(cache.get(10).is_none(), "never used past the TTL");
+    assert!(cache.get(10).is_none());
 }
 
-/// The monotonic clock stops while a phone sleeps: a set fetched before
-/// hours of sleep reads as seconds old on it. The wall clock must still
-/// expire it.
 #[test]
 fn should_expire_across_device_sleep_by_the_wall_clock() {
     let cache = RecordedAnchorCache::with_ttl(Duration::from_secs(30));
@@ -250,11 +243,9 @@ fn should_expire_across_device_sleep_by_the_wall_clock() {
     };
     cache.insert(set(&[1]), slept, 10, 100);
 
-    assert!(cache.get(10).is_none(), "hours of wall time have passed");
+    assert!(cache.get(10).is_none());
 }
 
-/// A wall clock set backwards past the stamp gives no trustworthy age:
-/// treat the set as expired rather than as fresh.
 #[test]
 fn should_expire_when_the_wall_clock_moved_backwards() {
     let cache = RecordedAnchorCache::with_ttl(Duration::from_secs(30));
@@ -287,7 +278,7 @@ fn should_keep_the_most_recently_sent_fetch() {
     // overwrite the newer snapshot.
     cache.insert(set(&[1]), earlier, 10, 100);
 
-    let hit = cache.get(10).expect("newer set retained");
+    let hit = cache.get(10).unwrap();
     assert!(hit.0.contains(&[2; 32]) && !hit.0.contains(&[1; 32]));
 }
 
@@ -301,8 +292,6 @@ fn should_drop_the_set_on_invalidate() {
     assert!(cache.get(10).is_none());
 }
 
-/// A fetch sent before a failed spend invalidated the cache may return
-/// the very anchor that spend had rejected: it must not refill the cache.
 #[test]
 fn should_drop_a_fetch_sent_before_invalidate() {
     let cache = RecordedAnchorCache::new();
@@ -310,9 +299,9 @@ fn should_drop_a_fetch_sent_before_invalidate() {
 
     cache.invalidate();
     cache.insert(set(&[1]), in_flight, 10, 100);
-    assert!(cache.get(10).is_none(), "stale in-flight fetch dropped");
+    assert!(cache.get(10).is_none());
 
     std::thread::sleep(Duration::from_millis(1));
     cache.insert(set(&[2]), FetchStamp::now(), 10, 100);
-    assert!(cache.get(10).is_some(), "a fetch sent afterwards is kept");
+    assert!(cache.get(10).is_some());
 }

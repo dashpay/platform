@@ -1,23 +1,4 @@
 //! Changeset types for delta-based wallet persistence.
-//!
-//! Every wallet mutation produces a [`PlatformWalletChangeSet`] delta that
-//! is applied to in-memory state and persisted atomically. No full-state
-//! snapshots — only deltas.
-//!
-//! # Shape
-//!
-//! `PlatformWalletChangeSet` carries a [`CoreChangeSet`] in its `core`
-//! field — a platform-owned projection of the data that upstream's
-//! `WalletEvent` bus delivers (transaction records + UTXO deltas + heights
-//! + InstantSend locks). Platform-specific state that doesn't exist in
-//! key-wallet lives in dedicated sub-changesets: identities, contacts,
-//! platform addresses, asset locks, and token balances.
-//!
-//! key-wallet exposes core wallet changes as an event bus rather than a
-//! changeset type of its own. Platform-wallet subscribes to that bus,
-//! projects each event into a `CoreChangeSet`, and routes it through this
-//! changeset's `core` slot — so every domain, core included, shares one
-//! merge / apply shape downstream consumers can rely on.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -58,290 +39,123 @@ use crate::wallet::identity::{
     ContactProfileEntry, ContactRequest, DashPayProfile, EstablishedContact, PaymentEntry,
 };
 
-// ---------------------------------------------------------------------------
-// Core wallet changeset — projection of upstream `WalletEvent` data
-// ---------------------------------------------------------------------------
-
 /// Platform-owned projection of the core-wallet deltas that upstream's
 /// `WalletEvent` bus delivers.
 ///
-/// Built by the platform-wallet event adapter from `WalletEvent` variants
-/// emitted by `WalletManager`. Every field is additive except
-/// [`Self::sweeps`]. The merge implementation coalesces the record vecs
-/// newest-wins (by txid for the wallet-level `records`, by
-/// `(txid, account)` for `account_records` — see
-/// [`fold_same_txid_records`]), uses monotonic-max for the height
-/// watermarks, `extend` for the utxo vecs and for `sweeps` (in emission
-/// order — see the field), and last-write-wins for the IS-lock map.
-/// [`Self::outpoint_locks`] carries unlocks as well as locks, and merges
-/// last-write-wins per outpoint.
+/// Built by the platform-wallet event adapter from `WalletEvent` variants emitted by
+/// `WalletManager`. Every field is additive except [`Self::sweeps`]. The merge implementation
+/// coalesces the record vecs newest-wins (by txid for the wallet-level `records`, by `(txid,
+/// account)` for `account_records` — see [`fold_same_txid_records`]), uses monotonic-max for the
+/// height watermarks, `extend` for the utxo vecs and for `sweeps` (in emission order — see the
+/// field), and last-write-wins for the IS-lock map. [`Self::outpoint_locks`] carries unlocks as
+/// well as locks, and merges last-write-wins per outpoint.
 ///
 /// # Why a projection instead of the upstream type
 ///
-/// Upstream `key_wallet::changeset::WalletChangeSet` was deleted in favour
-/// of `WalletEvent`. Forking that deleted type would re-introduce the
-/// merge-ordering hazards the upstream PR removed. This projection
-/// captures exactly what the persister needs (records to write, UTXOs to
-/// add/remove, height checkpoints, IS-lock updates) without inheriting
-/// the merge complexity of the deleted upstream type.
+/// Upstream `key_wallet::changeset::WalletChangeSet` was deleted in favour of `WalletEvent`.
+/// Forking that deleted type would re-introduce the merge-ordering hazards the upstream PR removed.
+/// This projection captures exactly what the persister needs (records to write, UTXOs to
+/// add/remove, height checkpoints, IS-lock updates) without inheriting the merge complexity of the
+/// deleted upstream type.
 ///
-/// Not `PartialEq` — `TransactionRecord` upstream is `Debug + Clone` only,
-/// so structural equality on `records` would require us to fork the
-/// upstream type. Tests that need to inspect a changeset's contents
-/// reach into individual fields directly.
+/// Not `PartialEq` — `TransactionRecord` upstream is `Debug + Clone` only, so structural equality
+/// on `records` would require us to fork the upstream type. Tests that need to inspect a
+/// changeset's contents reach into individual fields directly.
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct CoreChangeSet {
     /// Transaction records produced by this batch — one WALLET-LEVEL
     /// record per txid.
-    ///
-    /// Includes records first stored (`TransactionDetected`,
-    /// `BlockProcessed.inserted`), records whose context advanced
-    /// (`BlockProcessed.updated` — e.g. a mempool tx that just confirmed;
-    /// `TransactionInstantLocked` — the locked record as the wallet holds it),
-    /// and coinbase records that crossed the maturity threshold
-    /// (`BlockProcessed.matured`). The event bridge folds a
-    /// transaction's per-account slices into a single record whose
-    /// `net_amount` / details describe the wallet (see
-    /// [`fold_same_txid_records`]), so each record here is a complete
-    /// snapshot of its transaction at one observation — merge coalesces
-    /// same-txid records newest-wins rather than combining them. All
-    /// persisted; the persister's `txid` uniqueness constraint handles
-    /// dedup on replay.
     pub records: Vec<TransactionRecord>,
 
-    /// The per-account record SLICES behind [`Self::records`], exactly
-    /// as upstream emitted them (one record per matched account,
-    /// contact-watch-only slices filtered out).
-    ///
-    /// The wallet-level fold above is right for the txid-keyed
-    /// `transactions` row but destroys account attribution: a sibling
-    /// account's `Change` output rides a record whose `account_type`
-    /// names the funding account, and `OutputDetail` carries no owning
-    /// account. Persisters that route per-account state read the
-    /// slices from here instead: the FFI projection buckets
-    /// `utxos_added` / `utxos_spent` by each slice's account so
-    /// Swift/Kotlin store each TXO under its owning account, and it
-    /// emits the folded transaction row into EVERY slice-owning
-    /// account's bucket so the per-account transaction callback still
-    /// writes the tx↔account involvement join for payload-only
-    /// matches (provider owner/voting keys) that restart restoration
-    /// depends on. Persisters that resolve accounts another way
-    /// (SQLite looks the address up in `core_derived_addresses`) can
-    /// ignore this field.
-    ///
-    /// Merge coalesces by `(txid, account_type)` newest-wins, mirroring
-    /// the wallet-level coalesce on `records`.
+    /// The per-account record SLICES behind [`Self::records`], exactly as upstream emitted them
+    /// (one record per matched account, contact-watch-only slices filtered out).
     #[cfg_attr(feature = "serde", serde(default))]
     pub account_records: Vec<TransactionRecord>,
 
     /// UTXOs to remove — outpoints that records in this batch spent.
-    /// The full `Utxo` is carried (not just `OutPoint`) so a persister
-    /// audit trail / spent-output history can keep the original metadata
-    /// without a follow-up read.
     pub spent_utxos: Vec<Utxo>,
 
-    /// UTXOs to add — outputs created by records in this batch that pay
-    /// to one of our addresses (i.e. `OutputRole::Received` or
-    /// `OutputRole::Change` per the upstream `TransactionRecord`).
+    /// UTXOs to add — outputs created by records in this batch that pay to one of our addresses
+    /// (i.e. `OutputRole::Received` or `OutputRole::Change` per the upstream `TransactionRecord`).
     pub new_utxos: Vec<Utxo>,
 
-    /// InstantSend locks observed for records that are NOT yet in a
-    /// chain-locked block (i.e. records still in `Mempool`,
-    /// `InstantSend`, or `InBlock` context — anything `InChainLockedBlock`
-    /// is excluded since chain-lock finality already supersedes IS).
-    ///
-    /// Populated from `WalletEvent::TransactionInstantLocked`. A persister
-    /// that keeps locks stores them from here; the record's own context
-    /// reaches it through the record the same event re-emits in `records`
-    /// when the wallet still holds one.
-    /// Chain-locked records skip this map entirely — by the time a
-    /// transaction is chain-locked it's final, and IS-lock state is
-    /// no longer informative.
+    /// InstantSend locks observed for records that are NOT yet in a chain-locked block (i.e.
+    /// records still in `Mempool`, `InstantSend`, or `InBlock` context — anything
+    /// `InChainLockedBlock` is excluded since chain-lock finality already supersedes IS).
     pub instant_locks_for_non_final_records: BTreeMap<Txid, InstantLock>,
 
     /// From `WalletEvent::BlockProcessed.height` — advance the wallet's
     /// `last_processed_height` to this value. Monotonic-max on merge.
     pub last_processed_height: Option<u32>,
 
-    /// From `WalletEvent::SyncHeightAdvanced.height` — advance the
-    /// durable filter-batch sync checkpoint to this value. Monotonic-max
-    /// on merge.
+    /// From `WalletEvent::SyncHeightAdvanced.height` — advance the durable filter-batch sync
+    /// checkpoint to this value. Monotonic-max on merge.
     pub synced_height: Option<u32>,
 
-    /// Whether [`synced_height`](Self::synced_height) is a REWIND rather than
-    /// an advance. The DashPay rescan reconcile lowers the durable cursor
-    /// deliberately and stores the lowered value with the backfill record
-    /// that vouches for it; that value must replace whatever the round is
+    /// Whether [`synced_height`](Self::synced_height) is a REWIND rather than an advance. The
+    /// DashPay rescan reconcile lowers the durable cursor deliberately and stores the lowered value
+    /// with the backfill record that vouches for it; that value must replace whatever the round is
     /// merged behind instead of losing to the ordinary monotonic max.
     ///
-    /// Merge is an ordered reset/advance composition — `advance(a)·advance(b)
-    /// = advance(max)`, `x·rewind(b) = rewind(b)`, `rewind(a)·advance(b) =
-    /// rewind(max(a, b))` — which is associative, so how a backend groups
-    /// rounds into accumulations never changes the result. Meaningless while
-    /// `synced_height` is `None`. Hosts that write the cursor they are handed
-    /// honour it directly; the SQLite backend keeps its monotonic max and
-    /// does not store the backfill record, so it neither needs nor sees it.
+    /// Merge is an ordered reset/advance composition — `advance(a)·advance(b) = advance(max)`,
+    /// `x·rewind(b) = rewind(b)`, `rewind(a)·advance(b) = rewind(max(a, b))` — which is
+    /// associative, so how a backend groups rounds into accumulations never changes the result.
+    /// Meaningless while `synced_height` is `None`. Hosts that write the cursor they are handed
+    /// honour it directly; the SQLite backend keeps its monotonic max and does not store the
+    /// backfill record, so it neither needs nor sees it.
     #[cfg_attr(feature = "serde", serde(default))]
     pub synced_height_is_rewind: bool,
 
     /// Addresses freshly derived as a side effect of processing the
-    /// records in this batch — i.e. `WalletEvent::TransactionDetected.
-    /// addresses_derived` and `WalletEvent::BlockProcessed.
-    /// addresses_derived`. The persister mirrors these into its
-    /// address-pool table (e.g. `PersistentCoreAddress` on the Swift
-    /// side) so UTXOs landing on freshly-derived addresses can be
-    /// linked back to the canonical pool row instead of being
-    /// orphaned at the `coreAddress` link. De-duplicated on merge by
-    /// `(account_type, pool_type, derivation_index)` — same key the
-    /// upstream `project_derived_addresses` uses, so two records in
-    /// the same flush both pushing the same gap-limit boundary
-    /// collapse to one entry.
-    ///
-    /// `#[serde(skip)]`: persisters that need the breadcrumb write
-    /// it to a dedicated typed table (see
-    /// `platform_wallet_storage::sqlite::schema::core_state`) rather
-    /// than serialising the parent changeset wholesale, so excluding
-    /// it from the serde round-trip has no functional cost even now
-    /// that `key-wallet-manager/serde` would make it serializable.
+    /// records in this batch — i.e.
     #[cfg_attr(feature = "serde", serde(skip))]
     pub addresses_derived: Vec<key_wallet_manager::DerivedAddress>,
 
-    /// Addresses the wallet marked **used** while processing the
-    /// records in this batch — the persistence-seam counterpart of
-    /// upstream `wallet_checker`'s in-memory `mark_address_used`
-    /// calls, which the `WalletEvent` bus does not carry. Rebuilt by
-    /// the event bridge from the post-processing pool state (the
-    /// authoritative `AddressInfo`, `used == true`) so persisters can
-    /// flip their mirrored address rows. Without this delta a match
-    /// found during SPV block processing (a TXO landing on a BIP44
-    /// address, or a special-tx payload hitting a provider owner /
-    /// voting key) updates only the in-memory pool and every store
-    /// keeps `is_used = false` forever.
-    ///
-    /// De-duplicated on merge by `(account_type, pool_type, index)`,
-    /// same key discipline as [`Self::addresses_derived`]. Re-emitting
-    /// an already-used address is idempotent on the persister side.
-    ///
-    /// `#[serde(skip)]`: same rationale as `addresses_derived` — the
-    /// breadcrumb targets typed persister tables, not the serialized
-    /// parent changeset.
+    /// Addresses the wallet marked **used** while processing the records in this batch — the
+    /// persistence-seam counterpart of upstream `wallet_checker`'s in-memory `mark_address_used`
+    /// calls, which the `WalletEvent` bus does not carry.
     #[cfg_attr(feature = "serde", serde(skip))]
     pub addresses_marked_used: Vec<key_wallet::transaction_checking::DerivedAddressInfo>,
 
-    /// Post-batch highest-used derivation indexes for every account
-    /// that had an address marked used in this batch, read from the
-    /// authoritative in-memory pools (`AddressPool::highest_used`)
-    /// right after the wallet processed the records. Single-pool
-    /// accounts (provider keys, identity funding — pool type Absent /
-    /// AbsentHardened) surface their pool in the `external` slot,
-    /// matching how the FFI account row exposes exactly two
-    /// highest-used fields. Monotonic-max on merge per account per
-    /// slot; `None` means "no update".
-    ///
-    /// `#[serde(skip)]`: persister breadcrumb, same as the address
-    /// deltas above.
+    /// Post-batch highest-used derivation indexes for every account that had an address marked used
+    /// in this batch, read from the authoritative in-memory pools (`AddressPool::highest_used`)
+    /// right after the wallet processed the records.
     #[cfg_attr(feature = "serde", serde(skip))]
     pub account_highest_used: BTreeMap<AccountType, HighestUsedIndexes>,
 
     /// Highest chainlock the wallet has applied (mirrors
-    /// `WalletMetadata::last_applied_chain_lock`). Populated by the
-    /// `ChainLockProcessed` bridge arm so the persister can
-    /// roundtrip this field across app restarts — without persisting
-    /// it, `metadata.last_applied_chain_lock` starts as `None` on
-    /// every load and the asset-lock-resume metadata fallback
-    /// (`proof.rs`) can't fire until SPV re-applies a fresh CL.
+    /// `WalletMetadata::last_applied_chain_lock`).
     ///
-    /// Monotonic-max on merge by `block_height` (a chainlock at a
-    /// lower height never overwrites a higher one — chain locks are
-    /// strictly forward-advancing per upstream's contract).
+    /// Monotonic-max on merge by `block_height` (a chainlock at a lower height never overwrites a
+    /// higher one — chain locks are strictly forward-advancing per upstream's contract).
     pub last_applied_chain_lock: Option<ChainLock>,
 
     /// Sweeps this batch carries, in the order the wallet emitted them.
-    ///
-    /// The one subtractive part of this type. Every other field is additive,
-    /// which is exactly why this one has to exist: a persister that only ever
-    /// appends keeps the dead rows and replays them on the next load,
-    /// re-creating a balance the wallet has already corrected.
-    ///
-    /// Kept as ordered batches rather than folded into one removal list plus
-    /// one release set. Each sweep describes the wallet at the moment it
-    /// fired, and those descriptions can disagree: an early sweep frees a
-    /// coin, something later spends it, and a later sweep removes that
-    /// spender while keeping the coin spent because its own winner took it.
-    /// Union the release sets and the first answer outlives the last one that
-    /// is actually true. Applied in order, each batch corrects the one before
-    /// it, which is what the wallet itself did.
-    /// `serde(default)` so a payload written before this field existed still
-    /// reads, as an empty vec — the exact backward-compatible meaning, since
-    /// a changeset from then could not have carried a sweep.
-    ///
-    /// Scope of that claim: it holds for SELF-DESCRIBING encodings (JSON and
-    /// friends), where a missing field is a fact the decoder can see. It does
-    /// NOT hold for a non-self-describing one — bincode, which is what this
-    /// workspace persists every stored blob with — where appending a field is
-    /// a wire break `default` cannot absorb. That is not a live hazard today:
-    /// nothing in-tree serializes a changeset at all (the derive is behind the
-    /// optional `serde` feature for out-of-tree consumers), and this note
-    /// exists so nobody starts persisting one with bincode believing the
-    /// attribute makes it upgrade-safe.
     #[cfg_attr(feature = "serde", serde(default))]
     pub sweeps: Vec<SweepBatch>,
 
-    /// The engine's verdict on every `Received` / `Change` output this
-    /// batch's records carry that the engine did NOT credit to the owning
-    /// account's UTXO set, keyed by outpoint. Absence means credited — the
-    /// ordinary case, and exactly today's behaviour.
+    /// The engine's verdict on every `Received` / `Change` output this batch's records carry that
+    /// the engine did NOT credit to the owning account's UTXO set, keyed by outpoint.
     ///
-    /// A persister that derives its UTXO rows from record roles (the FFI
-    /// projection does: `record_new_utxos_ffi` walks `output_details`)
-    /// otherwise materialises an UNSPENT row for a coin the engine itself
-    /// never held. The engine skips a recognised output only when it has
-    /// already observed the outpoint spent in a block (#649), when the
-    /// record is a doomed mempool transaction whose input a block already
-    /// spent, or when the coin was consumed between emit and drain. In the
-    /// first shape the spender can be a transaction the wallet never
-    /// recorded at all — a coin spent by a transaction with no wallet-owned
-    /// output (a CoinJoin collateral burn: sole `OP_RETURN` output) that was
-    /// processed while the coin was not yet in `utxos` matches nothing and
-    /// is discarded (rust-dashcore#992) — so no later record, spend emit or
-    /// sweep ever corrects the row, and the store's own restore path hands
-    /// the phantom coin back to the engine on every launch. This map is the
-    /// only channel that carries the engine's decision to the store at the
-    /// moment the evidence exists: `observed_spent_outpoints` is pruned at
-    /// the finality boundary long before a scan ends.
-    ///
-    /// Merge: the newer changeset is authoritative for every record it
-    /// re-projects. Each event's verdicts are computed against the wallet
-    /// snapshot its bridge call took, so two events folded into one round
-    /// can disagree about a coin — an output uncredited under the older
-    /// snapshot and credited under the newer one is simply ABSENT from the
-    /// newer map (only uncredited outputs are recorded). The fold therefore
-    /// first drops the older verdicts for every outpoint of a record the
-    /// newer changeset carries, and for every outpoint the newer changeset
-    /// credits (`new_utxos`), and only then extends with the newer map.
-    /// `serde(default)` for the same backward-compatible reading as
-    /// [`Self::sweeps`].
+    /// A persister that derives its UTXO rows from record roles (the FFI projection does:
+    /// `record_new_utxos_ffi` walks `output_details`) otherwise materialises an UNSPENT row for a
+    /// coin the engine itself never held. The engine skips a recognised output only when it has
+    /// already observed the outpoint spent in a block (#649), when the record is a doomed mempool
+    /// transaction whose input a block already spent, or when the coin was consumed between emit
+    /// and drain. In the first shape the spender can be a transaction the wallet never recorded at
+    /// all — a coin spent by a transaction with no wallet-owned output (a CoinJoin collateral burn:
+    /// sole `OP_RETURN` output) that was processed while the coin was not yet in `utxos` matches
+    /// nothing and is discarded (rust-dashcore#992) — so no later record, spend emit or sweep ever
+    /// corrects the row, and the store's own restore path hands the phantom coin back to the engine
+    /// on every launch. This map is the only channel that carries the engine's decision to the
+    /// store at the moment the evidence exists: `observed_spent_outpoints` is pruned at the
+    /// finality boundary long before a scan ends.
     #[cfg_attr(feature = "serde", serde(default))]
     pub utxo_credit_verdicts: BTreeMap<OutPoint, UtxoCreditVerdict>,
 
     /// Changes to the outpoints the wallet keeps out of coin selection:
     /// `true` locks the outpoint, `false` unlocks it.
-    ///
-    /// The wallet locks the collateral of the masternode registrations
-    /// (ProRegTx) it processes, a collateral a ProRegTx names once the
-    /// ProRegTx is in a block, since spending the collateral would end the
-    /// registration, and the user can lock or unlock any outpoint by hand.
-    /// The in-memory set is `ManagedWalletInfo::locked_outpoints`; this is
-    /// its persistence delta. A lock does not need a coin behind it (the
-    /// ProRegTx can arrive before its collateral) and outlives the coin's
-    /// spend, so a persister keeps locks apart from its UTXO rows. On load
-    /// it hands every stored lock back through
-    /// `ManagedWalletInfo::lock_outpoint`.
-    ///
-    /// Merge: newest wins per outpoint, so an unlock after a lock in one
-    /// fold persists the unlock. `serde(default)` for the same
-    /// backward-compatible reading as [`Self::sweeps`].
     #[cfg_attr(feature = "serde", serde(default))]
     pub outpoint_locks: BTreeMap<OutPoint, bool>,
 }
@@ -349,10 +163,9 @@ pub struct CoreChangeSet {
 /// Why the engine did not credit a `Received` / `Change` output of a
 /// record it emitted — see [`CoreChangeSet::utxo_credit_verdicts`].
 ///
-/// A persister may treat [`Self::ObservedSpent`] and [`Self::Doomed`] as
-/// positive evidence that the coin is not spendable and store its row as
-/// spent; [`Self::Uncredited`] carries no context and only says "do not
-/// hand this coin back as unspent on a re-delivery".
+/// A persister may treat [`Self::ObservedSpent`] and [`Self::Doomed`] as positive evidence that the
+/// coin is not spendable and store its row as spent; [`Self::Uncredited`] carries no context and
+/// only says "do not hand this coin back as unspent on a re-delivery".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum UtxoCreditVerdict {
@@ -374,66 +187,47 @@ pub enum UtxoCreditVerdict {
 
 /// One `TransactionsSwept` event: the transactions it removed, the
 /// transaction that beat them, and the coins its removal actually freed.
-///
-/// The grouping is what makes ordering expressible. `released_outpoints` is
-/// only true relative to the wallet as this event saw it, so it belongs with
-/// the removals it came from rather than in a set shared with every other
-/// sweep in the batch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SweepBatch {
     /// The removed transactions. Their rows and every UTXO they created go.
     pub txids: Vec<Txid>,
-    /// The transaction whose arrival settled the inputs — final, and
-    /// therefore the reason the removed ones can never confirm. Not
-    /// necessarily wallet-relevant: it can pay entirely to outside addresses
-    /// and still sweep, which is why it cannot be looked up to work out what
-    /// it took.
+    /// The transaction whose arrival settled the inputs — final, and therefore the reason the
+    /// removed ones can never confirm. Not necessarily wallet-relevant: it can pay entirely to
+    /// outside addresses and still sweep, which is why it cannot be looked up to work out what it
+    /// took.
     pub superseded_by: Txid,
-    /// Mined height of `superseded_by` when the sweep was triggered by its
-    /// arrival in a block; `None` when it was triggered by an
-    /// InstantSend-locked winner still waiting to be mined (upstream's only
-    /// two triggers — an unlocked mempool arrival never sweeps).
+    /// Mined height of `superseded_by` when the sweep was triggered by its arrival in a block;
+    /// `None` when it was triggered by an InstantSend-locked winner still waiting to be mined
+    /// (upstream's only two triggers — an unlocked mempool arrival never sweeps).
     ///
-    /// This is the winner's finality context, straight from the event: the
-    /// winner need not be wallet-relevant, so no persister can look its
-    /// height up in its own records. A held-but-unfunded input is mirrored
-    /// as a durable placeholder in EITHER case; this field decides the
-    /// placeholder's lifetime. `Some` stamps the winner's own block height
-    /// — the projection of upstream's `observed_spent_outpoints` — and the
-    /// placeholder is collectible once `min(chainlock_height,
-    /// synced_height)` reaches it, upstream's
-    /// `prune_finalized_observed_spends` boundary counting applied
-    /// chainlocks only. `None` (IS-locked winner, unmined) leaves the
-    /// placeholder UNSTAMPED and never collectible: under DIP-10 the lock
-    /// alone settles the input — upstream retains it in the account's
-    /// `spent_outpoints`, a hold with no height that no record survives to
-    /// rebuild — and an IS-locked winner has no mining deadline, so no
-    /// watermark can ever prove the funding output delivered-or-never. An
-    /// unstamped placeholder resolves only through proof: funding
-    /// materialisation, a later block-context sweep's re-stamp, or a
-    /// release.
-    ///
-    /// `serde(default)`: a journaled payload written before this field
-    /// existed reads back as `None` — the conservative reading (no new
-    /// placeholder, existing stamps kept).
+    /// This is the winner's finality context, straight from the event: the winner need not be
+    /// wallet-relevant, so no persister can look its height up in its own records. A
+    /// held-but-unfunded input is mirrored as a durable placeholder in EITHER case; this field
+    /// decides the placeholder's lifetime. `Some` stamps the winner's own block height — the
+    /// projection of upstream's `observed_spent_outpoints` — and the placeholder is collectible
+    /// once `min(chainlock_height, synced_height)` reaches it, upstream's
+    /// `prune_finalized_observed_spends` boundary counting applied chainlocks only. `None`
+    /// (IS-locked winner, unmined) leaves the placeholder UNSTAMPED and never collectible: under
+    /// DIP-10 the lock alone settles the input — upstream retains it in the account's
+    /// `spent_outpoints`, a hold with no height that no record survives to rebuild — and an
+    /// IS-locked winner has no mining deadline, so no watermark can ever prove the funding output
+    /// delivered-or-never. An unstamped placeholder resolves only through proof: funding
+    /// materialisation, a later block-context sweep's re-stamp, or a release.
     #[cfg_attr(feature = "serde", serde(default))]
     pub winner_mined_height: Option<u32>,
     /// Of the inputs those removed transactions claimed, the ones that came
-    /// free — no surviving transaction spends them too. Everything else they
-    /// claimed was taken by `superseded_by` and stays spent.
+    /// free — no surviving transaction spends them too.
     pub released_outpoints: Vec<OutPoint>,
 }
 
 /// Highest-used derivation index per pool slot for one account, as
 /// carried by [`CoreChangeSet::account_highest_used`].
 ///
-/// Accounts expose at most two persisted highest-used watermarks
-/// (external / internal). Standard accounts map their External /
-/// Internal pools onto the matching slot; single-pool accounts
-/// (provider keys, identity funding) surface their sole pool in
-/// `external`. `None` means the pool has never had a used address (or
-/// the account has no such pool) — distinct from `Some(0)`, which
+/// Accounts expose at most two persisted highest-used watermarks (external / internal). Standard
+/// accounts map their External / Internal pools onto the matching slot; single-pool accounts
+/// (provider keys, identity funding) surface their sole pool in `external`. `None` means the pool
+/// has never had a used address (or the account has no such pool) — distinct from `Some(0)`, which
 /// means index #0 is used.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HighestUsedIndexes {
@@ -456,57 +250,6 @@ impl HighestUsedIndexes {
     }
 }
 
-/// Fold same-txid [`TransactionRecord`]s into ONE wallet-level record
-/// at the batch seam.
-///
-/// Upstream `check_core_transaction` emits one record PER MATCHED ACCOUNT
-/// for a single transaction, each carrying only its account's slice
-/// (`net_amount` is documented "Net amount for this account"). The
-/// persisted `transactions` row is keyed by txid alone, so without this
-/// fold whichever record drained last defined the row — a multi-account
-/// sweep persisted one slice as the whole wallet's net (S22 field case:
-/// −0.005 stored for a −2.61920199 spend).
-///
-/// The fold, per txid group of 2+ records:
-/// - `input_details` / `output_details` — the union (deduped by input
-///   index / output index): the slices are disjoint per account, and the
-///   union is exactly the wallet-relevant view downstream consumers
-///   (`derive_new_utxos`, usage sweeps) expect of a single record.
-/// - `fee` — the first `Some` (only the funding account's record carries
-///   one, and disjoint accounts cannot disagree); left `None` when no
-///   record knew it.
-/// - `net_amount` / `direction` — see the wallet-level pass below.
-/// - `context` — the most advanced in the group (`Mempool` <
-///   `InstantSend` < `InBlock` < `InChainLockedBlock`), so a group mixing
-///   a stale mempool observation with a confirmed one keeps the
-///   confirmation.
-/// - identity fields (`transaction`, `txid`, `transaction_type`,
-///   `label`, `account_type`) — from the FUNDING record (the one with
-///   input details) so the row's account attribution names the spender,
-///   else the first record.
-///
-/// Then EVERY record — folded or single — gets its wallet-level
-/// `net_amount` and `direction` from its details via
-/// [`apply_wallet_accounting`], the rule the SQLite repair also applies,
-/// so a row never changes accounting when storage repairs it:
-/// - `net_amount` is `Σ owned outputs − Σ owned inputs`. Over
-///   detail-bearing slices that equals the sum of their nets, but a
-///   keys-account marker's `+credit` (Platform credits, not Core funds)
-///   stays out: an asset lock nets `−(credit + fee)`, not `−fee`.
-/// - `direction` is [`wallet_direction`](super::wallet_direction): account-local slices that said
-///   `Outgoing`/`Incoming` for a cross-account move become `Internal`, and
-///   an asset lock with no change is `Internal` like one with change.
-///   Deriving direction from the net's sign instead would erase
-///   `Internal` and `CoinJoin`.
-/// - A group or record with no details at all (keys markers only) keeps
-///   upstream's net and direction.
-///
-/// Order-preserving for untouched records; a fold lands at the group's
-/// FIRST position (`group[0]`) regardless of which record supplied the
-/// funding metadata, so unrelated records between two slices never move
-/// ahead of the folded transaction. Contact-watch-only records never
-/// reach here (filtered at projection — see
-/// `core_bridge::is_contact_watch_only`).
 pub(crate) fn fold_same_txid_records(records: &mut Vec<TransactionRecord>) {
     fold_groups(records);
     for record in records.iter_mut() {
@@ -514,8 +257,6 @@ pub(crate) fn fold_same_txid_records(records: &mut Vec<TransactionRecord>) {
     }
 }
 
-/// The per-txid merge of [`fold_same_txid_records`], before the
-/// wallet-level accounting pass.
 fn fold_groups(records: &mut Vec<TransactionRecord>) {
     use key_wallet::managed_account::transaction_record::OutputRole;
 
@@ -533,7 +274,6 @@ fn fold_groups(records: &mut Vec<TransactionRecord>) {
     let mut drop_idx: BTreeSet<usize> = BTreeSet::new();
     let mut folded: BTreeMap<usize, TransactionRecord> = BTreeMap::new();
     for group in by_txid.values().filter(|g| g.len() >= 2) {
-        // Base: the funding record (has input details), else the first.
         let base_pos = group
             .iter()
             .copied()
@@ -560,23 +300,6 @@ fn fold_groups(records: &mut Vec<TransactionRecord>) {
                     if seen_outputs.insert(d.index) {
                         merged.output_details.push(d.clone());
                     } else if matches!(d.role, OutputRole::Received | OutputRole::Change) {
-                        // Index collision across account slices: the slices
-                        // are only detail-disjoint for details the accounts
-                        // AGREE on. An output owned by account B appears in
-                        // funding account A's slice too — as `Sent`, because
-                        // A's account-local view cannot attribute B's
-                        // address. Keeping the base's entry on collision let
-                        // that `Sent` win, and every consumer deriving UTXOs
-                        // from the folded record (record_new_utxos_ffi,
-                        // derive_new_utxos filter on Received|Change) then
-                        // silently dropped the owned output — the store lost
-                        // the wallet's own change while the folded net_amount
-                        // stayed correct (2026-08-19 device run: records
-                        // landed corrected, TXOs never arrived, the reconcile
-                        // tripwire healed 4). Ownership is account-scoped
-                        // knowledge: exactly one slice can carry
-                        // Received/Change for an index, so on collision the
-                        // owned role wins unconditionally.
                         if let Some(existing) = merged
                             .output_details
                             .iter_mut()
@@ -590,24 +313,13 @@ fn fold_groups(records: &mut Vec<TransactionRecord>) {
                 }
                 drop_idx.insert(i);
             }
-            // Context: keep the most advanced observation in the group.
-            // The funding slice is not necessarily the newest one — a
-            // group can pair a stale `Mempool` sighting with the
-            // confirmed snapshot of the same transaction.
             if context_rank(&r.context) > context_rank(&merged.context) {
                 merged.context = r.context.clone();
             }
         }
-        // The base record's own index was skipped by the `i != base_pos`
-        // guard above; drop every group member except the fold's output
-        // position (the group's FIRST slot, which the reassembly below
-        // fills with the merged record).
         drop_idx.insert(base_pos);
         let first_pos = group[0];
         drop_idx.remove(&first_pos);
-        // The slice sum stands only for a detail-less group (keys
-        // markers alone); `apply_wallet_accounting` recomputes net and
-        // direction from the merged details otherwise.
         merged.net_amount = net;
         folded.insert(first_pos, merged);
     }
@@ -622,16 +334,10 @@ fn fold_groups(records: &mut Vec<TransactionRecord>) {
     }
 }
 
-/// Replace-or-append fold shared by the record vecs in
-/// [`CoreChangeSet`]'s merge: each incoming record either SUPERSEDES the
-/// existing record with the same key (in place, keeping the earlier
-/// record's position so unrelated records never reorder) or appends.
-/// `other` is by the `Merge` contract the later changeset, so incoming
-/// records are the newer observations.
-///
-/// One linear pass over each side per merge — the adapter's drain calls
-/// merge once per buffered event, so this deliberately avoids the
-/// full-vec re-fold a `fold_same_txid_records` call here would cost.
+/// Replace-or-append fold shared by the record vecs in [`CoreChangeSet`]'s merge: each incoming
+/// record either SUPERSEDES the existing record with the same key (in place, keeping the earlier
+/// record's position so unrelated records never reorder) or appends. `other` is by the `Merge`
+/// contract the later changeset, so incoming records are the newer observations.
 fn coalesce_newest_wins<K: std::hash::Hash + Eq>(
     existing: &mut Vec<TransactionRecord>,
     incoming: Vec<TransactionRecord>,
@@ -663,13 +369,11 @@ fn coalesce_newest_wins<K: std::hash::Hash + Eq>(
     }
 }
 
-/// Keep one record per `(txid, account_type)` before folding account
-/// contributions. The record with the higher [`context_rank`] wins
-/// wholesale; on equal rank the later record wins. Records are never
-/// spliced together: a record's amounts, inputs and outputs are only
-/// coherent with the context they were observed under, so mixing a later
-/// body with an earlier, higher-ranked context would fabricate a record
-/// whose finality no single observation ever reported.
+/// Keep one record per `(txid, account_type)` before folding account contributions. The record with
+/// the higher [`context_rank`] wins wholesale; on equal rank the later record wins. Records are
+/// never spliced together: a record's amounts, inputs and outputs are only coherent with the
+/// context they were observed under, so mixing a later body with an earlier, higher-ranked context
+/// would fabricate a record whose finality no single observation ever reported.
 // TODO(unify-record-coalescing): `coalesce_newest_wins` (the `Merge` path)
 // can regress a confirmed record to an older mempool slice; this helper
 // keeps the higher-ranked record. Unify them once `Merge` semantics are
@@ -690,10 +394,9 @@ pub(crate) fn coalesce_account_records(records: &mut Vec<TransactionRecord>) {
     }
 }
 
-/// Rank a [`TransactionContext`](key_wallet::transaction_checking::TransactionContext)
-/// by how far along the confirmation lifecycle the observation is.
-/// Used by [`fold_same_txid_records`] so a fold never regresses a
-/// confirmed context to a stale mempool one.
+/// Rank a [`TransactionContext`](key_wallet::transaction_checking::TransactionContext) by how far
+/// along the confirmation lifecycle the observation is. Used by [`fold_same_txid_records`] so a
+/// fold never regresses a confirmed context to a stale mempool one.
 fn context_rank(context: &key_wallet::transaction_checking::TransactionContext) -> u8 {
     use key_wallet::transaction_checking::TransactionContext;
     match context {
@@ -706,37 +409,13 @@ fn context_rank(context: &key_wallet::transaction_checking::TransactionContext) 
 
 impl Merge for CoreChangeSet {
     fn merge(&mut self, other: Self) {
-        // A record arriving after a sweep that removed the same transaction
-        // reinstates it, and every persister writes records before replaying
-        // sweeps — so without this the sweep would delete a row the wallet
-        // has since brought back. Reachable through IS-lock precedence: an
-        // unconfirmed transaction is swept when an IS-locked conflict lands,
-        // then returns chainlocked and sweeps that conflict in turn.
+        // A later record reinstates a swept transaction. Remove its sweep because backends
+        // replay sweeps after records. Keep the aggregate release set: other losers still need
+        // it, and surviving records protect their inputs.
         //
-        // The release set stays as it is. It is the aggregate for every loser
-        // in the batch, so dropping it when one of them is reinstated would
-        // discard coins freed by the losers that are still going. Entries
-        // belonging to the reinstated transaction are inert on every backend:
-        // each scopes its release to the remaining losers' own inputs, or
-        // withholds any outpoint a surviving record claims — and the
-        // reinstating record is exactly such a claim.
-        // Credit verdicts, part 1: the newer changeset re-projected every
-        // record it carries against a NEWER wallet snapshot, and only records
-        // a verdict for outputs the wallet does not hold — so an older
-        // verdict for an output such a record walked that the newer map
-        // does not mention means "credited since", not "still uncredited".
-        // Drop those before the newer map is folded in below, along with any
-        // outpoint the newer changeset credits outright.
-        //
-        // Keyed on the OUTPUTS the newer records walked, not their txids:
-        // verdicts are produced per account slice, over that slice's
-        // `Received` / `Change` outputs. A transaction paying a CoinJoin
-        // account and a BIP44 change address is two slices; a newer
-        // changeset re-projecting only the BIP44 slice never walked the
-        // CoinJoin output and cannot restate its verdict, so a txid-keyed
-        // guard would erase it and the persister would materialise the very
-        // row the verdict exists to prevent. Computed here, before
-        // `other.records` is consumed.
+        // Invalidate old credit verdicts for outputs explicitly credited or re-projected by
+        // newer records before consuming them. Match outpoints, not txids: re-projecting just
+        // the BIP44 change slice must not erase a CoinJoin slice's uncredited verdict.
         if !self.utxo_credit_verdicts.is_empty() {
             use key_wallet::managed_account::transaction_record::OutputRole;
             let reprojected: std::collections::HashSet<OutPoint> = other
@@ -771,39 +450,16 @@ impl Merge for CoreChangeSet {
             self.sweeps.retain(|batch| !batch.txids.is_empty());
         }
 
-        // Records: coalesce by txid, NEWEST-WINS.
-        //
-        // The event bridge already folded each event's per-account
-        // slices into one wallet-level record per txid (see
-        // `fold_same_txid_records` and the `TransactionDetected`
-        // rebuild in `core_bridge::build_core_changeset`), so two
-        // same-txid records meeting here are the same transaction at
-        // two OBSERVATIONS — e.g. a `TransactionDetected` mempool
-        // snapshot and its `BlockProcessed.updated` confirmation.
-        // Summing those doubled the persisted net (−100 detected +
-        // −100 confirmed = −200) and could keep the stale mempool
-        // context; the later snapshot simply supersedes the earlier
-        // one, at the earlier record's position so unrelated records
-        // never reorder around it.
         coalesce_newest_wins(&mut self.records, other.records, |r| r.txid);
-        // Account slices: same discipline, keyed by (txid, account) —
-        // a slice supersedes the previous observation of the SAME
-        // account's slice, while slices of sibling accounts coexist.
         coalesce_newest_wins(&mut self.account_records, other.account_records, |r| {
             (r.txid, r.account_type)
         });
         self.spent_utxos.extend(other.spent_utxos);
         self.new_utxos.extend(other.new_utxos);
 
-        // IS-lock map: last-write-wins per txid. A second IS-lock for
-        // the same txid (e.g. a follow-up event re-confirming the lock)
-        // overwrites — the lock object itself is canonical.
         self.instant_locks_for_non_final_records
             .extend(other.instant_locks_for_non_final_records);
 
-        // Height watermarks: monotonic-max. A later changeset can only
-        // advance the watermark, never roll it back. `None` means
-        // "no update in this batch".
         if let Some(h) = other.last_processed_height {
             self.last_processed_height = Some(
                 self.last_processed_height
@@ -812,7 +468,6 @@ impl Merge for CoreChangeSet {
         }
         if let Some(h) = other.synced_height {
             if other.synced_height_is_rewind {
-                // A rewind replaces whatever it is merged behind.
                 self.synced_height = Some(h);
                 self.synced_height_is_rewind = true;
             } else {
@@ -828,20 +483,6 @@ impl Merge for CoreChangeSet {
             }
         }
 
-        // Derived-address dedup. Within a single `WalletEvent` the
-        // upstream `project_derived_addresses` already deduped on
-        // `(account_type, pool_type, derivation_index)`, but a flush
-        // can fold multiple events together (TransactionDetected +
-        // BlockProcessed for the same wallet over a sync round), and
-        // a tx in one event can push the same boundary as a tx in
-        // another. Build a fast-lookup set from current entries, then
-        // append only entries we haven't seen yet — preserves arrival
-        // order so the persister's writes line up with the same
-        // derivation order the wallet's pool sees.
-        // Chain-lock watermark: monotonic-max by `block_height`. A
-        // later changeset's chain lock at a higher (or equal) height
-        // wins; anything lower is ignored. `None` means "no update
-        // in this batch", same convention as `synced_height`.
         if let Some(other_cl) = other.last_applied_chain_lock {
             let take = self
                 .last_applied_chain_lock
@@ -870,10 +511,6 @@ impl Merge for CoreChangeSet {
             }
         }
 
-        // Marked-used dedup: same `(account_type, pool_type, index)`
-        // key as the derived-address dedup above. Re-emitting a used
-        // flip is idempotent at the persister, so first-seen-wins is
-        // purely a payload-size optimization.
         if !other.addresses_marked_used.is_empty() {
             let mut seen: std::collections::HashSet<(
                 key_wallet::account::AccountType,
@@ -892,8 +529,6 @@ impl Merge for CoreChangeSet {
             }
         }
 
-        // Highest-used watermarks: monotonic-max per account per pool
-        // slot, same forward-only discipline as the height watermarks.
         for (account_type, indexes) in other.account_highest_used {
             self.account_highest_used
                 .entry(account_type)
@@ -901,18 +536,10 @@ impl Merge for CoreChangeSet {
                 .merge_max(indexes);
         }
 
-        // Sweeps: appended, never folded. Order is the whole point — a later
-        // batch's decision to keep a coin spent has to survive an earlier
-        // batch's decision to free it, and only replaying them in sequence
-        // preserves that.
         self.sweeps.extend(other.sweeps);
 
-        // Credit verdicts, part 2: newest wins per outpoint; the stale
-        // entries of records the newer changeset re-projected were dropped
-        // at the top of this merge.
         self.utxo_credit_verdicts.extend(other.utxo_credit_verdicts);
 
-        // Outpoint locks: newest wins per outpoint.
         self.outpoint_locks.extend(other.outpoint_locks);
     }
 
@@ -934,26 +561,8 @@ impl Merge for CoreChangeSet {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Identities
-// ---------------------------------------------------------------------------
-
 /// A scalar-only snapshot of a managed identity's state, keyed into
 /// [`IdentityChangeSet`] by identity ID.
-///
-/// Carries the per-identity scalars (id / balance / revision + wallet
-/// metadata) but NOT the DPP `public_keys` map or the private
-/// `KeyStorage`. Keys live in the sibling [`IdentityKeysChangeSet`]
-/// keyed by `(identity_id, key_id)` so that a simple scalar mutation
-/// (e.g. a balance refresh) serializes only the scalar fields without
-/// re-serializing every public-key byte and private-key data blob.
-///
-/// Mirrors every persistable scalar field of
-/// [`ManagedIdentity`](crate::wallet::identity::ManagedIdentity) except
-/// contact state (which lives in [`ContactChangeSet`]) and identity
-/// keys (which live in [`IdentityKeysChangeSet`]) — mutation methods
-/// call [`IdentityEntry::from_managed`] to produce a fresh scalar
-/// snapshot so the merge can resolve the latest state by last-write-wins.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct IdentityEntry {
@@ -964,12 +573,7 @@ pub struct IdentityEntry {
     /// On-chain identity revision; used as the monotonic gate for
     /// `balance`/`revision` replacement in merge + apply.
     pub revision: Revision,
-    /// HD identity index used during registration. `Some(idx)` for
-    /// wallet-owned identities (matches the bucket key in
-    /// `IdentityManager.wallet_identities[wallet_id][idx]`); `None` for
-    /// out-of-wallet (observed) identities, which have no derivation
-    /// context. Mirrors the shape of
-    /// [`ManagedIdentity::identity_index`](crate::wallet::identity::ManagedIdentity).
+    /// HD identity index used during registration.
     pub identity_index: Option<u32>,
     /// Last block time when balance was updated.
     pub last_updated_balance_block_time: Option<BlockTime>,
@@ -979,8 +583,6 @@ pub struct IdentityEntry {
     pub dpns_names: Vec<DpnsNameInfo>,
     /// DPNS labels this identity is currently contending for —
     /// mirrored from `ManagedIdentity.contested_dpns_names`.
-    /// Contest metadata (contenders, votes, end time) isn't cached
-    /// here; the UI queries it on demand against Platform.
     pub contested_dpns_names: Vec<String>,
     /// Identity lifecycle status on Platform.
     pub status: IdentityStatus,
@@ -991,31 +593,16 @@ pub struct IdentityEntry {
     /// message). `None` until the profile has been fetched or set.
     pub dashpay_profile: Option<DashPayProfile>,
     /// DashPay payment history keyed by transaction id (hex string).
-    /// Mutations that don't touch payments still carry the current
-    /// map via `from_managed`, so merge can use plain extend semantics
-    /// without losing history.
     pub dashpay_payments: BTreeMap<String, PaymentEntry>,
-    /// Cached contact profiles keyed by the contact's identity id. Like
-    /// `dashpay_payments`, every snapshot carries the full map via
-    /// `from_managed`, so merge uses last-write-wins per contact id.
+    /// Cached contact profiles keyed by the contact's identity id.
     pub contact_profiles: BTreeMap<Identifier, ContactProfileEntry>,
     /// Senders this identity has chosen to **ignore** (per-sender mute, =
-    /// block, reversible — local-only). Every snapshot carries the full set
-    /// via `from_managed`, so merge takes the **union** (a member appearing
-    /// in either side stays ignored; un-ignore is carried by an explicit
-    /// removal on [`ContactChangeSet::unignored`], not by a shrinking
-    /// snapshot here — same insert-XOR-tombstone discipline the contact
-    /// request fields use).
+    /// block, reversible — local-only).
     pub ignored_senders: BTreeSet<Identifier>,
 }
 
 impl IdentityEntry {
     /// Capture a scalar-only snapshot of a [`ManagedIdentity`] as an entry.
-    ///
-    /// Only the scalars copied by this method are carried; per-identity
-    /// public keys and private-key storage are captured separately via
-    /// [`ManagedIdentity::keys_snapshot_changeset`](crate::wallet::identity::ManagedIdentity)
-    /// into an [`IdentityKeysChangeSet`].
     pub fn from_managed(managed: &ManagedIdentity) -> Self {
         let (balance, last_updated_balance_block_time) = managed.balance_snapshot_for_persistence();
         Self {
@@ -1039,19 +626,17 @@ impl IdentityEntry {
 
 /// The wallet slot `(identity_index, key_index)` of an identity key.
 ///
-/// Paired with `wallet_id` on [`IdentityKeyEntry`] and the key's own type and
-/// data, this is what a client needs to derive a candidate private key from
-/// the wallet's mnemonic and check it against the key. It is a slot to check,
-/// not a promise of recovery: only a candidate the check accepts is the key's
-/// private key (an identity update can stamp the slot on an ECDSA key the
-/// wallet did not derive, which the check then refuses). The slot does not
-/// name the derivation: the key type does (DIP-9's ECDSA identity path for an
-/// ECDSA key, the hardened tree for a post-quantum one), so a client derives
-/// by the key's type through the typed, checked derive
+/// Paired with `wallet_id` on [`IdentityKeyEntry`] and the key's own type and data, this is what a
+/// client needs to derive a candidate private key from the wallet's mnemonic and check it against
+/// the key. It is a slot to check, not a promise of recovery: only a candidate the check accepts is
+/// the key's private key (an identity update can stamp the slot on an ECDSA key the wallet did not
+/// derive, which the check then refuses). The slot does not name the derivation: the key type does
+/// (DIP-9's ECDSA identity path for an ECDSA key, the hardened tree for a post-quantum one), so a
+/// client derives by the key's type through the typed, checked derive
 /// (`derive_identity_key_from_seed_for_key`, over FFI
-/// `dash_sdk_derive_identity_key_of_type_at_slot_with_resolver`) with the
-/// key's data as the expected data, never on the ECDSA path whatever the
-/// type. platform-wallet itself never carries or persists the key bytes.
+/// `dash_sdk_derive_identity_key_of_type_at_slot_with_resolver`) with the key's data as the
+/// expected data, never on the ECDSA path whatever the type. platform-wallet itself never carries
+/// or persists the key bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct IdentityKeyDerivationIndices {
@@ -1061,22 +646,19 @@ pub struct IdentityKeyDerivationIndices {
     pub key_index: u32,
 }
 
-/// A derivation breadcrumb as the raw `(wallet_id, identity_index,
-/// key_index)` triple passed to `ManagedIdentity::add_key` / `add_keys`.
-/// `Some` lets the client re-derive the private key from the wallet seed.
-/// `None` gives no coordinates: a key the persister does not hold yet is
+/// A derivation breadcrumb as the raw `(wallet_id, identity_index, key_index)` triple passed to
+/// `ManagedIdentity::add_key` / `add_keys`. `Some` lets the client re-derive the private key from
+/// the wallet seed. `None` gives no coordinates: a key the persister does not hold yet is
 /// watch-only, and one it holds keeps its breadcrumb (see
 /// [`IdentityKeyEntry::derivation_indices`]).
 pub type KeyDerivationBreadcrumb = ([u8; 32], u32, u32);
 
-/// One public key paired with its derivation breadcrumb — the unit
-/// `ManagedIdentity::add_keys` consumes and `discovery::breadcrumb_decisions`
-/// produces.
+/// One public key paired with its derivation breadcrumb — the unit `ManagedIdentity::add_keys`
+/// consumes and `discovery::breadcrumb_decisions` produces.
 ///
-/// Discovery and loading derive a candidate private key of each key's type,
-/// validate it against the on-chain key, and emit a breadcrumb (the slot)
-/// only when it matches. The candidate itself is never carried out: the
-/// client derives the key on demand from the Keychain seed at the
+/// Discovery and loading derive a candidate private key of each key's type, validate it against the
+/// on-chain key, and emit a breadcrumb (the slot) only when it matches. The candidate itself is
+/// never carried out: the client derives the key on demand from the Keychain seed at the
 /// breadcrumb. A `None` `breadcrumb` gives no coordinates (see
 /// [`IdentityKeyEntry::derivation_indices`]).
 pub struct KeyWithBreadcrumb {
@@ -1087,16 +669,6 @@ pub struct KeyWithBreadcrumb {
 }
 
 /// A single identity-key entry in an [`IdentityKeysChangeSet`].
-///
-/// Carries the DPP public-key record and a breadcrumb pointing at the wallet
-/// slot that produced it. No private material crosses here: the client
-/// derives the key on demand from the Keychain seed at the breadcrumb, by the
-/// key's type (see [`IdentityKeyDerivationIndices`]): DIP-9's ECDSA path
-/// `m/9'/coin'/5'/0'/0'/identity_index'/key_index'` for an ECDSA key, the
-/// hardened tree's `m/9'/coin'/5'/0'/key_type'/identity_index'/key_index'`
-/// for a post-quantum one. When `derivation_indices` is `None`, the entry
-/// supplies no new coordinates; an update preserves any breadcrumb the
-/// persister already holds (see the field).
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct IdentityKeyEntry {
@@ -1106,48 +678,24 @@ pub struct IdentityKeyEntry {
     pub key_id: KeyID,
     /// The DPP public-key record.
     pub public_key: IdentityPublicKey,
-    /// 20-byte RIPEMD160(SHA256) of the compressed public key.
-    /// Precomputed on the Rust side so clients don't need
-    /// RIPEMD-160 implementations of their own.
+    /// 20-byte RIPEMD160(SHA256) of the compressed public key. Precomputed on the Rust side so
+    /// clients don't need RIPEMD-160 implementations of their own.
     pub public_key_hash: [u8; 20],
-    /// The wallet whose mnemonic derives this key. It travels with
-    /// [`Self::derivation_indices`]: `None` alongside them gives no wallet
-    /// either, and an update to a held row keeps the `wallet_id` the row
-    /// already holds, as it keeps the breadcrumb.
+    /// The wallet whose mnemonic derives this key.
     pub wallet_id: Option<[u8; 32]>,
     /// `(identity_index, key_index)` slot the client needs to re-derive the
     /// private key, by the key's type, with the key's data as the expected
     /// data of the typed derive (see [`IdentityKeyDerivationIndices`]).
     ///
-    /// An ECDSA key gets its slot from the flow that added it (registration,
-    /// an identity update) by its type alone, as before post-quantum keys; a
-    /// post-quantum key gets one only where Rust derived the key of its type
-    /// at the slot and found it is the key (discovery, loading). A client
-    /// must still check what it derives against the key's data: the ECDSA
-    /// slots a flow stamps are not checked against the key's bytes.
-    ///
-    /// `None` gives no coordinates: for a row the persister does not hold
-    /// yet it means "view-only, no private key recoverable", but for an
-    /// update to a held row it means "no new coordinates", and the
-    /// persister keeps the breadcrumb (and its `wallet_id`) the row already
-    /// holds. A refresh emits such entries for keys a wallet derived, so a
-    /// persister that replaced the held breadcrumb with `None` would lose
-    /// the key's signing recovery. The SQLite writer, the Swift and the
-    /// Kotlin persisters all keep it. A changeset merge
-    /// ([`IdentityKeysChangeSet`]) keeps an earlier entry's breadcrumb only
-    /// for the same key (same public key hash, type and data) in the same
-    /// wallet scope (the later entry names the same wallet or none): a row
-    /// id whose key was replaced does not carry the old key's coordinates.
+    /// An ECDSA key gets its slot from the flow that added it (registration, an identity update) by
+    /// its type alone, as before post-quantum keys; a post-quantum key gets one only where Rust
+    /// derived the key of its type at the slot and found it is the key (discovery, loading). A
+    /// client must still check what it derives against the key's data: the ECDSA slots a flow
+    /// stamps are not checked against the key's bytes.
     pub derivation_indices: Option<IdentityKeyDerivationIndices>,
 }
 
 /// Changes to per-identity key storage.
-///
-/// Keyed by `(identity_id, key_id)`. Entries in `upserts` are
-/// applied before entries in `removed`, matching the other changeset
-/// conventions in this file. Emitters should produce only one of
-/// `{upsert, remove}` per key per mutation — the merge does not resolve
-/// insert-vs-tombstone for the same key.
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct IdentityKeysChangeSet {
@@ -1199,13 +747,11 @@ impl Merge for IdentityKeysChangeSet {
 ///
 /// # Merge ordering hazard
 ///
-/// `IdentityChangeSet::merge` does NOT resolve `identities` vs
-/// `removed` for the same key — both fields are extended
-/// independently. Apply runs inserts before removes, so a merged
-/// changeset that contains both an insert and a tombstone for the
-/// same identity will end up "removed". Same hazard as
-/// [`ContactChangeSet`]; same mitigation: every current emitter
-/// produces only one of {insert, tombstone} per key per mutation.
+/// `IdentityChangeSet::merge` does NOT resolve `identities` vs `removed` for the same key — both
+/// fields are extended independently. Apply runs inserts before removes, so a merged changeset that
+/// contains both an insert and a tombstone for the same identity will end up "removed". Same hazard
+/// as [`ContactChangeSet`]; same mitigation: every current emitter produces only one of {insert,
+/// tombstone} per key per mutation.
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct IdentityChangeSet {
@@ -1217,18 +763,10 @@ pub struct IdentityChangeSet {
 
 impl Merge for IdentityChangeSet {
     fn merge(&mut self, other: Self) {
-        // IdentityEntry is a scalar-only snapshot via
-        // `IdentityEntry::from_managed`; public keys / private keys
-        // live in the sibling `IdentityKeysChangeSet`. "Later wins"
-        // for scalar fields, revision-gated for balance/revision.
         for (id, entry) in other.identities {
             self.identities
                 .entry(id)
                 .and_modify(|existing| {
-                    // Revision is the monotonic gate for replacing
-                    // balance + revision. Balance rides the same gate
-                    // because identity state transitions bump both
-                    // together.
                     if entry.revision >= existing.revision {
                         existing.balance = entry.balance;
                         existing.revision = entry.revision;
@@ -1237,40 +775,15 @@ impl Merge for IdentityChangeSet {
                     }
                     existing.last_synced_keys_block_time = entry.last_synced_keys_block_time;
                     existing.status = entry.status;
-                    // `wallet_id` is immutable per identity (SHA256 of
-                    // root public key + chain code), so LWW and FWW are
-                    // equivalent. We use LWW for consistency with the
-                    // other scalars in this block.
                     existing.wallet_id = entry.wallet_id;
-                    // DashPay profile: last-write-wins. Same policy as
-                    // every other Option<T> scalar in this block —
-                    // every mutation snapshot copies the current
-                    // profile via `from_managed`, so LWW converges
-                    // correctly within a single wallet.
                     existing.dashpay_profile = entry.dashpay_profile.clone();
-                    // DPNS names: last-write-wins wholesale, same policy
-                    // as `contested_dpns_names` below. Every emitter
-                    // snapshots the complete current list via
-                    // `from_managed`, and a sold/transferred name must be
-                    // able to LEAVE the list — the previous append-only-
-                    // by-label merge made departure impossible.
                     existing.dpns_names = entry.dpns_names.clone();
-                    // The contested-name sync emits the complete canonical
-                    // snapshot. Last-write-wins is therefore required so
-                    // resolved contests disappear, including when the latest
-                    // snapshot is empty.
                     existing.contested_dpns_names = entry.contested_dpns_names.clone();
-                    // Merge DashPay payments (last-write-wins per tx_id).
-                    // Every mutation snapshot copies the full map via
-                    // `from_managed`, so extend converges within a
-                    // single wallet.
                     for (tx_id, payment) in &entry.dashpay_payments {
                         existing
                             .dashpay_payments
                             .insert(tx_id.clone(), payment.clone());
                     }
-                    // Merge contact profiles (last-write-wins per contact id),
-                    // same policy as `dashpay_payments`.
                     for (contact_id, profile) in &entry.contact_profiles {
                         existing
                             .contact_profiles
@@ -1295,10 +808,6 @@ impl Merge for IdentityChangeSet {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Contacts
-// ---------------------------------------------------------------------------
-
 /// A single contact request entry in the changeset.
 ///
 /// Modelled after [`crate::wallet::identity::ContactRequest`].
@@ -1320,9 +829,8 @@ pub struct SentContactRequestKey {
     pub recipient_id: Identifier,
 }
 
-/// Key for incoming contact requests: the **owner** received a request
-/// FROM the **sender**. Used for `incoming_requests` and
-/// `removed_incoming`.
+/// Key for incoming contact requests: the **owner** received a request FROM the **sender**. Used
+/// for `incoming_requests` and `removed_incoming`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ReceivedContactRequestKey {
@@ -1334,45 +842,37 @@ pub struct ReceivedContactRequestKey {
 
 /// Changes to the DashPay contact store.
 ///
-/// All maps and sets key by `(owner_identity_id, contact_identity_id)` —
-/// the first element is always the identity owned by this wallet. This
-/// matches `ManagedIdentity`'s per-identity `sent_contact_requests` /
-/// `incoming_contact_requests` / `established_contacts` layout and the
-/// evo-tool DB shape, so `apply_changeset` can route each entry to the
-/// correct `ManagedIdentity` without disambiguation logic.
+/// All maps and sets key by `(owner_identity_id, contact_identity_id)` — the first element is
+/// always the identity owned by this wallet. This matches `ManagedIdentity`'s per-identity
+/// `sent_contact_requests` / `incoming_contact_requests` / `established_contacts` layout and the
+/// evo-tool DB shape, so `apply_changeset` can route each entry to the correct `ManagedIdentity`
+/// without disambiguation logic.
 ///
 /// # Auto-establishment contract
 ///
-/// When a contact is added to `established`, the `apply` path MUST drop
-/// any matching entries in `sent_contact_requests` and
-/// `incoming_contact_requests` for the same `(owner, contact)` pair —
-/// establishment implies the pending requests on both sides are
-/// consumed. Mutation methods rely on this contract and do NOT also
-/// emit `removed_sent` / `removed_incoming` tombstones for the
-/// auto-establishment case; those sets are reserved for explicit
-/// removals (e.g. `remove_sent_contact_request`).
+/// When a contact is added to `established`, the `apply` path MUST drop any matching entries in
+/// `sent_contact_requests` and `incoming_contact_requests` for the same `(owner, contact)` pair —
+/// establishment implies the pending requests on both sides are consumed. Mutation methods rely on
+/// this contract and do NOT also emit `removed_sent` / `removed_incoming` tombstones for the
+/// auto-establishment case; those sets are reserved for explicit removals (e.g.
+/// `remove_sent_contact_request`).
 ///
-/// `established` carries the full [`EstablishedContact`] (both
-/// underlying [`ContactRequest`]s) rather than a bare `(owner, contact)`
-/// pair, so `apply_changeset` can reconstruct the contact without
-/// access to any prior runtime state.
+/// `established` carries the full [`EstablishedContact`] (both underlying [`ContactRequest`]s)
+/// rather than a bare `(owner, contact)` pair, so `apply_changeset` can reconstruct the contact
+/// without access to any prior runtime state.
 ///
 /// # Merge reconciliation
 ///
-/// Every apply layer (in-memory, SQLite, FFI projection) runs all
-/// inserts before all removes, so a merged changeset that carried the
-/// same key in both an insert map and its opposing tombstone set would
-/// always resolve to "removed". `ContactChangeSet::merge` therefore
-/// reconciles each insert-vs-tombstone pair last-write-wins per key:
-/// the newer delta's action for a key cancels the older opposing action
-/// (a `sent_requests` insert clears a prior `removed_sent`, an un-ignore
-/// clears a prior ignore, and vice versa), keeping the two sets
-/// disjoint. This covers `sent_requests` vs `removed_sent`,
-/// `incoming_requests` vs `removed_incoming`, `ignored` vs
-/// `unignored`, and `private_shielded_addresses` vs
-/// `removed_private_shielded_addresses`. `established` and
-/// `private_contact_requests_positions` have no opposing tombstone set
-/// and ride plain last-write-wins.
+/// Every apply layer (in-memory, SQLite, FFI projection) runs all inserts before all removes, so a
+/// merged changeset that carried the same key in both an insert map and its opposing tombstone set
+/// would always resolve to "removed". `ContactChangeSet::merge` therefore reconciles each
+/// insert-vs-tombstone pair last-write-wins per key: the newer delta's action for a key cancels the
+/// older opposing action (a `sent_requests` insert clears a prior `removed_sent`, an un-ignore
+/// clears a prior ignore, and vice versa), keeping the two sets disjoint. This covers
+/// `sent_requests` vs `removed_sent`, `incoming_requests` vs `removed_incoming`, `ignored` vs
+/// `unignored`, and `private_shielded_addresses` vs `removed_private_shielded_addresses`.
+/// `established` and `private_contact_requests_positions` have no opposing tombstone set and ride
+/// plain last-write-wins.
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ContactChangeSet {
@@ -1384,43 +884,25 @@ pub struct ContactChangeSet {
     pub incoming_requests: BTreeMap<ReceivedContactRequestKey, ContactRequestEntry>,
     /// Incoming requests explicitly removed (e.g. `remove_incoming_contact_request`).
     pub removed_incoming: BTreeSet<ReceivedContactRequestKey>,
-    /// Newly established contacts keyed by (owner, contact). The full
-    /// [`EstablishedContact`] is carried so the apply path can rebuild
-    /// the relationship without reaching back into prior state. Uses
-    /// [`SentContactRequestKey`] since from the owner's perspective the
-    /// contact is the "recipient" of the relationship.
+    /// Newly established contacts keyed by (owner, contact).
     pub established: BTreeMap<SentContactRequestKey, EstablishedContact>,
     /// Ignored senders (per-sender mute, = block, reversible — local-only),
-    /// keyed by `(owner, sender)`. Suppresses ALL of the sender's incoming
-    /// requests (including rotated, bumped-`accountReference` ones) from the
-    /// main pending list, and the suppression survives a recurring re-sync.
-    /// Reconciled last-write-wins against [`Self::unignored`] on merge.
+    /// keyed by `(owner, sender)`.
     pub ignored: BTreeSet<(Identifier, Identifier)>,
-    /// Senders **un-ignored** in this delta, keyed by `(owner, sender)`. The
-    /// removal tombstone for [`Self::ignored`] — the persister deletes the
-    /// ignored-sender row so the sender's requests resurface on the next
-    /// sweep. Kept as a separate set (rather than a shrinking `ignored`
-    /// snapshot) so the changeset's insert-XOR-tombstone discipline holds.
+    /// Senders **un-ignored** in this delta, keyed by `(owner, sender)`.
     pub unignored: BTreeSet<(Identifier, Identifier)>,
-    /// The position of DashPay's private contact request store each owner
-    /// identity reads from next, keyed by owner, with the fingerprint of the
-    /// scanning keys it holds for: every entry before it was read with those
-    /// keys and what it held for the owner stored. Written only for a backend
-    /// attesting
+    /// The position of DashPay's private contact request store each owner identity reads from next,
+    /// keyed by owner, with the fingerprint of the scanning keys it holds for: every entry before
+    /// it was read with those keys and what it held for the owner stored. Written only for a
+    /// backend attesting
     /// [`PRIVATE_CONTACT_REQUEST_SCAN_STATE`](crate::changeset::PersistenceCapabilities::PRIVATE_CONTACT_REQUEST_SCAN_STATE),
-    /// and only after the stores of what the entries before it held, so a
-    /// restored position never covers a request that did not reach disk. A
-    /// rewind (un-ignoring a sender, or the scanning keys changing) writes
-    /// the lower position. Last write wins.
+    /// and only after the stores of what the entries before it held, so a restored position never
+    /// covers a request that did not reach disk. A rewind (un-ignoring a sender, or the scanning
+    /// keys changing) writes the lower position. Last write wins.
     #[cfg_attr(feature = "serde", serde(default))]
     pub private_contact_requests_positions: BTreeMap<Identifier, PrivateContactRequestsPosition>,
-    /// The Orchard address each contact's tracked private request to the
-    /// owner carries, keyed by `(owner, contact)`: 43 bytes, an 11-byte
-    /// diversifier and a 32-byte transmission key. Written only for a
-    /// backend attesting
-    /// [`PRIVATE_CONTACT_REQUEST_SCAN_STATE`](crate::changeset::PersistenceCapabilities::PRIVATE_CONTACT_REQUEST_SCAN_STATE).
-    /// Reconciled last-write-wins against
-    /// [`Self::removed_private_shielded_addresses`] on merge.
+    /// The Orchard address each contact's tracked private request to the owner carries, keyed by
+    /// `(owner, contact)`: 43 bytes, an 11-byte diversifier and a 32-byte transmission key.
     #[cfg_attr(
         feature = "serde",
         serde(
@@ -1429,9 +911,8 @@ pub struct ContactChangeSet {
         )
     )]
     pub private_shielded_addresses: BTreeMap<(Identifier, Identifier), [u8; 43]>,
-    /// `(owner, contact)` pairs whose tracked private request carries no
-    /// shielded address any more: the removal tombstone for
-    /// [`Self::private_shielded_addresses`].
+    /// `(owner, contact)` pairs whose tracked private request carries no shielded address any more:
+    /// the removal tombstone for [`Self::private_shielded_addresses`].
     #[cfg_attr(feature = "serde", serde(default))]
     pub removed_private_shielded_addresses: BTreeSet<(Identifier, Identifier)>,
 }
@@ -1443,23 +924,19 @@ pub struct ContactChangeSet {
 pub struct PrivateContactRequestsPosition {
     /// The store position read from next.
     pub position: u64,
-    /// SHA-256 over the identity's HD index and each `ECDSA_SECP256K1`
-    /// `ENCRYPTION` or `DECRYPTION` key (id, purpose and data, in key id
-    /// order) the entries before `position` were scanned with
-    /// (`ManagedIdentity::private_scan_key_fingerprint`). A loaded position
-    /// whose fingerprint is not the identity's is read again from 0.
+    /// SHA-256 over the identity's HD index and each `ECDSA_SECP256K1` `ENCRYPTION` or `DECRYPTION`
+    /// key (id, purpose and data, in key id order) the entries before `position` were scanned with
+    /// (`ManagedIdentity::private_scan_key_fingerprint`).
     pub key_fingerprint: [u8; 32],
-    /// Whether a private contact request this identity paid for may still be
-    /// unresolved: written set before such a payment may reach the network,
-    /// and cleared once the identity holds no private request it is paying
-    /// for or has not read back (each read back, definitively rejected, or
-    /// released before it was broadcast). Loaded set, it holds the identity's
-    /// public contact requests, sent or accepted, in every build, until a
-    /// restoration from the shielded store restores the reservations it
-    /// stands for (`PlatformWallet::restore_private_contact_payments`). A
-    /// build without the `shielded` feature never restores them, so it keeps
-    /// the identity held: its private payment may still execute, and a
-    /// public request would publish the pair the private one kept off chain.
+    /// Whether a private contact request this identity paid for may still be unresolved: written
+    /// set before such a payment may reach the network, and cleared once the identity holds no
+    /// private request it is paying for or has not read back (each read back, definitively
+    /// rejected, or released before it was broadcast). Loaded set, it holds the identity's public
+    /// contact requests, sent or accepted, in every build, until a restoration from the shielded
+    /// store restores the reservations it stands for
+    /// (`PlatformWallet::restore_private_contact_payments`). A build without the `shielded` feature
+    /// never restores them, so it keeps the identity held: its private payment may still execute,
+    /// and a public request would publish the pair the private one kept off chain.
     #[cfg_attr(feature = "serde", serde(default))]
     pub private_payments_unresolved: bool,
 }
@@ -1532,15 +1009,8 @@ impl Merge for ContactChangeSet {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Platform Addresses
-// ---------------------------------------------------------------------------
-
 /// One updated platform payment address inside a
-/// [`PlatformAddressChangeSet`]. Carries full routing context —
-/// wallet id + DIP-17 account index + derivation index + P2PKH — so
-/// persisters can apply the entry without guessing which account or
-/// HD slot it belongs to.
+/// [`PlatformAddressChangeSet`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PlatformAddressBalanceEntry {
@@ -1561,62 +1031,41 @@ pub struct PlatformAddressBalanceEntry {
 /// Addresses are never removed: they are derived from the HD seed. A
 /// drained address has balance 0.
 ///
-/// The sync cursor (`sync_height`, `sync_timestamp`,
-/// `last_known_recent_block`) is what lets a restarted wallet catch up
-/// from where it was, without a full scan. It is the wallet's own: every
-/// wallet has its own provider, and its passes move only its cursor. A
-/// persister keeps one cursor per wallet id, with that wallet's balance
-/// rows; one cursor shared by the wallets of a network would let one
-/// wallet's pass move another's past changes it has not fetched.
+/// The sync cursor (`sync_height`, `sync_timestamp`, `last_known_recent_block`) is what lets a
+/// restarted wallet catch up from where it was, without a full scan. It is the wallet's own: every
+/// wallet has its own provider, and its passes move only its cursor. A persister keeps one cursor
+/// per wallet id, with that wallet's balance rows; one cursor shared by the wallets of a network
+/// would let one wallet's pass move another's past changes it has not fetched.
 ///
 /// # What a store does with the cursor
 ///
-/// Each part is an update of its own: a part that is `Some` replaces the
-/// stored one, also when it is lower or zero, and a part that is `None`
-/// leaves it. Only a changeset with all three `None` carries no cursor.
-/// A store does not keep the larger of what it holds and what arrives.
+/// Each part is an update of its own: a part that is `Some` replaces the stored one, also when it
+/// is lower or zero, and a part that is `None` leaves it. Only a changeset with all three `None`
+/// carries no cursor. A store does not keep the larger of what it holds and what arrives.
 ///
-/// Changesets reach a store in the order they were written, each on top
-/// of the rows and the cursor the ones before it left. The wallet writes
-/// them in that order. A host that hands a store an older changeset again
-/// puts an older cursor over a newer one: its lower height only has the
-/// next pass fetch more, but its timestamp replaces a newer zero, and the
-/// scan that zero asked for is not made.
+/// Changesets reach a store in the order they were written, each on top of the rows and the cursor
+/// the ones before it left. The wallet writes them in that order. A host that hands a store an
+/// older changeset again puts an older cursor over a newer one: its lower height only has the next
+/// pass fetch more, but its timestamp replaces a newer zero, and the scan that zero asked for is
+/// not made.
 ///
-/// The wallet's own writes carry the whole cursor, with a height above
-/// zero, or none of it. That is also all the FFI persister can hand a
-/// host: its callback takes three numbers, a missing part as zero, and is
-/// not called when all three are zero.
+/// The wallet's own writes carry the whole cursor, with a height above zero, or none of it. That is
+/// also all the FFI persister can hand a host: its callback takes three numbers, a missing part as
+/// zero, and is not called when all three are zero.
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PlatformAddressChangeSet {
     /// Updated platform addresses produced by the last sync pass.
-    /// A `Vec` rather than a map because the diff already deduplicates
-    /// per `(wallet, account, address)` within one changeset, and
-    /// consumers either apply each entry independently or merge
-    /// append-only.
     pub addresses: Vec<PlatformAddressBalanceEntry>,
     /// `P2pqkh` addresses the wallet derived, and new proven states of
-    /// ones it holds. An entry without funds records the address alone.
-    /// Kept apart from `addresses`, whose entries hold a 20 byte hash and
-    /// an index of the account's BIP32 pool.
+    /// ones it holds.
     #[cfg_attr(feature = "serde", serde(default))]
     pub p2pqkh_addresses: Vec<P2pqkhAddressEntry>,
     /// The height the next sync pass catches up from. `None` means "no
     /// change" of this part.
-    ///
-    /// This and the two fields below are the sync cursor, one fact in
-    /// three parts. A sync pass writes all three or none, each as the SDK
-    /// returned it, zeros included, and a store keeps what it is given
-    /// (see the type's docs). The cursor of a later pass can be lower:
-    /// that only has the next pass fetch more than it needs. A cursor a
-    /// store kept ahead of the balance rows written with it skips the
-    /// changes in between.
     pub sync_height: Option<u64>,
-    /// The block time of the pass's last tree scan or catch-up, in Unix
-    /// seconds, and `Some(0)` when the next pass has to scan the tree
-    /// again: the scan left an address unresolved. `None` means "no
-    /// change".
+    /// The block time of the pass's last tree scan or catch-up, in Unix seconds, and `Some(0)` when
+    /// the next pass has to scan the tree again: the scan left an address unresolved.
     pub sync_timestamp: Option<u64>,
     /// Last block height with recent address changes (compaction marker),
     /// and `Some(0)` when the pass saw none. `None` means "no change".
@@ -1625,18 +1074,8 @@ pub struct PlatformAddressChangeSet {
 
 impl Merge for PlatformAddressChangeSet {
     fn merge(&mut self, other: Self) {
-        // Append-only merge — no dedup, last entry wins at apply
-        // time. Duplicates across changesets are rare (each sync's
-        // diff covers a different point in time); paying the cost of
-        // hashing/sorting to dedup here isn't worthwhile.
         self.addresses.extend(other.addresses);
-        // Append-only too: a later entry of an address is its later state,
-        // and an entry without funds changes none.
         self.p2pqkh_addresses.extend(other.p2pqkh_addresses);
-        // The later cursor stands, part by part: `other` is the later
-        // changeset, and a part it carries replaces this one's, also when
-        // it is lower or zero. `None` means "no update in this
-        // changeset". See `sync_height` for why the larger is not kept.
         if other.sync_height.is_some() {
             self.sync_height = other.sync_height;
         }
@@ -1657,19 +1096,11 @@ impl Merge for PlatformAddressChangeSet {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Asset Locks
-// ---------------------------------------------------------------------------
-
 /// Changes to the asset lock store.
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct AssetLockChangeSet {
     /// Asset lock entries keyed by outpoint (txid + output index).
-    ///
-    /// Each credit output in an asset lock transaction is tracked
-    /// independently because a single transaction can have up to 255
-    /// credit outputs (DIP-0027), each consumable separately.
     pub asset_locks: BTreeMap<OutPoint, AssetLockEntry>,
     /// Asset locks removed (consumed by identity registration / top-up).
     pub removed: BTreeSet<OutPoint>,
@@ -1680,17 +1111,27 @@ pub const SHIELDED_RECIPIENT_SIZE: usize = 43;
 
 /// The raw bytes of an Orchard payment address, as `OrchardAddress::to_raw_bytes`
 /// gives them and every FFI surface carries them (`recipient_raw_43`).
-///
-/// The changeset, the tracked locks and the persistence backends are built
-/// without the `shielded` feature, where `dpp::address_funds::OrchardAddress`
-/// does not exist, so they carry the recipient raw. Only shielded code
-/// converts it back into an address, and the resume check compares bytes.
 pub type ShieldedRecipientRaw = [u8; SHIELDED_RECIPIENT_SIZE];
 
-/// A single asset lock entry in the changeset.
+/// The recipient an asset lock is built to pay, recorded on its tracked row
+/// before the lock is dispatched so a resume pays it rather than whatever the
+/// resuming call names.
 ///
-/// Contains all fields needed to fully reconstruct a
-/// [`TrackedAssetLock`](crate::wallet::asset_lock::tracked::TrackedAssetLock).
+/// Only two funding types record one. A shielded funding (Type 18) records its
+/// Orchard address. An unbound identity top-up (`IdentityTopUpNotBound`)
+/// records its identity: its credit output is the next address of the wallet's
+/// unbound top-up account, so nothing on chain names the identity. A bound
+/// top-up names its identity by the account's registration index and records
+/// nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssetLockRecipient {
+    /// The raw Orchard address a shielded funding pays.
+    Shielded(ShieldedRecipientRaw),
+    /// The identity an identity top-up pays.
+    Identity(Identifier),
+}
+
+/// A single asset lock entry in the changeset.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct AssetLockEntry {
@@ -1722,8 +1163,7 @@ pub struct AssetLockEntry {
     )]
     pub proof: Option<AssetLockProof>,
     /// The Orchard recipient a shielded funding was built to pay (raw 43-byte
-    /// address); `None` for other funding types and for legacy rows. Like
-    /// `operation_id`, immutable once recorded.
+    /// address); `None` for other funding types and for legacy rows.
     #[cfg_attr(
         feature = "serde",
         serde(
@@ -1732,19 +1172,30 @@ pub struct AssetLockEntry {
         )
     )]
     pub shielded_recipient: Option<ShieldedRecipientRaw>,
+    /// The identity an unbound identity top-up (`IdentityTopUpNotBound`) was
+    /// built to pay, or was later assigned to pay; `None` for other funding
+    /// types and for an unbound lock nothing records a recipient for (one
+    /// rebuilt from the chain). Like `operation_id`, immutable once recorded.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub identity_recipient: Option<Identifier>,
+    /// Minimum payout confirmed when building a wallet drain. Absent for legacy and other locks.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub minimum_recipient_credits: Option<u64>,
 }
 
 impl AssetLockEntry {
-    /// Preserve the immutable operation association and shielded recipient
+    /// Preserve the immutable operation association and recorded recipients
     /// when folding or replaying a possibly stale snapshot. Returns false for
     /// a conflicting UUID or recipient: the caller must discard the whole
     /// snapshot so its lifecycle cannot be attached to a different operation
-    /// or redirect a pending shielded funding.
+    /// or redirect a pending funding.
     #[must_use = "a conflicting operation snapshot must not be applied"]
     pub(crate) fn preserve_recovery_metadata(
         &mut self,
         previous_operation_id: Option<[u8; 16]>,
         previous_shielded_recipient: Option<ShieldedRecipientRaw>,
+        previous_identity_recipient: Option<Identifier>,
+        previous_minimum_recipient_credits: Option<u64>,
     ) -> bool {
         if let Some(previous_id) = previous_operation_id {
             if self
@@ -1766,55 +1217,46 @@ impl AssetLockEntry {
             }
             self.shielded_recipient = Some(previous_recipient);
         }
+        if let Some(previous_recipient) = previous_identity_recipient {
+            if self
+                .identity_recipient
+                .is_some_and(|incoming| incoming != previous_recipient)
+            {
+                tracing::warn!(out_point = %self.out_point, "Ignoring asset-lock snapshot with a conflicting identity recipient");
+                return false;
+            }
+            self.identity_recipient = Some(previous_recipient);
+        }
+        // A stale snapshot cannot lower the confirmed payout.
+        self.minimum_recipient_credits = self
+            .minimum_recipient_credits
+            .max(previous_minimum_recipient_credits);
         true
     }
 }
 
 impl Merge for AssetLockChangeSet {
     fn merge(&mut self, other: Self) {
-        // Last write wins, with ONE lifecycle exception: `Consumed` is
-        // the terminal state, so a non-Consumed snapshot never replaces
-        // a Consumed one. Writers race here — the wallet-event
-        // adapter's batched drain can fold (or persist) a stale
-        // reconstruction/enrichment snapshot AFTER the live flow's
-        // synchronous consumption write — and every non-terminal
-        // transition is legitimately bidirectional (a live advance
-        // overwrites `RecoveredFromChain`, a defensive resume
-        // re-enters `Broadcast`), so terminality is the only ordering
-        // the merge can enforce without vetoing real transitions. The
-        // durable stores apply the same rule (sqlite upsert guard,
-        // swift-sdk `persistAssetLocks`), making the store order of
-        // racing snapshots immaterial.
         for (out_point, mut entry) in other.asset_locks {
             if let Some(existing) = self.asset_locks.get_mut(&out_point) {
-                if !entry
-                    .preserve_recovery_metadata(existing.operation_id, existing.shielded_recipient)
-                {
+                if !entry.preserve_recovery_metadata(
+                    existing.operation_id,
+                    existing.shielded_recipient,
+                    existing.identity_recipient,
+                    existing.minimum_recipient_credits,
+                ) {
                     continue;
                 }
                 if existing.status == AssetLockStatus::DrainCompleted
                     || (existing.status.is_consumed() && !entry.status.is_consumed())
                 {
-                    // Terminality guards lifecycle state, never the operation
-                    // association or recipient carried by a delayed snapshot.
                     existing.operation_id = entry.operation_id;
                     existing.shielded_recipient = entry.shielded_recipient;
+                    existing.identity_recipient = entry.identity_recipient;
+                    existing.minimum_recipient_credits = entry.minimum_recipient_credits;
                     continue;
                 }
             }
-            // Every ACCEPTED upsert supersedes an earlier-folded tombstone
-            // for its outpoint, not just a Consumed one. Sweeps are a
-            // removal producer now (`remove_tracked_asset_locks_for_swept`),
-            // and a swept funding transaction can return chainlocked in the
-            // same folded drain — the reinstating record re-inserts the
-            // entry through reconstruction at a non-Consumed status, and
-            // letting the sweep's tombstone ride along would have the store
-            // delete the row it just reinstated (SQLite applies upserts
-            // before removals) while the in-memory wallet keeps it. This is
-            // the asset-lock mirror of `CoreChangeSet::merge`'s
-            // reinstated-txid retraction. For Consumed the same line also
-            // covers the historical rule: the terminal write wins over a
-            // stale removal exactly as it wins over a stale status.
             self.removed.remove(&out_point);
             self.asset_locks.insert(out_point, entry);
         }
@@ -1901,14 +1343,6 @@ pub struct InvitationChangeSet {
 
 impl Merge for InvitationChangeSet {
     fn merge(&mut self, other: Self) {
-        // Last write wins — later status is higher finality. `invitations` and
-        // `removed` merge independently with no per-key reconciliation, and the
-        // sqlite writer applies inserts before deletes, so an outpoint present
-        // in both a merged round's insert and remove sets resolves to "removed"
-        // (same hazard/mitigation as `IdentityChangeSet`: emit at most one
-        // action per key per mutation). The only current emitter,
-        // `create_invitation`, is insert-only, so this is latent until reclaim /
-        // status-sync emitters land.
         self.invitations.extend(other.invitations);
         self.removed.extend(other.removed);
     }
@@ -1918,16 +1352,8 @@ impl Merge for InvitationChangeSet {
     }
 }
 
-// ---------------------------------------------------------------------------
-// DPNS name states (username marketplace)
-// ---------------------------------------------------------------------------
-
 /// Where a tracked DPNS name currently stands relative to the wallet
 /// identity that owned it.
-///
-/// `Sold` / `Transferred` rows are retained (not deleted) so the host can
-/// surface "your name was sold" affordances; hard removal goes through
-/// [`DpnsNameStateChangeSet::removed`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum DpnsNameSaleStatus {
@@ -1940,24 +1366,15 @@ pub enum DpnsNameSaleStatus {
     Transferred { to: Identifier },
 }
 
-/// One tracked DPNS `domain` document belonging to (or recently departed
-/// from) a wallet identity, **with sale state** — the marketplace-facing
-/// superset of the label-only `DpnsNameInfo` list.
-///
-/// Deliberately a separate store rather than new fields on
-/// [`IdentityEntry`]: the identity `entry_blob` is unversioned positional
-/// bincode, so growing `DpnsNameInfo` would break decoding of existing
-/// rows. Keyed by the domain document id, which is stable across ownership
-/// changes.
+/// One tracked DPNS `domain` document belonging to (or recently departed from) a wallet identity,
+/// **with sale state** — the marketplace-facing superset of the label-only `DpnsNameInfo` list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DpnsNameStateEntry {
     /// The DPNS `domain` document id (this record's identity; stable
     /// across transfers and purchases).
     pub document_id: Identifier,
-    /// The wallet identity this row is tracked for. For `Owned` rows this
-    /// equals the document's `$ownerId`; for `Sold`/`Transferred` rows it
-    /// is the previous owner (ours).
+    /// The wallet identity this row is tracked for.
     pub wallet_identity_id: Identifier,
     /// Display label (e.g. "Alice").
     pub label: String,
@@ -1985,9 +1402,7 @@ pub struct DpnsNameStateEntry {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DpnsNameStateChangeSet {
-    /// Name states keyed by domain document id. Last write wins on merge —
-    /// every emitter writes a complete row read from Platform or from a
-    /// confirmed transition, so later rows are strictly fresher.
+    /// Name states keyed by domain document id.
     pub names: BTreeMap<Identifier, DpnsNameStateEntry>,
     /// Document ids removed from tracking entirely.
     pub removed: BTreeSet<Identifier>,
@@ -1995,20 +1410,6 @@ pub struct DpnsNameStateChangeSet {
 
 impl Merge for DpnsNameStateChangeSet {
     fn merge(&mut self, other: Self) {
-        // Last OPERATION wins per document id, not merely last write.
-        //
-        // The sqlite writer applies inserts before deletes, so a key
-        // landing in both sets resolves to "removed" no matter which
-        // operation came first — a stale tombstone would silently
-        // swallow a newer upsert. Each side therefore evicts the key
-        // from the other as it merges, so the operation that arrived
-        // later is the one that survives.
-        //
-        // Deliberately stricter than `InvitationChangeSet`'s
-        // insert-XOR-tombstone convention: a marketplace row can
-        // legitimately come back after removal (a name re-acquired
-        // later), so the ordering hazard is reachable here rather than
-        // latent.
         for document_id in other.names.keys() {
             self.removed.remove(document_id);
         }
@@ -2024,16 +1425,8 @@ impl Merge for DpnsNameStateChangeSet {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Token Balances
-// ---------------------------------------------------------------------------
-
 /// Per-(identity, token) balance changes emitted by
 /// [`crate::manager::identity_sync::IdentitySyncManager::sync_now`].
-///
-/// The watch list itself is not changeset-replicated — it lives
-/// purely in the manager's in-memory cache. Persistence carries only
-/// the post-sync balance updates and tombstones.
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TokenBalanceChangeSet {
@@ -2057,61 +1450,21 @@ impl Merge for TokenBalanceChangeSet {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Wallet registration metadata + per-account spec / address-pool snapshots
-// ---------------------------------------------------------------------------
-
-/// Per-wallet metadata captured at registration. Carries fields not
-/// derivable from the xpub alone: which network the wallet is bound
-/// to, the network-independent group id that ties a seed's per-network
-/// wallets together, and the birth-height best estimate (the SPV tip
-/// at create time; 0 means "scan from genesis / unknown").
-///
-/// The shape sits on [`PlatformWalletChangeSet`] as
-/// `Option<WalletMetadataEntry>` because the round emits at most one
-/// metadata blob per wallet — last-write-wins covers the rare race
-/// where two registrations fire for the same wallet id.
-///
-/// `Network` does not implement `Default`, so this entry intentionally
-/// only enters the changeset via explicit construction at registration
-/// time; the parent `Option<...>` field stays `None` for every other
-/// flush.
+/// Per-wallet metadata captured at registration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct WalletMetadataEntry {
     /// Network the wallet is bound to.
     pub network: Network,
     /// Network-INDEPENDENT 32-byte id shared by every network's wallet
-    /// derived from the same seed. Computed as
-    /// `Wallet::compute_wallet_id_from_root_extended_pub_key(root, None)`
-    /// — `SHA256(root_public_key || root_chain_code)` with no network
-    /// byte folded in. Distinct from the per-network [`Self::network`]-
-    /// scoped `wallet_id` the changeset is keyed on: that id differs per
-    /// network for the same seed, this one is the same across all of
-    /// them, so consumers can group a seed's sibling-network rows by it.
-    /// For watch-only / external-signable wallets (which carry no root
-    /// key) this falls back to the scoped `wallet_id` — a group of one.
+    /// derived from the same seed.
     pub wallet_group_id: [u8; 32],
     /// Best estimate of the chain tip at creation time. `0` means
     /// "scan from genesis / unknown".
     pub birth_height: u32,
 }
 
-/// One entry per registered account. Captures the per-account xpub
-/// + type so a future load path can rebuild the wallet watch-only
-/// via `Account::from_xpub`. Hardened derivation at the account
-/// level means this is the only way to recover without the
-/// mnemonic.
-///
-/// Carried on [`PlatformWalletChangeSet`] as
-/// `Vec<AccountRegistrationEntry>`. `AccountType` is `PartialEq`
-/// but not `Ord`/`Hash`, so a `BTreeMap` keyed by it isn't possible
-/// without a derived index. In practice each account is emitted
-/// exactly once per registration round, and the apply path runs
-/// these through `Account::from_xpub` which is idempotent on
-/// duplicate `(account_type, xpub)` pairs, so the merge policy
-/// is simple `extend` and dedup is the apply-side caller's
-/// responsibility if it ever matters.
+/// One entry per registered account.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct AccountRegistrationEntry {
@@ -2123,14 +1476,6 @@ pub struct AccountRegistrationEntry {
 
 /// Non-secp256k1 extended public key carried by a
 /// [`ProviderKeyAccountEntry`].
-///
-/// The BLS operator-key account and the EdDSA platform-node-key account
-/// each hold an extended public key over their own curve, not a
-/// secp256k1 [`ExtendedPubKey`], so they can't ride the
-/// [`AccountRegistrationEntry`] path. Variants are gated on the
-/// `bls` / `eddsa` features that make the underlying account types
-/// exist upstream; with both off the enum is uninhabited (no provider
-/// key account can be produced).
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ProviderKeyExtendedPubKey {
@@ -2142,23 +1487,15 @@ pub enum ProviderKeyExtendedPubKey {
     EdDSA(key_wallet::derivation_slip10::ExtendedEd25519PubKey),
 }
 
-/// One pre-derived platform-node (Ed25519) public key captured at
-/// registration, in the forms the host displays without needing the
-/// seed again.
+/// One pre-derived platform-node (Ed25519) public key captured at registration, in the forms the
+/// host displays without needing the seed again.
 ///
-/// Ed25519/SLIP-10 is hardened-only — there is no public-key
-/// derivation, so the wallet can never extend its platform-node pool
-/// on demand the way the BLS operator pool does (non-hardened
-/// `ckd_pub` off the account xpub). Pre-generating a fixed batch while
-/// the seed is in hand at registration is therefore the only way to
-/// list these keys later from an external-signable / watch-only
-/// wallet without re-prompting for the mnemonic. Only the public parts
-/// are carried — the private scalar stays resolver-gated per index.
-///
-/// Produced by [`derive_platform_node_public_keys`](crate::wallet::provider_key_at_index::derive_platform_node_public_keys)
-/// and fed straight into the managed platform-node pool at registration
-/// via [`populate_platform_node_pool`](crate::wallet::provider_key_at_index::populate_platform_node_pool),
-/// from which the keys persist as ordinary typed core-address rows.
+/// Ed25519/SLIP-10 is hardened-only — there is no public-key derivation, so the wallet can never
+/// extend its platform-node pool on demand the way the BLS operator pool does (non-hardened
+/// `ckd_pub` off the account xpub). Pre-generating a fixed batch while the seed is in hand at
+/// registration is therefore the only way to list these keys later from an external-signable /
+/// watch-only wallet without re-prompting for the mnemonic. Only the public parts are carried — the
+/// private scalar stays resolver-gated per index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ProviderPlatformNodePubKey {
@@ -2169,24 +1506,19 @@ pub struct ProviderPlatformNodePubKey {
     /// The 20-byte platform node id — `SHA256(ed25519 pubkey)[..20]`
     /// (Tenderdash convention, rust-dashcore #884) of the Ed25519 public
     /// key, exactly what a ProRegTx `platform_node_id` field carries.
-    /// Precomputed on the Rust side so the host renders it without a
-    /// RIPEMD-160 implementation of its own.
     pub node_id: [u8; 20],
 }
 
-/// One entry per provider **key-material** account captured at
-/// registration — the BLS operator-key account
-/// ([`AccountType::ProviderOperatorKeys`]) and the EdDSA
-/// platform-node-key account ([`AccountType::ProviderPlatformKeys`]).
+/// One entry per provider **key-material** account captured at registration — the BLS operator-key
+/// account ([`AccountType::ProviderOperatorKeys`]) and the EdDSA platform-node-key account
+/// ([`AccountType::ProviderPlatformKeys`]).
 ///
-/// Upstream stores these in dedicated `Option` fields on the
-/// `AccountCollection`, which `all_accounts()` deliberately excludes,
-/// so they never enter the [`Self::account_xpub`](AccountRegistrationEntry)
-/// snapshot the ECDSA accounts ride. Carried on
-/// [`PlatformWalletChangeSet`] as
-/// `Vec<ProviderKeyAccountEntry>`. Persistence backends use the account type
-/// to identify the key curve and rebuild a watch-only `BLSAccount` or
-/// `EdDSAAccount`. Append-only merge, same as [`AccountRegistrationEntry`].
+/// Upstream stores these in dedicated `Option` fields on the `AccountCollection`, which
+/// `all_accounts()` deliberately excludes, so they never enter the
+/// [`Self::account_xpub`](AccountRegistrationEntry) snapshot the ECDSA accounts ride. Carried on
+/// [`PlatformWalletChangeSet`] as `Vec<ProviderKeyAccountEntry>`. Persistence backends use the
+/// account type to identify the key curve and rebuild a watch-only `BLSAccount` or `EdDSAAccount`.
+/// Append-only merge, same as [`AccountRegistrationEntry`].
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ProviderKeyAccountEntry {
@@ -2197,30 +1529,6 @@ pub struct ProviderKeyAccountEntry {
 }
 
 /// Address-pool snapshot for one `(account_type, pool_type)` pair.
-///
-/// Routed through the changeset rather than a dedicated trait method
-/// so the registration round (metadata + per-account specs +
-/// per-pool snapshots) is one atomic
-/// [`PlatformWalletPersistence::store`](crate::changeset::PlatformWalletPersistence::store)
-/// from the backend's perspective.
-///
-/// **Merge policy** on the parent
-/// [`PlatformWalletChangeSet::account_address_pools`] field is plain
-/// `Vec::extend` — entries are *not* deduplicated by
-/// `(account_type, pool_type)`. The FFI emits whole-pool snapshots,
-/// so a second snapshot for the same key inside one merged round
-/// represents the latest pool state and the apply-time consumer is
-/// expected to treat the last entry per `(account_type, pool_type)`
-/// as authoritative. Mid-round multi-snapshots for the same key are
-/// not produced by any current emitter (snapshots fire at register,
-/// pool extension, and used-flag flip — each on a fresh `store`
-/// round), so this is a forward-looking documentation of intent
-/// rather than a hot path.
-///
-/// Not `PartialEq` — `AddressInfo` upstream is `Debug + Clone` only,
-/// so structural equality on `addresses` would require us to fork
-/// the upstream type. Tests that need to inspect snapshot contents
-/// reach into the `addresses` vec by index instead.
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct AccountAddressPoolEntry {
@@ -2232,18 +1540,6 @@ pub struct AccountAddressPoolEntry {
     pub addresses: Vec<AddressInfo>,
 }
 
-/// Snapshot the non-empty address pools of one account into
-/// [`AccountAddressPoolEntry`] rows.
-///
-/// Pool snapshots are whole-pool and last-write-wins on the persistence
-/// side, so each emission carries the full pool state; empty pools are
-/// dropped so the FFI receiver keeps its "skip empty pools" semantics.
-/// Callers pass `account.managed_account_type().address_pools()` — this
-/// works for any account shape (`ManagedCoreFundsAccount`,
-/// `ManagedAccountRef`, …) since only the resolved pools are needed.
-/// Shared by wallet registration, the DashPay registration/payment-rotation
-/// path, the identity-top-up account deriver, and the asset-lock
-/// funding-index persistence.
 pub(crate) fn account_address_pool_entries<'a>(
     account_type: AccountType,
     pools: impl IntoIterator<Item = &'a AddressPool>,
@@ -2264,34 +1560,23 @@ pub(crate) fn account_address_pool_entries<'a>(
         .collect()
 }
 
-// ---------------------------------------------------------------------------
-// Deferred contact-crypto queue (seedless background-sync deferral)
-// ---------------------------------------------------------------------------
-
-/// A DashPay contact-crypto operation that the background sync sweep could not
-/// perform because key material wasn't available at the time (watch-only
-/// wallet / Keychain signer not unlocked).
+/// A DashPay contact-crypto operation that the background sync sweep could not perform because key
+/// material wasn't available at the time (watch-only wallet / Keychain signer not unlocked).
 ///
-/// The sweep runs with no signer; rather than churn (receiving account) or
-/// irreversibly break the channel (external account), it **enqueues** the op
-/// here and the entry is drained when a signer becomes available (Keychain
-/// unlock, or any signer-present DashPay action). The queue carries **only
-/// ciphertext + public key indices** — never a secret — so it is safe to
-/// persist, which it must be: a restore-from-Keychain is exactly when a
-/// discovered contact would otherwise be stranded.
-///
-/// One op per `(owner, contact, kind)` — see [`PendingContactCryptoKey`].
+/// The sweep runs with no signer; rather than churn (receiving account) or irreversibly break the
+/// channel (external account), it **enqueues** the op here and the entry is drained when a signer
+/// becomes available (Keychain unlock, or any signer-present DashPay action). The queue carries
+/// **only ciphertext + public key indices** — never a secret — so it is safe to persist, which it
+/// must be: a restore-from-Keychain is exactly when a discovered contact would otherwise be
+/// stranded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum PendingContactCryptoOp {
     /// Derive our own DashPay receiving xpub (the friendship key) and register
-    /// the receiving account. No secret payload — the path is built from the
-    /// `(owner, contact)` identity ids. First-time only; a no-op once the
-    /// account is persisted.
+    /// the receiving account.
     RegisterReceiving,
     /// Decrypt the contact's encrypted xpub via ECDH and register the external
-    /// (sending) account. Carries the on-chain ciphertext + the already-
-    /// validated key indices — all public.
+    /// (sending) account.
     RegisterExternal {
         /// The contact's DIP-15 `encryptedPublicKey` blob (ciphertext).
         encrypted_public_key: Vec<u8>,
@@ -2334,9 +1619,7 @@ impl PendingContactCryptoOp {
     }
 }
 
-/// One deferred contact-crypto op. The queue holds at most one entry per
-/// [`key`](Self::key); re-enqueuing the same `(owner, contact, kind)` is a
-/// no-op (the latest payload wins).
+/// One deferred contact-crypto op.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PendingContactCrypto {
@@ -2373,8 +1656,7 @@ pub struct PendingContactCryptoKey {
 
 /// Insert `entry` into a deferred-crypto queue, replacing any existing entry
 /// with the same [`PendingContactCryptoKey`] (latest payload wins) so the
-/// queue holds at most one op per `(owner, contact, kind)`. Used by both the
-/// in-memory enqueue and the persisted-queue apply path.
+/// queue holds at most one op per `(owner, contact, kind)`.
 pub fn upsert_pending_contact_crypto(
     queue: &mut Vec<PendingContactCrypto>,
     entry: PendingContactCrypto,
@@ -2386,23 +1668,8 @@ pub fn upsert_pending_contact_crypto(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Top-Level PlatformWalletChangeSet
-// ---------------------------------------------------------------------------
-
-/// DashPay payment rows keyed by owning identity, then by transaction id —
-/// the shape [`PlatformWalletChangeSet::dashpay_payments_overlay`] carries.
 pub(crate) type PaymentOverlay = BTreeMap<Identifier, BTreeMap<String, PaymentEntry>>;
 
-/// Fold `other` into `target` with last-write-wins per `(owner, txid)`.
-///
-/// The overlay is a set of whole rows, so the later write of a row is the
-/// whole answer for it — there is nothing in an earlier row worth keeping.
-/// Shared with the wallet-event adapter, which folds a drain's sent-payment
-/// verdicts across events before they reach a changeset: coalescing per
-/// `(owner, txid)` is what lets a transaction that is swept and then
-/// reinstated inside one drain reach the store as the single verdict the
-/// drain ended on, rather than as two rows the persister must order.
 pub(crate) fn merge_payment_overlays(target: &mut PaymentOverlay, other: PaymentOverlay) {
     for (id, payments) in other {
         target.entry(id).or_default().extend(payments);
@@ -2410,32 +1677,16 @@ pub(crate) fn merge_payment_overlays(target: &mut PaymentOverlay, other: Payment
 }
 
 /// Delta of all wallet state changes from a single operation.
-///
-/// `core` carries a [`CoreChangeSet`] — the platform-owned projection of
-/// `WalletEvent` data delivered by upstream's event bus (records, UTXO
-/// deltas, height checkpoints, IS-lock updates). Platform-specific deltas
-/// (identities, contacts, platform addresses, asset locks, token balances)
-/// live in dedicated sub-changesets.
-///
-/// Composed of optional sub-changesets — `None` means no change in that
-/// area. Use [`Merge::merge`] to combine multiple deltas before persisting.
-///
-/// Not `PartialEq` because [`CoreChangeSet`] isn't (its `records` carry
-/// `TransactionRecord`, which is `Debug + Clone` only upstream).
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PlatformWalletChangeSet {
-    /// Core-wallet deltas projected from upstream `WalletEvent`s:
-    /// transaction records, UTXO add/remove, height checkpoints, IS-lock
-    /// updates for non-final records.
+    /// Core-wallet deltas projected from upstream `WalletEvent`s: transaction records, UTXO
+    /// add/remove, height checkpoints, IS-lock updates for non-final records.
     pub core: Option<CoreChangeSet>,
     /// Identity changes (registered, updated).
     pub identities: Option<IdentityChangeSet>,
     /// Identity key changes (public keys + private-key storage) keyed
-    /// by `(identity_id, key_id)`. Separate from [`IdentityChangeSet`]
-    /// so scalar-only mutations (e.g. `set_balance`, `set_label`) don't
-    /// drag the full public-key + private-key payload through every
-    /// persist.
+    /// by `(identity_id, key_id)`.
     pub identity_keys: Option<IdentityKeysChangeSet>,
     /// DashPay contact changes (requests sent/received, established).
     pub contacts: Option<ContactChangeSet>,
@@ -2450,62 +1701,31 @@ pub struct PlatformWalletChangeSet {
     pub dpns_name_states: Option<DpnsNameStateChangeSet>,
     /// Platform token balance / watch changes.
     pub token_balances: Option<TokenBalanceChangeSet>,
-    /// DashPay profile overlays keyed by identity ID. Applied AFTER
-    /// `identities` — updates the `dashpay_profile` field on existing
-    /// `ManagedIdentity` entries without touching other fields. Used
-    /// by the persister load path where only DashPay data is available
-    /// (the identity blob lives in the external `identity` table).
-    /// Identities not in the wallet are silently skipped.
+    /// DashPay profile overlays keyed by identity ID.
     pub dashpay_profiles: Option<BTreeMap<Identifier, Option<DashPayProfile>>>,
-    /// DashPay payment history overlays keyed by identity ID. Same
-    /// semantics as `dashpay_profiles` — extends existing payment maps
-    /// via `BTreeMap::extend` (last-write-wins per tx_id).
+    /// DashPay payment history overlays keyed by identity ID.
     pub dashpay_payments_overlay: Option<BTreeMap<Identifier, BTreeMap<String, PaymentEntry>>>,
     /// Per-wallet metadata emitted once at registration. See
     /// [`WalletMetadataEntry`] for the merge policy.
     pub wallet_metadata: Option<WalletMetadataEntry>,
-    /// Verdict of the most recent gap-limit identity scan. Emitted by
-    /// discovery and by the startup sequence when it abandons a scan; read on
-    /// the next launch to decide whether the warm-launch shortcut may skip
-    /// discovery. See [`IdentityScanStateEntry`].
-    ///
-    /// Durability caveat, the same one [`Self::pending_contact_crypto_added`]
-    /// carries: no persister vtable has a slot for this field yet, so on
-    /// hosts that have not adopted it the verdict is process-lifetime only.
-    /// Within a process it still redirects a second bring-up, and a partial
-    /// scan is retried inside its own launch — but honouring the verdict
-    /// across launches needs the host slot.
+    /// Verdict of the most recent gap-limit identity scan.
     pub identity_scan_state: Option<IdentityScanStateEntry>,
-    /// Durable record of the DashPay coreHeight backfill — which receival
-    /// contacts the historical rescan covers, from which height each, and
-    /// the extent of the rescan. Written by `reconcile_dashpay_rescan` on the
-    /// same round as the lowered `core.synced_height` it belongs with, and
-    /// read back through
-    /// [`ClientWalletStartState::dashpay_backfill`](crate::changeset::ClientWalletStartState::dashpay_backfill)
-    /// so a fresh process does not rewind for a contact the previous one
-    /// already rewound for (dashpay/platform#4302). Every write carries the
-    /// whole record, so merge is last-write-wins. The lowered cursor it
-    /// travels with is marked [`CoreChangeSet::synced_height_is_rewind`], so
-    /// it survives any accumulation. See [`DashPayBackfillRecord`].
+    /// Durable record of the DashPay coreHeight backfill — which receival contacts the historical
+    /// rescan covers, from which height each, and the extent of the rescan.
     ///
     /// Durability caveat, the same one `identity_scan_state` carries: a host
     /// that has not adopted the slot keeps today's behaviour — the backfill
     /// re-fires on every launch — which is slow but never lossy.
     pub dashpay_backfill: Option<DashPayBackfillRecord>,
-    /// Per-account registration entries emitted at registration / on
-    /// later `add_account` calls. See [`AccountRegistrationEntry`] for
-    /// the merge policy (plain `Vec::extend`, dedup is the apply-side
-    /// caller's job).
+    /// Per-account registration entries emitted at registration / on later `add_account` calls. See
+    /// [`AccountRegistrationEntry`] for the merge policy (plain `Vec::extend`, dedup is the
+    /// apply-side caller's job).
     pub account_registrations: Vec<AccountRegistrationEntry>,
     /// Provider key-material accounts (BLS operator keys / EdDSA
-    /// platform-node keys) emitted at registration. These live outside
-    /// the ECDSA `all_accounts()` set upstream, so they ride their own
-    /// vec rather than [`Self::account_registrations`]. See
-    /// [`ProviderKeyAccountEntry`] for the merge policy (append-only).
+    /// platform-node keys) emitted at registration.
     pub provider_key_account_registrations: Vec<ProviderKeyAccountEntry>,
     /// Address-pool snapshots emitted at wallet create (initial
     /// gap-limit population) and on any pool extension / "used" flip.
-    /// See [`AccountAddressPoolEntry`] for the merge policy.
     pub account_address_pools: Vec<AccountAddressPoolEntry>,
     /// Accounts whose stored address-pool rows a backend drops before it
     /// applies this round's [`Self::account_address_pools`]: an account that
@@ -2514,50 +1734,27 @@ pub struct PlatformWalletChangeSet {
     /// them. Emitted for an outbound `DashpayExternalAccount` in the round
     /// that registers it; on a first registration there is nothing stored
     /// and the reset drops nothing. Each account appears once.
-    ///
-    /// On merge, a later reset also drops what the earlier round would have
-    /// written to that account's pool (its [`Self::account_address_pools`]
-    /// snapshots and its [`CoreChangeSet::addresses_derived`] /
-    /// [`CoreChangeSet::addresses_marked_used`] rows), so the merged round
-    /// applies the same rows the two rounds would in sequence.
-    ///
-    /// A backend that does not act on it keeps the old rows, as before the
-    /// field existed.
-    ///
-    /// The reset orders only the rounds it shares a merge or the
-    /// contact-payment gate with. A round stored after it can still carry
-    /// rows read from the account it replaced (the Core event adapter reads
-    /// pool rows from the live wallet and stores them later, outside that
-    /// gate); the next launch then rebuilds the account once more.
     #[cfg_attr(feature = "serde", serde(default))]
     pub account_pool_resets: Vec<AccountType>,
     /// Deferred contact-crypto ops enqueued by the seedless background sweep
-    /// (key material unavailable). Append-only delta; apply inserts into the
-    /// persisted queue, deduped by [`PendingContactCryptoKey`]. Secret-free.
-    /// See [`PendingContactCrypto`].
-    ///
-    /// Durability caveat: the FFI persister vtable (iOS/Android hosts) has
-    /// no slot for this field yet, so on those hosts the queue is
-    /// process-lifetime only — a restart before a signer-backed drain
-    /// loses the entries until the recurring sweep re-discovers and
-    /// re-enqueues them (self-healing, but not immediate).
+    /// (key material unavailable).
     pub pending_contact_crypto_added: Vec<PendingContactCrypto>,
     /// Keys of deferred ops to remove (drained successfully, or permanently
-    /// failed). Append-only delta; apply removes matching `(owner, contact,
-    /// kind)` from the persisted queue.
+    /// failed).
     pub pending_contact_crypto_cleared: Vec<PendingContactCryptoKey>,
     /// Shielded sub-wallet deltas: per-subwallet decrypted notes,
-    /// spent marks, sync watermarks, nullifier checkpoints. The
-    /// commitment tree itself is **not** in here — it lives on
-    /// disk in `ClientPersistentCommitmentTree`'s SQLite file.
-    ///
-    /// Present in every feature combination — downstream crates cannot
-    /// `cfg` on this crate's features, so a conditional field breaks their
-    /// exhaustive destructures under Cargo feature unification. Without
-    /// `shielded` the payload is an inert stand-in that stays empty; omitting
-    /// it from serde preserves the feature-off wire shape.
+    /// spent marks, sync watermarks, nullifier checkpoints.
     #[cfg_attr(all(feature = "serde", not(feature = "shielded")), serde(skip))]
     pub shielded: Option<crate::changeset::ShieldedChangeSet>,
+    /// Private key exchange deltas: the identities' cursors over the key exchange buckets, the
+    /// exchanges they opened and the secrets wrapped again. Persistence-only on replay; see
+    /// [`KeyExchangeChangeSet`](crate::changeset::key_exchange::KeyExchangeChangeSet).
+    ///
+    /// Last, after `shielded`, so that a changeset saved before it keeps every field's position
+    /// in a sequence encoding that admits missing trailing fields. A raw bincode payload still
+    /// needs a format version of its own, as the `CoreChangeSet` note says.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub key_exchanges: Option<crate::changeset::key_exchange::KeyExchangeChangeSet>,
 }
 
 impl From<PlatformAddressChangeSet> for PlatformWalletChangeSet {
@@ -2625,9 +1822,6 @@ impl From<DpnsNameStateChangeSet> for PlatformWalletChangeSet {
 
 impl Merge for PlatformWalletChangeSet {
     fn merge(&mut self, other: Self) {
-        // A reset in the later round comes after everything this round
-        // writes, so this round's rows for that account's pool are dropped
-        // here, before the later round's own rows are merged in beside them.
         if !other.account_pool_resets.is_empty() {
             let is_reset =
                 |account_type: &AccountType| other.account_pool_resets.contains(account_type);
@@ -2640,8 +1834,6 @@ impl Merge for PlatformWalletChangeSet {
                     .retain(|used| !is_reset(&used.account_type));
             }
         }
-        // `CoreChangeSet` implements `Merge`; delegate via the
-        // `Option<T>: Merge` blanket impl from this crate's merge module.
         self.core.merge(other.core);
         self.identities.merge(other.identities);
         self.identity_keys.merge(other.identity_keys);
@@ -2651,7 +1843,6 @@ impl Merge for PlatformWalletChangeSet {
         self.invitations.merge(other.invitations);
         self.dpns_name_states.merge(other.dpns_name_states);
         self.token_balances.merge(other.token_balances);
-        // DashPay overlays: LWW per identity_id.
         if let Some(other_profiles) = other.dashpay_profiles {
             self.dashpay_profiles
                 .get_or_insert_with(Default::default)
@@ -2664,33 +1855,18 @@ impl Merge for PlatformWalletChangeSet {
                 other_payments,
             );
         }
-        // Wallet metadata: last-write-wins. `Network` doesn't
-        // implement `Default`, so we can't lean on the `Option<T>:
-        // Merge` blanket impl (which requires `T: Merge: Default`);
-        // instead, `Some(other) -> overwrite`, `None -> keep current`.
         if let Some(meta) = other.wallet_metadata {
             self.wallet_metadata = Some(meta);
         }
-        // Identity-scan verdict: the later scan's verdict folded over the
-        // earlier one, on the rule the manager applies — see
-        // `IdentityScanStateEntry::superseding`. Overwriting instead would let
-        // a scan batched into the same persist round clear a gap it never
-        // probed, which is the whole reason the verdict is recorded.
         if let Some(scan) = other.identity_scan_state {
             self.identity_scan_state = Some(match self.identity_scan_state.take() {
                 Some(previous) => scan.superseding(&previous),
                 None => scan,
             });
         }
-        // Backfill record: every write is a whole snapshot, so the later
-        // one wins outright.
         if let Some(record) = other.dashpay_backfill {
             self.dashpay_backfill = Some(record);
         }
-        // Per-account specs and address-pool snapshots: append-only.
-        // See the type docstrings for the rationale (registration
-        // round emits each key once; snapshots are whole-pool, so
-        // duplicate keys within one merged round are a no-op).
         self.account_registrations
             .extend(other.account_registrations);
         self.provider_key_account_registrations
@@ -2702,12 +1878,11 @@ impl Merge for PlatformWalletChangeSet {
                 self.account_pool_resets.push(reset);
             }
         }
-        // Deferred contact-crypto queue: append-only add/clear deltas; the
-        // apply side dedups adds and removes cleared keys.
         self.pending_contact_crypto_added
             .extend(other.pending_contact_crypto_added);
         self.pending_contact_crypto_cleared
             .extend(other.pending_contact_crypto_cleared);
+        self.key_exchanges.merge(other.key_exchanges);
         self.shielded.merge(other.shielded);
     }
 
@@ -2734,7 +1909,8 @@ impl Merge for PlatformWalletChangeSet {
             && self.account_address_pools.is_empty()
             && self.account_pool_resets.is_empty()
             && self.pending_contact_crypto_added.is_empty()
-            && self.pending_contact_crypto_cleared.is_empty();
+            && self.pending_contact_crypto_cleared.is_empty()
+            && self.key_exchanges.is_empty();
         core_empty && self.shielded.as_ref().is_none_or(|s| s.is_empty())
     }
 }
@@ -2743,11 +1919,6 @@ impl Merge for PlatformWalletChangeSet {
 mod serde_compat_tests {
     use super::*;
 
-    /// A changeset serialized before `sweeps` existed must still load. The
-    /// field postdates the representation, so an older payload simply omits
-    /// it — and an empty vec is the exact reading, since nothing back then
-    /// could have carried a sweep. Without `serde(default)` the whole
-    /// deserialization fails and every pre-sweep payload becomes unreadable.
     #[test]
     fn a_pre_sweep_payload_deserializes_with_no_sweeps() {
         let json = r#"{
@@ -2768,13 +1939,6 @@ mod serde_compat_tests {
         assert_eq!(cs.synced_height, Some(900));
     }
 
-    /// The compat test above only proves a MISSING `sweeps` reads as empty.
-    /// This one proves a present one survives the trip at all: `SweepBatch`
-    /// carries `Txid` and `OutPoint` from `dashcore`, whose `Serialize` /
-    /// `Deserialize` arrive through that crate's own feature wiring — if
-    /// that wiring were wrong or absent, every sweep-carrying changeset
-    /// would silently fail to round-trip and nothing else here would catch
-    /// it.
     #[test]
     fn a_populated_sweep_batch_round_trips() {
         let loser = Txid::from_byte_array([0x11; 32]);

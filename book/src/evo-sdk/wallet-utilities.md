@@ -97,14 +97,18 @@ const key = await wallet.deriveIdentityKey({
 });
 // key.privateKey (32 bytes), key.publicKeyData, key.path: "m/9'/1'/5'/0'/5'/0'/0'"
 
-// The four keys a new identity registers, and a signer holding their private keys
+// The six keys a new identity registers at the latest protocol version, and a signer holding
+// the private keys of the five that sign
 const { publicKeys, signer } = await wallet.newIdentityKeys({
   seed,
   network: 'testnet',
   identityIndex: 0,
 });
-// publicKeys: ML_DSA_65 keys AUTHENTICATION MASTER (id 0), AUTHENTICATION HIGH (1),
-// AUTHENTICATION CRITICAL (2), TRANSFER CRITICAL (3)
+// publicKeys: AUTHENTICATION MASTER (id 0, ML_DSA_65_ECDSA_P384), AUTHENTICATION HIGH
+// (1, ML_DSA_44), AUTHENTICATION CRITICAL (2, ML_DSA_65), TRANSFER CRITICAL (3, ML_DSA_65),
+// DECRYPTION MEDIUM (4, ML_KEM_768_ECDH_P384) and AUTHENTICATION HIGH (5, ML_DSA_65_ECDSA_P384),
+// both bound to the key exchange contract's keyExchange type. Key 4 signs nothing, so the
+// signer holds 0-3 and 5. With protocolVersion: 15, the first four keys only.
 ```
 
 Key types derived from no seed alone (the secp256k1 family, BLS, the script hash) are refused.

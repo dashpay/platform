@@ -44,36 +44,8 @@ impl ShieldFromIdentityTransitionMethodsV0 for ShieldFromIdentityTransitionV0 {
         }
         .into();
 
-        let identity_public_key = match signing_transfer_key_to_use {
-            Some(key) => {
-                if signer.can_sign_with(key) {
-                    key
-                } else {
-                    return Err(
-                        ProtocolError::DesiredKeyWithTypePurposeSecurityLevelMissing(
-                            "specified transfer public key cannot be used for signing".to_string(),
-                        ),
-                    );
-                }
-            }
-            // Only a CRITICAL transfer key can sign this transition (see
-            // `identity_signed.rs`), so restrict the automatic lookup to keys
-            // `sign_external` will accept instead of failing on the first match. For the same
-            // reason a disabled key is never offered: Platform refuses one at every protocol
-            // version (`PublicKeyIsDisabledError`).
-            None => identity
-                .get_first_public_key_matching(
-                    Purpose::TRANSFER,
-                    [SecurityLevel::CRITICAL].into(),
-                    KeyType::all_key_types().into(),
-                    false,
-                )
-                .ok_or_else(|| {
-                    ProtocolError::DesiredKeyWithTypePurposeSecurityLevelMissing(
-                        "no transfer public key".to_string(),
-                    )
-                })?,
-        };
+        let identity_public_key =
+            shield_from_identity_signing_key(identity, signer, signing_transfer_key_to_use)?;
 
         tracing::debug!(
             key_id = identity_public_key.id(),
@@ -89,5 +61,40 @@ impl ShieldFromIdentityTransitionMethodsV0 for ShieldFromIdentityTransitionV0 {
             .await?;
 
         Ok(transition)
+    }
+}
+
+/// The transfer key a shield from `identity` signs with: `signing_transfer_key_to_use` when
+/// `signer` can sign with it, or else the identity's first enabled critical transfer key.
+#[cfg(feature = "state-transition-signing")]
+pub(crate) fn shield_from_identity_signing_key<'a, S: Signer<IdentityPublicKey>>(
+    identity: &'a Identity,
+    signer: &S,
+    signing_transfer_key_to_use: Option<&'a IdentityPublicKey>,
+) -> Result<&'a IdentityPublicKey, ProtocolError> {
+    match signing_transfer_key_to_use {
+        Some(key) if signer.can_sign_with(key) => Ok(key),
+        Some(_) => Err(
+            ProtocolError::DesiredKeyWithTypePurposeSecurityLevelMissing(
+                "specified transfer public key cannot be used for signing".to_string(),
+            ),
+        ),
+        // Only a CRITICAL transfer key can sign this transition (see
+        // `identity_signed.rs`), so restrict the automatic lookup to keys
+        // `sign_external` will accept instead of failing on the first match. For the same
+        // reason a disabled key is never offered: Platform refuses one at every protocol
+        // version (`PublicKeyIsDisabledError`).
+        None => identity
+            .get_first_public_key_matching(
+                Purpose::TRANSFER,
+                [SecurityLevel::CRITICAL].into(),
+                KeyType::all_key_types().into(),
+                false,
+            )
+            .ok_or_else(|| {
+                ProtocolError::DesiredKeyWithTypePurposeSecurityLevelMissing(
+                    "no transfer public key".to_string(),
+                )
+            }),
     }
 }

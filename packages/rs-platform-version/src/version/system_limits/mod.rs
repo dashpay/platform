@@ -353,6 +353,13 @@ pub struct SystemLimits {
     /// reason; the rest of that suite runs. Anyone raising this cap should un-ignore those five
     /// first and make them pass.
     pub max_transitions_in_documents_batch: u16,
+    /// Maximum paid multi-item batch rewinds per block, read by
+    /// `process_batch` when set to `Some(0)`.
+    pub max_paid_rewinds_per_block: Option<u16>,
+    /// Maximum distinct terminal keys of a merged batch proof, including the signer.
+    pub max_batch_proof_keys: u16,
+    /// Maximum encoded GroveDB bytes of a merged batch proof.
+    pub max_batch_proof_bytes: u32,
     pub withdrawal_transactions_per_block_limit: u16,
     /// How many queued withdrawals one block reads for pooling, in the queue's order, read by
     /// `pool_withdrawals_into_transactions_queue` 3, which passes over a withdrawal that does

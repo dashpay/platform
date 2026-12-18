@@ -1,14 +1,9 @@
 //! Platform wallet with identity management
 
-// The crate's error enum wraps several large variants (SDK errors, DPP
-// consensus errors, etc.). Shrinking it (e.g. boxing variants) would be a
-// broader refactor; allow the lints for now.
 #![allow(clippy::result_large_err)]
 #![allow(clippy::large_enum_variant)]
-// Test-code-heavy lints used intentionally across this crate's unit tests.
 #![cfg_attr(test, allow(clippy::bool_assert_comparison))]
 #![cfg_attr(test, allow(clippy::field_reassign_with_default))]
-// Doc list formatting nits from our Markdown-style bullet lists in rustdoc.
 #![allow(clippy::doc_lazy_continuation)]
 #![allow(clippy::doc_overindented_list_items)]
 
@@ -35,10 +30,6 @@ pub use error::{
 };
 pub use events::{PlatformEventHandler, PlatformEventManager};
 pub use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
-// Surface the upstream `DerivedAddress` event payload through this
-// crate so downstream FFI consumers (rs-platform-wallet-ffi) can
-// project `CoreChangeSet.addresses_derived` without taking an extra
-// direct dependency on `key-wallet-manager`.
 pub use key_wallet_manager::DerivedAddress;
 // Re-export the path-rendering helpers so FFI shims and other
 // consumers can render `DerivedAddress.derivation_path` without
@@ -102,15 +93,25 @@ pub use wallet::identity::network::{
     WALLET_SIGNING_KEY_TYPES,
 };
 pub use wallet::identity::network::{
-    classical_new_identity_keys, new_identity_funding_minimum, new_identity_funding_minimum_now,
-    new_identity_keys, new_identity_keys_now, IdentityKeySeedResolver, NewIdentityKey,
-    NewIdentityKeys, PersistedNewIdentityKey, CLASSICAL_NEW_IDENTITY_KEY_COUNT,
+    classical_new_identity_keys, key_exchange_key, key_exchange_signing_key,
+    new_identity_funding_minimum, new_identity_funding_minimum_now, new_identity_keys,
+    new_identity_keys_now, new_identity_takes_classical_dashpay_keys, IdentityKeySeedResolver,
+    KeyExchangeKeySlot, NewIdentityKey, NewIdentityKeys, PersistedNewIdentityKey,
+    CLASSICAL_NEW_IDENTITY_KEY_COUNT,
 };
 pub use wallet::identity::network::{
     private_document_create_fee, private_document_create_fee_for,
     private_document_recipient_key_choices, NewPrivateDocumentEntry, PrivateDocumentEntryCreated,
     PrivateDocumentRecipientKey, SealedPrivateDocumentEntry,
     PRIVATE_DOCUMENT_CREATE_FEE_PREVIEW_ACTIONS,
+};
+pub use wallet::identity::network::{
+    KeyExchangeCryptoProvider, KeyExchangeDecapsulation, KeyExchangeSent, KeyExchangeSyncReport,
+    KeyExchangeWrappingKey, PrivateContactRequestV2SyncReport,
+};
+pub use wallet::identity::network::{
+    KeyExchangeSendOutcome, KeyExchangeSignature, KeyExchangeWriterCryptoProvider,
+    KEY_EXCHANGE_SEND_MAX_PROOF_AGE_MS,
 };
 #[allow(deprecated)]
 pub use wallet::identity::pubkey_binds_expected_key_data;
@@ -123,8 +124,10 @@ pub use wallet::identity::{
     derive_contact_payment_addresses, derive_contact_xpub, normalize_persisted_profile,
     unmask_account_reference, BlockTime, ContactProfileEntry, ContactRequest, ContactXpubData,
     DashPayProfile, DashPayState, DpnsFetch, DpnsNameInfo, EstablishedContact, IdentityLocation,
-    IdentityManager, IdentityStatus, KeyStorage, ManagedIdentity, PaymentAddressUpdate,
-    PrivateContact, PrivateKeyData, ProfileUpdate, RegistrationIndex, DEFAULT_CONTACT_GAP_LIMIT,
+    IdentityManager, IdentityStatus, KeyExchangeBook, KeyStorage, ManagedIdentity,
+    PaymentAddressUpdate, PrivateContact, PrivateKeyData, ProfileUpdate, RegistrationIndex,
+    StoredKeyExchange, WrappedKeyExchangeSecret, DEFAULT_CONTACT_GAP_LIMIT,
+    WRAPPED_KEY_EXCHANGE_SECRET_LEN,
 };
 pub use wallet::masternode_vote::MasternodeVotingKey;
 pub use wallet::masternode_withdrawal::{
@@ -149,7 +152,6 @@ pub use wallet::{
     DEFAULT_P2PQKH_KEY_TYPE, P2PQKH_GAP_LIMIT,
 };
 
-// Re-export changeset types for caller-level staging.
 pub use changeset::Merge;
 pub use changeset::{
     AssetLockChangeSet, AssetLockEntry, ClientStartState, ClientWalletStartState, ContactChangeSet,
@@ -161,9 +163,6 @@ pub use changeset::{PersistenceCapabilities, PERSISTENCE_CAPABILITIES_VERSION};
 
 pub use key_wallet_manager;
 
-// Re-export the per-wallet persistence handle so callers outside
-// the crate can pass it to `ManagedIdentity` mutation methods
-// (`set_dashpay_profile`, `record_dashpay_payment`, `add_identity`, …).
 pub use wallet::persister::WalletPersister;
 
 pub use wallet::identity::types::dashpay::payment_address::{

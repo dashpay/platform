@@ -1,19 +1,15 @@
 use super::*;
 
 fn split(text: &str) -> ContractUpdateSource {
-    split_contract_update_source(text).expect("split")
+    split_contract_update_source(text).unwrap()
 }
 
 fn refused(text: &str) -> String {
-    split_contract_update_source(text)
-        .expect_err("must be refused")
-        .to_string()
+    split_contract_update_source(text).unwrap_err().to_string()
 }
 
 #[test]
 fn should_keep_the_member_order_of_every_section() {
-    // `z` before `a`, as positions 0 and 1 require; a sorting reader
-    // would swap them.
     let documents = r#"{"note":{"type":"object","properties":{"z":{"type":"string","position":0},"a":{"type":"object","properties":{"y":{"type":"string","position":0},"b":{"type":"string","position":1}},"position":1}},"additionalProperties":false}}"#;
     let text = format!(r#"{{"id":"x","documentSchemas":{documents},"version":3}}"#);
 
@@ -25,11 +21,11 @@ fn should_keep_the_member_order_of_every_section() {
 #[test]
 fn should_split_every_section_of_an_exported_contract() {
     let text = r#"{"$formatVersion":"1","id":"GWRSAVFMjXx8HpQFaNJMqBV7MBgMK4br5UESsB4S31Ec",
-            "ownerId":"4EfA9Jrvv3nnCFdSf7fad59851iiTRZ6Wcu6YVJ4iSeF","version":3,
-            "config":{"$formatVersion":"1","canBeDeleted":false},"schemaDefs":null,
-            "documentSchemas":{"note":{"type":"object","properties":{}}},
-            "tokens":{"0":{"baseSupply":1000}},"groups":{"0":{"requiredPower":1}},
-            "keywords":["alpha,beta","gamma"],"description":"  spaced  "}"#;
+        "ownerId":"4EfA9Jrvv3nnCFdSf7fad59851iiTRZ6Wcu6YVJ4iSeF","version":3,
+        "config":{"$formatVersion":"1","canBeDeleted":false},"schemaDefs":null,
+        "documentSchemas":{"note":{"type":"object","properties":{}}},
+        "tokens":{"0":{"baseSupply":1000}},"groups":{"0":{"requiredPower":1}},
+        "keywords":["alpha,beta","gamma"],"description":"  spaced  "}"#;
 
     let source = split(text);
 

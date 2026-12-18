@@ -1,6 +1,8 @@
 pub mod from_document;
 pub mod v1_methods;
 
+use crate::tokens::token_payment_info::TokenPaymentInfoSplitContent;
+use platform_serialization_derive::PlatformSplitContent;
 #[cfg(feature = "value-conversion")]
 use std::collections::BTreeMap;
 
@@ -37,6 +39,7 @@ use serde::{Deserialize, Serialize};
     "document_type_name",
     "data_contract_id"
 )]
+#[derive(PlatformSplitContent)]
 pub struct DocumentBaseTransitionV1 {
     /// The document ID
     #[cfg_attr(feature = "serde-conversion", serde(rename = "$id"))]
@@ -54,6 +57,7 @@ pub struct DocumentBaseTransitionV1 {
         feature = "serde-conversion",
         serde(default, rename = "$tokenPaymentInfo")
     )]
+    #[platform_split(nested)]
     pub token_payment_info: Option<TokenPaymentInfo>,
 }
 

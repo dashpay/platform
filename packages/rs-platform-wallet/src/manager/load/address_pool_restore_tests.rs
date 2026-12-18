@@ -1,15 +1,12 @@
 use super::*;
+use crate::test_support::prelude::*;
 use crate::wallet::address_pool_restore::{derive_through, MAX_RESTORE_GAP_FILL};
-use key_wallet::bip32::{ChildIndex, ExtendedPrivKey, ExtendedPubKey};
-use key_wallet::managed_account::address_pool::AddressState;
-use key_wallet::managed_account::ManagedCoreFundsAccount;
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-use key_wallet::Network;
-
-const BIP44_0: AccountType = AccountType::Standard {
-    index: ChildIndex::ZERO,
-    standard_account_type: StandardAccountType::BIP44Account,
+use key_wallet::{
+    bip32::{ExtendedPrivKey, ExtendedPubKey},
+    managed_account::{address_pool::AddressState, ManagedCoreFundsAccount},
 };
+
+const BIP44_0: AccountType = fixtures::BIP44;
 
 fn wallet_and_info() -> (Wallet, ManagedWalletInfo) {
     let wallet = Wallet::from_seed_bytes(
@@ -17,7 +14,7 @@ fn wallet_and_info() -> (Wallet, ManagedWalletInfo) {
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
-    .expect("wallet from seed");
+    .unwrap();
     let info = ManagedWalletInfo::from_wallet(&wallet, 0);
     (wallet, info)
 }
@@ -26,12 +23,12 @@ fn external_pool(info: &mut ManagedWalletInfo) -> &mut AddressPool {
     info.accounts
         .standard_bip44_accounts
         .get_mut(&ChildIndex::ZERO)
-        .expect("BIP44 account 0")
+        .unwrap()
         .managed_account_type_mut()
         .address_pools_mut()
         .into_iter()
         .find(|pool| pool.pool_type() == AddressPoolType::External)
-        .expect("external pool")
+        .unwrap()
 }
 
 fn entry(
@@ -51,8 +48,7 @@ fn should_restore_a_row_leaving_a_gap_with_its_accounts_key_source() {
     let (wallet, mut info) = wallet_and_info();
     let mut probe = external_pool(&mut info).clone();
     let index = probe.highest_generated().map_or(0, |h| h + 1) + 5;
-    derive_through(&mut probe, &wallet.key_source_for_account(BIP44_0), index)
-        .expect("derive the persisted row");
+    derive_through(&mut probe, &wallet.key_source_for_account(BIP44_0), index).unwrap();
     let mut row = probe.addresses()[&index].clone();
     row.state = AddressState::Used;
 
@@ -76,9 +72,6 @@ fn should_restore_a_row_leaving_a_gap_with_its_accounts_key_source() {
     assert_eq!(pool.highest_used(), Some(index));
 }
 
-/// A lost invitation row may hold a key already exported in a voucher,
-/// and the chain cannot show it was used, so the next voucher after a
-/// restart must take a never-issued index instead.
 #[test]
 fn should_not_reissue_a_lost_invitation_row_after_restart() {
     let (wallet, mut info) = wallet_and_info();
@@ -87,16 +80,14 @@ fn should_not_reissue_a_lost_invitation_row_after_restart() {
         .accounts
         .identity_invitation
         .as_mut()
-        .expect("managed invitation account")
+        .unwrap()
         .managed_account_type_mut()
         .address_pools_mut()
         .remove(0)
         .clone();
     let lost = probe.highest_generated().map_or(0, |h| h + 1);
-    // Used rows through `lost + 1`, then the unused window the wallet
-    // derived past them.
     let last = lost + 1 + probe.gap_limit();
-    derive_through(&mut probe, &key_source, last).expect("derive the probe rows");
+    derive_through(&mut probe, &key_source, last).unwrap();
     let rows = (0..=last)
         .filter(|index| *index != lost)
         .map(|index| {
@@ -118,22 +109,16 @@ fn should_not_reissue_a_lost_invitation_row_after_restart() {
         )],
     );
 
-    // The selection `AssetLockManager::peek_next_funding_address` makes:
-    // no key source, so only an already derived, unused row is eligible.
     let next = info
         .accounts
         .identity_invitation
         .as_mut()
-        .expect("managed invitation account")
+        .unwrap()
         .next_address(None)
-        .expect("next funding address");
+        .unwrap();
     assert_eq!(next, probe.addresses()[&(lost + 2)].address);
 }
 
-/// A lost invitation row may hold an exported voucher key whether it
-/// lies inside the window `from_wallet` pre-derives (index 2) or is
-/// derived to close the gap below a later row (index 5): with used rows
-/// 0–6 persisted except the lost one, the next voucher takes index 7.
 #[test]
 fn should_not_reissue_a_lost_invitation_row_below_the_highest_persisted_row() {
     let highest_used = 6;
@@ -144,14 +129,13 @@ fn should_not_reissue_a_lost_invitation_row_below_the_highest_persisted_row() {
             .accounts
             .identity_invitation
             .as_mut()
-            .expect("managed invitation account")
+            .unwrap()
             .managed_account_type_mut()
             .address_pools_mut()
             .remove(0)
             .clone();
-        // The unused window the wallet derived past the used rows.
         let last = highest_used + pool.gap_limit();
-        derive_through(&mut pool, &key_source, last).expect("derive the persisted rows");
+        derive_through(&mut pool, &key_source, last).unwrap();
         let rows = (0..=last)
             .filter(|index| *index != lost)
             .map(|index| {
@@ -173,15 +157,14 @@ fn should_not_reissue_a_lost_invitation_row_below_the_highest_persisted_row() {
             )],
         );
 
-        // The selection `AssetLockManager::peek_next_funding_address` makes.
         let next = info
             .accounts
             .identity_invitation
             .as_mut()
-            .expect("managed invitation account")
+            .unwrap()
             .next_address(None)
-            .expect("next funding address");
-        assert_ne!(next, pool.addresses()[&lost].address, "lost index {lost}");
+            .unwrap();
+        assert_ne!(next, pool.addresses()[&lost].address);
         assert_eq!(
             next,
             pool.addresses()[&(highest_used + 1)].address,
@@ -197,7 +180,7 @@ fn should_issue_the_next_invitation_key_despite_an_invalid_persisted_index() {
         .accounts
         .identity_invitation
         .as_mut()
-        .expect("managed invitation account")
+        .unwrap()
         .managed_account_type_mut()
         .address_pools_mut()
         .remove(0);
@@ -225,9 +208,9 @@ fn should_issue_the_next_invitation_key_despite_an_invalid_persisted_index() {
         .accounts
         .identity_invitation
         .as_mut()
-        .expect("managed invitation account")
+        .unwrap()
         .next_address(None)
-        .expect("next funding address");
+        .unwrap();
     assert_eq!(next, expected);
 }
 
@@ -237,8 +220,7 @@ fn should_share_one_gap_fill_budget_across_entries_for_the_same_pool() {
     let mut probe = external_pool(&mut info).clone();
     let first = probe.highest_generated().map_or(0, |h| h + 1) + MAX_RESTORE_GAP_FILL / 2;
     let second = first + 1 + MAX_RESTORE_GAP_FILL / 2 + 1;
-    derive_through(&mut probe, &wallet.key_source_for_account(BIP44_0), second)
-        .expect("derive the persisted rows");
+    derive_through(&mut probe, &wallet.key_source_for_account(BIP44_0), second).unwrap();
     let row = |index: u32| vec![probe.addresses()[&index].clone()];
 
     let stats = restore_account_address_pools(
@@ -308,9 +290,6 @@ fn should_drop_a_pool_whose_type_the_account_lacks() {
     );
 }
 
-/// A DashPay payout address reserved for a withdrawal is used whether or
-/// not the withdrawal reached Core, so a lost row of the contact's pool
-/// must not be handed out again after a restart.
 #[test]
 fn should_not_reissue_a_lost_dashpay_payment_address_after_restart() {
     let (mut wallet, mut info) = wallet_and_info();
@@ -325,30 +304,24 @@ fn should_not_reissue_a_lost_dashpay_payment_address_after_restart() {
         friend_identity_id: key.friend_identity_id,
     };
     let contact_xpub = ExtendedPubKey::from_priv(
-        &ExtendedPrivKey::new_master(Network::Testnet, &[1; 32]).expect("master"),
+        &ExtendedPrivKey::new_master(Network::Testnet, &[1; 32]).unwrap(),
     );
     wallet
         .add_account(account_type, Some(contact_xpub))
-        .expect("add the contact account");
+        .unwrap();
     let managed = ManagedCoreFundsAccount::from_account(
-        wallet
-            .accounts
-            .account_of_type(account_type)
-            .expect("contact account"),
+        wallet.accounts.account_of_type(account_type).unwrap(),
     )
-    .expect("managed contact account");
-    info.accounts
-        .insert_funds_bearing_account(managed)
-        .expect("register the managed contact account");
+    .unwrap();
+    info.accounts.insert_funds_bearing_account(managed).unwrap();
     let key_source = wallet.key_source_for_account(account_type);
     let mut probe = info.accounts.dashpay_external_accounts[&key]
         .managed_account_type()
         .address_pools()[0]
         .clone();
     let lost = probe.highest_generated().map_or(0, |h| h + 1);
-    // Used rows through `lost + 1`, then the unused window past them.
     let last = lost + 1 + probe.gap_limit();
-    derive_through(&mut probe, &key_source, last).expect("derive the probe rows");
+    derive_through(&mut probe, &key_source, last).unwrap();
     let rows = (0..=last)
         .filter(|index| *index != lost)
         .map(|index| {
@@ -366,13 +339,12 @@ fn should_not_reissue_a_lost_dashpay_payment_address_after_restart() {
         vec![entry(account_type, probe.pool_type(), rows)],
     );
 
-    // The selection `reserve_contact_payment_address` makes.
     let next = info
         .accounts
         .dashpay_external_accounts
         .get_mut(&key)
-        .expect("managed contact account")
+        .unwrap()
         .next_address(Some(&contact_xpub))
-        .expect("next payment address");
+        .unwrap();
     assert_eq!(next, probe.addresses()[&(lost + 2)].address);
 }

@@ -16,7 +16,7 @@ use crate::state_transition::{
 };
 use platform_version::version::v16::PLATFORM_V16;
 
-fn proof(n: usize, fill: u8) -> Vec<u8> {
+pub(super) fn proof(n: usize, fill: u8) -> Vec<u8> {
     vec![fill; 2720 + 2272 * n]
 }
 
@@ -40,7 +40,7 @@ fn transfer_with_actions(n: usize) -> StateTransition {
     .into()
 }
 
-fn change_witness(
+pub(super) fn change_witness(
     raw: &RawStateTransition,
     change: impl FnOnce(&mut Vec<u8>),
 ) -> RawStateTransition {
@@ -53,12 +53,12 @@ fn change_witness(
 
 // Remove exactly the omitted fields from the legacy signable bytes, independently
 // of the split projection. The fixtures use distinct byte runs for each such field.
-fn omit(bytes: &mut Vec<u8>, field: &[u8]) {
+pub(super) fn omit(bytes: &mut Vec<u8>, field: &[u8]) {
     let start = bytes.windows(field.len()).position(|v| v == field).unwrap();
     bytes.drain(start..start + field.len());
 }
 
-fn expected_content(st: &StateTransition) -> Vec<u8> {
+pub(super) fn expected_content(st: &StateTransition) -> Vec<u8> {
     let mut expected = st.signable_bytes().unwrap();
     for bundle in bundles(st) {
         for action in bundle.actions {
@@ -125,7 +125,10 @@ fn should_join_every_standalone_shielded_kind_and_retain_its_content_when_pruned
         }
         assert_eq!(raw.transaction[35 + content.len()..], declarations);
         assert_eq!(raw.witness.as_ref().unwrap().len(), witness_len);
-        assert_write_error(RawStateTransition::split(&st, None, &PLATFORM_V16));
+        assert!(matches!(
+            RawStateTransition::split(&st, None, &PLATFORM_V16),
+            Err(ProtocolError::UnsupportedVersionMismatch { .. })
+        ));
         assert!(raw.decode(None, &PLATFORM_V16).is_err());
 
         raw.witness = None;
@@ -485,7 +488,7 @@ fn should_budget_both_bundles_and_read_their_action_counts_separately() {
             assert_eq!(decoded(&raw).transition, st);
             assert_eq!(raw.witness.unwrap().len(), 2 * 2788 + 2337 * 22);
         } else {
-            assert_write_error(RawStateTransition::split(&st, None, &TEST_PLATFORM_V8));
+            assert_size_error(RawStateTransition::split(&st, None, &TEST_PLATFORM_V8));
         }
     }
 }
@@ -519,7 +522,7 @@ fn should_check_the_combined_wire_limit_before_hashing_or_decoding() {
         limit
     );
     exact.decode(None, &TEST_PLATFORM_V8).unwrap();
-    assert_write_error(RawStateTransition::split(
+    assert_size_error(RawStateTransition::split(
         &with_payload(limit + 1 - overhead),
         None,
         &TEST_PLATFORM_V8,

@@ -1,18 +1,19 @@
 use super::super::signing_key::tests::{available, KeyFilter};
 use super::*;
-use crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX;
-use crate::util::now_ms;
-use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
-use dpp::identity::identity_public_key::contract_bounds::ContractBounds;
-use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use dpp::identity::v0::IdentityV0;
-use dpp::identity::KeyID;
-use dpp::platform_value::BinaryData;
-use std::collections::{BTreeMap, VecDeque};
+use crate::wallet::identity::network::new_identity_keys;
+use crate::{error::SIGNER_KEY_UNAVAILABLE_PREFIX, test_support::prelude::*, util::now_ms};
+use dpp::{
+    data_contract::accessors::v0::DataContractV0Getters,
+    identity::{
+        identity_public_key::{
+            accessors::v0::IdentityPublicKeySettersV0, contract_bounds::ContractBounds,
+        },
+        KeyID,
+    },
+};
+use std::collections::VecDeque;
 
 thread_local! {
-    /// Readings [`wall_clock_ms`] returns on this thread, in order, before it reads the
-    /// system clock again. Install them with [`ScriptedClock`].
     pub(super) static SCRIPTED_CLOCK: std::cell::RefCell<VecDeque<Option<u64>>> =
         Default::default();
 }
@@ -26,7 +27,6 @@ impl ScriptedClock {
         Self(SCRIPTED_CLOCK.with(|clock| clock.replace(readings.into_iter().collect())))
     }
 
-    /// The scripted readings not yet read.
     pub(crate) fn remaining(&self) -> usize {
         SCRIPTED_CLOCK.with(|clock| clock.borrow().len())
     }
@@ -49,11 +49,7 @@ fn should_restore_the_replaced_clock_script_when_a_test_unwinds() {
     });
 
     assert!(unwound.is_err());
-    assert_eq!(
-        wall_clock_ms(),
-        Some(1),
-        "the outer script is back and the inner reading is gone"
-    );
+    assert_eq!(wall_clock_ms(), Some(1));
     assert_eq!(outer.remaining(), 0);
 }
 
@@ -84,7 +80,7 @@ pub(crate) fn bound_key(
 
 pub(crate) fn identity(keys: Vec<IdentityPublicKey>) -> Identity {
     IdentityV0 {
-        id: Identifier::from([1; 32]),
+        id: identifier(1),
         public_keys: keys
             .into_iter()
             .map(|key| (key.id(), key))
@@ -109,8 +105,7 @@ fn pick(identity: &Identity) -> Option<&IdentityPublicKey> {
 }
 
 const LEVELS: [SecurityLevel; 2] = [SecurityLevel::HIGH, SecurityLevel::CRITICAL];
-/// The key types the wallet's own choice reads, as production passes them.
-const TYPES: [KeyType; 6] = WALLET_SIGNING_KEY_TYPES;
+const TYPES: [KeyType; 7] = WALLET_SIGNING_KEY_TYPES;
 
 fn hash160(mut key: IdentityPublicKey) -> IdentityPublicKey {
     key.set_key_type(KeyType::ECDSA_HASH160);
@@ -197,7 +192,7 @@ fn prefers_a_key_without_limits_over_an_earlier_limited_one() {
         key(1, SecurityLevel::CRITICAL).with_limits(Some(1_000), None),
         key(2, SecurityLevel::HIGH),
     ]);
-    let chosen = pick(&identity).expect("a key");
+    let chosen = pick(&identity).unwrap();
     assert_eq!(chosen.id(), 2);
 }
 
@@ -209,8 +204,8 @@ fn falls_back_to_a_limited_key_that_has_not_expired() {
         key(1, SecurityLevel::CRITICAL).with_limits(None, Some(1)),
         key(2, SecurityLevel::CRITICAL).with_limits(Some(1_000), Some(far_future)),
     ]);
-    let chosen = pick(&identity).expect("a key");
-    assert_eq!(chosen.id(), 2, "the expired key 1 is skipped");
+    let chosen = pick(&identity).unwrap();
+    assert_eq!(chosen.id(), 2);
 }
 
 #[test]
@@ -238,12 +233,8 @@ fn prefers_an_unbound_limited_key_over_an_unlimited_key_bound_to_another_contrac
             }),
         ),
     ]);
-    let chosen = pick(&identity).expect("a key");
-    assert_eq!(
-        chosen.id(),
-        1,
-        "the key bound to another contract cannot authorize this write"
-    );
+    let chosen = pick(&identity).unwrap();
+    assert_eq!(chosen.id(), 1);
 }
 
 #[test]
@@ -293,10 +284,7 @@ fn skips_a_key_bound_to_another_document_type_or_to_a_contract_group() {
             id: Identifier::from(CONTRACT),
         }),
     );
-    assert!(
-        pick(&identity(vec![group])).is_none(),
-        "group membership is state the wallet does not hold"
-    );
+    assert!(pick(&identity(vec![group])).is_none());
 }
 
 fn pick_with_signer(identity: &Identity, ids: &[KeyID]) -> Result<Option<KeyID>, dash_sdk::Error> {
@@ -329,12 +317,7 @@ fn falls_back_past_an_unavailable_unlimited_key_to_an_available_limited_one() {
         bound_elsewhere(2),
         key(3, SecurityLevel::HIGH).with_limits(Some(1_000), None),
     ]);
-    assert_eq!(
-        pick_with_signer(&subject, &[2, 3]).unwrap(),
-        Some(3),
-        "unavailable key 1 is skipped, and key 2 is not usable here even though \
-             the signer holds it"
-    );
+    assert_eq!(pick_with_signer(&subject, &[2, 3]).unwrap(), Some(3));
 }
 
 #[test]
@@ -362,11 +345,7 @@ fn answers_none_rather_than_err_when_no_key_is_eligible_at_all() {
         bound_elsewhere(1),
         key(2, SecurityLevel::HIGH).with_limits(None, Some(1)),
     ]);
-    assert_eq!(
-        pick_with_signer(&subject, &[]).unwrap(),
-        None,
-        "unavailable but ineligible keys must not turn `None` into a signer error"
-    );
+    assert_eq!(pick_with_signer(&subject, &[]).unwrap(), None);
 }
 
 fn transfer_key(id: KeyID, contract_bounds: Option<ContractBounds>) -> IdentityPublicKey {
@@ -404,11 +383,7 @@ fn should_sign_with_the_weakest_level_the_requirement_accepts() {
         key(1, SecurityLevel::CRITICAL),
         key(2, SecurityLevel::HIGH),
     ]);
-    assert_eq!(
-        pick(&identity).map(|key| key.id()),
-        Some(2),
-        "a HIGH requirement signs with the HIGH key, not the lower-id CRITICAL one"
-    );
+    assert_eq!(pick(&identity).map(|key| key.id()), Some(2));
 }
 
 #[test]
@@ -423,17 +398,12 @@ fn should_prefer_a_raw_public_key_over_a_hash160_key_of_a_weaker_level() {
 
 #[test]
 fn should_sign_with_a_hash160_key_when_the_identity_holds_no_other() {
-    // The default key layout of identities older Dash Evo Tool versions created
     let identity = identity(vec![
         hash160(key(0, SecurityLevel::MASTER)),
         hash160(key(1, SecurityLevel::CRITICAL)),
         hash160(key(2, SecurityLevel::HIGH)),
     ]);
-    assert_eq!(
-        pick(&identity).map(|key| key.id()),
-        Some(2),
-        "the weakest level the requirement accepts, among HASH160 keys too"
-    );
+    assert_eq!(pick(&identity).map(|key| key.id()), Some(2));
 }
 
 #[test]
@@ -472,11 +442,7 @@ fn should_fall_back_to_a_stronger_key_the_signer_holds() {
         key(1, SecurityLevel::CRITICAL),
         key(2, SecurityLevel::HIGH),
     ]);
-    assert_eq!(
-        pick_with_signer(&subject, &[1]).unwrap(),
-        Some(1),
-        "the signer cannot reach the HIGH key, so the CRITICAL one signs"
-    );
+    assert_eq!(pick_with_signer(&subject, &[1]).unwrap(), Some(1));
 }
 
 #[test]
@@ -485,11 +451,7 @@ fn should_rank_every_unlimited_key_before_any_limited_one_across_levels() {
         key(1, SecurityLevel::CRITICAL),
         key(2, SecurityLevel::HIGH).with_limits(Some(1_000), None),
     ]);
-    assert_eq!(
-        pick(&identity).map(|key| key.id()),
-        Some(1),
-        "a budgeted HIGH key is not spent while an unlimited CRITICAL key qualifies"
-    );
+    assert_eq!(pick(&identity).map(|key| key.id()), Some(1));
 }
 
 #[test]
@@ -547,8 +509,7 @@ fn should_cover_several_document_types_only_with_unbound_or_whole_contract_keys(
     ]);
     assert_eq!(
         pick_in(&identity, Purpose::AUTHENTICATION, two_document_types()),
-        Some(2),
-        "a document-type bound key cannot act on the rest of the contract"
+        Some(2)
     );
 }
 
@@ -570,7 +531,6 @@ fn document_scope() -> SigningScope<'static> {
     }
 }
 
-/// The consensus signature error `error` carries, if it is one.
 pub(crate) fn signature_refusal_of(error: &dash_sdk::Error) -> Option<&SignatureError> {
     match error {
         dash_sdk::Error::Protocol(ProtocolError::ConsensusError(error)) => match error.as_ref() {
@@ -581,7 +541,6 @@ pub(crate) fn signature_refusal_of(error: &dash_sdk::Error) -> Option<&Signature
     }
 }
 
-/// The purposes `error` names when it is Platform's purpose refusal.
 pub(crate) fn refused_purposes(error: &dash_sdk::Error) -> Option<Vec<Purpose>> {
     match error {
         dash_sdk::Error::Protocol(ProtocolError::ConsensusError(error)) => match error.as_ref() {
@@ -665,7 +624,7 @@ fn should_check_batch_disabled_before_operation_level() {
 fn should_accept_an_explicit_key_that_qualifies() {
     let far_future = now_ms() + 1_000_000;
     let limited = key(1, SecurityLevel::HIGH).with_limits(Some(1), Some(far_future));
-    check(&limited, document_scope()).expect("a limited key that has not expired");
+    check(&limited, document_scope()).unwrap();
     let group_bound = bound_key(
         2,
         SecurityLevel::HIGH,
@@ -673,8 +632,7 @@ fn should_accept_an_explicit_key_that_qualifies() {
             id: Identifier::from(OTHER_CONTRACT),
         }),
     );
-    check(&group_bound, document_scope())
-        .expect("group membership is left to Platform for an explicit choice");
+    check(&group_bound, document_scope()).unwrap();
 }
 
 #[test]
@@ -688,7 +646,7 @@ fn should_refuse_an_explicit_key_with_the_error_platform_returns() {
             .and_then(refused_purposes),
         Some(vec![Purpose::AUTHENTICATION])
     );
-    assert!(matches!(
+    assert_matches!(
         check(&key(1, SecurityLevel::MASTER), document_scope())
             .as_ref()
             .err()
@@ -696,34 +654,33 @@ fn should_refuse_an_explicit_key_with_the_error_platform_returns() {
         Some(SignatureError::InvalidSignaturePublicKeySecurityLevelError(
             _
         ))
-    ));
+    );
     let mut eddsa = key(1, SecurityLevel::HIGH);
     eddsa.set_key_type(KeyType::EDDSA_25519_HASH160);
-    assert!(matches!(
+    assert_matches!(
         check(&eddsa, document_scope())
             .as_ref()
             .err()
             .and_then(signature_refusal_of),
         Some(SignatureError::InvalidIdentityPublicKeyTypeError(_))
-    ));
+    );
     let mut disabled = key(1, SecurityLevel::HIGH);
     disabled.set_disabled_at(5);
-    assert!(matches!(
+    assert_matches!(
         check(&disabled, document_scope())
             .as_ref()
             .err()
             .and_then(signature_refusal_of),
         Some(SignatureError::PublicKeyIsDisabledError(_))
-    ));
+    );
     let expired = key(1, SecurityLevel::HIGH).with_limits(None, Some(1));
-    assert!(matches!(
+    assert_matches!(
         signature_error(check(&expired, document_scope())),
-        SignatureError::PublicKeyExpiredError(error) if error.expires_at() == 1
-    ));
-    assert!(matches!(
+        SignatureError::PublicKeyExpiredError(error) if error.expires_at() == 1);
+    assert_matches!(
         signature_error(check(&bound_elsewhere(1), document_scope())),
         SignatureError::ContractBoundedKeyOutOfBoundsError(_)
-    ));
+    );
     let bound_here = bound_key(
         1,
         SecurityLevel::HIGH,
@@ -731,10 +688,10 @@ fn should_refuse_an_explicit_key_with_the_error_platform_returns() {
             id: Identifier::from(CONTRACT),
         }),
     );
-    assert!(matches!(
+    assert_matches!(
         signature_error(check(&bound_here, SigningScope::NonBatch)),
         SignatureError::ContractBoundedKeyNonBatchError(_)
-    ));
+    );
 }
 
 #[test]
@@ -752,8 +709,6 @@ fn should_refuse_an_explicit_key_the_signer_cannot_use() {
     assert!(err.contains(SIGNER_KEY_UNAVAILABLE_PREFIX), "{err}");
 }
 
-/// A document-types scope naming no type covers nothing a bound key could sign, so it
-/// refuses every contract-bound or group-bound AUTHENTICATION key.
 #[test]
 fn should_deny_a_bound_key_for_a_document_types_scope_naming_no_type() {
     let no_type = SigningScope::DocumentTypes {
@@ -775,11 +730,7 @@ fn should_deny_a_bound_key_for_a_document_types_scope_naming_no_type() {
         }),
     );
     for key in [bound_here, bound_elsewhere(3), group_bound] {
-        assert_eq!(
-            no_type.bounds_check(&key),
-            SigningBoundsCheck::Denied,
-            "{key:?}"
-        );
+        assert_eq!(no_type.bounds_check(&key), SigningBoundsCheck::Denied);
     }
 }
 
@@ -808,22 +759,18 @@ fn should_report_the_bounds_verdict_for_each_scope() {
     assert_eq!(
         SigningScope::NonBatch
             .bounds_check(&transfer_key(4, bound_here.contract_bounds().cloned())),
-        Allowed,
-        "bounds limit only AUTHENTICATION keys"
+        Allowed
     );
-    assert!(matches!(
+    assert_matches!(
         document_scope().bounds_check(&group_bound),
-        RequiresContractGroupMemberships { contract_group_id, .. } if contract_group_id == group_id
-    ));
-    assert!(matches!(
+        RequiresContractGroupMemberships { contract_group_id, .. } if contract_group_id == group_id);
+    assert_matches!(
         two_document_types().bounds_check(&group_bound),
-        RequiresContractGroupMemberships { contract_id, .. } if contract_id == contract
-    ));
+        RequiresContractGroupMemberships { contract_id, .. } if contract_id == contract);
 }
 
 #[test]
 fn should_deny_a_non_batch_signature_exactly_when_dpp_says_the_key_cannot_sign_one() {
-    // Every purpose dpp decodes, so a purpose added later is covered too.
     let purposes: Vec<Purpose> = (0..=u8::MAX)
         .filter_map(|byte| Purpose::try_from(byte).ok())
         .collect();
@@ -874,16 +821,11 @@ fn should_not_trust_an_expiry_without_a_valid_clock() {
         .unwrap()
         .map(|key| key.id())
     };
-    assert_eq!(
-        pick_without_clock(&identity(vec![expiring.clone()])),
-        None,
-        "without a clock an expiry cannot be told from a passed one"
-    );
+    assert_eq!(pick_without_clock(&identity(vec![expiring.clone()])), None);
     let budget_only = key(2, SecurityLevel::HIGH).with_limits(Some(1_000), None);
     assert_eq!(
         pick_without_clock(&identity(vec![expiring.clone(), budget_only])),
-        Some(2),
-        "a key without an expiry does not need the clock"
+        Some(2)
     );
     let refusal = check_signing_key_at(
         &expiring,
@@ -894,10 +836,7 @@ fn should_not_trust_an_expiry_without_a_valid_clock() {
         document_scope(),
         None,
     );
-    assert!(
-        matches!(refusal, Err(dash_sdk::Error::Config(_))),
-        "an explicit key with an expiry is refused without a clock: {refusal:?}"
-    );
+    assert_matches!(refusal, Err(dash_sdk::Error::Config(_)));
 }
 
 #[test]
@@ -915,18 +854,15 @@ fn should_report_a_token_scope_as_the_token_consensus_checks() {
             id: Identifier::from(OTHER_CONTRACT),
         }),
     );
-    assert!(
-        matches!(
+    assert_matches!(
             token.bounds_check(&group_bound),
             SigningBoundsCheck::RequiresContractGroupMemberships {
                 contract_id: member_contract,
                 ref members,
                 ..
-            } if member_contract == contract_id && members == &[ContractGroupMember::Token(3)]
-        ),
+            } if member_contract == contract_id && members == &[ContractGroupMember::Token(3)],
         "{:?}",
-        token.bounds_check(&group_bound)
-    );
+        token.bounds_check(&group_bound));
     let bound_here = bound_key(
         2,
         SecurityLevel::CRITICAL,
@@ -953,17 +889,12 @@ fn should_report_a_wrong_key_type_before_a_wrong_purpose_as_drive_does() {
     both_wrong.set_purpose(Purpose::TRANSFER);
     both_wrong.set_key_type(KeyType::EDDSA_25519_HASH160);
     let refusal = check(&both_wrong, document_scope());
-    assert!(
-        matches!(
-            refusal.as_ref().err().and_then(signature_refusal_of),
-            Some(SignatureError::InvalidIdentityPublicKeyTypeError(_))
-        ),
-        "{refusal:?}"
+    assert_matches!(
+        refusal.as_ref().err().and_then(signature_refusal_of),
+        Some(SignatureError::InvalidIdentityPublicKeyTypeError(_))
     );
 }
 
-/// Drive verifies an identity signature only by these key types; any other is refused with
-/// `InvalidIdentityPublicKeyTypeError`. No `_` arm: a new `KeyType` breaks the build here.
 fn platform_verifies_signatures_by(key_type: KeyType) -> bool {
     match key_type {
         KeyType::ECDSA_SECP256K1
@@ -988,8 +919,7 @@ fn should_keep_platform_signing_key_types_in_step_with_the_types_drive_verifies(
     for key_type in KeyType::all_key_types() {
         assert_eq!(
             PLATFORM_SIGNING_KEY_TYPES.contains(&key_type),
-            platform_verifies_signatures_by(key_type),
-            "{key_type:?}"
+            platform_verifies_signatures_by(key_type)
         );
     }
     for key_type in WALLET_SIGNING_KEY_TYPES {
@@ -1016,11 +946,9 @@ fn should_refuse_a_key_type_platform_does_not_verify_even_when_the_caller_allows
             &KeyType::all_key_types(),
             document_scope(),
         );
-        assert!(
-            matches!(
-                refusal.as_ref().err().and_then(signature_refusal_of),
-                Some(SignatureError::InvalidIdentityPublicKeyTypeError(_))
-            ),
+        assert_matches!(
+            refusal.as_ref().err().and_then(signature_refusal_of),
+            Some(SignatureError::InvalidIdentityPublicKeyTypeError(_)),
             "{key_type:?}: {refusal:?}"
         );
     }
@@ -1049,10 +977,10 @@ fn should_not_select_a_key_type_platform_does_not_verify_even_when_the_caller_al
 #[test]
 fn should_report_contract_bounds_before_expiry_as_drive_does() {
     let expired_elsewhere = bound_elsewhere(1).with_limits(None, Some(1));
-    assert!(matches!(
+    assert_matches!(
         signature_error(check(&expired_elsewhere, document_scope())),
         SignatureError::ContractBoundedKeyOutOfBoundsError(_)
-    ));
+    );
     let expired_bound_here = bound_key(
         2,
         SecurityLevel::HIGH,
@@ -1061,21 +989,19 @@ fn should_report_contract_bounds_before_expiry_as_drive_does() {
         }),
     )
     .with_limits(None, Some(1));
-    assert!(matches!(
+    assert_matches!(
         signature_error(check(&expired_bound_here, SigningScope::NonBatch)),
         SignatureError::ContractBoundedKeyNonBatchError(_)
-    ));
+    );
 }
 
 #[test]
 fn should_require_a_create_key_to_cover_the_types_the_create_consumes() {
-    use dpp::data_contract::accessors::v0::DataContractV0Getters;
     use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
-    use dpp::version::PlatformVersion;
 
-    let dpns = load_system_data_contract(SystemDataContract::DPNS, PlatformVersion::latest())
-        .expect("bundled DPNS contract");
-    let domain = dpns.document_type_for_name("domain").expect("domain");
+    let dpns =
+        load_system_data_contract(SystemDataContract::DPNS, PlatformVersion::latest()).unwrap();
+    let domain = dpns.document_type_for_name("domain").unwrap();
     assert!(domain.consumable_document_type_names().contains("preorder"));
     let scope = SigningScope::DocumentCreate {
         document_type: domain,
@@ -1098,15 +1024,15 @@ fn should_require_a_create_key_to_cover_the_types_the_create_consumes() {
         scope.bounds_check(&bound_to_domain),
         SigningBoundsCheck::Denied
     );
-    assert!(matches!(
+    assert_matches!(
         signature_error(check(&bound_to_domain, scope)),
         SignatureError::ContractBoundedKeyOutOfBoundsError(_)
-    ));
+    );
     assert_eq!(
         scope.bounds_check(&bound_to_dpns),
         SigningBoundsCheck::Allowed
     );
-    check(&bound_to_dpns, scope).expect("a key bound to the whole contract signs the create");
+    check(&bound_to_dpns, scope).unwrap();
     let picked = usable_signing_key(
         &identity(vec![bound_to_domain, bound_to_dpns]),
         &KeyFilter(|_| true),
@@ -1118,22 +1044,16 @@ fn should_require_a_create_key_to_cover_the_types_the_create_consumes() {
     )
     .unwrap()
     .map(|key| key.id());
-    assert_eq!(
-        picked,
-        Some(2),
-        "the key bound to the created type only is skipped"
-    );
+    assert_eq!(picked, Some(2));
 }
 
 #[test]
 fn should_name_every_membership_a_group_bound_key_needs_to_create_a_consuming_type() {
-    use dpp::data_contract::accessors::v0::DataContractV0Getters;
     use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
-    use dpp::version::PlatformVersion;
 
-    let dpns = load_system_data_contract(SystemDataContract::DPNS, PlatformVersion::latest())
-        .expect("bundled DPNS contract");
-    let domain = dpns.document_type_for_name("domain").expect("domain");
+    let dpns =
+        load_system_data_contract(SystemDataContract::DPNS, PlatformVersion::latest()).unwrap();
+    let domain = dpns.document_type_for_name("domain").unwrap();
     let group_id = Identifier::from(OTHER_CONTRACT);
     let group_bound = bound_key(
         1,
@@ -1144,7 +1064,6 @@ fn should_name_every_membership_a_group_bound_key_needs_to_create_a_consuming_ty
         document_type: domain,
     }
     .bounds_check(&group_bound);
-    // Resolve the verdict as its docs say, against the memberships DPNS holds in the group.
     let resolves = |held: &[ContractGroupMember]| {
         let holds = |member: &ContractGroupMember| {
             held.contains(member) || held.contains(&ContractGroupMember::Contract)
@@ -1165,9 +1084,7 @@ fn should_name_every_membership_a_group_bound_key_needs_to_create_a_consuming_ty
     let domain_type = ContractGroupMember::DocumentType("domain".to_string());
     let preorder_type = ContractGroupMember::DocumentType("preorder".to_string());
 
-    // Drive also checks the consumed `preorder` type, so `domain` alone is out of bounds.
     assert!(!resolves(std::slice::from_ref(&domain_type)), "{verdict:?}");
-    // And it checks the created `domain` type, so `preorder` alone is out of bounds too.
     assert!(
         !resolves(std::slice::from_ref(&preorder_type)),
         "{verdict:?}"
@@ -1180,7 +1097,7 @@ fn should_name_every_membership_a_group_bound_key_needs_to_create_a_consuming_ty
             document_type: domain,
         },
     )
-    .expect("only Platform can read the group's memberships");
+    .unwrap();
 }
 
 fn key_of_type(id: KeyID, key_type: KeyType) -> IdentityPublicKey {
@@ -1214,8 +1131,6 @@ fn pick_of(identity: &Identity, signer: &impl Signer<IdentityPublicKey>) -> Opti
     .map(|key| key.id())
 }
 
-/// An identity whose keys are all post-quantum, as every identity created from protocol
-/// version 16 is, signs with one of them.
 #[test]
 fn should_take_a_post_quantum_key_of_an_identity_without_an_ecdsa_key() {
     for key_type in [
@@ -1251,9 +1166,6 @@ fn pick_while_stopped(
     .map(|key| key.id())
 }
 
-/// While an emergency switch stops a key type, a key of another type signs, whichever
-/// comes first by signature size: an ML_DSA_65 key while ECDSA is stopped, and an
-/// ML_DSA_65 key while ML_DSA_44 is.
 #[test]
 fn should_sign_with_a_key_of_a_type_no_emergency_switch_stops() {
     let identity = identity(vec![
@@ -1281,9 +1193,6 @@ fn should_sign_with_a_key_of_a_type_no_emergency_switch_stops() {
     );
 }
 
-/// A key of a stopped type is still taken when no other can sign, so the refusal is
-/// Platform's: when every eligible key is of a stopped type, and when the signer cannot
-/// reach the key of another type.
 #[test]
 fn should_take_a_key_of_a_stopped_type_only_when_no_other_can_sign() {
     let identity = identity(vec![
@@ -1306,8 +1215,6 @@ fn should_take_a_key_of_a_stopped_type_only_when_no_other_can_sign() {
     );
 }
 
-/// The stopped type comes before every other rule of the order: a key with limits of a
-/// working type signs before a key without limits of a stopped type.
 #[test]
 fn should_take_a_limited_key_of_a_working_type_before_a_key_of_a_stopped_type() {
     let identity = identity(vec![
@@ -1322,8 +1229,6 @@ fn should_take_a_limited_key_of_a_working_type_before_a_key_of_a_stopped_type() 
     );
 }
 
-/// A key the signer cannot sign with is passed over for one it can, whatever its type, and
-/// an ML-KEM key, which signs nothing, is never taken.
 #[test]
 fn should_pass_over_a_key_the_signer_cannot_sign_with_or_that_signs_nothing() {
     let identity = identity(vec![
@@ -1339,8 +1244,6 @@ fn should_pass_over_a_key_the_signer_cannot_sign_with_or_that_signs_nothing() {
     assert_eq!(pick_of(&identity, &post_quantum_only), Some(2));
 }
 
-/// Where the types are taken in order, the smallest signature comes first: ECDSA, then
-/// ML_DSA_44, then ML_DSA_65, then its hashed form, then SLH_DSA_SHA2_128S.
 #[test]
 fn should_prefer_the_smallest_signature_when_the_types_are_taken_in_order() {
     let pick_preferring = |keys: Vec<IdentityPublicKey>| {
@@ -1364,9 +1267,6 @@ fn should_prefer_the_smallest_signature_when_the_types_are_taken_in_order() {
         ]),
         Some(KeyType::ECDSA_SECP256K1)
     );
-    // An ML_DSA_44 signature is 2,420 bytes against the 3,309 of ML_DSA_65, so an identity
-    // that holds an eligible key of each signs with the ML_DSA_44 one, and with its ECDSA
-    // key before either.
     assert_eq!(
         pick_preferring(vec![
             key_of_type(1, KeyType::ML_DSA_65),
@@ -1399,8 +1299,6 @@ fn should_prefer_the_smallest_signature_when_the_types_are_taken_in_order() {
     );
 }
 
-/// Every selector prefers the smallest signature: a lower-id SLH_DSA_SHA2_128S key does
-/// not shadow an eligible ECDSA key, whose signature is 65 bytes against 7,856.
 #[test]
 fn should_take_an_eligible_ecdsa_key_over_a_lower_id_post_quantum_key() {
     let identity = identity(vec![
@@ -1423,16 +1321,11 @@ fn should_take_an_eligible_ecdsa_key_over_a_lower_id_post_quantum_key() {
     assert_eq!(unbound, Some(3));
 }
 
-/// A data contract or identity update takes no bound key, and a key with limits only after
-/// every key without one: a lower-id bound key or limited key does not shadow a later
-/// unbound unlimited key, a disabled or expired key is never taken, and an unexpired
-/// limited key is taken when no unlimited key qualifies (protocol version 14 accepts one).
 #[test]
 fn should_take_an_unbound_key_and_a_limited_one_only_after_every_unlimited_key() {
     let far_future = now_ms() + 1_000_000;
     let mut disabled = key_of_type(5, KeyType::ML_DSA_65);
     {
-        use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
         disabled.set_disabled_at(5);
     }
     let pick_unbound = |identity: &Identity| {
@@ -1466,17 +1359,9 @@ fn should_take_an_unbound_key_and_a_limited_one_only_after_every_unlimited_key()
         key_of_type(2, KeyType::ML_DSA_65).with_limits(None, Some(far_future)),
         key_of_type(3, KeyType::ML_DSA_65).with_limits(None, Some(1)),
     ]);
-    assert_eq!(
-        pick_unbound(&only_limited),
-        Some(2),
-        "the expired key 3 is skipped"
-    );
+    assert_eq!(pick_unbound(&only_limited), Some(2));
 }
 
-/// A token transition takes a key bound to the token's own contract, as Platform
-/// authorizes, before a group-bound key, which it takes only when no other key qualifies,
-/// and never a key bound to another contract or to a document type (never a token
-/// operation).
 #[test]
 fn should_take_a_key_bound_to_the_tokens_own_contract_before_a_group_bound_one() {
     let bound =
@@ -1498,7 +1383,7 @@ fn should_take_a_key_bound_to_the_tokens_own_contract_before_a_group_bound_one()
         bound(
             3,
             ContractBounds::ContractGroup {
-                id: Identifier::from([0x77; 32]),
+                id: identifier(0x77),
             },
         ),
         bound(
@@ -1508,15 +1393,12 @@ fn should_take_a_key_bound_to_the_tokens_own_contract_before_a_group_bound_one()
             },
         ),
     ]);
-    let group_a = Identifier::from([0x77; 32]);
-    let group_b = Identifier::from([0x78; 32]);
-    // The memberships of a contract whose token 0 belongs to `group`.
+    let group_a = identifier(0x77);
+    let group_b = identifier(0x78);
     let token_held_by = |group: Identifier| ContractGroupMembershipsForContract {
         tokens: BTreeMap::from([(0, [group].into())]),
         ..Default::default()
     };
-    // The two steps as the wallet takes them: the second only when the first found no
-    // signable key and memberships were read.
     let pick_token_key =
         |identity: &Identity, memberships: Option<&ContractGroupMembershipsForContract>| {
             let signer = KeyFilter(|_| true);
@@ -1550,7 +1432,6 @@ fn should_take_a_key_bound_to_the_tokens_own_contract_before_a_group_bound_one()
             .map(|key| key.id())
         };
     let holding_a = token_held_by(group_a);
-    // The key bound to the token's contract comes before the group-bound key 3.
     assert_eq!(pick_token_key(&identity, Some(&holding_a)), Some(4));
     // Without it, the group-bound key is taken when its group holds the token, and only
     // then; without the memberships it is not taken at all. The keys bound to another
@@ -1572,8 +1453,6 @@ fn should_take_a_key_bound_to_the_tokens_own_contract_before_a_group_bound_one()
         None
     );
     assert_eq!(pick_token_key(&without_contract_key, None), None);
-    // Two group-bound keys: the one whose group holds the token is taken, whatever the
-    // order of the keys.
     let other_group_key = bound(5, ContractBounds::ContractGroup { id: group_b });
     let two_groups = identity_of_keys(
         without_contract_key
@@ -1588,10 +1467,8 @@ fn should_take_a_key_bound_to_the_tokens_own_contract_before_a_group_bound_one()
         Some(5)
     );
     assert_eq!(pick_token_key(&two_groups, Some(&holding_a)), Some(3));
-    // An unbound key comes before a group-bound key as well, whatever their ids.
     let mut unbound = key_of_type(9, KeyType::ECDSA_SECP256K1);
     {
-        use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
         unbound.set_security_level(SecurityLevel::CRITICAL);
     }
     let with_unbound = identity_of_keys(
@@ -1610,8 +1487,6 @@ fn should_take_a_key_bound_to_the_tokens_own_contract_before_a_group_bound_one()
     ));
 }
 
-/// A DPNS registration signs the preorder and the domain with one key: a lower-id
-/// post-quantum key bound to the preorder alone is passed over for a key covering both.
 #[test]
 fn should_take_a_key_covering_the_preorder_and_the_domain_for_a_name_registration() {
     let bound_to_preorder = IdentityPublicKey::V0(IdentityPublicKeyV0 {
@@ -1645,9 +1520,6 @@ fn should_take_a_key_covering_the_preorder_and_the_domain_for_a_name_registratio
     assert_eq!(chosen, Some(2));
 }
 
-/// When the clock cannot be read, a group-bound key with an expiry is not counted, as the
-/// group-bound step would not take it either: no memberships read is needed for it. A
-/// group-bound key without an expiry still is.
 #[test]
 fn should_not_count_an_expiring_group_bound_key_without_a_valid_clock() {
     let group_bound = |id: KeyID| {
@@ -1655,7 +1527,7 @@ fn should_not_count_an_expiring_group_bound_key_without_a_valid_clock() {
             id,
             SecurityLevel::CRITICAL,
             Some(ContractBounds::ContractGroup {
-                id: Identifier::from([0x77; 32]),
+                id: identifier(0x77),
             }),
         )
     };
@@ -1671,10 +1543,128 @@ fn should_not_count_an_expiring_group_bound_key_without_a_valid_clock() {
     assert!(counted(group_bound(2)));
 }
 
-/// The wallet picks only key types Platform checks a signature of.
 #[test]
 fn should_list_only_key_types_a_private_key_signs_for() {
     for key_type in WALLET_SIGNING_KEY_TYPES {
         assert!(key_type.signs_with_private_key(), "{key_type}");
     }
+}
+
+/// The keys a new identity registers where the network has key exchanges: its composite
+/// MASTER key (0) signs identity updates, and the composite HIGH key bound to `keyExchange`
+/// (5) never does. Key 5 signs no transition the wallet picks a key for (a document, a
+/// contract, a token): the HIGH ML-DSA-44 key (1) does, and without it no HIGH key is taken,
+/// key 5 not in its place. Key 5 alone signs an exchange, never the MASTER key, and key 4 is
+/// the one an exchange is written to.
+#[test]
+fn should_keep_the_bound_signing_key_to_key_exchanges_and_the_master_key_to_updates() {
+    use dash_sdk::platform::key_exchange::{
+        key_exchange_initiator_keys, key_exchange_recipient_keys,
+    };
+    use dash_sdk::platform::transition::update_identity::{update_signing_key, UpdateSigningKey};
+    use dpp::data_contracts::SystemDataContract;
+    use simple_signer::signer::SimpleSigner;
+
+    let latest = dpp::version::PlatformVersion::latest().protocol_version;
+    let keys = new_identity_keys(&[0x5A; 64], key_wallet::Network::Testnet, 0, latest)
+        .expect("the keys")
+        .keys;
+    assert_eq!(
+        keys.iter()
+            .map(|key| key.key.key_type())
+            .collect::<Vec<_>>(),
+        vec![
+            KeyType::ML_DSA_65_ECDSA_P384,
+            KeyType::ML_DSA_44,
+            KeyType::ML_DSA_65,
+            KeyType::ML_DSA_65,
+            KeyType::ML_KEM_768_ECDH_P384,
+            KeyType::ML_DSA_65_ECDSA_P384,
+        ]
+    );
+    let mut signer = SimpleSigner::default();
+    for key in keys
+        .iter()
+        .filter(|key| key.key.key_type().signs_with_private_key())
+    {
+        signer.add_identity_public_key_with_private_key_bytes(
+            key.key.clone(),
+            key.private_key.to_vec(),
+        );
+    }
+    let identity_of = |key_ids: &[KeyID]| -> Identity {
+        IdentityV0 {
+            id: Identifier::new([9; 32]),
+            public_keys: keys
+                .iter()
+                .filter(|key| key_ids.contains(&key.key.id()))
+                .map(|key| (key.key.id(), key.key.clone()))
+                .collect(),
+            balance: 0,
+            revision: 0,
+        }
+        .into()
+    };
+    let identity = identity_of(&[0, 1, 2, 3, 4, 5]);
+    let stopped = StoppedKeyTypes::none();
+
+    assert!(
+        matches!(
+            update_signing_key(&identity, &signer, &stopped),
+            UpdateSigningKey::Signable(key) if key.id() == 0
+        ),
+        "the composite MASTER key signs updates"
+    );
+
+    let contact_request = SigningScope::DocumentType {
+        contract_id: SystemDataContract::Dashpay.id(),
+        document_type_name: "contactRequest",
+    };
+    let token = SigningScope::Token {
+        contract_id: Identifier::new([1; 32]),
+        position: 0,
+    };
+    let picked = |identity: &Identity, levels: &[SecurityLevel], scope| {
+        usable_signing_key(
+            identity,
+            &signer,
+            Purpose::AUTHENTICATION,
+            levels,
+            &WALLET_SIGNING_KEY_TYPES,
+            scope,
+            &stopped,
+        )
+        .expect("a signer that holds the keys")
+        .map(|key| key.id())
+    };
+    let high = [SecurityLevel::HIGH];
+    let high_or_critical = [SecurityLevel::HIGH, SecurityLevel::CRITICAL];
+    assert_eq!(picked(&identity, &high, contact_request), Some(1));
+    assert_eq!(
+        picked(&identity, &high_or_critical, SigningScope::NonBatch),
+        Some(1)
+    );
+    assert_eq!(
+        picked(&identity, &[SecurityLevel::CRITICAL], token),
+        Some(2)
+    );
+    let without_high = identity_of(&[0, 2, 3, 4, 5]);
+    assert_eq!(picked(&without_high, &high, contact_request), None);
+    assert_eq!(picked(&without_high, &high, SigningScope::NonBatch), None);
+    assert_eq!(picked(&without_high, &high, token), None);
+
+    let now = now_ms();
+    assert_eq!(
+        key_exchange_initiator_keys(&identity, now)
+            .iter()
+            .map(|key| key.id())
+            .collect::<Vec<_>>(),
+        vec![5]
+    );
+    assert_eq!(
+        key_exchange_recipient_keys(&identity, now)
+            .map(|key| key.id())
+            .collect::<Vec<_>>(),
+        vec![4]
+    );
 }

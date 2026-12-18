@@ -221,7 +221,7 @@ mod tests {
         let hashing = &platform_version.fee_version.hashing;
         let lookup_hash_price = hashing.sha256_ripe_md160_base + hashing.sha256_per_block;
         assert_eq!(lookup_hash_price, 11_000);
-        let balance_were_the_lookup_hashes_free = 99849473080;
+        let balance_were_the_lookup_hashes_free = 99849473080 - 4_502_250;
         assert_eq!(
             balance,
             balance_were_the_lookup_hashes_free - 5 * lookup_hash_price

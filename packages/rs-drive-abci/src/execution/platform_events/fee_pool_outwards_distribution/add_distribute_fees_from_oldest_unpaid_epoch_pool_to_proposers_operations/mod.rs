@@ -1,5 +1,6 @@
 mod v0;
 mod v1;
+mod v2;
 
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
@@ -24,6 +25,8 @@ impl<C> Platform<C> {
     /// * `current_epoch_index` - A u16 indicating the current epoch index.
     /// * `cached_current_epoch_start_block_height` - An Option wrapping a u64 value representing the current epoch start block height.
     /// * `cached_current_epoch_start_block_core_height` - An Option wrapping a u32 value representing the current epoch start block core height.
+    /// * `total_distributed_storage_fees` - Storage credits available at this change.
+    /// * `total_distributed_archive_fees` - Archive credits available after recycling.
     /// * `transaction` - A Transaction reference.
     /// * `batch` - A mutable reference to a vector of DriveOperation.
     /// * `platform_version` - A PlatformVersion reference that dictates which version of the method to call.
@@ -38,6 +41,7 @@ impl<C> Platform<C> {
         cached_current_epoch_start_block_height: Option<u64>,
         cached_current_epoch_start_block_core_height: Option<u32>,
         total_distributed_storage_fees: Credits,
+        total_distributed_archive_fees: Credits,
         transaction: &Transaction,
         batch: &mut Vec<DriveOperation>,
         platform_version: &PlatformVersion,
@@ -65,10 +69,20 @@ impl<C> Platform<C> {
                 batch,
                 platform_version,
             ),
+            2 => self.add_distribute_fees_from_oldest_unpaid_epoch_pool_to_proposers_operations_v2(
+                current_epoch_index,
+                cached_current_epoch_start_block_height,
+                cached_current_epoch_start_block_core_height,
+                total_distributed_storage_fees,
+                total_distributed_archive_fees,
+                transaction,
+                batch,
+                platform_version,
+            ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "add_distribute_fees_from_oldest_unpaid_epoch_pool_to_proposers_operations"
                     .to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1, 2],
                 received: version,
             })),
         }

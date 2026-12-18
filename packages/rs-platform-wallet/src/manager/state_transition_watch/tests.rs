@@ -1,18 +1,28 @@
 use super::*;
+use crate::test_support::fixtures::identifier;
 use crate::test_support::test_platform_wallet_manager;
-use dash_sdk::dpp::state_transition::batch_transition::batched_transition::document_create_transition::v0::DocumentCreateTransitionV0;
-use dash_sdk::dpp::state_transition::batch_transition::batched_transition::document_create_transition::DocumentCreateTransition;
-use dash_sdk::dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransition;
-use dash_sdk::dpp::state_transition::batch_transition::batched_transition::BatchedTransition;
-use dash_sdk::dpp::state_transition::batch_transition::document_base_transition::v0::DocumentBaseTransitionV0;
-use dash_sdk::dpp::state_transition::batch_transition::document_base_transition::DocumentBaseTransition;
-use dash_sdk::dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
-use dash_sdk::dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
-use dash_sdk::dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
-use dash_sdk::dpp::system_data_contracts::load_system_data_contract;
+use dash_sdk::dpp::{
+    state_transition::{
+        batch_transition::{
+            batched_transition::{
+                document_create_transition::{
+                    v0::DocumentCreateTransitionV0, DocumentCreateTransition,
+                },
+                document_transition::DocumentTransition,
+                BatchedTransition,
+            },
+            document_base_transition::{v0::DocumentBaseTransitionV0, DocumentBaseTransition},
+            BatchTransition, BatchTransitionV1,
+        },
+        identity_credit_transfer_transition::{
+            v0::IdentityCreditTransferTransitionV0, IdentityCreditTransferTransition,
+        },
+    },
+    system_data_contracts::load_system_data_contract,
+};
 
 fn identities(count: u8) -> BTreeSet<Identifier> {
-    (0..count).map(|n| Identifier::from([n; 32])).collect()
+    (0..count).map(identifier).collect()
 }
 
 fn addresses(count: usize) -> BTreeSet<PlatformAddress> {
@@ -25,14 +35,10 @@ fn addresses(count: usize) -> BTreeSet<PlatformAddress> {
         .collect()
 }
 
-/// Whether a node resolves `filters` against the DashPay contract, as it does before it
-/// serves them.
 fn resolves(filters: &[(StateTransitionFilter, Covered)]) -> bool {
     let platform_version = PlatformVersion::latest();
-    let dashpay = Arc::new(
-        load_system_data_contract(SystemDataContract::Dashpay, platform_version)
-            .expect("the DashPay contract loads"),
-    );
+    let dashpay =
+        Arc::new(load_system_data_contract(SystemDataContract::Dashpay, platform_version).unwrap());
     let filters = filters.iter().map(|(filter, _)| filter.clone()).collect();
     ResolvedFilters::resolve(
         filters,
@@ -124,8 +130,6 @@ fn should_put_addresses_after_contact_requests_256_per_filter() {
     assert!(resolves(&filters));
 }
 
-/// Addresses that do not fit the filters left are not watched at all, so platform address
-/// sync keeps its own pace rather than missing some of them.
 #[test]
 fn should_leave_out_addresses_that_do_not_fit_whole() {
     let watched = Watched {
@@ -140,8 +144,6 @@ fn should_leave_out_addresses_that_do_not_fit_whole() {
     assert_eq!(only_addresses.filters().len(), MAX_FILTERS);
 }
 
-/// Filters that fit the count a node takes can still make a request larger than it
-/// decodes: the addresses are then left out whole and the contact requests kept.
 #[test]
 fn should_leave_out_addresses_beyond_the_request_size() {
     let watched = Watched {
@@ -156,16 +158,13 @@ fn should_leave_out_addresses_beyond_the_request_size() {
     };
     assert_eq!(
         watched.contact_request_filters().len() + watched.address_filters().len(),
-        MAX_FILTERS,
-        "the count alone would fit"
+        MAX_FILTERS
     );
     let filters = watched.filters();
     assert_eq!(kinds(&filters), [Covered::DashPay, Covered::DashPay]);
     assert!(fits(&filters));
 }
 
-/// Addresses left out for the request size can change without changing what is sent, so
-/// the subscription is kept: only a change to the filters sent replaces it.
 #[test]
 fn should_send_the_same_filters_when_only_left_out_addresses_change() {
     let identities: BTreeSet<Identifier> = (0..2400u32)
@@ -187,8 +186,6 @@ fn should_send_the_same_filters_when_only_left_out_addresses_change() {
     assert_eq!(before.filters(), after.filters());
 }
 
-/// Turning address streaming on or off tells the running watch at once, so it drops a
-/// subscription built with the old setting; setting it to what it is tells nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_tell_the_watch_when_address_streaming_changes() {
     let (manager, _) = test_platform_wallet_manager().await;
@@ -201,16 +198,14 @@ async fn should_tell_the_watch_when_address_streaming_changes() {
     };
 
     watch.set_stream_platform_addresses(false);
-    assert!(told().await.is_err(), "unchanged");
+    assert!(told().await.is_err());
     watch.set_stream_platform_addresses(true);
-    assert!(told().await.is_ok(), "turned on");
+    assert!(told().await.is_ok());
     watch.set_stream_platform_addresses(false);
-    assert!(told().await.is_ok(), "turned off");
+    assert!(told().await.is_ok());
     let _ = manager.shutdown().await;
 }
 
-/// Turning address streaming on or off ends a wait between attempts, so the next attempt
-/// uses the new setting at once rather than after the wait.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_end_a_wait_when_address_streaming_changes() {
     let (manager, _) = test_platform_wallet_manager().await;
@@ -230,14 +225,13 @@ async fn should_end_a_wait_when_address_streaming_changes() {
     let _ = manager.shutdown().await;
 }
 
-/// A contact request creating a document for `recipient`, signed by another identity.
 fn contact_request_to(recipient: Identifier) -> StateTransition {
     StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
-        owner_id: Identifier::from([9u8; 32]),
+        owner_id: identifier(9u8),
         transitions: vec![BatchedTransition::Document(DocumentTransition::Create(
             DocumentCreateTransition::V0(DocumentCreateTransitionV0 {
                 base: DocumentBaseTransition::V0(DocumentBaseTransitionV0 {
-                    id: Identifier::from([8u8; 32]),
+                    id: identifier(8u8),
                     identity_contract_nonce: 1,
                     document_type_name: "contactRequest".to_string(),
                     data_contract_id: SystemDataContract::Dashpay.id(),
@@ -255,8 +249,6 @@ fn contact_request_to(recipient: Identifier) -> StateTransition {
     }))
 }
 
-/// A node's word on which filters a transition matched is not taken: only a transition the
-/// watch's own filters match wakes a coordinator.
 #[test]
 fn should_wake_only_on_matches_checked_here() {
     let platform_version = PlatformVersion::latest();
@@ -265,19 +257,19 @@ fn should_wake_only_on_matches_checked_here() {
         ..Default::default()
     };
     let (filters, wakes): (Vec<_>, Vec<_>) = watched.filters().into_iter().unzip();
-    let resolved = resolve(&filters, platform_version).expect("the filters resolve");
+    let resolved = resolve(&filters, platform_version).unwrap();
 
-    let to_watched = contact_request_to(Identifier::from([1u8; 32]));
+    let to_watched = contact_request_to(identifier(1u8));
     assert_eq!(
         woken(&resolved, &wakes, &to_watched, platform_version),
         BTreeSet::from([Covered::DashPay])
     );
-    let to_another = contact_request_to(Identifier::from([7u8; 32]));
+    let to_another = contact_request_to(identifier(7u8));
     assert!(woken(&resolved, &wakes, &to_another, platform_version).is_empty());
     let unrelated = StateTransition::IdentityCreditTransfer(IdentityCreditTransferTransition::V0(
         IdentityCreditTransferTransitionV0 {
-            identity_id: Identifier::from([1u8; 32]),
-            recipient_id: Identifier::from([2u8; 32]),
+            identity_id: identifier(1u8),
+            recipient_id: identifier(2u8),
             amount: 10,
             ..Default::default()
         },
@@ -285,8 +277,6 @@ fn should_wake_only_on_matches_checked_here() {
     assert!(woken(&resolved, &wakes, &unrelated, platform_version).is_empty());
 }
 
-/// The wallets' platform addresses are streamed only once turned on: naming them to the
-/// nodes reveals more than platform address sync does.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_stream_platform_addresses_only_when_turned_on() {
     let (manager, _) = test_platform_wallet_manager().await;
@@ -300,24 +290,17 @@ async fn should_stream_platform_addresses_only_when_turned_on() {
     let _ = manager.shutdown().await;
 }
 
-/// A wallet's platform addresses are watched while platform address sync runs, and its
-/// identities only while DashPay sync runs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_read_what_the_running_coordinators_sync() {
     let (manager, _) = test_platform_wallet_manager().await;
     let watch = manager.state_transition_watch();
     assert_eq!(watch.read_watched(false, false).await, Watched::default());
     let watched = watch.read_watched(true, false).await;
-    assert!(
-        !watched.addresses.is_empty(),
-        "the wallet's platform payment account has addresses"
-    );
+    assert!(!watched.addresses.is_empty());
     assert!(watched.identities.is_empty());
     let _ = manager.shutdown().await;
 }
 
-/// Covering a coordinator slows its timer, and no longer covering it restores the timer;
-/// the watch reports streaming while it covers one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_pace_only_the_coordinators_the_stream_covers() {
     let (manager, _) = test_platform_wallet_manager().await;

@@ -191,7 +191,7 @@ method according to the guarantee the application needs:
 | Method | Behavior |
 |---|---|
 | `broadcast` | Returns `Ok(())` when the node accepts the submission; this does not prove execution. |
-| `wait_for_response` | Verifies a result for an already submitted transition and requires `ExecutionProved`. |
+| `wait_for_response` | Requires execution evidence from the state proof or a verified success receipt for an already submitted transition. |
 | `wait_for_affected_state` | Verifies a result for an already submitted transition, accepting `AffectedState` or `ExecutionProved`. |
 | `broadcast_and_wait` | Broadcasts, then performs the strict execution wait. |
 | `broadcast_and_wait_for_affected_state` | Broadcasts, then performs the affected-state wait. |
@@ -207,30 +207,33 @@ contract updates, creates and deletes of indexOnly documents, and other
 snapshot-only families documented by the trait. Typed moderation, fee-claim and
 indexOnly document helpers already choose the affected-state wait.
 
-Strict waits deliberately return `Error::ExecutionNotProved` for a valid
-affected-state proof. After a combined call reaches that error, the broadcast
-has been accepted; the error establishes neither execution nor failure of the
-transition. If the application can use a snapshot, call `wait_for_affected_state`
-on the same submitted transition without broadcasting it again. A snapshot is
-not an execution receipt or an exactly-once guarantee.
+A strict wait returns `Error::ExecutionNotProved` when a valid affected-state
+proof lacks execution evidence. After an accepted or possibly delivered
+broadcast, `broadcast_and_wait` wraps that error in
+`Error::StateTransitionResultUnconfirmed`. The transition may have executed.
+If the application can use a snapshot, call `wait_for_affected_state` on the
+same submitted transition without broadcasting it again.
 
 ### The Wait Mechanism
 
 Both wait policies use the `WaitForStateTransitionResult` gRPC endpoint with the
-transition's hash and request a proof. The shared
-`WaitForOutcome::wait_for_outcome_with_metadata` path verifies the GroveDB proof
-and trusted quorum signature before returning a `StateTransitionProofOutcome`
-and response metadata. The outcome's `guarantee()` is either `ExecutionProved`
-or `AffectedState`; the public strict wait applies its guarantee check after
-the transport retry loop. Accepting a snapshot does not disable proof verification.
+transition's hash and request a proof.
+`BroadcastStateTransition::wait_for_outcome` verifies the GroveDB proof and
+trusted quorum signature and returns a `StateTransitionWaitResult`. Its
+`outcome` holds the verified result, the state proof's guarantee and the
+optional owner balance. Its `metadata` identifies the state proof's block.
+The optional `receipt` proves inclusion and the execution code at its own
+block, which can be earlier. A verified receipt with code zero satisfies a
+strict wait even when `outcome.guarantee()` is `AffectedState`.
 
 The signature authenticates the state root, protocol version, height, time and
 core-chain-locked height through the state ID, and the vote's chain ID, height,
 round and block ID. The trusted quorum is selected by its type, hash and
 core-chain-locked height. The response's epoch is not signed and is not used to
-construct the proof-verification block information. A Rust metadata-returning
-wait exposes the signed height alongside that unsigned epoch; the generic
-JavaScript waits return the converted result without metadata or a height field.
+construct the proof-verification block information. Rust metadata-returning
+waits expose the signed height alongside that unsigned epoch. JavaScript
+full-transition waits expose the same fields through
+`StateTransitionWaitResult.metadata`, including `metadata.height`.
 
 From protocol version 14 the proof of an owned, fee-paying transition (document
 and token batches, contract creates and updates, identity updates and key limit

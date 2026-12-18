@@ -8,9 +8,9 @@ import XCTest
 /// `KeychainSigner.storedPrivateKeyMatch`, Rust's check of the private key
 /// stored on this device for one identity key (named by its identity and key
 /// id), made without signing, for every key type a private key belongs to
-/// (EdDSA, BLS, ML-KEM, ECDSA P-384, ML-DSA-65 ECDSA P-384 and ML-KEM-768 ECDH
-/// P-384 included, which the signer does not sign with, and whose private
-/// keys are 32, 64, 48, 80 and 112 bytes); and
+/// (EdDSA, BLS, ML-KEM, ECDSA P-384 and ML-KEM-768 ECDH P-384 included, which
+/// the signer does not sign with, and ML-DSA-65 ECDSA P-384, which it does;
+/// their private keys are 32, 64, 48, 112 and 80 bytes); and
 /// `deleteStoredPrivateKeyThatDoesNotMatch`, which deletes only that key's own
 /// stored copy, only while Rust refuses it, and only that one Keychain item.
 @MainActor

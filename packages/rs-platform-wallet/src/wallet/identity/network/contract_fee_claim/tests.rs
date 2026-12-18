@@ -1,38 +1,49 @@
-use super::super::decision_proposal::tests::{owner, proposals_sdk, FixedSignatureSigner};
-use super::super::signing_key::tests::{lock_checking_signer, wallet_with_signing_keys_on};
-use super::*;
-use crate::wallet::persister::NoPlatformPersistence;
-use dash_sdk::drive::query::{OrderClause, WhereClause, WhereOperator};
-use dash_sdk::error::StateTransitionBroadcastError;
-use dash_sdk::platform::documents::page::MAX_DOCUMENTS_PAGE_SIZE;
-use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
-use dash_sdk::platform::DocumentQuery;
-use dash_sdk::query_types::{Documents, IdentityContractNonceFetcher};
-use dpp::consensus::state::contract_moderation::ContractFeesAlreadyClaimedThisEpochError;
-use dpp::consensus::state::state_error::StateError;
-use dpp::consensus::ConsensusError;
-use dpp::data_contract::accessors::v0::DataContractV0Setters;
-use dpp::data_contract::config::moderation::elected::{ElectedModerators, InterimModerators};
-use dpp::data_contract::config::moderation::{ContractModerationConfig, ContractModerators};
-use dpp::data_contract::config::DataContractConfig;
-use dpp::data_contract::document_type::action_fees::ContractFeePotLastClaim;
-use dpp::document::{Document, DocumentV0, DocumentV0Getters};
-use dpp::identity::accessors::IdentityGettersV0;
-use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-use dpp::identity::{Purpose, SecurityLevel};
-use dpp::moderation_charter::{
-    property_names, ElectedCharter, ADDED_MODERATOR_DOCUMENT_TYPE_NAME,
-    ELECTED_CHARTER_DOCUMENT_TYPE_NAME, MODERATION_CHARTERS_CONTRACT_ID,
-    REMOVED_MODERATOR_DOCUMENT_TYPE_NAME,
+use super::super::{
+    decision_proposal::tests::{owner, proposals_sdk, FixedSignatureSigner},
+    signing_key::tests::{lock_checking_signer, wallet_with_signing_keys_on},
 };
-use dpp::platform_value::Value;
-use dpp::state_transition::contract_fee_claim_transition::methods::ContractFeeClaimTransitionMethodsV0;
-use dpp::state_transition::contract_fee_claim_transition::ContractFeeClaimTransition;
-use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
-use dpp::tests::fixtures::get_data_contract_fixture;
-use dpp::version::PlatformVersion;
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use super::*;
+use crate::test_support::prelude::*;
+use dash_sdk::{
+    drive::query::{OrderClause, WhereClause, WhereOperator},
+    error::StateTransitionBroadcastError,
+    platform::{
+        documents::page::MAX_DOCUMENTS_PAGE_SIZE,
+        transition::broadcast_request::BroadcastRequestForStateTransition, DocumentQuery,
+    },
+    query_types::{Documents, IdentityContractNonceFetcher},
+};
+use dpp::{
+    consensus::{
+        state::{
+            contract_moderation::ContractFeesAlreadyClaimedThisEpochError, state_error::StateError,
+        },
+        ConsensusError,
+    },
+    data_contract::{
+        accessors::v0::DataContractV0Setters,
+        config::{
+            moderation::{
+                elected::{ElectedModerators, InterimModerators},
+                ContractModerationConfig, ContractModerators,
+            },
+            DataContractConfig,
+        },
+        document_type::action_fees::ContractFeePotLastClaim,
+    },
+    document::{Document, DocumentV0, DocumentV0Getters},
+    moderation_charter::{
+        property_names, ElectedCharter, ADDED_MODERATOR_DOCUMENT_TYPE_NAME,
+        ELECTED_CHARTER_DOCUMENT_TYPE_NAME, MODERATION_CHARTERS_CONTRACT_ID,
+        REMOVED_MODERATOR_DOCUMENT_TYPE_NAME,
+    },
+    platform_value::Value,
+    state_transition::contract_fee_claim_transition::{
+        methods::ContractFeeClaimTransitionMethodsV0, ContractFeeClaimTransition,
+    },
+    system_data_contracts::{load_system_data_contract, SystemDataContract},
+    tests::fixtures::get_data_contract_fixture,
+};
 
 const STORED_NONCE: u64 = 9;
 
@@ -42,7 +53,6 @@ fn id(byte: u8) -> Identifier {
 
 const OWNER: u8 = 0x0A;
 
-/// A contract of `OWNER` declaring `moderators`, or no moderation at all.
 fn contract_with(moderators: Option<ContractModerators>) -> DataContract {
     let mut contract = get_data_contract_fixture(
         Some(id(OWNER)),
@@ -75,7 +85,6 @@ fn elected(interim: InterimModerators) -> ContractModerators {
     }))
 }
 
-/// A seated team led by `leader` with the active `members`.
 fn seated(leader: u8, members: &[u8]) -> ModerationTeam {
     ModerationTeam {
         elected_charter_id: id(0xC1),
@@ -112,8 +121,6 @@ fn should_let_nobody_claim_the_moderators_pot_of_a_contract_without_moderation()
     assert!(eligibility.moderators_pot_claimants.is_empty());
 }
 
-/// The candidates the contract names, as dpp's `recipients` reads the declaration: the
-/// owner for an owner-moderated contract, exactly the appointed set otherwise.
 #[test]
 fn should_let_the_declared_team_claim_the_moderators_pot() {
     let owner_moderated = contract_with(Some(ContractModerators::ContractOwner));
@@ -135,8 +142,6 @@ fn should_let_the_declared_team_claim_the_moderators_pot() {
     assert_eq!(eligibility.moderators_pot_claimants, ids(&[2]));
 }
 
-/// A seated team passed for a contract that is not elected is not read: Drive reads a
-/// charter only for an elected contract.
 #[test]
 fn should_ignore_a_seated_team_for_a_contract_that_is_not_elected() {
     let contract = contract_with(Some(ContractModerators::ContractOwner));
@@ -169,8 +174,6 @@ fn should_let_the_interim_team_claim_until_a_charter_is_seated() {
     assert!(eligibility.moderators_pot_claimants.is_empty());
 }
 
-/// Once a charter is seated its leader and active members claim, and the interim team,
-/// the owner among it, no longer does, as Drive's seated claim checks.
 #[test]
 fn should_let_the_seated_leader_and_active_members_claim_and_not_the_interim_team() {
     let contract = contract_with(Some(elected(InterimModerators::ContractOwner)));
@@ -182,11 +185,9 @@ fn should_let_the_seated_leader_and_active_members_claim_and_not_the_interim_tea
         ModeratorsPotTeam::ElectedSeated
     );
     assert_eq!(eligibility.moderators_pot_claimants, ids(&[5, 6]));
-    // The owner pot stays the owner's whoever moderates
     assert_eq!(eligibility.owner_pot_claimants, ids(&[OWNER]));
 }
 
-/// A contract Platform does not hold is its own error, before anything else is read.
 #[tokio::test]
 async fn should_report_a_contract_platform_does_not_hold() {
     let contract_id = id(0xEE);
@@ -194,24 +195,18 @@ async fn should_report_a_contract_platform_does_not_hold() {
     sdk.mock()
         .expect_fetch(contract_id, None::<DataContract>)
         .await
-        .expect("expects the contract read");
+        .unwrap();
     let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
 
     let error = wallet
         .identity()
         .contract_fee_claim_eligibility(&contract_id)
         .await
-        .expect_err("no such contract");
-    assert!(
-        matches!(error, PlatformWalletError::ContractNotFound { contract_id: missing }
-            if missing == contract_id),
-        "{error:?}"
-    );
+        .unwrap_err();
+    assert_matches!(error, PlatformWalletError::ContractNotFound { contract_id: missing }
+            if missing == contract_id);
 }
 
-/// The wallet's signing identity (the `owner()` the fixture holds) is offered the owner
-/// pot of a contract it owns, read once through the SDK; a contract that is not elected
-/// reads no charter (the mock answers nothing else).
 #[tokio::test]
 async fn should_offer_the_owner_pot_to_the_wallet_identity_that_owns_the_contract() {
     let mut contract = contract_with(Some(ContractModerators::ContractOwner));
@@ -221,14 +216,14 @@ async fn should_offer_the_owner_pot_to_the_wallet_identity_that_owns_the_contrac
     sdk.mock()
         .expect_fetch(contract_id, Some(contract))
         .await
-        .expect("expects the contract read");
+        .unwrap();
     let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
 
     let eligibility = wallet
         .identity()
         .contract_fee_claim_eligibility(&contract_id)
         .await
-        .expect("reads");
+        .unwrap();
     assert_eq!(eligibility.contract_id, contract_id);
     assert_eq!(eligibility.owner_pot_claimants, BTreeSet::from([owner()]));
     assert_eq!(
@@ -246,7 +241,6 @@ fn charters_contract() -> DataContract {
     .expect("the moderation charters contract loads")
 }
 
-/// An equality on `field` of `document_type_name`, as rs-sdk's charter readers build it.
 fn charters_index_query(
     charters: &DataContract,
     document_type_name: &str,
@@ -254,7 +248,7 @@ fn charters_index_query(
     value: Identifier,
 ) -> DocumentQuery {
     DocumentQuery::new(Arc::new(charters.clone()), document_type_name)
-        .expect("a charters document type")
+        .unwrap()
         .with_where(WhereClause {
             field: field.to_string(),
             operator: WhereOperator::Equal,
@@ -262,17 +256,13 @@ fn charters_index_query(
         })
 }
 
-/// A mock SDK for the eligibility of the elected `contract`: it answers the contract read,
-/// the moderation charters contract read and the seated charter read of the contract with
-/// `seated` (an `electedCharter` document, or nothing), and for a seated charter its
-/// additions and removals, of which there are none.
 async fn elected_contract_sdk(contract: &DataContract, seated: Option<Document>) -> dash_sdk::Sdk {
     let charters = charters_contract();
     let mut sdk = proposals_sdk();
     sdk.mock()
         .expect_fetch(contract.id(), Some(contract.clone()))
         .await
-        .expect("expects the contract read")
+        .unwrap()
         .expect_fetch(MODERATION_CHARTERS_CONTRACT_ID, Some(charters.clone()))
         .await
         .expect("expects the charters contract read");
@@ -293,7 +283,7 @@ async fn elected_contract_sdk(contract: &DataContract, seated: Option<Document>)
             Some(seated_documents),
         )
         .await
-        .expect("expects the seated charter read");
+        .unwrap();
     if let Some(document) = &seated {
         for document_type_name in [
             ADDED_MODERATOR_DOCUMENT_TYPE_NAME,
@@ -316,15 +306,12 @@ async fn elected_contract_sdk(contract: &DataContract, seated: Option<Document>)
                     Some(Documents::new()),
                 )
                 .await
-                .expect("expects the team changes read");
+                .unwrap();
         }
     }
     sdk
 }
 
-/// For an elected contract with a seated charter the wallet identity on the seated team
-/// (an elected member here) is offered the moderators pot, read through
-/// `fetch_moderation_team`; the interim team the contract declares is not consulted.
 #[tokio::test]
 async fn should_offer_the_moderators_pot_to_the_seated_team_member_the_wallet_holds() {
     let contract = contract_with(Some(elected(InterimModerators::AppointedModerators(ids(
@@ -349,7 +336,7 @@ async fn should_offer_the_moderators_pot_to_the_seated_team_member_the_wallet_ho
         .identity()
         .contract_fee_claim_eligibility(&contract.id())
         .await
-        .expect("reads");
+        .unwrap();
     assert_eq!(
         eligibility.moderators_pot_team,
         ModeratorsPotTeam::ElectedSeated
@@ -358,12 +345,9 @@ async fn should_offer_the_moderators_pot_to_the_seated_team_member_the_wallet_ho
         eligibility.moderators_pot_claimants,
         BTreeSet::from([owner()])
     );
-    // The contract is `OWNER`'s, which the wallet does not hold
     assert!(eligibility.owner_pot_claimants.is_empty());
 }
 
-/// For an elected contract with no seated charter the claimants are the interim team the
-/// declaration names, among the wallet's identities.
 #[tokio::test]
 async fn should_offer_the_moderators_pot_to_the_interim_team_while_no_charter_is_seated() {
     let contract = contract_with(Some(elected(InterimModerators::AppointedModerators(
@@ -376,7 +360,7 @@ async fn should_offer_the_moderators_pot_to_the_interim_team_while_no_charter_is
         .identity()
         .contract_fee_claim_eligibility(&contract.id())
         .await
-        .expect("reads");
+        .unwrap();
     assert_eq!(
         eligibility.moderators_pot_team,
         ModeratorsPotTeam::ElectedInterim
@@ -387,7 +371,6 @@ async fn should_offer_the_moderators_pot_to_the_interim_team_while_no_charter_is
     );
 }
 
-/// A claimant the wallet does not hold is refused before anything is read or signed.
 #[tokio::test]
 async fn should_refuse_a_claimant_the_wallet_does_not_hold() {
     let wallet =
@@ -402,16 +385,10 @@ async fn should_refuse_a_claimant_the_wallet_does_not_hold() {
             &FixedSignatureSigner,
         )
         .await
-        .expect_err("not an identity of this wallet");
-    assert!(
-        matches!(error, PlatformWalletError::IdentityNotFound(missing) if missing == stranger),
-        "{error:?}"
-    );
+        .unwrap_err();
+    assert_matches!(error, PlatformWalletError::IdentityNotFound(missing) if missing == stranger);
 }
 
-/// rs-sdk asks the signer for a key with the wallet manager lock released; a signer
-/// holding no CRITICAL key of the claimant stops the claim before any request (the mock
-/// SDK answers none).
 #[tokio::test]
 async fn should_ask_the_signer_for_a_key_with_the_wallet_lock_released() {
     let wallet =
@@ -421,17 +398,11 @@ async fn should_ask_the_signer_for_a_key_with_the_wallet_lock_released() {
         .identity()
         .claim_contract_fees_with_signer(&owner(), &id(0xEE), ContractFeePot::Moderators, &signer)
         .await
-        .expect_err("no key available");
-    assert!(
-        matches!(error, PlatformWalletError::Sdk(dash_sdk::Error::Generic(ref message))
-            if message.contains("CRITICAL authentication key")),
-        "{error:?}"
-    );
+        .unwrap_err();
+    assert_matches!(error, PlatformWalletError::Sdk(dash_sdk::Error::Generic(ref message))
+            if message.contains("CRITICAL authentication key"));
 }
 
-/// The claim reads the contract again and the claimant's next contract nonce, then
-/// broadcasts the claim of the pot signed with the claimant's first CRITICAL key. The
-/// mock answers no broadcast, so the claim fails after sending it.
 #[tokio::test]
 async fn should_broadcast_the_claim_of_the_pot_signed_by_the_claimant() {
     let mut contract = contract_with(Some(ContractModerators::ContractOwner));
@@ -441,14 +412,14 @@ async fn should_broadcast_the_claim_of_the_pot_signed_by_the_claimant() {
     sdk.mock()
         .expect_fetch(contract_id, Some(contract))
         .await
-        .expect("expects the contract read");
+        .unwrap();
     sdk.mock()
         .expect_fetch(
             (owner(), contract_id),
             Some(IdentityContractNonceFetcher(STORED_NONCE)),
         )
         .await
-        .expect("expects the nonce read");
+        .unwrap();
     let wallet = wallet_with_signing_keys_on(sdk.clone(), Arc::new(NoPlatformPersistence)).await;
 
     let error = wallet
@@ -460,23 +431,19 @@ async fn should_broadcast_the_claim_of_the_pot_signed_by_the_claimant() {
             &FixedSignatureSigner,
         )
         .await
-        .expect_err("the mock answers no broadcast");
-    assert!(matches!(error, PlatformWalletError::Sdk(_)), "{error:?}");
+        .unwrap_err();
+    assert_matches!(error, PlatformWalletError::Sdk(_));
 
     let claimant = {
         let wm = wallet.identity().wallet_manager.read().await;
         wm.get_wallet_info(&wallet.wallet_id())
-            .expect("the wallet")
+            .unwrap()
             .identity_manager
             .wallet_identity(&wallet.wallet_id(), &owner())
-            .expect("the claimant")
+            .unwrap()
             .identity
             .clone()
     };
-    // rs-sdk signs a claim with the first CRITICAL authentication key without
-    // contract bounds that the signer holds (`FixedSignatureSigner` holds all).
-    // The expectation names that key by those properties, not by its place in
-    // the key map, so a fixture key added ahead of it does not move it.
     let signing_key_id = claimant
         .public_keys()
         .values()
@@ -485,7 +452,7 @@ async fn should_broadcast_the_claim_of_the_pot_signed_by_the_claimant() {
                 && key.security_level() == SecurityLevel::CRITICAL
                 && key.contract_bounds().is_none()
         })
-        .expect("the claimant's CRITICAL authentication key")
+        .unwrap()
         .id();
     let claim = ContractFeeClaimTransition::try_from_identity_with_signer(
         &claimant,
@@ -499,10 +466,8 @@ async fn should_broadcast_the_claim_of_the_pot_signed_by_the_claimant() {
         None,
     )
     .await
-    .expect("the claim");
-    let broadcast = claim
-        .broadcast_request_for_state_transition()
-        .expect("serializes");
+    .unwrap();
+    let broadcast = claim.broadcast_request_for_state_transition().unwrap();
     assert!(
         sdk.mock().request_count(&broadcast).await > 0,
         "the claim must broadcast the owner pot claim at nonce {}",
@@ -510,8 +475,6 @@ async fn should_broadcast_the_claim_of_the_pot_signed_by_the_claimant() {
     );
 }
 
-/// Every balance the proof of a claim shows for an identity this wallet holds is kept
-/// at the proof's block, and one of an identity it does not hold is ignored.
 #[tokio::test]
 async fn should_keep_the_proved_balance_of_each_wallet_identity_the_claim_paid() {
     let wallet =
@@ -541,12 +504,12 @@ async fn should_keep_the_proved_balance_of_each_wallet_identity_the_claim_paid()
     let wm = wallet.identity().wallet_manager.read().await;
     let manager = &wm
         .get_wallet_info(&wallet.wallet_id())
-        .expect("the wallet")
+        .unwrap()
         .identity_manager;
     assert_eq!(
         manager
             .wallet_identity(&wallet.wallet_id(), &owner())
-            .expect("the claimant")
+            .unwrap()
             .identity
             .balance(),
         777_000
@@ -554,8 +517,6 @@ async fn should_keep_the_proved_balance_of_each_wallet_identity_the_claim_paid()
     assert!(manager.identity(&id(5)).is_none());
 }
 
-/// Platform's refusal of a pot already paid out this epoch keeps its consensus error,
-/// so the FFI hands the host its code.
 #[test]
 fn should_keep_platforms_refusal_of_a_pot_already_claimed_this_epoch() {
     let cause = ConsensusError::StateError(StateError::ContractFeesAlreadyClaimedThisEpochError(
@@ -567,20 +528,14 @@ fn should_keep_platforms_refusal_of_a_pot_already_claimed_this_epoch() {
         cause: Some(cause),
     });
     let error = PlatformWalletError::from(refusal);
-    assert!(
-        matches!(
-            error.consensus_error(),
-            Some(ConsensusError::StateError(
-                StateError::ContractFeesAlreadyClaimedThisEpochError(_)
-            ))
-        ),
-        "{error:?}"
+    assert_matches!(
+        error.consensus_error(),
+        Some(ConsensusError::StateError(
+            StateError::ContractFeesAlreadyClaimedThisEpochError(_)
+        ))
     );
 }
 
-/// A claim whose first signing key the host reports unavailable when asked to sign is
-/// signed with the next key the SDK's rule chooses (#6588): one transition is signed, so
-/// one is sent (see `assert_sent_once_with_the_next_key`).
 #[tokio::test]
 async fn should_claim_with_the_next_key_the_signer_holds() {
     use super::super::signing_key::tests::{
@@ -594,14 +549,14 @@ async fn should_claim_with_the_next_key_the_signer_holds() {
     sdk.mock()
         .expect_fetch(contract_id, Some(contract))
         .await
-        .expect("expects the contract read");
+        .unwrap();
     sdk.mock()
         .expect_fetch(
             (owner(), contract_id),
             Some(IdentityContractNonceFetcher(STORED_NONCE)),
         )
         .await
-        .expect("expects the nonce read");
+        .unwrap();
     let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
     let signer = MismatchedStoredKeys::new(&[1]);
 
@@ -609,7 +564,7 @@ async fn should_claim_with_the_next_key_the_signer_holds() {
         .identity()
         .claim_contract_fees_with_signer(&owner(), &contract_id, ContractFeePot::Owner, &signer)
         .await
-        .expect_err("the mock answers no broadcast");
+        .unwrap_err();
 
     assert_sent_once_with_the_next_key(&signer, &[1], 2, &error);
 }

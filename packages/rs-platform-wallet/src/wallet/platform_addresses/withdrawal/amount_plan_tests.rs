@@ -1,6 +1,7 @@
 use super::*;
+use crate::wallet::platform_addresses::archive_reserve::version_without_archive_fee;
+use std::assert_matches;
 
-/// One Dash in credits.
 const DASH: Credits = 100_000_000_000;
 const CORE_FEE_PER_BYTE: u32 = 1;
 
@@ -14,12 +15,12 @@ fn fee_for(input_count: usize) -> Credits {
     AddressCreditWithdrawalTransition::estimate_min_fee(
         input_count,
         false,
-        PlatformVersion::latest(),
+        version_without_archive_fee(),
     )
 }
 
 fn min_input_amount() -> Credits {
-    PlatformVersion::latest()
+    version_without_archive_fee()
         .dpp
         .state_transitions
         .address_funds
@@ -42,20 +43,16 @@ fn plan(
         &BTreeMap::new(),
         amount,
         CORE_FEE_PER_BYTE,
-        PlatformVersion::latest(),
+        version_without_archive_fee(),
     )
 }
 
-/// What the chain requires of any plan: the inputs add up to the amount,
-/// each is at least the per-input minimum and at most the address holds,
-/// there are no more than the protocol allows, and the address the fee
-/// strategy points at keeps the fee.
 fn assert_plan_is_valid(
     plan: &WithdrawalPlan,
     balances: &BTreeMap<PlatformAddress, Credits>,
     amount: Credits,
 ) {
-    let platform_version = PlatformVersion::latest();
+    let platform_version = version_without_archive_fee();
     assert_eq!(plan.net_withdrawable, amount);
     assert_eq!(plan.inputs.values().sum::<Credits>(), amount);
     assert!(
@@ -78,19 +75,14 @@ fn assert_plan_is_valid(
         .nth(*index as usize)
         .expect("the fee strategy points at a planned input");
     assert!(balances[fee_source] - planned >= plan.estimated_fee);
-    assert_eq!(
-        balances[fee_source],
-        *balances.values().max().expect("balances are not empty"),
-        "the fee comes from the largest address"
-    );
+    assert_eq!(balances[fee_source], *balances.values().max().unwrap());
 }
 
 #[test]
 fn should_draw_five_from_the_two_largest_of_four_three_and_one() {
-    // The largest address sorts last, so the fee strategy has to find it.
     let balances = balances([(1, DASH), (2, 3 * DASH), (9, 4 * DASH)]);
 
-    let plan = plan(&balances, 5 * DASH).expect("4 + 3 covers 5 and the fee");
+    let plan = plan(&balances, 5 * DASH).unwrap();
 
     assert_eq!(
         plan.inputs,
@@ -107,7 +99,7 @@ fn should_draw_five_from_the_two_largest_of_four_three_and_one() {
 fn should_use_one_address_when_it_covers_the_amount() {
     let balances = balances([(1, 4 * DASH), (2, 3 * DASH), (3, DASH)]);
 
-    let plan = plan(&balances, DASH).expect("the largest address covers 1");
+    let plan = plan(&balances, DASH).unwrap();
 
     assert_eq!(plan.inputs, BTreeMap::from([(addr(1), DASH)]));
     assert_plan_is_valid(&plan, &balances, DASH);
@@ -120,11 +112,11 @@ fn should_plan_the_ceiling_like_a_withdrawal_of_everything() {
         balances.clone(),
         &BTreeMap::new(),
         CORE_FEE_PER_BYTE,
-        PlatformVersion::latest(),
+        version_without_archive_fee(),
     )
-    .expect("the account can withdraw everything");
+    .unwrap();
 
-    let plan = plan(&balances, everything.net_withdrawable).expect("the ceiling is reachable");
+    let plan = plan(&balances, everything.net_withdrawable).unwrap();
 
     assert_eq!(plan.inputs, everything.inputs);
     assert_eq!(plan.fee_strategy, everything.fee_strategy);
@@ -136,32 +128,26 @@ fn should_plan_the_ceiling_like_a_withdrawal_of_everything() {
 #[test]
 fn should_refuse_an_amount_outside_the_range_with_both_bounds() {
     let balances = balances([(1, 4 * DASH), (2, 3 * DASH), (3, DASH)]);
-    let min = min_withdrawal_amount_for(CORE_FEE_PER_BYTE, PlatformVersion::latest());
+    let min = min_withdrawal_amount_for(CORE_FEE_PER_BYTE, version_without_archive_fee());
     let max = 8 * DASH - fee_for(3);
 
     for requested in [min - 1, max + 1] {
-        let err = plan(&balances, requested).expect_err("the amount is out of range");
-        assert!(
-            matches!(
+        let err = plan(&balances, requested).unwrap_err();
+        assert_matches!(
                 err,
                 PlatformWalletError::WithdrawalAmountOutOfRange { requested: r, min: lo, max: hi }
-                    if r == requested && lo == min && hi == max
-            ),
-            "unexpected error for {requested}: {err:?}"
-        );
+                    if r == requested && lo == min && hi == max);
     }
-    assert_plan_is_valid(&plan(&balances, min).expect("the minimum"), &balances, min);
-    assert_plan_is_valid(&plan(&balances, max).expect("the ceiling"), &balances, max);
+    assert_plan_is_valid(&plan(&balances, min).unwrap(), &balances, min);
+    assert_plan_is_valid(&plan(&balances, max).unwrap(), &balances, max);
 }
 
 #[test]
 fn should_keep_the_largest_input_at_the_minimum_when_the_rest_of_the_amount_is_smaller() {
-    // Two equal addresses and an amount just over one of them: the rest of
-    // the amount is half the per-input minimum, too small to be an input.
     let balances = balances([(1, DASH), (2, DASH)]);
     let amount = DASH + min_input_amount() / 2;
 
-    let plan = plan(&balances, amount).expect("two addresses cover the amount");
+    let plan = plan(&balances, amount).unwrap();
 
     assert_eq!(
         plan.inputs,
@@ -175,35 +161,31 @@ fn should_keep_the_largest_input_at_the_minimum_when_the_rest_of_the_amount_is_s
 
 #[test]
 fn should_use_no_more_addresses_than_one_transition_may_spend() {
-    let platform_version = PlatformVersion::latest();
+    let platform_version = version_without_archive_fee();
     let max_inputs = platform_version.dpp.state_transitions.max_address_inputs as usize;
     let balances: BTreeMap<PlatformAddress, Credits> = (0..max_inputs as u8 + 4)
         .map(|byte| (addr(byte), DASH))
         .collect();
     let max = max_inputs as Credits * DASH - fee_for(max_inputs);
 
-    let plan_at_max = plan(&balances, max).expect("the largest addresses cover the ceiling");
+    let plan_at_max = plan(&balances, max).unwrap();
     assert_eq!(plan_at_max.inputs.len(), max_inputs);
     assert_plan_is_valid(&plan_at_max, &balances, max);
 
-    let err = plan(&balances, max + 1).expect_err("more would need another input");
-    assert!(matches!(
+    let err = plan(&balances, max + 1).unwrap_err();
+    assert_matches!(
         err,
-        PlatformWalletError::WithdrawalAmountOutOfRange { max: hi, .. } if hi == max
-    ));
+        PlatformWalletError::WithdrawalAmountOutOfRange { max: hi, .. } if hi == max);
 }
 
 #[test]
 fn should_leave_out_an_address_that_adds_more_fee_than_it_holds() {
     let small = min_input_amount();
-    assert!(
-        fee_for(2) - fee_for(1) > small,
-        "the test needs an input to cost more than the per-input minimum"
-    );
+    assert!(fee_for(2) - fee_for(1) > small);
     let balances = balances([(1, 4 * DASH), (2, small)]);
     let max = 4 * DASH - fee_for(1);
 
-    let plan = plan(&balances, max).expect("the large address alone reaches the ceiling");
+    let plan = plan(&balances, max).unwrap();
 
     assert_eq!(plan.max_withdrawable, max);
     assert_eq!(plan.inputs.len(), 1);
@@ -213,10 +195,7 @@ fn should_leave_out_an_address_that_adds_more_fee_than_it_holds() {
 #[test]
 fn should_report_the_same_ceiling_for_the_full_balance_as_for_an_amount() {
     let small = min_input_amount();
-    assert!(
-        fee_for(2) - fee_for(1) > small,
-        "the test needs an input to cost more than the per-input minimum"
-    );
+    assert!(fee_for(2) - fee_for(1) > small);
     let balances = balances([(1, 4 * DASH), (2, small)]);
     let ceiling = 4 * DASH - fee_for(1);
 
@@ -224,13 +203,11 @@ fn should_report_the_same_ceiling_for_the_full_balance_as_for_an_amount() {
         balances.clone(),
         &BTreeMap::new(),
         CORE_FEE_PER_BYTE,
-        PlatformVersion::latest(),
+        version_without_archive_fee(),
     )
-    .expect("the account can withdraw everything");
-    let amount = plan(&balances, ceiling).expect("the ceiling can be withdrawn");
+    .unwrap();
+    let amount = plan(&balances, ceiling).unwrap();
 
-    // Withdrawing everything spends both addresses and nets less than
-    // the large one alone, but the ceiling it reports is the account's.
     assert_eq!(everything.inputs.len(), 2);
     assert_eq!(everything.net_withdrawable, 4 * DASH + small - fee_for(2));
     assert_eq!(everything.max_withdrawable, ceiling);
@@ -239,50 +216,37 @@ fn should_report_the_same_ceiling_for_the_full_balance_as_for_an_amount() {
 
 #[test]
 fn should_say_the_largest_address_cannot_hold_the_fee() {
-    // Together the two cover the fee, but neither can hold it back and
-    // still give the per-input minimum.
     let each = fee_for(1) + min_input_amount() - 1;
     let balances = balances([(1, each), (2, each)]);
 
-    let err = plan(&balances, min_input_amount()).expect_err("no address can hold the fee");
+    let err = plan(&balances, min_input_amount()).unwrap_err();
 
-    assert!(
-        matches!(&err, PlatformWalletError::AddressOperation(reason)
-            if reason.starts_with("Cannot reserve the withdrawal fee")),
-        "unexpected error: {err:?}"
-    );
+    assert_matches!(&err, PlatformWalletError::AddressOperation(reason)
+            if reason.starts_with("Cannot reserve the withdrawal fee"));
 }
 
 #[test]
 fn should_report_insufficient_balance_when_no_amount_can_be_withdrawn() {
-    // The only address cannot hold the fee back and still give the minimum.
     let balances = balances([(1, min_input_amount() + fee_for(1) - 1)]);
 
-    let err = plan(&balances, DASH).expect_err("nothing can be withdrawn");
+    let err = plan(&balances, DASH).unwrap_err();
 
-    assert!(
-        matches!(err, PlatformWalletError::AddressOperation(_)),
-        "unexpected error: {err:?}"
-    );
+    assert_matches!(err, PlatformWalletError::AddressOperation(_));
 }
 
-/// The ceiling is the most one withdrawal may reserve, which from protocol
-/// version 16 is the largest output plus the Core fee: the amount that
-/// pays out exactly the largest withdrawal has to be plannable.
 #[test]
 fn should_cap_the_ceiling_at_the_largest_withdrawal_the_protocol_allows() {
-    let protocol_max = max_withdrawal_amount_for(CORE_FEE_PER_BYTE, PlatformVersion::latest())
-        .expect("expected the maximum");
+    let protocol_max =
+        max_withdrawal_amount_for(CORE_FEE_PER_BYTE, version_without_archive_fee()).unwrap();
     assert!(
         protocol_max
-            > PlatformVersion::latest()
+            > version_without_archive_fee()
                 .system_limits
-                .max_withdrawal_amount,
-        "from protocol version 16 the Core fee comes on top of the largest output"
+                .max_withdrawal_amount
     );
     let balances = balances([(1, protocol_max + 10 * DASH)]);
 
-    let plan = plan(&balances, protocol_max).expect("the protocol maximum is allowed");
+    let plan = plan(&balances, protocol_max).unwrap();
     assert_eq!(plan.max_withdrawable, protocol_max);
     assert_plan_is_valid(&plan, &balances, protocol_max);
 
@@ -291,30 +255,24 @@ fn should_cap_the_ceiling_at_the_largest_withdrawal_the_protocol_allows() {
         &BTreeMap::new(),
         protocol_max + 1,
         CORE_FEE_PER_BYTE,
-        PlatformVersion::latest(),
+        version_without_archive_fee(),
     )
-    .expect_err("above the protocol maximum");
-    assert!(matches!(
+    .unwrap_err();
+    assert_matches!(
         err,
-        PlatformWalletError::WithdrawalAmountOutOfRange { max: hi, .. } if hi == protocol_max
-    ));
+        PlatformWalletError::WithdrawalAmountOutOfRange { max: hi, .. } if hi == protocol_max);
 }
 
-/// Withdrawing everything and withdrawing an amount report one ceiling
-/// where the account holds more than one withdrawal may reserve, and up
-/// to protocol version 15 that ceiling is `max_withdrawal_amount` itself.
 #[test]
 fn should_report_the_protocol_maximum_as_the_ceiling_on_both_paths() {
-    let latest = PlatformVersion::latest();
-    let v15 = PlatformVersion::get(15).expect("expected protocol version 15");
+    let latest = version_without_archive_fee();
+    let v15 = PlatformVersion::get(15).unwrap();
     assert_eq!(
-        max_withdrawal_amount_for(CORE_FEE_PER_BYTE, v15).expect("expected the maximum"),
+        max_withdrawal_amount_for(CORE_FEE_PER_BYTE, v15).unwrap(),
         v15.system_limits.max_withdrawal_amount
     );
 
-    let protocol_max =
-        max_withdrawal_amount_for(CORE_FEE_PER_BYTE, latest).expect("expected the maximum");
-    // One address that nets the protocol maximum exactly.
+    let protocol_max = max_withdrawal_amount_for(CORE_FEE_PER_BYTE, latest).unwrap();
     let fee = AddressCreditWithdrawalTransition::estimate_min_fee(1, false, latest);
     let mut exactly_the_maximum = BTreeMap::new();
     exactly_the_maximum.insert(addr(1), protocol_max + fee);
@@ -325,7 +283,7 @@ fn should_report_the_protocol_maximum_as_the_ceiling_on_both_paths() {
         CORE_FEE_PER_BYTE,
         latest,
     )
-    .expect("a net at the maximum is withdrawable");
+    .unwrap();
     let amount = plan_withdrawal_of_amount(
         exactly_the_maximum,
         &BTreeMap::new(),
@@ -333,7 +291,7 @@ fn should_report_the_protocol_maximum_as_the_ceiling_on_both_paths() {
         CORE_FEE_PER_BYTE,
         latest,
     )
-    .expect("the maximum is withdrawable as an amount");
+    .unwrap();
 
     assert_eq!(everything.net_withdrawable, protocol_max);
     assert_eq!(everything.max_withdrawable, protocol_max);

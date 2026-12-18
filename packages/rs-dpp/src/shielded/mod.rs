@@ -1,12 +1,22 @@
 #[cfg(feature = "shielded-client")]
 pub mod builder;
 
+#[cfg(feature = "state-transitions")]
+pub mod archive_fee;
+#[cfg(feature = "state-transitions")]
+mod bundle_commitment;
+#[cfg(feature = "state-transitions")]
+pub use archive_fee::shielded_transition_archive_fee;
 mod compute_minimum_shielded_fee;
+#[cfg(feature = "state-transitions")]
+mod group_bundle_digests;
 mod identity_create_denomination;
 mod max_actions_per_transition;
 pub mod memo;
 #[cfg(feature = "state-transitions")]
 mod sighash;
+#[cfg(feature = "state-transitions")]
+mod split_sighash;
 
 use crate::balances::credits::TokenAmount;
 use crate::util::hash::hash_single;
@@ -71,6 +81,14 @@ pub fn serialized_actions_digest(actions: &[SerializedAction]) -> [u8; 32] {
 }
 
 #[cfg(feature = "state-transitions")]
+pub use bundle_commitment::{
+    orchard_bundle_commitment, ORCHARD_FLAGS_OUTPUTS_ONLY, ORCHARD_FLAGS_SPENDS_AND_OUTPUTS,
+};
+#[cfg(feature = "state-transitions")]
+pub use group_bundle_digests::GroupBundleDigests;
+#[cfg(feature = "state-transitions")]
+pub(crate) use group_bundle_digests::{burn_from_pool_bundle_shape, mint_to_pool_bundle_shape};
+#[cfg(feature = "state-transitions")]
 pub use sighash::{
     compute_platform_sighash, credit_pool_output_only_extra_sighash_data_v0,
     document_token_payment_extra_sighash_data, document_token_payment_extra_sighash_data_v0,
@@ -104,6 +122,8 @@ pub use sighash::{
     TOKEN_SHIELDED_TRANSFER_WITH_SHIELDED_FEE_TYPE, TOKEN_SHIELD_BUNDLE_TAG,
     TOKEN_UNSHIELD_WITH_SHIELDED_FEE_TYPE,
 };
+#[cfg(feature = "state-transitions")]
+pub use split_sighash::{split_bundle_sighash, split_group_bundle_sighash};
 
 /// Calibrated effective storage-byte cost of the Core withdrawal document a
 /// `ShieldedWithdrawal` creates.
