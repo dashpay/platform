@@ -101,7 +101,9 @@ use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, trace, warn};
 
-const SHIELD_NUM_ACTIONS: usize = 2;
+/// The Orchard actions of a shield's outputs-only bundle: its one output, padded to the
+/// minimum Orchard builds.
+pub(in crate::wallet) const SHIELD_NUM_ACTIONS: usize = 2;
 
 const SHIELD_FEE_RESERVE_MULTIPLIER: u64 = 2;
 

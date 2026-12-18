@@ -88,6 +88,9 @@
     "platform_address_wallet_withdraw_amount_to_address_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/platform_addresses/withdrawal.rs",
     "platform_address_wallet_preflight_withdrawal_with_p2pqkh": "packages/rs-platform-wallet-ffi/src/platform_addresses/withdrawal.rs",
     "platform_address_wallet_preflight_withdrawal_amount_with_p2pqkh": "packages/rs-platform-wallet-ffi/src/platform_addresses/withdrawal.rs",
+    "platform_wallet_manager_shielded_shield_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
+    "platform_wallet_manager_shielded_shield_to_recipient_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
+    "platform_wallet_manager_shielded_shield_preflight_with_p2pqkh": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_wallet_claim_invitation": "packages/rs-platform-wallet-ffi/src/invitation.rs",
     "platform_wallet_contract_fee_claim": "packages/rs-platform-wallet-ffi/src/contract_fee_claim.rs",
     "platform_wallet_contract_fee_claim_eligibility": "packages/rs-platform-wallet-ffi/src/contract_fee_claim.rs",
@@ -5160,14 +5163,17 @@
     },
     {
       "id": "addresses.own_p2pqkh_spend",
-      "title": "Spend the wallet's own post-quantum (P2PQKH) Platform addresses: transfer, withdraw to Core, preflight",
+      "title": "Spend the wallet's own post-quantum (P2PQKH) Platform addresses: transfer, withdraw to Core, shield, preflight",
       "area": "shared_policy",
       "shared_apis": [
         "platform_address_wallet_transfer_typed_with_mnemonic_resolver",
         "platform_address_wallet_withdraw_to_address_with_mnemonic_resolver",
         "platform_address_wallet_withdraw_amount_to_address_with_mnemonic_resolver",
         "platform_address_wallet_preflight_withdrawal_with_p2pqkh",
-        "platform_address_wallet_preflight_withdrawal_amount_with_p2pqkh"
+        "platform_address_wallet_preflight_withdrawal_amount_with_p2pqkh",
+        "platform_wallet_manager_shielded_shield_with_mnemonic_resolver",
+        "platform_wallet_manager_shielded_shield_to_recipient_with_mnemonic_resolver",
+        "platform_wallet_manager_shielded_shield_preflight_with_p2pqkh"
       ],
       "required_persistence_capabilities": [
         "atomic_changesets"
@@ -5177,7 +5183,7 @@
           "sdk": "supported",
           "example_app": "unsupported",
           "restart": "not_applicable",
-          "reason": "ManagedPlatformAddressWallet's WithP2pqkh calls marshal only; the inputs, the fee and the protocol version they need are platform-wallet's. SwiftExampleApp has no screen for them, and no public network runs protocol version 16, so they have not been run against one."
+          "reason": "ManagedPlatformAddressWallet's WithP2pqkh calls and PlatformWalletManager's shieldedShield...WithP2pqkh calls marshal only; the inputs, the fee and the protocol version they need are platform-wallet's. SwiftExampleApp has no screen for them, and no public network runs protocol version 16, so they have not been run against one."
         },
         "kotlin": {
           "sdk": "unsupported",
@@ -5209,6 +5215,22 @@
           "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/P2pqkhAddressWalletTests.swift",
           "id": "testShouldCopyAPreflightAndKeepAnUnknownLimitApartFromZero",
           "command": "swift test --package-path packages/swift-sdk --filter P2pqkhAddressWalletTests",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/shielded_send/shield_p2pqkh_tests.rs",
+          "id": "should_read_the_mnemonic_only_when_a_p2pqkh_address_holds_credits",
+          "command": "cargo test -p platform-wallet-ffi --lib shield_p2pqkh_tests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/ShieldFromP2pqkhTests.swift",
+          "id": "testShouldHandEveryArgumentToTheExportThatTakesTheResolver",
+          "command": "swift test --package-path packages/swift-sdk --filter ShieldFromP2pqkhTests",
           "covers_restart": false
         }
       ]
