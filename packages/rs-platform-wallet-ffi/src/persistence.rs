@@ -7625,8 +7625,6 @@ fn load_asset_lock_platform_address_recipients(
     wallet_id: &WalletId,
     locks: &mut BTreeMap<u32, BTreeMap<dashcore::OutPoint, platform_wallet::TrackedAssetLock>>,
 ) -> Result<(), PersistenceError> {
-    use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
-
     for lock in locks.values_mut().flat_map(|locks| locks.values_mut()) {
         let out_point = outpoint_to_bytes(&lock.out_point);
         let mut found = false;
@@ -7647,15 +7645,6 @@ fn load_asset_lock_platform_address_recipients(
             return Err(persist_callback_error(
                 rc,
                 "Loading asset-lock Platform-address recipients failed",
-            ));
-        }
-        // Only an address top-up is built to pay Platform addresses:
-        // recipients on any other funding type are a row the wallet never
-        // wrote.
-        if found && lock.funding_type != AssetLockFundingType::AssetLockAddressTopUp {
-            return Err(PersistenceError::backend(
-                "tracked asset locks: Platform-address recipients on a lock that is not an \
-                 address top-up",
             ));
         }
         lock.platform_address_recipients = if found {
@@ -13796,8 +13785,10 @@ mod tests {
             }
         }
 
-        // Recipients restored on a lock that is not an address top-up are a
-        // row the wallet never wrote: the load fails.
+        // Recipients are restored as stored, whatever the lock's funding type:
+        // the pairing is checked where a lock is built and where it is
+        // consumed, and refusing it here could leave a wallet that no longer
+        // loads (funding type is last-write-wins, recipients are immutable).
         let mut identity_top_up = entry.clone();
         identity_top_up.funding_type = AssetLockFundingType::IdentityTopUp;
         let (mismatched, _mismatched_storage) = build_asset_lock_entries(&[&identity_top_up]);
@@ -13825,7 +13816,12 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(mismatched_reader.load().is_err());
+        let loaded = mismatched_reader.load().expect("restored as stored");
+        assert_eq!(
+            loaded.wallets[&[42; 32]].unused_asset_locks[&0][&entry.out_point]
+                .platform_address_recipients,
+            Some(recipients.clone())
+        );
     }
 
     /// A host that is not attested the recipient store and read a row's

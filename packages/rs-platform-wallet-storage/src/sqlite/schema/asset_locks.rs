@@ -516,16 +516,6 @@ fn decode_row(
                 .map_err(|source| WalletStorageError::PlatformAddressRecipientsDecode { source })
         })
         .transpose()?;
-    // Only an address top-up is built to pay Platform addresses: recipients
-    // on any other funding type are a row the wallet never wrote.
-    if entry.platform_address_recipients.is_some()
-        && entry.funding_type != AssetLockFundingType::AssetLockAddressTopUp
-    {
-        return Err(WalletStorageError::blob_decode(
-            "asset_locks.platform_address_recipients are stored on a lock that is not an \
-             address top-up",
-        ));
-    }
     let account_index =
         crate::sqlite::util::safe_cast::i64_to_u32("asset_locks.account_index", account_index)?;
     // Typed-column vs blob cross-check: corruption that passes PRAGMA

@@ -1175,11 +1175,12 @@ fn should_fail_the_load_when_stored_platform_address_recipients_are_malformed() 
     assert!(std::error::Error::source(&err).is_some());
 }
 
-/// Only an address top-up is built to pay Platform addresses: recipients
-/// stored on a lock of any other funding type are a row the wallet never
-/// wrote, and the load fails rather than expose them.
+/// Recipients are restored as stored, whatever the lock's funding type: the
+/// pairing is checked where a lock is built and consumed, and refusing it
+/// here could leave a wallet that no longer loads (the funding type is
+/// last-write-wins, the recipients immutable).
 #[test]
-fn should_fail_the_load_when_platform_address_recipients_sit_on_another_funding_type() {
+fn should_restore_platform_address_recipients_on_any_funding_type_as_stored() {
     let (persister, _tmp, _) = fresh_persister();
     let w = wid(0xB3);
     ensure_wallet_meta(&persister, &w);
@@ -1210,11 +1211,12 @@ fn should_fail_the_load_when_platform_address_recipients_sit_on_another_funding_
         [platform_address_recipients(0x44).to_bytes()],
     )
     .unwrap();
-    let err = asset_locks::load_unconsumed(&conn, &w, &platform_wallet_storage::LoadCtx::strict())
-        .expect_err("recipients on an identity top-up fail the load");
-    assert!(
-        matches!(err, WalletStorageError::BlobDecode { .. }),
-        "{err:?}"
+    let locks =
+        asset_locks::load_unconsumed(&conn, &w, &platform_wallet_storage::LoadCtx::strict())
+            .expect("restored as stored");
+    assert_eq!(
+        locks[&0][&outpoint].platform_address_recipients,
+        Some(platform_address_recipients(0x44))
     );
 }
 
