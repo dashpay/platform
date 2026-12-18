@@ -755,6 +755,33 @@ public enum SDKError: Error {
     return consensus
   }
 
+  /// The Rust `DashSDKErrorCode` this error stands for, as Rust numbers it,
+  /// so a host that passes errors on (a bridge to another language, a log)
+  /// can carry the code instead of the case. Each coarse case is built from
+  /// one code (`fromDashSDKError(_:)`) and returns it; a case Swift throws
+  /// itself returns the code of its case.
+  ///
+  /// `nil` when the error carries no code: `.consensusRejection`, whose
+  /// verdict replaced the coarse code it came with, and `.unknown`, built
+  /// from a code this enum has no case for.
+  public var resultCode: UInt32? {
+    switch self {
+    case .invalidParameter: return 1
+    case .invalidState: return 2
+    case .networkError: return 3
+    case .serializationError: return 4
+    case .protocolError: return 5
+    case .cryptoError: return 6
+    case .notFound: return 7
+    case .timeout: return 8
+    case .notImplemented: return 9
+    case .internalError: return 99
+    case .stateTransitionResultUnconfirmed: return StateTransitionResultUnconfirmed.rawValue
+    case .identityCreateKeysRefused: return IdentityCreateKeysRefused.rawValue
+    case .consensusRejection, .unknown: return nil
+    }
+  }
+
   public static func fromDashSDKError(_ error: DashSDKError) -> SDKError {
     let message = error.message != nil ? String(cString: error.message!) : "Unknown error"
 

@@ -1598,6 +1598,108 @@ public enum PlatformWalletError: LocalizedError {
         payment?.isRetryable ?? false
     }
 
+    /// The Rust `PlatformWalletFFIResultCode` this error stands for, as Rust
+    /// numbers it (`rawValue`), so a host that passes errors on (a bridge to
+    /// another language, a log) can carry the code instead of the case.
+    ///
+    /// Each case is built from one code (`init(code:message:consensus:payment:)`),
+    /// and this returns that code. Two cases are built from the catch-all
+    /// `.errorUnknown` (99): `.unknown` and `.consensusRejection`. A code whose
+    /// JSON detail does not decode is built as `.unknown` and so reads 99, not
+    /// the code it came with. A case Swift throws itself, before Rust is
+    /// asked, reads the code of its case.
+    public var resultCode: PlatformWalletResultCode {
+        switch self {
+        case .nullPointer: return .errorNullPointer
+        case .invalidHandle: return .errorInvalidHandle
+        case .invalidParameter: return .errorInvalidParameter
+        case .invalidIdentifier: return .errorInvalidIdentifier
+        case .invalidNetwork: return .errorInvalidNetwork
+        case .walletOperation: return .errorWalletOperation
+        case .identityNotFound: return .errorIdentityNotFound
+        case .identityBalanceUnavailable: return .errorIdentityBalanceUnavailable
+        case .contactNotFound: return .errorContactNotFound
+        case .utf8Conversion: return .errorUtf8Conversion
+        case .serialization: return .errorSerialization
+        case .deserialization: return .errorDeserialization
+        case .memoryAllocation: return .errorMemoryAllocation
+        case .arithmeticOverflow: return .errorArithmeticOverflow
+        case .noSelectableInputs: return .errorNoSelectableInputs
+        case .coreInsufficientFunds: return .errorCoreInsufficientFunds
+        case .assetLockNotTracked: return .errorAssetLockNotTracked
+        case .assetLockAlreadyConsumed: return .errorAssetLockAlreadyConsumed
+        case .assetLockFundingMismatch: return .errorAssetLockFundingMismatch
+        case .assetLockInsufficientFunds: return .errorAssetLockInsufficientFunds
+        case .assetLockTooManyInputs: return .errorAssetLockTooManyInputs
+        case .assetLockFeeAboveCeiling: return .errorAssetLockFeeAboveCeiling
+        case .identityFundingBelowMinimum: return .errorIdentityFundingBelowMinimum
+        case .newIdentityClassicalDashPayKeys: return .errorNewIdentityClassicalDashPayKeys
+        case .identityUpdateKeysAlreadyHeld: return .errorIdentityUpdateKeysAlreadyHeld
+        case .p2pqkhAddressStorageUnsupported: return .errorP2pqkhAddressStorageUnsupported
+        case .assetLockRecipientMismatch: return .errorAssetLockRecipientMismatch
+        case .assetLockNotChainLocked: return .errorAssetLockNotChainLocked
+        case .invitationKeysAlreadyRegistered: return .errorInvitationKeysAlreadyRegistered
+        case .invitationClaimedByThisWallet: return .errorInvitationClaimedByThisWallet
+        case .invitationNotReady: return .errorInvitationNotReady
+        case .privateContactRequestNeedsPrivateReply: return .errorPrivateContactRequestNeedsPrivateReply
+        case .shieldedBuildRequired: return .errorShieldedBuildRequired
+        case .protocolVersionNotActive: return .errorProtocolVersionNotActive
+        case .privateContactRequestPending: return .errorPrivateContactRequestPending
+        case .privateContactPaymentsNotRestored: return .errorPrivateContactPaymentsNotRestored
+        case .privateContactRecoveryUnsupported: return .errorPrivateContactRecoveryUnsupported
+        case .privateContactStoreNotRead: return .errorPrivateContactStoreNotRead
+        case .sdkPinnedBelowProtocolVersion: return .errorSdkPinnedBelowProtocolVersion
+        case .publicContactRequestUnconfirmed: return .errorPublicContactRequestUnconfirmed
+        case .shieldedPlanChanged: return .errorShieldedPlanChanged
+        case .shieldedSpendTooManyNotes: return .errorShieldedSpendTooManyNotes
+        case .shieldedWithdrawalAmountOutOfRange: return .errorShieldedWithdrawalAmountOutOfRange
+        case .networkProtocolVersionUnsupported: return .errorNetworkProtocolVersionUnsupported
+        case .identityLookupFailed: return .errorIdentityLookupFailed
+        case .balanceHistoryInconsistentHeights: return .errorBalanceHistoryInconsistentHeights
+        case .shieldedOperationInProgress: return .errorShieldedOperationInProgress
+        case .shieldedTipPending: return .errorShieldedTipPending
+        case .shieldedTipRecipientMismatch: return .errorShieldedTipRecipientMismatch
+        case .shieldedBalanceBusy: return .errorShieldedBalanceBusy
+        case .walletAlreadyExists: return .errorWalletAlreadyExists
+        case .shieldedBroadcastFailed: return .errorShieldedBroadcastFailed
+        case .shieldedBroadcastUnconfirmed: return .errorShieldedBroadcastUnconfirmed
+        case .shieldedIdentityCreateInputsConsumed: return .errorShieldedIdentityCreateInputsConsumed
+        case .shieldedSpendUnconfirmed: return .errorShieldedSpendUnconfirmed
+        case .shieldedNoRecordedAnchor: return .errorShieldedNoRecordedAnchor
+        case .shieldedMerkleWitnessUnavailable: return .errorShieldedMerkleWitnessUnavailable
+        case .withdrawalAmountOutOfRange: return .errorWithdrawalAmountOutOfRange
+        case .shieldedInsufficientBalance: return .errorShieldedInsufficientBalance
+        case .transactionBroadcastUnconfirmed: return .errorTransactionBroadcastUnconfirmed
+        case .masternodeWithdrawalUnconfirmed: return .errorMasternodeWithdrawalUnconfirmed
+        case .masternodeListUnavailable: return .errorMasternodeListUnavailable
+        case .transactionBroadcastRejected: return .errorTransactionBroadcastRejected
+        case .addressNonceMismatch: return .errorAddressNonceMismatch
+        case .shutdownIncomplete: return .errorShutdownIncomplete
+        case .spvProcessRestartRequired: return .errorSpvProcessRestartRequired
+        case .signingKeyUnavailable: return .errorSigningKeyUnavailable
+        case .staleReservationToken: return .errorStaleReservationToken
+        case .reservationTokenConsumed: return .errorReservationTokenConsumed
+        case .reservationWalletMismatch: return .errorReservationWalletMismatch
+        case .notForSale: return .errorDocumentNotForSale
+        case .priceChanged: return .errorDocumentPriceChanged
+        case .insufficientIdentityCredits: return .errorInsufficientIdentityCredits
+        case .contestedNameNotTradable: return .errorContestedNameNotTradable
+        case .assetLockInputConflict: return .errorAssetLockInputConflict
+        case .assetLockInputContested: return .errorAssetLockInputContested
+        case .persisterLoadTransient: return .errorPersisterLoadTransient
+        case .persisterLoadFatal: return .errorPersisterLoadFatal
+        case .persisterStoreTransient: return .errorPersisterStoreTransient
+        case .persisterStoreFatal: return .errorPersisterStoreFatal
+        case .persisterStoreConstraint: return .errorPersisterStoreConstraint
+        case .persisterRestore: return .errorPersisterRestore
+        case .shieldedIdentityDebitPending: return .errorShieldedIdentityDebitPending
+        case .shieldedRecoveryCorrupted: return .errorShieldedRecoveryCorrupted
+        case .shieldedRecoveryKeysRequired: return .errorShieldedRecoveryKeysRequired
+        case .notFound: return .notFound
+        case .consensusRejection, .unknown: return .errorUnknown
+        }
+    }
+
     /// What to show a person. For most cases this is still the diagnostic
     /// detail Rust attached to the originating `PlatformWalletFFIResult` (or
     /// the context string a Swift-side guard chose when constructing the
