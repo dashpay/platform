@@ -860,6 +860,18 @@ async fn should_refuse_a_transfer_that_names_a_post_quantum_address_until_the_ne
                 to_p2pkh.clone(),
             ),
             (
+                "an explicit P2PQSH input",
+                InputSelection::Explicit([(PlatformAddress::P2pqsh([1; 32]), DASH)].into()),
+                to_p2pkh.clone(),
+            ),
+            (
+                "an explicit P2PQSH input with its nonce",
+                InputSelection::ExplicitWithNonces(
+                    [(PlatformAddress::P2pqsh([1; 32]), (1, DASH))].into(),
+                ),
+                to_p2pkh.clone(),
+            ),
+            (
                 "a P2PQKH output of explicit inputs",
                 InputSelection::Explicit([(p2pkh(1), DASH)].into()),
                 to_p2pqkh.clone(),

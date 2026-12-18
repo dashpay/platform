@@ -707,18 +707,21 @@ fn names_a_post_quantum_address(
     input_selection: &InputSelection,
     outputs: &BTreeMap<PlatformAddress, Credits>,
 ) -> bool {
-    names_a_p2pqkh_input(input_selection)
+    names_a_post_quantum_input(input_selection)
         || outputs
             .keys()
             .any(|address| address.initial_protocol_version() >= p2pqkh_addresses_since())
 }
 
-/// Whether the caller chose a `P2pqkh` address as an input. Inputs the wallet is to choose name
-/// none.
-pub(super) fn names_a_p2pqkh_input(input_selection: &InputSelection) -> bool {
+/// Whether the caller chose an address of a type that exists from the version of the
+/// post-quantum addresses (`P2pqkh`, `P2pqsh`) as an input: the same reading of an address as
+/// for an output. Inputs the wallet is to choose name none.
+pub(super) fn names_a_post_quantum_input(input_selection: &InputSelection) -> bool {
+    let post_quantum =
+        |address: &PlatformAddress| address.initial_protocol_version() >= p2pqkh_addresses_since();
     match input_selection {
-        InputSelection::Explicit(inputs) => inputs.keys().any(PlatformAddress::is_p2pqkh),
-        InputSelection::ExplicitWithNonces(inputs) => inputs.keys().any(PlatformAddress::is_p2pqkh),
+        InputSelection::Explicit(inputs) => inputs.keys().any(post_quantum),
+        InputSelection::ExplicitWithNonces(inputs) => inputs.keys().any(post_quantum),
         InputSelection::Auto | InputSelection::AutoForAmount(_) => false,
     }
 }
