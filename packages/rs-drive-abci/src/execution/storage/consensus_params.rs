@@ -40,6 +40,29 @@ impl<C> Platform<C> {
             })
             .transpose()
     }
+
+    /// Return the effective per-block witness byte limit (`0` when paused or non-positive),
+    /// falling back to the protocol version's default when no committed record exists.
+    pub(crate) fn effective_max_witness_bytes(
+        &self,
+        transaction: TransactionArg,
+        platform_version: &PlatformVersion,
+    ) -> Result<usize, Error> {
+        let limit = match self.fetch_consensus_params(transaction, platform_version)? {
+            Some(params) => {
+                params
+                    .block
+                    .ok_or_else(|| {
+                        ExecutionError::CorruptedCachedState(
+                            "effective consensus parameters have no block group".into(),
+                        )
+                    })?
+                    .max_witness_bytes
+            }
+            None => platform_version.consensus.max_witness_bytes,
+        };
+        Ok(usize::try_from(limit).unwrap_or_default())
+    }
 }
 
 #[cfg(test)]
@@ -47,7 +70,7 @@ mod tests {
     use super::*;
     use crate::test::helpers::setup::TestPlatformBuilder;
     use dpp::version::mocks::v8_test::TEST_PLATFORM_V8;
-    use tenderdash_abci::proto::types::ValidatorParams;
+    use tenderdash_abci::proto::types::{BlockParams, ValidatorParams};
 
     #[test]
     fn should_preserve_threshold_presence_across_commits_and_reject_corrupt_records() {
@@ -78,6 +101,48 @@ mod tests {
             .unwrap();
         assert!(matches!(
             platform.fetch_consensus_params(Some(&tx), version),
+            Err(Error::Execution(ExecutionError::CorruptedCachedState(_)))
+        ));
+    }
+
+    #[test]
+    fn should_resolve_effective_max_witness_bytes_from_record_or_protocol_default() {
+        let platform = TestPlatformBuilder::new().build_with_mock_rpc();
+        let version = &TEST_PLATFORM_V8;
+        assert_eq!(
+            platform.effective_max_witness_bytes(None, version).unwrap(),
+            usize::try_from(version.consensus.max_witness_bytes).unwrap()
+        );
+
+        for (stored, expected) in [(131_072, 131_072), (0, 0), (-1, 0)] {
+            let tx = platform.drive.grove.start_transaction();
+            platform
+                .store_consensus_params(
+                    &ConsensusParams {
+                        block: Some(BlockParams {
+                            max_witness_bytes: stored,
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                    &tx,
+                    version,
+                )
+                .unwrap();
+            assert_eq!(
+                platform
+                    .effective_max_witness_bytes(Some(&tx), version)
+                    .unwrap(),
+                expected
+            );
+        }
+
+        let tx = platform.drive.grove.start_transaction();
+        platform
+            .store_consensus_params(&ConsensusParams::default(), &tx, version)
+            .unwrap();
+        assert!(matches!(
+            platform.effective_max_witness_bytes(Some(&tx), version),
             Err(Error::Execution(ExecutionError::CorruptedCachedState(_)))
         ));
     }

@@ -139,20 +139,7 @@ impl<C: CoreRPCLike> Platform<C> {
         if !platform.state.split_form_active_at_height(height)? {
             return inactive();
         }
-        let limit = match self.fetch_consensus_params(None, platform_version)? {
-            Some(params) => {
-                params
-                    .block
-                    .ok_or_else(|| {
-                        ExecutionError::CorruptedCachedState(
-                            "effective consensus parameters have no block group".into(),
-                        )
-                    })?
-                    .max_witness_bytes
-            }
-            None => platform_version.consensus.max_witness_bytes,
-        };
-        if limit <= 0 {
+        if self.effective_max_witness_bytes(None, platform_version)? == 0 {
             return inactive();
         }
         let input = match ExecutionInput::from_split_form(split, platform_version) {
