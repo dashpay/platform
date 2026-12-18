@@ -11,8 +11,8 @@ use crate::handle::*;
 use crate::persistence::{
     FFIPersister, FreePrivateContactScanStateFn, FreePrivateContactScanStateWalletsFn,
     FreeTrackedMasternodesFn, FreeWalletLockedOutpointsFn, FreeWalletP2pqkhAddressesFn,
-    LoadAssetLockIdentityRecipientFn, LoadAssetLockOperationIdFn, LoadAssetLockPlatformAddressRecipientsFn,
-    LoadAssetLockShieldedRecipientFn,
+    LoadAssetLockIdentityRecipientFn, LoadAssetLockOperationIdFn,
+    LoadAssetLockPlatformAddressRecipientsFn, LoadAssetLockShieldedRecipientFn,
     LoadIdentityBalanceBlockTimeFn, LoadPrivateContactScanStateFn,
     LoadPrivateContactScanStateWalletsFn, LoadTrackedMasternodesFn, LoadWalletLockedOutpointsFn,
     LoadWalletP2pqkhAddressesFn, PersistAssetLockIdentityRecipientFn,

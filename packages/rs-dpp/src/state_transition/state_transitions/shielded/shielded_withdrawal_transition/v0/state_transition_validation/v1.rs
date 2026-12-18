@@ -106,7 +106,7 @@ mod tests {
 
     #[test]
     fn should_enforce_core_fee_limit_and_output_floor() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(15).unwrap();
         let platform_fee =
             compute_shielded_withdrawal_fee(1, platform_version).expect("platform fee");
         let minimum_reserved_amount = platform_version.system_limits.min_withdrawal_amount
@@ -155,11 +155,9 @@ mod tests {
         assert!(!zero_anchor.validate_structure(platform_version).is_valid());
     }
 
-    /// Protocol version 16 applies the largest withdrawal after the Core fee: the reserve may
-    /// exceed `max_withdrawal_amount` by that fee and no more. Protocol version 15 holds the
-    /// reserve itself to its limit.
+    /// The shielded fee gate checks the net amount once archive pricing applies.
     #[test]
-    fn should_admit_the_core_fee_above_the_largest_withdrawal_only_from_protocol_version_16() {
+    fn should_defer_the_withdrawal_maximum_from_protocol_version_16() {
         let version_15 = PlatformVersion::get(15).expect("protocol version 15");
         let latest = PlatformVersion::latest();
 
@@ -177,6 +175,12 @@ mod tests {
                 assert!(transition(platform_fee + largest, core_fee_per_byte)
                     .validate_structure(platform_version)
                     .is_valid());
+                if platform_version.protocol_version >= 16 {
+                    assert!(transition(platform_fee + largest + 1, core_fee_per_byte)
+                        .validate_structure(platform_version)
+                        .is_valid());
+                    continue;
+                }
                 assert_matches!(
                     transition(platform_fee + largest + 1, core_fee_per_byte)
                         .validate_structure(platform_version)

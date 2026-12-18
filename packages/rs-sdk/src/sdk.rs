@@ -23,6 +23,8 @@ use dpp::bincode::error::DecodeError;
 use dpp::dashcore::Network;
 use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
 use dpp::prelude::IdentityNonce;
+#[cfg(feature = "mocks")]
+use dpp::state_transition::proof_result::StateTransitionProofOutcome;
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use drive::grovedb::operations::proof::GroveDBProof;
@@ -340,7 +342,7 @@ pub struct Sdk {
     proofs: bool,
 
     /// Nonce cache managed exclusively by the SDK.
-    nonce_cache: Arc<NonceCache>,
+    pub(crate) nonce_cache: Arc<NonceCache>,
 
     /// Where the emergency switches stood when this SDK last read them, which it does itself
     /// when a node refuses a state transition by the switch of a key type. Shared between
@@ -1037,6 +1039,17 @@ impl Sdk {
                 .expect("mock sdk is in use by another thread and cannot be reconfigured")
         } else {
             panic!("not a mock")
+        }
+    }
+
+    #[cfg(feature = "mocks")]
+    pub(crate) async fn take_mock_batch_snapshot(
+        &self,
+        id: &[u8; 32],
+    ) -> Option<(StateTransitionProofOutcome, ResponseMetadata)> {
+        match &self.inner {
+            SdkInstance::Mock { mock, .. } => lock_mock(mock).await.batch_snapshots.remove(id),
+            SdkInstance::Dapi { .. } => None,
         }
     }
 

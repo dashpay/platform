@@ -12,6 +12,8 @@ pub use load::{restore_account_address_pools, AddressPoolRestoreStats};
 mod persistence_load;
 pub mod platform_address_sync;
 #[cfg(feature = "shielded")]
+mod shielded_spend;
+#[cfg(feature = "shielded")]
 pub mod shielded_sync;
 #[cfg(feature = "shielded")]
 pub mod shielded_tip;
@@ -688,6 +690,16 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         }
         *slot = Some(Arc::clone(&coordinator));
         drop(slot);
+        // The store was registered with the SDK when the coordinator was built; read it now,
+        // before any wallet signs. A failed read is read again before each identity-contract
+        // nonce the SDK hands out, which waits for it.
+        if let Err(error) = self.sdk.restore_persisted_batch_nonces().await {
+            tracing::warn!(
+                %error,
+                "the batches the shielded store keeps were not read; they are read before the \
+                 next identity-contract nonce is handed out"
+            );
+        }
         self.restore_private_contact_payment_holds(&coordinator)
             .await;
         Ok(())

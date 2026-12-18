@@ -243,6 +243,7 @@ impl PlatformWalletInfo {
                         existing.operation_id,
                         existing.shielded_recipient,
                         existing.identity_recipient,
+                        existing.minimum_recipient_credits,
                         existing.platform_address_recipients.as_ref(),
                     ) {
                         continue;
@@ -253,6 +254,7 @@ impl PlatformWalletInfo {
                         existing.operation_id = entry.operation_id;
                         existing.shielded_recipient = entry.shielded_recipient;
                         existing.identity_recipient = entry.identity_recipient;
+                        existing.minimum_recipient_credits = entry.minimum_recipient_credits;
                         existing.platform_address_recipients = entry.platform_address_recipients;
                         continue;
                     }
@@ -271,6 +273,7 @@ impl PlatformWalletInfo {
                         proof: entry.proof,
                         shielded_recipient: entry.shielded_recipient,
                         identity_recipient: entry.identity_recipient,
+                        minimum_recipient_credits: entry.minimum_recipient_credits,
                         platform_address_recipients: entry.platform_address_recipients,
                     },
                 );

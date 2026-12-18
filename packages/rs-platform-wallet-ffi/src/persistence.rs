@@ -50,7 +50,7 @@ use std::os::raw::c_void;
 use std::slice;
 
 use crate::asset_lock_persistence::{
-    build_asset_lock_entries, outpoint_to_bytes, AssetLockEntryFFI,
+    build_asset_lock_entries, decode_lock_recovery, outpoint_to_bytes, AssetLockEntryFFI,
 };
 use crate::contact_persistence::{
     free_contact_requests_ffi, ContactIgnoredSenderFFI, ContactRequestFFI,
@@ -7972,28 +7972,21 @@ fn build_unused_asset_locks(
                 ))
             })?;
 
-        // Decode the optional bincode-encoded proof.
-        let proof: Option<dpp::prelude::AssetLockProof> = if spec.proof_bytes.is_null()
-            || spec.proof_bytes_len == 0
-        {
-            None
+        let (proof, minimum_recipient_credits) = if spec.proof_bytes_len == 0 {
+            (None, None)
         } else {
+            if spec.proof_bytes.is_null() {
+                return Err(PersistenceError::backend(
+                    "tracked asset lock: missing recovery data",
+                ));
+            }
             // SAFETY: Same lifetime contract as `transaction_bytes`.
-            let proof_bytes =
-                unsafe { slice::from_raw_parts(spec.proof_bytes, spec.proof_bytes_len) };
-            // The host persisted these bytes from an entry this wallet
-            // wrote, so they decode as our own data.
-            let (proof, _) = dpp::bincode::decode_from_slice::<dpp::prelude::AssetLockProof, _>(
-                proof_bytes,
-                config::standard(),
-            )
-            .map_err(|e| {
+            let bytes = unsafe { slice::from_raw_parts(spec.proof_bytes, spec.proof_bytes_len) };
+            decode_lock_recovery(bytes).map_err(|e| {
                 PersistenceError::backend(format!(
-                    "tracked asset lock: failed to decode proof: {}",
-                    e
+                    "tracked asset lock: failed to decode recovery data: {e}"
                 ))
-            })?;
-            Some(proof)
+            })?
         };
 
         let funding_type = funding_type_from_u8(spec.funding_type)?;
@@ -8009,6 +8002,7 @@ fn build_unused_asset_locks(
             operation_id: None,
             shielded_recipient: None,
             identity_recipient: None,
+            minimum_recipient_credits,
             platform_address_recipients: None,
             status,
             proof,
@@ -12732,6 +12726,11 @@ mod tests {
             0
         }
         for (operation_id, status) in [
+            (Some([0xA5; 16]), platform_wallet::AssetLockStatus::Built),
+            (
+                Some([0xA5; 16]),
+                platform_wallet::AssetLockStatus::Broadcast,
+            ),
             (None, platform_wallet::AssetLockStatus::Consumed),
             (Some([0xA5; 16]), platform_wallet::AssetLockStatus::Consumed),
             (
@@ -12756,10 +12755,12 @@ mod tests {
                 identity_index: 0,
                 amount_duffs: 1000,
                 status: status.clone(),
-                proof: None,
+                proof: (status == platform_wallet::AssetLockStatus::DrainCompleted)
+                    .then(Default::default),
                 operation_id,
                 shielded_recipient: None,
                 identity_recipient: None,
+                minimum_recipient_credits: operation_id.map(|_| 55_972_000),
                 platform_address_recipients: None,
             };
             let (entries, _storage) = build_asset_lock_entries(&[&entry]);
@@ -12781,6 +12782,11 @@ mod tests {
             )
             .expect("valid UUID sidecar");
             assert_eq!(restored[&7][&entry.out_point].operation_id, operation_id);
+            assert_eq!(
+                restored[&7][&entry.out_point].minimum_recipient_credits,
+                entry.minimum_recipient_credits
+            );
+            assert_eq!(restored[&7][&entry.out_point].proof, entry.proof);
             assert_eq!(restored[&7][&entry.out_point].status, status);
             let duplicated = [entries[0], entries[0]];
             let bad_wallet = WalletRestoreEntryFFI {
@@ -12886,6 +12892,7 @@ mod tests {
             operation_id: None,
             shielded_recipient: Some(raw),
             identity_recipient: None,
+            minimum_recipient_credits: None,
             platform_address_recipients: None,
         };
         let (entries, _storage) = build_asset_lock_entries(&[&entry]);
@@ -13144,6 +13151,7 @@ mod tests {
             operation_id: None,
             shielded_recipient: None,
             identity_recipient: Some(identity),
+            minimum_recipient_credits: None,
             platform_address_recipients: None,
         };
         let (entries, _storage) = build_asset_lock_entries(&[&entry]);
@@ -13286,6 +13294,7 @@ mod tests {
             0
         }
         let entry = platform_wallet::changeset::AssetLockEntry {
+            minimum_recipient_credits: None,
             out_point: dashcore::OutPoint {
                 txid: dashcore::Txid::from_byte_array([6; 32]),
                 vout: 0,
@@ -13542,6 +13551,7 @@ mod tests {
             0
         }
         let entry = platform_wallet::changeset::AssetLockEntry {
+            minimum_recipient_credits: None,
             out_point: dashcore::OutPoint::new(dashcore::Txid::from_byte_array([6; 32]), 0),
             transaction: dashcore::Transaction {
                 version: 3,
@@ -13731,6 +13741,7 @@ mod tests {
             0
         }
         let entry = platform_wallet::changeset::AssetLockEntry {
+            minimum_recipient_credits: None,
             out_point: dashcore::OutPoint::new(dashcore::Txid::from_byte_array([6; 32]), 0),
             transaction: dashcore::Transaction {
                 version: 3,
@@ -13922,6 +13933,7 @@ mod tests {
             host.row_rc.get()
         }
         let entry = platform_wallet::changeset::AssetLockEntry {
+            minimum_recipient_credits: None,
             out_point: dashcore::OutPoint::new(dashcore::Txid::from_byte_array([7; 32]), 0),
             transaction: dashcore::Transaction {
                 version: 3,
@@ -17023,6 +17035,7 @@ mod tests {
             operation_id: None,
             shielded_recipient: None,
             identity_recipient: None,
+            minimum_recipient_credits: None,
             platform_address_recipients: None,
         };
         let out_point = entry.out_point;

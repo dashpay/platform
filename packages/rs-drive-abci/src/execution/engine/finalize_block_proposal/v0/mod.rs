@@ -246,6 +246,15 @@ where
         }
         .into();
 
+        // Added in place to this shipped generation: a proposal carries a record only at a
+        // protocol version with segregated witnesses, and the store refuses at any other, so
+        // no block of a version without them reaches this write. The record is auxiliary
+        // storage outside the app hash. It is staged before the votes are published to the
+        // global cache, so a failed write leaves the cache unchanged.
+        if let Some(params) = block_execution_context.consensus_params_record() {
+            self.store_consensus_params(params, transaction, platform_version)?;
+        }
+
         self.update_drive_cache(&block_execution_context, platform_version)?;
 
         #[cfg(debug_assertions)]

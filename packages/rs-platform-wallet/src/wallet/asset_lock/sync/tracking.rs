@@ -88,6 +88,16 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     }
 
     #[cfg(feature = "shielded")]
+    pub(crate) async fn tracked_minimum_recipient_credits(
+        &self,
+        out_point: &OutPoint,
+    ) -> Option<u64> {
+        self.tracked_resume_metadata(out_point)
+            .await?
+            .minimum_recipient_credits
+    }
+
+    #[cfg(feature = "shielded")]
     pub(crate) async fn tracked_operation_id(&self, out_point: &OutPoint) -> Option<[u8; 16]> {
         let wm = self.wallet_manager.read().await;
         wm.get_wallet_info(&self.wallet_id)
@@ -750,6 +760,8 @@ pub(crate) struct TrackedResumeMetadata {
     pub identity_index: u32,
     pub status: AssetLockStatus,
     pub identity_recipient: Option<Identifier>,
+    /// Minimum payout confirmed when building a wallet drain. Absent for legacy and other locks.
+    pub minimum_recipient_credits: Option<u64>,
     pub shielded_recipient: Option<ShieldedRecipientRaw>,
     /// Whether the lock is one this wallet built itself for a funding that is
     /// no wallet drain: its row carries the shielded recipient recorded when
@@ -783,6 +795,7 @@ impl TrackedResumeMetadata {
             identity_index: lock.identity_index,
             status: lock.status.clone(),
             identity_recipient: lock.identity_recipient,
+            minimum_recipient_credits: lock.minimum_recipient_credits,
             shielded_recipient: lock.shielded_recipient,
             built_here_for_no_wallet_drain: lock.shielded_recipient.is_some()
                 && lock.operation_id.is_none(),
@@ -791,7 +804,7 @@ impl TrackedResumeMetadata {
 
     /// Whether `other` is the lock this row was, as far as a resume's
     /// authorization can tell: same role, same index, same identity or
-    /// shielded recipient. Status is left out; it is what a resume moves.
+    /// shielded recipient and confirmed minimum. A resume can move the status.
     /// The transaction is left out too: a row at the same outpoint carries
     /// the same txid, so the same transaction.
     pub(crate) fn same_lock_as(&self, other: &Self) -> bool {
@@ -799,6 +812,7 @@ impl TrackedResumeMetadata {
             && self.identity_index == other.identity_index
             && self.identity_recipient == other.identity_recipient
             && self.shielded_recipient == other.shielded_recipient
+            && self.minimum_recipient_credits == other.minimum_recipient_credits
     }
 }
 
@@ -835,6 +849,7 @@ mod tests {
                 operation_id: None,
                 shielded_recipient: None,
                 identity_recipient: Some(recorded),
+                minimum_recipient_credits: None,
                 out_point,
                 transaction: dashcore::Transaction {
                     version: 3,
@@ -873,6 +888,7 @@ mod tests {
             identity_index: 0,
             status: AssetLockStatus::Built,
             identity_recipient: Some(Identifier::from([0xab; 32])),
+            minimum_recipient_credits: None,
             shielded_recipient: Some([0xcd; SHIELDED_RECIPIENT_SIZE]),
             built_here_for_no_wallet_drain: true,
         };

@@ -202,12 +202,9 @@ impl BatchTransitionDocumentTransformerV1 for BatchTransition {
                         reason,
                     )
                 }) {
-                    // Refused before generation 0 runs: what every document transition pays
-                    // and is refused for is charged here, once, as on every other refusal
                     if let Some(refusal) = Self::document_transition_preamble_v0(
                         transition,
                         owner_id,
-                        execution_context,
                         platform_version,
                     )? {
                         return Ok(refusal);
@@ -268,12 +265,9 @@ impl BatchTransitionDocumentTransformerV1 for BatchTransition {
                         true,
                         platform_version,
                     )? {
-                        // Refused before generation 0 runs: what every document transition
-                        // pays and is refused for is charged here, once
                         if let Some(refusal) = Self::document_transition_preamble_v0(
                             transition,
                             owner_id,
-                            execution_context,
                             platform_version,
                         )? {
                             return Ok(refusal);
@@ -345,13 +339,10 @@ impl BatchTransitionJudgedReplaceTransformerV1 for BatchTransition {
                 "the judged replace arm transforms a replace",
             )));
         };
-        // What every document transition pays and is refused for, as generation 0 charges it
-        if let Some(refusal) = Self::document_transition_preamble_v0(
-            transition,
-            owner_id,
-            execution_context,
-            platform_version,
-        )? {
+
+        if let Some(refusal) =
+            Self::document_transition_preamble_v0(transition, owner_id, platform_version)?
+        {
             return Ok(refusal);
         }
         let contract = &data_contract_fetch_info.contract;

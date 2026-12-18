@@ -1,4 +1,5 @@
 const Dash = require('dash');
+const { signStateTransition } = require('dash/build/SDK/Client/Platform/signStateTransition');
 
 const getDataContractFixture = require('../../../lib/test/fixtures/getDataContractFixture');
 
@@ -146,6 +147,58 @@ describe('Platform', () => {
       expect(broadcastError).to.be.an.instanceOf(StateTransitionBroadcastError);
       expect(broadcastError.getCause().getCode()).to.equal(10212);
       expect(broadcastError.getCause()).to.be.an.instanceOf(InvalidDataContractVersionError);
+    });
+
+    it('should charge archive fees on a paid contract update refusal near 100 kB', async function testArchiveFee() {
+      const { platform } = client;
+      if (await platform.getNetworkProtocolVersion() < 16) {
+        this.skip();
+      }
+
+      const dpp = await platform.getContractWriteDpp();
+      const id = dataContractFixture.getId();
+      const owner = identity.getId();
+      const balance = async () => BigInt((await platform.identities.get(owner)).getBalance());
+
+      // State validation rejects the skipped version after admission. Both
+      // updates write only the nonce and differ in the size of one comment.
+      const refuse = async (length) => {
+        const contract = await platform.contracts.get(id);
+        contract.setVersion(contract.getVersion() + 2);
+        contract.setDocumentSchema('extra', {
+          type: 'object',
+          properties: {
+            p: { type: 'string', position: 0, $comment: 'x'.repeat(length) },
+          },
+          additionalProperties: false,
+        });
+        const nonce = await platform.nonceManager.bumpIdentityContractNonce(owner, id);
+        const transition = dpp.dataContract.createDataContractUpdateTransition(contract, nonce);
+        await signStateTransition(platform, transition, identity, 2);
+        const bytes = transition.toBuffer().length;
+        const before = await balance();
+        let error;
+        try {
+          await platform.broadcastStateTransition(transition);
+        } catch (e) {
+          error = e;
+        }
+        expect(error).to.be.an.instanceOf(StateTransitionBroadcastError);
+        expect(error.getCause()).to.be.an.instanceOf(InvalidDataContractVersionError);
+        await waitForSTPropagated();
+        const charged = before - await balance();
+        expect(charged > BigInt(bytes) * 6750n).to.be.true();
+        return { bytes, charged };
+      };
+
+      const small = await refuse(1000);
+      const large = await refuse(90000);
+      expect(large.bytes).to.be.within(90000, 99999);
+      // Before refusing the version, the validator also charges about 10 credits
+      // per schema byte on top of the 6,750 credits per archived byte.
+      const deltaBytes = BigInt(large.bytes - small.bytes);
+      const extra = (large.charged - small.charged) - deltaBytes * 6750n;
+      expect(extra >= 0n && extra <= deltaBytes * 20n).to.be.true();
     });
 
     it('should not be able to update an existing data contract if schema is not backward compatible', async () => {

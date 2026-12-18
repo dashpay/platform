@@ -67,7 +67,7 @@ fn should_encode_address_entries_before_the_shielded_bundle() {
     );
     assert_eq!(
         hex::encode(digest),
-        "a865d9cf6e7540fa6320b150d269d1fdb2e04aa4a0997ae4bdfc7f80b88b6167"
+        "168d7278e42c57af061691c96f4bfbd9475b85db94efdf94309d9e13921e0bab"
     );
 }
 

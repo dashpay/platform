@@ -200,6 +200,7 @@ async fn track_lock_of(
             operation_id: None,
             shielded_recipient: None,
             identity_recipient: None,
+            minimum_recipient_credits: None,
             out_point,
             transaction,
             account_index: 0,
@@ -1058,6 +1059,10 @@ async fn should_refuse_a_fresh_shielded_funding_below_the_pool_fee_as_not_sent()
     use crate::wallet::shielded::{prover::CachedOrchardProver, NetworkShieldedCoordinator};
 
     let (_manager, wallet, signer) = wallet().await;
+    wallet
+        .sdk()
+        .mock_verified_protocol_version(wallet.sdk().protocol_version_number())
+        .unwrap();
     let dir = std::env::temp_dir().join(format!("funded_lock_{}", rand::random::<u64>()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("shielded.sqlite");

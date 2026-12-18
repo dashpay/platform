@@ -62,9 +62,13 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             builder = builder.with_state_transition_creation_options(opts);
         }
 
-        self.sdk
+        let result = self
+            .sdk
             .token_destroy_frozen_funds(builder, signing_key, signer)
-            .await
+            .await;
+        self.refresh_balance_after_operation(&identity_id, result.is_ok())
+            .await;
+        result
     }
 
     /// Destroy frozen funds with an external signer. Contract fetched

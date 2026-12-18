@@ -136,6 +136,8 @@ pub struct TrackedAssetLock {
     /// been meant for someone else, and the assignment needs the caller's
     /// acknowledgement that Platform may already have used it.
     pub identity_recipient: Option<Identifier>,
+    /// Minimum payout confirmed when building a wallet drain. Absent for legacy and other locks.
+    pub minimum_recipient_credits: Option<u64>,
     /// The Platform addresses an external Platform-address funding
     /// (`fund_from_asset_lock_external`) was built to pay, recorded with the
     /// row before the lock is dispatched and immutable afterwards, so a
@@ -186,6 +188,7 @@ impl From<&TrackedAssetLock> for AssetLockEntry {
             proof: lock.proof.clone(),
             shielded_recipient: lock.shielded_recipient,
             identity_recipient: lock.identity_recipient,
+            minimum_recipient_credits: lock.minimum_recipient_credits,
             platform_address_recipients: lock.platform_address_recipients.clone(),
         }
     }

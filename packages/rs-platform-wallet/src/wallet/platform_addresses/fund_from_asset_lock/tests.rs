@@ -997,6 +997,7 @@ async fn tracked_lock_fixture_on(
                     == AssetLockFundingType::AssetLockShieldedAddressTopUp)
                     .then_some([9; SHIELDED_RECIPIENT_SIZE]),
                 identity_recipient: None,
+                minimum_recipient_credits: None,
                 platform_address_recipients: None,
             },
         );

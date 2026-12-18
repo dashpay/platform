@@ -1,9 +1,9 @@
-use super::batch_shielded_bundle::verify_split_batch;
+use super::batch_shielded_bundle::signed_split_batch;
 use super::{ShieldedBundleAuthorization, SplitStateTransitionAuthorization};
 use crate::error::Error;
 use crate::execution::validation::state_transition::shielded_common::{
-    verify_bundles_strict, ShieldedBundleInput, ShieldedBundleVerificationFailure,
-    FLAGS_OUTPUTS_ONLY, FLAGS_SPENDS_AND_OUTPUTS,
+    ShieldedBundleInput, ShieldedBundleVerificationFailure, SignedBundles, FLAGS_OUTPUTS_ONLY,
+    FLAGS_SPENDS_AND_OUTPUTS,
 };
 use dpp::consensus::signature::InvalidStateTransitionSignatureError;
 use dpp::consensus::state::shielded::invalid_shielded_proof_error::InvalidShieldedProofError;
@@ -45,7 +45,21 @@ impl SplitStateTransitionAuthorization<'_> {
         transition: &StateTransition,
         platform_version: &PlatformVersion,
     ) -> Result<SplitAuthorizationOutcome, Error> {
-        let split = self.0;
+        Ok(match self.signed_bundles(transition, platform_version)? {
+            Err(failure) => failure,
+            Ok(bundles) => match bundles.verify_proofs() {
+                Ok(()) => SplitAuthorizationOutcome::Authorized,
+                Err(error) => SplitAuthorizationOutcome::InvalidBundle(error),
+            },
+        })
+    }
+
+    pub(super) fn signed_bundles(
+        &self,
+        transition: &StateTransition,
+        platform_version: &PlatformVersion,
+    ) -> Result<Result<SignedBundles, SplitAuthorizationOutcome>, Error> {
+        let split = self.split();
         let bound = match transition {
             StateTransition::Batch(_) => self.binds_transition(transition, platform_version)?,
             _ => self
@@ -53,19 +67,19 @@ impl SplitStateTransitionAuthorization<'_> {
                 .is_some_and(|input| input.state_transition() == transition),
         };
         if !bound {
-            return Ok(SplitAuthorizationOutcome::InvalidBundle(SignatureInvalid));
+            return Ok(Err(SplitAuthorizationOutcome::InvalidBundle(
+                SignatureInvalid,
+            )));
         }
         if let Some(key) = self.invalid_possession() {
-            return Ok(SplitAuthorizationOutcome::InvalidProofOfPossession(
+            return Ok(Err(SplitAuthorizationOutcome::InvalidProofOfPossession(
                 key.id(),
-            ));
+            )));
         }
 
         let sighashes = split.bundle_sighashes()?;
-        Ok(match verify_joined_bundles(&split.transition, &sighashes) {
-            Ok(()) => SplitAuthorizationOutcome::Authorized,
-            Err(error) => SplitAuthorizationOutcome::InvalidBundle(error),
-        })
+        Ok(signed_joined_bundles(&split.transition, &sighashes)
+            .map_err(SplitAuthorizationOutcome::InvalidBundle))
     }
 }
 
@@ -75,36 +89,42 @@ impl ShieldedBundleAuthorization for SplitStateTransitionAuthorization<'_> {
         transition: &StateTransition,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error> {
-        Ok(
-            match self.authorize_detailed(transition, platform_version)? {
-                SplitAuthorizationOutcome::Authorized => SimpleConsensusValidationResult::new(),
-                SplitAuthorizationOutcome::InvalidProofOfPossession(id) => {
-                    SimpleConsensusValidationResult::new_with_error(
-                        InvalidStateTransitionSignatureError::new(format!(
-                            "invalid proof of possession for key {id}"
-                        ))
-                        .into(),
-                    )
-                }
-                SplitAuthorizationOutcome::InvalidBundle(error) => {
-                    SimpleConsensusValidationResult::new_with_error(
-                        StateError::InvalidShieldedProofError(InvalidShieldedProofError::new(
-                            error.to_string(),
-                        ))
-                        .into(),
-                    )
-                }
-            },
-        )
+        Ok(self
+            .authorize_detailed(transition, platform_version)?
+            .validation_result())
+    }
+}
+
+impl SplitAuthorizationOutcome {
+    pub(crate) fn validation_result(self) -> SimpleConsensusValidationResult {
+        match self {
+            SplitAuthorizationOutcome::Authorized => SimpleConsensusValidationResult::new(),
+            SplitAuthorizationOutcome::InvalidProofOfPossession(id) => {
+                SimpleConsensusValidationResult::new_with_error(
+                    InvalidStateTransitionSignatureError::new(format!(
+                        "invalid proof of possession for key {id}"
+                    ))
+                    .into(),
+                )
+            }
+            SplitAuthorizationOutcome::InvalidBundle(error) => {
+                SimpleConsensusValidationResult::new_with_error(
+                    StateError::InvalidShieldedProofError(InvalidShieldedProofError::new(
+                        error.to_string(),
+                    ))
+                    .into(),
+                )
+            }
+        }
     }
 }
 
 /// The kind fixes the public inputs, including the direction of the token balance.
 /// Submit both bundles together so even the last fee signature precedes the first proof.
-fn verify_joined_bundles(
+fn signed_joined_bundles(
     transition: &StateTransition,
     sighashes: &[[u8; 32]],
-) -> Result<(), ShieldedBundleVerificationFailure> {
+) -> Result<SignedBundles, ShieldedBundleVerificationFailure> {
     let balance = |value| i64::try_from(value).map_err(|_| SignatureInvalid);
     let inflow = |amount| balance(amount)?.checked_neg().ok_or(SignatureInvalid);
     macro_rules! single {
@@ -112,7 +132,7 @@ fn verify_joined_bundles(
             let [hash] = sighashes else {
                 return Err(SignatureInvalid);
             };
-            verify_bundles_strict(&[ShieldedBundleInput {
+            SignedBundles::verify_signatures(&[ShieldedBundleInput {
                 actions: &$st.actions,
                 flags: $flags,
                 value_balance: $amount,
@@ -128,7 +148,7 @@ fn verify_joined_bundles(
             let [token, fee] = sighashes else {
                 return Err(SignatureInvalid);
             };
-            verify_bundles_strict(&[
+            SignedBundles::verify_signatures(&[
                 ShieldedBundleInput {
                     actions: &$st.token_actions,
                     flags: $flags,
@@ -151,7 +171,7 @@ fn verify_joined_bundles(
         }};
     }
     match transition {
-        StateTransition::Batch(batch) => verify_split_batch(batch, sighashes),
+        StateTransition::Batch(batch) => signed_split_batch(batch, sighashes),
         StateTransition::Shield(ShieldTransition::V0(st)) => {
             single!(st, FLAGS_OUTPUTS_ONLY, inflow(st.amount)?)
         }

@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::ops::{Deref, DerefMut};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use dashcore::{OutPoint, Txid};
 use dpp::prelude::CoreBlockHeight;
@@ -22,9 +22,10 @@ use super::asset_lock::tracked::TrackedAssetLock;
 use super::core::{CoreWallet, WalletBalance, WalletGeneration};
 use super::identity::network::{
     identity_create_size_for_inputs, identity_funding_fee_for_inputs,
-    refuse_keys_the_network_refuses_now, stored_input_key_refusal, top_up_fee_for_inputs,
+    refuse_keys_the_network_refuses_now, stored_input_key_refusal, top_up_fee_for_selection,
     top_up_size_for_inputs, IdentityFundingInputs, NoStoredKeyAddressSigner, TopUpScope,
 };
+use super::identity::network::{PendingBatchStore, StoreBatchNonces};
 #[cfg(feature = "shielded")]
 use super::identity::state::manager::NewIdentityKeyOrigin;
 use super::identity::{IdentityManager, IdentityWallet};
@@ -35,9 +36,12 @@ use super::persister::WalletPersister;
 use super::platform_addresses::merge_platform_payment_candidate_addresses;
 use super::platform_addresses::PlatformAddressWallet;
 #[cfg(feature = "shielded")]
-use super::shielded::note_selection::ensure_positive_amount;
-#[cfg(feature = "shielded")]
 use super::shielded::operations::shield_fee_reserve_credits;
+#[cfg(feature = "shielded")]
+use super::shielded::{
+    note_selection::{ensure_positive_amount, ShieldedSpendAmount, ShieldedSpendPlan},
+    operations, SubwalletId,
+};
 use crate::broadcaster::SpvBroadcaster;
 use crate::changeset::{
     ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
@@ -51,6 +55,8 @@ use crate::{DashPayProfile, PaymentAddressUpdate, ProfileUpdate};
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::query_types::AddressInfos;
+#[cfg(feature = "shielded")]
+use dashcore::address::NetworkUnchecked;
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
@@ -498,6 +504,86 @@ impl PlatformWallet {
         &self.core
     }
 
+    /// Where this wallet keeps the batches it signs until proofs resolve them: the durable
+    /// store attached with [`Self::set_pending_batch_store`], or else the database of the
+    /// shielded store the wallet is bound to. Both outlive the process, and the SDK reads the
+    /// unresolved batches each keeps before it hands out an identity-contract nonce, so a
+    /// batch kept before a restart keeps its nonces whatever the wallet signs first;
+    /// `IdentityWallet::resolve_pending_batch` settles them by proof. With neither, the
+    /// wallet has nowhere to keep a batch across a restart and signs none
+    /// ([`PlatformWalletError::PendingBatchStoreUnavailable`]).
+    pub fn pending_batch_store(&self) -> Result<Arc<dyn PendingBatchStore>, PlatformWalletError> {
+        if let Some(store) = self.identity.attached_batch_store.get() {
+            return Ok(store);
+        }
+        #[cfg(feature = "shielded")]
+        if let Some(coordinator) = self
+            .shielded_binding()
+            .and_then(|binding| binding.coordinator.upgrade())
+        {
+            return Ok(coordinator.store().clone());
+        }
+        Err(PlatformWalletError::PendingBatchStoreUnavailable)
+    }
+
+    /// Keep the batches this wallet signs in `store`, a durable store, instead of the
+    /// shielded store or for a wallet without one. The SDK reads the unresolved batches
+    /// `store` already keeps and pins their nonces before this returns, and from then on
+    /// before every identity-contract nonce it hands out until a read succeeds. A store that
+    /// does not outlive the process is refused, and so is one that cannot be read: then it is
+    /// not attached, and the SDK keeps reading it before each nonce until it can; once the
+    /// store is closed unread, every such nonce fails. Attaching the attached store again
+    /// changes nothing.
+    ///
+    /// The store the wallet keeps its batches in now is replaced only while it keeps no
+    /// unresolved batch of this wallet: after a restart nothing would read one there, and its
+    /// nonces could be handed out again. Otherwise this is refused and the store stays; once
+    /// its batches are resolved ([`IdentityWallet::resolve_pending_batch`]) it can be replaced.
+    /// No batch of this wallet is kept in the replaced store from then on.
+    pub async fn set_pending_batch_store(
+        &self,
+        store: Arc<dyn PendingBatchStore>,
+    ) -> Result<(), PlatformWalletError> {
+        if !store.is_durable() {
+            return Err(PlatformWalletError::InvalidParameter(
+                "a pending-batch store attached to a wallet must outlive the process".into(),
+            ));
+        }
+        let attached = &self.identity.attached_batch_store;
+        let _replacing = attached.replacing().await;
+        if attached
+            .get()
+            .is_some_and(|current| Arc::ptr_eq(&current, &store))
+        {
+            return Ok(());
+        }
+        let previous = self.pending_batch_store().ok();
+        if let Some(previous) = previous
+            .as_ref()
+            .filter(|previous| !Arc::ptr_eq(previous, &store))
+        {
+            let held = previous.unresolved_batches().await?;
+            if held
+                .iter()
+                .any(|batch| batch.wallet_id == self.wallet_id && !batch.is_resolved())
+            {
+                return Err(PlatformWalletError::InvalidParameter(
+                    "the wallet's pending-batch store still keeps unresolved batches of the \
+                     wallet; it is replaced only once they are resolved"
+                        .into(),
+                ));
+            }
+        }
+        self.sdk
+            .register_persisted_batch_source(Arc::new(StoreBatchNonces::of(&store)));
+        self.sdk
+            .restore_persisted_batch_nonces()
+            .await
+            .map_err(PlatformWalletError::Sdk)?;
+        attached.attach(store, previous.as_ref());
+        Ok(())
+    }
+
     /// Access the identity wallet.
     pub fn identity(&self) -> &IdentityWallet<SpvBroadcaster> {
         &self.identity
@@ -657,7 +743,8 @@ impl PlatformWallet {
     /// The inputs give the identity exactly `amount`, and the first of them (the lowest
     /// address, which pays the fee under `[DeductFromInput(0)]`) keeps `fee_reserve` credits
     /// to pay it from, and never less than the fee the network's protocol version requires it
-    /// to afford, raised by the fee increase of `settings`. The caller names the reserve:
+    /// to afford, raised by the fee increase of `settings`, and the archive fee of the
+    /// top-up's bytes on top, which the reserve named does not count. The caller names the reserve:
     /// Drive charges what it meters, storage included, and nothing on the client estimates
     /// that for a top-up yet (platform#3040), so `None` is refused before anything is asked
     /// of the network or the signer. A reserve below the metered fee leaves a top-up that
@@ -711,24 +798,21 @@ impl PlatformWallet {
             .top_up_identity_with(
                 identity_id,
                 async {
-                    // The fees are worked out at the SDK's version when the selection first
-                    // asks for one: after the candidates were looked up, which brings an SDK
-                    // that tracks the network up to the network's version.
-                    let fees = OnceLock::new();
                     let inputs = self
                         .platform
                         .auto_select_identity_funding_inputs(
                             account_index,
                             amount,
                             &BTreeMap::new(),
-                            |input_count| {
-                                fees.get_or_init(|| {
-                                    top_up_fee_for_inputs(
-                                        fee_reserve,
-                                        user_fee_increase,
-                                        self.sdk.version(),
-                                    )
-                                })(input_count)
+                            |candidates, p2pqkh_key_types| {
+                                top_up_fee_for_selection(
+                                    *identity_id,
+                                    fee_reserve,
+                                    user_fee_increase,
+                                    candidates,
+                                    p2pqkh_key_types,
+                                    self.sdk.version(),
+                                )
                             },
                             top_up_size_for_inputs(*identity_id, user_fee_increase, || {
                                 self.sdk.version()
@@ -931,7 +1015,11 @@ impl PlatformWallet {
                         account_index,
                         total,
                         &excluded,
-                        fee_for_inputs,
+                        |_, _| {
+                            Ok(|inputs: &Vec<(PlatformAddress, Credits)>| {
+                                fee_for_inputs(inputs.len())
+                            })
+                        },
                         create_size,
                         input_address_signer,
                     )
@@ -1092,6 +1180,7 @@ impl PlatformWallet {
             document_erase_gate: Default::default(),
             dpns_operation_gate: Default::default(),
             dpns_sync_progress: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
+            attached_batch_store: Default::default(),
             #[cfg(feature = "shielded")]
             contact_shielded_addresses: super::shielded::ContactShieldedAddresses::new(Arc::clone(
                 &shielded_keys,
@@ -1477,7 +1566,8 @@ impl PlatformWallet {
     /// Once installed, the reservations of the private contact requests the
     /// store holds unconfirmed payments for are restored into this wallet's
     /// identities ([`Self::restore_private_contact_payments`]), with no host
-    /// call and no crypto provider.
+    /// call and no crypto provider, and the wallet's SDK reads the batches the
+    /// store keeps before it hands out an identity-contract nonce.
     #[cfg(feature = "shielded")]
     async fn install_shielded_views(
         &self,
@@ -1493,6 +1583,10 @@ impl PlatformWallet {
             snapshot_generation,
         )
         .await?;
+        // Before this wallet's SDK hands out an identity-contract nonce it reads the batches
+        // the store keeps, without waiting for the store here.
+        self.sdk
+            .register_persisted_batch_source(coordinator.batch_nonce_source());
         // After the install transaction: the restore takes the store and
         // wallet locks on its own.
         self.restore_private_payments_or_defer(coordinator).await;
@@ -2326,6 +2420,9 @@ impl PlatformWallet {
     /// to run exactly that selection, or have it refused with
     /// [`PlatformWalletError::ShieldedPlanChanged`] when the notes moved.
     ///
+    /// A withdrawal estimate assumes P2PKH. Use [`Self::shielded_plan_withdrawal`]
+    /// for a confirmed plan to a P2SH destination.
+    ///
     /// Planning only reads the notes: it reserves, signs and sends nothing, so
     /// every failure is `NotSent`. One whose variant is otherwise classed
     /// possibly sent (a zero amount, a spend kind not active at this protocol
@@ -2353,6 +2450,48 @@ impl PlatformWallet {
         kind: super::shielded::note_selection::ShieldedSpendKind,
         amount: super::shielded::note_selection::ShieldedSpendAmount,
     ) -> Result<super::shielded::note_selection::ShieldedSpendPlan, PlatformWalletError> {
+        self.ensure_planning_account(account).await?;
+        super::shielded::operations::plan_spend(
+            &self.sdk,
+            coordinator.store(),
+            self.wallet_id,
+            account,
+            kind,
+            amount,
+        )
+        .await
+    }
+
+    /// Plan a withdrawal to the specified Core address, including its exact
+    /// script length in the fee and sweep amount. No notes are reserved.
+    #[cfg(feature = "shielded")]
+    pub async fn shielded_plan_withdrawal(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        account: u32,
+        to_core_address: &str,
+        amount: ShieldedSpendAmount,
+        core_fee_per_byte: u32,
+    ) -> Result<ShieldedSpendPlan, PlatformWalletError> {
+        async {
+            self.ensure_planning_account(account).await?;
+            let address = self.withdrawal_address(to_core_address)?;
+            operations::plan_withdrawal(
+                &self.sdk,
+                coordinator.store(),
+                SubwalletId::new(self.wallet_id, account),
+                &address,
+                amount,
+                core_fee_per_byte,
+            )
+            .await
+        }
+        .await
+        .map_err(PlatformWalletError::before_dispatch)
+    }
+
+    #[cfg(feature = "shielded")]
+    async fn ensure_planning_account(&self, account: u32) -> Result<(), PlatformWalletError> {
         let bound = self
             .shielded_keys
             .read()
@@ -2365,15 +2504,26 @@ impl PlatformWallet {
                 "shielded account {account} not bound"
             )));
         }
-        super::shielded::operations::plan_spend(
-            &self.sdk,
-            coordinator.store(),
-            self.wallet_id,
-            account,
-            kind,
-            amount,
-        )
-        .await
+        Ok(())
+    }
+
+    #[cfg(feature = "shielded")]
+    fn withdrawal_address(
+        &self,
+        to_core_address: &str,
+    ) -> Result<dashcore::Address, PlatformWalletError> {
+        let network = self.sdk.network;
+        to_core_address
+            .parse::<dashcore::Address<NetworkUnchecked>>()
+            .map_err(|e| {
+                PlatformWalletError::ShieldedBuildError(format!("invalid core address: {e}"))
+            })?
+            .require_network(network)
+            .map_err(|e| {
+                PlatformWalletError::ShieldedBuildError(format!(
+                    "core address network mismatch: {e}"
+                ))
+            })
     }
 
     /// [`shielded_transfer_to`](Self::shielded_transfer_to) against a plan
@@ -2469,7 +2619,9 @@ impl PlatformWallet {
     }
 
     /// Unshield from `account`'s notes to a transparent platform
-    /// address (`"dash1…"` / `"tdash1…"`). Parsed via
+    /// address (`"dash1…"` / `"tdash1…"`). V0 signs `amount` plus the quoted
+    /// fee. The address receives that total less the execution block's fee,
+    /// which can change while queued. Parsed via
     /// `PlatformAddress::from_bech32m_string`; the recipient's HRP is
     /// verified against the wallet's network HRP class here, since the
     /// network-agnostic decoder does not enforce it. `seed` supplies
@@ -2553,8 +2705,9 @@ impl PlatformWallet {
     /// Top up an existing Platform identity's balance from `account`'s
     /// shielded notes (`IdentityTopUpFromShieldedPool`, type 22). The identity
     /// need not belong to this wallet: it only has to exist on Platform. The
-    /// identity receives `amount`; the flat pool-paid fee comes out of the
-    /// spent notes on top. `seed` supplies the transient spend authority (see
+    /// signed V0 debit includes `amount` plus the quoted fee. The identity
+    /// receives that total less the execution block's fee, which can change
+    /// while queued. `seed` supplies the transient spend authority (see
     /// [`shielded_transfer_to`](Self::shielded_transfer_to)).
     ///
     /// Admitted for its whole run: a handle to a wallet removed, or
@@ -4406,18 +4559,7 @@ impl PlatformWallet {
         // Held until the withdrawal has settled, as the transfer holds it.
         let _admission = self.admit_shielded_spend(coordinator).await?;
         let keyset = self.derive_spend_keyset(seed, account).await?;
-        let network = self.sdk.network;
-        let parsed = to_core_address
-            .parse::<dashcore::Address<dashcore::address::NetworkUnchecked>>()
-            .map_err(|e| {
-                PlatformWalletError::ShieldedBuildError(format!("invalid core address: {e}"))
-            })?
-            .require_network(network)
-            .map_err(|e| {
-                PlatformWalletError::ShieldedBuildError(format!(
-                    "core address network mismatch: {e}"
-                ))
-            })?;
+        let parsed = self.withdrawal_address(to_core_address)?;
         super::shielded::operations::withdraw_with_plan(
             &self.sdk,
             coordinator.store(),

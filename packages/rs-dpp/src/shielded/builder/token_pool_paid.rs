@@ -1,3 +1,5 @@
+use super::pricing::{PoolSpend, Quote, SpendAmount};
+use crate::state_transition::split_form::StateTransitionForm;
 use grovedb_commitment_tree::{
     Anchor, Builder, BundleType, DashMemo, Flags, FullViewingKey, NoteValue, PaymentAddress, Scope,
     SpendAuthorizingKey,
@@ -87,12 +89,13 @@ fn build_with_fee_bundle(
     token_builder: Builder<DashMemo>,
     token_signing_keys: &[SpendAuthorizingKey],
     payer: ShieldedFeePayer<'_>,
-    compute_credits_leaving: impl FnOnce(usize, usize) -> Result<Credits, ProtocolError>,
-) -> Result<(UnprovenBundle, UnprovenBundle, Credits), ProtocolError> {
+    compute_credits_leaving: impl FnOnce(usize, usize) -> Result<Quote, ProtocolError>,
+) -> Result<(UnprovenBundle, UnprovenBundle, Quote), ProtocolError> {
     let token_unproven = UnprovenBundle::build(token_builder, token_signing_keys)?;
 
     let fee_actions = payer.spends.len().max(2);
-    let credits_leaving = compute_credits_leaving(token_unproven.action_count(), fee_actions)?;
+    let quote = compute_credits_leaving(token_unproven.action_count(), fee_actions)?;
+    let credits_leaving = quote.gross;
     let total_spent = total_value(&payer.spends)?;
     if credits_leaving > total_spent {
         return Err(ProtocolError::ShieldedBuildError(format!(
@@ -129,7 +132,7 @@ fn build_with_fee_bundle(
             fee_actions
         )));
     }
-    Ok((token_unproven, fee_unproven, credits_leaving))
+    Ok((token_unproven, fee_unproven, quote))
 }
 
 /// Proves and signs the token bundle `token_builder` builds and a credit pool fee bundle that
@@ -151,11 +154,11 @@ fn prove_and_sign_with_fee_bundle<P: OrchardProver>(
     token_signing_keys: &[SpendAuthorizingKey],
     token_extra_sighash_data: Vec<u8>,
     payer: ShieldedFeePayer<'_>,
-    compute_credits_leaving: impl FnOnce(usize, usize) -> Result<Credits, ProtocolError>,
+    compute_credits_leaving: impl FnOnce(usize, usize) -> Result<Quote, ProtocolError>,
     prover: &P,
     platform_version: &PlatformVersion,
-) -> Result<(SerializedBundle, SerializedBundle, Credits), ProtocolError> {
-    let (token_unproven, fee_unproven, credits_leaving) = build_with_fee_bundle(
+) -> Result<(SerializedBundle, SerializedBundle, Quote), ProtocolError> {
+    let (token_unproven, fee_unproven, quote) = build_with_fee_bundle(
         token_builder,
         token_signing_keys,
         payer,
@@ -190,11 +193,7 @@ fn prove_and_sign_with_fee_bundle<P: OrchardProver>(
             "the fee bundle changed after the token bundle bound its commitment".to_string(),
         ));
     }
-    Ok((
-        token_sb,
-        serialize_authorized_bundle(&fee_bundle),
-        credits_leaving,
-    ))
+    Ok((token_sb, serialize_authorized_bundle(&fee_bundle), quote))
 }
 
 /// Builds a `TokenShieldedTransferWithShieldedFee`: pays `transfer_amount` of the token to
@@ -222,7 +221,7 @@ pub fn build_token_shielded_transfer_with_shielded_fee_transition<P: OrchardProv
         &token_id.to_buffer(),
         platform_version,
     )?;
-    let (token_sb, fee_sb, fee) = prove_and_sign_with_fee_bundle(
+    let (token_sb, fee_sb, quote) = prove_and_sign_with_fee_bundle(
         TOKEN_SHIELDED_TRANSFER_WITH_SHIELDED_FEE_TYPE,
         &token_id,
         builder,
@@ -230,9 +229,20 @@ pub fn build_token_shielded_transfer_with_shielded_fee_transition<P: OrchardProv
         token_extra,
         fee_payer,
         |token_actions, fee_actions| {
-            compute_token_shielded_transfer_with_shielded_fee_fee(
+            let flat = compute_token_shielded_transfer_with_shielded_fee_fee(
                 token_actions,
                 fee_actions,
+                platform_version,
+            )?;
+            PoolSpend::TokenTransfer {
+                actions: token_actions,
+                position: token_contract_position,
+            }
+            .quote(
+                fee_actions,
+                flat,
+                SpendAmount::Net(0),
+                StateTransitionForm::Legacy,
                 platform_version,
             )
         },
@@ -245,10 +255,11 @@ pub fn build_token_shielded_transfer_with_shielded_fee_transition<P: OrchardProv
         token_id,
         token_sb,
         fee_sb,
-        fee,
+        quote.gross,
         platform_version,
     )?;
-    Ok((transition, fee))
+    quote.verify_legacy(&transition)?;
+    Ok((transition, quote.fee))
 }
 
 /// Builds the split form of a `TokenShieldedTransferWithShieldedFee`: the transaction and its
@@ -275,14 +286,25 @@ pub fn build_split_token_shielded_transfer_with_shielded_fee_transition<P: Orcha
 ) -> Result<(RawStateTransition, Credits), ProtocolError> {
     let ask = spender.ask;
     let builder = token_transfer_builder(spender, recipient, transfer_amount, memo)?;
-    let (token_bundle, fee_bundle, fee) = build_with_fee_bundle(
+    let (token_bundle, fee_bundle, quote) = build_with_fee_bundle(
         builder,
         std::slice::from_ref(ask),
         fee_payer,
         |token_actions, fee_actions| {
-            compute_token_shielded_transfer_with_shielded_fee_fee(
+            let flat = compute_token_shielded_transfer_with_shielded_fee_fee(
                 token_actions,
                 fee_actions,
+                platform_version,
+            )?;
+            PoolSpend::TokenTransfer {
+                actions: token_actions,
+                position: token_contract_position,
+            }
+            .quote(
+                fee_actions,
+                flat,
+                SpendAmount::Net(0),
+                StateTransitionForm::Split,
                 platform_version,
             )
         },
@@ -298,13 +320,14 @@ pub fn build_split_token_shielded_transfer_with_shielded_fee_transition<P: Orcha
                 token_id,
                 token_sb,
                 fee_sb,
-                fee,
+                quote.gross,
                 platform_version,
             )
         },
         platform_version,
     )?;
-    Ok((raw, fee))
+    quote.verify_split(&raw, platform_version)?;
+    Ok((raw, quote.fee))
 }
 
 /// The token bundle builder of a token shielded transfer: spends `spender.spends`, pays
@@ -362,7 +385,7 @@ fn token_transfer_builder(
 
 /// The token shielded transfer of the two serialized bundles, whose token bundle must move no
 /// value out of the token pool.
-fn token_transfer_transition(
+pub(super) fn token_transfer_transition(
     data_contract_id: Identifier,
     token_contract_position: TokenContractPosition,
     token_id: Identifier,
@@ -428,7 +451,7 @@ pub fn build_token_unshield_with_shielded_fee_transition<P: OrchardProver>(
         spender.fvk,
         spender.anchor,
     )?;
-    let (token_sb, fee_sb, fee) = prove_and_sign_with_fee_bundle(
+    let (token_sb, fee_sb, quote) = prove_and_sign_with_fee_bundle(
         TOKEN_UNSHIELD_WITH_SHIELDED_FEE_TYPE,
         &token_id,
         builder,
@@ -436,9 +459,21 @@ pub fn build_token_unshield_with_shielded_fee_transition<P: OrchardProver>(
         token_extra,
         fee_payer,
         |token_actions, fee_actions| {
-            compute_token_unshield_with_shielded_fee_fee(
+            let flat = compute_token_unshield_with_shielded_fee_fee(
                 token_actions,
                 fee_actions,
+                platform_version,
+            )?;
+            PoolSpend::TokenUnshield {
+                actions: token_actions,
+                position: token_contract_position,
+                amount,
+            }
+            .quote(
+                fee_actions,
+                flat,
+                SpendAmount::Net(0),
+                StateTransitionForm::Legacy,
                 platform_version,
             )
         },
@@ -453,10 +488,11 @@ pub fn build_token_unshield_with_shielded_fee_transition<P: OrchardProver>(
         amount,
         token_sb,
         fee_sb,
-        fee,
+        quote.gross,
         platform_version,
     )?;
-    Ok((transition, fee))
+    quote.verify_legacy(&transition)?;
+    Ok((transition, quote.fee))
 }
 
 /// Builds the split form of a `TokenUnshieldWithShieldedFee`: the transaction and its witness,
@@ -489,14 +525,26 @@ pub fn build_split_token_unshield_with_shielded_fee_transition<P: OrchardProver>
         spender.fvk,
         spender.anchor,
     )?;
-    let (token_bundle, fee_bundle, fee) = build_with_fee_bundle(
+    let (token_bundle, fee_bundle, quote) = build_with_fee_bundle(
         builder,
         std::slice::from_ref(spender.ask),
         fee_payer,
         |token_actions, fee_actions| {
-            compute_token_unshield_with_shielded_fee_fee(
+            let flat = compute_token_unshield_with_shielded_fee_fee(
                 token_actions,
                 fee_actions,
+                platform_version,
+            )?;
+            PoolSpend::TokenUnshield {
+                actions: token_actions,
+                position: token_contract_position,
+                amount,
+            }
+            .quote(
+                fee_actions,
+                flat,
+                SpendAmount::Net(0),
+                StateTransitionForm::Split,
                 platform_version,
             )
         },
@@ -514,13 +562,14 @@ pub fn build_split_token_unshield_with_shielded_fee_transition<P: OrchardProver>
                 amount,
                 token_sb,
                 fee_sb,
-                fee,
+                quote.gross,
                 platform_version,
             )
         },
         platform_version,
     )?;
-    Ok((raw, fee))
+    quote.verify_split(&raw, platform_version)?;
+    Ok((raw, quote.fee))
 }
 
 /// Checks a token unshield of `amount` from `spends` and returns the change that stays in the
@@ -552,7 +601,7 @@ fn token_unshield_change(
 /// The token unshield of the two serialized bundles, whose token bundle must move exactly
 /// `amount` out of the token pool.
 #[allow(clippy::too_many_arguments)]
-fn token_unshield_transition(
+pub(super) fn token_unshield_transition(
     data_contract_id: Identifier,
     token_contract_position: TokenContractPosition,
     token_id: Identifier,
@@ -621,7 +670,7 @@ pub fn build_token_purchase_from_shielded_pool_transition<P: OrchardProver>(
         platform_version,
     )?;
     let builder = purchase_token_builder(recipient, recipient_fvk, token_count, memo)?;
-    let (token_sb, fee_sb, credits_leaving) = prove_and_sign_with_fee_bundle(
+    let (token_sb, fee_sb, quote) = prove_and_sign_with_fee_bundle(
         TOKEN_PURCHASE_FROM_SHIELDED_POOL_TYPE,
         &token_id,
         builder,
@@ -629,10 +678,22 @@ pub fn build_token_purchase_from_shielded_pool_transition<P: OrchardProver>(
         token_extra,
         fee_payer,
         |token_actions, fee_actions| {
-            purchase_credits_leaving(
+            let flat = compute_token_purchase_from_shielded_pool_fee(
                 token_actions,
                 fee_actions,
-                total_agreed_price,
+                platform_version,
+            )?;
+            PoolSpend::Purchase {
+                actions: token_actions,
+                position: token_contract_position,
+                count: token_count,
+                price: total_agreed_price,
+            }
+            .quote(
+                fee_actions,
+                flat,
+                SpendAmount::Net(total_agreed_price),
+                StateTransitionForm::Legacy,
                 platform_version,
             )
         },
@@ -647,13 +708,11 @@ pub fn build_token_purchase_from_shielded_pool_transition<P: OrchardProver>(
         total_agreed_price,
         token_sb,
         fee_sb,
-        credits_leaving,
+        quote.gross,
         platform_version,
     )?;
-    Ok((
-        transition,
-        purchase_fee(credits_leaving, total_agreed_price)?,
-    ))
+    quote.verify_legacy(&transition)?;
+    Ok((transition, quote.fee))
 }
 
 /// Builds the split form of a `TokenPurchaseFromShieldedPool`: the transaction and its
@@ -681,16 +740,28 @@ pub fn build_split_token_purchase_from_shielded_pool_transition<P: OrchardProver
 ) -> Result<(RawStateTransition, Credits), ProtocolError> {
     check_purchase_count(token_count)?;
     let builder = purchase_token_builder(recipient, recipient_fvk, token_count, memo)?;
-    let (token_bundle, fee_bundle, credits_leaving) =
+    let (token_bundle, fee_bundle, quote) =
         build_with_fee_bundle(builder, &[], fee_payer, |token_actions, fee_actions| {
-            purchase_credits_leaving(
+            let flat = compute_token_purchase_from_shielded_pool_fee(
                 token_actions,
                 fee_actions,
-                total_agreed_price,
+                platform_version,
+            )?;
+            PoolSpend::Purchase {
+                actions: token_actions,
+                position: token_contract_position,
+                count: token_count,
+                price: total_agreed_price,
+            }
+            .quote(
+                fee_actions,
+                flat,
+                SpendAmount::Net(total_agreed_price),
+                StateTransitionForm::Split,
                 platform_version,
             )
         })?;
-    let fee = purchase_fee(credits_leaving, total_agreed_price)?;
+
     let raw = prove_and_sign_split(
         vec![token_bundle, fee_bundle],
         prover,
@@ -704,13 +775,14 @@ pub fn build_split_token_purchase_from_shielded_pool_transition<P: OrchardProver
                 total_agreed_price,
                 token_sb,
                 fee_sb,
-                credits_leaving,
+                quote.gross,
                 platform_version,
             )
         },
         platform_version,
     )?;
-    Ok((raw, fee))
+    quote.verify_split(&raw, platform_version)?;
+    Ok((raw, quote.fee))
 }
 
 fn check_purchase_count(token_count: TokenAmount) -> Result<(), ProtocolError> {
@@ -755,35 +827,9 @@ fn purchase_token_builder(
     Ok(builder)
 }
 
-/// What a purchase takes out of the credit pool: its fee plus the agreed price.
-fn purchase_credits_leaving(
-    token_actions: usize,
-    fee_actions: usize,
-    total_agreed_price: Credits,
-    platform_version: &PlatformVersion,
-) -> Result<Credits, ProtocolError> {
-    compute_token_purchase_from_shielded_pool_fee(token_actions, fee_actions, platform_version)?
-        .checked_add(total_agreed_price)
-        .ok_or_else(|| ProtocolError::ShieldedBuildError("price + fee overflows u64".to_string()))
-}
-
-fn purchase_fee(
-    credits_leaving: Credits,
-    total_agreed_price: Credits,
-) -> Result<Credits, ProtocolError> {
-    credits_leaving
-        .checked_sub(total_agreed_price)
-        .ok_or_else(|| {
-            ProtocolError::ShieldedBuildError(
-                "credits leaving the pool are less than the price".to_string(),
-            )
-        })
-}
-
-/// The token purchase of the two serialized bundles, whose token bundle must bring exactly
-/// `token_count` into the token pool.
+/// Assemble a purchase whose credit bundle pays both the agreed price and the fee.
 #[allow(clippy::too_many_arguments)]
-fn purchase_transition(
+pub(super) fn purchase_transition(
     data_contract_id: Identifier,
     token_contract_position: TokenContractPosition,
     token_id: Identifier,

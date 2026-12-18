@@ -1,5 +1,6 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use derive_more::From;
 use dpp::consensus::signature::{BasicECDSAError, SignatureError};
 use dpp::platform_value::{BinaryData, Bytes32};
 use dpp::state_transition::address_funding_from_asset_lock_transition::AddressFundingFromAssetLockTransition;
@@ -57,16 +58,45 @@ impl AssetLockSigningMessage {
     }
 }
 
+/// The witness-free transition whose asset lock output execution is consuming.
+#[derive(From, PartialEq)]
+pub enum AssetLockTransitionRef<'a> {
+    /// Creates an identity.
+    IdentityCreate(&'a IdentityCreateTransition),
+    /// Funds an existing identity.
+    IdentityTopUp(&'a IdentityTopUpTransition),
+    /// Funds one or more addresses.
+    AddressFunding(&'a AddressFundingFromAssetLockTransition),
+    /// Funds the shielded pool.
+    Shield(&'a ShieldFromAssetLockTransition),
+}
+
+impl<'a> AssetLockTransitionRef<'a> {
+    pub(in crate::execution::validation::state_transition) fn from_transition(
+        transition: &'a StateTransition,
+    ) -> Option<Self> {
+        match transition {
+            StateTransition::IdentityCreate(st) => Some(st.into()),
+            StateTransition::IdentityTopUp(st) => Some(st.into()),
+            StateTransition::AddressFundingFromAssetLock(st) => Some(st.into()),
+            StateTransition::ShieldFromAssetLock(st) => Some(st.into()),
+            _ => None,
+        }
+    }
+}
+
 /// Verifies the signature made with the one-time key of the asset lock that funds a state
 /// transition.
 pub trait AssetLockSignatureAuthorization {
     /// Valid, or the refusal without a fee of a signature over `signable_bytes_hash` that does
     /// not verify with the key whose hash is `public_key_hash`: the key of the asset lock output
-    /// that execution read. `signable_bytes_hash` is the hash execution computed of the
-    /// signable bytes of the transition it reads, so the signature authorizes that transition
-    /// and nothing else.
+    /// that execution read. `executed` is the execution input's witness-free transition; a
+    /// difference against the bound transition returns `CorruptedCodeExecution`.
+    /// `signable_bytes_hash` is the hash execution computed of the signable bytes of the
+    /// transition it reads, so the signature authorizes that transition and nothing else.
     fn authorize_asset_lock_signature(
         &self,
+        executed: AssetLockTransitionRef<'_>,
         signable_bytes_hash: &[u8],
         public_key_hash: &[u8],
         platform_version: &PlatformVersion,
@@ -97,6 +127,7 @@ fn verify_asset_lock_signature(
 impl AssetLockSignatureAuthorization for IdentityCreateTransition {
     fn authorize_asset_lock_signature(
         &self,
+        _executed: AssetLockTransitionRef<'_>,
         signable_bytes_hash: &[u8],
         public_key_hash: &[u8],
         platform_version: &PlatformVersion,
@@ -113,6 +144,7 @@ impl AssetLockSignatureAuthorization for IdentityCreateTransition {
 impl AssetLockSignatureAuthorization for IdentityTopUpTransition {
     fn authorize_asset_lock_signature(
         &self,
+        _executed: AssetLockTransitionRef<'_>,
         signable_bytes_hash: &[u8],
         public_key_hash: &[u8],
         platform_version: &PlatformVersion,
@@ -129,6 +161,7 @@ impl AssetLockSignatureAuthorization for IdentityTopUpTransition {
 impl AssetLockSignatureAuthorization for AddressFundingFromAssetLockTransition {
     fn authorize_asset_lock_signature(
         &self,
+        _executed: AssetLockTransitionRef<'_>,
         signable_bytes_hash: &[u8],
         public_key_hash: &[u8],
         platform_version: &PlatformVersion,
@@ -148,6 +181,7 @@ impl AssetLockSignatureAuthorization for ShieldFromAssetLockTransition {
     /// `signable_bytes_hash` is the hash the execution input holds of them.
     fn authorize_asset_lock_signature(
         &self,
+        _executed: AssetLockTransitionRef<'_>,
         signable_bytes_hash: &[u8],
         public_key_hash: &[u8],
         platform_version: &PlatformVersion,
@@ -165,6 +199,7 @@ impl AssetLockSignatureAuthorization for StateTransition {
     /// The legacy form: verifies the asset lock signature of the kinds funded by an asset lock.
     fn authorize_asset_lock_signature(
         &self,
+        executed: AssetLockTransitionRef<'_>,
         signable_bytes_hash: &[u8],
         public_key_hash: &[u8],
         platform_version: &PlatformVersion,
@@ -172,24 +207,28 @@ impl AssetLockSignatureAuthorization for StateTransition {
         match self {
             StateTransition::IdentityCreate(transition) => transition
                 .authorize_asset_lock_signature(
+                    executed,
                     signable_bytes_hash,
                     public_key_hash,
                     platform_version,
                 ),
             StateTransition::IdentityTopUp(transition) => transition
                 .authorize_asset_lock_signature(
+                    executed,
                     signable_bytes_hash,
                     public_key_hash,
                     platform_version,
                 ),
             StateTransition::AddressFundingFromAssetLock(transition) => transition
                 .authorize_asset_lock_signature(
+                    executed,
                     signable_bytes_hash,
                     public_key_hash,
                     platform_version,
                 ),
             StateTransition::ShieldFromAssetLock(transition) => transition
                 .authorize_asset_lock_signature(
+                    executed,
                     signable_bytes_hash,
                     public_key_hash,
                     platform_version,

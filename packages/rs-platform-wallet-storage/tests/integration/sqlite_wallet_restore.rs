@@ -8,6 +8,8 @@ use dashcore::{Network, OutPoint, TxOut, Txid};
 #[cfg(feature = "shielded")]
 use key_wallet::account::StandardAccountType;
 use key_wallet::bip32::ChildIndex;
+#[cfg(feature = "shielded")]
+use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 use key_wallet::{
     account::AccountType,
     managed_account::address_pool::{AddressPool, AddressState, KeySource},
@@ -24,12 +26,13 @@ use platform_wallet::{
 };
 #[cfg(feature = "shielded")]
 use platform_wallet::{
+    changeset::{AssetLockChangeSet, AssetLockEntry},
     test_support::funded_wallet_manager,
     wallet::{
         asset_lock::{AssetLockFunding, AssetLockOperationContext},
         shielded::CachedOrchardProver,
     },
-    PlatformWalletError,
+    AssetLockStatus, PlatformWalletError,
 };
 use platform_wallet_storage::{SqlitePersister, SqlitePersisterConfig};
 
@@ -252,6 +255,66 @@ fn should_advertise_full_core_wallet_restore() {
 
 #[cfg(feature = "shielded")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_restore_a_drain_minimum_after_reopening_sqlite() {
+    let (source, wallet_id, _, _) = funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (persister, _tmp, path) = common::fresh_persister();
+    let snapshot = {
+        let source = source.read().await;
+        registration(
+            source.get_wallet(&wallet_id).unwrap(),
+            &source.get_wallet_info(&wallet_id).unwrap().core_wallet,
+        )
+    };
+    persister.store(wallet_id, snapshot).unwrap();
+    let transaction = dashcore::Transaction {
+        version: 3,
+        lock_time: 0,
+        input: vec![],
+        output: vec![],
+        special_transaction_payload: None,
+    };
+    let out_point = OutPoint::new(transaction.txid(), 0);
+    for minimum in [Some(55_972_000), None, Some(1)] {
+        let entry = AssetLockEntry {
+            platform_address_recipients: None,
+            out_point,
+            transaction: transaction.clone(),
+            account_index: 0,
+            funding_type: AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            identity_index: 0,
+            amount_duffs: 220_112,
+            status: AssetLockStatus::Built,
+            proof: None,
+            operation_id: Some([7; 16]),
+            shielded_recipient: Some([9; 43]),
+            identity_recipient: None,
+            minimum_recipient_credits: minimum,
+        };
+        let mut locks = AssetLockChangeSet::default();
+        locks.asset_locks.insert(out_point, entry);
+        persister
+            .store(
+                wallet_id,
+                PlatformWalletChangeSet {
+                    asset_locks: Some(locks),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        persister.flush(wallet_id).unwrap();
+    }
+    drop(persister);
+    let restored = manager(SqlitePersister::open(SqlitePersisterConfig::new(&path)).unwrap()).await;
+    let wallet = restored.get_wallet(&wallet_id).await.unwrap();
+    let locks = wallet.asset_locks().list_tracked_locks().await;
+    assert_eq!(locks.len(), 1);
+    assert_eq!(locks[0].out_point, out_point);
+    assert_eq!(locks[0].minimum_recipient_credits, Some(55_972_000));
+    assert!(restored.shutdown().await.all_clean());
+}
+
+#[cfg(feature = "shielded")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_refuse_wallet_drain_without_durable_operation_evidence() {
     let (source, wallet_id, _, signer) =
         funded_wallet_manager(StandardAccountType::BIP44Account).await;
@@ -308,6 +371,7 @@ async fn should_refuse_wallet_drain_without_durable_operation_evidence() {
             .shielded_fund_from_asset_lock(
                 &coordinator,
                 AssetLockFunding::DrainWalletBalance {
+                    minimum_recipient_credits: None,
                     account_index: 0,
                     minimum_lock_duffs: None,
                     operation: Arc::new(AssetLockOperationContext::new([7; 16])),

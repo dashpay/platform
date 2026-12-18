@@ -1,5 +1,6 @@
 use crate::error::Error;
 use crate::execution::check_tx::{CheckTxLevel, CheckTxResult};
+use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::execution_operation::ValidationOperation;
 use crate::execution::validation::state_transition::check_tx_verification::{
     state_transition_to_execution_event_for_check_tx, CheckTxExecutionEvent,
@@ -20,6 +21,7 @@ use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::CoreRPCLike;
 
 use dpp::consensus::ConsensusError;
+use dpp::fee::archive_fee::ArchiveBytes;
 
 use crate::error::execution::ExecutionError;
 use crate::execution::types::state_transition_container::v0::{
@@ -72,6 +74,10 @@ where
             &platform_ref,
             self.state.load().last_block_info(),
             state_transition,
+            ArchiveBytes {
+                tx_bytes: raw_tx.len() as u64,
+                declared_witness_bytes: 0,
+            },
             Some(transaction),
         )?;
 
@@ -179,6 +185,10 @@ where
         let validation_result = state_transition_to_execution_event_for_check_tx(
             platform_ref,
             &state_transition,
+            ArchiveBytes {
+                tx_bytes: raw_tx.len() as u64,
+                declared_witness_bytes: 0,
+            },
             check_tx_level,
             &self.check_tx_proof_verifier,
             platform_version,
@@ -217,6 +227,29 @@ where
                 state_transition.user_fee_increase(),
                 platform_version,
             )?;
+            // Registration prices the right to register a contract, independently of
+            // block resources. Only fee validation generations from v2 include it
+            // in the funding estimate. PV1–15 select v0 or v1 and skip this adjustment.
+            // Keep the full estimate for settlement and bill every transaction byte.
+            if let (
+                2..,
+                StateTransition::DataContractCreate(_) | StateTransition::DataContractUpdate(_),
+                ExecutionEvent::Paid {
+                    additional_fixed_fee_cost: Some(registration),
+                    ..
+                },
+            ) = (
+                platform_version
+                    .drive_abci
+                    .methods
+                    .state_transition_processing
+                    .validate_fees_of_event,
+                &state_transition,
+                &execution_event,
+            ) {
+                check_tx_result.gas_wanted =
+                    check_tx_result.gas_wanted.saturating_sub(*registration);
+            }
             check_tx_result.fee_result = Some(estimated_fee_result);
 
             // A batch that spends a token shielded pool note the pool already records can only
@@ -268,6 +301,8 @@ where
                             platform_version,
                         )?,
                     };
+                    // CheckTx admission is node-local and not consensus, so every
+                    // protocol version uses this path in place.
                     let verification = self
                         .check_tx_proof_verifier
                         .try_acquire_identity_nonce(
@@ -278,9 +313,7 @@ where
                             state_transition.shielded_proof_action_count(),
                             platform_version.protocol_version,
                         )
-                        .ok_or(Error::Execution(
-                            ExecutionError::CheckTxProofVerificationBusy,
-                        ))?;
+                        .map_err(|refusal| Error::Execution(refusal.into()))?;
                     if let IdentityProofVerification::Required(permit) = verification {
                         let proof_result =
                             state_transition.validate_shielded_proof(platform_version)?;

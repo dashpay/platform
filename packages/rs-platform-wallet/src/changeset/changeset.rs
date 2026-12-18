@@ -1183,6 +1183,9 @@ pub struct AssetLockEntry {
     /// rebuilt from the chain). Like `operation_id`, immutable once recorded.
     #[cfg_attr(feature = "serde", serde(default))]
     pub identity_recipient: Option<Identifier>,
+    /// Minimum payout confirmed when building a wallet drain. Absent for legacy and other locks.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub minimum_recipient_credits: Option<u64>,
     /// The Platform addresses an external Platform-address funding
     /// (`AssetLockAddressTopUp` built by `fund_from_asset_lock_external`) was
     /// built to pay; `None` for every other funding, for an owned
@@ -1209,6 +1212,7 @@ impl AssetLockEntry {
         previous_operation_id: Option<[u8; 16]>,
         previous_shielded_recipient: Option<ShieldedRecipientRaw>,
         previous_identity_recipient: Option<Identifier>,
+        previous_minimum_recipient_credits: Option<u64>,
         previous_platform_address_recipients: Option<&PlatformAddressRecipients>,
     ) -> bool {
         if let Some(previous_id) = previous_operation_id {
@@ -1241,6 +1245,10 @@ impl AssetLockEntry {
             }
             self.identity_recipient = Some(previous_recipient);
         }
+        // A stale snapshot cannot lower the confirmed payout.
+        self.minimum_recipient_credits = self
+            .minimum_recipient_credits
+            .max(previous_minimum_recipient_credits);
         if let Some(previous_recipients) = previous_platform_address_recipients {
             if self
                 .platform_address_recipients
@@ -1264,6 +1272,7 @@ impl Merge for AssetLockChangeSet {
                     existing.operation_id,
                     existing.shielded_recipient,
                     existing.identity_recipient,
+                    existing.minimum_recipient_credits,
                     existing.platform_address_recipients.as_ref(),
                 ) {
                     continue;
@@ -1274,6 +1283,7 @@ impl Merge for AssetLockChangeSet {
                     existing.operation_id = entry.operation_id;
                     existing.shielded_recipient = entry.shielded_recipient;
                     existing.identity_recipient = entry.identity_recipient;
+                    existing.minimum_recipient_credits = entry.minimum_recipient_credits;
                     existing.platform_address_recipients = entry.platform_address_recipients;
                     continue;
                 }

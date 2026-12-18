@@ -217,7 +217,7 @@ fn should_measure_maximum_pairs() {
             transition
         );
         assert!(transition
-            .validate_minimum_shielded_fee(version)
+            .validate_minimum_shielded_fee(0, version)
             .unwrap()
             .is_valid());
         for case in ["valid", "fee_proof"] {

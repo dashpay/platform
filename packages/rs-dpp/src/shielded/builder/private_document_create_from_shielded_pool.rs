@@ -1,3 +1,5 @@
+use super::pricing::{PoolSpend, Quote, SpendAmount};
+use crate::state_transition::split_form::StateTransitionForm;
 use grovedb_commitment_tree::{Anchor, FullViewingKey, SpendAuthorizingKey};
 
 use crate::address_funds::OrchardAddress;
@@ -39,9 +41,8 @@ fn check_size(
 /// `entries` to the private document type `document_type_name` of `data_contract_id`, paying the
 /// fee from `spends` and sending the change back to `change_address`.
 ///
-/// The fee is not a parameter: the bundle's value balance is the fee, and consensus pins it to
-/// exactly `compute_private_document_create_from_shielded_pool_fee` for the bundle's action
-/// count and the entries' number and size, so there is nothing for the caller to choose. The
+/// The bundle's value balance is the document fee for this action count and
+/// entry count and size, plus the archive charge of the encoded transition. The
 /// entries must pass the checks basic structure makes (from 1 to 16, of one size within the cap,
 /// no two the same), which run before anything is proved; that they take the type's `entrySize`
 /// is for the caller to know, as consensus checks it against the contract. The transition must
@@ -118,7 +119,7 @@ pub fn build_private_document_create_from_shielded_pool_transition_in_bucket<P: 
 /// The transition of version 0 (`bucket` `None`) or of version 1 naming `bucket`, from the
 /// bundle's parts.
 #[allow(clippy::too_many_arguments)]
-fn transition_from_bundle(
+pub(super) fn transition_from_bundle(
     data_contract_id: Identifier,
     document_type_name: String,
     bucket: Option<u16>,
@@ -171,12 +172,13 @@ fn build<P: OrchardProver>(
     prover: &P,
     platform_version: &PlatformVersion,
 ) -> Result<(StateTransition, Credits), ProtocolError> {
-    let (fee, change_amount) = plan(
+    let (quote, change_amount) = plan(
         &spends,
         data_contract_id,
         &document_type_name,
         bucket,
         &entries,
+        StateTransitionForm::Legacy,
         platform_version,
     )?;
 
@@ -224,7 +226,8 @@ fn build<P: OrchardProver>(
     )?;
     // The proof's own bytes can still take the transition over the limit.
     check_size(&state_transition, platform_version)?;
-    Ok((state_transition, fee))
+    quote.verify_legacy(&state_transition)?;
+    Ok((state_transition, quote.fee))
 }
 
 /// Builds the split form of a `PrivateDocumentCreateFromShieldedPool` of version 0: the
@@ -313,12 +316,13 @@ fn build_split<P: OrchardProver>(
     prover: &P,
     platform_version: &PlatformVersion,
 ) -> Result<(RawStateTransition, Credits), ProtocolError> {
-    let (fee, change_amount) = plan(
+    let (quote, change_amount) = plan(
         &spends,
         data_contract_id,
         &document_type_name,
         bucket,
         &entries,
+        StateTransitionForm::Split,
         platform_version,
     )?;
     let builder = spend_builder(
@@ -351,7 +355,8 @@ fn build_split<P: OrchardProver>(
         },
         platform_version,
     )?;
-    Ok((raw, fee))
+    quote.verify_split(&raw, platform_version)?;
+    Ok((raw, quote.fee))
 }
 
 /// Checks a private document create of `entries` paid from `spends`, before anything is proved,
@@ -363,8 +368,9 @@ fn plan(
     document_type_name: &str,
     bucket: Option<u16>,
     entries: &[BinaryData],
+    form: StateTransitionForm,
     platform_version: &PlatformVersion,
-) -> Result<(Credits, u64), ProtocolError> {
+) -> Result<(Quote, u64), ProtocolError> {
     // The entries consensus refuses are refused here, before any proving.
     if let Some(error) = validate_private_document_create_entries(entries, platform_version)
         .errors
@@ -419,18 +425,32 @@ fn plan(
         entry_size,
         platform_version,
     )?;
+    let quote = PoolSpend::Document {
+        name: document_type_name,
+        bucket,
+        entries,
+    }
+    .quote(
+        num_actions,
+        fee,
+        SpendAmount::Net(0),
+        form,
+        platform_version,
+    )?;
+    let fee = quote.fee;
     if fee > total_spent {
         return Err(ProtocolError::ShieldedBuildError(format!(
             "private document create fee {fee} exceeds total spendable value {total_spent}"
         )));
     }
     let change_amount = total_spent - fee;
-    Ok((fee, change_amount))
+    Ok((quote, change_amount))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shielded::archive_fee::private_document_create_fee;
     use crate::shielded::builder::test_helpers::{
         test_orchard_address, test_spendable_note, TestProver,
     };
@@ -493,6 +513,21 @@ mod tests {
             prover,
             platform_version,
         )
+    }
+
+    #[test]
+    fn should_quote_the_proved_private_document_at_both_fee_schedules() {
+        for pv in [PlatformVersion::get(15).unwrap(), PlatformVersion::latest()] {
+            let entries = vec![
+                BinaryData::new(vec![1; 1024]),
+                BinaryData::new(vec![2; 1024]),
+            ];
+            let (_, fee) = build_proving_with(entries, &TestProver, pv).unwrap();
+            assert_eq!(
+                private_document_create_fee(2, "privateContactRequest", 2, 1024, pv).unwrap(),
+                fee
+            );
+        }
     }
 
     /// Sixteen entries of the largest size, the most a transition appends.

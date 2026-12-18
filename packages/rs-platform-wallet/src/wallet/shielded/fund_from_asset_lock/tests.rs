@@ -1,18 +1,3 @@
-use crate::test_support::prelude::*;
-
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Mutex,
-};
-
-#[test]
-fn should_keep_the_higher_of_the_caller_minimum_and_the_pool_floor() {
-    assert_eq!(super::drain_lock_floor(None, 5_000_000), 5_001);
-    assert_eq!(super::drain_lock_floor(Some(1), 5_000_000), 5_001);
-    assert_eq!(super::drain_lock_floor(Some(5_001), 5_000_000), 5_001);
-    assert_eq!(super::drain_lock_floor(Some(250_000), 5_000_000), 250_000);
-}
-
 use dashcore::OutPoint;
 
 use dpp::{
@@ -33,6 +18,172 @@ use crate::{
         AssetLockOperationContext, AssetLockOperationRegistration,
     },
 };
+
+use crate::test_support::orchard_address_fixture;
+use crate::test_support::prelude::*;
+use crate::wallet::shielded::CachedOrchardProver;
+use dpp::shielded::builder::build_shield_from_asset_lock_transition;
+
+use std::sync::{
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+    Mutex,
+};
+
+#[tokio::test]
+async fn should_reprove_after_activation_and_a_change_of_lock_proof() {
+    use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
+    use dpp::tests::fixtures::{
+        instant_asset_lock_is_lock_fixture, instant_asset_lock_proof_transaction_fixture,
+    };
+    let tx = instant_asset_lock_proof_transaction_fixture(None, None);
+    let instant = AssetLockProof::Instant(InstantAssetLockProof::new(
+        instant_asset_lock_is_lock_fixture(tx.txid()),
+        tx,
+        0,
+    ));
+    let out_point = out_point_from_proof(&instant);
+    let chain = AssetLockProof::Chain(ChainAssetLockProof {
+        core_chain_locked_height: 65536,
+        out_point,
+    });
+    let value = 5_000_000_000;
+    let closed = PlatformVersion::get(15).unwrap();
+    let open = PlatformVersion::latest();
+    let quote = PlatformWallet::solve_lock(value, 2, &instant, None, closed).unwrap();
+    let calls = AtomicUsize::new(0);
+    let prove = |point, amount, pv: &'static PlatformVersion| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        AbortOnDropHandle::new(tokio::task::spawn_blocking(move || {
+            ProvedShieldFromAssetLockBundle::prove(
+                &orchard_address_fixture(0x61),
+                amount,
+                point,
+                &&CachedOrchardProver::new(),
+                [0; 36],
+                None,
+                0,
+                pv,
+            )
+        }))
+    };
+    let mut state = ShieldBundleState {
+        bundle: join_proof(prove(out_point, quote.amount, closed))
+            .await
+            .unwrap(),
+        platform_version: closed,
+        quote,
+    };
+    for (proof, expected_calls) in [(&instant, 2), (&chain, 3), (&chain, 3)] {
+        state
+            .reprice(value, 2, proof, None, prove, open)
+            .await
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), expected_calls);
+        assert_eq!(state.quote.amount + state.quote.fee, value);
+        assert_eq!(
+            state.quote.fee,
+            lock_quote(164_140_000, proof, 2, state.quote.amount, None, open)
+                .unwrap()
+                .fee
+        );
+        assert!(state.bundle.is_bound_to(proof, open).unwrap());
+    }
+}
+
+#[test]
+fn should_maximize_the_shield_across_each_wire_boundary() {
+    let pv = PlatformVersion::latest();
+    let flat = PlatformWallet::shield_from_asset_lock_pool_fee(2, pv).unwrap();
+    let chain = PlatformWallet::fallback_proof();
+    for surplus in [None, Some(PlatformAddress::P2pqkh([7; 32]))] {
+        let fee = |x| lock_quote(flat, &chain, 2, x, None, pv).unwrap().fee;
+        for boundary in [251, 65536, 1u64 << 32] {
+            let first = boundary + fee(boundary);
+            let last = boundary - 1 + fee(boundary - 1);
+            for value in [last - 1, last, last + 1, first - 1, first, first + 1] {
+                let LockQuote {
+                    amount, fee: paid, ..
+                } = PlatformWallet::solve_lock(value, 2, &chain, surplus, pv).unwrap();
+                assert!(amount + fee(amount) <= value);
+                assert!(amount + 1 + fee(amount + 1) > value);
+                assert_eq!(paid, value - amount);
+                if value == first - 1 {
+                    assert_eq!(amount, boundary - 1);
+                    assert!(value - fee(amount) >= boundary);
+                    assert_eq!(value - fee(value - fee(amount)), boundary - 1);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn should_reserve_a_positive_shield_at_every_chain_height() {
+    let pv = PlatformVersion::latest();
+    let flat = PlatformWallet::shield_from_asset_lock_pool_fee(2, pv).unwrap();
+    assert_eq!(flat, 164_140_000);
+    let fee = PlatformWallet::lock_floor_fee(2, None, pv).unwrap();
+    let chain = |height| {
+        AssetLockProof::Chain(ChainAssetLockProof {
+            core_chain_locked_height: height,
+            out_point: OutPoint::from([0; 36]),
+        })
+    };
+    let low = chain(65535);
+    let high = chain(65536);
+    let one = |proof| lock_quote(flat, proof, 2, 1, None, pv).unwrap().fee;
+    assert_eq!(one(&high) - one(&low), 13_500);
+    assert_eq!(fee, one(&high));
+    let solve = |value, proof| PlatformWallet::solve_lock(value, 2, proof, None, pv);
+    let short = drain_lock_floor(None, one(&low)) * CREDITS_PER_DUFF;
+    assert_eq!(short, 220_098_000);
+    assert_eq!(solve(short, &low).unwrap().amount, 250);
+    assert!(solve(short, &high).is_err());
+    for (proof, expected, residual) in [(&low, 1000, 0), (&high, 250, 750)] {
+        let quote = solve(220_112_000, proof).unwrap();
+        let LockQuote {
+            amount, fee: paid, ..
+        } = quote;
+        let signed = build_shield_from_asset_lock_transition(
+            &orchard_address_fixture(0x61),
+            amount,
+            proof.clone(),
+            &[1; 32],
+            &&CachedOrchardProver::new(),
+            [0; 36],
+            None,
+            None,
+            0,
+            pv,
+        )
+        .unwrap();
+        assert_eq!(quote.tx_bytes, Some(8292));
+        quote.verify_length(&signed).unwrap();
+        let stale = LockQuote {
+            tx_bytes: Some(8290),
+            ..quote
+        };
+        assert!(matches!(
+            stale.verify_length(&signed),
+            Err(ProtocolError::ShieldedBuildError(_))
+        ));
+        let actual = lock_quote(flat, proof, 2, amount, None, pv).unwrap().fee;
+        assert_eq!(amount, expected);
+        assert_eq!(actual - flat, 8292 * 6750);
+        assert_eq!(actual + residual, paid);
+        assert_eq!(amount + paid, 220_112_000);
+    }
+    assert!(solve(220_111_000, &high).is_err());
+    assert_eq!(drain_lock_floor(None, fee), 220_112);
+}
+
+#[test]
+fn should_keep_the_higher_of_the_caller_minimum_and_the_pool_floor() {
+    assert_eq!(super::drain_lock_floor(None, 5_000_000), 5_001);
+    assert_eq!(super::drain_lock_floor(Some(1), 5_000_000), 5_001);
+    assert_eq!(super::drain_lock_floor(Some(5_001), 5_000_000), 5_001);
+    assert_eq!(super::drain_lock_floor(Some(250_000), 5_000_000), 250_000);
+}
 
 #[test]
 fn should_keep_the_requested_batch_and_move_an_instant_proof_that_cannot_carry_it() {
@@ -62,6 +213,32 @@ fn should_keep_the_requested_batch_and_move_an_instant_proof_that_cannot_carry_i
         core_chain_locked_height: 100,
         out_point: OutPoint::from([11u8; 36]),
     });
+
+    let value = 5_000_000_000;
+    let instant_proof = instant(2);
+    let solve = |proof, pv| PlatformWallet::solve_lock(value, 2, proof, None, pv).unwrap();
+    let old = solve(&instant_proof, PlatformVersion::get(15).unwrap()).amount;
+    let initial = solve(&instant_proof, PlatformVersion::latest()).amount;
+    let LockQuote {
+        amount: retry,
+        fee: paid,
+        ..
+    } = solve(&chain, PlatformVersion::latest());
+    assert!(initial < retry && retry < old);
+    assert_eq!(value - retry, paid);
+    assert_eq!(
+        paid,
+        lock_quote(
+            164_140_000,
+            &chain,
+            2,
+            retry,
+            None,
+            PlatformVersion::latest()
+        )
+        .unwrap()
+        .fee
+    );
 
     let cannot = |dummy_outputs, proof: &AssetLockProof| {
         instant_proof_cannot_carry_batch(dummy_outputs, proof, version)
@@ -350,6 +527,7 @@ async fn consumption_report_context_for(
                 operation_id: None,
                 shielded_recipient: None,
                 identity_recipient: None,
+                minimum_recipient_credits: None,
                 out_point,
                 transaction,
                 account_index: 0,
@@ -1057,4 +1235,23 @@ async fn fatal_post_commit_flush_failure_keeps_durable_candidate_in_memory() {
         .get(&ctx.out_point)
         .unwrap();
     assert_eq!(lock.status, AssetLockStatus::RecoveredFromChain);
+}
+
+#[test]
+fn should_preserve_archive_shield_when_the_surplus_destination_changes() {
+    let pv = PlatformVersion::latest();
+    let proof = PlatformWallet::fallback_proof();
+    let quote = |surplus| PlatformWallet::solve_lock(220_112_000, 2, &proof, surplus, pv).unwrap();
+    let original = quote(None);
+    for address in [
+        PlatformAddress::P2pqkh([3; 32]),
+        PlatformAddress::P2pqkh([4; 32]),
+    ] {
+        let resumed = quote(Some(address));
+        assert_eq!(resumed.output, None);
+        assert_eq!(
+            (resumed.amount, resumed.fee),
+            (original.amount, original.fee)
+        );
+    }
 }
