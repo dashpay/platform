@@ -81,6 +81,15 @@ struct IdentityNonceCache {
     clock_advance: Duration,
 }
 
+impl IdentityNonceCache {
+    fn now(&self) -> Instant {
+        let now = Instant::now();
+        #[cfg(test)]
+        let now = now + self.clock_advance;
+        now
+    }
+}
+
 #[derive(Debug)]
 pub(crate) enum IdentityNonceRefusal {
     /// No proof capacity, no evictable tracking slot, a stale protocol view, or a
@@ -238,6 +247,7 @@ impl CheckTxProofVerifier {
             .identity_nonce_attempts
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        let now = cache.now();
         let Some(attempt) = cache
             .identities
             .get_mut(&key)
@@ -249,7 +259,6 @@ impl CheckTxProofVerifier {
             transaction_hash: id,
             protocol_version: version,
         };
-        let now = Instant::now();
         let Some(SplitDeadline::Reservation(expires)) = &mut attempt.split_deadline else {
             return false;
         };
@@ -339,17 +348,7 @@ impl CheckTxProofVerifier {
                 protocol_version,
             },
             action_count,
-            |cache| {
-                #[cfg(test)]
-                {
-                    Instant::now() + cache.clock_advance
-                }
-                #[cfg(not(test))]
-                {
-                    let _ = cache;
-                    Instant::now()
-                }
-            },
+            IdentityNonceCache::now,
         )
     }
 
@@ -359,7 +358,8 @@ impl CheckTxProofVerifier {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let (at, error) = cache.rejected.get(&(version, hash))?;
-        (at.elapsed() < SPLIT_RESERVATION_LIFETIME).then(|| error.clone())
+        (cache.now().saturating_duration_since(*at) < SPLIT_RESERVATION_LIFETIME)
+            .then(|| error.clone())
     }
 
     pub(crate) fn reject_split(&self, hash: [u8; 32], version: u32, error: ConsensusError) {
@@ -367,13 +367,24 @@ impl CheckTxProofVerifier {
             .identity_nonce_attempts
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if cache.rejected.len() >= self.identity_cache_limit {
-            // A bounded negative cache, independent of the nonce reservations.
-            cache.rejected.clear();
+        let now = cache.now();
+        let key = (version, hash);
+        if cache.rejected.len() >= self.identity_cache_limit && !cache.rejected.contains_key(&key) {
+            cache.rejected.retain(|_, (at, _)| {
+                now.saturating_duration_since(*at) < SPLIT_RESERVATION_LIFETIME
+            });
+            if cache.rejected.len() >= self.identity_cache_limit {
+                if let Some(oldest) = cache
+                    .rejected
+                    .iter()
+                    .min_by_key(|(_, (at, _))| *at)
+                    .map(|(key, _)| *key)
+                {
+                    cache.rejected.remove(&oldest);
+                }
+            }
         }
-        cache
-            .rejected
-            .insert((version, hash), (Instant::now(), error));
+        cache.rejected.insert(key, (now, error));
     }
 
     #[cfg(test)]
@@ -549,23 +560,7 @@ impl CheckTxProofVerifier {
             .identity_nonce_attempts
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let all_sub = cache.identities.values().all(|attempts| {
-            attempts
-                .attempted_nonces
-                .values()
-                .all(|entry| entry.last_started.checked_sub(by).is_some())
-        });
-        if all_sub {
-            for attempts in cache.identities.values_mut() {
-                for entry in attempts.attempted_nonces.values_mut() {
-                    if let Some(aged) = entry.last_started.checked_sub(by) {
-                        entry.last_started = aged;
-                    }
-                }
-            }
-        } else {
-            cache.clock_advance = cache.clock_advance.saturating_add(by);
-        }
+        cache.clock_advance = cache.clock_advance.saturating_add(by);
     }
 }
 
@@ -617,6 +612,7 @@ impl Drop for CheckTxProofVerifierPermit<'_> {
                 .identity_nonce_attempts
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let now = cache.now();
             let removed =
                 cache.identities.get_mut(&identity_id).and_then(|attempts| {
                     match attempts.active.get(&nonce) {
@@ -626,7 +622,6 @@ impl Drop for CheckTxProofVerifierPermit<'_> {
                                 attempts.attempted_nonces.get_mut(&nonce),
                             ) {
                                 if entry.last_attempt == attempt_id {
-                                    let now = Instant::now();
                                     entry.split_deadline = if verified.get() {
                                         entry.verified = Some(proof);
                                         now.checked_add(SPLIT_RESERVATION_LIFETIME)
@@ -661,9 +656,69 @@ impl Drop for CheckTxProofVerifierPermit<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dpp::consensus::state::shielded::invalid_shielded_proof_error::InvalidShieldedProofError;
     use std::sync::{Arc, Barrier};
     use std::thread;
     use std::time::Duration;
+
+    #[test]
+    fn should_replace_a_legacy_attempt_with_a_split_reservation_after_cooldown() {
+        for verified in [true, false] {
+            let verifier = CheckTxProofVerifier::new(1);
+            let key = [1; 32];
+            let acquire = |id| verifier.try_acquire_identity_nonce(key, None, 1, [id; 32], 1, 16);
+            let IdentityProofVerification::Required(legacy) = acquire(1).unwrap() else {
+                panic!("fresh legacy attempt")
+            };
+            legacy.mark_verified();
+            drop(legacy);
+            assert!(matches!(
+                acquire(2),
+                Err(IdentityNonceRefusal::Cooldown { .. })
+            ));
+            verifier.age_identity_nonce_attempts(IDENTITY_NONCE_BASE_COOLDOWN);
+            let IdentityProofVerification::Required(mut split) = acquire(2).unwrap() else {
+                panic!("first split attempt")
+            };
+            split.bound_split_lifetime();
+            if verified {
+                split.mark_verified();
+            }
+            drop(split);
+            verifier.release_split(key, 1, [3; 32], 16);
+            verifier.release_split(key, 1, [2; 32], 17);
+            assert!(matches!(acquire(3), Err(IdentityNonceRefusal::Busy)));
+            let lifetime = if verified {
+                SPLIT_RESERVATION_LIFETIME
+            } else {
+                SPLIT_PROOF_COOLDOWN
+            };
+            verifier.age_identity_nonce_attempts(lifetime - Duration::from_secs(1));
+            assert!(matches!(acquire(3), Err(IdentityNonceRefusal::Busy)));
+            verifier.age_identity_nonce_attempts(Duration::from_secs(1));
+            assert!(!verifier.renew_verified_split(key, 1, [2; 32], 16));
+            assert!(matches!(
+                acquire(3),
+                Ok(IdentityProofVerification::Required(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn should_preserve_recent_split_rejections_at_capacity() {
+        let mut verifier = CheckTxProofVerifier::new(1);
+        verifier.identity_cache_limit = 2;
+        let error = InvalidShieldedProofError::new("bad proof".to_owned());
+        for id in 1..=3 {
+            verifier.reject_split([id; 32], 16, error.clone().into());
+            verifier.age_identity_nonce_attempts(Duration::from_secs(1));
+        }
+        assert!(verifier.rejected_split([1; 32], 16).is_none());
+        assert!(verifier.rejected_split([2; 32], 16).is_some());
+        assert!(verifier.rejected_split([3; 32], 16).is_some());
+        verifier.reject_split([3; 32], 16, error.into());
+        assert!(verifier.rejected_split([2; 32], 16).is_some());
+    }
 
     #[test]
     fn should_expire_split_failures_and_successes_and_only_release_the_matching_id() {
