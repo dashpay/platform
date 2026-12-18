@@ -2024,8 +2024,9 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
       },
       // Re-render bootstrap peers even for configurations with current stock seeds.
       '5.1.1': (configFile) => configFile,
-      // Move every config to the Tenderdash image dashmate ships from 5.1.2-dev.1.
-      '5.1.2-dev.1': (configFile) => {
+      // Move every config to the Tenderdash image dashmate ships from 5.1.2-rc.2,
+      // the first release after 5.1.2-rc.1 configs were stamped.
+      '5.1.2-rc.2': (configFile) => {
         Object.entries(configFile.configs)
           .forEach(([, options]) => {
             const tenderdash = options.platform?.drive?.tenderdash;

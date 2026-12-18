@@ -29,11 +29,11 @@ describe('Tenderdash image migration', () => {
     expect(semver.gte(getConfigFormatVersion(getMigrations(), '5.1.0-dev.1'), '5.1.0-dev.2')).to.be.true();
   });
 
-  it('should produce a config format past the Tenderdash 2.1 migration while the package is at 5.1.1', () => {
-    expect(semver.gte(getConfigFormatVersion(getMigrations(), '5.1.1'), '5.1.2-dev.1')).to.be.true();
+  it(`should produce a config format past the Tenderdash 2.1 migration while the package is at ${version}`, () => {
+    expect(semver.gte(getConfigFormatVersion(getMigrations(), version), '5.1.2-rc.2')).to.be.true();
   });
 
-  for (const fromVersion of ['4.2.0-dev.1', '4.2.0-beta.3', '5.0.0-rc.3', '5.0.3', '5.1.0-dev.1', '5.1.0-rc.2', '5.1.1']) {
+  for (const fromVersion of ['4.2.0-dev.1', '4.2.0-beta.3', '5.0.0-rc.3', '5.0.3', '5.1.0-dev.1', '5.1.0-rc.2', '5.1.1', '5.1.2-rc.1']) {
     it(`should migrate pinned images from config format ${fromVersion}`, () => {
       const configFileData = {
         configFormatVersion: fromVersion,
@@ -63,14 +63,14 @@ describe('Tenderdash image migration', () => {
     });
   }
 
-  it('should keep an image set on config format 5.1.2-dev.1 when upgrading to 5.1.2', () => {
+  it('should keep an image set on config format 5.1.2-rc.2 when upgrading to 5.1.2', () => {
     const image = 'example/tenderdash:custom';
     const configFileData = {
-      configFormatVersion: '5.1.2-dev.1',
+      configFormatVersion: '5.1.2-rc.2',
       configs: { mainnet: { platform: { drive: { tenderdash: { docker: { image } } } } } },
     };
 
-    const migrated = migrateConfigFile(configFileData, '5.1.2-dev.1', '5.1.2');
+    const migrated = migrateConfigFile(configFileData, '5.1.2-rc.2', '5.1.2');
 
     expect(migrated.configs.mainnet.platform.drive.tenderdash.docker.image).to.equal(image);
   });
