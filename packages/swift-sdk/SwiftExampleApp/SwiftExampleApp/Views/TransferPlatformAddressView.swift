@@ -178,6 +178,12 @@ struct TransferPlatformAddressView: View {
             .task(id: sourceAccountIndex) {
                 await loadOwnPostQuantumAddress()
             }
+            // A refusal with nothing sent spoke for the request as it was;
+            // it goes once the request changes. One that may have gone
+            // through stays.
+            .onChange(of: resolvedDestination) { _, _ in clearSettledFailure() }
+            .onChange(of: externalRecipientText) { _, _ in clearSettledFailure() }
+            .onChange(of: amountDash) { _, _ in clearSettledFailure() }
             // Block swipe-to-dismiss while a transfer is in flight — only
             // the (disabled) Cancel button otherwise gates it, so a swipe
             // could tear the sheet down mid-submit.
@@ -695,6 +701,12 @@ struct TransferPlatformAddressView: View {
                 ?? platformAccountOptions.first?.accountIndex
         }
         autoSelectRecipient()
+    }
+
+    private func clearSettledFailure() {
+        if let failure = paymentFailure, !failure.holdsSlot {
+            paymentFailure = nil
+        }
     }
 
     private func autoSelectRecipient() {
