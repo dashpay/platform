@@ -9,7 +9,6 @@ use crate::execution::validation::state_transition::authorization::{
 };
 use crate::execution::validation::state_transition::batch::validate_batch_basic_structure;
 use crate::execution::validation::state_transition::processor::emergency_switches::StateTransitionEmergencySwitchValidationV0;
-use crate::execution::validation::state_transition::processor::identity_balance::StateTransitionIdentityBalanceValidationV0;
 use crate::execution::validation::state_transition::processor::identity_nonces::StateTransitionIdentityNonceValidationV0;
 use crate::execution::validation::state_transition::processor::is_allowed::StateTransitionIsAllowedValidationV0;
 use crate::execution::validation::state_transition::ValidateStateTransitionIdentitySignature;
@@ -19,8 +18,9 @@ use crate::rpc::core::CoreRPCLike;
 use dpp::block::block_info::BlockInfo;
 use dpp::consensus::signature::PublicKeyExpiredError;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
-use dpp::fee::Credits;
+use dpp::fee::{archive_fee::ArchiveBytes, fee_result::FeeResult, Credits};
 use dpp::identifier::Identifier;
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::{IdentityPublicKey, PartialIdentity};
 use dpp::state_transition::batch_transition::{
     accessors::DocumentsBatchTransitionAccessorsV0, BatchTransition,
@@ -108,7 +108,50 @@ pub(super) fn validate<C: CoreRPCLike>(
     if !basic.is_valid() {
         return Ok(ConsensusValidationResult::new_with_errors(basic.errors));
     }
-    let balance = st.validate_identity_minimum_balance_pre_check(&identity, platform_version)?;
+    let declared_witness_bytes = if let Some(declared) = input.batch_witness() {
+        let key = st
+            .signature_public_key_id()
+            .and_then(|id| identity.loaded_public_keys.get(&id))
+            .ok_or(ExecutionError::CorruptedCodeExecution(
+                "missing validated batch signing key",
+            ))?;
+        declared.total(Some(key.key_type()))?
+    } else {
+        0
+    };
+    let bytes = ArchiveBytes {
+        tx_bytes: input.tx_bytes(),
+        declared_witness_bytes,
+    };
+    context.set_archive_bytes(bytes);
+    let witness_fee = BatchTransition::witness_processing_fee(bytes, platform_version)?;
+    if witness_fee != 0 {
+        context.add_operation(ValidationOperation::PrecalculatedOperation(
+            FeeResult::new_from_processing_fee(witness_fee),
+        ));
+    }
+    let funds = identity
+        .balance
+        .ok_or(ExecutionError::CorruptedCodeExecution(
+            "missing batch balance",
+        ))?;
+    let balance = match platform_version
+        .drive_abci
+        .validation_and_processing
+        .state_transitions
+        .batch_state_transition
+        .identity_minimum_balance_pre_check
+    {
+        2 => batch.validate_batch_fee_floor_v2(funds, bytes, platform_version)?,
+        version => {
+            return Err(ExecutionError::UnknownVersionMismatch {
+                method: "batch signer floor".into(),
+                known_versions: vec![2],
+                received: version,
+            }
+            .into())
+        }
+    };
     if !balance.is_valid() {
         return Ok(ConsensusValidationResult::new_with_errors(balance.errors));
     }

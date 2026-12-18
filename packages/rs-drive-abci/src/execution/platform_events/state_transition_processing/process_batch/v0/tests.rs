@@ -1,6 +1,10 @@
 use super::*;
+use crate::execution::platform_events::state_transition_processing::execute_event::BatchSettlement;
+use crate::execution::platform_events::state_transition_processing::test_fault_injection::with_metered_overrun;
 use crate::execution::types::execution_operation::ValidationOperation;
+use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContextMethodsV0;
 use crate::execution::validation::state_transition::authorization::split_authorization_tests::sign;
+use crate::execution::validation::state_transition::authorization::TransitionForm;
 use crate::execution::validation::state_transition::processor::v1::tests::{
     note_contract, note_create, signed_with, state_at,
 };
@@ -23,7 +27,8 @@ use dpp::data_contract::change_control_rules::{
     authorized_action_takers::AuthorizedActionTakers, v0::ChangeControlRulesV0, ChangeControlRules,
 };
 use dpp::decision_proposal::multiple_choice_proposal_processing_fee;
-use dpp::fee::archive_fee::archive_fee;
+use dpp::fee::archive_fee::{archive_fee, ArchiveBytes};
+use dpp::fee::epoch::GENESIS_EPOCH_INDEX;
 use dpp::fee::fee_result::FeeResult;
 use dpp::identifier::Identifier;
 use dpp::identity::PartialIdentity;
@@ -50,6 +55,8 @@ use dpp::tokens::token_payment_info::{v0::TokenPaymentInfoV0, TokenPaymentInfo};
 use dpp::version::TryIntoPlatformVersioned;
 use drive::query::DriveDocumentQuery;
 use drive::state_transition_action::batch::ResolvedGasSponsor;
+use platform_version::version::fee::v4::FEE_VERSION4;
+use platform_version::version::fee::v5::FEE_VERSION5;
 use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
 use rand::{rngs::StdRng, SeedableRng};
 use simple_signer::signer::SimpleSigner;
@@ -88,11 +95,29 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::funded(100_000_000_000, None)
+    }
+
+    fn funded(balance: u64, budget: Option<u64>) -> Self {
         let mut platform = TestPlatformBuilder::new()
             .with_latest_protocol_version()
             .build_with_mock_rpc()
             .set_genesis_state();
-        let (identity, signer, key) = setup_identity(&mut platform, 721, 100_000_000_000);
+        let (mut identity, signer, key) = setup_identity_without_adding_it(721, balance);
+        if budget.is_some() {
+            identity.add_public_key(key.clone().with_limits(budget, None));
+        }
+        platform
+            .drive
+            .add_new_identity(
+                identity.clone(),
+                false,
+                &BlockInfo::default(),
+                true,
+                None,
+                PlatformVersion::latest(),
+            )
+            .unwrap();
         let (recipient, _, _) = setup_identity(&mut platform, 722, 100_000_000_000);
         let (contract, token) = create_token_contract_with_owner_identity(
             &mut platform,
@@ -188,6 +213,27 @@ impl Fixture {
             .unwrap()
             .unwrap_or_default()
             & IDENTITY_NONCE_VALUE_FILTER
+    }
+
+    fn balance(&self, tx: &Transaction) -> i64 {
+        self.platform
+            .drive
+            .fetch_identity_balance_include_debt(self.owner.to_buffer(), Some(tx), &version())
+            .unwrap()
+            .unwrap()
+    }
+
+    fn budget(&self, tx: &Transaction) -> u64 {
+        self.platform
+            .drive
+            .fetch_identity_key_remaining_budget(
+                self.owner.to_buffer(),
+                self.key.id(),
+                Some(tx),
+                &version(),
+            )
+            .unwrap()
+            .unwrap()
     }
 
     fn received(&self, tx: &Transaction) -> u64 {
@@ -698,6 +744,20 @@ async fn should_execute_a_split_form_batch_identically_with_and_without_its_witn
                     matches!(results.as_slice(), [Outcome::PaidConsensusError { item_index: Some(i), .. }] if *i as usize == index),
                     "{results:?}"
                 );
+                let Outcome::PaidConsensusError { actual_fees, .. } = &results[0] else {
+                    panic!("expected paid refusal")
+                };
+                assert_eq!(
+                    actual_fees.archive_fee,
+                    archive_fee(
+                        ArchiveBytes {
+                            tx_bytes: split.transaction.len() as u64,
+                            declared_witness_bytes: 66,
+                        },
+                        version
+                    )
+                    .unwrap()
+                );
                 assert_eq!(f.received(&tx), 0);
                 assert_eq!(f.nonce(f.contract, &tx), 2);
                 assert_eq!(REWINDS.get(), u16::from(index > 0));
@@ -787,6 +847,28 @@ async fn should_drop_rewritten_contracts_after_a_validator_rewinds() {
 async fn should_keep_shipped_and_cap_one_paths_inert_and_refuse_genesis_unpaid() {
     let mut f = Fixture::new();
     let raw = [f.batch([1, 2], 2).await];
+    let shipped = PlatformVersion::get(15).unwrap();
+    let latest = PlatformVersion::latest();
+    for (version, floor, execute, validate) in [(shipped, 1, 2, 1), (latest, 2, 3, 2)] {
+        let processing = &version.drive_abci.methods.state_transition_processing;
+        assert_eq!(processing.process_batch, None);
+        assert_eq!(processing.execute_event, execute);
+        assert_eq!(processing.validate_fees_of_event, validate);
+        assert_eq!(
+            version
+                .drive_abci
+                .validation_and_processing
+                .state_transitions
+                .batch_state_transition
+                .identity_minimum_balance_pre_check,
+            floor
+        );
+        assert_eq!(version.system_limits.max_transitions_in_documents_batch, 1);
+    }
+    assert_eq!(shipped.dpp.methods.archive_fee, None);
+    assert_eq!(shipped.fee_version, FEE_VERSION4);
+    assert_eq!(latest.dpp.methods.archive_fee, Some(0));
+    assert_eq!(latest.fee_version, FEE_VERSION5);
     let mut capped = version();
     capped.system_limits.max_transitions_in_documents_batch = 1;
     f.platform.config.abci.proposer_batch_rewind_limit = 0;
@@ -1012,8 +1094,8 @@ async fn should_apply_the_fee_increase_once_to_each_batch_total() {
     assert_eq!(prices[1], (prices[0].0 * 2, prices[0].1 * 2));
 }
 
-#[test]
-fn should_reserve_the_flat_proposal_fee_once_for_two_sponsored_items() {
+#[tokio::test]
+async fn should_reserve_the_flat_proposal_fee_once_for_two_sponsored_items() {
     let f = Fixture::new();
     let v = version();
     let block = BlockInfo::default();
@@ -1026,7 +1108,7 @@ fn should_reserve_the_flat_proposal_fee_once_for_two_sponsored_items() {
         archive_fee: 0,
         identity: PartialIdentity {
             id: f.owner,
-            balance: Some(0),
+            balance: Some(100_000_000_000),
             revision: None,
             loaded_public_keys: Default::default(),
             not_found_public_keys: Default::default(),
@@ -1047,9 +1129,18 @@ fn should_reserve_the_flat_proposal_fee_once_for_two_sponsored_items() {
         }),
         action_fees: vec![],
     };
-    for shortfall in [0, 1] {
+    let StateTransition::Batch(mut batch) =
+        f.pair(f.transfer(1, 2).await, f.transfer(1, 3).await).await
+    else {
+        panic!()
+    };
+    let BatchTransition::V1(inner) = &mut batch else {
+        panic!()
+    };
+    inner.user_fee_increase = 100;
+    let mut refusal_prices = Vec::new();
+    for (shortfall, fixed) in [(0, fixed), (1, fixed), (1, 0)] {
         let opening = fixed + 2 * metered - shortfall;
-        let mut settlement = Settlement::new([(sponsor, opening)].into());
         let tx = f.platform.drive.grove.start_transaction();
         let mut trial = Trial {
             tx: &tx,
@@ -1063,6 +1154,21 @@ fn should_reserve_the_flat_proposal_fee_once_for_two_sponsored_items() {
             clean: true,
         };
         let first = item(opening, Some(fixed));
+        let ExecutionEvent::Paid { identity, .. } = &first else {
+            panic!()
+        };
+        let mut settlement = Settlement::new(
+            [(sponsor, opening)].into(),
+            &batch,
+            TransitionForm::Legacy,
+            identity,
+            &block.epoch,
+            StateTransitionExecutionContext::default_for_platform_version(&v).unwrap(),
+            &trial,
+            &block,
+            &v,
+        )
+        .unwrap();
         assert_eq!(
             settlement
                 .apply(&f.platform, first, &mut trial, &block, &v)
@@ -1076,17 +1182,48 @@ fn should_reserve_the_flat_proposal_fee_once_for_two_sponsored_items() {
         if shortfall == 0 {
             assert_eq!(refusal, None);
             assert_eq!(settlement.sponsors[&sponsor], 0);
+            let result = settlement.success(&f.platform, &trial, &block, &v).unwrap();
+            let Outcome::SuccessfulExecution {
+                estimated_fees: Some(estimate),
+                fee_result,
+                ..
+            } = result
+            else {
+                panic!()
+            };
+            assert_eq!(estimate.processing_fee, fixed + 4 * metered);
+            assert_eq!(fee_result.processing_fee, fixed + 4 * metered);
+            trial.finish().unwrap();
         } else {
             assert!(matches!(
-                refusal,
+                &refusal,
                 Some(ConsensusError::StateError(
                     StateError::GasSponsorInsufficientBalanceError(_)
                 ))
             ));
             assert_eq!(settlement.sponsors[&sponsor], metered - 1);
+            trial.rewind().unwrap();
+            let result = settlement
+                .refuse(
+                    &f.platform,
+                    StateTransitionExecutionContext::default_for_platform_version(&v).unwrap(),
+                    1,
+                    refusal.unwrap(),
+                    &trial,
+                    &block,
+                    &v,
+                )
+                .unwrap();
+            let Outcome::PaidConsensusError { actual_fees, .. } = result else {
+                panic!()
+            };
+            refusal_prices.push(actual_fees);
         }
-        trial.finish().unwrap();
     }
+    assert_eq!(
+        refusal_prices[0], refusal_prices[1],
+        "a rewound proposal has no fixed charge"
+    );
 }
 
 #[tokio::test]
@@ -1180,5 +1317,250 @@ async fn should_charge_archive_bytes_once_on_batch_success_and_refusal() {
             }] if amount == 100_001 => assert_eq!(actual_fees.archive_fee, expected),
             _ => panic!("{results:?}"),
         }
+    }
+}
+
+#[tokio::test]
+async fn should_charge_up_to_the_balance_when_the_refused_item_costs_more_than_was_reserved() {
+    let mut v = version();
+    v.fee_version.batch_rewind_fee = 17;
+    let control = Fixture::funded(100_000_000_000, Some(100_000_000_000));
+    let raw = [control.batch([1, 100_001], 2).await];
+    let tx = control.platform.drive.grove.start_transaction();
+    let results = control.run(&raw, &tx, true.into(), &v).unwrap();
+    let [Outcome::PaidConsensusError {
+        actual_fees: base, ..
+    }] = results.as_slice()
+    else {
+        panic!("{results:?}")
+    };
+    assert!(base.archive_fee > 0);
+    let extra = 1_000_000_000;
+    let q = base.checked_total_fee().unwrap() + extra;
+    for (balance, budget) in [(q + 100, q + 200), (q - 1, q + 200), (q + 100, q - 1)] {
+        let f = Fixture::funded(balance, Some(budget));
+        let tx = f.platform.drive.grove.start_transaction();
+        let result = with_metered_overrun(0, extra, || f.run(&raw, &tx, true.into(), &v)).unwrap();
+        let [Outcome::PaidConsensusError {
+            actual_fees,
+            item_index: Some(1),
+            ..
+        }] = result.as_slice()
+        else {
+            panic!("{result:?}")
+        };
+        assert_eq!(actual_fees.archive_fee, base.archive_fee);
+        assert_eq!(actual_fees.checked_total_fee().unwrap(), q.min(balance));
+        assert_eq!(f.balance(&tx), balance as i64 - q as i64);
+        assert_eq!(f.budget(&tx), budget.saturating_sub(q));
+        assert_eq!(REWINDS.get(), 1);
+    }
+}
+
+#[tokio::test]
+async fn should_require_storage_and_archive_before_charging_processing_to_debt() {
+    let balance = 1_000_000_000;
+    let f = Fixture::funded(balance, None);
+    let raw = [f.batch([1, 100_001], 2).await];
+    for archive in [None, Some(0)] {
+        let mut v = version();
+        v.dpp.methods.archive_fee = archive;
+        let tx = f.platform.drive.grove.start_transaction();
+        let control = f.run(&raw, &tx, true.into(), &v).unwrap();
+        let [Outcome::PaidConsensusError {
+            actual_fees: base, ..
+        }] = control.as_slice()
+        else {
+            panic!("{control:?}")
+        };
+        for excess in [0, 1] {
+            let tx = f.platform.drive.grove.start_transaction();
+            let before = f.root(&tx);
+            let extra = balance - base.storage_fee - base.archive_fee + excess;
+            let result =
+                with_metered_overrun(extra, 0, || f.run(&raw, &tx, true.into(), &v)).unwrap();
+            if excess == 0 {
+                let [Outcome::PaidConsensusError { actual_fees, .. }] = result.as_slice() else {
+                    panic!("{result:?}")
+                };
+                assert_eq!(actual_fees.processing_fee, 0);
+                assert_eq!(actual_fees.archive_fee, base.archive_fee);
+                assert_eq!(actual_fees.storage_fee, balance - base.archive_fee);
+                assert_eq!(f.balance(&tx), -(base.processing_fee as i64));
+                assert_eq!(REWINDS.get(), 1);
+            } else {
+                assert!(
+                    matches!(result.as_slice(), [Outcome::InternalError(_)]),
+                    "{result:?}"
+                );
+                assert_eq!(REWINDS.get(), 2);
+                assert_eq!(f.root(&tx), before);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn should_charge_only_a_rewound_prefix_the_flat_fee_and_raise_it_once() {
+    let f = Fixture::new();
+    for (first, second, expected) in [(100_001, 1, 0), (1, 100_001, 1)] {
+        let mut st = f
+            .pair(f.transfer(first, 2).await, f.transfer(second, 3).await)
+            .await;
+        let StateTransition::Batch(BatchTransition::V1(batch)) = &mut st else {
+            panic!()
+        };
+        batch.user_fee_increase = 100;
+        let raw = [signed_with(st, &f.signer, &f.key)
+            .await
+            .serialize_to_bytes()
+            .unwrap()];
+        let prices = [0, 293].map(|rewind| {
+            let mut v = version();
+            v.fee_version.batch_rewind_fee = rewind;
+            let tx = f.platform.drive.grove.start_transaction();
+            let results = f.run(&raw, &tx, true.into(), &v).unwrap();
+            let [Outcome::PaidConsensusError {
+                actual_fees,
+                item_index: Some(index),
+                ..
+            }] = results.as_slice()
+            else {
+                panic!("{results:?}")
+            };
+            assert_eq!(*index, expected);
+            actual_fees.processing_fee
+        });
+        assert_eq!(prices[1] - prices[0], 2 * 293 * u64::from(expected));
+    }
+}
+
+#[tokio::test]
+async fn should_bill_the_witness_byte_charge_in_the_batchs_own_operations() {
+    let f = Fixture::funded(100_000_000_000, Some(100_000_000_000));
+    for (first, second) in [(1, 1), (100_001, 1), (1, 100_001)] {
+        let mut st = f
+            .pair(f.transfer(first, 2).await, f.transfer(second, 3).await)
+            .await;
+        let StateTransition::Batch(BatchTransition::V1(batch)) = &mut st else {
+            panic!()
+        };
+        batch.user_fee_increase = 100;
+        let signed = sign(st, &f.signer, &f.key).await;
+        let raw = RawStateTransition::split(&signed, None, &version()).unwrap();
+        let mut v = version();
+        let expected_archive = archive_fee(
+            ArchiveBytes {
+                tx_bytes: raw.transaction.len() as u64,
+                declared_witness_bytes: 66,
+            },
+            &v,
+        )
+        .unwrap();
+        let prices = [0, 13].map(|rate| {
+            v.fee_version.batch_witness_byte_fee = rate;
+            let tx = f.platform.drive.grove.start_transaction();
+            let result = f
+                .run(
+                    std::slice::from_ref(&raw.transaction),
+                    &tx,
+                    BatchPhase::ProcessProposalWithoutWitnesses,
+                    &v,
+                )
+                .unwrap();
+            let fees = match result.as_slice() {
+                [Outcome::SuccessfulExecution { fee_result, .. }] if first == 1 && second == 1 => {
+                    fee_result
+                }
+                [Outcome::PaidConsensusError { actual_fees, .. }] if first != 1 || second != 1 => {
+                    actual_fees
+                }
+                _ => panic!("{result:?}"),
+            };
+            assert_eq!(fees.archive_fee, expected_archive);
+            let debit = fees.checked_total_fee().unwrap();
+            assert_eq!(f.balance(&tx) as u64, 100_000_000_000 - debit);
+            assert_eq!(f.budget(&tx), 100_000_000_000 - debit);
+            fees.processing_fee
+        });
+        assert_eq!(prices[1] - prices[0], 66 * 13 * 2);
+    }
+}
+
+#[tokio::test]
+async fn should_settle_a_successful_batches_processing_overrun_without_archive_debt() {
+    let balance = 1_000_000_000;
+    let f = Fixture::funded(balance, Some(3 * balance));
+    let raw = [f.batch([1, 1], 2).await];
+    let v = version();
+    let tx = f.platform.drive.grove.start_transaction();
+    let result = f.run(&raw, &tx, false.into(), &v).unwrap();
+    let [Outcome::SuccessfulExecution {
+        fee_result: base, ..
+    }] = result.as_slice()
+    else {
+        panic!("{result:?}")
+    };
+    let tx = f.platform.drive.grove.start_transaction();
+    let result = with_metered_overrun(0, balance, || f.run(&raw, &tx, false.into(), &v)).unwrap();
+    let [Outcome::SuccessfulExecution { fee_result, .. }] = result.as_slice() else {
+        panic!("{result:?}")
+    };
+    assert!(base.archive_fee > 0);
+    assert_eq!(fee_result.archive_fee, base.archive_fee);
+    assert_eq!(fee_result.storage_fee, base.storage_fee);
+    assert_eq!(fee_result.checked_total_fee().unwrap(), balance);
+    let debt = base.checked_total_fee().unwrap();
+    assert_eq!(f.balance(&tx), -(debt as i64));
+    assert_eq!(f.budget(&tx), 2 * balance - debt);
+}
+
+#[test]
+fn should_settle_payers_in_wire_order_when_one_refunds_another() {
+    let mut f = Fixture::funded(5, None);
+    let (second, _, _) = setup_identity(&mut f.platform, 987, 5);
+    let v = version();
+    for reverse in [false, true] {
+        let tx = f.platform.drive.grove.start_transaction();
+        let mut first_fee = FeeResult::new_from_processing_fee(20);
+        for recipient in [second.id(), f.owner] {
+            first_fee.fee_refunds.0.insert(
+                recipient.to_buffer(),
+                [(GENESIS_EPOCH_INDEX, 5)].into_iter().collect(),
+            );
+        }
+        let mut sponsors = vec![
+            (f.recipient, first_fee),
+            (second.id(), FeeResult::new_from_processing_fee(10)),
+        ];
+        if reverse {
+            sponsors.reverse();
+        }
+        let result = f
+            .platform
+            .execute_batch_settlement(
+                BatchSettlement::Applied {
+                    sponsors,
+                    signer: f.owner,
+                    fee: FeeResult::new_from_processing_fee(10),
+                    principal_and_actions: 0,
+                    key: None,
+                },
+                &BlockInfo::default(),
+                &tx,
+                &v,
+            )
+            .unwrap();
+        // In reverse order five credits are paid to the processing pool as a
+        // debt repayment instead of entering the batch's reported fee.
+        assert_eq!(result.processing_fee, if reverse { 35 } else { 40 });
+        assert_eq!(f.balance(&tx), 0);
+        assert_eq!(
+            f.platform
+                .drive
+                .fetch_identity_balance_include_debt(second.id().to_buffer(), Some(&tx), &v)
+                .unwrap(),
+            Some(0)
+        );
     }
 }

@@ -114,10 +114,15 @@ impl StateTransitionIdentityBalanceValidationV0 for StateTransition {
                 1 => st
                     .validate_estimated_fee_with_shielded_compute(balance, platform_version)
                     .map_err(Error::Protocol),
+                // The ordinary processor reaches this check only for a single item.
+                // The executor supplies the complete envelope for multi-item batches.
+                2 => st
+                    .validate_batch_fee_floor_v2(balance, Default::default(), platform_version)
+                    .map_err(Error::Protocol),
                 version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                     method: "documents batch transition: identity minimum balance pre check"
                         .to_string(),
-                    known_versions: vec![0, 1],
+                    known_versions: vec![0, 1, 2],
                     received: version,
                 })),
             },

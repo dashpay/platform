@@ -351,6 +351,18 @@ impl ExecutionInput {
             && matches!(&self.state_transition, StateTransition::Batch(batch) if has_batch_bundles(batch))
     }
 
+    /// The unsliced declarations are identical on authorized and pruned replay.
+    pub(crate) fn batch_witness(&self) -> Option<DeclaredWitnessBytes> {
+        match &self.state_transition {
+            StateTransition::Batch(BatchTransition::V1(batch))
+                if batch.transitions.len() > 1 && self.form() == TransitionForm::Split =>
+            {
+                Some(self.declared_witness_bytes())
+            }
+            _ => None,
+        }
+    }
+
     /// Transaction length before authorization stripped the witness.
     pub(crate) fn tx_bytes(&self) -> u64 {
         match self.form {
