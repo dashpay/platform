@@ -127,6 +127,9 @@ fn dpns_registration_failure(
 
 impl IdentityWallet {
     /// Register a DPNS name using an externally-provided identity and signer.
+    /// Before signing, the wallet checks the key against the prepared DPNS contract by the rules
+    /// of [`check_signing_key`](crate::check_signing_key); Platform checks that the key belongs
+    /// to `identity`, group membership and the remaining budget.
     pub async fn register_name_with_signer<S: Signer<IdentityPublicKey>>(
         &self,
         identity: Identity,
