@@ -1243,6 +1243,14 @@ impl Sdk {
         }
     }
 
+    /// The highest block height of the answers this SDK and its clones verified, for any
+    /// query, or the trusted initial height
+    /// ([`SdkBuilder::with_trusted_initial_height`]) when higher; 0 before either. Answers
+    /// are counted only while their height is checked ([`SdkBuilder::with_height_tolerance`]).
+    pub fn last_seen_height(&self) -> u64 {
+        self.metadata_last_seen_height.load(Ordering::Acquire)
+    }
+
     // TODO: Move to settings
     /// Indicate if the sdk should request and verify proofs.
     pub fn prove(&self) -> bool {

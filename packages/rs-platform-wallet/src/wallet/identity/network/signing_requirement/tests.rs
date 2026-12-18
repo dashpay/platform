@@ -1,12 +1,13 @@
 use super::super::key_selection::check_signing_key_eligibility;
-use super::super::key_selection::tests::{bound_key, identity, key, signature_refusal_of};
+use super::super::key_selection::tests::{bound_key, hash160, identity, key, signature_refusal_of};
 use super::super::signing_key::first_available;
 use super::super::signing_key::tests::{available, sdk_stopping, switch_reads, KeyFilter};
 use super::*;
 use crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX;
 use dash_sdk::platform::emergency_switches::{
-    EmergencySwitchStatuses, EmergencySwitchStatusesQuery, StoppedKeyTypes,
+    EmergencySwitchStatus, EmergencySwitchStatuses, EmergencySwitchStatusesQuery, StoppedKeyTypes,
 };
+use dash_sdk::platform::Fetch;
 use dpp::consensus::basic::identity::WithdrawalOutputScriptNotAllowedWhenSigningWithOwnerKeyError;
 use dpp::consensus::signature::SignatureError;
 use dpp::consensus::state::state_error::StateError;
@@ -1327,4 +1328,135 @@ async fn should_not_refuse_a_chosen_key_by_a_read_a_later_block_superseded() {
     assert!(checked.is_ok(), "{checked:?}");
     assert!(sdk.stopped_key_types().is_empty());
     assert_eq!(switch_reads(&mut sdk).await, 3);
+}
+
+/// A read a node a block behind answered refuses nothing once the SDK has verified an answer
+/// of a later block to another query: Platform decides at the later block.
+#[tokio::test]
+async fn should_not_refuse_a_chosen_key_by_a_read_older_than_a_verified_answer() {
+    let mut sdk = sdk_stopping(KeyType::ECDSA_SECP256K1).await;
+    let paused_at = 10;
+    let other = Identifier::new([9; 32]);
+    sdk.mock().set_response_height(paused_at);
+    sdk.mock().set_response_height_of::<Identity>(paused_at + 1);
+    sdk.mock()
+        .expect_fetch(other, None::<Identity>)
+        .await
+        .unwrap();
+    Identity::fetch(&sdk, other).await.unwrap();
+
+    let checked = checked(&sdk, &key(1, SecurityLevel::MASTER)).await;
+
+    assert!(checked.is_ok(), "{checked:?}");
+    assert_eq!(switch_reads(&mut sdk).await, 2);
+}
+
+/// An SDK that counts `ECDSA_HASH160` stopped and whose next read of the switches shows
+/// `statuses`.
+async fn sdk_reading(statuses: [(EmergencySwitch, EmergencySwitchStatus); 2]) -> dash_sdk::Sdk {
+    let mut sdk = sdk_stopping(KeyType::ECDSA_HASH160).await;
+    sdk.mock()
+        .remove_fetch_expectation::<EmergencySwitchStatuses, _>(EmergencySwitchStatusesQuery)
+        .await;
+    sdk.mock()
+        .expect_fetch(
+            EmergencySwitchStatusesQuery,
+            Some(EmergencySwitchStatuses(statuses.into())),
+        )
+        .await
+        .unwrap();
+    sdk
+}
+
+/// A withdrawal key of a type the read made for the check shows stopped is refused with the
+/// first switch, in id order, that stops the withdrawal in that read, as Platform refuses it:
+/// transfers to Core before the key's type, whichever pause ends first and when either is off.
+/// Transfers to Core alone refuse nothing, and do not hold a credit transfer.
+#[tokio::test]
+async fn should_refuse_a_withdrawal_key_with_the_first_switch_that_stops_the_withdrawal() {
+    const BLOCK_TIME_MS: u64 = 1_800_000_000_000;
+    let version = PlatformVersion::latest();
+    let paused_from = |time_ms| {
+        EmergencySwitchStatus::default()
+            .advance(1, 4, time_ms, version)
+            .unwrap()
+    };
+    let early = paused_from(BLOCK_TIME_MS - 600_000);
+    let late = paused_from(BLOCK_TIME_MS);
+    let (early_end, late_end) = (early.paused_until_ms(), late.paused_until_ms());
+    assert!(BLOCK_TIME_MS < early_end.unwrap() && early_end < late_end);
+    let off = EmergencySwitchStatus::default()
+        .advance(4, 4, BLOCK_TIME_MS, version)
+        .unwrap();
+    assert!(off.is_off());
+    let allowed = EmergencySwitchStatus::default();
+    let core = EmergencySwitch::StopTransfersToCore;
+    let key_type = EmergencySwitch::KeyTypeEcdsaHash160;
+    let transfer = hash160(with_purpose(1, Purpose::TRANSFER));
+    let withdrawal = SigningRequirement::withdrawal(None);
+
+    for (statuses, first) in [
+        (
+            [(core, early.clone()), (key_type, late.clone())],
+            (core, early_end),
+        ),
+        (
+            [(core, late.clone()), (key_type, early.clone())],
+            (core, late_end),
+        ),
+        (
+            [(core, off.clone()), (key_type, early.clone())],
+            (core, None),
+        ),
+        (
+            [(core, early.clone()), (key_type, off.clone())],
+            (core, early_end),
+        ),
+        (
+            [(core, allowed.clone()), (key_type, late.clone())],
+            (key_type, late_end),
+        ),
+    ] {
+        let mut sdk = sdk_reading(statuses).await;
+        let refused = checked_by(&sdk, &withdrawal, &transfer).await.unwrap_err();
+        assert_eq!(
+            switch_refusal(&refused),
+            Some(&StateTransitionRefusedByEmergencySwitchError::new(
+                first.0, first.1
+            )),
+            "{refused:?}"
+        );
+        assert_eq!(switch_reads(&mut sdk).await, 2);
+    }
+
+    let core_only = sdk_reading([(core, early.clone()), (key_type, allowed)]).await;
+    let checked = checked_by(&core_only, &withdrawal, &transfer).await;
+    assert!(checked.is_ok(), "{checked:?}");
+
+    let both = sdk_reading([(core, early), (key_type, late)]).await;
+    let refused = checked_by(&both, &SigningRequirement::credit_transfer(), &transfer)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        switch_refusal(&refused),
+        Some(&StateTransitionRefusedByEmergencySwitchError::new(
+            key_type, late_end
+        )),
+        "{refused:?}"
+    );
+    let output_script = CoreScript::new_p2pkh([7; 20]);
+    let owner = hash160(with_purpose(2, Purpose::OWNER));
+    let refused = checked_by(
+        &both,
+        &SigningRequirement::withdrawal(Some(output_script.clone())),
+        &owner,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        refused.consensus_error(),
+        Some(&ConsensusError::from(
+            WithdrawalOutputScriptNotAllowedWhenSigningWithOwnerKeyError::new(output_script, 2),
+        ))
+    );
 }

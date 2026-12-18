@@ -63,6 +63,8 @@ pub struct SigningRequirement<'a> {
     scope: SigningScope<'a>,
     /// A withdrawal's chosen destination: Platform refuses an OWNER key with one.
     output_script: Option<CoreScript>,
+    /// A withdrawal, which Platform also holds to [`EmergencySwitch::StopTransfersToCore`].
+    transfers_to_core: bool,
     choice: Choice,
 }
 
@@ -198,6 +200,7 @@ impl<'a> SigningRequirement<'a> {
             selection_key_types,
             scope,
             output_script: None,
+            transfers_to_core: false,
             choice,
         }
     }
@@ -319,6 +322,7 @@ impl<'a> SigningRequirement<'a> {
     pub fn withdrawal(output_script: Option<CoreScript>) -> Self {
         Self {
             output_script,
+            transfers_to_core: true,
             ..Self::new(
                 vec![Purpose::TRANSFER, Purpose::OWNER],
                 CREDIT_SIGNING_LEVELS.to_vec(),
@@ -684,11 +688,17 @@ impl<'a> SigningRequirement<'a> {
     /// it, in Drive's order (see [`check_signing_key`](super::check_signing_key)): the key's
     /// identity-signed checks and, for a transition other than a batch, its contract bounds
     /// and limits and a withdrawal's refusal of an OWNER key with a chosen destination; then
-    /// Platform's [`StateTransitionRefusedByEmergencySwitchError`] when `switches`, a proved
-    /// read made for this check ([`switches_for_check`]), shows the switch of the key's type
-    /// paused or off (`None` refuses no key type); then a batch's levels and contract bounds;
-    /// then the key's expiry. A key `signer` cannot sign with is refused with the
-    /// signer-unavailable error.
+    /// Platform's [`StateTransitionRefusedByEmergencySwitchError`] when `switches` shows the
+    /// switch of the key's type paused or off, naming the first switch in id order that stops
+    /// the transition, as Platform does (for a withdrawal, a stop of transfers to Core before
+    /// the key type's); then a batch's levels and contract bounds; then the key's expiry. A
+    /// key `signer` cannot sign with is refused with the signer-unavailable error.
+    ///
+    /// `switches` is a proved read made for this check ([`Sdk::emergency_switch_snapshot`]),
+    /// worth making only when [`Sdk::stopped_key_types`] counts the key's type stopped. Pass
+    /// `None`, which refuses no key type and leaves the switches to Platform, when no read was
+    /// made or it failed, when the SDK no longer counts the type stopped once it is in, and
+    /// when it answered from a block older than the SDK's [`Sdk::last_seen_height`].
     pub fn check(
         &self,
         key: &IdentityPublicKey,
@@ -708,7 +718,7 @@ impl<'a> SigningRequirement<'a> {
         }
         validate_withdrawal_output_script(key, self.output_script.as_ref())
             .map_err(ConsensusError::from)?;
-        refuse_a_stopped_key_type(key, switches)?;
+        refuse_a_stopped_key_type(key, switches, self.transfers_to_core)?;
         if batch {
             check_key_scope(key, &self.security_levels, self.scope)?;
         }
@@ -734,9 +744,9 @@ impl<'a> SigningRequirement<'a> {
 /// key's type as stopped (`Sdk::stopped_key_types`). The SDK reads the switches again only after
 /// a refusal, so its count can be stale; the read keeps a type switched back on from being
 /// refused. `None`, which refuses no key type, when the type is not counted stopped, which asks
-/// nothing, when the read fails, or when the SDK no longer counts the type stopped once the
-/// read is in, as when another read answered from a later block allows it: Platform then
-/// decides.
+/// nothing, when the read fails, when the SDK no longer counts the type stopped once the
+/// read is in, as when another read answered from a later block allows it, or when the read
+/// answered from a block older than an answer the SDK verified: Platform then decides.
 pub(crate) async fn switches_for_check(
     sdk: &Sdk,
     key: &IdentityPublicKey,
@@ -768,6 +778,16 @@ async fn switches_read_for_check(
         );
         return None;
     }
+    let last_seen_height = sdk.last_seen_height();
+    if read.block_height() < last_seen_height {
+        tracing::debug!(
+            key_id = key.id(),
+            block_height = read.block_height(),
+            last_seen_height,
+            "switch read for a chosen signing key answered from a block older than one the SDK verified; Platform decides"
+        );
+        return None;
+    }
     Some(read)
 }
 
@@ -789,21 +809,37 @@ fn grpc_code(error: &dash_sdk::Error) -> Option<Code> {
 }
 
 /// Platform's refusal of a transition signed with `key` when `switches` shows the switch of its
-/// type paused or off.
+/// type paused or off. Like Platform's, it names the first switch in id order that stops the
+/// transition: for a withdrawal (`transfers_to_core`), a stop of transfers to Core comes first.
 fn refuse_a_stopped_key_type(
     key: &IdentityPublicKey,
     switches: Option<&EmergencySwitchSnapshot>,
+    transfers_to_core: bool,
 ) -> Result<(), dash_sdk::Error> {
-    let switch = EmergencySwitch::for_key_type(key.key_type());
-    let Some(entry) =
-        switches.and_then(|read| read.switches().iter().find(|e| e.switch() == switch))
-    else {
+    let key_type_switch = EmergencySwitch::for_key_type(key.key_type());
+    // In id order, as the snapshot lists them.
+    let stopping: Vec<_> = switches
+        .map(EmergencySwitchSnapshot::switches)
+        .unwrap_or_default()
+        .iter()
+        .filter(|entry| {
+            entry.switch() == key_type_switch
+                || (transfers_to_core && entry.switch() == EmergencySwitch::StopTransfersToCore)
+        })
+        .filter_map(|entry| match entry.effect() {
+            EmergencySwitchEffect::Allowed => None,
+            EmergencySwitchEffect::Paused { until_ms } => Some((entry.switch(), Some(until_ms))),
+            EmergencySwitchEffect::Off { .. } => Some((entry.switch(), None)),
+        })
+        .collect();
+    if !stopping
+        .iter()
+        .any(|(switch, _)| *switch == key_type_switch)
+    {
         return Ok(());
-    };
-    let paused_until_ms = match entry.effect() {
-        EmergencySwitchEffect::Allowed => return Ok(()),
-        EmergencySwitchEffect::Paused { until_ms } => Some(until_ms),
-        EmergencySwitchEffect::Off { .. } => None,
+    }
+    let Some(&(switch, paused_until_ms)) = stopping.first() else {
+        return Ok(());
     };
     Err(
         ConsensusError::from(StateTransitionRefusedByEmergencySwitchError::new(
