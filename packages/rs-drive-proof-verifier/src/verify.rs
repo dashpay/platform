@@ -339,6 +339,19 @@ pub(crate) fn verify_quorum_signature(
             error: "invalid signature size: ".to_string() + &e.to_string(),
         })?;
 
+    let cache_key = verified_signatures::key(sign_digest, &signature, public_key);
+    if cache_key
+        .as_ref()
+        .is_some_and(verified_signatures::contains)
+    {
+        tracing::trace!(
+            sign_digest = hex::encode(sign_digest),
+            "signature already verified"
+        );
+        provider.core_height_verified(quorum_type, quorum_hash, core_chain_locked_height);
+        return Ok(());
+    }
+
     let pubkey =
         bls::PublicKey::try_from(public_key.as_slice()).map_err(|e| Error::InvalidPublicKey {
             error: e.to_string(),
@@ -353,6 +366,9 @@ pub(crate) fn verify_quorum_signature(
 
     match verify_signature_digest(sign_digest, &signature, &pubkey)? {
         true => {
+            if let Some(key) = cache_key {
+                verified_signatures::insert(key);
+            }
             // Only now is the Core height one the quorum signed.
             provider.core_height_verified(quorum_type, quorum_hash, core_chain_locked_height);
             Ok(())
@@ -365,6 +381,59 @@ pub(crate) fn verify_quorum_signature(
                 hex::encode(sign_digest)
             ),
         }),
+    }
+}
+
+/// Quorum signatures that already verified, keyed by sign digest, signature and quorum public key.
+///
+/// Every response proved at the same height carries the same block signature, so checking it
+/// again repeats a BLS pairing (about a millisecond natively, ~20 ms in a Cloudflare Worker)
+/// whose answer cannot change. Only successes are stored and the key covers every input of the
+/// check, so a hit means exactly what a fresh verification would. The sign digest commits to the
+/// quorum type, quorum hash and Core height, so a hit reports the same verified height too.
+mod verified_signatures {
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+
+    /// Responses come from the last few heights, so a handful of entries is enough.
+    const CAPACITY: usize = 16;
+
+    /// Sign digest, signature and quorum public key side by side, in a fixed array so a lookup
+    /// allocates nothing.
+    pub(super) type Key = [u8; 32 + 96 + 48];
+
+    static CACHE: Mutex<VecDeque<Key>> = Mutex::new(VecDeque::new());
+
+    /// The cache key for a check, or `None` for a digest that is not 32 bytes, which is never
+    /// cached.
+    pub(super) fn key(
+        sign_digest: &[u8],
+        signature: &[u8; 96],
+        public_key: &[u8; 48],
+    ) -> Option<Key> {
+        let sign_digest: &[u8; 32] = sign_digest.try_into().ok()?;
+        let mut key = [0; 32 + 96 + 48];
+        key[..32].copy_from_slice(sign_digest);
+        key[32..128].copy_from_slice(signature);
+        key[128..].copy_from_slice(public_key);
+        Some(key)
+    }
+
+    pub(super) fn contains(key: &Key) -> bool {
+        CACHE.lock().is_ok_and(|cache| cache.contains(key))
+    }
+
+    pub(super) fn insert(key: Key) {
+        if let Ok(mut cache) = CACHE.lock() {
+            // Two callers can verify the same signature concurrently; keep one entry.
+            if cache.contains(&key) {
+                return;
+            }
+            if cache.len() == CAPACITY {
+                cache.pop_front();
+            }
+            cache.push_back(key);
+        }
     }
 }
 
@@ -1070,6 +1139,79 @@ mod tests {
             Err(Error::InvalidSignature { .. })
         ));
         assert!(provider.verified().is_empty());
+    }
+
+    /// The verified-signature cache must only answer for the exact key that verified: the same
+    /// signature presented under another quorum's key is checked, and refused.
+    #[test]
+    fn should_not_accept_a_cached_signature_for_a_different_quorum_key() {
+        let (key, _) = test_keypair();
+        let metadata = ResponseMetadata {
+            height: 201,
+            ..test_metadata()
+        };
+        let root = [9; 32];
+        let proof = signed_proof(&key, &metadata, root);
+        let provider = ValidKeyContextProvider::serving(&key);
+        verify_tenderdash_proof(&proof, &metadata, &root, &provider).expect("first check");
+        verify_tenderdash_proof(&proof, &metadata, &root, &provider).expect("cached check");
+
+        let other = bls::SecretKey::from_be_bytes(&[1; 32]).expect("a secret key");
+        let other_provider = ValidKeyContextProvider::serving(&other);
+        assert!(matches!(
+            verify_tenderdash_proof(&proof, &metadata, &root, &other_provider),
+            Err(Error::InvalidSignature { .. })
+        ));
+        assert!(other_provider.verified().is_empty());
+    }
+
+    /// Nor may it answer for a different signature over a digest that already verified.
+    #[test]
+    fn should_not_accept_a_different_signature_for_a_cached_digest() {
+        let (key, _) = test_keypair();
+        let metadata = ResponseMetadata {
+            height: 202,
+            ..test_metadata()
+        };
+        let root = [11; 32];
+        let proof = signed_proof(&key, &metadata, root);
+        let provider = ValidKeyContextProvider::serving(&key);
+        verify_tenderdash_proof(&proof, &metadata, &root, &provider).expect("first check");
+
+        // A genuine signature by the same quorum, but over another height's digest.
+        let other_height = ResponseMetadata {
+            height: 203,
+            ..metadata.clone()
+        };
+        let signature = signed_proof(&key, &other_height, root).signature;
+        assert_ne!(signature, proof.signature);
+        let forged = Proof { signature, ..proof };
+        let provider = ValidKeyContextProvider::serving(&key);
+        assert!(matches!(
+            verify_tenderdash_proof(&forged, &metadata, &root, &provider),
+            Err(Error::InvalidSignature { .. })
+        ));
+        assert!(provider.verified().is_empty());
+    }
+
+    /// A cached check reports the Core height verified exactly as the first check did.
+    #[test]
+    fn should_report_the_core_height_verified_on_a_cached_check() {
+        let (key, _) = test_keypair();
+        let metadata = ResponseMetadata {
+            height: 204,
+            core_chain_locked_height: 5555,
+            ..test_metadata()
+        };
+        let root = [13; 32];
+        let proof = signed_proof(&key, &metadata, root);
+
+        let first = ValidKeyContextProvider::serving(&key);
+        verify_tenderdash_proof(&proof, &metadata, &root, &first).expect("first check");
+        let cached = ValidKeyContextProvider::serving(&key);
+        verify_tenderdash_proof(&proof, &metadata, &root, &cached).expect("cached check");
+        assert_eq!(first.verified(), [(1, [2; 32], 5555)]);
+        assert_eq!(cached.verified(), first.verified());
     }
 
     mod verify_page_drive_proves {
