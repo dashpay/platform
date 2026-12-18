@@ -7020,23 +7020,24 @@ extension ManagedPlatformWallet {
     ///   or its row may come back after a restart while its inputs stay
     ///   reserved. Never build a new lock; resume that outpoint with
     ///   `resumeTopUpToRecordedRecipient`, after the next launch if it is not
-    ///   tracked now, whatever the resume answers. A row that comes back
-    ///   `recoveredFromChain` is the exception: leave it to an explicit
-    ///   recovery, as below.
+    ///   tracked now, whatever the resume answers.
     /// - any other error: resume that outpoint the same way. A resume
     ///   answering `assetLockNotTracked` means only that this wallet does not
     ///   track the outpoint now: the lock may still be on the network (the
     ///   wallet may have been removed after Core accepted it, and a reimport
     ///   finds it only after the rescan), so it is no reason to build a new
     ///   lock. Only `transactionBroadcastRejected` licenses a new call.
+    /// In both resume cases a row that is `recoveredFromChain` by then is
+    /// resumed only by the user's explicit recovery, as below.
     ///
     /// The outpoint reaches `onAssetLockBuilt` only when the native call returns, whatever the outcome: a process
     /// that dies during the call never gets it, although the lock may already be on the network or used. So on
     /// every launch, before offering a new top-up, reconcile the tracked locks that record an
     /// `identityRecipient`: resume each one whose status is still pending (`built` through `chainLocked`). A
     /// `recoveredFromChain` lock may already have been used on Platform, which the wallet cannot tell: do not
-    /// resume it at launch, show it as neither paid nor pending, and leave it to an explicit recovery the user
-    /// starts. None of these rows licenses building a replacement lock.
+    /// resume it at launch, show it as neither paid nor pending, and let the user start its recovery: the same
+    /// `resumeTopUpToRecordedRecipient`, which Platform refuses with `assetLockAlreadyConsumed` if the outpoint
+    /// was already used, so it cannot pay twice. None of these rows licenses building a replacement lock.
     ///
     /// The native call runs to completion even if the calling task is
     /// cancelled, and its outcome is still delivered.
