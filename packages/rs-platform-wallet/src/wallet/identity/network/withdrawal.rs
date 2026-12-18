@@ -5,13 +5,11 @@ use crate::WalletResult;
 use std::future::ready;
 
 use dashcore::Address as DashAddress;
-use dpp::consensus::ConsensusError;
 use dpp::identity::core_script::CoreScript;
 use dpp::identity::Identity;
 use dpp::identity::IdentityPublicKey;
 use dpp::identity::Purpose;
 use dpp::prelude::Identifier;
-use dpp::state_transition::identity_credit_withdrawal_transition::methods::validate_withdrawal_output_script;
 
 use dpp::identity::signer::Signer;
 
@@ -23,12 +21,8 @@ use dash_sdk::platform::transition::withdraw_from_identity::{
 
 use crate::error::PlatformWalletError;
 
-use super::key_selection::{
-    check_signing_key_eligibility, SigningScope, PLATFORM_SIGNING_KEY_TYPES,
-};
-use super::signing_key::{
-    credit_signing_key, wallet_credit_signing_key, SigningAttempts, CREDIT_SIGNING_LEVELS,
-};
+use super::signing_key::{credit_signing_key, SigningAttempts};
+use super::signing_requirement::SigningRequirement;
 use super::*;
 
 impl IdentityWallet {
@@ -49,11 +43,14 @@ impl IdentityWallet {
         let signer = &SigningAttempts::new(signer);
         let identity = &identity;
         let stopped = &self.core.sdk.stopped_key_types();
+        let requirement =
+            &SigningRequirement::withdrawal(Some(CoreScript::new(to_address.script_pubkey())));
         let (new_balance, metadata) = signer
             .sign_with_a_usable_key(
                 || {
                     ready(
-                        wallet_credit_signing_key(identity, signer, "a credit withdrawal", stopped)
+                        requirement
+                            .select_or_refuse(identity, signer, "a credit withdrawal", stopped)
                             .cloned(),
                     )
                 },
@@ -113,9 +110,11 @@ impl IdentityWallet {
         signer: S,
         settings: Option<PutSettings>,
     ) -> Result<u64, dash_sdk::Error> {
-        check_withdrawal_destination(to_address.as_ref(), signing_withdrawal_key_to_use)?;
-
-        let allow_owner = signing_withdrawal_key_to_use.is_some() || to_address.is_none();
+        let requirement = &SigningRequirement::withdrawal(
+            to_address
+                .as_ref()
+                .map(|address| CoreScript::new(address.script_pubkey())),
+        );
         let signer = &SigningAttempts::new(&signer);
         let to_address = &to_address;
         let stopped = &self.core.sdk.stopped_key_types();
@@ -127,7 +126,7 @@ impl IdentityWallet {
                             identity,
                             signing_withdrawal_key_to_use,
                             signer,
-                            allow_owner,
+                            requirement,
                             stopped,
                         )
                         .cloned(),
@@ -149,25 +148,6 @@ impl IdentityWallet {
             )
             .await
     }
-}
-
-pub(crate) fn check_withdrawal_destination(
-    to_address: Option<&DashAddress>,
-    signing_key: Option<&IdentityPublicKey>,
-) -> Result<(), dash_sdk::Error> {
-    if let Some((address, key)) = to_address.zip(signing_key) {
-        check_signing_key_eligibility(
-            key,
-            &[Purpose::TRANSFER, Purpose::OWNER],
-            &CREDIT_SIGNING_LEVELS,
-            &PLATFORM_SIGNING_KEY_TYPES,
-            SigningScope::NonBatch,
-        )?;
-        let output_script = CoreScript::new(address.script_pubkey());
-        validate_withdrawal_output_script(key, Some(&output_script))
-            .map_err(ConsensusError::from)?;
-    }
-    Ok(())
 }
 
 /// Select the OWNER-purpose `IdentityPublicKey` on a masternode identity whose key material matches

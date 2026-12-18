@@ -1,7 +1,10 @@
 use super::super::signing_key::tests::{available, KeyFilter};
+use super::super::signing_requirement::SigningRequirement;
 use super::*;
 use crate::wallet::identity::network::new_identity_keys;
 use crate::{error::SIGNER_KEY_UNAVAILABLE_PREFIX, test_support::prelude::*, util::now_ms};
+use dash_sdk::platform::contract_groups::ContractGroupMembershipsForContract;
+use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
 use dpp::{
     data_contract::accessors::v0::DataContractV0Getters,
     identity::{
@@ -816,6 +819,7 @@ fn should_not_trust_an_expiry_without_a_valid_clock() {
             &TYPES,
             document_scope(),
             &StoppedKeyTypes::none(),
+            |bounds| *bounds == SigningBoundsCheck::Allowed,
             None,
         )
         .unwrap()
@@ -1399,34 +1403,24 @@ fn should_take_a_key_bound_to_the_tokens_own_contract_before_a_group_bound_one()
         tokens: BTreeMap::from([(0, [group].into())]),
         ..Default::default()
     };
+    let requirement = || {
+        SigningRequirement::token(
+            Identifier::from(CONTRACT),
+            0,
+            TokenTransitionActionType::Burn,
+        )
+    };
     let pick_token_key =
         |identity: &Identity, memberships: Option<&ContractGroupMembershipsForContract>| {
             let signer = KeyFilter(|_| true);
-            let levels = [SecurityLevel::CRITICAL];
-            let contract = Identifier::from(CONTRACT);
-            let outright = token_key_authorized_outright(
-                identity,
-                &signer,
-                contract,
-                0,
-                &levels,
-                &WALLET_SIGNING_KEY_TYPES,
-            );
-            match (outright, memberships) {
-                (Ok(Some(key)), _) => Ok(Some(key)),
-                (outright, Some(memberships)) => token_key_after_group_fallback(
-                    outright,
-                    token_key_bound_to_a_covering_group(
-                        identity,
-                        &signer,
-                        contract,
-                        0,
-                        memberships,
-                        &levels,
-                        &WALLET_SIGNING_KEY_TYPES,
-                    ),
+            match memberships {
+                Some(memberships) => requirement().select_with_contract_groups(
+                    identity,
+                    &signer,
+                    memberships,
+                    &StoppedKeyTypes::none(),
                 ),
-                (outright, None) => outright,
+                None => requirement().select(identity, &signer, &StoppedKeyTypes::none()),
             }
             .unwrap()
             .map(|key| key.id())
@@ -1480,11 +1474,7 @@ fn should_take_a_key_bound_to_the_tokens_own_contract_before_a_group_bound_one()
             .collect(),
     );
     assert_eq!(pick_token_key(&with_unbound, Some(&holding_a)), Some(9));
-    assert!(has_group_bound_authentication_key(
-        &without_contract_key,
-        &[SecurityLevel::CRITICAL],
-        &WALLET_SIGNING_KEY_TYPES
-    ));
+    assert!(requirement().needs_contract_groups(&without_contract_key));
 }
 
 #[test]
@@ -1533,11 +1523,12 @@ fn should_not_count_an_expiring_group_bound_key_without_a_valid_clock() {
     };
     let counted = |key: IdentityPublicKey| {
         let _clock = ScriptedClock::install([None]);
-        has_group_bound_authentication_key(
-            &identity(vec![key]),
-            &[SecurityLevel::CRITICAL],
-            &WALLET_SIGNING_KEY_TYPES,
+        SigningRequirement::token(
+            Identifier::from(CONTRACT),
+            0,
+            TokenTransitionActionType::Burn,
         )
+        .needs_contract_groups(&identity(vec![key]))
     };
     assert!(!counted(group_bound(1).with_limits(None, Some(u64::MAX))));
     assert!(counted(group_bound(2)));

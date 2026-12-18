@@ -12,6 +12,7 @@ use crate::{
         },
     },
 };
+use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dash_sdk::query_types::IdentityContractNonceFetcher;
 use dpp::{
     consensus::{signature::SignatureError, ConsensusError},
@@ -366,15 +367,9 @@ fn should_sign_a_token_operation_with_a_key_that_covers_the_whole_contract() {
         key(2, SecurityLevel::CRITICAL).with_limits(Some(1_000), None),
         key(3, SecurityLevel::CRITICAL),
     ]);
-    let chosen = token_key_authorized_outright(
-        &identity,
-        &KeyFilter(|_| true),
-        token_contract,
-        0,
-        &TOKEN_SIGNING_LEVELS,
-        &WALLET_SIGNING_KEY_TYPES,
-    )
-    .unwrap();
+    let chosen = SigningRequirement::token(token_contract, 0, TokenTransitionActionType::Burn)
+        .select(&identity, &KeyFilter(|_| true), &StoppedKeyTypes::none())
+        .unwrap();
     assert_eq!(chosen.map(|key| key.id()), Some(3));
 }
 #[tokio::test]

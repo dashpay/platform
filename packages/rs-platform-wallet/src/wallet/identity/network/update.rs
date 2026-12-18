@@ -10,7 +10,7 @@ use dpp::identity::identity_public_key::accessors::v0::{
 };
 use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
 use dpp::identity::Identity;
-use dpp::identity::{IdentityPublicKey, KeyID, Purpose};
+use dpp::identity::{IdentityPublicKey, KeyID};
 use dpp::prelude::Identifier;
 use std::future::ready;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -22,10 +22,8 @@ use dash_sdk::platform::transition::put_settings::PutSettings;
 use crate::changeset::{KeyWithBreadcrumb, PersistenceError};
 use crate::error::{as_identity_revision_invalid, PlatformWalletError};
 
-use super::key_selection::WALLET_SIGNING_KEY_TYPES;
-use super::signing_key::{
-    master_signing_key, reports_key_unavailable, SigningAttempts, MASTER_SIGNING_LEVELS,
-};
+use super::signing_key::{reports_key_unavailable, SigningAttempts};
+use super::signing_requirement::SigningRequirement;
 use super::*;
 use crate::wallet::identity::crypto::takes_a_derivation_breadcrumb;
 
@@ -78,15 +76,14 @@ impl IdentityWallet {
 
         let signer = &SigningAttempts::new(signer);
         let select_master_key = || -> WalletResult<IdentityPublicKey> {
-            master_signing_key(&identity, signer, &self.core.sdk.stopped_key_types())?
+            SigningRequirement::identity_update()
+                .select_or_refuse(
+                    &identity,
+                    signer,
+                    "an identity update",
+                    &self.core.sdk.stopped_key_types(),
+                )
                 .cloned()
-                .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
-                    identity_id: *identity_id,
-                    purposes: vec![Purpose::AUTHENTICATION],
-                    security_levels: MASTER_SIGNING_LEVELS.to_vec(),
-                    key_types: WALLET_SIGNING_KEY_TYPES.to_vec(),
-                    transition: "an identity update".to_string(),
-                })
         };
         let first_master_key = select_master_key()?;
 

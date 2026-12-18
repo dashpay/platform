@@ -1,8 +1,7 @@
 //! Data contract create / update operations on `IdentityWallet`.
 
-use super::key_selection::WALLET_SIGNING_KEY_TYPES;
 use super::signing_key::SignerRef;
-use super::signing_key::{CONTRACT_CREATE_SIGNING_LEVELS, CONTRACT_UPDATE_SIGNING_LEVELS};
+use super::signing_requirement::SigningRequirement;
 use crate::WalletResult;
 
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
@@ -14,9 +13,8 @@ use dpp::data_contract::document_type::permissions::{
 use dpp::data_contract::full_validation_is_built_in;
 use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
 use dpp::data_contract::INITIAL_DATA_CONTRACT_VERSION;
-use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::signer::Signer;
-use dpp::identity::{Identity, IdentityPublicKey, PartialIdentity, Purpose, SecurityLevel};
+use dpp::identity::{IdentityPublicKey, PartialIdentity};
 use dpp::prelude::{DataContract, Identifier};
 use dpp::state_transition::data_contract_update_transition::methods::DataContractUpdateTransitionMethodsV0;
 use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
@@ -24,7 +22,6 @@ use dpp::version::{PlatformVersion, TryFromPlatformVersioned, PLATFORM_VERSIONS}
 use dpp::ProtocolError;
 use std::collections::BTreeSet;
 
-use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dash_sdk::platform::query::ProtocolRequirement;
 use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 use dash_sdk::platform::transition::put_contract::{
@@ -39,30 +36,12 @@ use super::*;
 
 const LATER_CONTRACT_VERSION: &str = "a data contract built at a later protocol version";
 
-fn contract_signing_key(
-    identity: &Identity,
-    signer: &impl Signer<IdentityPublicKey>,
-    security_levels: &[SecurityLevel],
-    transition: &str,
-    stopped: &StoppedKeyTypes,
-) -> WalletResult<IdentityPublicKey> {
-    super::signing_key::contract_signing_key(identity, signer, security_levels, stopped)?
-        .cloned()
-        .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
-            identity_id: identity.id(),
-            purposes: vec![Purpose::AUTHENTICATION],
-            security_levels: security_levels.to_vec(),
-            key_types: WALLET_SIGNING_KEY_TYPES.to_vec(),
-            transition: format!("a contract-{transition} state transition"),
-        })
-}
-
 impl IdentityWallet {
     async fn contract_signing_key_now(
         &self,
         owner_identity_id: &Identifier,
         signer: &impl Signer<IdentityPublicKey>,
-        security_levels: &[SecurityLevel],
+        requirement: SigningRequirement<'static>,
         transition: &str,
     ) -> WalletResult<IdentityPublicKey> {
         let identity = {
@@ -77,13 +56,14 @@ impl IdentityWallet {
                 .map(|m| m.identity.clone())
                 .ok_or(PlatformWalletError::IdentityNotFound(*owner_identity_id))?
         };
-        contract_signing_key(
-            &identity,
-            signer,
-            security_levels,
-            transition,
-            &self.core.sdk.stopped_key_types(),
-        )
+        requirement
+            .select_or_refuse(
+                &identity,
+                signer,
+                &format!("a contract-{transition} state transition"),
+                &self.core.sdk.stopped_key_types(),
+            )
+            .cloned()
     }
 
     async fn require_contract_version(
@@ -169,7 +149,7 @@ impl IdentityWallet {
             .contract_signing_key_now(
                 owner_identity_id,
                 signer,
-                &CONTRACT_CREATE_SIGNING_LEVELS,
+                SigningRequirement::contract_create(),
                 "create",
             )
             .await?;
@@ -310,7 +290,7 @@ impl IdentityWallet {
                     self.contract_signing_key_now(
                         owner_identity_id,
                         signer,
-                        &CONTRACT_CREATE_SIGNING_LEVELS,
+                        SigningRequirement::contract_create(),
                         "create",
                     )
                 },
@@ -412,7 +392,7 @@ impl IdentityWallet {
             .contract_signing_key_now(
                 owner_identity_id,
                 signer,
-                &CONTRACT_UPDATE_SIGNING_LEVELS,
+                SigningRequirement::contract_update(),
                 "update",
             )
             .await?;
@@ -447,7 +427,7 @@ impl IdentityWallet {
                     self.contract_signing_key_now(
                         owner_identity_id,
                         signer,
-                        &CONTRACT_UPDATE_SIGNING_LEVELS,
+                        SigningRequirement::contract_update(),
                         "update",
                     )
                 },

@@ -1,4 +1,5 @@
 use super::super::key_selection::tests::{refused_purposes, signature_refusal_of};
+use super::super::key_selection::{usable_signing_key, SigningScope, WALLET_SIGNING_KEY_TYPES};
 use super::*;
 use crate::test_support::prelude::*;
 use dpp::{
@@ -10,6 +11,16 @@ use dpp::{
         core_script::CoreScript, identity_public_key::accessors::v0::IdentityPublicKeySettersV0,
     },
 };
+
+/// The credit requirement a test selects by: a withdrawal to the payout address when
+/// `allow_owner`, else a credit transfer (TRANSFER keys only).
+fn credit(allow_owner: bool) -> SigningRequirement<'static> {
+    if allow_owner {
+        SigningRequirement::withdrawal(None)
+    } else {
+        SigningRequirement::credit_transfer()
+    }
+}
 
 /// Test signer that can sign with the keys `F` accepts; selection must never sign.
 pub(crate) struct KeyFilter<F: Fn(&IdentityPublicKey) -> bool>(pub F);
@@ -532,9 +543,15 @@ fn should_sign_credit_operations_only_with_a_critical_key() {
     identity.add_public_key(owner);
     let signer = available(&[1, 2, 3, 4]);
     assert_eq!(
-        credit_signing_key(&identity, None, &signer, true, &StoppedKeyTypes::none())
-            .unwrap()
-            .id(),
+        credit_signing_key(
+            &identity,
+            None,
+            &signer,
+            &credit(true),
+            &StoppedKeyTypes::none()
+        )
+        .unwrap()
+        .id(),
         3
     );
     for id in [1, 4] {
@@ -542,7 +559,7 @@ fn should_sign_credit_operations_only_with_a_critical_key() {
             &identity,
             identity.public_keys().get(&id),
             &signer,
-            true,
+            &credit(true),
             &StoppedKeyTypes::none(),
         );
         assert_matches!(
@@ -580,7 +597,7 @@ fn should_pick_only_a_credit_key_of_a_type_platform_verifies() {
             &identity,
             None,
             &available(&[1, 2, 3]),
-            false,
+            &credit(false),
             &StoppedKeyTypes::none()
         )
         .unwrap()
@@ -610,7 +627,7 @@ fn should_prefer_a_dip11_transfer_key_over_a_hash160_one() {
             &regular,
             None,
             &available(&[3, 4]),
-            false,
+            &credit(false),
             &StoppedKeyTypes::none()
         )
         .unwrap()
@@ -625,7 +642,7 @@ fn should_prefer_a_dip11_transfer_key_over_a_hash160_one() {
             &hash160_only,
             None,
             &available(&[3]),
-            false,
+            &credit(false),
             &StoppedKeyTypes::none()
         )
         .unwrap()
@@ -642,7 +659,7 @@ fn should_prefer_a_hash160_transfer_key_over_a_lower_id_ml_dsa_one() {
             &identity,
             None,
             &available(ids),
-            false,
+            &credit(false),
             &StoppedKeyTypes::none(),
         )
         .unwrap()
@@ -663,7 +680,7 @@ fn should_take_a_bls_transfer_key_before_a_hash160_one_for_a_credit_operation() 
             &identity,
             None,
             &available(&[3, 4]),
-            false,
+            &credit(false),
             &StoppedKeyTypes::none(),
         )
         .unwrap()
@@ -678,9 +695,15 @@ fn should_sign_a_credit_operation_with_a_key_of_a_type_no_emergency_switch_stops
     let transfer_keys =
         transfer_keys_of_types([(3, KeyType::ML_DSA_65), (4, KeyType::ECDSA_HASH160)]);
     let select = |identity: &Identity, ids: &[u32], allow_owner, stopped: &StoppedKeyTypes| {
-        credit_signing_key(identity, None, &available(ids), allow_owner, stopped)
-            .unwrap()
-            .id()
+        credit_signing_key(
+            identity,
+            None,
+            &available(ids),
+            &credit(allow_owner),
+            stopped,
+        )
+        .unwrap()
+        .id()
     };
     assert_eq!(
         select(&transfer_keys, &[3, 4], false, &StoppedKeyTypes::none()),
@@ -749,7 +772,7 @@ fn should_skip_disabled_transfer_keys_before_owner_fallback() {
             &identity,
             None,
             &available(ids),
-            allow_owner,
+            &credit(allow_owner),
             &StoppedKeyTypes::none(),
         )
         .map(|k| k.id())
@@ -776,13 +799,9 @@ fn should_sign_a_contract_transition_only_with_a_key_free_of_contract_bounds() {
         key(2, SecurityLevel::CRITICAL).with_limits(Some(1_000), None),
         key(3, SecurityLevel::CRITICAL),
     ]);
-    let chosen = contract_signing_key(
-        &identity,
-        &KeyFilter(|_| true),
-        &CONTRACT_UPDATE_SIGNING_LEVELS,
-        &StoppedKeyTypes::none(),
-    )
-    .unwrap();
+    let chosen = SigningRequirement::contract_update()
+        .select(&identity, &KeyFilter(|_| true), &StoppedKeyTypes::none())
+        .unwrap();
     assert_eq!(chosen.map(|key| key.id()), Some(3));
 }
 
@@ -790,15 +809,15 @@ fn should_sign_a_contract_transition_only_with_a_key_free_of_contract_bounds() {
 fn should_create_a_contract_with_the_high_key_and_update_it_only_with_a_critical_one() {
     use super::super::key_selection::tests::{identity as identity_of, key};
 
-    let pick = |keys: Vec<IdentityPublicKey>, levels: &[SecurityLevel]| {
-        contract_signing_key(
-            &identity_of(keys),
-            &KeyFilter(|_| true),
-            levels,
-            &StoppedKeyTypes::none(),
-        )
-        .unwrap()
-        .map(|key| key.id())
+    let pick = |keys: Vec<IdentityPublicKey>, requirement: SigningRequirement<'static>| {
+        requirement
+            .select(
+                &identity_of(keys),
+                &KeyFilter(|_| true),
+                &StoppedKeyTypes::none(),
+            )
+            .unwrap()
+            .map(|key| key.id())
     };
     let layout = || {
         vec![
@@ -807,15 +826,21 @@ fn should_create_a_contract_with_the_high_key_and_update_it_only_with_a_critical
             key(2, SecurityLevel::HIGH),
         ]
     };
-    assert_eq!(pick(layout(), &CONTRACT_CREATE_SIGNING_LEVELS), Some(2));
-    assert_eq!(pick(layout(), &CONTRACT_UPDATE_SIGNING_LEVELS), Some(1));
+    assert_eq!(
+        pick(layout(), SigningRequirement::contract_create()),
+        Some(2)
+    );
+    assert_eq!(
+        pick(layout(), SigningRequirement::contract_update()),
+        Some(1)
+    );
     let without_critical = || vec![key(0, SecurityLevel::MASTER), key(2, SecurityLevel::HIGH)];
     assert_eq!(
-        pick(without_critical(), &CONTRACT_UPDATE_SIGNING_LEVELS),
+        pick(without_critical(), SigningRequirement::contract_update()),
         None
     );
     assert_eq!(
-        pick(without_critical(), &CONTRACT_CREATE_SIGNING_LEVELS),
+        pick(without_critical(), SigningRequirement::contract_create()),
         Some(2)
     );
 }
@@ -833,7 +858,8 @@ fn should_skip_a_disabled_master_key() {
         .unwrap()
         .set_disabled_at(1);
     let select = |identity: &Identity, ids: &[u32]| {
-        master_signing_key(identity, &available(ids), &StoppedKeyTypes::none())
+        SigningRequirement::identity_update()
+            .select(identity, &available(ids), &StoppedKeyTypes::none())
             .map(|key| key.map(|key| key.id()))
     };
     assert_eq!(select(&identity, &[1, 2]).unwrap(), Some(2));
@@ -853,7 +879,7 @@ fn should_distinguish_unavailable_credit_keys_from_missing_purposes() {
         &identity,
         None,
         &available(&[1, 2]),
-        false,
+        &credit(false),
         &StoppedKeyTypes::none(),
     ));
     assert_unavailable(
@@ -861,7 +887,7 @@ fn should_distinguish_unavailable_credit_keys_from_missing_purposes() {
             &identity,
             None,
             &available(&[]),
-            true,
+            &credit(true),
             &StoppedKeyTypes::none(),
         )
         .unwrap_err(),
@@ -872,7 +898,7 @@ fn should_distinguish_unavailable_credit_keys_from_missing_purposes() {
             &identity,
             None,
             &available(&[]),
-            allow_owner,
+            &credit(allow_owner),
             &StoppedKeyTypes::none(),
         ));
     }
@@ -892,7 +918,7 @@ fn should_not_substitute_an_explicit_credit_key() {
             &identity,
             Some(first),
             &available(&[2]),
-            true,
+            &credit(true),
             &StoppedKeyTypes::none(),
         )
         .unwrap_err(),
@@ -902,7 +928,7 @@ fn should_not_substitute_an_explicit_credit_key() {
             &identity,
             Some(second),
             &available(&[1, 2]),
-            false,
+            &credit(false),
             &StoppedKeyTypes::none()
         )
         .unwrap(),
@@ -940,7 +966,7 @@ fn should_refuse_an_explicit_credit_key_platform_would_refuse() {
             &identity,
             identity.public_keys().get(&id),
             &available(&[1, 2, 3]),
-            allow_owner,
+            &credit(allow_owner),
             &StoppedKeyTypes::none(),
         )
         .map(|key| key.id())

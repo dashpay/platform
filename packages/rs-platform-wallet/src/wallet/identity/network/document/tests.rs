@@ -8,6 +8,7 @@ use super::super::{
 use super::*;
 use crate::{error::SIGNER_KEY_UNAVAILABLE_PREFIX, test_support::prelude::*, PaymentDelivery};
 use async_trait::async_trait;
+use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dash_sdk::query_types::IdentityContractNonceFetcher;
 use dpp::{
     address_funds::AddressWitness, data_contract::factory::DataContractFactory,
@@ -43,15 +44,15 @@ fn contract_requiring(requirement: SecurityLevel) -> DataContract {
         .data_contract_owned()
 }
 
-fn type_scope(document_type: &DocumentType) -> SigningScope<'_> {
-    SigningScope::DocumentType {
+fn type_scope(document_type: &DocumentType) -> DocumentSigningScope<'_> {
+    DocumentSigningScope::Type {
         contract_id: document_type.data_contract_id(),
         document_type_name: document_type.name(),
     }
 }
 
-fn create_scope(document_type: &DocumentType) -> SigningScope<'_> {
-    SigningScope::DocumentCreate {
+fn create_scope(document_type: &DocumentType) -> DocumentSigningScope<'_> {
+    DocumentSigningScope::Create {
         document_type: document_type.as_ref(),
     }
 }
@@ -888,23 +889,18 @@ use dpp::identity::identity_public_key::{
 
 const CONTRACT: [u8; 32] = [0xDA; 32];
 
-fn scope() -> SigningScope<'static> {
-    SigningScope::DocumentType {
+fn scope() -> DocumentSigningScope<'static> {
+    DocumentSigningScope::Type {
         contract_id: Identifier::from(CONTRACT),
         document_type_name: "note",
     }
 }
 
 fn pick(identity: &Identity, requirement: SecurityLevel) -> Option<u32> {
-    document_signing_key(
-        identity,
-        &KeyFilter(|_| true),
-        requirement,
-        scope(),
-        &StoppedKeyTypes::none(),
-    )
-    .unwrap()
-    .map(|key| key.id())
+    SigningRequirement::document(requirement, scope())
+        .select(identity, &KeyFilter(|_| true), &StoppedKeyTypes::none())
+        .unwrap()
+        .map(|key| key.id())
 }
 
 #[tokio::test]
@@ -948,15 +944,13 @@ async fn should_sign_a_document_write_for_an_identity_holding_only_hash160_keys(
 
     let dashpay = load_system_data_contract(SystemDataContract::Dashpay, platform_version).unwrap();
     let profile = dashpay.document_type_for_name("profile").unwrap();
-    let key = document_signing_key(
-        &identity,
-        &signer,
+    let key = SigningRequirement::document(
         profile.security_level_requirement(),
-        SigningScope::DocumentCreate {
+        DocumentSigningScope::Create {
             document_type: profile,
         },
-        &StoppedKeyTypes::none(),
     )
+    .select(&identity, &signer, &StoppedKeyTypes::none())
     .unwrap()
     .unwrap();
     assert_eq!(key.id(), 2);
@@ -1029,7 +1023,7 @@ fn should_choose_only_levels_the_document_type_accepts() {
 #[test]
 fn should_refuse_an_explicit_document_key_platform_would_refuse() {
     let check = |key: &IdentityPublicKey| {
-        check_document_signing_key(key, &KeyFilter(|_| true), SecurityLevel::HIGH, scope())
+        SigningRequirement::document(SecurityLevel::HIGH, scope()).check(key, &KeyFilter(|_| true))
     };
     check(&key(1, SecurityLevel::HIGH)).unwrap();
     assert!(check(&key(1, SecurityLevel::MEDIUM)).is_err());

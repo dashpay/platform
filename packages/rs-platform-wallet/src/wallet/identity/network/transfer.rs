@@ -16,7 +16,8 @@ use dash_sdk::platform::transition::transfer::{
 
 use crate::error::PlatformWalletError;
 
-use super::signing_key::{credit_signing_key, wallet_credit_signing_key, SigningAttempts};
+use super::signing_key::{credit_signing_key, SigningAttempts};
+use super::signing_requirement::SigningRequirement;
 use super::*;
 
 impl IdentityWallet {
@@ -41,7 +42,8 @@ impl IdentityWallet {
             .sign_with_a_usable_key(
                 || {
                     ready(
-                        wallet_credit_signing_key(identity, signer, "a credit transfer", stopped)
+                        SigningRequirement::credit_transfer()
+                            .select_or_refuse(identity, signer, "a credit transfer", stopped)
                             .cloned(),
                     )
                 },
@@ -89,7 +91,7 @@ impl IdentityWallet {
                             identity,
                             signing_transfer_key_to_use,
                             signer,
-                            false,
+                            &SigningRequirement::credit_transfer(),
                             stopped,
                         )
                         .cloned(),

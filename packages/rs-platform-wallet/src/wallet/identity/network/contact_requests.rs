@@ -1,16 +1,14 @@
 //! DashPay contact request lifecycle: send, sync, accept, reject.
 
-use super::document::document_signing_key;
 use super::gated_signer::GatedSigner;
-use super::key_selection::{SigningScope, WALLET_SIGNING_KEY_TYPES};
 use super::signing_key::SigningAttempts;
+use super::signing_requirement::SigningRequirement;
 mod ingest;
 pub(super) use ingest::*;
 #[cfg(test)]
 mod seed_provider;
 use crate::WalletResult;
 use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey;
-use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::document::DocumentV0Getters;
 use dpp::identity::accessors::IdentityGettersV0;
@@ -47,7 +45,6 @@ use crate::broadcast_outcome::{
 };
 use dash_sdk::drive::query::{WhereClause, WhereOperator};
 use dash_sdk::platform::dashpay::{PrivateContactRequest, SignedContactRequest};
-use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dash_sdk::platform::private_document_entries::PrivateDocumentEntries;
 use dash_sdk::platform::private_document_scan::PrivateDocumentScan;
 #[cfg(test)]
@@ -693,24 +690,18 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .await
             .map_err(|e| PlatformWalletError::Sdk(e).before_dispatch())?;
         let attempts = SigningAttempts::new(signer);
+        let requirement =
+            contact_request_signing_requirement(prepared.contact_request_document_type());
         let select_signing_key = || async {
             let identity = self.sender_identity_now(sender_identity_id).await?;
-            contact_request_signing_key(
-                &identity,
-                &attempts,
-                prepared.contact_request_document_type(),
-                &self.core.sdk.stopped_key_types(),
-            )?
-            .cloned()
-            .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
-                identity_id: *sender_identity_id,
-                purposes: vec![Purpose::AUTHENTICATION],
-                security_levels: prepared
-                    .signing_security_level_requirement()
-                    .document_signing_levels(),
-                key_types: WALLET_SIGNING_KEY_TYPES.to_vec(),
-                transition: "a contactRequest document transition".to_string(),
-            })
+            requirement
+                .select_or_refuse(
+                    &identity,
+                    &attempts,
+                    "a contactRequest document transition",
+                    &self.core.sdk.stopped_key_types(),
+                )
+                .cloned()
         };
         let first_signing_key = select_signing_key().await?;
 
@@ -1497,21 +1488,10 @@ fn select_recipient_key_index(recipient_identity: &Identity) -> WalletResult<u32
     })
 }
 
-fn contact_request_signing_key<'a>(
-    identity: &'a Identity,
-    signer: &impl Signer<IdentityPublicKey>,
+fn contact_request_signing_requirement(
     contact_request: DocumentTypeRef<'_>,
-    stopped: &StoppedKeyTypes,
-) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
-    document_signing_key(
-        identity,
-        signer,
-        contact_request.security_level_requirement(),
-        SigningScope::DocumentCreate {
-            document_type: contact_request,
-        },
-        stopped,
-    )
+) -> SigningRequirement<'_> {
+    SigningRequirement::document_create(contact_request)
 }
 
 pub(crate) fn select_own_encryption_key(identity: &Identity) -> WalletResult<&IdentityPublicKey> {
@@ -4136,6 +4116,7 @@ mod contact_request_key_tests {
     use super::super::key_selection::tests::{bound_key, identity, key};
     use super::super::signing_key::tests::KeyFilter;
     use super::*;
+    use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
     use dpp::data_contract::accessors::v0::DataContractV0Getters;
     use dpp::data_contracts::SystemDataContract;
     use dpp::identity::identity_public_key::contract_bounds::ContractBounds;
@@ -4162,14 +4143,10 @@ mod contact_request_key_tests {
         .unwrap();
         let contact_request = contract.document_type_for_name("contactRequest").unwrap();
         let pick = |identity: &Identity| {
-            contact_request_signing_key(
-                identity,
-                &KeyFilter(|_| true),
-                contact_request,
-                &StoppedKeyTypes::none(),
-            )
-            .unwrap()
-            .map(|key| key.id())
+            contact_request_signing_requirement(contact_request)
+                .select(identity, &KeyFilter(|_| true), &StoppedKeyTypes::none())
+                .unwrap()
+                .map(|key| key.id())
         };
         assert_eq!(
             pick(&identity(vec![

@@ -1308,7 +1308,7 @@ async fn trade_writes_skip_a_key_bound_to_another_contract() {
         .select_document_signing_key(
             &owner_id,
             &domain,
-            SigningScope::DocumentType {
+            DocumentSigningScope::Type {
                 contract_id: contract.id(),
                 document_type_name: DPNS_DOCUMENT_TYPE,
             },

@@ -488,7 +488,8 @@ fn should_sign_an_update_with_the_enabled_post_quantum_master_key() {
     let any_key = KeyFilter(|_: &IdentityPublicKey| true);
 
     let identity = identity_of(vec![disabled_ecdsa, master(5, KeyType::ML_DSA_65)]);
-    let chosen = master_signing_key(&identity, &any_key, &StoppedKeyTypes::none())
+    let chosen = SigningRequirement::identity_update()
+        .select(&identity, &any_key, &StoppedKeyTypes::none())
         .unwrap()
         .map(|key| key.id());
     assert_eq!(chosen, Some(5));
@@ -497,7 +498,8 @@ fn should_sign_an_update_with_the_enabled_post_quantum_master_key() {
         master(0, KeyType::ECDSA_SECP256K1),
         master(5, KeyType::SLH_DSA_SHA2_128S),
     ]);
-    let chosen = master_signing_key(&identity, &any_key, &StoppedKeyTypes::none())
+    let chosen = SigningRequirement::identity_update()
+        .select(&identity, &any_key, &StoppedKeyTypes::none())
         .unwrap()
         .map(|key| key.id());
     assert_eq!(chosen, Some(0));
@@ -507,7 +509,9 @@ fn should_sign_an_update_with_the_enabled_post_quantum_master_key() {
         asked.fetch_add(1, Ordering::Relaxed);
         false
     });
-    let error = master_signing_key(&identity, &no_key, &StoppedKeyTypes::none()).unwrap_err();
+    let error = SigningRequirement::identity_update()
+        .select(&identity, &no_key, &StoppedKeyTypes::none())
+        .unwrap_err();
     assert_eq!(asked.load(Ordering::Relaxed), 2);
     assert!(
         error

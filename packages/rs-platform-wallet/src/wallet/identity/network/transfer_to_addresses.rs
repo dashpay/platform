@@ -16,7 +16,8 @@ use dpp::fee::Credits;
 
 use crate::error::PlatformWalletError;
 
-use super::signing_key::{wallet_credit_signing_key, SigningAttempts};
+use super::signing_key::SigningAttempts;
+use super::signing_requirement::SigningRequirement;
 use super::*;
 
 impl IdentityWallet {
@@ -41,13 +42,14 @@ impl IdentityWallet {
             .sign_with_a_usable_key(
                 || {
                     ready(
-                        wallet_credit_signing_key(
-                            identity,
-                            signer,
-                            "a credit transfer to addresses",
-                            stopped,
-                        )
-                        .cloned(),
+                        SigningRequirement::credit_transfer()
+                            .select_or_refuse(
+                                identity,
+                                signer,
+                                "a credit transfer to addresses",
+                                stopped,
+                            )
+                            .cloned(),
                     )
                 },
                 |signing_key| async move {

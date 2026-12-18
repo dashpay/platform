@@ -12,7 +12,7 @@ use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::document::{Document, DocumentV0Getters};
 use dpp::identity::signer::Signer;
-use dpp::identity::{IdentityPublicKey, Purpose, SecurityLevel};
+use dpp::identity::IdentityPublicKey;
 use dpp::platform_value::BinaryData;
 use dpp::prelude::DataContract;
 use dpp::prelude::Identifier;
@@ -23,7 +23,7 @@ use crate::error::{promote_identity_insufficient_balance_or, PlatformWalletError
 
 use super::super::gated_signer::GatedSigner;
 use super::super::signing_key::SigningAttempts;
-use super::super::{usable_signing_key, SigningScope, WALLET_SIGNING_KEY_TYPES};
+use super::super::{DocumentSigningScope, SigningRequirement};
 use super::{now_ms, DpnsDomainState, IdentityWallet, DPNS_DOCUMENT_TYPE};
 
 const DPNS_TOMBSTONE_DOCUMENT_TYPE: &str = "tombstone";
@@ -235,13 +235,14 @@ fn earlier_give_up_unconfirmed(name: &str) -> PlatformWalletError {
     )))
 }
 
-/// The security levels the one key signing a give-up acting on `document_type_names` of
-/// `contract` may have: those of the strongest requirement among the types, as Platform takes
-/// for the batch.
-pub(super) fn give_up_signing_levels(
+/// What the one key signing a give-up in `scope`, acting on `document_type_names` of
+/// `contract`, must be: a key at the levels of the strongest requirement among the types, as
+/// Platform takes for the batch ([`SigningRequirement::document_types`]).
+pub(super) fn give_up_signing_requirement<'a>(
     contract: &DataContract,
     document_type_names: &[&str],
-) -> Result<Vec<SecurityLevel>, PlatformWalletError> {
+    scope: DocumentSigningScope<'a>,
+) -> Result<SigningRequirement<'a>, PlatformWalletError> {
     let requirements = document_type_names
         .iter()
         .map(|document_type_name| {
@@ -255,7 +256,7 @@ pub(super) fn give_up_signing_levels(
                 })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(SecurityLevel::strongest(requirements).document_signing_levels())
+    Ok(SigningRequirement::document_types(requirements, scope))
 }
 
 impl IdentityWallet {
@@ -363,10 +364,10 @@ impl IdentityWallet {
             .fetch_current_dpns_contract()
             .await
             .map_err(|error| give_up_error(error, name))?;
-        let (document_types, scope): (Vec<&str>, SigningScope<'_>) = match method {
+        let (document_types, scope): (Vec<&str>, DocumentSigningScope<'_>) = match method {
             DpnsNameGiveUpMethod::Delete => (
                 vec![DPNS_DOCUMENT_TYPE],
-                SigningScope::DocumentType {
+                DocumentSigningScope::Type {
                     contract_id: current_contract.id(),
                     document_type_name: DPNS_DOCUMENT_TYPE,
                 },
@@ -384,7 +385,7 @@ impl IdentityWallet {
                     std::iter::once(DPNS_TOMBSTONE_DOCUMENT_TYPE)
                         .chain(tombstone_type.consumable_document_type_names())
                         .collect(),
-                    SigningScope::DocumentCreate {
+                    DocumentSigningScope::Create {
                         document_type: tombstone_type,
                     },
                 )
@@ -622,10 +623,10 @@ impl IdentityWallet {
         identity_id: &Identifier,
         contract: &DataContract,
         document_type_names: &[&str],
-        scope: SigningScope<'_>,
+        scope: DocumentSigningScope<'_>,
         signer: &impl Signer<IdentityPublicKey>,
     ) -> WalletResult<IdentityPublicKey> {
-        let security_levels = give_up_signing_levels(contract, document_type_names)?;
+        let requirement = give_up_signing_requirement(contract, document_type_names, scope)?;
         let identity = {
             let wm = self.core.wallet_manager.read().await;
             self.current_wallet_info(&wm)?
@@ -634,22 +635,13 @@ impl IdentityWallet {
                 .map(|managed| managed.identity.clone())
                 .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?
         };
-        usable_signing_key(
-            &identity,
-            signer,
-            Purpose::AUTHENTICATION,
-            &security_levels,
-            &WALLET_SIGNING_KEY_TYPES,
-            scope,
-            &self.core.sdk.stopped_key_types(),
-        )?
-        .cloned()
-        .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
-            identity_id: *identity_id,
-            purposes: vec![Purpose::AUTHENTICATION],
-            security_levels,
-            key_types: WALLET_SIGNING_KEY_TYPES.to_vec(),
-            transition: format!("a DPNS {} transition", document_type_names.join(" + ")),
-        })
+        requirement
+            .select_or_refuse(
+                &identity,
+                signer,
+                &format!("a DPNS {} transition", document_type_names.join(" + ")),
+                &self.core.sdk.stopped_key_types(),
+            )
+            .cloned()
     }
 }
