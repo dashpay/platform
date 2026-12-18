@@ -35,7 +35,10 @@ fn already_registered(wallet_id: WalletId) -> PlatformWalletError {
 
 #[cfg(test)]
 pub(crate) type RemoveWalletMidpointHook = Box<
-    dyn Fn(&WalletId) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+    dyn Fn(
+            &WalletId,
+            &Arc<WalletGeneration>,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
         + Send
         + Sync,
 >;
@@ -523,6 +526,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             broadcaster,
             Arc::clone(&self.sync_fault),
             Arc::clone(&self.durable_cursors),
+            #[cfg(feature = "shielded")]
+            Arc::clone(&self.shielded_coordinator),
         );
 
         platform_wallet
@@ -682,12 +687,51 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             }
         };
 
-        // Detach under the same gate as bind. Invalidate the handle even without a coordinator,
-        // or it could later bind after removal.
+        // Detach the wallet's shielded state from the network
+        // coordinator. After the Phase-2b refactor the coordinator
+        // owns the per-`SubwalletId` viewing-key registry and the
+        // per-wallet `WalletPersister`; without this call a deleted
+        // wallet's shielded notes keep getting fetched,
+        // trial-decrypted, and re-persisted through the stale
+        // persister on the next `coordinator.sync()` pass —
+        // resurrecting private shielded history on disk after the
+        // host believed the wallet was gone. Drops the registry +
+        // persister entries and the per-subwallet store state.
+        //
+        // The handle is marked detached first: a caller that resolved
+        // this wallet before the removal can still be inside a bind
+        // (the seed-backed path resolves a mnemonic through the host,
+        // so it may take arbitrarily long), and its registration would
+        // otherwise land after the unregister below and resurrect
+        // exactly the state this call exists to drop. The flag is read
+        // inside the coordinator's install transaction, which the
+        // unregister also takes, so the two cannot interleave.
+        // Unconditional: a removal with no coordinator yet has nothing
+        // to unregister, but the handle must still be barred from
+        // binding onto one a later `configure_shielded` installs.
+        //
+        // Inside the shielded admission protocol, in its lock order after
+        // the generation gate: the wallet's `shield_guard`, then a shared
+        // admission, both held to the end of the removal. Every shielded
+        // persist path of the handle checks the detached flag under those
+        // same locks before it writes, so each write either lands before
+        // this returns (and the host's deletion after it removes it) or is
+        // refused. The admission is the removal one, granted while a host
+        // wipe is pending: deleting a wallet is not what a pending wipe
+        // guards against.
+        #[cfg(feature = "shielded")]
+        let _shield_guard = Arc::clone(&removed.shield_guard).lock_owned().await;
+        #[cfg(feature = "shielded")]
+        let coordinator = self.shielded_coordinator().await;
+        #[cfg(feature = "shielded")]
+        let _admission = match coordinator.as_ref() {
+            Some(coordinator) => Some(coordinator.admit_removal().await),
+            None => None,
+        };
         #[cfg(feature = "shielded")]
         removed.mark_shielded_detached();
         #[cfg(feature = "shielded")]
-        if let Some(coordinator) = self.shielded_coordinator().await {
+        if let Some(coordinator) = coordinator.as_ref() {
             coordinator.unregister_wallet(*wallet_id).await;
         }
 
@@ -729,7 +773,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 .lock()
                 .expect("remove-wallet midpoint hook mutex")
                 .as_ref()
-                .map(|hook| hook(wallet_id));
+                .map(|hook| hook(wallet_id, &generation));
             if let Some(rendezvous) = pending {
                 rendezvous.await;
             }

@@ -1476,6 +1476,8 @@ pub(crate) async fn platform_wallet_with_sdk_and_persister(
         Arc::new(SpvBroadcaster::new(spv)),
         Arc::new(AtomicBool::new(false)),
         DurableCursors::default(),
+        #[cfg(feature = "shielded")]
+        Default::default(),
     )
 }
 
@@ -1652,6 +1654,50 @@ pub(crate) mod tracing_capture {
         fn drop(&mut self) {
             ACTIVE_RECORDER.with(|slot| *slot.borrow_mut() = None);
         }
+    }
+}
+
+/// A host that stores nothing and attests
+/// [`PersistenceCapabilities::SHIELDED_STATE_WIPE`], counting the wipes a
+/// shielded Clear asks of it.
+#[cfg(all(test, feature = "shielded"))]
+#[derive(Default)]
+pub(crate) struct WipeCountingPersistence {
+    wipes: AtomicUsize,
+}
+
+#[cfg(all(test, feature = "shielded"))]
+impl WipeCountingPersistence {
+    pub(crate) fn wipe_count(&self) -> usize {
+        self.wipes.load(Ordering::SeqCst)
+    }
+}
+
+#[cfg(all(test, feature = "shielded"))]
+impl PlatformWalletPersistence for WipeCountingPersistence {
+    fn store(
+        &self,
+        _wallet_id: WalletId,
+        _changeset: PlatformWalletChangeSet,
+    ) -> Result<(), PersistenceError> {
+        Ok(())
+    }
+
+    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
+        Ok(())
+    }
+
+    fn load(&self) -> Result<ClientStartState, PersistenceError> {
+        Ok(ClientStartState::default())
+    }
+
+    fn persistence_capabilities(&self) -> PersistenceCapabilities {
+        PersistenceCapabilities::SHIELDED_STATE_WIPE
+    }
+
+    fn wipe_shielded_state(&self, _network: Network) -> Result<(), PersistenceError> {
+        self.wipes.fetch_add(1, Ordering::SeqCst);
+        Ok(())
     }
 }
 

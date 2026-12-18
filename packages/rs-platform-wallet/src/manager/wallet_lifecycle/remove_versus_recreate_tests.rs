@@ -60,10 +60,14 @@ async fn removal_leaves_a_generation_registered_during_it_intact() {
         let manager_for_hook = Arc::clone(&manager);
         let recreated_slot = Arc::clone(&recreated);
         // One-shot: the re-registration must not recurse into a later
-        // removal, and no other test in this binary may see the hook.
+        // removal. Only the removal of this test's own generation fires
+        // it: every fixture shares the wallet id, and another test's
+        // removal running meanwhile passes through.
         let fired = AtomicBool::new(false);
-        *REMOVE_WALLET_MIDPOINT_HOOK.lock().unwrap() = Some(Box::new(move |id| {
-            let already_fired = fired.swap(true, Ordering::SeqCst);
+        let target = Arc::clone(original.generation());
+        *REMOVE_WALLET_MIDPOINT_HOOK.lock().unwrap() = Some(Box::new(move |id, generation| {
+            let already_fired =
+                !Arc::ptr_eq(generation, &target) || fired.swap(true, Ordering::SeqCst);
             let manager = Arc::clone(&manager_for_hook);
             let recreated_slot = Arc::clone(&recreated_slot);
             let id = *id;

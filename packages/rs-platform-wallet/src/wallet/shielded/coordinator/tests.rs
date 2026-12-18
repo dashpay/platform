@@ -1,10 +1,11 @@
 use super::*;
-use crate::test_support::prelude::*;
+use crate::test_support::{prelude::*, RecordingPersister, WipeCountingPersistence};
 
 use crate::wallet::shielded::{
     activity::{
         compute_activity_id, ShieldedActivityEntry, ShieldedActivityKind, ShieldedDirection,
     },
+    keys::OrchardKeySet,
     note_selection::compute_token_purchase_from_pool_fee,
     operations::{
         record_pending_private_document_create, record_pending_token_purchase,
@@ -12,7 +13,7 @@ use crate::wallet::shielded::{
     },
     prover::CachedOrchardProver,
     store::{InMemoryShieldedStore, PendingRedrive, PrivateContactPayment, ShieldedNote},
-    sync::sync_notes_from_stream,
+    sync::{sync_notes_from_stream, ShieldedSyncSummary, SyncNotesResult},
 };
 use dash_sdk::platform::shielded::{
     notes_sync::types::{DecryptedNote, ShieldedChunkBatch},
@@ -1138,12 +1139,30 @@ fn temp_dir(tag: &str) -> PathBuf {
 }
 
 async fn coordinator_with_one_wallet(dir: &std::path::Path) -> NetworkShieldedCoordinator {
-    coordinator_with_one_wallet_on(dir, dash_sdk::Sdk::new_mock()).await
+    coordinator_with_one_wallet_persisting_to(dir, Arc::new(NoPlatformPersistence)).await
+}
+
+/// [`coordinator_with_one_wallet`], with the wallet's changesets going to
+/// `persistence`.
+async fn coordinator_with_one_wallet_persisting_to(
+    dir: &std::path::Path,
+    persistence: Arc<dyn PlatformWalletPersistence>,
+) -> NetworkShieldedCoordinator {
+    coordinator_with_one_wallet_built(dir, dash_sdk::Sdk::new_mock(), persistence).await
 }
 
 async fn coordinator_with_one_wallet_on(
     dir: &std::path::Path,
     sdk: dash_sdk::Sdk,
+) -> NetworkShieldedCoordinator {
+    coordinator_with_one_wallet_built(dir, sdk, Arc::new(NoPlatformPersistence)).await
+}
+
+/// The fixture behind [`coordinator_with_one_wallet`] and its variants.
+async fn coordinator_with_one_wallet_built(
+    dir: &std::path::Path,
+    sdk: dash_sdk::Sdk,
+    persistence: Arc<dyn PlatformWalletPersistence>,
 ) -> NetworkShieldedCoordinator {
     std::fs::create_dir_all(dir).unwrap();
     let db_path = dir.join("tree.sqlite");
@@ -1155,7 +1174,7 @@ async fn coordinator_with_one_wallet_on(
     let views = fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys();
     let mut account_views = BTreeMap::new();
     account_views.insert(0u32, views);
-    let persister = WalletPersister::new(wallet_id, Arc::new(NoPlatformPersistence));
+    let persister = WalletPersister::new(wallet_id, persistence);
     coordinator
         .register_wallet(wallet_id, account_views, persister)
         .await
@@ -1710,6 +1729,102 @@ async fn should_keep_the_credit_height_from_a_pass_with_no_token_pool_scanned() 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A wallet purge whose token note delete fails keeps the wallet's
+/// damaged-row guard, so the sweep keeps the reservation left behind; the
+/// same reservation is released once nothing guards it.
+#[tokio::test]
+async fn should_keep_a_reservation_a_failed_wallet_purge_left_guarded() {
+    use super::super::store::ShieldedStore;
+    use super::super::token_pool::{insert_note_for_test, insert_watch, TokenPoolNote};
+
+    let dir = temp_dir("token_sweep_failed_purge");
+    let coordinator = coordinator_with_one_wallet(&dir).await;
+    let id = SubwalletId::new([0x11; 32], 0);
+    let subwallets: Vec<(SubwalletId, AccountViewingKeys)> = coordinator
+        .accounts
+        .read()
+        .await
+        .iter()
+        .map(|(id, views)| (*id, views.clone()))
+        .collect();
+    let token = ShieldedTokenPoolWatch {
+        token_id: Identifier::from([0x77; 32]),
+        data_contract_id: Identifier::from([0x66; 32]),
+        token_contract_position: 0,
+    };
+    coordinator
+        .store()
+        .read()
+        .await
+        .with_token_pool_conn(|conn| {
+            insert_watch(conn, id.wallet_id, &token)?;
+            conn.execute(
+                "INSERT INTO shielded_token_pool_scans \
+                 (token_id, pool_note_count, scanned_height, scanned_protocol_version) \
+                 VALUES (?1, 1, 101, 15)",
+                rusqlite::params![token.token_id.as_slice()],
+            )
+            .expect("scan row");
+            insert_note_for_test(
+                conn,
+                &TokenPoolNote {
+                    id,
+                    token_id: token.token_id,
+                    position: 0,
+                    cmx: [1; 32],
+                    nullifier: [2; 32],
+                    value: 5,
+                    note_data: vec![0; 115],
+                    block_height: 1,
+                    is_spent: false,
+                    reserved_by: Some([0xD5; 32]),
+                },
+            )?;
+            conn.execute_batch(
+                "CREATE TRIGGER keep_token_notes BEFORE DELETE ON shielded_token_pool_notes \
+                 BEGIN SELECT RAISE(ABORT, 'token notes kept'); END;",
+            )
+            .expect("trigger");
+            Ok(())
+        })
+        .unwrap();
+    {
+        let mut store = coordinator.store().write().await;
+        store.set_unloaded_note_spends_for_test(id.wallet_id, true);
+        assert!(store.purge_wallet(id.wallet_id).is_err());
+        assert!(store.has_unloaded_note_spends(id.wallet_id));
+        store
+            .with_token_pool_conn(|conn| {
+                conn.execute_batch("DROP TRIGGER keep_token_notes;")
+                    .expect("drop trigger");
+                Ok(())
+            })
+            .unwrap();
+    }
+    let reserved = || async {
+        coordinator
+            .token_pool_balances(id.wallet_id)
+            .await
+            .expect("balances")[0]
+            .reserved_balance
+    };
+    let scanned = BTreeSet::from([token.token_id]);
+    let sweep =
+        || coordinator.release_orphaned_token_reservations(&subwallets, &scanned, Some(100));
+
+    sweep().await;
+    assert_eq!(reserved().await, 5, "the guard keeps the reservation");
+
+    coordinator
+        .store()
+        .write()
+        .await
+        .set_unloaded_note_spends_for_test(id.wallet_id, false);
+    sweep().await;
+    assert_eq!(reserved().await, 0, "unguarded, the same reservation goes");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test]
 async fn should_refuse_to_watch_a_token_without_a_readable_shielded_pool() {
     use dpp::data_contract::associated_token::token_configuration::v0::TokenConfigurationV0;
@@ -1857,8 +1972,14 @@ async fn clear_success_empties_tree_and_registries() {
     assert!(!coordinator.accounts.read().await.is_empty());
     assert!(!coordinator.persisters.read().await.is_empty());
 
-    coordinator.clear().await.unwrap();
+    let host = WipeCountingPersistence::default();
+    coordinator.clear(&host).await.unwrap();
 
+    assert_eq!(
+        host.wipe_count(),
+        1,
+        "a successful clear wipes the host once"
+    );
     assert_eq!(coordinator.store().read().await.tree_size().unwrap(), 0);
     assert!(coordinator.accounts.read().await.is_empty());
     assert!(coordinator.persisters.read().await.is_empty());
@@ -1870,6 +1991,7 @@ async fn clear_success_empties_tree_and_registries() {
 async fn should_refuse_a_clear_at_once_and_change_nothing_while_an_operation_is_admitted() {
     let dir = temp_dir("clear_refused");
     let coordinator = coordinator_with_one_wallet(&dir).await;
+    let host = WipeCountingPersistence::default();
     let id = SubwalletId::new([0x11; 32], 0);
     {
         let mut store = coordinator.store().write().await;
@@ -1878,25 +2000,28 @@ async fn should_refuse_a_clear_at_once_and_change_nothing_while_an_operation_is_
             .save_note(id, &test_note([0xF0; 32], 3, false))
             .unwrap();
     }
-    let generation = coordinator.clear_generation();
+    let epoch = coordinator.clear_epoch().await;
 
-    let operation = coordinator.operation_guard().await;
-    let refused = futures::poll!(std::pin::pin!(coordinator.clear()));
+    let operation = coordinator.admit_operation().await.expect("admitted");
+    let refused = futures::poll!(std::pin::pin!(coordinator.clear(&host)));
     assert_matches!(
         refused,
         std::task::Poll::Ready(Err(PlatformWalletError::ShieldedOperationInProgress))
     );
+    assert_eq!(host.wipe_count(), 0, "the host is not asked to wipe");
     {
         let store = coordinator.store().read().await;
         assert_eq!(store.tree_size().unwrap(), 1);
         assert_eq!(store.get_all_notes(id).unwrap().len(), 1);
+        assert!(!store.host_wipe_pending(), "no host wipe is left pending");
     }
     assert_eq!(coordinator.registered_subwallets().await, vec![id]);
     assert!(!coordinator.persisters.read().await.is_empty());
-    assert_eq!(coordinator.clear_generation(), generation);
-
     drop(operation);
-    coordinator.clear().await.unwrap();
+    assert_eq!(coordinator.clear_epoch().await, epoch);
+
+    coordinator.clear(&host).await.unwrap();
+    assert_eq!(host.wipe_count(), 1);
     assert_eq!(coordinator.store().read().await.tree_size().unwrap(), 0);
     assert!(coordinator.registered_subwallets().await.is_empty());
 
@@ -1909,15 +2034,36 @@ async fn should_make_an_operation_wait_for_an_admitted_clear() {
     let coordinator = coordinator_with_one_wallet(&dir).await;
 
     let admission = coordinator.try_admit_clear().unwrap();
-    let mut operation = std::pin::pin!(coordinator.operation_guard());
+    let mut operation = std::pin::pin!(coordinator.admit_operation());
     assert!(futures::poll!(operation.as_mut()).is_pending());
     assert!(matches!(
         coordinator.try_admit_clear(),
         Err(PlatformWalletError::ShieldedOperationInProgress)
     ));
 
-    admission.clear().await.unwrap();
-    let _operation = operation.await;
+    admission
+        .clear(&WipeCountingPersistence::default())
+        .await
+        .unwrap();
+    operation.await.unwrap();
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn should_admit_a_clear_while_only_a_plain_admission_is_held() {
+    let dir = temp_dir("clear_behind_plain_admission");
+    let coordinator = coordinator_with_one_wallet(&dir).await;
+    let host = WipeCountingPersistence::default();
+
+    let pass = coordinator.admit().await.unwrap();
+    let mut clear = std::pin::pin!(coordinator.clear(&host));
+    assert!(futures::poll!(clear.as_mut()).is_pending());
+    assert_eq!(host.wipe_count(), 0);
+
+    drop(pass);
+    clear.await.unwrap();
+    assert_eq!(host.wipe_count(), 1);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1941,7 +2087,10 @@ async fn clear_resets_the_persisted_on_disk_store_not_just_memory() {
         assert_eq!(store.last_synced_note_index(id).unwrap(), 8);
     }
 
-    coordinator.clear().await.unwrap();
+    coordinator
+        .clear(&WipeCountingPersistence::default())
+        .await
+        .unwrap();
 
     let reopened = FileBackedShieldedStore::open_file_view(&db_path, 100).unwrap();
     assert_eq!(reopened.tree_size().unwrap(), 0);
@@ -1966,13 +2115,20 @@ async fn clear_failure_preserves_registries() {
         .unwrap();
     assert!(!coordinator.accounts.read().await.is_empty());
     assert!(!coordinator.persisters.read().await.is_empty());
+    assert!(coordinator.is_wallet_registered(guard_id.wallet_id).await);
 
     std::fs::remove_dir_all(&dir).unwrap();
 
-    let result = coordinator.clear().await;
+    let host = WipeCountingPersistence::default();
+    let result = coordinator.clear(&host).await;
     assert!(result.is_err());
+    assert_eq!(host.wipe_count(), 0);
     assert!(!coordinator.accounts.read().await.is_empty());
     assert!(!coordinator.persisters.read().await.is_empty());
+    assert!(
+        !coordinator.is_wallet_registered(guard_id.wallet_id).await,
+        "the wallet is scanned on, and pays again only once it is bound again"
+    );
     assert_eq!(
         coordinator
             .store()
@@ -1998,20 +2154,20 @@ async fn clear_failure_still_invalidates_hydration_and_snapshots() {
         .await
         .set_last_synced_note_index(SubwalletId::new(wallet_id, 0), 0)
         .unwrap();
-    let generation_before = coordinator.clear_generation();
+    let epoch_before = coordinator.clear_epoch().await;
 
     // Break the tree reset's reopen. The subwallet purge must not run
     // after this failure.
     std::fs::remove_dir_all(&dir).unwrap();
 
-    let result = coordinator.clear().await;
+    let result = coordinator.clear(&WipeCountingPersistence::default()).await;
     assert!(result.is_err());
-    assert_eq!(
-        coordinator.local_balance_snapshot(wallet_id).await.unwrap(),
-        ShieldedLocalBalanceState::RestoreIncomplete
+    assert_matches!(
+        coordinator.local_balance_snapshot(wallet_id).await,
+        Err(PlatformWalletError::ShieldedClearIncomplete)
     );
     assert!(!coordinator.is_hydrated(wallet_id).await);
-    assert_ne!(coordinator.clear_generation(), generation_before);
+    assert_ne!(coordinator.clear_epoch().await, epoch_before);
 }
 
 #[tokio::test]
@@ -2044,6 +2200,234 @@ fn test_note(
         value: 1_000,
         note_data: vec![0u8; 115],
     }
+}
+
+/// A sync pass's scan results for one wallet, with a saved recovery
+/// record beside them: the notes and watermark the pass saved, the
+/// changeset it would hand off, and the record.
+async fn scanned_by_a_pass(
+    coordinator: &NetworkShieldedCoordinator,
+    id: SubwalletId,
+) -> ShieldedChangeSet {
+    let note = test_note([0x31; 32], 4, false);
+    let mut store = coordinator.store().write().await;
+    store
+        .arm_redrive(
+            id,
+            PendingRedrive {
+                activity_id: [0x32; 32],
+                anchor: [0x33; 32],
+                nullifiers: vec![[0x34; 32]],
+                st_bytes: vec![0xAB; 96],
+                attempts: 0,
+                identity_nonce_finalized: false,
+                identity_user_abandoned: false,
+                anchor_height: None,
+                spend_context: None,
+            },
+        )
+        .unwrap();
+    store.save_note(id, &note).unwrap();
+    store.set_last_synced_note_index(id, 5).unwrap();
+    let mut changeset = ShieldedChangeSet::default();
+    changeset.record_note(id, note);
+    changeset.record_synced_index(id, 5);
+    changeset
+}
+
+/// A pass whose wallet was released before its handoff drops what it
+/// scanned for that wallet and keeps its saved recovery record, so a
+/// later bind hydrates from the host and rescans the notes the host
+/// never received instead of resuming past them.
+#[tokio::test]
+async fn should_drop_the_scan_results_of_a_wallet_released_before_the_handoff() {
+    let dir = temp_dir("handoff_released");
+    let coordinator = coordinator_with_one_wallet(&dir).await;
+    let id = SubwalletId::new([0x11; 32], 0);
+    let changeset = scanned_by_a_pass(&coordinator, id).await;
+
+    coordinator.release_wallet(id.wallet_id).await;
+    let watch = coordinator.store_epoch.watch();
+    let discarded = coordinator.queue_pass_changeset(&watch, changeset).await;
+
+    assert_eq!(discarded, BTreeSet::from([id.wallet_id]));
+    let store = coordinator.store().read().await;
+    assert_eq!(store.last_synced_note_index(id).unwrap(), 0);
+    assert!(store.get_all_notes(id).unwrap().is_empty());
+    assert_eq!(store.pending_redrives(id).unwrap().len(), 1);
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A pass whose wallet was removed before its handoff hands the host
+/// nothing of what the removal purged, and reports the wallet as one
+/// whose results it discarded.
+#[tokio::test]
+async fn should_discard_the_scan_results_of_a_wallet_removed_before_the_handoff() {
+    let dir = temp_dir("handoff_removed");
+    let coordinator = coordinator_with_one_wallet(&dir).await;
+    let id = SubwalletId::new([0x11; 32], 0);
+    let watch = coordinator.store_epoch.watch();
+    let changeset = scanned_by_a_pass(&coordinator, id).await;
+
+    coordinator.unregister_wallet(id.wallet_id).await;
+    let discarded = coordinator.queue_pass_changeset(&watch, changeset).await;
+
+    assert_eq!(discarded, BTreeSet::from([id.wallet_id]));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A pass whose wallet dropped an account in a re-bind before the handoff
+/// hands the replacement persister only the accounts that kept their
+/// state, and reports the wallet as one it did not hand the whole pass
+/// for: the counts and amounts it computed include the dropped account.
+#[tokio::test]
+async fn should_discard_a_wallet_that_dropped_an_account_before_the_handoff() {
+    let dir = temp_dir("handoff_dropped_account");
+    let coordinator = coordinator_with_one_wallet(&dir).await;
+    let wallet_id: WalletId = [0x11; 32];
+    let account = |index| SubwalletId::new(wallet_id, index);
+    let register = |accounts: &'static [u32], host: Arc<RoundRecordingPersistence>| {
+        let account_views: BTreeMap<u32, AccountViewingKeys> = accounts
+            .iter()
+            .map(|account| {
+                let views =
+                    OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, *account)
+                        .expect("derive viewing keys")
+                        .viewing_keys();
+                (*account, views)
+            })
+            .collect();
+        coordinator.register_wallet(
+            wallet_id,
+            account_views,
+            WalletPersister::new(wallet_id, host),
+        )
+    };
+    register(&[0, 1], Arc::new(RoundRecordingPersistence::default()))
+        .await
+        .unwrap();
+    let watch = coordinator.store_epoch.watch();
+    let received = test_note([0xB7; 32], 3, false);
+    let mut pass = ShieldedChangeSet::default();
+    {
+        let mut store = coordinator.store().write().await;
+        store.save_note(account(1), &received).unwrap();
+        for index in [0, 1] {
+            store
+                .set_last_synced_note_index(account(index), 4096)
+                .unwrap();
+            pass.record_synced_index(account(index), 4096);
+        }
+        pass.record_note(account(1), received);
+    }
+
+    let replacement = Arc::new(RoundRecordingPersistence::default());
+    register(&[0], Arc::clone(&replacement)).await.unwrap();
+    let discarded = coordinator.queue_pass_changeset(&watch, pass).await;
+
+    assert_eq!(discarded, BTreeSet::from([wallet_id]));
+    let rounds = replacement.0.lock().unwrap();
+    let [round] = rounds.as_slice() else {
+        panic!(
+            "the replacement host receives one round, got {}",
+            rounds.len()
+        );
+    };
+    assert_eq!(round.synced_indices.get(&account(0)), Some(&4096));
+    assert!(!round.synced_indices.contains_key(&account(1)));
+    assert!(round.notes_saved.is_empty());
+    drop(rounds);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A note the dropped scan results proved spent is not offered again when
+/// a later bind restores the host's copy of it, still unspent because the
+/// host never received that spend: it stays out of selection until a
+/// scan marks it spent again.
+#[tokio::test]
+async fn should_withhold_a_note_the_dropped_scan_proved_spent_until_it_is_marked_spent_again() {
+    let dir = temp_dir("handoff_spent");
+    let coordinator = coordinator_with_one_wallet(&dir).await;
+    let id = SubwalletId::new([0x11; 32], 0);
+    let note = test_note([0x41; 32], 7, false);
+    let mut store = coordinator.store().write().await;
+    store.save_note(id, &note).unwrap();
+    assert!(store.mark_spent(id, &note.nullifier).unwrap());
+
+    store.forget_wallet_scan(id.wallet_id);
+    // The rebind's restore: the host's copy, unspent.
+    store.save_note(id, &note).unwrap();
+
+    assert!(store.get_unspent_notes(id).unwrap().is_empty());
+    assert!(
+        store.mark_spent(id, &note.nullifier).unwrap(),
+        "the next scan marks the restored copy spent, for the host this time"
+    );
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A wallet still registered at the handoff has the pass's notes and
+/// watermark handed to its host in one changeset, and keeps its scan
+/// results.
+#[tokio::test]
+async fn should_hand_the_scan_results_of_a_registered_wallet_to_its_host() {
+    let dir = temp_dir("handoff_registered");
+    let host = Arc::new(RecordingPersister::new());
+    let coordinator = coordinator_with_one_wallet_persisting_to(
+        &dir,
+        Arc::clone(&host) as Arc<dyn PlatformWalletPersistence>,
+    )
+    .await;
+    let id = SubwalletId::new([0x11; 32], 0);
+    let changeset = scanned_by_a_pass(&coordinator, id).await;
+
+    let watch = coordinator.store_epoch.watch();
+    let discarded = coordinator.queue_pass_changeset(&watch, changeset).await;
+
+    assert!(discarded.is_empty());
+    {
+        let stored = host.stored();
+        let [(wallet_id, handed)] = stored.as_slice() else {
+            panic!("the host receives one changeset, got {}", stored.len());
+        };
+        assert_eq!(*wallet_id, id.wallet_id);
+        let shielded = handed.shielded.as_ref().expect("a shielded changeset");
+        let notes = shielded.notes_saved.get(&id).expect("the scanned note");
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].nullifier, [0x31; 32]);
+        assert_eq!(shielded.synced_indices.get(&id), Some(&5));
+    }
+    let store = coordinator.store().read().await;
+    assert_eq!(store.last_synced_note_index(id).unwrap(), 5);
+    assert_eq!(store.get_all_notes(id).unwrap().len(), 1);
+    assert_eq!(store.pending_redrives(id).unwrap().len(), 1);
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A pass reports a wallet whose scan results it discarded as skipped,
+/// and leaves the other wallets' results as they were.
+#[test]
+fn should_report_a_wallet_whose_scan_results_were_discarded_as_skipped() {
+    let synced = || {
+        WalletShieldedOutcome::Ok(ShieldedSyncSummary {
+            notes_result: SyncNotesResult::default(),
+            newly_spent_per_account: BTreeMap::new(),
+            balances: BTreeMap::from([(0, 1_000)]),
+            is_cooldown_skip: false,
+        })
+    };
+    let (released, kept): (WalletId, WalletId) = ([0x11; 32], [0x22; 32]);
+    let mut summary = ShieldedSyncPassSummary::default();
+    summary.wallet_results.insert(released, synced());
+    summary.wallet_results.insert(kept, synced());
+
+    skip_discarded_wallets(&mut summary, &BTreeSet::from([released]));
+
+    assert!(summary.wallet_results[&released].is_skipped());
+    assert!(summary.wallet_results[&kept].is_ok());
 }
 
 #[tokio::test]
@@ -2186,7 +2570,10 @@ async fn should_invalidate_in_flight_sync_snapshots_on_conflicting_lifecycle_cha
     assert!(!watch.still_current(&pass));
 
     let watch = coordinator.store_epoch.watch();
-    coordinator.clear().await.unwrap();
+    coordinator
+        .clear(&WipeCountingPersistence::default())
+        .await
+        .unwrap();
     assert!(!watch.still_current(&[]));
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -2195,12 +2582,12 @@ async fn should_invalidate_in_flight_sync_snapshots_on_conflicting_lifecycle_cha
 /// Records the shielded part of every changeset queued to it, running
 /// `on_store` (if set) as each one arrives.
 #[derive(Default)]
-struct RecordingPersistence(
+struct RoundRecordingPersistence(
     std::sync::Mutex<Vec<ShieldedChangeSet>>,
     std::sync::Mutex<Option<Box<dyn FnMut() + Send>>>,
 );
 
-impl PlatformWalletPersistence for RecordingPersistence {
+impl PlatformWalletPersistence for RoundRecordingPersistence {
     fn store(
         &self,
         _wallet_id: WalletId,
@@ -2237,7 +2624,7 @@ async fn should_not_queue_a_completed_pass_to_state_purged_after_its_commit() {
     let rebind = |accounts: &'static [u32]| {
         let coordinator = &coordinator;
         async move {
-            let recorder = Arc::new(RecordingPersistence::default());
+            let recorder = Arc::new(RoundRecordingPersistence::default());
             let account_views: BTreeMap<u32, AccountViewingKeys> =
                 accounts.iter().map(|a| (*a, views(*a))).collect();
             coordinator
@@ -2261,7 +2648,7 @@ async fn should_not_queue_a_completed_pass_to_state_purged_after_its_commit() {
             coordinator.queue_pass_changeset(&epoch, cs).await;
         }
     };
-    let delivered = |recorder: &RecordingPersistence| -> Vec<BTreeMap<SubwalletId, u64>> {
+    let delivered = |recorder: &RoundRecordingPersistence| -> Vec<BTreeMap<SubwalletId, u64>> {
         let rounds = recorder.0.lock().unwrap();
         rounds.iter().map(|cs| cs.synced_indices.clone()).collect()
     };
@@ -2305,7 +2692,10 @@ async fn should_not_queue_a_completed_pass_to_state_purged_after_its_commit() {
     assert!(delivered(&same_keys).is_empty());
 
     let epoch = coordinator.store_epoch.watch();
-    coordinator.clear().await.unwrap();
+    coordinator
+        .clear(&WipeCountingPersistence::default())
+        .await
+        .unwrap();
     let after_clear = rebind(&[0]).await;
     queue_pass(epoch, &[0]).await;
     assert!(delivered(&after_clear).is_empty());
@@ -2322,7 +2712,7 @@ async fn should_queue_a_pass_to_a_dropped_account_kept_for_its_spend() {
     let wallet_id: WalletId = [0x11; 32];
     let views = |account| fixtures::orchard_keys(&[0x42u8; 64], account).viewing_keys();
     let account = |index| SubwalletId::new(wallet_id, index);
-    let register = |accounts: &'static [u32], recorder: Arc<RecordingPersistence>| {
+    let register = |accounts: &'static [u32], recorder: Arc<RoundRecordingPersistence>| {
         let account_views: BTreeMap<u32, AccountViewingKeys> =
             accounts.iter().map(|a| (*a, views(*a))).collect();
         coordinator.register_wallet(
@@ -2331,7 +2721,7 @@ async fn should_queue_a_pass_to_a_dropped_account_kept_for_its_spend() {
             WalletPersister::new(wallet_id, recorder),
         )
     };
-    register(&[0, 1], Arc::new(RecordingPersistence::default()))
+    register(&[0, 1], Arc::new(RoundRecordingPersistence::default()))
         .await
         .unwrap();
 
@@ -2351,7 +2741,7 @@ async fn should_queue_a_pass_to_a_dropped_account_kept_for_its_spend() {
     }
 
     let fan_out = coordinator.fan_out.lock().await;
-    let replacement = Arc::new(RecordingPersistence::default());
+    let replacement = Arc::new(RoundRecordingPersistence::default());
     let rebind = register(&[0], replacement.clone());
     futures::pin_mut!(rebind);
     assert!(futures::poll!(rebind.as_mut()).is_pending());
@@ -2407,7 +2797,7 @@ async fn should_queue_a_pass_to_a_dropped_account_whose_purge_failed() {
     let wallet_id: WalletId = [0x11; 32];
     let views = |account| fixtures::orchard_keys(&[0x42u8; 64], account).viewing_keys();
     let account = |index| SubwalletId::new(wallet_id, index);
-    let register = |accounts: &'static [u32], recorder: Arc<RecordingPersistence>| {
+    let register = |accounts: &'static [u32], recorder: Arc<RoundRecordingPersistence>| {
         let account_views: BTreeMap<u32, AccountViewingKeys> =
             accounts.iter().map(|a| (*a, views(*a))).collect();
         coordinator.register_wallet(
@@ -2416,7 +2806,7 @@ async fn should_queue_a_pass_to_a_dropped_account_whose_purge_failed() {
             WalletPersister::new(wallet_id, recorder),
         )
     };
-    register(&[0, 1], Arc::new(RecordingPersistence::default()))
+    register(&[0, 1], Arc::new(RoundRecordingPersistence::default()))
         .await
         .unwrap();
 
@@ -2438,7 +2828,7 @@ async fn should_queue_a_pass_to_a_dropped_account_whose_purge_failed() {
     let conn = rusqlite::Connection::open(dir.join("tree.sqlite")).unwrap();
     conn.execute_batch("ALTER TABLE shielded_pending_spends RENAME TO unavailable_pending_spends;")
         .unwrap();
-    let replacement = Arc::new(RecordingPersistence::default());
+    let replacement = Arc::new(RoundRecordingPersistence::default());
     let rebound = register(&[0], replacement.clone()).await;
     conn.execute_batch("ALTER TABLE unavailable_pending_spends RENAME TO shielded_pending_spends;")
         .unwrap();
@@ -2481,7 +2871,7 @@ async fn should_not_queue_old_key_state_to_a_rekeyed_account_whose_purge_failed(
     let wallet_id: WalletId = [0x11; 32];
     let views = |seed: u8, account| fixtures::orchard_keys(&[seed; 64], account).viewing_keys();
     let account = |index| SubwalletId::new(wallet_id, index);
-    let register = |seed_of_account_1: u8, recorder: Arc<RecordingPersistence>| {
+    let register = |seed_of_account_1: u8, recorder: Arc<RoundRecordingPersistence>| {
         let account_views: BTreeMap<u32, AccountViewingKeys> =
             [(0, views(0x42, 0)), (1, views(seed_of_account_1, 1))]
                 .into_iter()
@@ -2492,7 +2882,7 @@ async fn should_not_queue_old_key_state_to_a_rekeyed_account_whose_purge_failed(
             WalletPersister::new(wallet_id, recorder),
         )
     };
-    register(0x42, Arc::new(RecordingPersistence::default()))
+    register(0x42, Arc::new(RoundRecordingPersistence::default()))
         .await
         .unwrap();
 
@@ -2510,7 +2900,7 @@ async fn should_not_queue_old_key_state_to_a_rekeyed_account_whose_purge_failed(
     let conn = rusqlite::Connection::open(dir.join("tree.sqlite")).unwrap();
     conn.execute_batch("ALTER TABLE shielded_pending_spends RENAME TO unavailable_pending_spends;")
         .unwrap();
-    let replacement = Arc::new(RecordingPersistence::default());
+    let replacement = Arc::new(RoundRecordingPersistence::default());
     let rebound = register(0x43, replacement.clone()).await;
     conn.execute_batch("ALTER TABLE unavailable_pending_spends RENAME TO shielded_pending_spends;")
         .unwrap();
@@ -2545,7 +2935,7 @@ async fn should_not_let_a_pass_revert_a_spend_finalized_after_its_commit() {
     let coordinator = coordinator_with_one_wallet(&dir).await;
     let wallet_id: WalletId = [0x11; 32];
     let id = SubwalletId::new(wallet_id, 0);
-    let recorder = Arc::new(RecordingPersistence::default());
+    let recorder = Arc::new(RoundRecordingPersistence::default());
     let views = fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys();
     coordinator
         .register_wallet(
@@ -2615,7 +3005,7 @@ async fn should_keep_a_note_spent_when_its_spend_reaches_the_host_before_its_rec
     let coordinator = coordinator_with_one_wallet(&dir).await;
     let wallet_id: WalletId = [0x11; 32];
     let id = SubwalletId::new(wallet_id, 0);
-    let recorder = Arc::new(RecordingPersistence::default());
+    let recorder = Arc::new(RoundRecordingPersistence::default());
     let views = fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys();
     coordinator
         .register_wallet(
@@ -2673,7 +3063,7 @@ async fn should_save_the_current_note_not_the_selection_copy_when_a_spend_confir
     let coordinator = coordinator_with_one_wallet(&dir).await;
     let wallet_id: WalletId = [0x11; 32];
     let id = SubwalletId::new(wallet_id, 0);
-    let recorder = Arc::new(RecordingPersistence::default());
+    let recorder = Arc::new(RoundRecordingPersistence::default());
 
     let selected = test_note([0xA4; 32], 10, false);
     let rescanned = ShieldedNote {
@@ -2711,7 +3101,7 @@ async fn should_keep_writers_but_not_readers_out_during_a_spend_round() {
     let coordinator = coordinator_with_one_wallet(&dir).await;
     let wallet_id: WalletId = [0x11; 32];
     let id = SubwalletId::new(wallet_id, 0);
-    let recorder = Arc::new(RecordingPersistence::default());
+    let recorder = Arc::new(RoundRecordingPersistence::default());
 
     let note = test_note([0xA5; 32], 11, false);
     coordinator
@@ -2747,13 +3137,19 @@ async fn should_keep_writers_but_not_readers_out_during_a_spend_round() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Clear must not wipe the host while a spend's round is still on its way
+/// to it. Clear has the host delete its shielded rows before it returns,
+/// and the round carries the whole note, so landing after that deletion
+/// would put the deleted note back. The round here is held up in the host
+/// (as one waiting on the persister's round lock would be) while Clear
+/// runs.
 #[tokio::test]
 async fn should_not_let_a_delayed_spend_round_recreate_a_note_after_clear() {
     let dir = temp_dir("spend_round_vs_clear");
     let coordinator = coordinator_with_one_wallet(&dir).await;
     let wallet_id: WalletId = [0x11; 32];
     let id = SubwalletId::new(wallet_id, 0);
-    let recorder = Arc::new(RecordingPersistence::default());
+    let recorder = Arc::new(RoundRecordingPersistence::default());
 
     let note = test_note([0xA6; 32], 12, false);
     coordinator
@@ -2793,21 +3189,41 @@ async fn should_not_let_a_delayed_spend_round_recreate_a_note_after_clear() {
         .expect("timed out waiting for the spend's host round")
         .unwrap();
 
-    let clear = coordinator.clear();
+    // Clear wipes the host's rows before it returns; the host notes how
+    // many rounds had landed when its wipe ran.
+    let landed_at_wipe = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let host = {
+        let rounds = Arc::clone(&recorder);
+        let landed_at_wipe = Arc::clone(&landed_at_wipe);
+        RecordingPersister::new()
+            .attesting(crate::changeset::PersistenceCapabilities::SHIELDED_STATE_WIPE)
+            .on_wipe(move || {
+                let landed = rounds.0.lock().unwrap().len();
+                landed_at_wipe.lock().unwrap().push(landed);
+            })
+    };
+    let clear = coordinator.clear(&host);
     tokio::pin!(clear);
-    let wiped_at = match tokio::time::timeout(Duration::from_millis(200), clear.as_mut()).await {
+    match tokio::time::timeout(Duration::from_millis(200), clear.as_mut()).await {
         Ok(cleared) => {
             cleared.unwrap();
-            let wiped_at = recorder.0.lock().unwrap().len();
             release_tx.send(()).unwrap();
-            wiped_at
         }
         Err(_) => {
+            // Clear is still waiting, with the round held up in the host:
+            // it must not have wiped the host yet, or the round lands on
+            // the wiped rows whatever Clear waits for afterwards.
+            assert_eq!(
+                host.wipe_count(),
+                0,
+                "the host was wiped while the spend's round was still on its way"
+            );
             release_tx.send(()).unwrap();
             clear.await.unwrap();
-            recorder.0.lock().unwrap().len()
         }
-    };
+    }
+    assert_eq!(host.wipe_count(), 1);
+    let wiped_at = landed_at_wipe.lock().unwrap()[0];
     spend.join().unwrap().unwrap();
 
     {
@@ -3139,7 +3555,8 @@ async fn install_transaction_blocks_unregister_until_it_commits() {
     let coordinator = Arc::new(coordinator_with_one_wallet(&dir).await);
     let wallet_id: WalletId = [0x11; 32];
 
-    let install = coordinator.begin_install(wallet_id).await;
+    let admission = coordinator.admit().await.unwrap();
+    let install = admission.begin_install(wallet_id).await;
     let remover = {
         let coordinator = Arc::clone(&coordinator);
         tokio::spawn(async move { coordinator.unregister_wallet(wallet_id).await })
@@ -3151,6 +3568,104 @@ async fn install_transaction_blocks_unregister_until_it_commits() {
     drop(install);
     remover.await.unwrap();
     assert!(coordinator.registered_subwallets().await.is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The store keeps the number of every identity account a wallet has had
+/// registered: through a Clear, which wipes the host's viewing key rows,
+/// and across a reopen. A removal of the wallet drops them.
+#[tokio::test]
+async fn should_keep_identity_accounts_through_a_clear_and_drop_them_with_the_wallet() {
+    let dir = temp_dir("identity_accounts_kept");
+    let coordinator = coordinator_with_one_wallet(&dir).await;
+    let wallet_id: WalletId = [0x11; 32];
+    let tip = crate::shielded_identity_account_index(7).expect("a tip account");
+    let views = |account: u32| {
+        OrchardKeySet::from_seed(&[0u8; 64], dashcore::Network::Testnet, account)
+            .expect("derive keys")
+            .viewing_keys()
+    };
+    assert!(coordinator
+        .kept_identity_accounts(wallet_id)
+        .await
+        .is_empty());
+    coordinator
+        .register_wallet(
+            wallet_id,
+            BTreeMap::from([(0u32, views(0)), (tip, views(tip))]),
+            WalletPersister::new(wallet_id, Arc::new(NoPlatformPersistence)),
+        )
+        .await
+        .expect("register with a tip account");
+    let kept = BTreeSet::from([tip]);
+    assert_eq!(coordinator.kept_identity_accounts(wallet_id).await, kept);
+
+    coordinator
+        .clear(&WipeCountingPersistence::default())
+        .await
+        .expect("clear");
+    assert_eq!(coordinator.kept_identity_accounts(wallet_id).await, kept);
+    let reopened = || {
+        FileBackedShieldedStore::open_file_view(coordinator.db_path(), 100)
+            .expect("reopen the store")
+            .kept_identity_accounts()
+            .clone()
+    };
+    assert_eq!(
+        reopened(),
+        BTreeMap::from([(wallet_id, kept)]),
+        "the next process reads them from the store"
+    );
+
+    coordinator.unregister_wallet(wallet_id).await;
+    assert!(coordinator
+        .kept_identity_accounts(wallet_id)
+        .await
+        .is_empty());
+    assert!(reopened().is_empty(), "a removed wallet's are dropped");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A bind dropped while its registration waited for the account registry
+/// leaves the wallet unbound: a payment is admitted only for a wallet
+/// whose accounts a sync pass reads, and those were never installed.
+#[tokio::test]
+async fn should_leave_a_wallet_unbound_when_its_registration_is_dropped_midway() {
+    let dir = temp_dir("register_dropped");
+    let coordinator = coordinator_with_one_wallet(&dir).await;
+    let wallet_id: WalletId = [0x11; 32];
+    coordinator
+        .clear(&WipeCountingPersistence::default())
+        .await
+        .expect("clear");
+    assert!(!coordinator.is_wallet_registered(wallet_id).await);
+
+    let views = OrchardKeySet::from_seed(&[0u8; 64], dashcore::Network::Testnet, 0)
+        .expect("derive keys")
+        .viewing_keys();
+    let persister = WalletPersister::new(wallet_id, Arc::new(NoPlatformPersistence));
+    {
+        // A sync pass reads the registry: the registration waits for it.
+        let pass = coordinator.accounts.read().await;
+        let mut registration = std::pin::pin!(coordinator.register_wallet(
+            wallet_id,
+            BTreeMap::from([(0u32, views)]),
+            persister,
+        ));
+        assert!(
+            futures::poll!(registration.as_mut()).is_pending(),
+            "the registration waits for the account registry"
+        );
+        drop(pass);
+    }
+
+    assert!(coordinator.registered_subwallets().await.is_empty());
+    assert!(
+        !coordinator.is_wallet_registered(wallet_id).await,
+        "no payment is admitted for a wallet whose accounts were never installed"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -3168,10 +3683,13 @@ async fn clear_waits_for_an_in_flight_install_transaction() {
             .unwrap();
     }
 
-    let install = coordinator.begin_install(wallet_id).await;
+    let admission = coordinator.admit().await.unwrap();
+    let install = admission.begin_install(wallet_id).await;
+    let host = Arc::new(WipeCountingPersistence::default());
     let clearer = {
         let coordinator = Arc::clone(&coordinator);
-        tokio::spawn(async move { coordinator.clear().await })
+        let host = Arc::clone(&host);
+        tokio::spawn(async move { coordinator.clear(&*host).await })
     };
 
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -3187,8 +3705,16 @@ async fn clear_waits_for_an_in_flight_install_transaction() {
         1
     );
 
+    assert_eq!(
+        host.wipe_count(),
+        0,
+        "nor may the host wipe run mid-install"
+    );
+
     drop(install);
+    drop(admission);
     clearer.await.unwrap().unwrap();
+    assert_eq!(host.wipe_count(), 1);
     assert!(coordinator.registered_subwallets().await.is_empty());
     assert!(coordinator
         .store()
@@ -3209,7 +3735,7 @@ async fn should_wait_for_an_in_flight_sync_pass_on_clear() {
     let pass = coordinator.sync_pass.lock().await;
     let clearer = {
         let coordinator = Arc::clone(&coordinator);
-        tokio::spawn(async move { coordinator.clear().await })
+        tokio::spawn(async move { coordinator.clear(&WipeCountingPersistence::default()).await })
     };
 
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -3977,7 +4503,10 @@ async fn should_invalidate_the_recorded_anchor_cache_on_clear() {
         100,
     );
 
-    coordinator.clear().await.unwrap();
+    coordinator
+        .clear(&WipeCountingPersistence::default())
+        .await
+        .unwrap();
 
     assert!(coordinator.anchor_cache().get(0).is_none());
     let _ = std::fs::remove_dir_all(&dir);

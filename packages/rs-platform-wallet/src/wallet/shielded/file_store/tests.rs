@@ -10,6 +10,27 @@ fn temp_tree_path(tag: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("shielded_tree_test_{tag}_{nanos}.sqlite"))
 }
 
+/// The pending host wipe mark survives a reopen, and so does clearing it.
+#[test]
+fn should_keep_the_host_wipe_mark_across_a_reopen() {
+    let path = temp_tree_path("host_wipe_mark");
+    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    assert!(!store.host_wipe_pending(), "a new store has none");
+    store.set_host_wipe_pending(true).unwrap();
+    drop(store);
+    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    assert!(store.host_wipe_pending());
+    store.reset_commitment_tree().unwrap();
+    store.purge_all_subwallets().unwrap();
+    assert!(store.host_wipe_pending(), "a reset keeps the mark");
+    store.set_host_wipe_pending(false).unwrap();
+    drop(store);
+    let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    assert!(!store.host_wipe_pending());
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
+
 #[test]
 fn redrive_roundtrip_rehydration_and_resolution() {
     let path = temp_tree_path("redrive_roundtrip");
@@ -411,6 +432,7 @@ fn should_keep_a_spends_protocol_context_across_a_reopen() {
         assert_eq!(rows, saved.len() as u32, "{damaged}: the rows are kept");
     }
     let mut store = fixtures::open_store(&path);
+    store.forget_wallet_scan(id.wallet_id);
     store
         .save_note(
             id,
@@ -794,6 +816,148 @@ fn purge_clears_durable_redrive_rows_but_tree_reset_does_not() {
     {
         let store = fixtures::open_store(&path);
         assert!(store.pending_redrives(id_b).unwrap().is_empty());
+    }
+    let _ = std::fs::remove_file(&path);
+}
+
+fn count_rows(store: &FileBackedShieldedStore, table: &str) -> i64 {
+    store
+        .pending_conn
+        .lock()
+        .unwrap()
+        .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+            row.get(0)
+        })
+        .expect("count")
+}
+
+fn seed_wallet_rows(
+    store: &mut FileBackedShieldedStore,
+    id: SubwalletId,
+    accounts: &BTreeSet<u32>,
+) {
+    store
+        .arm_redrive(
+            id,
+            PendingRedrive {
+                activity_id: [0x01; 32],
+                anchor: [0x22; 32],
+                nullifiers: vec![[0x0C; 32]],
+                st_bytes: vec![0xCD; 32],
+                attempts: 0,
+                identity_nonce_finalized: false,
+                identity_user_abandoned: false,
+                spend_context: None,
+                anchor_height: None,
+            },
+        )
+        .expect("arm");
+    store
+        .keep_identity_accounts(id.wallet_id, accounts)
+        .expect("keep");
+    store
+        .confirm_tip_recipient(id.wallet_id, "alice", &([0x11; 32], [0x22; 43]))
+        .expect("recipient");
+    store
+        .pending_conn
+        .lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO shielded_token_pool_notes \
+             (wallet_id, account_index, token_id, position, cmx, nullifier, value, \
+              note_data, block_height) \
+             VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6, ?7, 10)",
+            rusqlite::params![
+                id.wallet_id.as_slice(),
+                id.account_index,
+                [0x7Au8; 32].as_slice(),
+                [0x01u8; 32].as_slice(),
+                [0x0Du8; 32].as_slice(),
+                500u64.to_le_bytes().as_slice(),
+                [0u8; 115].as_slice(),
+            ],
+        )
+        .expect("token note");
+}
+
+/// An account purge or a Clear's purge whose token pool step fails deletes
+/// nothing: the recovery row and kept identity accounts stay on disk and in
+/// memory. A wallet purge deletes them from disk before its token pool
+/// step, reports that step's failure, and keeps them in memory.
+#[test]
+fn should_keep_every_recovery_row_when_a_purge_fails_part_way() {
+    let path = temp_tree_path("purge_fails_part_way");
+    let id = SubwalletId::new([0xC3; 32], 0);
+    let identity_accounts = BTreeSet::from([0x4000_0002]);
+    {
+        let mut store = FileBackedShieldedStore::open_path(&path, 100).expect("open");
+        seed_wallet_rows(&mut store, id, &identity_accounts);
+        store
+            .pending_conn
+            .lock()
+            .unwrap()
+            .execute("DROP TABLE shielded_token_pool_notes", [])
+            .expect("drop");
+
+        assert!(store.purge_subwallet(id).is_err());
+        assert!(store.purge_all_subwallets().is_err());
+        assert_eq!(store.pending_redrives(id).expect("redrives").len(), 1);
+        assert_eq!(
+            store.kept_identity_accounts().get(&id.wallet_id),
+            Some(&identity_accounts)
+        );
+        assert_eq!(count_rows(&store, "shielded_pending_spends"), 1);
+        assert_eq!(count_rows(&store, "shielded_identity_accounts"), 1);
+        assert_eq!(count_rows(&store, "shielded_tip_recipients"), 1);
+
+        assert!(store.purge_wallet(id.wallet_id).is_err());
+        assert_eq!(store.pending_redrives(id).expect("redrives").len(), 1);
+        assert_eq!(
+            store.kept_identity_accounts().get(&id.wallet_id),
+            Some(&identity_accounts)
+        );
+        assert_eq!(count_rows(&store, "shielded_pending_spends"), 0);
+        assert_eq!(count_rows(&store, "shielded_identity_accounts"), 0);
+        assert_eq!(count_rows(&store, "shielded_tip_recipients"), 0);
+    }
+    let _ = std::fs::remove_file(&path);
+}
+
+/// A wallet purge whose cleanup of the pools no wallet watches fails still
+/// deletes the removed wallet's private rows, its token notes included,
+/// and reports the failure.
+#[test]
+fn should_drop_a_removed_wallets_private_rows_when_the_pool_cleanup_fails() {
+    let path = temp_tree_path("purge_pool_cleanup_fails");
+    let id = SubwalletId::new([0xC4; 32], 0);
+    {
+        let mut store = FileBackedShieldedStore::open_path(&path, 100).expect("open");
+        seed_wallet_rows(&mut store, id, &BTreeSet::from([0x4000_0002]));
+        assert_eq!(count_rows(&store, "shielded_token_pool_notes"), 1);
+        store
+            .pending_conn
+            .lock()
+            .unwrap()
+            .execute("DROP TABLE shielded_token_pool_leaves", [])
+            .expect("drop");
+
+        assert!(store.purge_wallet(id.wallet_id).is_err());
+        assert!(store.pending_redrives(id).expect("redrives").is_empty());
+        assert_eq!(store.kept_identity_accounts().get(&id.wallet_id), None);
+    }
+    let conn = rusqlite::Connection::open(&path).expect("reopen");
+    for table in [
+        "shielded_pending_spends",
+        "shielded_identity_accounts",
+        "shielded_tip_recipients",
+        "shielded_token_pool_notes",
+    ] {
+        let rows: i64 = conn
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .expect("count");
+        assert_eq!(rows, 0, "the removed wallet's {table} rows are gone");
     }
     let _ = std::fs::remove_file(&path);
 }

@@ -49,7 +49,10 @@ use crate::{
     error::PaymentDelivery,
     events::PlatformEventManager,
     spv::SpvRuntime,
-    test_support::{cold_mock_sdk_on_network_at, pinned_mock_sdk_on_network_at, WalletSigner},
+    test_support::{
+        cold_mock_sdk_on_network_at, pinned_mock_sdk_on_network_at, RecordingPersister,
+        WalletSigner,
+    },
     wallet::asset_lock::{
         orchestration::FundingResolution,
         tracked::{AssetLockStatus, TrackedAssetLock},
@@ -290,7 +293,7 @@ async fn wallet_fixture(
 ) -> (
     PlatformWallet,
     Arc<RecoveryPersistence>,
-    NetworkShieldedCoordinator,
+    Arc<NetworkShieldedCoordinator>,
     TestDirectory,
 ) {
     let (wallet, persistence, coordinator, dir, _) = signed_wallet_fixture(lock, keys).await;
@@ -303,7 +306,7 @@ async fn signed_wallet_fixture(
 ) -> (
     PlatformWallet,
     Arc<RecoveryPersistence>,
-    NetworkShieldedCoordinator,
+    Arc<NetworkShieldedCoordinator>,
     TestDirectory,
     WalletSigner,
 ) {
@@ -348,11 +351,29 @@ async fn signed_wallet_fixture_with(
 ) -> (
     PlatformWallet,
     Arc<RecoveryPersistence>,
-    NetworkShieldedCoordinator,
+    Arc<NetworkShieldedCoordinator>,
     TestDirectory,
     WalletSigner,
 ) {
-    signed_wallet_fixture_at(lock, keys, instant_send, PlatformVersion::latest()).await
+    signed_wallet_fixture_on(lock, keys, instant_send, latest_mock_sdk()).await
+}
+
+/// A mock SDK on testnet pinned to the latest protocol version.
+fn latest_mock_sdk() -> Arc<dash_sdk::Sdk> {
+    mock_sdk_at(PlatformVersion::latest())
+}
+
+/// A mock SDK on testnet pinned to `platform_version`, which the network
+/// also verifiably reports.
+fn mock_sdk_at(platform_version: &'static PlatformVersion) -> Arc<dash_sdk::Sdk> {
+    let sdk = dash_sdk::SdkBuilder::new_mock()
+        .with_network(Network::Testnet)
+        .with_version(platform_version)
+        .build()
+        .unwrap();
+    sdk.mock_verified_protocol_version(platform_version.protocol_version)
+        .unwrap();
+    Arc::new(sdk)
 }
 
 async fn signed_wallet_fixture_at(
@@ -363,18 +384,11 @@ async fn signed_wallet_fixture_at(
 ) -> (
     PlatformWallet,
     Arc<RecoveryPersistence>,
-    NetworkShieldedCoordinator,
+    Arc<NetworkShieldedCoordinator>,
     TestDirectory,
     WalletSigner,
 ) {
-    let sdk = dash_sdk::SdkBuilder::new_mock()
-        .with_network(Network::Testnet)
-        .with_version(platform_version)
-        .build()
-        .unwrap();
-    sdk.mock_verified_protocol_version(platform_version.protocol_version)
-        .unwrap();
-    signed_wallet_fixture_on(lock, keys, instant_send, Arc::new(sdk)).await
+    signed_wallet_fixture_on(lock, keys, instant_send, mock_sdk_at(platform_version)).await
 }
 
 async fn signed_wallet_fixture_on(
@@ -385,10 +399,65 @@ async fn signed_wallet_fixture_on(
 ) -> (
     PlatformWallet,
     Arc<RecoveryPersistence>,
-    NetworkShieldedCoordinator,
+    Arc<NetworkShieldedCoordinator>,
     TestDirectory,
     WalletSigner,
 ) {
+    let (wallet, persistence, signer) =
+        unconfigured_wallet_fixture_on(lock, keys.clone(), instant_send, sdk).await;
+    let dir =
+        TestDirectory(std::env::temp_dir().join(format!("wallet_drain_{}", rand::random::<u64>())));
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let path = dir.0.join("shielded.sqlite");
+    let store = fixtures::open_store(&path);
+    let coordinator = Arc::new(NetworkShieldedCoordinator::new(
+        wallet.sdk.clone(),
+        Network::Testnet,
+        path,
+        store,
+    ));
+    wallet
+        .attach_shielded_coordinator_for_test(&coordinator)
+        .await;
+    if !keys.is_empty() {
+        coordinator
+            .register_wallet(
+                wallet.wallet_id(),
+                keys,
+                WalletPersister::new(wallet.wallet_id(), persistence.clone()),
+            )
+            .await
+            .unwrap();
+    }
+    (wallet, persistence, coordinator, dir, signer)
+}
+
+/// [`signed_wallet_fixture`] before any `configure_shielded`: the wallet has
+/// no shielded coordinator.
+async fn unconfigured_wallet_fixture(
+    lock: &TrackedAssetLock,
+    keys: BTreeMap<u32, AccountViewingKeys>,
+) -> (PlatformWallet, Arc<RecoveryPersistence>, WalletSigner) {
+    unconfigured_wallet_fixture_with(lock, keys, false).await
+}
+
+/// [`unconfigured_wallet_fixture`]; with `instant_send`, Core broadcasts go
+/// through [`InstantSendingSpv`] instead of a never-started SPV client.
+async fn unconfigured_wallet_fixture_with(
+    lock: &TrackedAssetLock,
+    keys: BTreeMap<u32, AccountViewingKeys>,
+    instant_send: bool,
+) -> (PlatformWallet, Arc<RecoveryPersistence>, WalletSigner) {
+    unconfigured_wallet_fixture_on(lock, keys, instant_send, latest_mock_sdk()).await
+}
+
+/// [`unconfigured_wallet_fixture_with`], on `sdk`.
+async fn unconfigured_wallet_fixture_on(
+    lock: &TrackedAssetLock,
+    keys: BTreeMap<u32, AccountViewingKeys>,
+    instant_send: bool,
+    sdk: Arc<dash_sdk::Sdk>,
+) -> (PlatformWallet, Arc<RecoveryPersistence>, WalletSigner) {
     let (manager, id, generation, signer) = fixtures::funded_bip44().await;
     let (stored_wallet, info) = {
         let manager = manager.read().await;
@@ -420,7 +489,7 @@ async fn signed_wallet_fixture_on(
         )))
     };
     let wallet = PlatformWallet::new(
-        sdk.clone(),
+        sdk,
         id,
         manager.clone(),
         generation,
@@ -429,6 +498,7 @@ async fn signed_wallet_fixture_on(
         Arc::new(broadcaster),
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
         crate::changeset::DurableCursors::default(),
+        Default::default(),
     );
     manager
         .write()
@@ -437,13 +507,7 @@ async fn signed_wallet_fixture_on(
         .tracked_asset_locks
         .insert(lock.out_point, lock.clone());
     *wallet.shielded_keys.write().await = Some(keys);
-    let dir =
-        TestDirectory(std::env::temp_dir().join(format!("wallet_drain_{}", rand::random::<u64>())));
-    std::fs::create_dir_all(&dir.0).unwrap();
-    let path = dir.0.join("shielded.sqlite");
-    let store = fixtures::open_store(&path);
-    let coordinator = NetworkShieldedCoordinator::new(sdk, Network::Testnet, path, store);
-    (wallet, persistence, coordinator, dir, signer)
+    (wallet, persistence, signer)
 }
 
 async fn restart_wallet(
@@ -475,8 +539,14 @@ async fn restart_wallet(
         Arc::clone(&old.identity().broadcaster),
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
         crate::changeset::DurableCursors::default(),
+        Default::default(),
     );
     *wallet.shielded_keys.write().await = old.shielded_keys.read().await.clone();
+    if let Ok(coordinator) = old.shielded_coordinator().await {
+        wallet
+            .attach_shielded_coordinator_for_test(&coordinator)
+            .await;
+    }
     wallet
 }
 
@@ -495,8 +565,7 @@ async fn live_status(wallet: &PlatformWallet, out_point: &OutPoint) -> AssetLock
 async fn should_release_registration_after_returned_prebuild_load_failure() {
     let (mut lock, keys) = drain_lock_fixture();
     lock.operation_id = None;
-    let (wallet, persistence, coordinator, _dir) = wallet_fixture(&lock, keys).await;
-    let coordinator = Arc::new(coordinator);
+    let (wallet, persistence, _, _dir) = wallet_fixture(&lock, keys).await;
     let (_, _, _, signer) = fixtures::funded_bip44().await;
     let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
     let operation = Arc::new(AssetLockOperationContext::new([0x78; 16]));
@@ -504,7 +573,6 @@ async fn should_release_registration_after_returned_prebuild_load_failure() {
         persistence.fail_load.store(failed_load, Ordering::SeqCst);
         let result = wallet
             .shielded_fund_from_asset_lock(
-                &coordinator,
                 AssetLockFunding::DrainWalletBalance {
                     minimum_recipient_credits: None,
                     account_index: 0,
@@ -548,14 +616,12 @@ async fn should_release_registration_after_returned_prebuild_load_failure() {
 async fn should_release_cancelled_drain_waiting_for_the_shield_guard() {
     let (mut lock, keys) = drain_lock_fixture();
     lock.operation_id = None;
-    let (wallet, _, coordinator, _dir) = wallet_fixture(&lock, keys).await;
-    let coordinator = Arc::new(coordinator);
+    let (wallet, _, _, _dir) = wallet_fixture(&lock, keys).await;
     let (_, _, _, signer) = fixtures::funded_bip44().await;
     let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
     let operation = Arc::new(AssetLockOperationContext::new([0x77; 16]));
     let blocker = wallet.shield_guard.lock().await;
     let mut future = Box::pin(wallet.shielded_fund_from_asset_lock(
-        &coordinator,
         AssetLockFunding::DrainWalletBalance {
             minimum_recipient_credits: None,
             account_index: 0,
@@ -609,16 +675,14 @@ async fn should_refuse_drain_without_viewing_keys_before_core_funding() {
         let (mut lock, keys) = drain_lock_fixture();
         lock.operation_id = None;
         let recipient = dpp::address_funds::OrchardAddress::from(keys[&0].default_address);
-        let (wallet, persistence, coordinator, _dir) = wallet_fixture(&lock, keys.clone()).await;
+        let (wallet, persistence, _, _dir) = wallet_fixture(&lock, keys.clone()).await;
         *wallet.shielded_keys.write().await = empty_binding.then(BTreeMap::new);
-        let coordinator = Arc::new(coordinator);
         let (_, _, _, signer) = fixtures::funded_bip44().await;
         let prover: &'static super::prover::CachedOrchardProver =
             &super::prover::CachedOrchardProver;
         let operation = Arc::new(AssetLockOperationContext::new([0x97; 16]));
         let error = wallet
             .shielded_fund_from_asset_lock(
-                &coordinator,
                 AssetLockFunding::DrainWalletBalance {
                     minimum_recipient_credits: None,
                     account_index: 0,
@@ -971,8 +1035,7 @@ async fn status_reads_durable_state_without_network_or_guards() {
 async fn should_name_no_held_lock_when_a_resumed_shield_fails_to_prove() {
     let (fixture_lock, keys) = drain_lock_fixture();
     let recipient = dpp::address_funds::OrchardAddress::from(keys[&0].default_address);
-    let (wallet, persistence, coordinator, _dir, signer) =
-        signed_wallet_fixture(&fixture_lock, keys).await;
+    let (wallet, persistence, _, _dir, signer) = signed_wallet_fixture(&fixture_lock, keys).await;
     let lock = track_shield(
         &wallet,
         &persistence,
@@ -983,7 +1046,6 @@ async fn should_name_no_held_lock_when_a_resumed_shield_fails_to_prove() {
         None,
     )
     .await;
-    let coordinator = Arc::new(coordinator);
     let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
     wallet
         .fail_shield_from_asset_lock_proof
@@ -991,7 +1053,6 @@ async fn should_name_no_held_lock_when_a_resumed_shield_fails_to_prove() {
 
     let result = wallet
         .shielded_fund_from_asset_lock(
-            &coordinator,
             AssetLockFunding::FromExistingAssetLock {
                 out_point: lock.out_point,
                 consume_invitation_voucher: false,
@@ -1027,16 +1088,13 @@ async fn should_report_a_fresh_shield_lock_to_the_caller() {
     let (mut lock, keys) = drain_lock_fixture();
     lock.operation_id = None;
     let recipient = dpp::address_funds::OrchardAddress::from(keys[&0].default_address);
-    let (wallet, _persistence, coordinator, _dir, signer) =
-        signed_wallet_fixture(&lock, keys).await;
-    let coordinator = Arc::new(coordinator);
+    let (wallet, _persistence, _, _dir, signer) = signed_wallet_fixture(&lock, keys).await;
     let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
     let seen = Mutex::new(Vec::new());
     let observer = |out_point: OutPoint| seen.lock().unwrap().push(out_point);
 
     wallet
         .shielded_fund_from_asset_lock(
-            &coordinator,
             AssetLockFunding::FromWalletBalance {
                 amount_duffs: 5_000_000,
                 account_index: 0,
@@ -1078,9 +1136,8 @@ async fn shield_with_surplus_output_on(
     let (mut lock, keys) = drain_lock_fixture();
     lock.operation_id = None;
     let recipient = dpp::address_funds::OrchardAddress::from(keys[&0].default_address);
-    let (wallet, _persistence, coordinator, _dir, signer) =
+    let (wallet, _persistence, _coordinator, _dir, signer) =
         signed_wallet_fixture_on(&lock, keys, false, Arc::new(sdk)).await;
-    let coordinator = Arc::new(coordinator);
     let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
     let tracked = |locks: Vec<TrackedAssetLock>| {
         locks
@@ -1094,7 +1151,6 @@ async fn shield_with_surplus_output_on(
 
     let error = wallet
         .shielded_fund_from_asset_lock(
-            &coordinator,
             AssetLockFunding::FromWalletBalance {
                 amount_duffs: 5_000_000,
                 account_index: 0,
@@ -1172,6 +1228,58 @@ async fn should_refuse_a_p2pkh_surplus_output_before_building_a_shield_lock() {
         &tracked_before,
         &tracked_after,
     );
+}
+
+/// A recipient list the funding cannot carry (here, an explicit amount) is
+/// refused before any lock is built, ahead of the surplus address's own
+/// refusal, and a fresh funding's refusal says nothing was sent.
+#[tokio::test]
+async fn should_refuse_an_invalid_recipient_list_as_not_sent_before_building_a_shield_lock() {
+    let (mut lock, keys) = drain_lock_fixture();
+    lock.operation_id = None;
+    let recipient = dpp::address_funds::OrchardAddress::from(keys[&0].default_address);
+    let (wallet, _persistence, _coordinator, _dir, signer) =
+        signed_wallet_fixture(&lock, keys).await;
+    let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
+    let tracked_before = wallet.asset_locks.list_tracked_locks().await.len();
+    let seen = Mutex::new(Vec::new());
+    let observer = |out_point: OutPoint| seen.lock().unwrap().push(out_point);
+
+    let error = wallet
+        .shielded_fund_from_asset_lock(
+            AssetLockFunding::FromWalletBalance {
+                amount_duffs: 5_000_000,
+                account_index: 0,
+                max_fee_duffs: None,
+            },
+            vec![(recipient, Some(1_000))],
+            &signer,
+            prover,
+            Some(P2PKH_SURPLUS_OUTPUT),
+            0,
+            None,
+            None,
+            Some(&observer),
+        )
+        .await
+        .unwrap_err();
+
+    assert!(
+        seen.into_inner().unwrap().is_empty(),
+        "no lock may be built"
+    );
+    assert_eq!(
+        wallet.asset_locks.list_tracked_locks().await.len(),
+        tracked_before
+    );
+    assert!(
+        matches!(
+            error.dispatched_source(),
+            PlatformWalletError::AddressOperation(_)
+        ),
+        "{error:?}"
+    );
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
 }
 
 #[tokio::test]
@@ -1330,21 +1438,19 @@ async fn resume_shield_lock(
         lock.proof = None;
     }
     let recipient = dpp::address_funds::OrchardAddress::from(keys[&0].default_address);
-    let (wallet, persistence, coordinator, _dir, signer) = signed_wallet_fixture_on(
+    let (wallet, persistence, _coordinator, _dir, signer) = signed_wallet_fixture_on(
         &lock,
         keys,
         true,
         Arc::new(cold_mock_sdk_on_network_at(network)),
     )
     .await;
-    let coordinator = Arc::new(coordinator);
     let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
     wallet
         .fail_shield_from_asset_lock_proof
         .store(true, Ordering::SeqCst);
 
     let result = Box::pin(wallet.shielded_fund_from_asset_lock(
-        &coordinator,
         AssetLockFunding::FromExistingAssetLock {
             out_point: lock.out_point,
             consume_invitation_voucher: false,
@@ -1411,14 +1517,306 @@ async fn should_resume_a_built_shield_lock_for_a_p2pkh_surplus_output_on_a_netwo
     );
 }
 
+/// Funding a manager whose `configure_shielded` never ran fails before any
+/// Core funding: no lock is built, tracked, persisted or broadcast, so no
+/// transparent funds move without a shielded store behind them.
+#[tokio::test]
+async fn should_refuse_funding_before_any_lock_without_a_shielded_coordinator() {
+    let (mut lock, keys) = drain_lock_fixture();
+    lock.operation_id = None;
+    let recipient = dpp::address_funds::OrchardAddress::from(keys[&0].default_address);
+    let (wallet, persistence, signer) = unconfigured_wallet_fixture(&lock, keys).await;
+    let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
+    let seen = Mutex::new(Vec::new());
+    let observer = |out_point: OutPoint| seen.lock().unwrap().push(out_point);
+
+    let error = wallet
+        .shielded_fund_from_asset_lock(
+            AssetLockFunding::FromWalletBalance {
+                amount_duffs: 5_000_000,
+                account_index: 0,
+                max_fee_duffs: None,
+            },
+            vec![(recipient, None)],
+            &signer,
+            prover,
+            None,
+            0,
+            None,
+            None,
+            Some(&observer),
+        )
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(error.dispatched_source(), PlatformWalletError::ShieldedStoreError(message)
+            if message.contains("not configured")),
+        "{error}"
+    );
+    assert_eq!(
+        error.payment_delivery(),
+        PaymentDelivery::NotSent,
+        "{error}"
+    );
+    assert!(seen.into_inner().unwrap().is_empty());
+    assert_eq!(wallet.asset_locks.list_tracked_locks().await.len(), 1);
+    assert!(persistence.staged.lock().unwrap().is_empty());
+}
+
+/// A host whose shielded wipe always fails, leaving a Clear's host wipe
+/// pending.
+fn failing_wipe_host() -> RecordingPersister {
+    let host = RecordingPersister::new().attesting(PersistenceCapabilities::SHIELDED_STATE_WIPE);
+    host.refuse_wipes(Some(PersistenceErrorKind::Fatal));
+    host
+}
+
+/// Resuming a tracked, resumable lock refused at the shielded admission
+/// (here, a Clear whose host wipe is pending) names the lock as held and
+/// keeps the refusal's own diagnostic: the refusal proves this call
+/// submitted nothing, not that the lock was never broadcast.
+#[tokio::test]
+async fn should_hold_a_resumed_lock_refused_while_a_host_wipe_is_pending() {
+    let (mut lock, keys) = drain_lock_fixture();
+    lock.operation_id = None;
+    lock.status = AssetLockStatus::ChainLocked;
+    let recipient = dpp::address_funds::OrchardAddress::from(keys[&0].default_address);
+    let (wallet, _persistence, coordinator, _dir, signer) =
+        signed_wallet_fixture(&lock, keys).await;
+    coordinator
+        .clear(&failing_wipe_host())
+        .await
+        .expect_err("the host wipe fails");
+    let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
+
+    let error = wallet
+        .shielded_fund_from_asset_lock(
+            AssetLockFunding::FromExistingAssetLock {
+                out_point: lock.out_point,
+                consume_invitation_voucher: false,
+            },
+            vec![(recipient, None)],
+            &signer,
+            prover,
+            None,
+            0,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(
+            error.dispatched_source(),
+            PlatformWalletError::ShieldedClearIncomplete
+        ),
+        "{error}"
+    );
+    assert_eq!(
+        error.payment_delivery(),
+        PaymentDelivery::LockHeld(lock.out_point),
+        "{error}"
+    );
+}
+
+/// The pending host wipe is found before the network is asked whether a
+/// surplus address may be credited. Offline, a resume of a `Built` lock with
+/// a P2PKH surplus address still gets the Clear's refusal and the held lock,
+/// not the probe's transport failure.
+#[tokio::test]
+async fn should_hold_a_resumed_lock_refused_while_a_host_wipe_is_pending_before_any_network_probe()
+{
+    let (mut lock, keys) = drain_lock_fixture();
+    lock.operation_id = None;
+    lock.status = AssetLockStatus::Built;
+    lock.proof = None;
+    let recipient = dpp::address_funds::OrchardAddress::from(keys[&0].default_address);
+    let (sdk, _port) = cold_sdk_refusing_connections();
+    let (wallet, _persistence, coordinator, _dir, signer) =
+        signed_wallet_fixture_on(&lock, keys, false, Arc::new(sdk)).await;
+    coordinator
+        .clear(&failing_wipe_host())
+        .await
+        .expect_err("the host wipe fails");
+    let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
+
+    let error = wallet
+        .shielded_fund_from_asset_lock(
+            AssetLockFunding::FromExistingAssetLock {
+                out_point: lock.out_point,
+                consume_invitation_voucher: false,
+            },
+            vec![(recipient, None)],
+            &signer,
+            prover,
+            Some(P2PKH_SURPLUS_OUTPUT),
+            0,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(
+            error.dispatched_source(),
+            PlatformWalletError::ShieldedClearIncomplete
+        ),
+        "{error}"
+    );
+    assert_eq!(
+        error.payment_delivery(),
+        PaymentDelivery::LockHeld(lock.out_point),
+        "{error}"
+    );
+}
+
+/// A resume of a chain-recovered lock refused there names no lock but is
+/// `MaybeSent`: its earlier payment may have landed on Platform.
+#[tokio::test]
+async fn should_class_a_refused_resume_of_a_recovered_lock_as_maybe_sent() {
+    let (mut lock, keys) = drain_lock_fixture();
+    lock.operation_id = None;
+    let recipient = dpp::address_funds::OrchardAddress::from(keys[&0].default_address);
+    let (wallet, _persistence, coordinator, _dir, signer) =
+        signed_wallet_fixture(&lock, keys).await;
+    coordinator
+        .clear(&failing_wipe_host())
+        .await
+        .expect_err("the host wipe fails");
+    let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
+
+    let error = wallet
+        .shielded_fund_from_asset_lock(
+            AssetLockFunding::FromExistingAssetLock {
+                out_point: lock.out_point,
+                consume_invitation_voucher: false,
+            },
+            vec![(recipient, None)],
+            &signer,
+            prover,
+            None,
+            0,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(lock.status, AssetLockStatus::RecoveredFromChain);
+    assert!(
+        matches!(
+            error.dispatched_source(),
+            PlatformWalletError::ShieldedClearIncomplete
+        ),
+        "{error}"
+    );
+    assert_eq!(
+        error.payment_delivery(),
+        PaymentDelivery::MaybeSent,
+        "{error}"
+    );
+}
+
+/// A drain retried under a UUID whose lock is tracked, before any shielded
+/// coordinator is configured, names that lock as held, and the operation
+/// stays `Pending` on it.
+#[tokio::test]
+async fn should_hold_a_retried_drain_lock_refused_without_a_shielded_coordinator() {
+    let (mut lock, keys) = drain_lock_fixture();
+    lock.status = AssetLockStatus::ChainLocked;
+    let recipient = dpp::address_funds::OrchardAddress::from(keys[&0].default_address);
+    let (wallet, _persistence, signer) = unconfigured_wallet_fixture(&lock, keys).await;
+    let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
+    let operation = Arc::new(AssetLockOperationContext::new(OPERATION_ID));
+
+    let error = wallet
+        .shielded_fund_from_asset_lock(
+            AssetLockFunding::DrainWalletBalance {
+                minimum_recipient_credits: None,
+                account_index: 0,
+                minimum_lock_duffs: None,
+                operation: operation.clone(),
+            },
+            vec![(recipient, None)],
+            &signer,
+            prover,
+            None,
+            0,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(error.dispatched_source(), PlatformWalletError::ShieldedStoreError(message)
+            if message.contains("not configured")),
+        "{error}"
+    );
+    assert_eq!(
+        error.payment_delivery(),
+        PaymentDelivery::LockHeld(lock.out_point),
+        "{error}"
+    );
+    assert_eq!(operation.snapshot().state, AssetLockOperationState::Pending);
+    assert_eq!(operation.snapshot().out_point, Some(lock.out_point));
+}
+
+/// The same resume before any shielded coordinator is configured names the
+/// lock as held too.
+#[tokio::test]
+async fn should_hold_a_resumed_lock_refused_without_a_shielded_coordinator() {
+    let (mut lock, keys) = drain_lock_fixture();
+    lock.operation_id = None;
+    lock.status = AssetLockStatus::ChainLocked;
+    let recipient = dpp::address_funds::OrchardAddress::from(keys[&0].default_address);
+    let (wallet, _persistence, signer) = unconfigured_wallet_fixture(&lock, keys).await;
+    let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
+
+    let error = wallet
+        .shielded_fund_from_asset_lock(
+            AssetLockFunding::FromExistingAssetLock {
+                out_point: lock.out_point,
+                consume_invitation_voucher: false,
+            },
+            vec![(recipient, None)],
+            &signer,
+            prover,
+            None,
+            0,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(error.dispatched_source(), PlatformWalletError::ShieldedStoreError(message)
+            if message.contains("not configured")),
+        "{error}"
+    );
+    assert_eq!(
+        error.payment_delivery(),
+        PaymentDelivery::LockHeld(lock.out_point),
+        "{error}"
+    );
+}
+
 #[tokio::test]
 async fn should_hold_a_fresh_shield_lock_whose_first_proof_fails() {
     let (mut lock, keys) = drain_lock_fixture();
     lock.operation_id = None;
     let recipient = dpp::address_funds::OrchardAddress::from(keys[&0].default_address);
-    let (wallet, persistence, coordinator, _dir, signer) =
+    let (wallet, persistence, _, _dir, signer) =
         signed_wallet_fixture_with(&lock, keys, true).await;
-    let coordinator = Arc::new(coordinator);
     let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
     let seen = Mutex::new(Vec::new());
     let observer = |out_point: OutPoint| seen.lock().unwrap().push(out_point);
@@ -1428,7 +1826,6 @@ async fn should_hold_a_fresh_shield_lock_whose_first_proof_fails() {
 
     let error = wallet
         .shielded_fund_from_asset_lock(
-            &coordinator,
             AssetLockFunding::FromWalletBalance {
                 amount_duffs: 5_000_000,
                 account_index: 0,
@@ -1504,9 +1901,7 @@ async fn should_report_a_wallet_drain_lock_to_the_caller() {
     let (mut lock, keys) = drain_lock_fixture();
     lock.operation_id = None;
     let recipient = dpp::address_funds::OrchardAddress::from(keys[&0].default_address);
-    let (wallet, _persistence, coordinator, _dir, signer) =
-        signed_wallet_fixture(&lock, keys).await;
-    let coordinator = Arc::new(coordinator);
+    let (wallet, _persistence, _, _dir, signer) = signed_wallet_fixture(&lock, keys).await;
     let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
     let operation = Arc::new(AssetLockOperationContext::new([0x5a; 16]));
     let seen = Mutex::new(Vec::new());
@@ -1514,7 +1909,6 @@ async fn should_report_a_wallet_drain_lock_to_the_caller() {
 
     wallet
         .shielded_fund_from_asset_lock(
-            &coordinator,
             AssetLockFunding::DrainWalletBalance {
                 minimum_recipient_credits: None,
                 account_index: 0,
@@ -1539,6 +1933,55 @@ async fn should_report_a_wallet_drain_lock_to_the_caller() {
     assert!(snapshot.out_point.is_none());
 }
 
+/// A Clear drops the wallet's registration but leaves the handle its keys: a
+/// fresh drain afterwards is refused before any Core funding, as no sync pass
+/// would scan the account it pays into.
+#[tokio::test]
+async fn should_refuse_a_fresh_wallet_drain_after_a_clear_dropped_the_registration() {
+    let (mut lock, keys) = drain_lock_fixture();
+    lock.operation_id = None;
+    let recipient = dpp::address_funds::OrchardAddress::from(keys[&0].default_address);
+    let (wallet, _persistence, coordinator, _dir, signer) =
+        signed_wallet_fixture(&lock, keys).await;
+    coordinator
+        .clear(&crate::test_support::WipeCountingPersistence::default())
+        .await
+        .expect("clear");
+    let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
+    let tracked_before = wallet.asset_locks.list_tracked_locks().await.len();
+    let seen = Mutex::new(Vec::new());
+    let observer = |out_point: OutPoint| seen.lock().unwrap().push(out_point);
+
+    let result = wallet
+        .shielded_fund_from_asset_lock(
+            AssetLockFunding::DrainWalletBalance {
+                minimum_recipient_credits: None,
+                account_index: 0,
+                minimum_lock_duffs: None,
+                operation: Arc::new(AssetLockOperationContext::new([0x5c; 16])),
+            },
+            vec![(recipient, None)],
+            &signer,
+            prover,
+            None,
+            0,
+            None,
+            None,
+            Some(&observer),
+        )
+        .await;
+
+    assert!(
+        matches!(result, Err(PlatformWalletError::ShieldedNotBound)),
+        "{result:?}"
+    );
+    assert!(seen.into_inner().unwrap().is_empty(), "no lock built");
+    assert_eq!(
+        wallet.asset_locks.list_tracked_locks().await.len(),
+        tracked_before
+    );
+}
+
 #[tokio::test]
 async fn should_refuse_a_generic_resume_to_a_recipient_other_than_the_recorded_one() {
     let (mut lock, keys) = drain_lock_fixture();
@@ -1546,14 +1989,12 @@ async fn should_refuse_a_generic_resume_to_a_recipient_other_than_the_recorded_o
     let recorded = crate::test_support::orchard_address_fixture(0x51);
     let other = crate::test_support::orchard_address_fixture(0x52);
     lock.shielded_recipient = Some(recorded.to_raw_bytes());
-    let (wallet, persistence, coordinator, _dir) = wallet_fixture(&lock, keys).await;
-    let coordinator = Arc::new(coordinator);
+    let (wallet, persistence, _, _dir) = wallet_fixture(&lock, keys).await;
     let (_, _, _, signer) = fixtures::funded_bip44().await;
     let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
 
     let error = wallet
         .shielded_fund_from_asset_lock(
-            &coordinator,
             AssetLockFunding::FromExistingAssetLock {
                 out_point: lock.out_point,
                 consume_invitation_voucher: false,
@@ -1594,15 +2035,13 @@ async fn should_refuse_a_repeated_uuid_drain_to_a_recipient_other_than_the_recor
     let recorded = crate::test_support::orchard_address_fixture(0x53);
     let other = crate::test_support::orchard_address_fixture(0x54);
     lock.shielded_recipient = Some(recorded.to_raw_bytes());
-    let (wallet, persistence, coordinator, _dir) = wallet_fixture(&lock, keys).await;
-    let coordinator = Arc::new(coordinator);
+    let (wallet, persistence, _, _dir) = wallet_fixture(&lock, keys).await;
     let (_, _, _, signer) = fixtures::funded_bip44().await;
     let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
     let operation = Arc::new(AssetLockOperationContext::new(OPERATION_ID));
 
     let error = wallet
         .shielded_fund_from_asset_lock(
-            &coordinator,
             AssetLockFunding::DrainWalletBalance {
                 minimum_recipient_credits: None,
                 account_index: 0,
@@ -1649,14 +2088,12 @@ async fn should_accept_the_callers_recipient_for_a_legacy_row_without_one() {
     lock.operation_id = None;
     assert_eq!(lock.shielded_recipient, None);
     let recipient = crate::test_support::orchard_address_fixture(0x55);
-    let (wallet, _persistence, coordinator, _dir) = wallet_fixture(&lock, keys).await;
-    let coordinator = Arc::new(coordinator);
+    let (wallet, _persistence, _, _dir) = wallet_fixture(&lock, keys).await;
     let (_, _, _, signer) = fixtures::funded_bip44().await;
     let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
 
     let error = wallet
         .shielded_fund_from_asset_lock(
-            &coordinator,
             AssetLockFunding::FromExistingAssetLock {
                 out_point: lock.out_point,
                 consume_invitation_voucher: false,
@@ -1681,10 +2118,8 @@ async fn should_record_the_recipient_with_the_lock_before_dispatch() {
         let (mut lock, keys) = drain_lock_fixture();
         lock.operation_id = None;
         let recipient = crate::test_support::orchard_address_fixture(0x56);
-        let (wallet, persistence, coordinator, _dir, signer) =
-            signed_wallet_fixture(&lock, keys).await;
+        let (wallet, persistence, _, _dir, signer) = signed_wallet_fixture(&lock, keys).await;
         persistence.commits_inline.store(drain, Ordering::SeqCst);
-        let coordinator = Arc::new(coordinator);
         let prover: &'static super::prover::CachedOrchardProver =
             &super::prover::CachedOrchardProver;
         let operation = Arc::new(AssetLockOperationContext::new([0x57; 16]));
@@ -1706,7 +2141,6 @@ async fn should_record_the_recipient_with_the_lock_before_dispatch() {
         };
         wallet
             .shielded_fund_from_asset_lock(
-                &coordinator,
                 funding,
                 vec![(recipient, None)],
                 &signer,
@@ -1743,7 +2177,6 @@ async fn should_record_the_recipient_with_the_lock_before_dispatch() {
 
 async fn fund_typed_amount(
     wallet: &PlatformWallet,
-    coordinator: &Arc<NetworkShieldedCoordinator>,
     signer: &WalletSigner,
     recipient: dpp::address_funds::OrchardAddress,
 ) -> (PlatformWalletError, Vec<OutPoint>) {
@@ -1751,7 +2184,6 @@ async fn fund_typed_amount(
     let seen = Mutex::new(Vec::new());
     let observer = |out_point: OutPoint| seen.lock().unwrap().push(out_point);
     let error = Box::pin(wallet.shielded_fund_from_asset_lock(
-        coordinator,
         AssetLockFunding::FromWalletBalance {
             amount_duffs: 5_000_000,
             account_index: 0,
@@ -1783,9 +2215,7 @@ async fn should_abort_typed_amount_funding_when_the_recipient_cannot_be_made_dur
         let (mut lock, keys) = drain_lock_fixture();
         lock.operation_id = None;
         let recipient = crate::test_support::orchard_address_fixture(0x58);
-        let (wallet, persistence, coordinator, _dir, signer) =
-            signed_wallet_fixture(&lock, keys).await;
-        let coordinator = Arc::new(coordinator);
+        let (wallet, persistence, _, _dir, signer) = signed_wallet_fixture(&lock, keys).await;
         persistence.commits_inline.store(false, Ordering::SeqCst);
         let switch = if fail_flush {
             &persistence.fail_next_flush
@@ -1794,7 +2224,7 @@ async fn should_abort_typed_amount_funding_when_the_recipient_cannot_be_made_dur
         };
 
         switch.store(true, Ordering::SeqCst);
-        let (error, seen) = fund_typed_amount(&wallet, &coordinator, &signer, recipient).await;
+        let (error, seen) = fund_typed_amount(&wallet, &signer, recipient).await;
         assert_matches!(&error, PlatformWalletError::AssetLockAbandonedBeforeSend { reason: message, .. }
                 if message.contains("shielded recipient was not made durable"),
             "fail_flush={fail_flush}: {error}");
@@ -1810,7 +2240,7 @@ async fn should_abort_typed_amount_funding_when_the_recipient_cannot_be_made_dur
         // The inputs and the funding index were handed back: the retry builds
         // the same lock again, from the same inputs to the same key, and gets
         // as far as the broadcaster with its row stored this time.
-        let (error, retried) = fund_typed_amount(&wallet, &coordinator, &signer, recipient).await;
+        let (error, retried) = fund_typed_amount(&wallet, &signer, recipient).await;
         assert!(
             !matches!(error, PlatformWalletError::Persistence(_)),
             "fail_flush={fail_flush}: {error}"
@@ -1829,9 +2259,7 @@ async fn should_report_a_typed_amount_funding_as_unconfirmed_when_its_row_remova
         let (mut lock, keys) = drain_lock_fixture();
         lock.operation_id = None;
         let recipient = crate::test_support::orchard_address_fixture(0x5a);
-        let (wallet, persistence, coordinator, _dir, signer) =
-            signed_wallet_fixture(&lock, keys).await;
-        let coordinator = Arc::new(coordinator);
+        let (wallet, persistence, _, _dir, signer) = signed_wallet_fixture(&lock, keys).await;
         persistence.commits_inline.store(false, Ordering::SeqCst);
         let switch = if fail_flush {
             &persistence.fail_flush
@@ -1840,7 +2268,7 @@ async fn should_report_a_typed_amount_funding_as_unconfirmed_when_its_row_remova
         };
 
         switch.store(true, Ordering::SeqCst);
-        let (error, seen) = fund_typed_amount(&wallet, &coordinator, &signer, recipient).await;
+        let (error, seen) = fund_typed_amount(&wallet, &signer, recipient).await;
         assert_matches!(&error, PlatformWalletError::TransactionBroadcastUnconfirmed(message)
                 if message.contains("a restart may still resume it"),
             "fail_flush={fail_flush}: {error}");
@@ -1860,20 +2288,72 @@ async fn should_keep_best_effort_dispatch_on_a_backend_without_recipient_support
     let (mut lock, keys) = drain_lock_fixture();
     lock.operation_id = None;
     let recipient = crate::test_support::orchard_address_fixture(0x59);
-    let (wallet, persistence, coordinator, _dir, signer) = signed_wallet_fixture(&lock, keys).await;
-    let coordinator = Arc::new(coordinator);
+    let (wallet, persistence, _, _dir, signer) = signed_wallet_fixture(&lock, keys).await;
     persistence
         .records_recipients
         .store(false, Ordering::SeqCst);
     persistence.fail_store.store(true, Ordering::SeqCst);
 
-    let (error, seen) = fund_typed_amount(&wallet, &coordinator, &signer, recipient).await;
+    let (error, seen) = fund_typed_amount(&wallet, &signer, recipient).await;
 
     assert!(
         !matches!(error, PlatformWalletError::Persistence(_)),
         "{error}"
     );
     assert_eq!(seen.len(), 1);
+}
+
+/// A retained handle retrying a pending drain after its wallet's removal is
+/// refused before the retry restores the drain's lock into the live map or
+/// writes a row, so a re-imported wallet with the same id gains nothing, and
+/// its outcome stays unknown.
+#[tokio::test]
+async fn should_refuse_a_pending_drain_retry_on_a_handle_kept_past_its_removal() {
+    let (lock, keys) = drain_lock_fixture();
+    let (wallet, persistence, _, _dir) = wallet_fixture(&lock, keys).await;
+    wallet
+        .wallet_manager
+        .write()
+        .await
+        .get_wallet_info_mut(&wallet.wallet_id())
+        .unwrap()
+        .tracked_asset_locks
+        .clear();
+    wallet.mark_shielded_detached();
+    let (_, _, _, signer) = fixtures::funded_bip44().await;
+    let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
+    let operation = Arc::new(AssetLockOperationContext::new(OPERATION_ID));
+
+    let result = wallet
+        .shielded_fund_from_asset_lock(
+            AssetLockFunding::DrainWalletBalance {
+                minimum_recipient_credits: None,
+                account_index: 0,
+                minimum_lock_duffs: None,
+                operation: operation.clone(),
+            },
+            vec![],
+            &signer,
+            prover,
+            None,
+            0,
+            None,
+            None,
+            None,
+        )
+        .await;
+
+    assert!(
+        matches!(result, Err(PlatformWalletError::WalletNotFound(_))),
+        "{result:?}"
+    );
+    assert_eq!(
+        operation.snapshot().state,
+        AssetLockOperationState::Pending,
+        "the refused retry does not report its earlier lock as not sent"
+    );
+    assert!(wallet.asset_locks.list_tracked_locks().await.is_empty());
+    assert!(persistence.staged.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -1892,7 +2372,7 @@ async fn should_refuse_a_confirmed_drain_repriced_after_a_protocol_upgrade() {
         .await
         .unwrap();
     let sdk = Arc::new(sdk);
-    let (wallet, persistence, coordinator, _dir, signer) =
+    let (wallet, persistence, _, _dir, signer) =
         signed_wallet_fixture_on(&lock, keys, false, sdk.clone()).await;
     let fee = wallet
         .shielded_wallet_drain_preview(0, 0)
@@ -1933,7 +2413,6 @@ async fn should_refuse_a_confirmed_drain_repriced_after_a_protocol_upgrade() {
     let seen = Mutex::new(Vec::new());
     let observe = |point: OutPoint| seen.lock().unwrap().push(point);
     let error = Box::pin(wallet.shielded_fund_from_asset_lock(
-        &Arc::new(coordinator),
         AssetLockFunding::DrainWalletBalance {
             minimum_recipient_credits: preview.estimated_recipient_credits,
             account_index: 0,
@@ -1982,7 +2461,7 @@ async fn should_apply_the_archive_floor_before_building_fresh_and_drain_locks() 
             let (mut lock, keys) = drain_lock_fixture();
             lock.operation_id = None;
             let recipient = dpp::address_funds::OrchardAddress::from(keys[&0].default_address);
-            let (wallet, _, coordinator, _dir, signer) =
+            let (wallet, _, _, _dir, signer) =
                 signed_wallet_fixture_at(&lock, keys, false, PlatformVersion::latest()).await;
             let operation = Arc::new(AssetLockOperationContext::new([0x6b; 16]));
             let _registration = wallet.register_wallet_drain_operation(operation.clone());
@@ -2029,7 +2508,6 @@ async fn should_apply_the_archive_floor_before_building_fresh_and_drain_locks() 
             let prover: &'static super::prover::CachedOrchardProver =
                 &super::prover::CachedOrchardProver;
             let error = Box::pin(wallet.shielded_fund_from_asset_lock(
-                &Arc::new(coordinator),
                 funding,
                 vec![(recipient, None)],
                 &signer,
@@ -2060,9 +2538,8 @@ async fn should_refuse_a_batch_no_proof_can_carry_before_any_core_funding() {
     let (mut lock, keys) = drain_lock_fixture();
     lock.operation_id = None;
     let recipient = dpp::address_funds::OrchardAddress::from(keys[&0].default_address);
-    let (wallet, _persistence, coordinator, _dir, signer) =
+    let (wallet, _persistence, _coordinator, _dir, signer) =
         signed_wallet_fixture(&lock, keys).await;
-    let coordinator = Arc::new(coordinator);
     let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
     let tracked_before = wallet.asset_locks().list_tracked_locks().await.len();
     let operation = Arc::new(AssetLockOperationContext::new([0x6b; 16]));
@@ -2102,7 +2579,6 @@ async fn should_refuse_a_batch_no_proof_can_carry_before_any_core_funding() {
         let observer = |out_point: OutPoint| seen.lock().unwrap().push(out_point);
         let error = wallet
             .shielded_fund_from_asset_lock(
-                &coordinator,
                 funding,
                 vec![(recipient, None)],
                 &signer,
@@ -2147,14 +2623,11 @@ async fn should_refuse_a_batch_no_proof_can_carry_before_any_core_funding() {
 #[tokio::test]
 async fn should_class_a_failed_spend_plan_as_never_sent() {
     let (lock, keys) = drain_lock_fixture();
-    let (wallet, _persistence, coordinator, _dir, _signer) =
-        signed_wallet_fixture(&lock, keys).await;
-    let coordinator = Arc::new(coordinator);
+    let (wallet, _persistence, _, _dir, _signer) = signed_wallet_fixture(&lock, keys).await;
     let kind = super::note_selection::ShieldedSpendKind::Transfer;
 
     let zero = wallet
         .shielded_plan_spend(
-            &coordinator,
             0,
             kind,
             super::note_selection::ShieldedSpendAmount::Exact(0),
@@ -2169,7 +2642,6 @@ async fn should_class_a_failed_spend_plan_as_never_sent() {
 
     let unbound = wallet
         .shielded_plan_spend(
-            &coordinator,
             9,
             kind,
             super::note_selection::ShieldedSpendAmount::Exact(1),
@@ -2193,7 +2665,7 @@ async fn should_refuse_archive_funding_before_any_core_send() {
     ] {
         let (lock, keys) = drain_lock_fixture();
         let recipient = dpp::address_funds::OrchardAddress::from(keys[&0].default_address);
-        let (wallet, persistence, coordinator, _dir, signer) =
+        let (wallet, persistence, _, _dir, signer) =
             signed_wallet_fixture_on(&lock, keys, true, Arc::new(sdk)).await;
         wallet
             .fail_shield_from_asset_lock_proof
@@ -2201,7 +2673,6 @@ async fn should_refuse_archive_funding_before_any_core_send() {
         let seen = Mutex::new(Vec::new());
         let observer = |point: OutPoint| seen.lock().unwrap().push(point);
         let error = Box::pin(wallet.shielded_fund_from_asset_lock(
-            &Arc::new(coordinator),
             AssetLockFunding::FromWalletBalance {
                 amount_duffs,
                 account_index: 0,
@@ -2491,7 +2962,7 @@ async fn check_repriced_drain_resume(restart: bool) {
         // retain the stronger minimum from the original checkpoint.
         fixture.minimum_recipient_credits = Some(if restart { minimum } else { 1 });
         let recipient = dpp::address_funds::OrchardAddress::from(keys[&0].default_address);
-        let (wallet, persistence, coordinator, _dir, signer) =
+        let (wallet, persistence, _, _dir, signer) =
             signed_wallet_fixture_with(&fixture, keys, true).await;
         let lock = track_shield(
             &wallet,
@@ -2504,7 +2975,6 @@ async fn check_repriced_drain_resume(restart: bool) {
         )
         .await;
         let operation = Arc::new(AssetLockOperationContext::new(OPERATION_ID));
-        let coordinator = Arc::new(coordinator);
         let wallet = if restart {
             restart_wallet(wallet, persistence.clone()).await
         } else {
@@ -2545,7 +3015,6 @@ async fn check_repriced_drain_resume(restart: bool) {
             );
         }
         let resume = wallet.shielded_fund_from_asset_lock(
-            &coordinator,
             funding,
             vec![(recipient, None)],
             &signer,

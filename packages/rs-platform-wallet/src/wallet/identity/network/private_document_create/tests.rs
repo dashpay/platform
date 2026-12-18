@@ -319,7 +319,7 @@ fn should_preview_the_fee_a_create_reserves_at_two_actions() {
 #[cfg(feature = "shielded")]
 mod create {
     use super::*;
-    use crate::test_support::UnreachableProver;
+    use crate::test_support::{UnreachableProver, WipeCountingPersistence};
     use crate::wallet::identity::network::private_documents::tests::wallet_keeping;
     use crate::wallet::shielded::viewing_key_bind_tests::CapturingPersistence;
     use crate::wallet::shielded::{NetworkShieldedCoordinator, ShieldedStore, SubwalletId};
@@ -343,19 +343,11 @@ mod create {
 
     async fn create<C: ContactCryptoProvider + Sync>(
         wallet: &PlatformWallet,
-        coordinator: &Arc<NetworkShieldedCoordinator>,
         crypto: &C,
         new: &NewPrivateDocumentEntry,
     ) -> WalletResult<PrivateDocumentEntryCreated> {
         wallet
-            .create_private_document_entry(
-                coordinator,
-                &seed(ALICE_PHRASE),
-                0,
-                new,
-                crypto,
-                UnreachableProver,
-            )
+            .create_private_document_entry(&seed(ALICE_PHRASE), 0, new, crypto, UnreachableProver)
             .await
     }
 
@@ -376,6 +368,9 @@ mod create {
         let coordinator = coordinator_at(dir.path());
         let alice = identity(ALICE_PHRASE, ALICE, true);
         let (_manager, wallet) = wallet(ALICE_PHRASE, &alice).await;
+        wallet
+            .attach_shielded_coordinator_for_test(&coordinator)
+            .await;
         serve_bob(&wallet, identity(BOB_PHRASE, BOB, true)).await;
 
         let mut signing_key = new_entry(PrivateDocumentSenderAuth::Anonymous, "hello");
@@ -384,7 +379,7 @@ mod create {
         let mut not_json = new_entry(PrivateDocumentSenderAuth::Anonymous, "hello");
         not_json.properties_json = "[1]".to_string();
         for new in [signing_key, too_short, not_json] {
-            let refused = create(&wallet, &coordinator, &NoKeys, &new).await;
+            let refused = create(&wallet, &NoKeys, &new).await;
             assert_matches!(refused, Err(PlatformWalletError::InvalidParameter(_)));
         }
         assert!(records_nothing(&coordinator, &wallet).await);
@@ -396,12 +391,15 @@ mod create {
         let coordinator = coordinator_at(dir.path());
         let alice = identity(ALICE_PHRASE, ALICE, true);
         let (manager, removed) = wallet(ALICE_PHRASE, &alice).await;
+        removed
+            .attach_shielded_coordinator_for_test(&coordinator)
+            .await;
         serve_bob(&removed, identity(BOB_PHRASE, BOB, true)).await;
         let new = new_entry(PrivateDocumentSenderAuth::Anonymous, "hello");
         let wallet_id = removed.wallet_id();
 
         manager.remove_wallet(&wallet_id).await.unwrap();
-        let refused = create(&removed, &coordinator, &NoKeys, &new).await;
+        let refused = create(&removed, &NoKeys, &new).await;
         assert_matches!(&refused, Err(PlatformWalletError::WalletRemovedBeforeSend(id))
                 if *id == hex::encode(wallet_id));
 
@@ -415,7 +413,7 @@ mod create {
             .await
             .unwrap();
         assert_eq!(recreated.wallet_id(), wallet_id);
-        let refused = create(&removed, &coordinator, &NoKeys, &new).await;
+        let refused = create(&removed, &NoKeys, &new).await;
         assert_matches!(
             refused,
             Err(PlatformWalletError::WalletRemovedBeforeSend(_))
@@ -429,10 +427,12 @@ mod create {
         let coordinator = coordinator_at(dir.path());
         let alice = identity(ALICE_PHRASE, ALICE, true);
         let (_manager, wallet) = wallet(ALICE_PHRASE, &alice).await;
+        wallet
+            .attach_shielded_coordinator_for_test(&coordinator)
+            .await;
         serve_bob(&wallet, identity(BOB_PHRASE, BOB, true)).await;
         let current = create(
             &wallet,
-            &coordinator,
             &alice_crypto(),
             &new_entry(PrivateDocumentSenderAuth::DeniableMac, "hello Bob"),
         )
@@ -462,7 +462,7 @@ mod create {
             .unwrap();
         let coordinator = manager.shielded_coordinator().await.unwrap();
         wallet
-            .bind_shielded(&seed(ALICE_PHRASE), &[0], &coordinator)
+            .bind_shielded(&seed(ALICE_PHRASE), &[0])
             .await
             .unwrap();
         (manager, wallet, coordinator)
@@ -476,11 +476,9 @@ mod create {
         let keys = wallet.shielded_keys.write().await;
         let running = {
             let wallet = Arc::clone(&wallet);
-            let coordinator = Arc::clone(&coordinator);
             tokio::spawn(async move {
                 create(
                     &wallet,
-                    &coordinator,
                     &alice_crypto(),
                     &new_entry(PrivateDocumentSenderAuth::DeniableMac, "hello Bob"),
                 )
@@ -501,9 +499,12 @@ mod create {
             .is_err()
         };
         assert!(removal_waits().await);
-        let refused = tokio::time::timeout(REACHED, coordinator.clear())
-            .await
-            .unwrap();
+        let refused = tokio::time::timeout(
+            REACHED,
+            coordinator.clear(&WipeCountingPersistence::default()),
+        )
+        .await
+        .unwrap();
         assert_matches!(
             refused,
             Err(PlatformWalletError::ShieldedOperationInProgress)
@@ -527,7 +528,10 @@ mod create {
         );
         assert!(!coordinator.has_admitted_operation());
         assert!(!removal_waits().await);
-        coordinator.clear().await.unwrap();
+        coordinator
+            .clear(&WipeCountingPersistence::default())
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -546,7 +550,7 @@ mod create {
         let new = new_entry(PrivateDocumentSenderAuth::DeniableMac, "hello Bob");
 
         let mut held = coordinator.store().write().await;
-        let mut creating = Box::pin(create(&wallet, &coordinator, &crypto, &new));
+        let mut creating = Box::pin(create(&wallet, &crypto, &new));
         let mut steps = 0;
         while !held.get_unspent_notes(id).unwrap().is_empty() {
             steps += 1;
@@ -564,9 +568,12 @@ mod create {
         }
 
         assert!(coordinator.has_admitted_operation());
-        let refused = tokio::time::timeout(REACHED, coordinator.clear())
-            .await
-            .unwrap();
+        let refused = tokio::time::timeout(
+            REACHED,
+            coordinator.clear(&WipeCountingPersistence::default()),
+        )
+        .await
+        .unwrap();
         assert_matches!(
             refused,
             Err(PlatformWalletError::ShieldedOperationInProgress)
@@ -592,13 +599,16 @@ mod create {
             vec![note.nullifier]
         );
         assert!(!coordinator.has_admitted_operation());
-        coordinator.clear().await.unwrap();
+        coordinator
+            .clear(&WipeCountingPersistence::default())
+            .await
+            .unwrap();
     }
 
     /// A create does not wait for a bind of its wallet, nor for what that
     /// bind waits for: an asset-lock funding holds `shield_guard` across
     /// a ChainLock wait with no deadline, and a bind that arrives then
-    /// waits for the guard holding the configuration lock. The create
+    /// waits for the guard holding only the lifecycle gate. The create
     /// returns all the same, with the guard still held.
     #[tokio::test]
     async fn should_not_hold_a_create_behind_a_bind_queued_on_a_funding() {
@@ -609,19 +619,20 @@ mod create {
         let funding = wallet.shield_guard.lock().await;
         let bind = {
             let wallet = Arc::clone(&wallet);
-            let coordinator = Arc::clone(&coordinator);
-            tokio::spawn(async move {
-                wallet
-                    .bind_shielded(&seed(ALICE_PHRASE), &[0], &coordinator)
-                    .await
-            })
+            tokio::spawn(async move { wallet.bind_shielded(&seed(ALICE_PHRASE), &[0]).await })
         };
-        // The bind has the configuration lock, and waits for the guard.
+        // The bind has the lifecycle gate, and waits for the guard.
         let deadline = tokio::time::Instant::now() + REACHED;
-        while wallet.shielded_config_lock.try_lock().is_ok() {
+        while tokio::time::timeout(
+            Duration::from_millis(100),
+            wallet.generation().teardown_guard(),
+        )
+        .await
+        .is_ok()
+        {
             assert!(
                 tokio::time::Instant::now() < deadline,
-                "the bind never took the configuration lock"
+                "the bind never took the lifecycle gate"
             );
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -630,7 +641,6 @@ mod create {
             REACHED,
             create(
                 &wallet,
-                &coordinator,
                 &alice_crypto(),
                 &new_entry(PrivateDocumentSenderAuth::DeniableMac, "hello Bob"),
             ),
@@ -662,17 +672,20 @@ mod create {
         let (_manager, wallet, coordinator) = bound_alice(dir.path()).await;
         let new = new_entry(PrivateDocumentSenderAuth::DeniableMac, "hello Bob");
 
-        coordinator.clear().await.unwrap();
+        coordinator
+            .clear(&WipeCountingPersistence::default())
+            .await
+            .unwrap();
         assert!(wallet.is_shielded_bound().await);
-        let refused = create(&wallet, &coordinator, &alice_crypto(), &new).await;
+        let refused = create(&wallet, &alice_crypto(), &new).await;
         assert_matches!(refused, Err(PlatformWalletError::ShieldedNotBound));
         assert!(!coordinator.has_admitted_operation());
 
         wallet
-            .bind_shielded(&seed(ALICE_PHRASE), &[0], &coordinator)
+            .bind_shielded(&seed(ALICE_PHRASE), &[0])
             .await
             .unwrap();
-        let admitted = create(&wallet, &coordinator, &alice_crypto(), &new).await;
+        let admitted = create(&wallet, &alice_crypto(), &new).await;
         assert!(
             !matches!(
                 admitted,

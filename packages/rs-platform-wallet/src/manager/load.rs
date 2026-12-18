@@ -389,6 +389,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 broadcaster,
                 Arc::clone(&self.sync_fault),
                 Arc::clone(&self.durable_cursors),
+                #[cfg(feature = "shielded")]
+                Arc::clone(&self.shielded_coordinator),
             );
 
             if let Some(persisted) = platform_addresses.remove(&wallet_id) {
@@ -445,6 +447,37 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         drop(held);
 
         if let Some(err) = load_error {
+            // A handle a caller obtained while this load published it is
+            // retired before the id is freed, in `remove_wallet`'s lock
+            // order: under its lifecycle gate, re-checked as still this
+            // load's, then `shield_guard`, the coordinator resolved under
+            // them and its removal admission. The wallet is marked detached
+            // and its live registration dropped; its store rows, including
+            // signed recovery records, stay for the next load.
+            #[cfg(feature = "shielded")]
+            {
+                let published = self.wallets.load_full();
+                for id in rollback_targets(&inserted_in_wallets, &published) {
+                    let wallet = Arc::clone(&published[&id]);
+                    let _teardown = wallet.generation().teardown_guard().await;
+                    let still_ours = self.wallets.load().get(&id).is_some_and(|current| {
+                        Arc::ptr_eq(current.generation(), wallet.generation())
+                    });
+                    if !still_ours {
+                        continue;
+                    }
+                    let _shield_guard = wallet.shield_guard.lock().await;
+                    let coordinator = self.shielded_coordinator().await;
+                    let _admission = match coordinator.as_ref() {
+                        Some(coordinator) => Some(coordinator.admit_removal().await),
+                        None => None,
+                    };
+                    wallet.mark_shielded_detached();
+                    if let Some(coordinator) = coordinator.as_ref() {
+                        coordinator.release_wallet(id).await;
+                    }
+                }
+            }
             let rolled_back = std::cell::RefCell::new(Vec::<WalletId>::new());
             if !inserted_in_wallets.is_empty() {
                 self.wallets.rcu(|wallets| {

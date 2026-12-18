@@ -148,8 +148,11 @@ async fn create_with_fallback(
         fallback,
         &SimpleSigner::default(),
         &UnreachableProver,
+        (),
+        || async { Ok(()) },
     )
     .await
+    .map(|(identity_id, identity, ())| (identity_id, identity))
 }
 
 /// The address dpp's credited-address rule (consensus error 10830) refused, when `error` is that
@@ -348,6 +351,8 @@ async fn should_cancel_identity_creation_at_archive_activation_when_the_anchor_r
         PlatformAddress::P2pkh([3; 20]),
         &SimpleSigner::default(),
         &UnreachableProver,
+        (),
+        || async { Ok(()) },
     )
     .await
     .unwrap_err();

@@ -9,6 +9,8 @@ use dash_sdk::query_types::{Documents, IdentityContractNonceFetcher};
 use std::future::Future;
 
 #[cfg(feature = "shielded")]
+use crate::test_support::WipeCountingPersistence;
+#[cfg(feature = "shielded")]
 use crate::wallet::identity::network::derive_ecdsa_identity_auth_keypair_from_master;
 use crate::wallet::identity::network::key_exchange_signing_key;
 #[cfg(feature = "shielded")]
@@ -898,7 +900,7 @@ async fn should_hold_a_record_whose_request_a_lost_flush_dropped_until_a_restart
         .await;
     assert_eq!(fixture.journaled().await, 1);
 
-    let (_dir, db_path) = fixture.exit();
+    let (_dir, db_path) = fixture.exit().await;
     let manager = PlatformWalletManager::new(
         Arc::new(
             dashpay_sdk(
@@ -930,10 +932,7 @@ async fn should_hold_a_record_whose_request_a_lost_flush_dropped_until_a_restart
     })
     .await;
     let coordinator = manager.shielded_coordinator().await.unwrap();
-    restarted
-        .restore_private_contact_payments(&coordinator)
-        .await
-        .unwrap();
+    restarted.restore_private_contact_payments().await.unwrap();
     assert!(coordinator
         .store()
         .read()
@@ -1913,10 +1912,7 @@ async fn should_hold_a_pair_from_its_journal_when_its_saved_payment_does_not_rea
             for pass in 0..2 {
                 if pass == 1 {
                     coordinator.sync(true, &CancellationToken::new()).await;
-                    restarted
-                        .restore_private_contact_payments(&coordinator)
-                        .await
-                        .unwrap();
+                    restarted.restore_private_contact_payments().await.unwrap();
                 }
                 let context = format!("{damage}, relaunch {relaunch}, pass {pass}");
                 assert!(!restarted.private_payments_held().await, "{context}");
@@ -4873,15 +4869,13 @@ async fn alice_bound_at_her_slot() -> (
     let (manager, alice_wallet) =
         wallet_on(persistence, ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
     let dir = tempfile::tempdir().unwrap();
-    let db_path = dir.path().join("tree.sqlite");
-    let coordinator = Arc::new(NetworkShieldedCoordinator::new(
-        Arc::clone(&alice_wallet.identity().sdk),
-        Network::Testnet,
-        db_path.clone(),
-        fixtures::open_store(&db_path),
-    ));
+    manager
+        .configure_shielded(dir.path().join("tree.sqlite"))
+        .await
+        .unwrap();
+    let coordinator = manager.shielded_coordinator().await.unwrap();
     alice_wallet
-        .bind_shielded(&seed(ALICE_PHRASE), &[0], &coordinator)
+        .bind_shielded(&seed(ALICE_PHRASE), &[0])
         .await
         .unwrap();
     (manager, alice_wallet, alice, bob, dir, coordinator)
@@ -5083,10 +5077,7 @@ async fn should_refuse_a_clear_while_a_private_contact_request_is_paid_for_from_
         .unwrap();
     let coordinator = manager.shielded_coordinator().await.unwrap();
     let alice_seed = seed(ALICE_PHRASE);
-    alice_wallet
-        .bind_shielded(&alice_seed, &[0], &coordinator)
-        .await
-        .unwrap();
+    alice_wallet.bind_shielded(&alice_seed, &[0]).await.unwrap();
     assert!(coordinator.registered_wallets().await.contains(&wallet_id));
     let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
@@ -5094,7 +5085,6 @@ async fn should_refuse_a_clear_while_a_private_contact_request_is_paid_for_from_
 
     let store = coordinator.store().write().await;
     let mut send = Box::pin(alice_wallet.send_private_contact_request(
-        &coordinator,
         &alice_seed,
         0,
         &alice_id,
@@ -5119,19 +5109,20 @@ async fn should_refuse_a_clear_while_a_private_contact_request_is_paid_for_from_
     )
     .await
     .is_err());
-    let refused = tokio::time::timeout(REACHED, coordinator.clear())
-        .await
-        .unwrap();
+    let refused = tokio::time::timeout(
+        REACHED,
+        coordinator.clear(&WipeCountingPersistence::default()),
+    )
+    .await
+    .unwrap();
     assert_matches!(
         refused,
         Err(PlatformWalletError::ShieldedOperationInProgress)
     );
 
-    let mut bind = Box::pin(futures::future::maybe_done(alice_wallet.bind_shielded(
-        &alice_seed,
-        &[0],
-        &coordinator,
-    )));
+    let mut bind = Box::pin(futures::future::maybe_done(
+        alice_wallet.bind_shielded(&alice_seed, &[0]),
+    ));
     let _ = futures::poll!(&mut bind);
     let mut removal = Box::pin(manager.remove_wallet(&wallet_id));
     assert!(futures::poll!(&mut removal).is_pending());
@@ -5157,7 +5148,10 @@ async fn should_refuse_a_clear_while_a_private_contact_request_is_paid_for_from_
     removed.unwrap();
     assert!(!coordinator.registered_wallets().await.contains(&wallet_id));
     assert!(!coordinator.has_admitted_operation());
-    coordinator.clear().await.unwrap();
+    coordinator
+        .clear(&WipeCountingPersistence::default())
+        .await
+        .unwrap();
 }
 
 #[cfg(feature = "shielded")]
@@ -6526,15 +6520,13 @@ async fn should_not_restore_a_payment_discharged_while_the_restore_waited() {
     use std::task::{Context, Waker};
 
     let (alice, bob, alice_crypto, alice_signer) = signing_pair();
-    let (_manager, alice_wallet) = alice_with(&alice, &bob).await;
+    let (manager, alice_wallet) = alice_with(&alice, &bob).await;
     let dir = tempfile::tempdir().unwrap();
-    let db_path = dir.path().join("tree.sqlite");
-    let coordinator = Arc::new(NetworkShieldedCoordinator::new(
-        fixtures::mock_sdk(),
-        Network::Testnet,
-        db_path.clone(),
-        fixtures::open_store(&db_path),
-    ));
+    manager
+        .configure_shielded(dir.path().join("tree.sqlite"))
+        .await
+        .unwrap();
+    let coordinator = manager.shielded_coordinator().await.unwrap();
     let subwallet = SubwalletId::new(alice_wallet.wallet_id(), 0);
     let paid = Arc::new(Mutex::new(Vec::new()));
     let pay = {
@@ -6579,7 +6571,7 @@ async fn should_not_restore_a_payment_discharged_while_the_restore_waited() {
 
     let mut cx = Context::from_waker(Waker::noop());
     let held_store = coordinator.store().write().await;
-    let mut restore = Box::pin(alice_wallet.restore_private_contact_payments(&coordinator));
+    let mut restore = Box::pin(alice_wallet.restore_private_contact_payments());
     assert!(restore.as_mut().poll(&mut cx).is_pending());
     let mut held_wallet = alice_wallet.wallet_manager().write().await;
     drop(held_store);
@@ -6634,9 +6626,7 @@ async fn should_not_restore_from_a_redrive_a_payment_discharged_while_the_restor
 
     let mut cx = Context::from_waker(Waker::noop());
     let held_store = fixture.coordinator.store().write().await;
-    let mut restore = Box::pin(
-        wallet.restore_pending_private_contact_requests(&fixture.coordinator, &alice_crypto),
-    );
+    let mut restore = Box::pin(wallet.restore_pending_private_contact_requests(&alice_crypto));
     assert!(restore.as_mut().poll(&mut cx).is_pending());
     let mut held_wallet = wallet.wallet_manager().write().await;
     drop(held_store);
@@ -6772,7 +6762,7 @@ impl ExpiryFixture {
 
     async fn restore(&self) {
         self.wallet
-            .restore_private_contact_payments(&self.coordinator)
+            .restore_private_contact_payments()
             .await
             .unwrap();
     }
@@ -6780,7 +6770,20 @@ impl ExpiryFixture {
     const ANCHOR_SET_HEIGHT: u64 = 10;
     const ANCHOR: [u8; 32] = [0x7C; 32];
 
-    fn exit(self) -> (tempfile::TempDir, std::path::PathBuf) {
+    /// Drop the fixture's manager and wallet, and wait until nothing holds its coordinator, so
+    /// the store file is closed for the restart that opens it again.
+    async fn exit(self) -> (tempfile::TempDir, std::path::PathBuf) {
+        let coordinator = Arc::downgrade(&self.coordinator);
+        let kept = self.into_store_dir();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while coordinator.strong_count() > 0 {
+            assert!(tokio::time::Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        kept
+    }
+
+    fn into_store_dir(self) -> (tempfile::TempDir, std::path::PathBuf) {
         (self._dir, self.db_path)
     }
 
@@ -6801,14 +6804,10 @@ impl ExpiryFixture {
         .await;
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("tree.sqlite");
-        let coordinator = Arc::new(NetworkShieldedCoordinator::new(
-            Arc::clone(&wallet.identity().sdk),
-            Network::Testnet,
-            db_path.clone(),
-            fixtures::open_store(&db_path),
-        ));
+        manager.configure_shielded(&db_path).await.unwrap();
+        let coordinator = manager.shielded_coordinator().await.unwrap();
         wallet
-            .bind_shielded(&seed(ALICE_PHRASE), &[0], &coordinator)
+            .bind_shielded(&seed(ALICE_PHRASE), &[0])
             .await
             .unwrap();
         let subwallet = SubwalletId::new(wallet.wallet_id(), 0);
@@ -8226,7 +8225,7 @@ async fn should_retry_an_unfinished_restoration_before_a_contact_request() {
     ));
     let scan = coordinator.store().write().await;
     let deferred = wallet
-        .restore_private_payments_or_defer(&coordinator)
+        .restore_private_payments_or_defer(&coordinator, None)
         .await
         .unwrap();
     deferred.abort();
@@ -8251,7 +8250,7 @@ async fn should_retry_an_unfinished_restoration_before_a_contact_request() {
 #[tokio::test]
 async fn should_report_why_a_restoration_failed_while_the_wallet_is_held() {
     let (alice, bob, alice_crypto, alice_signer) = signing_pair();
-    let (_manager, wallet) = wallet_on(
+    let (manager, wallet) = wallet_on(
         RecordingPersistence::for_scan(),
         ALICE_PHRASE,
         &alice,
@@ -8269,13 +8268,8 @@ async fn should_report_why_a_restoration_failed_while_the_wallet_is_held() {
             [],
         )
         .unwrap();
-    let coordinator = Arc::new(NetworkShieldedCoordinator::new(
-        Arc::clone(&wallet.identity().sdk),
-        Network::Testnet,
-        path.clone(),
-        fixtures::open_store(&path),
-    ));
-    let failed = wallet.restore_private_contact_payments(&coordinator).await;
+    manager.configure_shielded(&path).await.unwrap();
+    let failed = wallet.restore_private_contact_payments().await;
     assert!(failed.is_err(), "{failed:?}");
     let view = wallet.test_dashpay();
     let readiness = view.private_contact_readiness(&alice.id()).await.unwrap();
@@ -8566,12 +8560,15 @@ async fn should_restore_a_request_whose_process_exited_during_its_result_wait() 
     assert!(exited.is_err());
     drop(before);
 
-    let after = coordinator_at(db_path);
-    let (_restarted_manager, restarted) = alice_with(&alice, &bob).await;
+    let (restarted_manager, restarted) = alice_with(&alice, &bob).await;
     assert_eq!(restarted.wallet_id(), alice_wallet.wallet_id());
     assert!(!pending_to(&restarted, ALICE, &bob).await);
+    restarted_manager
+        .configure_shielded(&db_path)
+        .await
+        .expect("the shielded store");
     let restored = restarted
-        .restore_pending_private_contact_requests(&after, &alice_crypto)
+        .restore_pending_private_contact_requests(&alice_crypto)
         .await
         .unwrap();
     assert_eq!(restored, vec![(alice.id(), bob.id())]);
@@ -8895,7 +8892,6 @@ async fn should_not_reply_publicly_after_a_restart_with_a_private_reply_unconfir
     );
     drop(before_coordinator);
 
-    let after = coordinator_at(db_path);
     let restarted_manager = PlatformWalletManager::new(
         Arc::new(dashpay_sdk(&[&alice, &bob], vec![], PlatformVersion::latest(), None).await),
         kept,
@@ -8924,8 +8920,16 @@ async fn should_not_reply_publicly_after_a_restart_with_a_private_reply_unconfir
         Err(PlatformWalletError::PrivateContactPaymentsNotRestored)
     );
 
+    restarted_manager
+        .configure_shielded(&db_path)
+        .await
+        .expect("the shielded store");
+    let after = restarted_manager
+        .shielded_coordinator()
+        .await
+        .expect("configured");
     restarted
-        .bind_shielded(&seed(BOB_PHRASE), &[0], &after)
+        .bind_shielded(&seed(BOB_PHRASE), &[0])
         .await
         .unwrap();
     assert!(pending_to(&restarted, BOB, &alice).await);
@@ -8933,7 +8937,7 @@ async fn should_not_reply_publicly_after_a_restart_with_a_private_reply_unconfir
         let scan = after.store().write().await;
         tokio::time::timeout(
             Duration::from_secs(5),
-            restarted.bind_shielded(&seed(BOB_PHRASE), &[0], &after),
+            restarted.bind_shielded(&seed(BOB_PHRASE), &[0]),
         )
         .await
         .unwrap()
@@ -8966,10 +8970,7 @@ async fn should_not_reply_publicly_after_a_restart_with_a_private_reply_unconfir
     publish(&restarted, 0, vec![entry.to_vec()]).await;
     restarted.test_dashpay().scan_four(&bob_crypto).await;
     assert!(!pending_to(&restarted, BOB, &alice).await);
-    restarted
-        .restore_private_contact_payments(&after)
-        .await
-        .unwrap();
+    restarted.restore_private_contact_payments().await.unwrap();
     assert!(after
         .store()
         .read()

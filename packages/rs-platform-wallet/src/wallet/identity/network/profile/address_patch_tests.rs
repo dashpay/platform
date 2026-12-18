@@ -24,6 +24,8 @@ async fn wallet_on_network_with(dashpay: DataContract) -> PlatformWallet {
         Arc::new(crate::broadcaster::SpvBroadcaster::new(spv)),
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
         crate::changeset::DurableCursors::default(),
+        #[cfg(feature = "shielded")]
+        Default::default(),
     )
 }
 
@@ -186,6 +188,8 @@ async fn should_sync_address_only_profile_and_retain_it_in_snapshots() {
         Arc::new(crate::broadcaster::SpvBroadcaster::new(spv)),
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
         crate::changeset::DurableCursors::default(),
+        #[cfg(feature = "shielded")]
+        Default::default(),
     );
     assert_eq!(wallet.test_dashpay().sync_profiles().await.unwrap(), 1);
     let manager = wm.read().await;

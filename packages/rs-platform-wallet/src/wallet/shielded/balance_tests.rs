@@ -16,6 +16,7 @@ use super::{
 use crate::{
     changeset::{ShieldedSubwalletStartState, ShieldedSyncStartState},
     manager::shielded_sync::WalletShieldedOutcome,
+    test_support::WipeCountingPersistence,
 };
 use drive_proof_verifier::types::{ShieldedEncryptedNotes, ShieldedEncryptedNotesQuery};
 use tokio_util::sync::CancellationToken;
@@ -40,7 +41,7 @@ pub(super) async fn clear_failing_at_the_purge(
     let conn = rusqlite::Connection::open(path).unwrap();
     conn.execute_batch("ALTER TABLE shielded_pending_spends RENAME TO unavailable_pending_spends;")
         .unwrap();
-    let cleared = coordinator.clear().await;
+    let cleared = coordinator.clear(&WipeCountingPersistence::default()).await;
     conn.execute_batch("ALTER TABLE unavailable_pending_spends RENAME TO shielded_pending_spends;")
         .unwrap();
     assert_matches!(
@@ -180,7 +181,10 @@ async fn local_balance_distinguishes_availability_and_explicit_empty_scan() {
         scanned.accounts[&2].source,
         ShieldedBalanceSource::ScannedThisSession
     );
-    coordinator.clear().await.unwrap();
+    coordinator
+        .clear(&WipeCountingPersistence::default())
+        .await
+        .unwrap();
     assert_eq!(
         coordinator.local_balance_snapshot(wallet).await.unwrap(),
         ShieldedLocalBalanceState::Unbound
@@ -264,8 +268,12 @@ async fn local_balance_successful_scan_covers_unhydrated_registration() {
     assert!(!coordinator.is_hydrated(wallet).await);
 }
 
+/// A Clear whose native reset fails part way leaves the pending-wipe mark
+/// set: the tree is empty while the host keeps its rows, so the balance,
+/// a scan and a restoration of those rows are refused until a Clear
+/// completes.
 #[tokio::test]
-async fn local_balance_recovers_after_failed_clear_and_completed_scan() {
+async fn should_refuse_the_ledger_after_a_clear_that_fails_part_way_until_a_clear_completes() {
     let path = tree_path();
     let coordinator = NetworkShieldedCoordinator::new(
         Arc::new(empty_pool_sdk().await),
@@ -289,18 +297,34 @@ async fn local_balance_recovers_after_failed_clear_and_completed_scan() {
     );
 
     clear_failing_at_the_purge(&coordinator, &path).await;
+    assert!(coordinator.store().read().await.host_wipe_pending());
     assert!(!coordinator.is_hydrated(wallet).await);
     assert_eq!(coordinator.registered_subwallets().await, vec![id]);
-    assert_eq!(
-        coordinator.local_balance_snapshot(wallet).await.unwrap(),
-        ShieldedLocalBalanceState::RestoreIncomplete
+    assert_matches!(
+        coordinator.local_balance_snapshot(wallet).await,
+        Err(PlatformWalletError::ShieldedClearIncomplete)
+    );
+    assert_matches!(
+        coordinator
+            .restore_for_wallet(wallet, &Default::default())
+            .await,
+        Err(PlatformWalletError::ShieldedClearIncomplete)
     );
     let outcome = coordinator.sync(true, &CancellationToken::new()).await;
-    assert_eq!(outcome.success_count(), 1);
-    let account = ready(&coordinator, wallet).await.accounts[&0];
-    assert_eq!(account.spendable_credits, 900);
-    assert_eq!(account.source, ShieldedBalanceSource::ScannedThisSession);
-    assert!(!coordinator.is_hydrated(wallet).await);
+    assert_eq!(outcome.success_count(), 0);
+
+    let host = WipeCountingPersistence::default();
+    coordinator.clear(&host).await.unwrap();
+    assert_eq!(host.wipe_count(), 1);
+    {
+        let store = coordinator.store().read().await;
+        assert!(!store.host_wipe_pending());
+        assert!(store.get_all_notes(id).unwrap().is_empty());
+    }
+    assert_eq!(
+        coordinator.local_balance_snapshot(wallet).await.unwrap(),
+        ShieldedLocalBalanceState::Unbound
+    );
 }
 
 #[tokio::test]
@@ -323,12 +347,13 @@ async fn should_forget_scan_evidence_when_a_clear_resets_the_tree_but_fails_to_p
 
     clear_failing_at_the_purge(&coordinator, &path).await;
 
-    assert_eq!(
-        coordinator.local_balance_snapshot(wallet).await.unwrap(),
-        ShieldedLocalBalanceState::RestoreIncomplete
+    assert_matches!(
+        coordinator.local_balance_snapshot(wallet).await,
+        Err(PlatformWalletError::ShieldedClearIncomplete)
     );
     {
         let store = coordinator.store().read().await;
+        assert!(store.host_wipe_pending());
         assert_eq!(store.tree_size().unwrap(), 0);
         assert_eq!(store.get_all_notes(id).unwrap().len(), 1);
         let account = store.local_account_balance(id).unwrap();
@@ -338,16 +363,6 @@ async fn should_forget_scan_evidence_when_a_clear_resets_the_tree_but_fails_to_p
         assert_eq!(account.spendable_credits, 900);
     }
     assert_eq!(coordinator.registered_subwallets().await, vec![id]);
-
-    coordinator
-        .store()
-        .write()
-        .await
-        .set_last_synced_note_index(id, 1)
-        .unwrap();
-    let rescanned = ready(&coordinator, wallet).await.accounts[&0];
-    assert_eq!(rescanned.spendable_credits, 900);
-    assert_eq!(rescanned.source, ShieldedBalanceSource::ScannedThisSession);
 }
 
 #[tokio::test]
@@ -375,7 +390,10 @@ async fn local_balance_unhydrated_requires_scan_coverage_for_every_account() {
         .set_last_synced_note_index(SubwalletId::new(wallet, 1), 0)
         .unwrap();
     assert_eq!(ready(&coordinator, wallet).await.accounts.len(), 2);
-    coordinator.clear().await.unwrap();
+    coordinator
+        .clear(&WipeCountingPersistence::default())
+        .await
+        .unwrap();
     register(&coordinator, wallet, &[0, 1]).await;
     assert_eq!(
         coordinator.local_balance_snapshot(wallet).await.unwrap(),
@@ -524,7 +542,8 @@ async fn local_balance_waits_for_atomic_store_and_lifecycle_updates() {
         ShieldedBalanceSource::ScannedThisSession
     );
 
-    let install = coordinator.begin_install(wallet).await;
+    let admission = coordinator.admit().await.unwrap();
+    let install = admission.begin_install(wallet).await;
     let mut read = Box::pin(coordinator.local_balance_snapshot(wallet));
     assert_matches!(futures::poll!(&mut read), Poll::Pending);
     assert!(coordinator.store().try_write().is_ok());

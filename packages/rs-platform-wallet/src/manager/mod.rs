@@ -44,6 +44,8 @@ use dpp::prelude::Identifier;
 use key_wallet::wallet::ManagedWalletInfo;
 use key_wallet_manager::WalletManager;
 
+#[cfg(feature = "shielded")]
+use crate::changeset::PersistenceCapabilities;
 use crate::changeset::{
     persists_backfill_coverage, spawn_wallet_event_adapter_with_durable_cursors, CoreChangeSet,
     DashPayBackfillRecord, DurableCursor, DurableCursors, PlatformWalletChangeSet,
@@ -70,7 +72,9 @@ use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 #[cfg(feature = "shielded")]
 use crate::wallet::shielded::balance_emitter::spawn_balance_emitter;
 #[cfg(feature = "shielded")]
-use crate::wallet::shielded::{NetworkShieldedCoordinator, ShieldedBalanceUpdate};
+use crate::wallet::shielded::{
+    NetworkShieldedCoordinator, ShieldedBalanceUpdate, ShieldedCoordinatorSlot,
+};
 use crate::wallet::PlatformWallet;
 
 /// Registry key identifying each background worker the manager joins at
@@ -309,8 +313,7 @@ pub struct PlatformWalletManager<P: PlatformWalletPersistence + 'static> {
     #[cfg(feature = "shielded")]
     pub(super) shielded_sync_manager: Arc<ShieldedSyncManager>,
     #[cfg(feature = "shielded")]
-    pub(super) shielded_coordinator:
-        Arc<RwLock<Option<Arc<crate::wallet::shielded::NetworkShieldedCoordinator>>>>,
+    pub(super) shielded_coordinator: ShieldedCoordinatorSlot,
     /// Cancellation token + join handle of the shielded balance emitter `configure_shielded` spawns
     /// for the coordinator. The token is never replaced: [`shutdown`](Self::shutdown) cancels it
     /// for good, and `configure_shielded` spawns nothing once it is cancelled. A spawn stores its
@@ -479,9 +482,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             Arc::clone(&event_manager),
         ));
         #[cfg(feature = "shielded")]
-        let shielded_coordinator: Arc<
-            RwLock<Option<Arc<crate::wallet::shielded::NetworkShieldedCoordinator>>>,
-        > = Arc::new(RwLock::new(None));
+        let shielded_coordinator: ShieldedCoordinatorSlot = Arc::new(RwLock::new(None));
         #[cfg(feature = "shielded")]
         let shielded_sync = Arc::new(ShieldedSyncManager::new(
             Arc::clone(&event_manager),
@@ -751,7 +752,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             {
                 continue;
             }
-            if let Err(error) = wallet.restore_private_contact_payments(coordinator).await {
+            if let Err(error) = wallet.restore_private_contact_payments().await {
                 tracing::warn!(
                     wallet_id = %hex::encode(wallet.wallet_id()),
                     %error,
@@ -774,7 +775,9 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 || (journaled_too
                     && coordinator.may_journal_private_payments_of(wallet.wallet_id()))
             {
-                wallet.restore_private_payments_or_defer(coordinator).await;
+                wallet
+                    .restore_private_payments_or_defer(coordinator, None)
+                    .await;
             }
         }
     }
@@ -795,7 +798,9 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     pub(crate) async fn hold_or_restore_private_payments(&self, wallet: &PlatformWallet) {
         match self.shielded_coordinator().await {
             Some(coordinator) => {
-                wallet.restore_private_payments_or_defer(&coordinator).await;
+                wallet
+                    .restore_private_payments_or_defer(&coordinator, None)
+                    .await;
             }
             None if wallet.persister().persists_private_contact_scan_state() => {
                 wallet
@@ -811,7 +816,9 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     pub(crate) async fn restore_private_payments_configured_since(&self, wallet: &PlatformWallet) {
         if let Some(coordinator) = self.shielded_coordinator().await {
             if wallet.private_payments_held().await {
-                wallet.restore_private_payments_or_defer(&coordinator).await;
+                wallet
+                    .restore_private_payments_or_defer(&coordinator, None)
+                    .await;
             }
         }
     }
@@ -830,20 +837,67 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             .map(Arc::clone)
     }
 
-    /// Drain shielded sync, clear the coordinator's registries and verify the on-disk commitment
-    /// tree is empty. The SQLite file remains; the next bind starts scanning at index zero.
+    /// Clear this network's shielded state, native and host, in one call.
     ///
-    /// **Only wipe host rows after success.** A missing coordinator, drain timeout or store reset
-    /// failure is an error. An admitted operation returns
-    /// [`PlatformWalletError::ShieldedOperationInProgress`] before stopping sync or resetting
-    /// anything; retry after the operation finishes.
+    /// Quiesces the sync manager (cancelling the loop and draining any
+    /// in-flight pass, persister fan-out included), resets the coordinator's
+    /// registries and its commitment-tree store, then wipes the host's
+    /// shielded rows for the network through this manager's persister
+    /// ([`PlatformWalletPersistence::wipe_shielded_state`]), all under the
+    /// coordinator's exclusive admission (see `NetworkShieldedCoordinator::clear`).
+    /// The host deletes nothing itself around this call. The tree file stays
+    /// on disk, emptied, so the next bind resyncs from index 0.
     ///
-    /// New operations wait while clear drains the active sync pass, including its persistence
-    /// callbacks. A completion handler must not wait for its own shielded operation: that would
-    /// wait on the clear that is waiting on the handler, until the drain times out with
-    /// `ShutdownIncomplete`.
+    /// Refused, with nothing stopped or reset, when the persister does not
+    /// attest [`PersistenceCapabilities::SHIELDED_STATE_WIPE`].
+    ///
+    /// A missing coordinator is an error, not a no-op: reaching Clear on a
+    /// manager whose `configure_shielded` never ran is a wiring fault, and a
+    /// silent success would leave the on-disk tree and its watermark in
+    /// place for the next bind to reload.
+    ///
+    /// # A shielded operation in flight refuses the Clear
+    ///
+    /// Clear does not wait for a shielded operation a caller started (a
+    /// bind, an added account, a payment from a shielded pool, a shield, a DashPay profile write, a tip
+    /// address preparation). While one is admitted this returns
+    /// [`PlatformWalletError::ShieldedOperationInProgress`] before the sync
+    /// loop is stopped and before anything is reset or the host is asked to
+    /// wipe, so the Clear can be offered again once the operation has
+    /// finished. A sync pass is not such an operation: Clear still cancels a
+    /// running pass and waits for it to drain, as described above.
+    ///
+    /// The Clear's admission is held while that pass drains, so an operation
+    /// that arrives meanwhile waits for the Clear. A sync completion handler
+    /// must therefore not wait for a shielded operation of its own: the pass
+    /// would wait for the handler, the handler for the Clear, and the Clear
+    /// for the pass, until the drain budget ends it with `ShutdownIncomplete`.
+    ///
+    /// # A host that is busy for now
+    ///
+    /// Once the pass has drained and before anything is reset, the Clear
+    /// reads the host, to keep the identity accounts its viewing key rows
+    /// record. A read the host reports as retryable fails the Clear with
+    /// [`PlatformWalletError::PersisterLoad`] and nothing reset. The sync
+    /// loop was stopped for the drain by then and is not started again here:
+    /// a stop the host asked for meanwhile must stand. A host that puts off
+    /// its retry starts sync itself.
     #[cfg(feature = "shielded")]
     pub async fn clear_shielded(&self) -> Result<(), crate::error::PlatformWalletError> {
+        // Fail closed before anything is stopped or reset: the host half of
+        // the Clear runs through this persister, and one that cannot wipe
+        // its shielded rows would keep the very state the reset drops.
+        let required = PersistenceCapabilities::SHIELDED_STATE_WIPE;
+        let capabilities = self.persister.persistence_capabilities();
+        if !capabilities.contains(required) {
+            let missing = capabilities.missing(required);
+            return Err(PlatformWalletError::Persistence(format!(
+                "shielded clear requires persistence capabilities {:?} (missing mask 0x{:x}); \
+                 nothing was reset",
+                missing.names(),
+                missing.bits(),
+            )));
+        }
         let coordinator = self.shielded_coordinator().await;
         let admission = coordinator
             .as_deref()
@@ -872,7 +926,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     .to_string(),
             ));
         };
-        admission.clear().await
+        admission.clear(&*self.persister).await
     }
 
     /// Reset the platform-address (BLAST/DIP-17) incremental-sync
@@ -1167,6 +1221,12 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             report
                 .per_worker
                 .insert(WalletWorker::ShieldedBalanceEmitter, emitter_status);
+            // Every wallet holds this slot, and a host's wallet handle can
+            // outlive the shutdown. Emptying it releases the coordinator and
+            // its store's lock on the file, so a manager configured on the
+            // same path afterwards can open it, as `Drop` does for a manager
+            // that is dropped.
+            self.shielded_coordinator.write().await.take();
         }
         report.per_worker.insert(
             WalletWorker::DashPayPayments,
@@ -1215,6 +1275,29 @@ impl<P: PlatformWalletPersistence + 'static> Drop for PlatformWalletManager<P> {
         #[cfg(feature = "shielded")]
         self.shielded_balance_emitter_cancel.cancel();
         self.registry.cancel(WalletWorker::StateTransitionWatch);
+        // Every wallet holds this slot, and a wallet can outlive its manager
+        // (a host's handle, or the event handlers that reach it through the
+        // wallet map). Emptying the slot releases the coordinator and its
+        // store with the manager, and refuses a later shielded operation on
+        // such a wallet as unconfigured. A reader holds the slot only to clone
+        // the coordinator out, so a slot locked at this moment is emptied on
+        // a thread of its own once that read ends, without blocking the drop.
+        #[cfg(feature = "shielded")]
+        match self.shielded_coordinator.try_write() {
+            Ok(mut slot) => *slot = None,
+            Err(_) => {
+                let slot = Arc::clone(&self.shielded_coordinator);
+                if let Err(error) = std::thread::Builder::new()
+                    .name("shielded-slot-release".into())
+                    .spawn(move || *slot.blocking_write() = None)
+                {
+                    tracing::warn!(
+                        %error,
+                        "could not start the thread that releases the shielded coordinator"
+                    );
+                }
+            }
+        }
     }
 }
 
