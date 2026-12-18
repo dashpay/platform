@@ -927,10 +927,17 @@ fn should_keep_platform_signing_key_types_in_step_with_the_types_drive_verifies(
             platform_verifies_signatures_by(key_type)
         );
     }
-    assert!(
-        PLATFORM_SIGNING_KEY_TYPES.starts_with(&WALLET_SIGNING_KEY_TYPES),
-        "credit selection takes the wallet's own types first, in their order"
-    );
+    let rank = |key_type| {
+        PLATFORM_SIGNING_KEY_TYPES
+            .iter()
+            .position(|listed| *listed == key_type)
+    };
+    for key_type in WALLET_SIGNING_KEY_TYPES {
+        assert!(
+            rank(key_type) < rank(KeyType::BLS12_381),
+            "credit selection takes {key_type:?} before BLS12_381"
+        );
+    }
 }
 
 #[test]

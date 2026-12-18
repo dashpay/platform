@@ -686,6 +686,28 @@ fn should_take_a_hash160_transfer_key_before_a_bls_one_for_a_credit_operation() 
 }
 
 #[test]
+fn should_take_a_hash256_transfer_key_before_a_composite_one_for_a_credit_operation() {
+    for ids in [[3, 4], [4, 3]] {
+        let identity = transfer_keys_of_types([
+            (ids[0], KeyType::ML_DSA_65_HASH256),
+            (ids[1], KeyType::ML_DSA_65_ECDSA_P384),
+        ]);
+        for allow_owner in [false, true] {
+            let chosen = credit_signing_key(
+                &identity,
+                None,
+                &available(&[3, 4]),
+                allow_owner,
+                &StoppedKeyTypes::none(),
+            )
+            .unwrap()
+            .id();
+            assert_eq!(chosen, ids[0], "allow_owner: {allow_owner}");
+        }
+    }
+}
+
+#[test]
 fn should_sign_a_credit_operation_with_a_key_of_a_type_no_emergency_switch_stops() {
     let hash160_stopped = StoppedKeyTypes::new([KeyType::ECDSA_HASH160]);
     let transfer_keys =

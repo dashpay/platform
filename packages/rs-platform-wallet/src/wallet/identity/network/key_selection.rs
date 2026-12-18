@@ -45,11 +45,11 @@ pub const PLATFORM_SIGNING_KEY_TYPES: [KeyType; 9] = [
     KeyType::ECDSA_HASH160,
     KeyType::ML_DSA_44,
     KeyType::ML_DSA_65,
-    KeyType::ML_DSA_65_ECDSA_P384,
     KeyType::ML_DSA_65_HASH256,
     KeyType::SLH_DSA_SHA2_128S,
-    KeyType::BLS12_381,
     KeyType::ECDSA_P384,
+    KeyType::ML_DSA_65_ECDSA_P384,
+    KeyType::BLS12_381,
 ];
 
 /// The key types the wallet picks its own signing keys from, except for a credit transfer or
@@ -221,7 +221,7 @@ fn document_types_bounds_check<'n>(
 ///    qualifies;
 /// 3. by type in the order of `key_types`: smallest signature first in
 ///    [`WALLET_SIGNING_KEY_TYPES`]; a credit transfer or withdrawal passes
-///    [`PLATFORM_SIGNING_KEY_TYPES`], those types in that order, then the rest;
+///    [`PLATFORM_SIGNING_KEY_TYPES`], in that list's own order, `BLS12_381` last;
 /// 4. the weakest qualifying security level: DIP-11 has clients ask for stronger authentication
 ///    the stronger the key, so a HIGH write signs with a HIGH key rather than a CRITICAL one,
 ///    and a stronger key signs only when the signer cannot reach a weaker one;
