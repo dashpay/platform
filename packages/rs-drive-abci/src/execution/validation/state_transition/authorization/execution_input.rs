@@ -16,6 +16,7 @@ use dpp::consensus::signature::InvalidStateTransitionSignatureError;
 use dpp::consensus::ConsensusError;
 use dpp::platform_value::{BinaryData, Bytes32};
 use dpp::serialization::Signable;
+use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
 use dpp::state_transition::identity_create_from_addresses_transition::accessors::IdentityCreateFromAddressesTransitionAccessorsV0;
 use dpp::state_transition::identity_create_from_shielded_pool_transition::IdentityCreateFromShieldedPoolTransition;
 use dpp::state_transition::identity_create_transition::accessors::IdentityCreateTransitionAccessorsV0;
@@ -76,6 +77,31 @@ pub(crate) struct ExecutionInput {
 }
 
 impl ExecutionInput {
+    /// Slice content only. The signed part and original member positions belong
+    /// to the entire transition, which remains the authorization input.
+    pub(in crate::execution) fn batch_item(
+        &self,
+        position: usize,
+    ) -> Result<StateTransition, Error> {
+        let StateTransition::Batch(BatchTransition::V1(batch)) = &self.state_transition else {
+            return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                "expected a V1 batch",
+            )));
+        };
+        let member = batch.transitions.get(position).ok_or(Error::Execution(
+            ExecutionError::CorruptedCodeExecution("missing batch member"),
+        ))?;
+        Ok(StateTransition::Batch(BatchTransition::V1(
+            BatchTransitionV1 {
+                owner_id: batch.owner_id,
+                transitions: vec![member.clone()],
+                user_fee_increase: batch.user_fee_increase,
+                signature_public_key_id: batch.signature_public_key_id,
+                signature: BinaryData::default(),
+            },
+        )))
+    }
+
     /// The execution input of a transition in the legacy form, which carries its witness: a
     /// copy of it in which:
     /// - its own signature is emptied when the authorization step verifies it;

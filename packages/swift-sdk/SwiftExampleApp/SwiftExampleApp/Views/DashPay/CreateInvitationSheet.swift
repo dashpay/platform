@@ -3,6 +3,30 @@ import SwiftDashSDK
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// What Rust answered about the smallest amount a new invitation may hold
+/// (`ManagedPlatformWallet.invitationMinimumDuffs()`).
+enum InvitationMinimum: Equatable {
+    /// Rust has not answered yet.
+    case loading
+    /// Rust's minimum, in duffs.
+    case loaded(duffs: UInt64)
+    /// Rust could not give the minimum; `message` says why.
+    case failed(message: String)
+
+    /// `text` (a DASH decimal) in duffs, or `nil` when it is no amount, is
+    /// above `maximumDuffs`, is below Rust's minimum, or the minimum is not
+    /// known: no figure stands in for it.
+    func acceptedDuffs(text: String, maximumDuffs: UInt64) -> UInt64? {
+        guard case .loaded(let minimumDuffs) = self,
+              let dash = Double(text.replacingOccurrences(of: ",", with: ".")),
+              dash > 0
+        else { return nil }
+        let duffs = (dash * Double(IdentityRegistrationFunding.duffsPerDash)).rounded()
+        guard duffs >= Double(minimumDuffs), duffs <= Double(maximumDuffs) else { return nil }
+        return UInt64(duffs)
+    }
+}
+
 /// Create a DashPay invitation (DIP-13): pick an amount, optionally opt into the
 /// contact-bootstrap, fund a one-time asset-lock voucher, and share the resulting
 /// `dashpay://invite` link (as text + QR) so a friend with no Dash can register
@@ -19,16 +43,9 @@ struct CreateInvitationSheet: View {
     @EnvironmentObject private var walletManager: PlatformWalletManager
     @Environment(\.dismiss) private var dismiss
 
-    /// 1 DASH = 100,000,000 duffs.
-    private static let duffsPerDash: UInt64 = 100_000_000
     /// Rust-enforced cap, read from the SDK — the UI rejects an over-cap amount
     /// before the FFI does, using Rust's own value rather than a copy of it.
     private static var maxInvitationDuffs: UInt64 { ManagedPlatformWallet.maxInvitationDuffs }
-    /// Rust-enforced floor, read from the SDK. A smaller voucher can't fund
-    /// identity registration plus the asset-lock overhead, so it could be neither
-    /// claimed nor reclaimed. Rust is the source of truth and rejects a sub-min
-    /// amount at create; the UI just rejects it first.
-    private static var minInvitationDuffs: UInt64 { ManagedPlatformWallet.minInvitationDuffs }
     /// BIP44 standard account that supplies the asset-lock's funding UTXOs. The
     /// example app funds identity operations from account 0; the `IdentityInvitation`
     /// funding type derives the voucher credit key internally (not this account).
@@ -39,6 +56,12 @@ struct CreateInvitationSheet: View {
     /// DPNS name (matches the legacy wallet's onboarding fee); a smaller voucher
     /// registers an identity with no name and little usable balance.
     @State private var amountDashText: String = "0.03"
+    /// Rust's minimum for the voucher, asked from the network. Create waits for
+    /// it: a smaller voucher can't pay for the identity a claim registers, and
+    /// Rust refuses it before anything is funded.
+    @State private var minimum: InvitationMinimum = .loading
+    /// Counts the user's retries after the minimum could not be read.
+    @State private var minimumAttempt = 0
     /// Opt into the contact-bootstrap: the link carries the inviter so the invitee
     /// can send a contact request back. Requires a registered username.
     @State private var sendRequestBack = true
@@ -63,35 +86,34 @@ struct CreateInvitationSheet: View {
     }
 
     /// Parse the DASH text field into duffs, or `nil` if it isn't a valid,
-    /// in-range positive amount (within `[minInvitationDuffs, maxInvitationDuffs]`).
+    /// in-range positive amount (between Rust's minimum and `maxInvitationDuffs`)
+    /// or the minimum is not known yet.
     private var amountDuffs: UInt64? {
-        guard let dash = Double(amountDashText.replacingOccurrences(of: ",", with: ".")),
-              dash > 0
-        else { return nil }
-        let duffs = (dash * Double(Self.duffsPerDash)).rounded()
-        guard duffs >= Double(Self.minInvitationDuffs),
-              duffs <= Double(Self.maxInvitationDuffs)
-        else { return nil }
-        return UInt64(duffs)
+        minimum.acceptedDuffs(text: amountDashText, maximumDuffs: Self.maxInvitationDuffs)
     }
 
-    /// The Rust-enforced bounds rendered as bare DASH decimals for the help
-    /// copy, so the user-facing numbers track the constants instead of a
-    /// hand-written mirror of them.
-    private static var minDashText: String { formatDash(minInvitationDuffs) }
-    private static var maxDashText: String { formatDash(maxInvitationDuffs) }
+    /// The cap as a bare DASH decimal for the help copy, so the number tracks
+    /// Rust's constant instead of a hand-written mirror of it.
+    private static var maxDashText: String {
+        IdentityRegistrationFunding.dashText(duffs: maxInvitationDuffs)
+    }
 
-    /// duffs → a bare DASH decimal string, trailing zeros stripped ("0.26", not
-    /// "0.26000000").
-    private static func formatDash(_ duffs: UInt64) -> String {
-        let dash = Double(duffs) / Double(duffsPerDash)
-        let fmt = NumberFormatter()
-        fmt.numberStyle = .decimal
-        fmt.minimumFractionDigits = 0
-        fmt.maximumFractionDigits = 8
-        fmt.usesGroupingSeparator = false
-        fmt.decimalSeparator = "."
-        return fmt.string(from: NSNumber(value: dash)) ?? String(format: "%g", dash)
+    /// What the minimum is asked for: the funding wallet, whether it is
+    /// loaded (a wallet restored after the sheet opened asks again), and the
+    /// retry count.
+    private var minimumRequest: MinimumRequest {
+        let walletId = identity.wallet?.walletId
+        return MinimumRequest(
+            walletId: walletId,
+            isWalletLoaded: walletId.flatMap { walletManager.wallet(for: $0) } != nil,
+            attempt: minimumAttempt
+        )
+    }
+
+    private struct MinimumRequest: Equatable {
+        let walletId: Data?
+        let isWalletLoaded: Bool
+        let attempt: Int
     }
 
     var body: some View {
@@ -103,6 +125,7 @@ struct CreateInvitationSheet: View {
                     inputSection
                 }
             }
+            .task(id: minimumRequest) { await loadMinimum(for: minimumRequest) }
             .navigationTitle("Invite a Friend")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -131,9 +154,10 @@ struct CreateInvitationSheet: View {
                 Text("DASH")
                     .foregroundColor(.secondary)
             }
-            Text("Funds a one-time voucher your friend uses to register their identity and a username. Between \(Self.minDashText) and \(Self.maxDashText) DASH.")
+            Text("Funds a one-time voucher your friend uses to register their identity and a username.")
                 .font(.caption)
                 .foregroundColor(.secondary)
+            minimumNote
         }
 
         Section("Contact") {
@@ -168,8 +192,8 @@ struct CreateInvitationSheet: View {
             .disabled(isCreating || amountDuffs == nil || !PaymentFailure.permitsFreshPayment(after: failure))
             .accessibilityIdentifier("dashpay.invite.create.submit")
         } footer: {
-            if amountDuffs == nil {
-                Text("Minimum \(Self.minDashText) DASH — a smaller voucher can't fund identity registration. Maximum \(Self.maxDashText) DASH.")
+            if case .loaded(let minimumDuffs) = minimum, amountDuffs == nil {
+                Text("Minimum \(IdentityRegistrationFunding.dashText(duffs: minimumDuffs)) DASH — a smaller voucher can't fund identity registration. Maximum \(Self.maxDashText) DASH.")
                     .foregroundColor(.orange)
             }
         }
@@ -186,6 +210,30 @@ struct CreateInvitationSheet: View {
                     }
                 }
             }
+        }
+    }
+
+    /// The bounds of the amount, or why there are none to show.
+    @ViewBuilder
+    private var minimumNote: some View {
+        switch minimum {
+        case .loading:
+            Text("Asking the network for the minimum…")
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .accessibilityIdentifier("dashpay.invite.create.minimum")
+        case .loaded(let minimumDuffs):
+            Text("Between \(IdentityRegistrationFunding.dashText(duffs: minimumDuffs)) and \(Self.maxDashText) DASH.")
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .accessibilityIdentifier("dashpay.invite.create.minimum")
+        case .failed(let message):
+            Text("The minimum could not be read from the network: \(message)")
+                .font(.caption)
+                .foregroundColor(.red)
+                .accessibilityIdentifier("dashpay.invite.create.minimum.error")
+            Button("Try Again") { minimumAttempt += 1 }
+                .accessibilityIdentifier("dashpay.invite.create.minimum.retry")
         }
     }
 
@@ -235,6 +283,26 @@ struct CreateInvitationSheet: View {
     }
 
     // MARK: - Actions
+
+    /// Asks Rust for the minimum. An answer that comes after the request
+    /// changed is dropped: its task was cancelled.
+    private func loadMinimum(for request: MinimumRequest) async {
+        guard let walletId = request.walletId,
+              let wallet = walletManager.wallet(for: walletId)
+        else {
+            minimum = .failed(message: "No wallet loaded for this identity.")
+            return
+        }
+        minimum = .loading
+        let answer: InvitationMinimum
+        do {
+            answer = .loaded(duffs: try await wallet.invitationMinimumDuffs())
+        } catch {
+            answer = .failed(message: error.localizedDescription)
+        }
+        guard !Task.isCancelled else { return }
+        minimum = answer
+    }
 
     private func create() async {
         guard !isCreating else { return }

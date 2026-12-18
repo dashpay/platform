@@ -54,21 +54,16 @@ use drive::state_transition_action::batch::batched_transition::document_transiti
 use crate::platform_types::platform::{PlatformStateRef};
 
 use crate::execution::validation::state_transition::authorization::{
-    BatchMemberAuthorization, ExecutionInput, StateTransitionAuthorization, TransitionForm,
+    BatchMemberAuthorization, StateTransitionAuthorization, TransitionForm,
 };
-use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
-use dpp::state_transition::batch_transition::batched_transition::{
-    document_transition::DocumentTransitionV0Methods, token_transition::TokenTransitionV0Methods,
-    BatchedTransitionRef,
-};
-
 /// Legacy batches keep generation zero's state reads and paid witness checks.
 /// Split batches have already authorized every bundle. Compare the resolved public
 /// inputs with the execution input even when replaying without witnesses.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::execution::validation::state_transition::state_transitions::batch) fn validate_state_v1(
     batch: &BatchTransition,
-    input: &ExecutionInput,
+    form: TransitionForm,
+    indices: &[usize],
     authorization: &dyn StateTransitionAuthorization,
     mut state_transition_action: BatchTransitionAction,
     platform: &PlatformStateRef,
@@ -118,68 +113,23 @@ pub(in crate::execution::validation::state_transition::state_transitions::batch)
     let mut consumed_documents =
         ConsumedDocuments::for_batch(state_transition_action.transitions());
 
-    // The transformer groups documents by contract and type, then tokens by contract,
-    // preserving order within each group. Witnesses stay in the original signed order.
-    let mut indices: Vec<_> = batch
-        .transitions_iter()
-        .enumerate()
-        .map(|(index, member)| {
-            let key = match member {
-                BatchedTransitionRef::Document(doc) => (
-                    false,
-                    doc.data_contract_id(),
-                    doc.document_type_name().as_str(),
-                ),
-                BatchedTransitionRef::Token(token) => (true, token.data_contract_id(), ""),
-            };
-            (key, index)
-        })
-        .collect();
-    indices.sort_by_key(|(key, _)| *key);
     if indices.len() != state_transition_action.transitions().len() {
         return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
             "batch members and transformed actions differ in count",
         )));
     }
-    for ((_, index), transition) in indices
-        .into_iter()
+    for (&index, mut transition) in indices
+        .iter()
         .zip(state_transition_action.transitions_take())
     {
         // Pruned replay skips witness authorization but must still check the applied
         // public inputs against the same original member as a complete pair.
         let member = BatchMemberAuthorization {
             index,
-            authorization: match input.form() {
+            authorization: match form {
                 TransitionForm::Legacy => authorization,
                 TransitionForm::Split => batch,
             },
-        };
-        let mut transition = match (
-            transition,
-            input.group_actions_digests().get(&index).copied(),
-        ) {
-            (
-                BatchedTransitionAction::TokenAction(TokenTransitionAction::MintToPoolAction(
-                    action,
-                )),
-                Some(digest),
-            ) => BatchedTransitionAction::TokenAction(TokenTransitionAction::MintToPoolAction(
-                action.with_group_actions_digest(digest),
-            )),
-            (
-                BatchedTransitionAction::TokenAction(TokenTransitionAction::BurnFromPoolAction(
-                    action,
-                )),
-                Some(digest),
-            ) => BatchedTransitionAction::TokenAction(TokenTransitionAction::BurnFromPoolAction(
-                action.with_group_actions_digest(digest),
-            )),
-            (transition, None) => transition,
-            (_, Some(_)) => {
-                return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
-                    "group actions digest belongs to a different batch member",
-                )))
-            }
         };
         // The commitments a create of this transition reveals and consumes
         let mut create_consumptions = Vec::new();
