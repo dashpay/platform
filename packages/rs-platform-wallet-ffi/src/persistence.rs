@@ -3096,6 +3096,45 @@ impl PlatformWalletPersistence for FFIPersister {
             ));
         }
 
+        // Which asset-lock upserts may be sent at all, decided before the
+        // host sees any callback of this round. The row and its recipients
+        // arrive in separate callbacks, so an upsert carrying recipients may
+        // create (or recreate) the association only for a host that attests
+        // `ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS`: both slots, the row
+        // writer and a declared atomic round, which commits the two or
+        // neither. Any other host gets it only as a status-only update of a
+        // row it still holds with exactly those recipients (read back by the
+        // last load, not removed since, in this round or an earlier one): the
+        // column is immutable and already stored. Any other such upsert fails
+        // the round here, before its first write: a host that commits each
+        // callback on its own would otherwise keep the writes sent ahead of
+        // it, and could recreate the row without its payees.
+        if let Some(ref al_cs) = changeset.asset_locks {
+            let records_recipients = self
+                .persistence_capabilities()
+                .contains(PersistenceCapabilities::ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS);
+            let loaded = self.loaded_platform_address_recipients.lock();
+            let refused = al_cs.asset_locks.values().any(|entry| {
+                entry
+                    .platform_address_recipients
+                    .as_ref()
+                    .is_some_and(|recipients| {
+                        !records_recipients
+                            && (al_cs.removed.contains(&entry.out_point)
+                                || loaded
+                                    .get(&(wallet_id, entry.out_point))
+                                    .is_none_or(|stored| *stored != recipients.to_bytes()))
+                    })
+            });
+            if refused {
+                return Err(PersistenceError::backend_with_kind(
+                    PersistenceErrorKind::Fatal,
+                    "an asset-lock upsert carries Platform-address recipients the host \
+                     cannot record; the round was refused before any write",
+                ));
+            }
+        }
+
         // Open the round on the Rust side (rejects a nested begin / an
         // unclean round left open by a prior unwind — error, never
         // panic). Matched 1:1 with the `round.end_round()` below.
@@ -3873,47 +3912,16 @@ impl PlatformWalletPersistence for FFIPersister {
             // host confirms it rolled the removal back (see the end of this
             // round).
             removed_asset_locks.clone_from(&al_cs.removed);
-            // Which upserts may be sent at all, decided before the row
-            // writer sees any. The row and its recipients arrive in separate
-            // callbacks, so an upsert carrying recipients may create (or
-            // recreate) the association only for a host that attests
-            // `ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS`: both slots, the row
-            // writer and a declared atomic round, which commits the two or
-            // neither. Any other host gets it only as a status-only update
-            // of a row it still holds with exactly those recipients (read
-            // back by the last load, not removed since): the column is
-            // immutable and already stored. Any other such upsert is never
-            // sent, so a host that commits each callback on its own cannot
-            // recreate the row without its payees, and it fails the round.
+            // Every upsert here may be sent: the check before the round
+            // refused any carrying recipients the host cannot record.
             let recipients_writer = self
                 .tracked_masternodes_callbacks
                 .persist_asset_lock_platform_address_recipients;
             let records_recipients = self
                 .persistence_capabilities()
                 .contains(PersistenceCapabilities::ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS);
-            let rows: Vec<&platform_wallet::changeset::AssetLockEntry> = {
-                let loaded = self.loaded_platform_address_recipients.lock();
-                al_cs
-                    .asset_locks
-                    .values()
-                    .filter(|entry| {
-                        let eligible = match &entry.platform_address_recipients {
-                            Some(recipients) => {
-                                records_recipients
-                                    || (!al_cs.removed.contains(&entry.out_point)
-                                        && loaded
-                                            .get(&(wallet_id, entry.out_point))
-                                            .is_some_and(|stored| *stored == recipients.to_bytes()))
-                            }
-                            None => true,
-                        };
-                        if !eligible {
-                            outcome.record_fatal();
-                        }
-                        eligible
-                    })
-                    .collect()
-            };
+            let rows: Vec<&platform_wallet::changeset::AssetLockEntry> =
+                al_cs.asset_locks.values().collect();
             if let Some(cb) = self.callbacks.on_persist_asset_locks_fn {
                 let (upserts, _storage) = build_asset_lock_entries(&rows);
                 let removed: Vec<[u8; 36]> = al_cs.removed.iter().map(outpoint_to_bytes).collect();
@@ -4046,7 +4054,7 @@ impl PlatformWalletPersistence for FFIPersister {
                 // Sent only in a round that may record the association
                 // (`records_recipients`, which needs the slot). Any other
                 // host reached here with an eligible status-only update (see
-                // `rows`): its recipients are already stored, the row
+                // the check before the round): its recipients are already stored, the row
                 // writer's own result classed its write, and a wired slot is
                 // not called outside the atomic round it is documented for.
                 let Some(cb) = recipients_writer.filter(|_| records_recipients) else {
@@ -14448,6 +14456,148 @@ mod tests {
         host.row_rc.set(0);
         store(consumed()).expect("a status-only update");
         assert_eq!(host.upserts_seen.get(), 2);
+    }
+
+    /// A round carrying an upsert with Platform-address recipients the host
+    /// cannot record is refused before the host sees any callback of it, so
+    /// a host that commits each callback on its own keeps nothing of the
+    /// round, and a bracketed host is not even asked to open one. This holds
+    /// for an upsert with no recipients read back and for one whose row the
+    /// same round removes.
+    #[test]
+    fn should_refuse_an_unrecordable_recipient_upsert_before_any_callback() {
+        use dash_sdk::platform::address_sync::AddressFunds;
+        use dpp::address_funds::PlatformAddress;
+        use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
+        use platform_wallet::changeset::{
+            AssetLockChangeSet, PlatformAddressBalanceEntry, PlatformAddressChangeSet,
+            PlatformAddressRecipients,
+        };
+        use std::cell::Cell;
+
+        #[derive(Default)]
+        struct Host {
+            calls: Cell<usize>,
+        }
+        unsafe extern "C" fn count_begin(context: *mut c_void, _: *const u8) -> i32 {
+            let host = &*(context as *const Host);
+            host.calls.set(host.calls.get() + 1);
+            0
+        }
+        unsafe extern "C" fn count_end(context: *mut c_void, _: *const u8, _: bool) -> i32 {
+            let host = &*(context as *const Host);
+            host.calls.set(host.calls.get() + 1);
+            0
+        }
+        unsafe extern "C" fn count_balances(
+            context: *mut c_void,
+            _: *const u8,
+            _: *const AddressBalanceEntryFFI,
+            _: usize,
+        ) -> i32 {
+            let host = &*(context as *const Host);
+            host.calls.set(host.calls.get() + 1);
+            0
+        }
+        unsafe extern "C" fn count_rows(
+            context: *mut c_void,
+            _: *const u8,
+            _: *const AssetLockEntryFFI,
+            _: usize,
+            _: *const [u8; 36],
+            _: usize,
+        ) -> i32 {
+            let host = &*(context as *const Host);
+            host.calls.set(host.calls.get() + 1);
+            0
+        }
+
+        let entry = platform_wallet::changeset::AssetLockEntry {
+            minimum_recipient_credits: None,
+            out_point: dashcore::OutPoint::new(dashcore::Txid::from_byte_array([9; 32]), 0),
+            transaction: dashcore::Transaction {
+                version: 3,
+                lock_time: 0,
+                input: vec![],
+                output: vec![],
+                special_transaction_payload: None,
+            },
+            account_index: 0,
+            funding_type: AssetLockFundingType::AssetLockAddressTopUp,
+            identity_index: 0,
+            amount_duffs: 1000,
+            status: platform_wallet::AssetLockStatus::Broadcast,
+            proof: None,
+            operation_id: None,
+            shielded_recipient: None,
+            identity_recipient: None,
+            platform_address_recipients: Some(
+                PlatformAddressRecipients::new([(PlatformAddress::P2pkh([0x44; 20]), None)].into())
+                    .unwrap(),
+            ),
+        };
+        let round = |removed: bool| PlatformWalletChangeSet {
+            platform_addresses: Some(PlatformAddressChangeSet {
+                addresses: vec![PlatformAddressBalanceEntry {
+                    wallet_id: [42; 32],
+                    account_index: 0,
+                    address_index: 0,
+                    address: key_wallet::PlatformP2PKHAddress::new([1; 20]),
+                    funds: AddressFunds {
+                        nonce: 1,
+                        balance: 500,
+                        as_of_height: 10,
+                    },
+                }],
+                ..Default::default()
+            }),
+            asset_locks: Some(AssetLockChangeSet {
+                asset_locks: [(entry.out_point, entry.clone())].into(),
+                removed: if removed {
+                    [entry.out_point].into()
+                } else {
+                    Default::default()
+                },
+            }),
+            ..Default::default()
+        };
+
+        let host = Host::default();
+        let callbacks = |bracketed: bool| PersistenceCallbacks {
+            context: std::ptr::addr_of!(host).cast_mut().cast(),
+            on_changeset_begin_fn: bracketed.then_some(count_begin as _),
+            on_changeset_end_fn: bracketed.then_some(count_end as _),
+            on_persist_address_balances_fn: Some(count_balances),
+            on_persist_asset_locks_fn: Some(count_rows),
+            ..Default::default()
+        };
+        let one_by_one = FFIPersister::new(callbacks(false));
+        let bracketed = FFIPersister::new_with_persistence_capabilities_and_extensions(
+            callbacks(true),
+            PersistenceCapabilities::ATOMIC_CHANGESETS,
+            PersistenceExtensionCallbacks::default(),
+        );
+        for persister in [&one_by_one, &bracketed] {
+            for removed in [false, true] {
+                let refused = persister
+                    .store([42; 32], round(removed))
+                    .expect_err("recipients the host cannot record");
+                assert_eq!(
+                    refused.kind(),
+                    Some(PersistenceErrorKind::Fatal),
+                    "{refused:?}"
+                );
+                assert_eq!(host.calls.get(), 0, "a callback ran for a refused round");
+            }
+        }
+
+        // Without the recipients the same round reaches the host.
+        let mut plain = round(false);
+        for lock in plain.asset_locks.as_mut().unwrap().asset_locks.values_mut() {
+            lock.platform_address_recipients = None;
+        }
+        one_by_one.store([42; 32], plain).expect("a plain round");
+        assert_eq!(host.calls.get(), 2, "the balance and the row writer");
     }
 
     #[test]
