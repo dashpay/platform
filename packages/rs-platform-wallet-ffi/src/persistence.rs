@@ -2159,8 +2159,9 @@ pub struct FFIPersister {
     /// later write of the same row with the same recipients is a status-only
     /// update even for a host that wires the loader but not the writer.
     /// Replaced by each complete, successful load. An entry is forgotten at
-    /// the end of a round that removes its row, unless the host confirms it
-    /// rolled that round back; within the round, a removed row never counts
+    /// the end of a round that removes its row, unless an atomic host
+    /// confirms nothing of that round was applied (it rolled the round back,
+    /// or its commit failed transient); within the round, a removed row never counts
     /// as holding its recipients. A wallet registered (again)
     /// under an id runs a complete load first, which replaces the entries.
     loaded_platform_address_recipients: Mutex<BTreeMap<(WalletId, dashcore::OutPoint), Vec<u8>>>,
@@ -4717,11 +4718,12 @@ impl PlatformWalletPersistence for FFIPersister {
         // staged writes accumulated across the per-kind callbacks
         // above, making the whole store() call a single atomic
         // transaction from their perspective.
-        // Whether the host confirmed it rolled the whole round back: an
-        // attested atomic round, ended with `success = false`, and an `end`
-        // that reported the rollback done. Only then is nothing this round
-        // sent known not to have been applied.
-        let mut rolled_back = false;
+        // Whether the host confirmed that nothing this round sent was
+        // applied. Only an attested atomic round can say so, in two ways: a
+        // failing round whose `end(success = false)` reported the rollback
+        // done, or a clean round whose commit `end(success = true)` returned
+        // the transient sentinel, which promises nothing was applied.
+        let mut not_applied = false;
         if let Some(cb) = self.callbacks.on_changeset_end_fn {
             let result = unsafe {
                 cb(
@@ -4730,8 +4732,12 @@ impl PlatformWalletPersistence for FFIPersister {
                     outcome.is_success(),
                 )
             };
-            rolled_back = result == 0
-                && !outcome.is_success()
+            let nothing_applied = if outcome.is_success() {
+                result == PLATFORM_WALLET_PERSIST_RC_TRANSIENT
+            } else {
+                result == 0
+            };
+            not_applied = nothing_applied
                 && self
                     .persistence_capabilities()
                     .contains(PersistenceCapabilities::ATOMIC_CHANGESETS);
@@ -4768,10 +4774,11 @@ impl PlatformWalletPersistence for FFIPersister {
         // A removal the host may have applied took the row and its
         // recipients: forget what the last load read back for them, so no
         // later status-only update can recreate the row without its payees.
-        // A confirmed rollback left both on the host, and so the entries
-        // stay. A commit, a host whose callbacks commit one by one, and an
-        // `end` that failed all count as applied: the safe direction.
-        if !rolled_back && !removed_asset_locks.is_empty() {
+        // A confirmed rollback, or a commit that failed transient, left both
+        // on the host, and so the entries stay. A commit, a host whose
+        // callbacks commit one by one, a failed rollback and any other failed
+        // commit all count as applied: the safe direction.
+        if !not_applied && !removed_asset_locks.is_empty() {
             let mut loaded = self.loaded_platform_address_recipients.lock();
             for out_point in &removed_asset_locks {
                 loaded.remove(&(wallet_id, *out_point));
@@ -14125,10 +14132,31 @@ mod tests {
         assert!(store(&failed, consumed(Some(&recipients))).is_err());
         unsafe { (*host).wallets.pop() };
 
-        // A removal round that fails: the row writer refuses removals. Only
-        // a rollback the host confirms keeps what was read back; a failed
-        // `end` or a host whose callbacks commit one by one may have applied
-        // the removal, and the recipients are forgotten.
+        // A removal round that fails: either the row writer refuses
+        // removals, or it takes the removal and the commit fails. Only an
+        // atomic host that confirms nothing was applied keeps what was read
+        // back: a confirmed rollback, or a commit that failed transient. A
+        // failed rollback, a commit that failed otherwise, or a host whose
+        // callbacks commit one by one may have applied the removal, and the
+        // recipients are forgotten.
+        // The commit fails once, in the removal round; the status-only
+        // update after it commits.
+        static FAIL_COMMIT: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        unsafe extern "C" fn transient_commit(_: *mut c_void, _: *const u8, success: bool) -> i32 {
+            if success && FAIL_COMMIT.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                PLATFORM_WALLET_PERSIST_RC_TRANSIENT
+            } else {
+                0
+            }
+        }
+        unsafe extern "C" fn fatal_commit(_: *mut c_void, _: *const u8, success: bool) -> i32 {
+            if success && FAIL_COMMIT.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                -1
+            } else {
+                0
+            }
+        }
         unsafe extern "C" fn refuse_removals(
             _: *mut c_void,
             _: *const u8,
@@ -14147,14 +14175,57 @@ mod tests {
             -1
         }
         type EndFn = unsafe extern "C" fn(*mut c_void, *const u8, bool) -> i32;
-        // (round brackets, declared, end, recipients kept)
-        for (brackets, declared, end, kept) in [
-            (true, declared, noop_end as EndFn, true),
-            (true, declared, failing_end as EndFn, false),
+        type RowFn = unsafe extern "C" fn(
+            *mut c_void,
+            *const u8,
+            *const AssetLockEntryFFI,
+            usize,
+            *const [u8; 36],
+            usize,
+        ) -> i32;
+        let not_atomic = PersistenceCapabilities::ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS;
+        // (round brackets, declared, row writer, end, recipients kept)
+        for (brackets, declared, row, end, kept) in [
+            (
+                true,
+                declared,
+                refuse_removals as RowFn,
+                noop_end as EndFn,
+                true,
+            ),
+            (
+                true,
+                declared,
+                refuse_removals as RowFn,
+                failing_end as EndFn,
+                false,
+            ),
             (
                 false,
-                PersistenceCapabilities::ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS,
+                not_atomic,
+                refuse_removals as RowFn,
                 noop_end as EndFn,
+                false,
+            ),
+            (
+                true,
+                declared,
+                noop_asset_locks as RowFn,
+                transient_commit as EndFn,
+                true,
+            ),
+            (
+                true,
+                declared,
+                noop_asset_locks as RowFn,
+                fatal_commit as EndFn,
+                false,
+            ),
+            (
+                true,
+                not_atomic,
+                noop_asset_locks as RowFn,
+                transient_commit as EndFn,
                 false,
             ),
         ] {
@@ -14163,7 +14234,7 @@ mod tests {
                     context: host.cast(),
                     on_changeset_begin_fn: brackets.then_some(noop_begin as _),
                     on_changeset_end_fn: brackets.then_some(end),
-                    on_persist_asset_locks_fn: Some(refuse_removals),
+                    on_persist_asset_locks_fn: Some(row),
                     on_load_wallet_list_fn: Some(load_wallets),
                     on_load_wallet_list_free_fn: Some(noop_free_wallets),
                     ..Default::default()
@@ -14174,8 +14245,9 @@ mod tests {
                     ..Default::default()
                 },
             );
-            let label = format!("brackets={brackets} kept={kept}");
+            let label = format!("brackets={brackets} declared={declared:?} kept={kept}");
             persister.load().expect("saved payees load");
+            FAIL_COMMIT.store(true, std::sync::atomic::Ordering::SeqCst);
             assert!(store(&persister, removal()).is_err(), "{label}");
             assert_eq!(
                 store(&persister, consumed(Some(&recipients))).is_ok(),
