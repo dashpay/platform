@@ -1,7 +1,6 @@
 use super::asset_lock_submission::submit_with_cl_height_retry;
 use super::broadcast::{
     broadcast_may_have_been_accepted, convert_proof_result, BroadcastStateTransition,
-    WaitForOutcome,
 };
 use super::put_settings::PutSettings;
 use super::validation::ensure_valid_state_transition_structure;
@@ -13,6 +12,7 @@ use dpp::identity::{Identity, PartialIdentity};
 use dpp::prelude::AssetLockProof;
 use dpp::state_transition::identity_topup_transition::methods::IdentityTopUpTransitionMethodsV0;
 use dpp::state_transition::identity_topup_transition::IdentityTopUpTransition;
+use dpp::state_transition::proof_result::StateTransitionProofGuarantee;
 use dpp::state_transition::StateTransition;
 
 #[async_trait::async_trait]
@@ -205,19 +205,19 @@ async fn submit_top_up(
         Err(error) if broadcast_may_have_been_accepted(&error) => Some(error),
         Err(error) => return Err(error),
     };
-    let (outcome, metadata) = state_transition
-        .wait_for_outcome_with_metadata(sdk, settings)
+    let wait = state_transition
+        .wait_for_outcome(sdk, StateTransitionProofGuarantee::AffectedState, settings)
         .await
         .map_err(Error::into_unconfirmed)?;
     if let Some(error) = broadcast_error {
         return Err(top_up_submission_error(error));
     }
     let identity: PartialIdentity =
-        convert_proof_result(outcome.into_result()).map_err(Error::into_unconfirmed)?;
+        convert_proof_result(wait.outcome.into_result()).map_err(Error::into_unconfirmed)?;
     identity
         .balance
         .ok_or(Error::Generic("expected an identity balance".to_string()))
-        .map(|balance| (balance, metadata))
+        .map(|balance| (balance, wait.metadata))
 }
 
 fn top_up_submission_error(error: Error) -> Error {

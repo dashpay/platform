@@ -208,17 +208,31 @@ impl ContractGroupMembershipsForContract {
 
     /// Whether the contract already holds the given membership.
     pub fn contains(&self, membership: &ContractGroupMembership) -> bool {
-        let group_id = &membership.contract_group_id;
-        match &membership.member {
-            ContractGroupMember::Contract => self.contract.contains(group_id),
-            ContractGroupMember::DocumentType(name) => self
-                .document_types
-                .get(name)
-                .is_some_and(|groups| groups.contains(group_id)),
-            ContractGroupMember::Token(position) => self
-                .tokens
-                .get(position)
-                .is_some_and(|groups| groups.contains(group_id)),
+        self.groups_of(&membership.member)
+            .is_some_and(|groups| groups.contains(&membership.contract_group_id))
+    }
+
+    /// Whether a key bound to the group `contract_group_id` may act on `member` of this
+    /// contract: the whole contract belongs to that group, or `member` itself does. Consensus
+    /// authorizes a batch signed by a group-bound key by this rule, and a client asks it before
+    /// it offers such a key.
+    pub fn group_covers(
+        &self,
+        contract_group_id: &Identifier,
+        member: &ContractGroupMember,
+    ) -> bool {
+        self.contract.contains(contract_group_id)
+            || self
+                .groups_of(member)
+                .is_some_and(|groups| groups.contains(contract_group_id))
+    }
+
+    /// The groups `member` of the contract belongs to, if any.
+    fn groups_of(&self, member: &ContractGroupMember) -> Option<&BTreeSet<Identifier>> {
+        match member {
+            ContractGroupMember::Contract => Some(&self.contract),
+            ContractGroupMember::DocumentType(name) => self.document_types.get(name),
+            ContractGroupMember::Token(position) => self.tokens.get(position),
         }
     }
 
@@ -274,5 +288,48 @@ impl ContractGroupMembershipsForContract {
             }
         }
         Ok(memberships)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A group covers a member of the contract when the whole contract belongs to it or the
+    /// member itself does; a membership of another member or of another group does not.
+    #[test]
+    fn should_cover_a_member_by_its_own_group_or_the_whole_contracts() {
+        let group = Identifier::from([0x77; 32]);
+        let other_group = Identifier::from([0x78; 32]);
+        let token = ContractGroupMember::Token(0);
+        let document_type = ContractGroupMember::DocumentType("note".to_string());
+
+        let whole_contract = ContractGroupMembershipsForContract {
+            contract: BTreeSet::from([group]),
+            ..Default::default()
+        };
+        assert!(whole_contract.group_covers(&group, &token));
+        assert!(whole_contract.group_covers(&group, &document_type));
+        assert!(whole_contract.group_covers(&group, &ContractGroupMember::Contract));
+        assert!(!whole_contract.group_covers(&other_group, &token));
+
+        let token_only = ContractGroupMembershipsForContract {
+            tokens: BTreeMap::from([(0, BTreeSet::from([group]))]),
+            ..Default::default()
+        };
+        assert!(token_only.group_covers(&group, &token));
+        assert!(!token_only.group_covers(&group, &ContractGroupMember::Token(1)));
+        assert!(!token_only.group_covers(&group, &document_type));
+        assert!(!token_only.group_covers(&group, &ContractGroupMember::Contract));
+        assert!(!token_only.group_covers(&other_group, &token));
+        // `contains` answers for the exact membership only.
+        assert!(!whole_contract.contains(&ContractGroupMembership {
+            contract_group_id: group,
+            member: token.clone(),
+        }));
+        assert!(token_only.contains(&ContractGroupMembership {
+            contract_group_id: group,
+            member: token,
+        }));
     }
 }

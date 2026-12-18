@@ -1,13 +1,18 @@
 //! Withdraw credits from an identity.
 
+use std::future::ready;
+
 use async_trait::async_trait;
 use dashcore::Address as DashAddress;
 use dpp::address_funds::AddressWitness;
+use dpp::consensus::ConsensusError;
+use dpp::identity::core_script::CoreScript;
 use dpp::identity::Identity;
 use dpp::identity::IdentityPublicKey;
 use dpp::identity::Purpose;
 use dpp::platform_value::BinaryData;
 use dpp::prelude::Identifier;
+use dpp::state_transition::identity_credit_withdrawal_transition::methods::validate_withdrawal_output_script;
 use dpp::ProtocolError;
 
 use dpp::identity::signer::Signer;
@@ -21,7 +26,12 @@ use dash_sdk::platform::transition::withdraw_from_identity::{
 use crate::error::PlatformWalletError;
 use crate::BlockTime;
 
-use super::signing_key::credit_signing_key;
+use super::key_selection::{
+    check_signing_key_eligibility, SigningScope, PLATFORM_SIGNING_KEY_TYPES,
+};
+use super::signing_key::{
+    credit_signing_key, wallet_credit_signing_key, SigningAttempts, CREDIT_SIGNING_LEVELS,
+};
 use super::*;
 
 // Borrowed-signer adapter — see `dpns.rs`/`transfer.rs` for the same
@@ -58,20 +68,8 @@ where
     }
 }
 
-// ---------------------------------------------------------------------------
-// Withdrawal
-// ---------------------------------------------------------------------------
-
 impl IdentityWallet {
     /// Withdraw credits using an externally-supplied signer.
-    ///
-    /// Signing is routed through the supplied `&S: Signer<IdentityPublicKey>`.
-    /// Required for external-signable wallets (no seed Rust-side) and the
-    /// architecturally correct path per `swift-sdk/CLAUDE.md`.
-    ///
-    /// The identity is still looked up from the in-process
-    /// `IdentityManager` so the local balance bookkeeping in
-    /// `ManagedIdentity` stays consistent.
     pub async fn withdraw_credits_with_external_signer<S>(
         &self,
         identity_id: &Identifier,
@@ -97,29 +95,45 @@ impl IdentityWallet {
                 .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?
         };
 
-        let (new_balance, metadata) = identity
-            .withdraw_with_metadata(
-                &self.sdk,
-                Some(to_address.clone()),
-                amount,
-                None, // core_fee_per_byte
-                Some(credit_signing_key(&identity, None, signer, true)?),
-                SignerRef(signer),
-                settings,
+        let signer = &SigningAttempts::new(signer);
+        let identity = &identity;
+        let stopped = &self.sdk.stopped_key_types();
+        let (new_balance, metadata) = signer
+            .sign_with_a_usable_key(
+                || {
+                    ready(
+                        wallet_credit_signing_key(identity, signer, "a credit withdrawal", stopped)
+                            .cloned(),
+                    )
+                },
+                |signing_key| async move {
+                    identity
+                        .withdraw_with_metadata(
+                            &self.sdk,
+                            Some(to_address.clone()),
+                            amount,
+                            None, // core_fee_per_byte: the SDK's DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE
+                            Some(&signing_key),
+                            SignerRef(signer),
+                            settings,
+                        )
+                        .await
+                        .map_err(|e| {
+                            // A balance refusal stays typed (FFI code 39) so the host can
+                            // word it; a structured key-unavailable signer failure is
+                            // preserved so the FFI boundary can still restore code 31;
+                            // only other failures get stringified into
+                            // `InvalidIdentityData`.
+                            crate::error::promote_identity_insufficient_balance_or(e, |e| {
+                                PlatformWalletError::InvalidIdentityData(format!(
+                                    "Failed to withdraw credits: {}",
+                                    e
+                                ))
+                            })
+                        })
+                },
             )
-            .await
-            .map_err(|e| {
-                // A balance refusal stays typed (FFI code 39) so the host can
-                // word it; a structured key-unavailable signer failure is
-                // preserved so the FFI boundary can still restore code 31;
-                // only other failures get stringified into `InvalidIdentityData`.
-                crate::error::promote_identity_insufficient_balance_or(e, |e| {
-                    PlatformWalletError::InvalidIdentityData(format!(
-                        "Failed to withdraw credits: {}",
-                        e
-                    ))
-                })
-            })?;
+            .await?;
 
         {
             let mut wm = self.wallet_manager.write().await;
@@ -146,10 +160,6 @@ impl IdentityWallet {
     /// it once Platform pooled it. A read whose pages keep coming back at different heights
     /// fails after a few walks and can be tried again; see
     /// [`Sdk::fetch_all_identity_withdrawals`](dash_sdk::Sdk::fetch_all_identity_withdrawals).
-    ///
-    /// Any identity can be asked for, not only the wallet's. Withdrawals from Platform
-    /// addresses and from the shielded pool are not found: the withdrawals contract stores
-    /// them under its own owner, not under anything the wallet keeps.
     pub async fn identity_withdrawals(
         &self,
         identity_id: &Identifier,
@@ -161,15 +171,6 @@ impl IdentityWallet {
     }
 
     /// Withdraw credits using an externally-provided identity and signer.
-    ///
-    /// Unlike [`Self::withdraw_credits_with_external_signer`], this method does
-    /// **not** look up the identity in the internal `IdentityManager`. Instead,
-    /// the caller supplies the `Identity` object and a `Signer` implementation
-    /// directly. This is useful when the caller manages identities outside of
-    /// the platform-wallet `IdentityManager` (e.g. evo-tool's
-    /// `QualifiedIdentity`).
-    ///
-    /// Returns the remaining credit balance after the withdrawal.
     #[allow(clippy::too_many_arguments)]
     pub async fn withdraw_credits_with_signer<S: Signer<IdentityPublicKey> + Send>(
         &self,
@@ -180,38 +181,71 @@ impl IdentityWallet {
         signer: S,
         settings: Option<PutSettings>,
     ) -> Result<u64, dash_sdk::Error> {
-        let signing_key =
-            credit_signing_key(identity, signing_withdrawal_key_to_use, &signer, true)?;
-        identity
-            .withdraw(
-                &self.sdk,
-                to_address,
-                amount,
-                Some(1), // core_fee_per_byte
-                Some(signing_key),
-                signer,
-                settings,
+        check_withdrawal_destination(to_address.as_ref(), signing_withdrawal_key_to_use)?;
+
+        let allow_owner = signing_withdrawal_key_to_use.is_some() || to_address.is_none();
+        let signer = &SigningAttempts::new(&signer);
+        let to_address = &to_address;
+        let stopped = &self.sdk.stopped_key_types();
+        signer
+            .sign_with_a_usable_key(
+                || {
+                    ready(
+                        credit_signing_key(
+                            identity,
+                            signing_withdrawal_key_to_use,
+                            signer,
+                            allow_owner,
+                            stopped,
+                        )
+                        .cloned(),
+                    )
+                },
+                |signing_key| async move {
+                    identity
+                        .withdraw(
+                            &self.sdk,
+                            to_address.clone(),
+                            amount,
+                            None, // core_fee_per_byte: the SDK's DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE
+                            Some(&signing_key),
+                            SignerRef(signer),
+                            settings,
+                        )
+                        .await
+                },
             )
             .await
     }
 }
 
-/// Select the OWNER-purpose `IdentityPublicKey` on a masternode identity
-/// whose key material matches `owner_key_hash160` — the hash160 of the
-/// wallet-derived provider owner key.
+pub(crate) fn check_withdrawal_destination(
+    to_address: Option<&DashAddress>,
+    signing_key: Option<&IdentityPublicKey>,
+) -> Result<(), dash_sdk::Error> {
+    if let Some((address, key)) = to_address.zip(signing_key) {
+        check_signing_key_eligibility(
+            key,
+            &[Purpose::TRANSFER, Purpose::OWNER],
+            &CREDIT_SIGNING_LEVELS,
+            &PLATFORM_SIGNING_KEY_TYPES,
+            SigningScope::NonBatch,
+        )?;
+        let output_script = CoreScript::new(address.script_pubkey());
+        validate_withdrawal_output_script(key, Some(&output_script))
+            .map_err(ConsensusError::from)?;
+    }
+    Ok(())
+}
+
+/// Select the OWNER-purpose `IdentityPublicKey` on a masternode identity whose key material matches
+/// `owner_key_hash160` — the hash160 of the wallet-derived provider owner key.
 ///
-/// Match rule: purpose `OWNER`, key type `ECDSA_HASH160`, and 20-byte data
-/// equal to `owner_key_hash160` (a masternode's owner key is registered as
-/// the hash160 in the ProRegTx). Returns `None` when no such key exists —
-/// the caller **must not broadcast** in that case: signing an
-/// identity-credit-withdrawal with a key the identity doesn't recognise
-/// produces an invalid transition (rejected, but still a wasted attempt),
-/// so a distinct error is surfaced instead.
-///
-/// Pure — no derivation or network. Unit-tested below; the
-/// derive-and-sign orchestration in
-/// `PlatformWallet::masternode_withdraw` feeds it the wallet-derived owner
-/// key's hash160.
+/// Match rule: purpose `OWNER`, key type `ECDSA_HASH160`, and 20-byte data equal to
+/// `owner_key_hash160` (a masternode's owner key is registered as the hash160 in the ProRegTx).
+/// Returns `None` when no such key exists — the caller **must not broadcast** in that case: signing
+/// an identity-credit-withdrawal with a key the identity doesn't recognise produces an invalid
+/// transition (rejected, but still a wasted attempt), so a distinct error is surfaced instead.
 pub fn select_owner_withdrawal_key<'a, I>(
     identity_keys: I,
     owner_key_hash160: &[u8; 20],
@@ -222,11 +256,8 @@ where
     select_hash160_key(identity_keys, Purpose::OWNER, owner_key_hash160)
 }
 
-/// Select the TRANSFER-purpose `IdentityPublicKey` on a masternode identity
-/// whose key material matches `payout_key_hash160` — the pubkey hash of the
-/// node's registered P2PKH payout script. Platform registers that script's
-/// pubkey hash as the identity's transfer key, so this is the key that can
-/// withdraw to a chosen destination.
+/// Select the TRANSFER-purpose `IdentityPublicKey` on a masternode identity whose key material
+/// matches `payout_key_hash160` — the pubkey hash of the node's registered P2PKH payout script.
 ///
 /// Same contract as [`select_owner_withdrawal_key`]: pure, and `None` means
 /// "do not broadcast".
@@ -282,28 +313,24 @@ mod masternode_withdrawal_tests {
         let owner_hash = [0x11u8; 20];
         let other_hash = [0x22u8; 20];
         let keys = [
-            // Right hash, wrong purpose.
             make_key(
                 0,
                 Purpose::TRANSFER,
                 KeyType::ECDSA_HASH160,
                 owner_hash.to_vec(),
             ),
-            // OWNER but wrong key type.
             make_key(
                 1,
                 Purpose::OWNER,
                 KeyType::ECDSA_SECP256K1,
                 owner_hash.to_vec(),
             ),
-            // OWNER hash160 but a different hash.
             make_key(
                 2,
                 Purpose::OWNER,
                 KeyType::ECDSA_HASH160,
                 other_hash.to_vec(),
             ),
-            // The one and only match.
             make_key(
                 3,
                 Purpose::OWNER,
@@ -344,21 +371,18 @@ mod masternode_withdrawal_tests {
     fn transfer_selector_only_matches_transfer_hash160_keys() {
         let payout_hash = [0x33u8; 20];
         let keys = [
-            // OWNER key with the payout hash — wrong purpose.
             make_key(
                 0,
                 Purpose::OWNER,
                 KeyType::ECDSA_HASH160,
                 payout_hash.to_vec(),
             ),
-            // TRANSFER but a full pubkey, not a hash160.
             make_key(
                 1,
                 Purpose::TRANSFER,
                 KeyType::ECDSA_SECP256K1,
                 payout_hash.to_vec(),
             ),
-            // The match.
             make_key(
                 2,
                 Purpose::TRANSFER,
@@ -369,7 +393,6 @@ mod masternode_withdrawal_tests {
         let selected = select_transfer_withdrawal_key(keys.iter(), &payout_hash);
         assert_eq!(selected.map(|k| k.id()), Some(2));
         assert!(select_transfer_withdrawal_key(keys.iter(), &[0x44u8; 20]).is_none());
-        // The owner selector never returns the transfer key and vice versa.
         assert_eq!(
             select_owner_withdrawal_key(keys.iter(), &payout_hash).map(|k| k.id()),
             Some(0)

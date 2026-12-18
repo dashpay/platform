@@ -1,4 +1,5 @@
 mod v0;
+mod v1;
 
 use crate::drive::credit_pools::epochs::start_block::StartBlockInfo;
 
@@ -16,12 +17,12 @@ impl Drive {
     /// Returns the index and start block platform and core heights of the first epoch between
     /// the two given.
     ///
-    /// # Arguments
+    /// # Parameters
     ///
     /// * `from_epoch_index` - An EpochIndex instance representing the starting epoch.
     /// * `to_epoch_index` - An EpochIndex instance representing the ending epoch.
     /// * `transaction` - A TransactionArg instance.
-    /// * `drive_version` - A DriveVersion instance representing the version of the drive.
+    /// * `platform_version` - The active platform version.
     ///
     /// # Returns
     ///
@@ -46,9 +47,15 @@ impl Drive {
                 transaction,
                 platform_version,
             ),
+            1 => self.get_first_epoch_start_block_info_between_epochs_v1(
+                from_epoch_index,
+                to_epoch_index,
+                transaction,
+                platform_version,
+            ),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "get_first_epoch_start_block_info_between_epochs".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }

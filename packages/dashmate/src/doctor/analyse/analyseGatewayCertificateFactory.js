@@ -22,6 +22,8 @@ import { SSL_PROVIDERS } from '../../constants.js';
 import LegoCertificate from '../../ssl/letsencrypt/LegoCertificate.js';
 import ZeroSslCertificate from '../../ssl/zerossl/Certificate.js';
 import renderObtainCommand from '../../ssl/renderObtainCommand.js';
+import isCertificateInUseUsable from './isCertificateInUseUsable.js';
+import { isOnDiskVerifiedReplacement } from './isReplacementCertificateSaved.js';
 import renderGatewayRestartCommand from '../../ssl/renderGatewayRestartCommand.js';
 import { DOCS_LINKS } from '../../docsLinks.js';
 
@@ -376,11 +378,23 @@ certificate for an IP address.
 ${obtain}`;
   }
 
-  // The cause is known and nothing was asked of the authority. No repair is
-  // prescribed for it, and nothing about it needs sending anywhere.
+  // The cause is known and nothing was asked of the authority, so nothing
+  // about it needs sending anywhere. The helper is replaced by running the node
+  // on the newer dashmate, which the activation check reports with its own
+  // conditions; no restart is prescribed here, because a restart reloads the
+  // gateway from the files on disk. A certificate that has stopped working is
+  // obtained first, and never left to the helper's retries, which refuse the
+  // same way every hour.
   if (code === RENEWAL_FAILURE_CODES.HELPER_OUTDATED) {
-    return 'Nothing was requested from the certificate authority on that attempt. Use the'
-      + ' newer dashmate for every dashmate command on this node.';
+    const helperRenews = 'The helper renews by itself once the node runs the newer dashmate.';
+
+    return safeAction === SAFE_ACTION.OBTAIN
+      ? chalk`Nothing was requested from the certificate authority on that attempt, so a
+certificate can be obtained now without spending anything owed.
+Do it before anything restarts the gateway:
+${obtain}
+${helperRenews}`
+      : `Nothing was requested from the certificate authority on that attempt. ${helperRenews}`;
   }
 
   // Nothing actionable was established, so asking the authority again is a
@@ -552,6 +566,11 @@ export default function analyseGatewayCertificateFactory() {
     // for a certificate is safe, and what an outstanding issuance does to that
     // - is decided in one place, because deciding it twice is what let the two
     // surfaces contradict each other about the same node.
+    // Decided here, once, and never again by a renderer: whether waiting for
+    // the next automatic attempt is affordable depends on whether this node
+    // still has a working certificate, and every problem below has to agree.
+    const isCertificateUsable = isCertificateInUseUsable(samples);
+
     const guidance = deriveRenewalGuidance({
       record: failedRenewal,
       // A record that exists and cannot be read may be the one saying an
@@ -566,10 +585,7 @@ export default function analyseGatewayCertificateFactory() {
       isRecordUnreadable: isRenewalManaged(config)
         && (renewalSample?.state === RENEWAL_RECORD_STATES.UNREADABLE
           || (renewalSample?.state === RENEWAL_RECORD_STATES.PRESENT && renewalRecord === null)),
-      // Decided here, once, and never again by a renderer: whether waiting for
-      // the next automatic attempt is affordable depends on whether this node
-      // still has a working certificate, and both surfaces have to agree.
-      isCertificateUsable: installed ? installed.status !== 'INVALID' : true,
+      isCertificateUsable,
     });
 
     // Bound once so no branch below can print a request the derivation forbids.
@@ -590,10 +606,12 @@ export default function analyseGatewayCertificateFactory() {
     /**
      * What the record says went wrong, and what to do about it.
      *
-     * @param {boolean} isCertificateUsable
+     * @param {boolean} isCertificateWorking - said beside a certificate that works
+     * @param {Object} [renewalGuidance] - the derivation the ending follows, when
+     *   it is said beside something other than the certificate in use
      * @return {string}
      */
-    const renderRenewalCause = (isCertificateUsable) => {
+    const renderRenewalCause = (isCertificateWorking, renewalGuidance = guidance) => {
       const { remedy, sentence } = describeRenewalFailure(failedRenewal.getCode());
       // Only the cause that actually produced this state may claim the
       // issuance. Carried forward from an earlier attempt it still forbids
@@ -603,7 +621,7 @@ export default function analyseGatewayCertificateFactory() {
       // something to run and stops, so a repair printed above the reason it is
       // wrong is a repair they will run - but saying it twice in six lines
       // reads as padding and pushes the repair off the screen.
-      const blocks = isCertificateUsable ? [] : [`Renewal is failing: ${sentence}.`];
+      const blocks = isCertificateWorking ? [] : [`Renewal is failing: ${sentence}.`];
 
       if (remedy === REMEDY_CLASS.FIX_LOCALLY) {
         blocks.push(renderPortEightyHint(failedRenewal.getCode(), cfg, isShortLivedProvider));
@@ -615,18 +633,18 @@ export default function analyseGatewayCertificateFactory() {
         cfg,
         configName: config.getName(),
         force: installedForce,
-        isIssuanceSpent: guidance.issuanceStatus === ISSUANCE_STATUS.SPENT,
-        isIssuanceUncertain: guidance.issuanceStatus === ISSUANCE_STATUS.UNCERTAIN,
-        isCertificateUsable,
-        safeAction: guidance.safeAction,
-        issuanceStatus: guidance.issuanceStatus,
+        isIssuanceSpent: renewalGuidance.issuanceStatus === ISSUANCE_STATUS.SPENT,
+        isIssuanceUncertain: renewalGuidance.issuanceStatus === ISSUANCE_STATUS.UNCERTAIN,
+        isCertificateUsable: isCertificateWorking,
+        safeAction: renewalGuidance.safeAction,
+        issuanceStatus: renewalGuidance.issuanceStatus,
       });
 
       if (ending) {
         blocks.push(ending);
       }
 
-      if (isCertificateUsable) {
+      if (isCertificateWorking) {
         blocks.push(renderNextAttempt(failedRenewal, sampledAt, cfg));
       }
 
@@ -699,8 +717,9 @@ a second one against this node's weekly limit:
       // Fires on a node every other check calls healthy. Nothing is wrong with
       // the certificate in use; it is simply the last one this node will get
       // unless the cause is repaired, and on a Let's Encrypt certificate that
-      // is a couple of days away.
-      const isCertificateUsable = installed.status !== 'INVALID';
+      // is a couple of days away. Judged the same way as the guidance above:
+      // files that pass are no comfort while the gateway serves an expired
+      // certificate, and the problems below already say what to do then.
 
       // Inside the window - or overdue - the failing retries are the only thing
       // between this node and darkness, so it is urgent. A ZeroSSL node whose
@@ -809,40 +828,44 @@ ${certificateRequest(' --force')}`,
       return problems;
     }
 
+    // Nothing established that this node's gateway answered - no public address
+    // is set, or the report predates the check - so what it served is no
+    // evidence about the node, and no advice below is built on it. What the
+    // files on disk show was already reported above.
+    if (served.identityVerified !== true) {
+      return problems;
+    }
+
     const servedExpiresAt = new Date(served.certificate.validTo).getTime();
     const now = sampledAt;
     const isServedExpired = servedExpiresAt <= now;
     const onDiskDiffers = served.matchesOnDisk === false;
 
-    // A restart makes the gateway load whatever is on disk, so it may only be
-    // advised once the disk copy is known to be better on every count that
-    // matters. Outliving what is on the wire is necessary and nowhere near
-    // sufficient: the wire sample carries a fingerprint and a date, while
-    // whether the pair matches its key, names this address, or is self-signed
-    // comes from the checks run over the files in the same collection.
-    const onDiskExpiresAt = served.onDisk
-      ? new Date(served.onDisk.validTo).getTime()
-      : null;
-    const isOnDiskNewer = onDiskExpiresAt !== null && onDiskExpiresAt > servedExpiresAt;
-    //
-    // Fails closed. An absent verdict is not a passing one - a report collected
-    // by an older dashmate carries none at all - and neither is one that merely
-    // stopped short of failing. The verdict must also be about the pair the
-    // probe measured: the two samples are taken moments apart, and a renewal
-    // landing between them means the file that was judged is not the file that
-    // would be loaded.
-    const isOnDiskUsable = isOnDiskNewer
-      && onDiskExpiresAt > now
-      && installed?.status === 'CHECKS_PASSED'
-      && Boolean(installed.fingerprint256)
-      && installed.fingerprint256 === served.onDisk?.fingerprint256;
+    // Judged by the same check the config analyser asks, so the two cannot
+    // disagree about whether loading the saved pair is the repair.
+    const isOnDiskUsable = isOnDiskVerifiedReplacement(served, installed, now);
 
     if (isServedExpired && onDiskDiffers && isOnDiskUsable) {
+      // A failure recorded since the saved certificate was issued still
+      // stands: the next renewal meets the same cause. It is said beside the
+      // load, derived for a node with a working certificate saved, so it never
+      // asks for another certificate next to the instruction to load that one.
+      const renewalAfterLoad = failedRenewal
+        ? renderRenewalCause(false, deriveRenewalGuidance({
+          record: failedRenewal,
+          isCertificateUsable: true,
+          isReplacementSaved: true,
+        }))
+        : null;
+
       problems.push(new Problem(
         `This node is using a certificate that expired on ${served.certificate.validTo}. `
         + 'A newer one has already been saved and is ready to use',
-        chalk`The new certificate was saved but the node never picked it up. Load it:
+        [
+          chalk`The new certificate was saved but the node never picked it up. Load it:
 {bold.cyanBright ${renderGatewayRestartCommand(config)}}`,
+          renewalAfterLoad,
+        ].filter(Boolean).join('\n\n'),
         SEVERITY.HIGH,
       ));
     } else if (isServedExpired && onDiskDiffers) {

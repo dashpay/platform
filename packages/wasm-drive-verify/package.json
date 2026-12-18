@@ -11,52 +11,58 @@
     "url": "https://github.com/dashpay/platform.git"
   },
   "type": "module",
-  "main": "pkg/wasm_drive_verify.js",
-  "types": "pkg/wasm_drive_verify.d.ts",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "import": "./dist/index.js",
-      "types": "./dist/index.d.ts"
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
     },
     "./identity": {
-      "import": "./dist/identity.js",
-      "types": "./dist/identity.d.ts"
+      "types": "./dist/identity.d.ts",
+      "import": "./dist/identity.js"
     },
     "./document": {
-      "import": "./dist/document.js",
-      "types": "./dist/document.d.ts"
+      "types": "./dist/document.d.ts",
+      "import": "./dist/document.js"
     },
     "./contract": {
-      "import": "./dist/contract.js",
-      "types": "./dist/contract.d.ts"
+      "types": "./dist/contract.d.ts",
+      "import": "./dist/contract.js"
     },
     "./tokens": {
-      "import": "./dist/tokens.js",
-      "types": "./dist/tokens.d.ts"
+      "types": "./dist/tokens.d.ts",
+      "import": "./dist/tokens.js"
     },
     "./governance": {
-      "import": "./dist/governance.js",
-      "types": "./dist/governance.d.ts"
+      "types": "./dist/governance.d.ts",
+      "import": "./dist/governance.js"
     },
     "./transitions": {
-      "import": "./dist/transitions.js",
-      "types": "./dist/transitions.d.ts"
+      "types": "./dist/transitions.d.ts",
+      "import": "./dist/transitions.js"
     },
-    "./core": {
-      "import": "./dist/core.js",
-      "types": "./dist/core.d.ts"
-    }
+    "./raw": {
+      "types": "./dist/raw/wasm_drive_verify.d.ts",
+      "import": "./dist/raw/wasm_drive_verify.js"
+    },
+    "./raw/*": "./dist/raw/*"
   },
   "sideEffects": false,
   "files": [
-    "dist",
-    "pkg"
+    "dist/**",
+    "README.md"
   ],
   "engines": {
     "node": ">=22"
   },
   "scripts": {
-    "build": "./build.sh",
-    "build:modules": "./scripts/build-modules.sh"
+    "build": "./build.sh && node ./scripts/bundle.cjs",
+    "test": "node --test tests/*.test.mjs",
+    "lint": "eslint scripts/bundle.cjs \"tests/*.test.mjs\""
+  },
+  "devDependencies": {
+    "eslint": "^9.18.0",
+    "typescript": "^5.7.3"
   }
 }

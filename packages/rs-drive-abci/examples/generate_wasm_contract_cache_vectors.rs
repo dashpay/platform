@@ -115,6 +115,12 @@ fn contract(version: u32) -> DataContract {
     )
     .expect("mutable note contract");
     contract.set_id(CONTRACT_ID.into());
+    // An object without a config reads with the first config generation, which a network at
+    // the latest protocol version does not register: rebuilt for it, the contract holds the
+    // generation it registers
+    contract
+        .rebuild_at(PlatformVersion::latest())
+        .expect("contract rebuilt for the latest protocol version");
     contract
 }
 

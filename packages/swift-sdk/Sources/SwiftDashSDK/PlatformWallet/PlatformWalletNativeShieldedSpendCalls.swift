@@ -28,6 +28,11 @@ struct PlatformWalletNativeShieldedSpendCalls: @unchecked Sendable {
         Handle, WalletId, UInt32, UInt8, UInt64, Bool, UInt32,
         UnsafeMutablePointer<ShieldedSpendPlanFFI>?
     ) -> PlatformWalletFFIResult
+    /// `platform_wallet_manager_shielded_plan_withdrawal`.
+    typealias PlanWithdrawal = @Sendable (
+        Handle, WalletId, UInt32, UnsafePointer<CChar>?, UInt64, Bool, UInt32,
+        UnsafeMutablePointer<ShieldedSpendPlanFFI>?
+    ) -> PlatformWalletFFIResult
     /// `platform_wallet_manager_shielded_transfer_with_plan`.
     typealias TransferWithPlan = @Sendable (
         Handle, WalletId, Resolver, UInt32, UnsafePointer<UInt8>?, UInt64,
@@ -82,10 +87,11 @@ struct PlatformWalletNativeShieldedSpendCalls: @unchecked Sendable {
     typealias Withdraw = @Sendable (
         Handle, WalletId, Resolver, UInt32, UnsafePointer<CChar>?, UInt64, UInt32
     ) -> PlatformWalletFFIResult
-    /// `platform_wallet_manager_shielded_identity_create_from_pool`.
+    /// `platform_wallet_manager_shielded_identity_create_from_pool_typed`: the
+    /// fallback address goes with its length, so it may be of any type.
     typealias IdentityCreateFromPool = @Sendable (
         Handle, WalletId, Resolver, UInt32, UInt32, UnsafePointer<IdentityPubkeyFFI>?,
-        UInt, UInt64, UnsafePointer<UInt8>?, OpaquePointer?,
+        UInt, UInt64, UnsafePointer<UInt8>?, UInt, OpaquePointer?,
         UnsafeMutablePointer<FFIByteTuple32>?
     ) -> PlatformWalletFFIResult
     /// `platform_wallet_manager_abandon_shielded_identity_debit`.
@@ -94,6 +100,7 @@ struct PlatformWalletNativeShieldedSpendCalls: @unchecked Sendable {
     ) -> PlatformWalletFFIResult
 
     let planSpend: PlanSpend
+    let planWithdrawal: PlanWithdrawal
     let transfer: Transfer
     let transferWithPlan: TransferWithPlan
     let shield: Shield
@@ -111,6 +118,7 @@ struct PlatformWalletNativeShieldedSpendCalls: @unchecked Sendable {
 
     static let live = PlatformWalletNativeShieldedSpendCalls(
         planSpend: platform_wallet_manager_shielded_plan_spend,
+        planWithdrawal: platform_wallet_manager_shielded_plan_withdrawal,
         transfer: platform_wallet_manager_shielded_transfer,
         transferWithPlan: platform_wallet_manager_shielded_transfer_with_plan,
         shield: platform_wallet_manager_shielded_shield,
@@ -124,7 +132,7 @@ struct PlatformWalletNativeShieldedSpendCalls: @unchecked Sendable {
         tokenPurchaseFromPool: platform_wallet_manager_shielded_token_purchase_from_pool,
         withdraw: platform_wallet_manager_shielded_withdraw,
         withdrawWithPlan: platform_wallet_manager_shielded_withdraw_with_plan,
-        identityCreateFromPool: platform_wallet_manager_shielded_identity_create_from_pool,
+        identityCreateFromPool: platform_wallet_manager_shielded_identity_create_from_pool_typed,
         abandonIdentityDebit: platform_wallet_manager_abandon_shielded_identity_debit
     )
 }

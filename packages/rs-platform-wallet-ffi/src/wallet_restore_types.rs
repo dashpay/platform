@@ -197,9 +197,9 @@ pub struct AccountSpecFFI {
 /// DashPay keys (registered with `SingleContractDocumentType`) come
 /// back as unbounded on cold restart.
 ///
-/// Disabled-at and other non-essential fields remain omitted —
-/// they're either always `None` for newly derived identity-auth
-/// keys or get re-populated by the next identity sync round.
+/// `disabled_at` rides along too: without it a key disabled on
+/// Platform comes back as active on every cold restart, until the
+/// next identity key refresh.
 #[repr(C)]
 pub struct IdentityKeyRestoreFFI {
     pub key_id: u32,
@@ -234,6 +234,12 @@ pub struct IdentityKeyRestoreFFI {
     pub total_budget: u64,
     pub expires_at_is_some: bool,
     pub expires_at: u64,
+    /// When the key was disabled (block time in milliseconds), mirroring
+    /// [`crate::identity_persistence::IdentityKeyEntryFFI`]. Read only when
+    /// `disabled_at_is_some`; an explicit flag, because `0` is not a
+    /// reserved "never disabled" value.
+    pub disabled_at_is_some: bool,
+    pub disabled_at: u64,
 }
 
 /// Per-identity entry attached to a [`WalletRestoreEntryFFI`].
@@ -425,10 +431,15 @@ pub struct ContactProfileRestoreEntryFFI {
     pub core_payment_address: [u8; 21],
     /// `true` iff the row carries a `corePaymentAddress`.
     pub core_payment_address_present: bool,
-    /// `platformPaymentAddress`, same 21-byte form. Zeroed when absent.
-    pub platform_payment_address: [u8; 21],
-    /// `true` iff the row carries a `platformPaymentAddress`.
+    /// The Platform address the profile publishes, in storage form: the
+    /// first [`Self::platform_payment_address_len`] bytes, 21 for a P2PKH or
+    /// P2SH address and 33 for a post-quantum one. Zeroed when absent.
+    pub platform_payment_address: [u8; 33],
+    /// `true` iff the row carries a Platform address.
     pub platform_payment_address_present: bool,
+    /// How many bytes of [`Self::platform_payment_address`] are the address;
+    /// 0 when it is absent.
+    pub platform_payment_address_len: u8,
     /// `shieldedAddress`: the raw 43-byte Orchard address. Zeroed when
     /// absent.
     pub shielded_address: [u8; 43],

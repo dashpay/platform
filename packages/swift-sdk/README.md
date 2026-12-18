@@ -180,7 +180,7 @@ let schema = """
                     "maxLength": 280
                 },
                 "timestamp": {
-                    "type": "integer"
+                    "type": "i64"
                 }
             },
             "required": ["content", "timestamp"],

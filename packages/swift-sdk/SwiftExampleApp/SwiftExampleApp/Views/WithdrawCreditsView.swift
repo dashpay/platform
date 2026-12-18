@@ -335,7 +335,7 @@ struct WithdrawCreditsView: View {
         // `TransferCreditsView`: the address signer trampoline derives
         // the identity-state-transition signing key on demand — no
         // bytes leave Rust.
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
         // `Identifier` is a typealias for `Data`, so the 32-byte
         // `identityId` value passes straight through with no conversion.
         let fromId = identity.identityId

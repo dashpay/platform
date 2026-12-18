@@ -1,10 +1,14 @@
 use crate::error::Error;
 
+mod proved_contract_bytes;
 mod verify_contract;
 mod verify_contract_history;
 mod verify_contract_return_serialization;
 mod verify_contracts_by_range;
 mod verify_contracts_versions;
+
+pub use proved_contract_bytes::ProvedContractBytes;
+pub use verify_contracts_by_range::{DataContractsByRangeBytesPage, DataContractsByRangePage};
 
 fn retry_contract_verification_with_history<R, RetryFn, HasPresentContractFn>(
     result: Result<R, Error>,

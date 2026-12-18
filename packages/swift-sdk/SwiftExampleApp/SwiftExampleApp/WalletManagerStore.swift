@@ -296,7 +296,10 @@ final class WalletManagerStore: ObservableObject {
             // SDK the app keeps.
         }
         let manager = PlatformWalletManager()
-        try manager.configure(sdk: sdk, modelContainer: modelContainer)
+        // The SDK stores the wallets' own post-quantum Platform addresses
+        // only when asked: `PostQuantumAddressesView` shows them.
+        try manager.configure(
+            sdk: sdk, modelContainer: modelContainer, storesP2pqkhAddresses: true)
         // A replaced active manager is shut down below, so its replacement
         // must become active even if the caller did not ask for that.
         let becomesActive = makeActive || managers[network] === activeManager

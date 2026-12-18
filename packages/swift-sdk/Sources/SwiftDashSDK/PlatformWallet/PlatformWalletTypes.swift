@@ -98,19 +98,35 @@ public func generateRandomIdentifier() throws -> Identifier {
 }
 
 extension Data {
+    /// The bytes `hexString` spells, two hex digits (`0-9`, `a-f`, `A-F`) per
+    /// byte; an empty string is no bytes. `nil` for an odd number of
+    /// characters or any character that is not a hex digit, a sign or
+    /// whitespace included: such text is not bytes, and reading part of it
+    /// would yield different bytes than the ones written. Trim user input
+    /// first.
     public init?(hexString: String) {
-        let len = hexString.count / 2
-        var data = Data(capacity: len)
-        var index = hexString.startIndex
-        for _ in 0..<len {
-            let nextIndex = hexString.index(index, offsetBy: 2)
-            if let b = UInt8(hexString[index..<nextIndex], radix: 16) {
-                data.append(b)
-            } else {
+        let digits = Array(hexString.utf8)
+        guard digits.count % 2 == 0 else { return nil }
+        var data = Data(capacity: digits.count / 2)
+        var index = 0
+        while index < digits.count {
+            guard let high = Self.hexDigitValue(digits[index]),
+                  let low = Self.hexDigitValue(digits[index + 1]) else {
                 return nil
             }
-            index = nextIndex
+            data.append(high << 4 | low)
+            index += 2
         }
         self = data
+    }
+
+    /// The value of the ASCII hex digit `byte`, or `nil` for any other byte.
+    private static func hexDigitValue(_ byte: UInt8) -> UInt8? {
+        switch byte {
+        case UInt8(ascii: "0")...UInt8(ascii: "9"): return byte - UInt8(ascii: "0")
+        case UInt8(ascii: "a")...UInt8(ascii: "f"): return byte - UInt8(ascii: "a") + 10
+        case UInt8(ascii: "A")...UInt8(ascii: "F"): return byte - UInt8(ascii: "A") + 10
+        default: return nil
+        }
     }
 }

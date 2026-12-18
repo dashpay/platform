@@ -1,4 +1,5 @@
 pub mod address;
+pub mod address_public_keys;
 pub mod chained_document;
 pub mod composite_document;
 pub mod contract_fee_pots;
@@ -19,6 +20,7 @@ pub mod voting;
 
 // Re-export all query functions for easy access
 pub use address::PlatformAddressInfoWasm;
+pub use address_public_keys::PlatformAddressPublicKeyWasm;
 pub use contract_group::ContractGroupInfoWasm;
 pub use group::*;
 

@@ -21,6 +21,7 @@ pub const DRIVE_VERIFY_METHOD_VERSIONS_V2: DriveVerifyMethodVersions = DriveVeri
         verify_address_funds_branch_query: 0,
         verify_recent_address_balance_changes: 0,
         verify_compacted_address_balance_changes: 1,
+        verify_address_public_keys: None,
     },
     ..DRIVE_VERIFY_METHOD_VERSIONS_V1
 };

@@ -3,6 +3,7 @@ package org.dashfoundation.dashsdk.voting
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
+import org.dashfoundation.dashsdk.errors.readingPaidOutput
 import org.dashfoundation.dashsdk.ffi.DecisionProposalsNative
 import org.dashfoundation.dashsdk.persistence.toBase58String
 import org.dashfoundation.dashsdk.wallet.TeardownGate
@@ -260,7 +261,11 @@ class DecisionProposalTransactions internal constructor(private val gate: Teardo
                 proposalId,
             )
         }
-        CreatedDecisionProposal(id = proposalId.toBase58String(), documentJson = documentJson)
+        // The proposal is already filed and paid for: a result Kotlin cannot
+        // build carries Rust's handback class.
+        readingPaidOutput("the created proposal") {
+            CreatedDecisionProposal(id = proposalId.toBase58String(), documentJson = documentJson)
+        }
     }
 
     /**

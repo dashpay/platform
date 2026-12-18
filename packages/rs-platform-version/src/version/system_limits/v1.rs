@@ -8,6 +8,7 @@ pub const SYSTEM_LIMITS_V1: SystemLimits = SystemLimits {
     credit_pool_nullifier_backfill_batch_size: 0,
     estimated_contract_max_serialized_size: 16384,
     max_field_value_size: 5120, //5 KiB
+    max_elected_moderated_field_value_size: None,
     max_document_value_depth: None,
     max_typed_array_items: 1024,
     max_index_property_name_bytes: 255,
@@ -17,11 +18,14 @@ pub const SYSTEM_LIMITS_V1: SystemLimits = SystemLimits {
     max_contract_schema_pattern_bytes: 4096,
     max_schema_pattern_case_folded_code_points: 4096,
     max_compiled_contract_size: None,
+    max_expanded_definitions_size: None,
     max_private_document_entry_size: None,
     private_document_store_target_chunk_bytes: None,
     private_document_store_min_chunk_power: None,
     private_document_store_max_chunk_power: None,
     max_private_document_entries_per_transition: None,
+    max_private_document_buckets: None,
+    max_private_document_stores_per_contract: None,
     max_references_per_document: 256,
     max_reference_operands: 4,
     max_reference_expression_depth: 4,
@@ -32,6 +36,8 @@ pub const SYSTEM_LIMITS_V1: SystemLimits = SystemLimits {
     max_property_constraint_nodes: 32,
     max_property_constraint_aggregates: 4,
     max_state_transition_size: 20480, //20 KiB
+    max_witness_size: None,
+    max_contract_state_transition_size: 20_480,
     // TODO: this is currently capped at 1 because the batch state-transition
     // pipeline has known correctness issues with multi-transition batches:
     //   - It is not atomic: when one transition errors, earlier successful
@@ -58,12 +64,17 @@ pub const SYSTEM_LIMITS_V1: SystemLimits = SystemLimits {
     // nonce semantics fixed. Pulling the cap higher today would expose
     // those bugs to mainnet traffic.
     max_transitions_in_documents_batch: 1,
+    max_paid_rewinds_per_block: None,
+    max_batch_proof_keys: 0,
+    max_batch_proof_bytes: 0,
     withdrawal_transactions_per_block_limit: 4,
+    withdrawal_pooling_candidates_per_block_limit: None,
     retry_signing_expired_withdrawal_documents_per_block_limit: 1,
     max_withdrawal_amount: 50_000_000_000_000, //500 Dash
     daily_withdrawal_limit_percent: None,      // relative daily withdrawal limit arrives in v14
     core_credit_pool_unlock_limit_percent: None,
     core_credit_pool_unlock_limit_floor: None,
+    large_withdrawal_min_total_credits: None, // large withdrawals are held to Platform's total credits from v16
     core_credit_pool_window_blocks: None,
     regtest_core_credit_pool_window_blocks: None,
     // = dpp MIN_WITHDRAWAL_AMOUNT: ASSET_UNLOCK_TX_SIZE(190) * MIN_CORE_FEE_PER_BYTE(1)
@@ -146,4 +157,9 @@ pub const SYSTEM_LIMITS_V1: SystemLimits = SystemLimits {
     max_choose_first_candidates: 1_000, // read only by document reference validation 0 at v14
     max_rekey_batch_moves: None,        // read only by the protocol version 14 upgrade
     max_history_migration_batch_operations: None, // read only by the protocol version 15 upgrade
+    max_permission_rules_per_document_type: 16, // read only by validate_permissions 0
+    max_contract_roles: 16,             // read only by validate_permissions 0
+    max_role_delegation_depth: 4,       // read only by validate_permissions 0
+    max_role_classification_steps: 2_000_000, // read only by validate_permissions 0
+    max_p2pqsh_keys: None,              // read only from protocol version 16
 };

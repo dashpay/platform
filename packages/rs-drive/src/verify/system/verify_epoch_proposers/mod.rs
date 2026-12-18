@@ -44,7 +44,7 @@ impl Drive {
             .methods
             .verify
             .system
-            .verify_epoch_infos
+            .verify_epoch_proposers
         {
             0 => Drive::verify_epoch_proposers_v0(
                 proof,
@@ -69,13 +69,12 @@ mod tests {
     #[test]
     fn test_verify_epoch_proposers_unknown_version_mismatch() {
         let mut platform_version = PlatformVersion::latest().clone();
-        // NOTE: The dispatch code reads verify_epoch_infos (not verify_epoch_proposers).
         platform_version
             .drive
             .methods
             .verify
             .system
-            .verify_epoch_infos = 255;
+            .verify_epoch_proposers = 255;
 
         let result = Drive::verify_epoch_proposers::<
             Vec<(Vec<u8>, u64)>,

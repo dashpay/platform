@@ -20,6 +20,7 @@
 //! do, or nobody does and the moderated document types wait.
 
 use crate::consensus::basic::contract_moderation::InvalidContractModerationConfigError;
+use crate::data_contract::document_type::definition::DocumentTypeDefinition;
 use crate::data_contract::document_type::property_names::{
     moderator_abilities, MODERATOR_ABILITIES,
 };
@@ -98,6 +99,73 @@ pub fn document_schema_lets_moderators_change_fields(schema: &Value) -> bool {
 pub fn document_schema_grants_moderator_abilities(schema: &Value) -> bool {
     document_schema_lets_moderators_delete(schema)
         || document_schema_lets_moderators_change_fields(schema)
+}
+
+/// What a document type, as a contract that is not parsed yet declares it, lets the contract's
+/// moderators do to its documents: read from its raw schema (a [`Value`]) or from its typed
+/// definition ([`DocumentTypeDefinition`]), which give the same answers for a definition and the
+/// schema it writes back to. The checks of a moderation declaration read a document type
+/// through this.
+pub trait DocumentTypeModeratorAbilities {
+    /// Whether the moderators may delete its documents (`moderatorAbilities.delete: true`).
+    fn lets_moderators_delete(&self) -> bool;
+    /// Whether the members of a seated team may delete its settled documents (a
+    /// `moderatorAbilities.deleteSettled` object).
+    fn lets_moderators_delete_settled(&self) -> bool;
+    /// Whether it lists fields only the moderators write (a non-empty
+    /// `moderatorAbilities.changeFields`).
+    fn lets_moderators_change_fields(&self) -> bool;
+    /// Whether it gives the moderators an ability over its documents: deleting them, or
+    /// changing their moderator fields.
+    fn grants_moderator_abilities(&self) -> bool {
+        self.lets_moderators_delete() || self.lets_moderators_change_fields()
+    }
+}
+
+impl DocumentTypeModeratorAbilities for Value {
+    fn lets_moderators_delete(&self) -> bool {
+        document_schema_lets_moderators_delete(self)
+    }
+
+    fn lets_moderators_delete_settled(&self) -> bool {
+        document_schema_lets_moderators_delete_settled(self)
+    }
+
+    fn lets_moderators_change_fields(&self) -> bool {
+        document_schema_lets_moderators_change_fields(self)
+    }
+
+    fn grants_moderator_abilities(&self) -> bool {
+        document_schema_grants_moderator_abilities(self)
+    }
+}
+
+impl DocumentTypeModeratorAbilities for DocumentTypeDefinition {
+    fn lets_moderators_delete(&self) -> bool {
+        let DocumentTypeDefinition::V0(definition) = self;
+        definition
+            .moderator_abilities
+            .as_ref()
+            .and_then(|abilities| abilities.delete)
+            .unwrap_or(false)
+    }
+
+    fn lets_moderators_delete_settled(&self) -> bool {
+        let DocumentTypeDefinition::V0(definition) = self;
+        definition
+            .moderator_abilities
+            .as_ref()
+            .is_some_and(|abilities| abilities.delete_settled.is_some())
+    }
+
+    fn lets_moderators_change_fields(&self) -> bool {
+        let DocumentTypeDefinition::V0(definition) = self;
+        definition
+            .moderator_abilities
+            .as_ref()
+            .and_then(|abilities| abilities.change_fields.as_ref())
+            .is_some_and(|fields| !fields.is_empty())
+    }
 }
 
 /// Who may send a `ContractUserModeration` transition for the contract.
@@ -644,6 +712,18 @@ impl ContractModerationConfig {
         network: Network,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
+        self.validate_document_types(document_schemas, network, platform_version)
+    }
+
+    /// [`Self::validate`] with the contract's document types read as
+    /// [`DocumentTypeModeratorAbilities`]: the raw schemas, or the typed definitions of a
+    /// contract in format version 3, which give the same answer.
+    pub fn validate_document_types<T: DocumentTypeModeratorAbilities>(
+        &self,
+        document_schemas: &BTreeMap<DocumentName, T>,
+        network: Network,
+        platform_version: &PlatformVersion,
+    ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
         match platform_version
             .dpp
             .contract_versions
@@ -660,15 +740,15 @@ impl ContractModerationConfig {
     }
 
     #[inline(always)]
-    fn validate_v0(
+    fn validate_v0<T: DocumentTypeModeratorAbilities>(
         &self,
-        document_schemas: &BTreeMap<DocumentName, Value>,
+        document_schemas: &BTreeMap<DocumentName, T>,
         network: Network,
         platform_version: &PlatformVersion,
     ) -> SimpleConsensusValidationResult {
         let has_document_type_with_moderator_abilities = document_schemas
             .values()
-            .any(document_schema_grants_moderator_abilities);
+            .any(DocumentTypeModeratorAbilities::grants_moderator_abilities);
         if !self.banlist
             && !self.suspensions
             && !self.warnings

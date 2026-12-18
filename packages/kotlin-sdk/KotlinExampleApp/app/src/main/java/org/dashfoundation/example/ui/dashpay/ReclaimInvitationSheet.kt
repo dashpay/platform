@@ -42,8 +42,9 @@ import org.dashfoundation.example.util.toHex
  * inviter consumes a still-unclaimed voucher into a Platform identity of
  * their own; the DASH was OP_RETURN-burned at create, so the value is
  * **recovered as identity credits**, never L1 Dash. Two targets: top up an
- * existing identity, or register a new one (base 4-key set — a reclaim
- * sends no contact request).
+ * existing identity, or register a new one with its own keys only, the set
+ * Rust decides from the network's protocol version (a reclaim sends no
+ * contact request, so no DashPay pair).
  *
  * Crash-safety contract (verbatim from iOS):
  * - In-memory [isReclaiming] single-flights submit AND dismissal — the
@@ -153,26 +154,27 @@ fun ReclaimInvitationSheet(
                             walletIdentities.map { it.identityIndex } + heldByCoordinator,
                         )
                         // Pre-broadcast local work — BEFORE the marker, so a
-                        // failure here leaves no in-flight marker. Base 4-key
-                        // set: a reclaim sends no contact request (iOS
-                        // authKeyCount = 4).
-                        val previews = mgr.identityRegistration.previewRegistrationKeySet(
+                        // failure here leaves no in-flight marker. The own keys
+                        // only, the set Rust decides from the network's protocol
+                        // version, registered as they come: a reclaim sends no
+                        // contact request, so no DashPay pair (as on iOS).
+                        val keySet = mgr.identityRegistration.newIdentityKeys(
                             walletHandle = wallet.handle,
                             mnemonicResolverHandle = mgr.mnemonicResolverHandle,
                             identityIndex = identityIndex,
-                            count = org.dashfoundation.dashsdk.identity.RegistrationKeys
-                                .keyCount(includeDashPayKeys = false),
-                        )
-                        val keySet = DashpayKeyProvisioning.provision(
-                            previews = previews,
-                            includeDashPayKeys = false,
-                            walletId = wallet.walletId,
-                            persister = { keyHex, priv, owner ->
-                                container.walletStorage.storePrivateKey(
-                                    keyHex, priv, ownerWalletId = owner,
-                                )
-                            },
-                        )
+                        ).use { ownKeys ->
+                            DashpayKeyProvisioning.provision(
+                                keys = ownKeys,
+                                includeDashPayKeys = false,
+                                walletId = wallet.walletId,
+                                persister = { keyHex, priv, owner ->
+                                    container.walletStorage.storePrivateKey(
+                                        keyHex, priv, ownerWalletId = owner,
+                                    )
+                                },
+                                dashPayKeyDeriver = DashpayKeyProvisioning.slotKeyDeriver(mgr, wallet.walletId),
+                            )
+                        }
                         markInFlight()
                         mgr.identityRegistration.reclaimInvitationAsNewIdentity(
                             walletHandle = wallet.handle,

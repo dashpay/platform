@@ -181,6 +181,11 @@ final class ShieldedSpendAdmissionTests: XCTestCase {
                 out?.pointee.kind = kind
                 return result
             },
+            planWithdrawal: { h, w, _, _, _, _, _, out in
+                let result = r.enter("planWithdrawal", handle: h, walletId: w)
+                out?.pointee.kind = ShieldedSpendKind.withdrawal.rawValue
+                return result
+            },
             transfer: { h, w, _, _, _, _, _ in r.enter("transfer", handle: h, walletId: w) },
             transferWithPlan: { h, w, _, _, _, _, _, _ in
                 r.enter("transferWithPlan", handle: h, walletId: w)
@@ -211,7 +216,7 @@ final class ShieldedSpendAdmissionTests: XCTestCase {
             withdrawWithPlan: { h, w, _, _, _, _, _, _ in
                 r.enter("withdrawWithPlan", handle: h, walletId: w)
             },
-            identityCreateFromPool: { h, w, _, _, _, _, _, _, _, _, outIdentityId in
+            identityCreateFromPool: { h, w, _, _, _, _, _, _, _, _, _, outIdentityId in
                 let result = r.enter("identityCreateFromPool", handle: h, walletId: w)
                 if let outIdentityId {
                     UnsafeMutableRawBufferPointer(start: outIdentityId, count: 32)
@@ -246,7 +251,7 @@ final class ShieldedSpendAdmissionTests: XCTestCase {
 
     private func allSpends() throws -> [Spend] {
         let resolver = MnemonicResolver()
-        let signer = KeychainSigner(modelContainer: try DashModelContainer.createInMemory())
+        let signer = KeychainSigner(modelContainer: try DashModelContainer.createInMemory(), network: .testnet)
         let wid = Self.walletId
         let id32 = Data(repeating: 2, count: 32)
         let raw43 = Data(repeating: 3, count: 43)
@@ -264,6 +269,11 @@ final class ShieldedSpendAdmissionTests: XCTestCase {
                 let planned = try await m.shieldedPlanSpend(
                     walletId: wid, kind: .transfer, amount: .exact(1))
                 XCTAssertEqual(planned.kind, .transfer, "the plan must be converted from Rust's")
+            },
+            Spend(wrapper: "shieldedPlanWithdrawal", native: "planWithdrawal") { m in
+                let planned = try await m.shieldedPlanWithdrawal(
+                    walletId: wid, toCoreAddress: "destination", amount: .sweepAll, coreFeePerByte: 1)
+                XCTAssertEqual(planned.kind, .withdrawal)
             },
             Spend(wrapper: "shieldedTransfer(plan:)", native: "transferWithPlan") { m in
                 try await m.shieldedTransfer(
@@ -342,7 +352,7 @@ final class ShieldedSpendAdmissionTests: XCTestCase {
         file: StaticString = #filePath, line: UInt = #line
     ) {
         XCTAssertThrowsError(try manager.deleteWallet(walletId: Self.walletId), file: file, line: line) { error in
-            guard case .invalidHandle(let message) = error as? PlatformWalletError else {
+            guard case .invalidHandle(let message, _) = error as? PlatformWalletError else {
                 return XCTFail("\(what): expected an in-flight refusal, got \(error)", file: file, line: line)
             }
             XCTAssertTrue(
@@ -358,7 +368,7 @@ final class ShieldedSpendAdmissionTests: XCTestCase {
         file: StaticString = #filePath, line: UInt = #line
     ) {
         XCTAssertThrowsError(try manager.deleteWallet(walletId: Self.walletId), file: file, line: line) { error in
-            guard case .invalidHandle(let message) = error as? PlatformWalletError else {
+            guard case .invalidHandle(let message, _) = error as? PlatformWalletError else {
                 return XCTFail("\(what): expected the persistence-handler refusal, got \(error)", file: file, line: line)
             }
             XCTAssertTrue(

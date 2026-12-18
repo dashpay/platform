@@ -59,6 +59,7 @@ struct IdentityDetailView: View {
     @State private var isLoadingProfile = false
     @State private var showingProfileEditor = false
     @State private var profileError: String?
+    @ObservedObject private var profileSaveHolds = DashPayProfileSaveHolds.shared
 
     /// Bare-label projection of `dpnsNamesRows`. The list views in
     /// this file deal in `[String]`, so this keeps the existing
@@ -491,6 +492,7 @@ struct IdentityDetailView: View {
             DashPayProfileEditorView(
                 identityId: identity.identityId,
                 walletId: identity.wallet?.walletId,
+                network: identity.network,
                 existing: dashpayProfile,
                 onSaved: { saved in
                     // Adopt the freshly-broadcast profile into the UI
@@ -513,6 +515,11 @@ struct IdentityDetailView: View {
         .sheet(isPresented: $showingWithdrawCredits) {
             WithdrawCreditsView(identity: identity)
                 .environmentObject(walletManager)
+        }
+        .onChange(of: profileSaveHolds.releases(for: identity.identityId)) { _, _ in
+            // A profile save ended with its outcome known: the next edit
+            // starts from the profile as the wallet holds it now.
+            loadCachedDashPayProfile(for: identity)
         }
         .onAppear {
             print("🔵 IdentityDetailView onAppear - dpnsName: \(identity.dpnsName ?? "nil"), isLocal: \(identity.isLocal)")
@@ -1189,6 +1196,8 @@ struct DashPayProfileEditorView: View {
     /// current single-wallet UI but will need tightening once the
     /// app supports multiple concurrent wallets.
     let walletId: Data?
+    /// The identity's network, which the profile write signs for.
+    let network: Network
     let existing: DashPayProfile?
     let onSaved: (DashPayProfile) -> Void
 
@@ -1202,15 +1211,26 @@ struct DashPayProfileEditorView: View {
     @State private var isSaving = false
     @State private var errorMessage: String?
     @StateObject private var paymentAddresses: DashPayPaymentAddressEditorModel
+    @ObservedObject private var saveHolds = DashPayProfileSaveHolds.shared
+
+    /// A save of this identity's profile that runs or may have gone
+    /// through: Save stays off (`DashPayProfileSaveHolds`).
+    private var heldMessage: String? { saveHolds.message(for: identityId) }
+    /// This identity's release count when the draft was seeded. Another save of the
+    /// identity that ended since may have changed the profile, so a draft
+    /// seeded before it closes instead of writing back older text.
+    @State private var seededAtRelease: Int?
 
     init(
         identityId: Data,
         walletId: Data?,
+        network: Network,
         existing: DashPayProfile?,
         onSaved: @escaping (DashPayProfile) -> Void
     ) {
         self.identityId = identityId
         self.walletId = walletId
+        self.network = network
         self.existing = existing
         self.onSaved = onSaved
         _paymentAddresses = StateObject(
@@ -1288,7 +1308,14 @@ struct DashPayProfileEditorView: View {
                     identityId: identityId
                 )
 
-                if let err = errorMessage {
+                if let held = heldMessage {
+                    Section {
+                        Text(held)
+                            .foregroundColor(.red)
+                            .font(.caption)
+                            .accessibilityIdentifier("dashpay.profile.saveHeld")
+                    }
+                } else if let err = errorMessage {
                     Section {
                         Text(err)
                             .foregroundColor(.red)
@@ -1312,12 +1339,16 @@ struct DashPayProfileEditorView: View {
                         ProgressView()
                     } else {
                         Button(isCreating ? "Create" : "Save") { save() }
-                            .disabled(overLimit || paymentAddresses.hasIncompleteSet)
+                            .disabled(overLimit || paymentAddresses.hasIncompleteSet || heldMessage != nil)
                             .accessibilityIdentifier("dashpay.profile.save")
                     }
                 }
             }
+            .onChange(of: saveHolds.releases(for: identityId)) { _, releases in
+                if let seeded = seededAtRelease, seeded != releases { dismiss() }
+            }
             .onAppear {
+                seededAtRelease = saveHolds.releases(for: identityId)
                 // Pre-fill fields on edit; create mode starts blank.
                 if let existing {
                     displayName = existing.displayName ?? ""
@@ -1379,11 +1410,16 @@ struct DashPayProfileEditorView: View {
             return
         }
 
+        // Reserved before the first suspension (the avatar download), so no
+        // other save of this identity can start meanwhile.
+        guard let running = saveHolds.reserve(identityId) else { return }
         isSaving = true
         errorMessage = nil
 
         Task { @MainActor in
             defer { isSaving = false }
+            // Set at the paid call; a failure before it sent nothing.
+            var dispatched = false
             do {
                 let avatarBytes: Data?
                 if shouldFetchBytes {
@@ -1405,6 +1441,7 @@ struct DashPayProfileEditorView: View {
                 // The identity's own wallet (see `resolvedWallet`);
                 // nil when that wallet is not loaded.
                 guard let wallet = resolvedWallet else {
+                    releaseOwn(running)
                     errorMessage = "No wallet available for this identity"
                     return
                 }
@@ -1413,8 +1450,9 @@ struct DashPayProfileEditorView: View {
                 // does. Routes the document state-transition signature
                 // through the iOS Keychain so watch-only wallets work
                 // end-to-end.
-                let signer = KeychainSigner(modelContainer: modelContext.container)
+                let signer = KeychainSigner(modelContainer: modelContext.container, network: network)
                 let saved: DashPayProfile
+                dispatched = true
                 if isCreating {
                     saved = try await wallet.createDashPayProfile(
                         identityId: identityId,
@@ -1428,12 +1466,30 @@ struct DashPayProfileEditorView: View {
                         signer: signer
                     )
                 }
+                saveHolds.finish(identityId, running)
                 onSaved(saved)
                 dismiss()
+            } catch where dispatched && PaymentFailure.holdsSubmission(after: error) {
+                // The save may be on Platform: no second one until the app
+                // restarts (#6187 would settle it). The editor stays open with
+                // the hold's message and Save off, so the outcome is seen.
+                saveHolds.holdUntilRestart(
+                    identityId,
+                    running,
+                    message: PaymentFailure.ofPayment(error)?.message ?? error.localizedDescription
+                )
             } catch {
+                releaseOwn(running)
                 errorMessage = error.localizedDescription
             }
         }
+    }
+
+    /// Release this editor's reservation after a save that sent nothing. The
+    /// draft stays current, so its own release does not close it.
+    private func releaseOwn(_ running: UUID) {
+        saveHolds.finish(identityId, running)
+        seededAtRelease = saveHolds.releases(for: identityId)
     }
 
     /// Download the avatar image and return its raw bytes.

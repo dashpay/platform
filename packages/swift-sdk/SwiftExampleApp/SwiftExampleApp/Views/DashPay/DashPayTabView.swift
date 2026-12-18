@@ -58,6 +58,7 @@ struct DashPayTabView: View {
     // Own-profile state for the header card (wallet-cache read, same
     // pattern as IdentityDetailView's DashPay Profile section).
     @State private var ownProfile: DashPayProfile?
+    @ObservedObject private var profileSaveHolds = DashPayProfileSaveHolds.shared
     @State private var showProfileView = false
     @State private var showProfileEditor = false
     @State private var pendingEditorAfterProfileView = false
@@ -323,8 +324,13 @@ struct DashPayTabView: View {
                         DashPayProfileEditorView(
                             identityId: identity.identityId,
                             walletId: identity.wallet?.walletId,
+                            network: identity.network,
                             existing: ownProfile,
-                            onSaved: { saved in
+                            onSaved: { [savedFor = identity.identityId] saved in
+                                // A save that ends after the tab switched
+                                // identity must not show its profile as the
+                                // new identity's, nor seed that one's editor.
+                                guard activeIdentity?.identityId == savedFor else { return }
                                 ownProfile = saved
                             }
                         )
@@ -372,6 +378,11 @@ struct DashPayTabView: View {
         }
         .environmentObject(contactMeta)
         .onAppear { tabVisible = true; refreshSyncCadence() }
+        .onChange(of: profileSaveHolds.releases(for: activeIdentity?.identityId)) { _, _ in
+            // A profile save ended with its outcome known: the next edit
+            // starts from the profile as the wallet holds it now.
+            loadOwnProfileFromCache()
+        }
         .onDisappear { tabVisible = false; refreshSyncCadence() }
         .onChange(of: scenePhase) { _, phase in
             refreshSyncCadence()
@@ -1008,7 +1019,7 @@ private struct AddViaQRSheet: View {
                     errorMessage = "No wallet loaded for this identity."
                     return
                 }
-                let signer = KeychainSigner(modelContainer: modelContext.container)
+                let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
                 _ = try await wallet.sendContactRequestFromQR(
                     senderIdentityId: identity.identityId,
                     uri: trimmed,

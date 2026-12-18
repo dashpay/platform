@@ -2,6 +2,7 @@
 //! Dash Core's masternode list, at the last committed chain locked core height.
 
 use crate::config::PlatformConfig;
+use crate::platform_types::masternode::payout_address::{payout_hash, stored_payout_address};
 use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
 use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
 use crate::rpc::core::MockCoreRPCLike;
@@ -63,10 +64,11 @@ fn masternode(id: u8, key: u8, operator_payout: Option<u8>) -> MasternodeListIte
             revocation_reason: 0,
             owner_address: Some([id ^ 0x10; 20]),
             voting_address: [id ^ 0x20; 20],
-            payout_address: Some([id ^ 0x30; 20]),
+            payout_address: Some(stored_payout_address([id ^ 0x30; 20])),
             payouts: None,
             pub_key_operator: vec![key; 48],
-            operator_payout_address: operator_payout.map(|payout| [payout; 20]),
+            operator_payout_address: operator_payout
+                .map(|payout| stored_payout_address([payout; 20])),
             platform_node_id: None,
             #[allow(deprecated)]
             legacy_platform_p2p_port: None,
@@ -119,6 +121,7 @@ fn core_history() -> (
     at_committed[0].state.operator_payout_address = diff.updated_mns[0]
         .1
         .operator_payout_address
+        .clone()
         .expect("expected the diff to set the payout");
     at_committed[1].state.pub_key_operator = vec![0x72; 48];
     at_committed[1].state.operator_payout_address = None;
@@ -380,7 +383,7 @@ fn should_reconcile_operator_payouts_with_core_in_the_first_block_of_protocol_ve
             committed.full_masternode_list()[&ProTxHash::from_byte_array([0x61; 32])]
                 .state
                 .operator_payout_address,
-            Some([0x61; 20]),
+            Some(stored_payout_address([0x61; 20])),
             "PV{previous} kept the listed payout"
         );
         let transaction = platform.drive.grove.start_transaction();
@@ -414,20 +417,21 @@ fn should_reconcile_operator_payouts_with_core_in_the_first_block_of_protocol_ve
             "{context}"
         );
         let stored_payout = |id: u8| {
-            block_state.full_masternode_list()[&ProTxHash::from_byte_array([id; 32])]
-                .state
-                .operator_payout_address
+            payout_hash(
+                block_state.full_masternode_list()[&ProTxHash::from_byte_array([id; 32])]
+                    .state
+                    .operator_payout_address
+                    .as_ref(),
+            )
         };
         let (_, _, at_committed) = core_history();
         assert_eq!(
             stored_payout(0x61),
-            at_committed[0].state.operator_payout_address,
+            payout_hash(at_committed[0].state.operator_payout_address.as_ref()),
             "{context}"
         );
         assert_eq!(stored_payout(0x62), None, "{context}");
-        let new_payout = at_committed[0]
-            .state
-            .operator_payout_address
+        let new_payout = payout_hash(at_committed[0].state.operator_payout_address.as_ref())
             .expect("expected Core's payout")
             .to_vec();
         assert_eq!(
@@ -534,7 +538,7 @@ fn should_apply_the_upgrade_blocks_own_diff_after_the_reconciliation() {
             .map(|masternode| {
                 (
                     masternode.state.pub_key_operator.clone(),
-                    masternode.state.operator_payout_address,
+                    payout_hash(masternode.state.operator_payout_address.as_ref()),
                 )
             })
     };
@@ -543,17 +547,16 @@ fn should_apply_the_upgrade_blocks_own_diff_after_the_reconciliation() {
     let new_payout = upgrade_diff.updated_mns[1]
         .1
         .operator_payout_address
-        .expect("expected the diff to set the payout")
-        .expect("expected a payout");
+        .as_ref()
+        .and_then(|payout| payout_hash(payout.as_ref()))
+        .expect("expected the diff to set a payout");
     assert_eq!(stored(0x62), Some((vec![0x72; 48], Some(new_payout))));
     assert_eq!(stored(0x64), None);
     assert_eq!(stored(0x65), Some((vec![0x65; 48], Some([0x65; 20]))));
 
     assert_eq!(transfer_keys(&platform, &transaction, 0x61, 0x71), []);
     let (_, _, at_committed) = core_history();
-    let reconciled_payout = at_committed[0]
-        .state
-        .operator_payout_address
+    let reconciled_payout = payout_hash(at_committed[0].state.operator_payout_address.as_ref())
         .expect("expected Core's payout")
         .to_vec();
     assert_eq!(
@@ -590,19 +593,20 @@ fn should_reconcile_the_same_way_when_a_round_of_the_upgrade_block_is_retried() 
     );
     let (_, _, at_committed) = core_history();
     assert_eq!(
-        block_state.full_masternode_list()[&ProTxHash::from_byte_array([0x61; 32])]
-            .state
-            .operator_payout_address,
-        at_committed[0].state.operator_payout_address
+        payout_hash(
+            block_state.full_masternode_list()[&ProTxHash::from_byte_array([0x61; 32])]
+                .state
+                .operator_payout_address
+                .as_ref()
+        ),
+        payout_hash(at_committed[0].state.operator_payout_address.as_ref())
     );
     assert_eq!(
         transfer_keys(&platform, &transaction, 0x61, 0x61),
         [
             (vec![0x61; 20], true),
             (
-                at_committed[0]
-                    .state
-                    .operator_payout_address
+                payout_hash(at_committed[0].state.operator_payout_address.as_ref())
                     .expect("expected Core's payout")
                     .to_vec(),
                 false
@@ -692,12 +696,13 @@ fn should_reconcile_masternodes_that_share_a_new_payout_in_one_batch() {
         let shared_payout = shared_payout_diff.updated_mns[0]
             .1
             .operator_payout_address
+            .clone()
             .expect("expected the diff to set the payout");
         let at_committed = listed
             .iter()
             .cloned()
             .map(|mut masternode| {
-                masternode.state.operator_payout_address = shared_payout;
+                masternode.state.operator_payout_address = shared_payout.clone();
                 masternode
             })
             .collect();
@@ -715,7 +720,9 @@ fn should_reconcile_masternodes_that_share_a_new_payout_in_one_batch() {
 
         run_upgrade_events(&platform, &committed, 14, &transaction);
 
-        let shared_payout = shared_payout.expect("expected a shared payout").to_vec();
+        let shared_payout = payout_hash(shared_payout.as_ref())
+            .expect("expected a shared payout")
+            .to_vec();
         for id in [0x67, 0x68] {
             assert_eq!(
                 transfer_keys(&platform, &transaction, id, id),
@@ -774,15 +781,15 @@ async fn assert_a_returning_operator_keeps_its_payout_key_through_the_upgrade(
     .expect("expected a payout key");
     let payout = payout_key.data().to_vec();
     let mut listed = masternode(id, id, None);
-    listed.state.operator_payout_address = Some(
+    listed.state.operator_payout_address = Some(stored_payout_address(
         payout
             .as_slice()
             .try_into()
             .expect("expected a 20-byte payout"),
-    );
+    ));
     let operator_b = id ^ 0x10;
     let mut at_committed = listed.clone();
-    at_committed.state.operator_payout_address = core_payout;
+    at_committed.state.operator_payout_address = core_payout.map(stored_payout_address);
     let (platform, committed, _calls) = platform_with_config_after_history(
         PlatformConfig::default(),
         14,
@@ -825,9 +832,12 @@ async fn assert_a_returning_operator_keeps_its_payout_key_through_the_upgrade(
 
     let pro_tx_hash = ProTxHash::from_byte_array([id; 32]);
     assert_eq!(
-        block_state.full_masternode_list()[&pro_tx_hash]
-            .state
-            .operator_payout_address,
+        payout_hash(
+            block_state.full_masternode_list()[&pro_tx_hash]
+                .state
+                .operator_payout_address
+                .as_ref()
+        ),
         core_payout,
         "the stored payout follows Core"
     );
@@ -954,7 +964,7 @@ fn should_reconcile_an_operator_identity_the_masternode_never_left_in_the_upgrad
     let moved_on = masternode(0x6c, 0x6c, Some(0x6c));
     let mut at_committed = vec![moved.clone(), moved_on.clone()];
     at_committed[0].state.pub_key_operator = vec![0x7b; 48];
-    at_committed[0].state.operator_payout_address = Some([0x9b; 20]);
+    at_committed[0].state.operator_payout_address = Some(stored_payout_address([0x9b; 20]));
     at_committed[1].state.pub_key_operator = vec![0x8c; 48];
     at_committed[1].state.operator_payout_address = None;
     let (platform, committed, _calls) = platform_after_history(

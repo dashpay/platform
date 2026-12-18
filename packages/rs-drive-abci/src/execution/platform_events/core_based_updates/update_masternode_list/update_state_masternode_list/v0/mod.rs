@@ -2,6 +2,7 @@ use super::without_operator_payout_changes;
 use crate::error::Error;
 use crate::execution::types::update_state_masternode_list_outcome;
 use crate::platform_types::masternode::apply_diff_replacing_revived_height;
+use crate::platform_types::masternode::payout_address::with_stored_payout_addresses;
 use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::PlatformState;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
@@ -130,10 +131,13 @@ where
         // Inert for every protocol version selecting this generation: it processed its blocks
         // without updated masternodes' operator payouts, so a diff's must not reach the stored
         // list or the identity updates.
-        let mut masternode_diff = without_operator_payout_changes(
+        //
+        // Also inert for them: Core's RPC client gave the 20 bytes of each payout address
+        // before it gave the address, and `with_stored_payout_addresses` leaves only those.
+        let mut masternode_diff = without_operator_payout_changes(with_stored_payout_addresses(
             self.core_rpc
                 .get_protx_diff_with_masternodes(previous_core_height, core_block_height)?,
-        );
+        ));
 
         if !start_from_scratch {
             // Protocol versions 1 to 13 select this generation. The call changes no entry unless
@@ -228,6 +232,7 @@ where
 #[cfg(test)]
 mod tests {
     use crate::config::PlatformConfig;
+    use crate::platform_types::masternode::payout_address::stored_payout_address;
     use crate::platform_types::platform_state::PlatformState;
     use crate::platform_types::platform_state::PlatformStateV0Methods;
     use crate::test::helpers::setup::TestPlatformBuilder;
@@ -255,7 +260,7 @@ mod tests {
                 revocation_reason: 0,
                 owner_address: Some([0u8; 20]),
                 voting_address: [0u8; 20],
-                payout_address: Some([0u8; 20]),
+                payout_address: Some(stored_payout_address([0u8; 20])),
                 payouts: None,
                 pub_key_operator: vec![0u8; 48],
                 operator_payout_address: None,

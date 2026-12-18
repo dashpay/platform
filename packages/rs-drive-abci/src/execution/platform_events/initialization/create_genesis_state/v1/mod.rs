@@ -6,7 +6,9 @@ use drive::dpp::identity::TimestampMillis;
 use dpp::block::block_info::BlockInfo;
 use dpp::prelude::CoreBlockHeight;
 use dpp::system_data_contracts::load_system_data_contract;
-use dpp::version::feature_initial_protocol_versions::TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION;
+use dpp::version::feature_initial_protocol_versions::{
+    KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION, TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION,
+};
 use dpp::version::PlatformVersion;
 use drive::dpp::system_data_contracts::SystemDataContract;
 use drive::query::TransactionArg;
@@ -99,8 +101,18 @@ impl<C> Platform<C> {
             );
         }
 
+        // The key exchange contract activates with protocol version 16, the same way: a chain
+        // born at 16 registers it at genesis, an older chain gets it from
+        // `transition_to_version_16`.
+        if platform_version.protocol_version >= KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION {
+            system_data_contract_types.insert(
+                SystemDataContract::KeyExchange,
+                system_data_contracts.load_key_exchange(platform_version)?,
+            );
+        }
+
         // The token market contract activates with the token marketplace, at protocol version
-        // 16: a chain born at that version or later registers it at genesis, an older chain
+        // 17: a chain born at that version or later registers it at genesis, an older chain
         // gets it from the upgrade to it.
         if platform_version.protocol_version >= TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION {
             system_data_contract_types.insert(
@@ -331,16 +343,69 @@ mod tests {
             }
         }
 
-        /// The token market contract joins the genesis state at protocol version 16, with the
-        /// token marketplace.
+        /// The key exchange contract joins the genesis state at protocol version 16, behind its
+        /// own branch, and is absent from the genesis state of a chain born at 15, which a
+        /// replaying node must reproduce byte for byte.
         #[test]
-        pub fn should_register_the_token_market_contract_only_from_protocol_version_16() {
+        pub fn should_register_the_key_exchange_contract_only_from_protocol_version_16() {
+            let key_exchange_id = SystemDataContract::KeyExchange.id();
+
+            for (platform_version, expected) in [
+                (PlatformVersion::get(14).expect("protocol 14"), false),
+                (PlatformVersion::get(15).expect("protocol 15"), false),
+                (PlatformVersion::latest(), true),
+            ] {
+                let initial_protocol_version = platform_version.protocol_version;
+                let platform = TestPlatformBuilder::new()
+                    .with_initial_protocol_version(initial_protocol_version)
+                    .build_with_mock_rpc()
+                    .set_genesis_state();
+
+                let stored = platform
+                    .drive
+                    .fetch_contract(
+                        key_exchange_id.to_buffer(),
+                        None,
+                        None,
+                        None,
+                        platform_version,
+                    )
+                    .value
+                    .expect("expected to query the key exchange contract");
+
+                assert_eq!(
+                    stored.is_some(),
+                    expected,
+                    "key exchange contract presence in a genesis state born at protocol version {initial_protocol_version}"
+                );
+
+                if let Some(stored) = stored {
+                    assert_eq!(stored.contract.id(), key_exchange_id);
+                    assert_eq!(stored.contract.owner_id(), Identifier::from([0u8; 32]));
+                    assert!(stored
+                        .contract
+                        .document_type_for_name("keyExchange")
+                        .is_ok());
+                    assert_eq!(stored.contract.document_types().len(), 1);
+                }
+            }
+        }
+
+        /// The token market contract joins the genesis state at protocol version 17, with the
+        /// token marketplace. No protocol version of this release reaches it: the mock version
+        /// with the marketplace does.
+        #[test]
+        pub fn should_register_the_token_market_contract_only_from_protocol_version_17() {
             let token_market_id = SystemDataContract::TokenMarket.id();
 
             for (platform_version, expected) in [
                 (PlatformVersion::get(14).expect("protocol 14"), false),
                 (PlatformVersion::get(15).expect("protocol 15"), false),
-                (PlatformVersion::get(16).expect("protocol 16"), true),
+                (PlatformVersion::get(16).expect("protocol 16"), false),
+                (
+                    &platform_version::version::mocks::v6_test::TEST_PLATFORM_V6,
+                    true,
+                ),
             ] {
                 let initial_protocol_version = platform_version.protocol_version;
                 let platform = TestPlatformBuilder::new()

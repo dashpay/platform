@@ -3,7 +3,7 @@ use crate::platform::transition::asset_lock_submission::{
     as_asset_lock_proof_cl_height_too_low, is_asset_lock_already_consumed,
     submit_with_cl_height_retry,
 };
-use crate::platform::transition::broadcast::{BroadcastStateTransition, WaitForOutcome};
+use crate::platform::transition::broadcast::BroadcastStateTransition;
 use crate::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::transition::top_up_identity::{TopUpIdentity, TopUpIdentityWithMetadata};
@@ -37,6 +37,7 @@ use dpp::prelude::{AssetLockProof, Identifier};
 use dpp::serialization::PlatformSerializableWithPlatformVersion;
 use dpp::state_transition::identity_topup_transition::methods::IdentityTopUpTransitionMethodsV0;
 use dpp::state_transition::identity_topup_transition::IdentityTopUpTransition;
+use dpp::state_transition::proof_result::StateTransitionProofGuarantee;
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use rs_dapi_client::transport::TransportError;
@@ -235,11 +236,16 @@ impl Fixture {
                 }),
             )
             .unwrap();
-        let (outcome, _) = self
+        let outcome = self
             .transition(0)
-            .wait_for_outcome_with_metadata(&self.sdk, settings())
+            .wait_for_outcome(
+                &self.sdk,
+                StateTransitionProofGuarantee::AffectedState,
+                settings(),
+            )
             .await
-            .unwrap();
+            .unwrap()
+            .outcome;
         assert!(!outcome.is_execution_proved());
         let identity = PartialIdentity::try_from(outcome.into_result()).unwrap();
         assert_eq!(identity.id, self.identity.id());
