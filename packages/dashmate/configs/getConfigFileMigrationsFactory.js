@@ -1799,12 +1799,10 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
 
         Object.entries(configFile.configs)
           .forEach(([, options]) => {
-            // Move the Tenderdash image onto the floating minor tag the base
-            // config now pins, so a patch release published on that line is
-            // picked up without a Dashmate release. Configs written while the
-            // base config pinned an exact version hold that version, and only a
-            // migration moves them off it. Pulled from the base config so it
-            // tracks whatever is pinned there.
+            // Copy the base config's Tenderdash image to existing configs. Configs
+            // written while the base config pinned an exact version hold that
+            // version, and only a migration moves them off it. Pulled from the
+            // base config so it tracks whatever is pinned there.
             // Keyed at the next release, not the released 4.1.0: the runner
             // skips fromVersion===toVersion, so a key equal to an operator's
             // current version never fires.
@@ -2026,6 +2024,20 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
       },
       // Re-render bootstrap peers even for configurations with current stock seeds.
       '5.1.1': (configFile) => configFile,
+      // Move every config to the Tenderdash image dashmate ships from 5.1.2-rc.2,
+      // the first release after 5.1.2-rc.1 configs were stamped.
+      '5.1.2-rc.2': (configFile) => {
+        Object.entries(configFile.configs)
+          .forEach(([, options]) => {
+            const tenderdash = options.platform?.drive?.tenderdash;
+
+            if (tenderdash?.docker) {
+              tenderdash.docker.image = base.get('platform.drive.tenderdash.docker.image');
+            }
+          });
+
+        return configFile;
+      },
     };
   }
 
