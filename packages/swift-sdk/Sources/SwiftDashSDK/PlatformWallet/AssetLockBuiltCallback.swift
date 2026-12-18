@@ -60,7 +60,11 @@ public struct AssetLockBuiltOutPoint: Hashable, Sendable {
 /// A shielded funding whose recipient cannot be stored durably is abandoned
 /// after the handler ran, before the lock is tracked or sent: a resume in
 /// this session throws `PlatformWalletError.assetLockNotTracked`. With the
-/// lock's row removed again the call throws a persistence error. Where that
+/// lock's row removed again the call throws
+/// `PlatformWalletError.assetLockAbandonedBeforeSend`: nothing was sent, the
+/// reported outpoint names the abandoned lock and must never be resumed, and
+/// `payment?.isRetryable` says whether the store's failure was transient or a
+/// permanent refusal. Where that
 /// removal is not known to be on disk it throws
 /// `PlatformWalletError.transactionBroadcastUnconfirmed`: the lock was not
 /// sent, its inputs stay reserved until the wallet restarts, and a restart

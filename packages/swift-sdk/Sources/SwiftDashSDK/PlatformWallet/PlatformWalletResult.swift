@@ -1056,8 +1056,8 @@ public enum PlatformWalletError: LocalizedError {
     /// A shielded fund-from-asset-lock resume (generic outpoint resume or a
     /// repeated-UUID wallet drain) named a different Orchard recipient than
     /// the one the tracked lock recorded when it was built. Nothing was
-    /// submitted or paid; resume with the recorded recipient
-    /// (`PersistentAssetLock.shieldedRecipientRaw43` /
+    /// submitted or paid; when `payment?.delivery` is `.lockHeld`, resume with
+    /// the recorded recipient (`PersistentAssetLock.shieldedRecipientRaw43` /
     /// `TrackedAssetLock.shieldedRecipientRaw43`). Locks tracked before the
     /// recipient was recorded carry none and accept the caller's. Also an
     /// unbound identity top-up lock resumed or assigned to a different

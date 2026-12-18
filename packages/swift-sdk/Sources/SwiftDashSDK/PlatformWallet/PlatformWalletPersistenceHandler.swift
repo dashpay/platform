@@ -916,14 +916,16 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             }
             guard upsertApplied else { return }
             if let previous = record.identityRecipient, previous != identityId {
-                let before = assetLockRowBeforeRound[hex]
-                guard Self.isTerminalAssetLockStatus(before?.statusRaw ?? record.statusRaw) else {
+                // A row this round inserted has no stored state: it was live
+                // before the round, so its conflict is refused.
+                guard let before = assetLockRowBeforeRound[hex],
+                      Self.isTerminalAssetLockStatus(before.statusRaw) else {
                     throw AssetLockPersistenceError.conflictingIdentityRecipient
                 }
                 // A stale snapshot for a row consumed before the round: the
                 // whole snapshot is skipped, as the SQLite store does, so the
                 // fields its upsert staged go back to the stored row.
-                before?.restore(record)
+                before.restore(record)
                 return
             }
             record.identityRecipient = identityId

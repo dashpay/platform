@@ -151,6 +151,21 @@ final class AssetLockIdentityRecipientPersistenceTests: XCTestCase {
             try handler.loadAssetLockIdentityRecipient(walletId: walletId, outPoint: rawOutPoint), recipient)
     }
 
+    /// A row the round itself inserts has no stored state to fall back to: a
+    /// sidecar naming another identity than the one its snapshot carried is
+    /// refused, even when that snapshot is consumed.
+    func testShouldRefuseAConflictingRecipientOnARowInsertedInTheRound() throws {
+        let container = try DashModelContainer.createInMemory()
+        let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
+        var inserted = snapshot(status: 4)
+        inserted.identityRecipient = recipient
+        handler.beginChangeset(walletId: walletId)
+        XCTAssertTrue(handler.persistAssetLocks(walletId: walletId, upserts: [inserted], removed: []))
+        XCTAssertThrowsError(try handler.persistAssetLockIdentityRecipient(
+            walletId: walletId, outPoint: rawOutPoint, identityId: otherRecipient))
+        XCTAssertFalse(handler.endChangeset(walletId: walletId, success: false))
+    }
+
     /// An assignment is a round of its own with no upsert of the row: it
     /// fills a live row that records no recipient, at every live status, and
     /// a repeat changes nothing else.

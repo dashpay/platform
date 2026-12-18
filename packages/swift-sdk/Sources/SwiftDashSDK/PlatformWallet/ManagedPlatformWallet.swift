@@ -7007,7 +7007,9 @@ extension ManagedPlatformWallet {
     /// once the native call has returned and before the balance is returned
     /// or the error thrown. It is not called when nothing was built, or when
     /// the lock was removed with its inputs released before anything was sent
-    /// (`assetLockAbandonedBeforeSend`, after which a new call is safe).
+    /// (`assetLockAbandonedBeforeSend`: a new call cannot pay twice, and the
+    /// error's `payment?.isRetryable` says whether the store's failure was
+    /// transient or a permanent refusal).
     /// A failure without it is safe to retry, except
     /// `transactionBroadcastUnconfirmed`: check the tracked locks for one
     /// before funding another. After it is called, do not retry with a new
@@ -7018,7 +7020,9 @@ extension ManagedPlatformWallet {
     ///   or its row may come back after a restart while its inputs stay
     ///   reserved. Never build a new lock; resume that outpoint with
     ///   `resumeTopUpToRecordedRecipient`, after the next launch if it is not
-    ///   tracked now, whatever the resume answers.
+    ///   tracked now, whatever the resume answers. A row that comes back
+    ///   `recoveredFromChain` is the exception: leave it to an explicit
+    ///   recovery, as below.
     /// - any other error: resume that outpoint the same way. A resume
     ///   answering `assetLockNotTracked` means only that this wallet does not
     ///   track the outpoint now: the lock may still be on the network (the
