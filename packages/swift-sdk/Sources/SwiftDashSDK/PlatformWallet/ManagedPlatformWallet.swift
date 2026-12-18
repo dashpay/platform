@@ -7052,6 +7052,10 @@ extension ManagedPlatformWallet {
     /// resume it at launch, show it as neither paid nor pending, and let the user start its recovery: the same
     /// `resumeTopUpToRecordedRecipient`, which Platform refuses with `assetLockAlreadyConsumed` if the outpoint
     /// was already used, so it cannot pay twice. None of these rows licenses building a replacement lock.
+    /// An outpoint the app recorded whose resume still answers `assetLockNotTracked` once the wallet has synced
+    /// may be a lock whose row was never stored (the process died between the report and the store) or one the
+    /// wallet has not restored yet; the SDK cannot tell which, so never fund a new top-up for it automatically:
+    /// keep the record and leave to the user whether to pay again.
     ///
     /// The native call runs to completion even if the calling task is
     /// cancelled, and its outcome is still delivered.
