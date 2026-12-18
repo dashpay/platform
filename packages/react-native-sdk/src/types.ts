@@ -1,0 +1,393 @@
+/**
+ * Public types of `@dashevo/react-native-sdk`.
+ *
+ * Encoding rules for every value that crosses the bridge:
+ *
+ * - **Bytes** (ids, addresses, hashes, proofs) are lowercase hexadecimal
+ *   strings with no `0x` prefix.
+ * - **Every 64-bit quantity** (credits, revisions, block heights, note counts,
+ *   store positions, durations and timestamps) is a decimal string, because a
+ *   JavaScript number is exact only up to 2^53 - 1. One DASH is 10^11 credits,
+ *   so an amount above about 90,072 DASH would not survive as a number.
+ * - Account numbers, indexes, limits and page counts, which the SDKs hold in
+ *   32 bits, are numbers.
+ *
+ * This package does not check lengths, ranges or formats. The Swift and Kotlin
+ * SDKs do, and their errors reach JavaScript as {@link DashSdkErrorInfo}.
+ */
+
+/** The networks this version supports. Devnets and regtest are left out. */
+export type Network = 'mainnet' | 'testnet';
+
+/** Bytes as a lowercase hexadecimal string, two characters per byte. */
+export type Hex = string;
+
+/** An unsigned 64-bit integer as a decimal string, for example `"100000000000"`. */
+export type UInt64String = string;
+
+/** An amount of credits as a decimal string. 1,000 credits are one duff; 10^11 credits are one DASH. */
+export type Credits = UInt64String;
+
+/** An opaque handle to an open wallet manager, issued by {@link openManager}. */
+export type ManagerId = string;
+
+/** A 32-byte wallet id, as hex. */
+export type WalletId = Hex;
+
+/** A 32-byte identity id, as hex. */
+export type IdentityId = Hex;
+
+/** A raw 43-byte Orchard address (11-byte diversifier, 32-byte transmission key), as hex. */
+export type ShieldedAddress = Hex;
+
+/**
+ * Where the SDK takes the quorum keys it verifies proofs with. Both SDKs
+ * accept these two at construction.
+ *
+ * - `trusted`: the trusted quorum service only.
+ * - `adaptive`: the trusted service until the manager's own SPV client has
+ *   synced, then SPV, and the trusted service for any key SPV cannot serve.
+ */
+export type ContextProvider = 'trusted' | 'adaptive';
+
+/**
+ * Android only: how the Kotlin SDK's `WalletStorage` wraps identity private
+ * keys (Kotlin `KeySecurityPolicy`). Fixed per install: keys stored under one
+ * policy cannot be read under the other. See the README before choosing.
+ *
+ * - `authGated` (`AUTH_GATED`): every signing decrypt needs device
+ *   authentication within 30 seconds.
+ * - `deviceBound` (`DEVICE_BOUND`): device-bound, non-exportable, no
+ *   authentication prompt; the host gates access itself.
+ */
+export type AndroidKeySecurityPolicy = 'authGated' | 'deviceBound';
+
+/** Options for {@link openManager}. */
+export interface OpenManagerOptions {
+  /** The network the manager is locked to. */
+  network: Network;
+  /** Omitted: the SDK's own default, `adaptive` in both SDKs. */
+  contextProvider?: ContextProvider;
+  /**
+   * iOS only: the file path of the SwiftData store
+   * (`DashModelContainer.create(url:)`). Omitted: the store at the SDK's
+   * default location (`DashModelContainer.create()`). Android ignores it: the
+   * Kotlin SDK's Room database has a fixed name in the app's database folder.
+   */
+  iosStorePath?: string;
+  /**
+   * Android only, passed to `WalletStorage(context, policy)`. Omitted: the
+   * Kotlin SDK's default, `authGated`. iOS ignores it.
+   */
+  androidKeySecurityPolicy?: AndroidKeySecurityPolicy;
+}
+
+/** Options for {@link createWallet}. */
+export interface CreateWalletOptions {
+  /** The BIP-39 mnemonic, English. The SDK keeps an encrypted copy (Keychain on iOS, Keystore-wrapped storage on Android). */
+  mnemonic: string;
+  /** A label stored with the wallet. */
+  name?: string;
+  /**
+   * The SPV scan start height. Omitted: the current chain tip, for a newly
+   * generated mnemonic. `0`: scan from genesis, for a restored mnemonic.
+   */
+  birthHeight?: number;
+}
+
+/** Options for {@link discoverIdentities}. Each omitted field takes the SDK's default. */
+export interface DiscoverIdentitiesOptions {
+  /** The first identity slot to probe. */
+  startIndex?: number;
+  /** How many empty slots in a row end the scan. */
+  gapLimit?: number;
+}
+
+/** One result of {@link searchNames}. */
+export interface DpnsSearchResult {
+  /** The name as its owner registered it. */
+  label: string;
+  identityId: IdentityId;
+}
+
+/**
+ * A DashPay profile. Every field is optional on the network; a field the
+ * profile does not publish is `null`. Addresses are in their stored form;
+ * {@link paymentAddressString} renders them.
+ */
+export interface DashPayProfile {
+  /** Up to 25 characters. Free text, not unique: never use it in place of the name. */
+  displayName: string | null;
+  /** Up to 140 characters. */
+  publicMessage: string | null;
+  /** Up to 2,048 characters. */
+  avatarUrl: string | null;
+  /** 32 bytes: SHA-256 of the avatar image. */
+  avatarHash: Hex | null;
+  /** 8 bytes: perceptual hash (dHash) of the avatar. */
+  avatarFingerprint: Hex | null;
+  /** 21 bytes: type byte and HASH160 of a Core address. */
+  corePaymentAddress: Hex | null;
+  /**
+   * A Platform address: 21 bytes for P2PKH or P2SH, 33 for a post-quantum
+   * address. A profile that publishes both carries the post-quantum one here.
+   */
+  platformPaymentAddress: Hex | null;
+  /** 43 bytes: a raw Orchard address. */
+  shieldedAddress: ShieldedAddress | null;
+}
+
+/** Which of a profile's payment addresses a value is. */
+export type PaymentAddressKind = 'core' | 'platform' | 'shielded';
+
+/** What backs one account's shielded balance. For diagnostics only; read `established`. */
+export type ShieldedBalanceSource = 'noHistory' | 'restored' | 'scannedThisSession';
+
+/** One bound shielded account in a {@link ShieldedBalanceState} of kind `ready`. */
+export interface ShieldedAccountBalance {
+  /** The ZIP-32 account number. */
+  account: number;
+  /** Credits a send from this account can select now. A balance only when `established`. */
+  spendableCredits: Credits;
+  /** Whether `spendableCredits` is a known amount. Rust decides it. */
+  established: boolean;
+  /** The account's scan coverage; `null` when no completed scan is known. */
+  lastScannedIndex: UInt64String | null;
+  source: ShieldedBalanceSource;
+}
+
+/**
+ * A wallet's shielded balance state as Rust last emitted it.
+ *
+ * - `unbound`: no shielded accounts are bound. Not a known zero.
+ * - `restoreIncomplete`: accounts are bound but their ledger is not available yet.
+ * - `ready`: the balance. `ordinarySpendableCredits` is the wallet's balance
+ *   only when `ordinaryBalanceEstablished` is true; otherwise there is no
+ *   balance to show yet.
+ */
+export type ShieldedBalanceState =
+  | { kind: 'unbound' }
+  | { kind: 'restoreIncomplete' }
+  | {
+    kind: 'ready';
+    /** Spendable credits of the ordinary accounts; identity accounts are not included. */
+    ordinarySpendableCredits: Credits;
+    ordinaryBalanceEstablished: boolean;
+    /** Every bound account, identity accounts included. */
+    accounts: ShieldedAccountBalance[];
+  };
+
+/** The latest shielded balance update Rust emitted for one wallet. */
+export interface ShieldedBalanceUpdate {
+  walletId: WalletId;
+  /** Starts at 1 per wallet and increases for the life of the native manager. A higher revision was emitted later. */
+  revision: UInt64String;
+  state: ShieldedBalanceState;
+}
+
+/** The recipient of a shielded tip: the identity a name resolved to and the shielded address its profile publishes. */
+export interface ShieldedTipRecipient {
+  identityId: IdentityId;
+  address: ShieldedAddress;
+}
+
+/**
+ * How the recipient {@link reviewShieldedTip} found compares with the one this
+ * wallet last confirmed for the name.
+ *
+ * - `new`: none was confirmed before.
+ * - `unchanged`: the same identity and address.
+ * - `changed`: the name now resolves to another identity, or its profile
+ *   publishes another address. `previous` is the one confirmed before.
+ */
+export type ShieldedTipRecipientChange =
+  | { kind: 'new' }
+  | { kind: 'unchanged' }
+  | { kind: 'changed'; previous: ShieldedTipRecipient };
+
+/** The result of {@link reviewShieldedTip}. */
+export interface ShieldedTipReview {
+  recipient: ShieldedTipRecipient;
+  change: ShieldedTipRecipientChange;
+  /** An earlier payment to this recipient may still execute, so a send now would be refused. */
+  unresolved: boolean;
+}
+
+/**
+ * The shielded account that pays a tip.
+ *
+ * - `identity`: the identity's own shielded account.
+ * - `account`: an account by number.
+ */
+export type ShieldedTipSource =
+  | { kind: 'identity'; identityId: IdentityId }
+  | { kind: 'account'; account: number };
+
+/**
+ * What an identity's own shielded account can pay.
+ *
+ * - `unverified`: the wallet cannot prove now which slot the identity holds.
+ * - `unavailable`: the account is known but its balance is not established.
+ * - `available`: the account and its spendable credits.
+ */
+export type ShieldedIdentityBalance =
+  | { kind: 'unverified' }
+  | { kind: 'unavailable'; account: number }
+  | { kind: 'available'; account: number; credits: Credits };
+
+/** Arguments of {@link sendShieldedTip}. */
+export interface SendShieldedTipArgs {
+  walletId: WalletId;
+  source: ShieldedTipSource;
+  /** `alice` or `alice.dash`. */
+  username: string;
+  /** The recipient {@link reviewShieldedTip} returned, unchanged. */
+  expectedRecipient: ShieldedTipRecipient;
+  /** When the tip starts from a saved contact, the contact's identity id. */
+  contactIdentityId?: IdentityId;
+  /** The amount {@link parseShieldedTipAmount} returned. */
+  amount: Credits;
+  /** Up to 32 bytes of UTF-8. */
+  memo?: string;
+}
+
+/** Arguments of {@link shieldedTransfer}. */
+export interface ShieldedTransferArgs {
+  walletId: WalletId;
+  /** The shielded account that pays. */
+  account: number;
+  recipient: ShieldedAddress;
+  amount: Credits;
+  /** Up to 32 bytes of UTF-8. */
+  memo?: string;
+}
+
+/** Arguments of {@link shieldFromPlatformAddress}. */
+export interface ShieldFromPlatformAddressArgs {
+  walletId: WalletId;
+  /** The shielded account credited. */
+  shieldedAccount: number;
+  /** The Platform payment account debited. */
+  paymentAccount: number;
+  amount: Credits;
+}
+
+/** Arguments of {@link shieldFromIdentity}. */
+export interface ShieldFromIdentityArgs {
+  walletId: WalletId;
+  /** The shielded account credited. */
+  shieldedAccount: number;
+  /** The identity whose credits are debited. */
+  identityId: IdentityId;
+  amount: Credits;
+}
+
+/** Arguments of {@link sendContactRequest}. */
+export interface SendContactRequestArgs {
+  senderId: IdentityId;
+  recipientId: IdentityId;
+  /** Encrypted by the SDK. */
+  accountLabel?: string;
+  /** From the recipient's auto-accept QR code. */
+  autoAcceptProof?: Hex;
+}
+
+/** Arguments of {@link sendPrivateContactRequest}. */
+export interface SendPrivateContactRequestArgs extends SendContactRequestArgs {
+  /** The shielded account that pays for the request. */
+  account: number;
+}
+
+/** An identity's contact lists, read from the wallet's local state. */
+export interface ContactLists {
+  /** Senders of incoming requests. */
+  incoming: IdentityId[];
+  /** Recipients of sent requests. */
+  outgoing: IdentityId[];
+  /** Established contacts. */
+  established: IdentityId[];
+}
+
+/** How an identity and one contact exchanged private contact requests. */
+export interface PrivateContactInfo {
+  /** The contact's request came privately, so accepting it replies privately. */
+  receivedPrivately: boolean;
+  /** This identity's request to the contact went privately. */
+  sentPrivately: boolean;
+  /** The 43-byte address the contact asked to be paid at privately, once a private sync has read it. */
+  shieldedAddress: ShieldedAddress | null;
+}
+
+/** What one pass over DashPay's private contact request store did. */
+export interface PrivateContactSyncReport {
+  /** Requests the pass ingested, received and sent, including ones already held. */
+  requestCount: number;
+  pagesRead: number;
+  /** Entries that opened for one of the wallet's identities but were refused. */
+  rejectedCount: number;
+  /** The store position the pass stopped at. */
+  nextPosition: UInt64String;
+  /** Whether the pass read to the store's last entry. When false, sync again. */
+  complete: boolean;
+  /** Identities whose ingest did not reach disk; the next pass reads their entries again. */
+  unpersistedIdentityCount: number;
+}
+
+/**
+ * An event from native, delivered to {@link addListener}. Every event names the
+ * manager it came from.
+ *
+ * - `shieldedBalance`: Rust emitted a new balance state for a wallet.
+ * - `shieldedSyncProgress`: notes downloaded so far in the running pass, and the chain height.
+ * - `shieldedTreeProgress`: note commitments added to the local tree in the
+ *   running pass; `total` is `"0"` when it is not known.
+ * - `shieldedSyncCompleted`: a shielded sync pass over every wallet ended.
+ * - `dashPaySyncing`: the DashPay sync started or stopped running.
+ */
+export type DashSdkEvent =
+  | ({ type: 'shieldedBalance'; managerId: ManagerId } & ShieldedBalanceUpdate)
+  | { type: 'shieldedSyncProgress'; managerId: ManagerId; scanned: UInt64String; blockHeight: UInt64String }
+  | { type: 'shieldedTreeProgress'; managerId: ManagerId; committed: UInt64String; total: UInt64String }
+  | { type: 'shieldedSyncCompleted'; managerId: ManagerId; syncUnixSeconds: UInt64String; walletCount: number }
+  | { type: 'dashPaySyncing'; managerId: ManagerId; syncing: boolean };
+
+/**
+ * Where an error came from.
+ *
+ * - `wallet`: a Rust `PlatformWalletFFIResultCode` (Swift `PlatformWalletError`,
+ *   Kotlin `DashSdkError.PlatformWallet`).
+ * - `sdk`: a Rust `DashSDKErrorCode` (Swift `SDKError`, Kotlin `DashSdkError`).
+ * - `keystore`: the platform's secret store (Swift `WalletStorageError` and
+ *   Keychain signer errors, Kotlin `KeystoreDeviceLockedException` and
+ *   `KeySecurityPolicyUnavailableException`).
+ * - `bridge`: this module's native glue, for example an unknown manager id or
+ *   a value that is not valid hex or a valid decimal string, and SDK errors
+ *   that carry no Rust code.
+ */
+export type DashSdkErrorDomain = 'wallet' | 'sdk' | 'keystore' | 'bridge';
+
+/**
+ * Whether a failed payment may still execute, as Rust classified it.
+ *
+ * - `notSent`: nothing was sent.
+ * - `maybeSent`: it may execute or already has. Never send it again.
+ * - `lockHeld`: an asset lock was built and is held; the payment goes on only
+ *   by resuming it.
+ */
+export type PaymentDelivery = 'notSent' | 'maybeSent' | 'lockHeld';
+
+/** The fields native puts on every rejection, taken unchanged from the SDK error. */
+export interface DashSdkErrorInfo {
+  domain: DashSdkErrorDomain;
+  /**
+   * The Rust result code for `wallet` and `sdk` errors, as Rust numbers it
+   * (not the Kotlin SDK's offset form). `null` for `keystore` and `bridge`
+   * errors, which carry no Rust code.
+   */
+  code: number | null;
+  /** The payment delivery class, for an error of a call that pays; `null` otherwise. */
+  delivery: PaymentDelivery | null;
+  /** Whether the SDK says the same call may be retried. */
+  retryable: boolean;
+  message: string;
+}

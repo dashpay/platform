@@ -1,0 +1,59 @@
+{
+  "name": "@dashevo/react-native-sdk",
+  "version": "5.1.1",
+  "description": "React Native module over the Dash Platform Swift and Kotlin SDKs: wallets, names, profiles, shielded payments and DashPay contacts",
+  "license": "MIT",
+  "homepage": "https://github.com/dashpay/platform/tree/v5.2-dev/packages/react-native-sdk",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dashpay/platform.git",
+    "directory": "packages/react-native-sdk"
+  },
+  "bugs": {
+    "url": "https://github.com/dashpay/platform/issues"
+  },
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "react-native": "src/index.ts",
+  "source": "src/index.ts",
+  "files": [
+    "src",
+    "lib",
+    "ios",
+    "android/build.gradle",
+    "android/src",
+    "react-native-sdk.podspec",
+    "react-native.config.js",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "rm -rf lib && tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint .",
+    "test": "jest && node --test scripts/",
+    "codegen:check": "node scripts/check-codegen.mjs",
+    "prepare:ios": "node scripts/prepare-ios.mjs",
+    "prepack": "npm run build && node scripts/prepare-ios.mjs"
+  },
+  "peerDependencies": {
+    "react": "*",
+    "react-native": ">=0.86.0"
+  },
+  "devDependencies": {},
+  "engines": {
+    "node": ">=22"
+  },
+  "codegenConfig": {
+    "name": "DashSdkSpec",
+    "type": "modules",
+    "jsSrcsDir": "src",
+    "android": {
+      "javaPackageName": "org.dashfoundation.dashsdk.reactnative"
+    },
+    "ios": {
+      "modulesProvider": {
+        "DashSdk": "DashSdk"
+      }
+    }
+  }
+}
