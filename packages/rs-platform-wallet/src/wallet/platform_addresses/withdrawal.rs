@@ -131,6 +131,7 @@ impl PlatformAddressWallet {
                         "Withdrawal requires at least one input address".to_string(),
                     ));
                 }
+                self.ensure_no_pending_spend(inputs.keys())?;
                 self.sdk
                     .withdraw_address_funds(
                         inputs,
@@ -151,6 +152,7 @@ impl PlatformAddressWallet {
                         "Withdrawal requires at least one input address".to_string(),
                     ));
                 }
+                self.ensure_no_pending_spend(inputs.keys())?;
                 self.sdk
                     .withdraw_address_funds_with_nonce(
                         inputs,
@@ -180,6 +182,7 @@ impl PlatformAddressWallet {
                         platform_version,
                     )
                     .await?;
+                self.ensure_no_pending_spend(plan.inputs.keys())?;
                 self.sdk
                     .withdraw_address_funds(
                         plan.inputs,

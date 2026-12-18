@@ -8322,6 +8322,7 @@ fn with_identity_broadcaster<B: TransactionBroadcaster>(
 ) -> IdentityWallet<B> {
     IdentityWallet {
         sdk: Arc::clone(&real.sdk),
+        outbox: Arc::clone(&real.outbox),
         wallet_manager: Arc::clone(&real.wallet_manager),
         wallet_id: real.wallet_id,
         asset_locks: Arc::clone(&real.asset_locks),
@@ -9983,6 +9984,7 @@ async fn should_pay_a_contact_from_the_spare_coin_and_never_the_masternode_colla
     let real = wallet.identity();
     let iw = IdentityWallet {
         sdk: Arc::clone(&real.sdk),
+        outbox: Arc::clone(&real.outbox),
         wallet_manager: Arc::clone(&real.wallet_manager),
         wallet_id: real.wallet_id,
         asset_locks: Arc::clone(&real.asset_locks),

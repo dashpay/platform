@@ -389,7 +389,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 broadcaster,
                 Arc::clone(&self.sync_fault),
                 Arc::clone(&self.durable_cursors),
-            );
+            )
+            .with_outbox(Arc::clone(&self.outbox));
 
             if let Some(persisted) = platform_addresses.remove(&wallet_id) {
                 if let Err(e) = platform_wallet

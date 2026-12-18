@@ -4,7 +4,7 @@ mod give_up;
 
 use super::super::signing_key::tests::{identity, lock_checking_signer, KeyFilter};
 use super::*;
-use crate::{error::SIGNER_KEY_UNAVAILABLE_PREFIX, wallet::core::WalletGeneration};
+use crate::{error::SIGNER_KEY_UNAVAILABLE_PREFIX, outbox::Outbox, wallet::core::WalletGeneration};
 use dpp::{
     data_contract::accessors::v0::DataContractV0Getters,
     identity::{
@@ -1235,6 +1235,7 @@ fn mirror_backed_identity_wallet_with_sdk(
     ));
     IdentityWallet {
         sdk: Arc::clone(&sdk),
+        outbox: Arc::new(Outbox::in_memory()),
         wallet_manager,
         wallet_id,
         asset_locks,
