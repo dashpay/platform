@@ -18,7 +18,7 @@ use super::harness_persister::HarnessPersister;
 use super::platform_pool;
 use dash_sdk::platform::Fetch;
 use dash_sdk::query_types::IdentityBalance;
-use dashcore::OutPoint;
+use dashcore::{Address, OutPoint, Transaction};
 use dpp::address_funds::{AddressFundsFeeStrategyStep, PlatformAddress};
 use dpp::fee::Credits;
 use dpp::identity::signer::Signer;
@@ -81,8 +81,9 @@ pub const CLEANUP_STEP_TIMEOUT: Duration = Duration::from_secs(60);
 /// - The registry entry is removed only when the report is clean
 ///   ([`Self::has_failures`]): no broadcast failed, and no funds are
 ///   left the sweep could not recover yet — proven `P2pqkh` credits the
-///   harness does not spend, or Core coins not final, locked, or not in
-///   the wallet's Core view ([`Self::core_outstanding`]). Successful
+///   harness does not spend, or Core coins not final, locked, not in
+///   the wallet's Core view, or left by a send that spent other coins
+///   than planned ([`Self::core_outstanding`]). Successful
 ///   broadcasts alone do not remove it.
 /// - Otherwise the registry entry is retained and marked
 ///   [`EntryStatus::Failed`] with its outstanding Core coins, so
@@ -446,7 +447,9 @@ async fn sweep_one(
 /// IFF the sweep's report is clean ([`SweepReport::has_failures`]),
 /// then unregister from the manager. A failed broadcast or funds left
 /// unrecovered keep the registry entry as [`EntryStatus::Failed`],
-/// with its outstanding Core coins, so [`sweep_orphans`] retries. (QA-V26-006 — prior to
+/// with its outstanding Core coins, so [`sweep_orphans`] retries; when
+/// that entry cannot be saved, the error returns with the wallet still
+/// registered. (QA-V26-006 — prior to
 /// this the registry was removed unconditionally on the happy-path
 /// branch even when an inner best-effort sweep silently logged-and-
 /// continued, leaking the funds permanently.)
@@ -552,19 +555,22 @@ pub async fn teardown_one(
             "teardown had broadcast failures or unrecovered funds; flipping registry entry to Failed for \
              next-run sweep_orphans retry — funds remain stranded on this seed"
         );
+        // The wallet stays registered when its outstanding coins were not
+        // saved, so a retry of this teardown still sees them.
         if let Err(err) = settle_entry(
             registry,
             &test_wallet.id(),
             &report,
             super::funding_ledger::record_dust_abandoned,
         ) {
-            tracing::warn!(
+            tracing::error!(
                 target: "platform_wallet::e2e::cleanup",
                 wallet_id = %hex::encode(test_wallet.id()),
                 error = %err,
-                "failed to keep the registry entry as Failed with its outstanding coins after \
-                 a failed or incomplete sweep"
+                "failed to save the registry entry as Failed with its outstanding coins after \
+                 a failed or incomplete sweep; the wallet stays registered for a retry"
             );
+            return Err(err);
         }
         // Best-effort manager unregister still happens — the wallet
         // is no longer useful in-process even if its on-chain state
@@ -1231,6 +1237,30 @@ pub(crate) struct CoreSweepPlan {
     pub(crate) spendable: Vec<CoreCoin>,
 }
 
+/// The coins one Core sweep send spent and the change it returned.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct CoreSent {
+    account: StandardAccountType,
+    spent: Vec<OutPoint>,
+    change: Vec<OutPoint>,
+}
+
+impl CoreSent {
+    /// What `tx`, sent from `account` to `target`, spent and returned.
+    pub(crate) fn of(account: StandardAccountType, tx: &Transaction, target: &Address) -> Self {
+        let (txid, target) = (tx.txid(), target.script_pubkey());
+        Self {
+            account,
+            spent: tx.input.iter().map(|input| input.previous_output).collect(),
+            change: (0u32..)
+                .zip(&tx.output)
+                .filter(|(_, output)| output.script_pubkey != target)
+                .map(|(vout, _)| OutPoint::new(txid, vout))
+                .collect(),
+        }
+    }
+}
+
 impl CoreSweepPlan {
     /// The plan for `wallet`'s coins now, given the coins `recorded` as
     /// outstanding by an earlier sweep of the same wallet.
@@ -1312,9 +1342,15 @@ impl CoreSweepPlan {
 
     /// The coins still outstanding once the sends ran, the sends from the
     /// `failed` accounts keeping theirs: pending and unseen coins, and the
-    /// spendable coins of those accounts. Spendable coins no send spends
-    /// (below the floor, or not worth their fee) are abandoned.
-    pub(crate) fn outstanding(&self, failed: &[StandardAccountType]) -> Vec<OutPoint> {
+    /// spendable coins of those accounts, less the coins the `sent` sends
+    /// spent, and the coins those sends left ([`Self::left_by`]).
+    /// Spendable coins no send spends (below the floor, or not worth their
+    /// fee) are abandoned.
+    pub(crate) fn outstanding(
+        &self,
+        failed: &[StandardAccountType],
+        sent: &[CoreSent],
+    ) -> Vec<OutPoint> {
         self.pending
             .iter()
             .chain(
@@ -1324,6 +1360,21 @@ impl CoreSweepPlan {
             )
             .map(|coin| coin.outpoint)
             .chain(self.unseen.iter().copied())
+            .filter(|outpoint| !sent.iter().any(|send| send.spent.contains(outpoint)))
+            .chain(sent.iter().flat_map(|send| self.left_by(send)))
+            .collect()
+    }
+
+    /// The coins `send` left in the wallet: the spendable coins of its
+    /// account it did not spend, and its change. A coin that turns final or
+    /// shows between this plan and the send's selection can be spent in
+    /// place of the planned ones.
+    fn left_by(&self, send: &CoreSent) -> Vec<OutPoint> {
+        self.spendable
+            .iter()
+            .filter(|coin| coin.account == send.account && !send.spent.contains(&coin.outpoint))
+            .map(|coin| coin.outpoint)
+            .chain(send.change.iter().copied())
             .collect()
     }
 
@@ -1334,6 +1385,7 @@ impl CoreSweepPlan {
         &self,
         wallet_id: &WalletSeedHash,
         failed: &[StandardAccountType],
+        sent: &[CoreSent],
         report: &mut SweepReport,
     ) {
         for (account_type, _) in SWEPT_CORE_ACCOUNTS {
@@ -1374,7 +1426,27 @@ impl CoreSweepPlan {
                 self.unseen.len()
             ));
         }
-        report.core_outstanding = self.outstanding(failed);
+        for send in sent {
+            let left = self.left_by(send);
+            if left.is_empty() {
+                continue;
+            }
+            tracing::warn!(
+                target: "platform_wallet::e2e::cleanup",
+                wallet_id = %hex::encode(wallet_id),
+                account_type = ?send.account,
+                ?left,
+                "core sweep: the send spent other coins than planned; the coins it left and \
+                 its change are retained for a later sweep"
+            );
+            report.unrecovered.push(format!(
+                "core[{}] {:?} 0: {} coins a send left behind",
+                hex::encode(wallet_id),
+                send.account,
+                left.len()
+            ));
+        }
+        report.core_outstanding = self.outstanding(failed, sent);
     }
 }
 
@@ -1405,7 +1477,7 @@ async fn sweep_core_addresses(
     report: &mut SweepReport,
 ) -> FrameworkResult<()> {
     let plan = CoreSweepPlan::of(wallet, recorded).await?;
-    let mut failed = Vec::new();
+    let (mut failed, mut sent) = (Vec::new(), Vec::new());
     if plan.sends.is_empty() {
         tracing::debug!(
             target: "platform_wallet::e2e::cleanup",
@@ -1421,18 +1493,19 @@ async fn sweep_core_addresses(
         report.had_funds_to_recover = true;
         for &(account_type, amount) in &plan.sends {
             match core_send(wallet, seed, account_type, &bank_core_addr, amount).await {
-                Ok(txid) => {
+                Ok(tx) => {
                     tracing::info!(
                         target: "platform_wallet::e2e::cleanup",
                         wallet_id = %hex::encode(wallet.wallet_id()),
                         ?account_type,
-                        %txid,
+                        txid = %tx.txid(),
                         amount,
                         bank_core_addr = %bank_core_addr,
                         "core sweep: drained Core duffs to bank"
                     );
                     report.broadcasts_succeeded = report.broadcasts_succeeded.saturating_add(1);
                     super::funding_ledger::record_core_recovered(amount);
+                    sent.push(CoreSent::of(account_type, &tx, &bank_core_addr));
                 }
                 // A drain-class error is benign only when a sibling step or run
                 // has spent the coins since the amount was worked out: a fresh
@@ -1474,7 +1547,7 @@ async fn sweep_core_addresses(
             }
         }
     }
-    plan.record_outstanding(&wallet.wallet_id(), &failed, report);
+    plan.record_outstanding(&wallet.wallet_id(), &failed, &sent, report);
     Ok(())
 }
 
@@ -1744,7 +1817,7 @@ mod tests {
         let (manager, wallet) = funded_wallet(&[coin(BIP32, CHANGE, true)]).await;
         let plan = CoreSweepPlan::of(&wallet, &[]).await.expect("a sweep plan");
         assert_eq!(plan.sends, vec![(BIP32, CHANGE - fee)]);
-        assert_eq!(plan.outstanding(&[]), vec![]);
+        assert_eq!(plan.outstanding(&[], &[]), vec![]);
         let bank = wallet
             .core()
             .next_receive_address_for_account(0)
@@ -1762,9 +1835,10 @@ mod tests {
             .await
             .expect("the BIP-32 sweep builds");
         assert_eq!(built.transaction().output.len(), 1);
+        let sent = [CoreSent::of(BIP32, built.transaction(), &bank)];
         wallet.core().abandon_transaction(&built).await;
         let mut report = SweepReport::default();
-        plan.record_outstanding(&wallet.wallet_id(), &[], &mut report);
+        plan.record_outstanding(&wallet.wallet_id(), &[], &sent, &mut report);
         assert!(!report.has_failures(), "{report:?}");
         shut_down(manager).await;
 
@@ -1772,7 +1846,7 @@ mod tests {
         let plan = CoreSweepPlan::of(&wallet, &[]).await.expect("a sweep plan");
         assert_eq!(plan.sends, vec![]);
         let mut report = SweepReport::default();
-        plan.record_outstanding(&wallet.wallet_id(), &[], &mut report);
+        plan.record_outstanding(&wallet.wallet_id(), &[], &[], &mut report);
         assert!(report.has_failures(), "pending change keeps the entry");
         assert_eq!(report.core_outstanding.len(), 1);
         shut_down(manager).await;
@@ -1840,7 +1914,7 @@ mod tests {
             .await
             .expect("a sweep plan");
         let mut report = SweepReport::default();
-        plan.record_outstanding(&hash, failed, &mut report);
+        plan.record_outstanding(&hash, failed, &[], &mut report);
         settle_entry(registry, &hash, &report, |_| {}).expect("a settled entry");
         shut_down(manager).await;
         registry.get_status(hash).is_none()
@@ -1886,6 +1960,118 @@ mod tests {
         assert_eq!(outstanding(&registry), Some(kept));
 
         assert!(sweep_offline(&registry, &[coin(BIP32, CHANGE, true)], &[]).await);
+    }
+
+    /// A teardown whose write of the pending change fails keeps the coin in
+    /// memory: the last guard's retry, whose Core view does not show it yet,
+    /// keeps the entry and saves the coin once the registry is writable again.
+    #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 4)]
+    async fn should_keep_pending_change_whose_first_write_failed_through_the_last_guard_retry() {
+        const CHANGE: u64 = 1_440_000;
+        let (_dir, path, registry, hash) = offline_registry().await;
+        std::fs::remove_file(&path).expect("the registry file");
+        std::fs::create_dir(&path).expect("a directory in the registry file's place");
+
+        let (manager, wallet) =
+            super::super::offline_core::funded_wallet(&[coin(BIP32, CHANGE, false)]).await;
+        let plan = CoreSweepPlan::of(&wallet, &[]).await.expect("a sweep plan");
+        let mut report = SweepReport::default();
+        plan.record_outstanding(&hash, &[], &[], &mut report);
+        shut_down(manager).await;
+        assert_eq!(report.core_outstanding.len(), 1, "{report:?}");
+        let failed = settle_entry(&registry, &hash, &report, |_| {});
+        assert!(failed.is_err(), "the registry is not writable: {failed:?}");
+
+        std::fs::remove_dir(&path).expect("the directory");
+        assert!(
+            !sweep_offline(&registry, &[], &[]).await,
+            "last-guard retry"
+        );
+        let saved = PersistentTestWalletRegistry::open(path)
+            .expect("the registry again")
+            .list_orphans()
+            .into_iter()
+            .find(|(entry_hash, _)| *entry_hash == hash)
+            .map(|(_, entry)| (entry.status, entry.core_outstanding));
+        let kept: Vec<String> = report
+            .core_outstanding
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(saved, Some((EntryStatus::Failed, kept)));
+    }
+
+    /// A coin that turns final, or first shows, after the plan and before
+    /// the send selects its inputs can be the one the send spends: the coin
+    /// the plan meant to spend and the send's change stay outstanding, the
+    /// coin it spent does not.
+    #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 4)]
+    async fn should_keep_the_coins_a_send_left_when_it_spent_a_coin_the_plan_did_not() {
+        use super::super::offline_core::{funded_wallet, OFFLINE_SEED};
+        use super::super::signer::SeedBackedCoreSigner;
+        use dashcore::hashes::Hash;
+        use key_wallet::wallet::managed_wallet_info::coin_selection::SelectionStrategy;
+
+        const PLANNED: u64 = 1_000_000;
+        const LATE: u64 = 2_000_000;
+        let fee = core_fee(estimate_tx_size(1, 1, false));
+        let planned = OutPoint::new(dashcore::Txid::from_byte_array([1; 32]), 0);
+        let late = OutPoint::new(dashcore::Txid::from_byte_array([2; 32]), 0);
+        for (case, seen) in [
+            (
+                "turns final",
+                vec![coin(BIP44, PLANNED, true), coin(BIP44, LATE, false)],
+            ),
+            ("first shows", vec![coin(BIP44, PLANNED, true)]),
+        ] {
+            let (manager, wallet) = funded_wallet(&seen).await;
+            let plan = CoreSweepPlan::of(&wallet, &[]).await.expect("a sweep plan");
+            shut_down(manager).await;
+            assert_eq!(plan.sends, vec![(BIP44, PLANNED - fee)], "{case}");
+
+            let (manager, wallet) =
+                funded_wallet(&[coin(BIP44, PLANNED, true), coin(BIP44, LATE, true)]).await;
+            let bank = wallet
+                .core()
+                .next_receive_address_for_account(0)
+                .await
+                .expect("an address to sweep to");
+            let signer = SeedBackedCoreSigner::new(OFFLINE_SEED, Network::Testnet);
+            let built = wallet
+                .core()
+                .finalize_transaction(
+                    platform_wallet::core_transaction_builder()
+                        .set_selection_strategy(SelectionStrategy::LargestFirst)
+                        .add_output(&bank, PLANNED - fee),
+                    &[AccountTypePreference::BIP44],
+                    0,
+                    &signer,
+                )
+                .await
+                .expect("the sweep builds");
+            let tx = built.transaction().clone();
+            wallet.core().abandon_transaction(&built).await;
+            shut_down(manager).await;
+            assert_eq!(
+                tx.input
+                    .iter()
+                    .map(|input| input.previous_output)
+                    .collect::<Vec<_>>(),
+                vec![late],
+                "{case}"
+            );
+            let change = (0u32..)
+                .zip(&tx.output)
+                .find(|(_, output)| output.script_pubkey != bank.script_pubkey())
+                .map(|(vout, _)| OutPoint::new(tx.txid(), vout))
+                .expect("change");
+
+            let mut report = SweepReport::default();
+            let sent = [CoreSent::of(BIP44, &tx, &bank)];
+            plan.record_outstanding(&[0; 32], &[], &sent, &mut report);
+            assert_eq!(report.core_outstanding, vec![planned, change], "{case}");
+            assert!(report.has_failures(), "{case}");
+        }
     }
 
     /// Mark every coin of the offline `wallet`'s standard accounts 0 as
@@ -1936,7 +2122,7 @@ mod tests {
             .await
             .expect("a sweep plan");
             assert_eq!(plan.sends, vec![(account, VALUE - fee)], "{account:?}");
-            assert_eq!(plan.outstanding(&[]), vec![], "{account:?}");
+            assert_eq!(plan.outstanding(&[], &[]), vec![], "{account:?}");
 
             set_instant_locked(&wallet, false).await;
             let flips = AtomicBool::new(false);
@@ -1953,7 +2139,7 @@ mod tests {
             .await
             .expect("a sweep plan");
             assert_eq!(plan.sends, vec![], "{account:?}");
-            assert_eq!(plan.outstanding(&[]).len(), 1, "{account:?}");
+            assert_eq!(plan.outstanding(&[], &[]).len(), 1, "{account:?}");
             shut_down(manager).await;
         }
     }
@@ -1970,7 +2156,7 @@ mod tests {
             let (manager, wallet) = funded_wallet(&[coin(BIP44, value, false)]).await;
             let plan = CoreSweepPlan::of(&wallet, &[]).await.expect("a sweep plan");
             assert_eq!(plan.sends, vec![], "{value}");
-            assert_eq!(plan.outstanding(&[]).len(), 1, "{value}");
+            assert_eq!(plan.outstanding(&[], &[]).len(), 1, "{value}");
             shut_down(manager).await;
 
             let (manager, wallet) =
@@ -1978,7 +2164,7 @@ mod tests {
             let plan = CoreSweepPlan::of(&wallet, &[]).await.expect("a sweep plan");
             assert_eq!(plan.sends, vec![(BIP44, FINAL - fee)], "{value}");
             let pending: Vec<OutPoint> = plan.pending.iter().map(|coin| coin.outpoint).collect();
-            assert_eq!(plan.outstanding(&[]), pending, "{value}");
+            assert_eq!(plan.outstanding(&[], &[]), pending, "{value}");
             assert_eq!(pending.len(), 1, "{value}");
             shut_down(manager).await;
         }
@@ -2002,7 +2188,7 @@ mod tests {
             let (manager, wallet) = funded_wallet(&[coin(BIP44, value, true)]).await;
             let plan = CoreSweepPlan::of(&wallet, &[]).await.expect("a sweep plan");
             assert_eq!(plan.sends, sends, "{value}");
-            assert_eq!(plan.outstanding(&[]), vec![], "{value}");
+            assert_eq!(plan.outstanding(&[], &[]), vec![], "{value}");
             shut_down(manager).await;
         }
 
@@ -2010,7 +2196,7 @@ mod tests {
             funded_wallet(&[coin(BIP44, 50_000, true), coin(BIP32, 30_000, false)]).await;
         let plan = CoreSweepPlan::of(&wallet, &[]).await.expect("a sweep plan");
         assert_eq!(plan.sends, vec![]);
-        assert_eq!(plan.outstanding(&[]).len(), 1);
+        assert_eq!(plan.outstanding(&[], &[]).len(), 1);
         shut_down(manager).await;
     }
 

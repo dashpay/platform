@@ -860,10 +860,26 @@ pub(crate) enum AssetLockFunding {
     /// They fund it once one more coin of at least this many duffs
     /// arrives ([`asset_lock_coin_top_up`]).
     TopUp(u64),
-    /// They cover it, but key-wallet's builder selects `inputs` of them,
-    /// more than [`MAX_STANDARD_ASSET_LOCK_INPUTS`]: they have to be
-    /// consolidated into fewer coins first.
-    Consolidate { inputs: usize },
+    /// They cover it, but key-wallet's builder selects more of them than
+    /// [`MAX_STANDARD_ASSET_LOCK_INPUTS`]: they have to be consolidated
+    /// into fewer coins first.
+    Consolidate(Consolidation),
+}
+
+/// Final coins an asset lock's selection spends too many of, and what one
+/// transaction sending them all to the wallet leaves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Consolidation {
+    /// The coins key-wallet's builder selects for the lock.
+    pub(crate) inputs: usize,
+    /// How many final coins the lock may spend, and their value.
+    pub(crate) coins: usize,
+    pub(crate) total: u64,
+    /// The wallet's fee of spending all those coins to one output.
+    pub(crate) fee: u64,
+    /// The smallest single coin that funds the lock: the lock and the fee
+    /// of an asset lock spending that coin.
+    pub(crate) needed: u64,
 }
 
 /// How `wallet`'s pooled final coins fund an asset lock of `lock_duff` at
@@ -890,6 +906,7 @@ pub(crate) async fn asset_lock_funding(
         wallet.network(),
     )
     .map_err(|err| FrameworkError::Wallet(format!("asset-lock selection change: {err}")))?;
+    let (coin_count, total) = (coins.len(), coins.iter().map(Utxo::value).sum());
     let selection = platform_wallet::core_transaction_builder()
         .set_current_height(height)
         .set_special_payload(TransactionPayload::AssetLockPayloadType(AssetLockPayload {
@@ -904,7 +921,13 @@ pub(crate) async fn asset_lock_funding(
         .build_unsigned_reserved();
     Ok(match selection {
         Err(BuilderError::TooManyInputs { count, .. }) => {
-            AssetLockFunding::Consolidate { inputs: count }
+            AssetLockFunding::Consolidate(Consolidation {
+                inputs: count,
+                coins: coin_count,
+                total,
+                fee: core_fee(estimate_tx_size(coin_count, 1, false)),
+                needed: lock_duff + asset_lock_fee(1, false),
+            })
         }
         _ => AssetLockFunding::Ready,
     })
@@ -1118,7 +1141,9 @@ mod tests {
 
     /// Coins whose largest 100 cover the lock can still be ones key-wallet's selection spends
     /// 101 of, past its cap: the preflight then asks for consolidation, not readiness, as the
-    /// build fails on the cap.
+    /// build fails on the cap. It reports the single coin that funds the lock, which here one
+    /// transaction consolidating all the coins falls short of; funding that coin instead lets
+    /// the next preflight and build through.
     #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 4)]
     async fn should_ask_for_consolidation_when_the_selection_exceeds_the_input_cap() {
         const LOCK: u64 = 350_000;
@@ -1126,13 +1151,40 @@ mod tests {
         let (AssetLockFunding::TopUp(top_up), Err(_)) = lock_from(&coins, LOCK).await else {
             panic!("101 coins whose largest 100 fall short need a top-up");
         };
-        let (funding, built) = lock_from(&[coins, vec![top_up + 1]].concat(), LOCK).await;
-        assert_eq!(funding, AssetLockFunding::Consolidate { inputs: 101 });
+        let coins = [coins, vec![top_up + 1]].concat();
+        let (funding, built) = lock_from(&coins, LOCK).await;
+        let AssetLockFunding::Consolidate(consolidation) = funding else {
+            panic!("the selection exceeds the cap: {funding:?}");
+        };
+        assert_eq!(
+            consolidation,
+            Consolidation {
+                inputs: 101,
+                coins: 102,
+                total: coins.iter().sum(),
+                fee: core_fee(estimate_tx_size(102, 1, false)),
+                needed: LOCK + asset_lock_fee(1, false),
+            }
+        );
         let err = built.expect_err("the build exceeds the cap");
         assert!(
             err.contains("Asset lock requires 101 inputs, exceeding the limit of 100"),
             "{err}"
         );
+
+        let needed = consolidation.needed;
+        assert!(consolidation.total - consolidation.fee < needed);
+        let (AssetLockFunding::Ready, Ok(())) = lock_from(&[needed], LOCK).await else {
+            panic!("a coin of {needed} duffs funds the lock");
+        };
+        let (AssetLockFunding::TopUp(_), Err(_)) = lock_from(&[needed - 1], LOCK).await else {
+            panic!("a coin one duff short of {needed} does not fund the lock");
+        };
+        let (AssetLockFunding::Ready, Ok(())) =
+            lock_from(&[coins, vec![needed]].concat(), LOCK).await
+        else {
+            panic!("a coin of {needed} duffs beside the fragmented coins funds the lock");
+        };
     }
 
     /// Pin the CREDITS_PER_DUFF constant — getting this wrong silently

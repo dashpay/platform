@@ -45,7 +45,7 @@ use serde::{Deserialize, Serialize};
 
 use super::bank::BankWallet;
 use super::bank_rebalance::{
-    self, bootstrap_lock_duff, AssetLockFunding, BOOTSTRAP_ASSET_LOCK_FEE_RESERVE,
+    self, bootstrap_lock_duff, AssetLockFunding, Consolidation, BOOTSTRAP_ASSET_LOCK_FEE_RESERVE,
     PLATFORM_BOOTSTRAP_FEE_RESERVE,
 };
 use super::signer::{fresh_identity_keys, SeedBackedIdentitySigner};
@@ -499,14 +499,11 @@ async fn self_fund_bootstrap(
     let confirmed_core_duff = bank.core_balance_confirmed();
     match bank_rebalance::asset_lock_funding(bank.platform_wallet(), lock_duff).await? {
         AssetLockFunding::Ready => {}
-        AssetLockFunding::Consolidate { inputs } => {
-            return Err(FrameworkError::Bank(format!(
-                "bank Core coins cover the bank-identity bootstrap's asset-lock of {lock_duff} \
-                 duffs, but key-wallet would spend {inputs} of them on it, over its limit of \
-                 {MAX_STANDARD_ASSET_LOCK_INPUTS} inputs for an asset lock.\n\
-                 Consolidate them: send the bank's whole Core balance in one transaction to its \
-                 own Core address {top_up_addr}, then re-run.",
-                top_up_addr = core_top_up_address(bank).await,
+        AssetLockFunding::Consolidate(consolidation) => {
+            return Err(FrameworkError::Bank(consolidation_advice(
+                lock_duff,
+                &consolidation,
+                &core_top_up_address(bank).await,
             )));
         }
         AssetLockFunding::TopUp(top_up) => {
@@ -539,6 +536,47 @@ async fn self_fund_bootstrap(
     );
 
     bank_rebalance::asset_lock_core_to_platform(bank, lock_duff, disable_spv).await
+}
+
+/// The operator's way out when key-wallet would spend more of the bank's
+/// coins on the bootstrap's asset lock of `lock_duff` than its input limit
+/// admits, `top_up_addr` being the bank's Core address: consolidating them
+/// when one transaction sending them all there leaves the coin the lock
+/// needs, otherwise funding that coin.
+fn consolidation_advice(
+    lock_duff: u64,
+    consolidation: &Consolidation,
+    top_up_addr: &str,
+) -> String {
+    let Consolidation {
+        inputs,
+        coins,
+        total,
+        fee,
+        needed,
+    } = *consolidation;
+    let consolidated = total.saturating_sub(fee);
+    let cause = format!(
+        "bank Core coins cover the bank-identity bootstrap's asset-lock of {lock_duff} \
+         duffs, but key-wallet would spend {inputs} of them on it, over its limit of \
+         {MAX_STANDARD_ASSET_LOCK_INPUTS} inputs for an asset lock. The lock needs one coin \
+         of at least {needed} duffs, its fee included."
+    );
+    if consolidated >= needed {
+        format!(
+            "{cause}\nConsolidate: send all {coins} final coins ({total} duffs) in one \
+             transaction to the bank's own Core address {top_up_addr}; its {fee}-duff fee \
+             leaves a coin of {consolidated} duffs. Then re-run."
+        )
+    } else {
+        format!(
+            "{cause}\nConsolidating all {coins} final coins ({total} duffs) in one transaction \
+             would leave {consolidated} duffs after its {fee}-duff fee, {short} short. Send one \
+             coin of at least {needed} duffs to the bank's Core address {top_up_addr} instead, \
+             then re-run.",
+            short = needed - consolidated
+        )
+    }
 }
 
 /// The bank's Core receive address for an operator message, or why it is
@@ -620,6 +658,43 @@ pub fn persisted_path(workdir: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The consolidation advice states the coin the lock needs, fee included,
+    /// and recommends consolidating only when one transaction sending all the
+    /// coins leaves that much; otherwise it asks for that coin and says how
+    /// far consolidation falls short.
+    #[test]
+    fn should_advise_a_consolidation_only_when_it_leaves_the_coin_the_lock_needs() {
+        let short = Consolidation {
+            inputs: 101,
+            coins: 102,
+            total: 1_871_200,
+            fee: 1_514_000,
+            needed: 372_900,
+        };
+        let advice = consolidation_advice(350_000, &short, "yBank");
+        for part in [
+            "one coin of at least 372900 duffs",
+            "leave 357200 duffs after its 1514000-duff fee, 15700 short",
+            "to the bank's Core address yBank instead",
+        ] {
+            assert!(advice.contains(part), "{part:?} in {advice}");
+        }
+        assert!(!advice.contains("Consolidate:"), "{advice}");
+
+        let enough = Consolidation {
+            total: 1_886_900,
+            ..short
+        };
+        let advice = consolidation_advice(350_000, &enough, "yBank");
+        for part in [
+            "one coin of at least 372900 duffs",
+            "Consolidate: send all 102 final coins (1886900 duffs) in one transaction",
+            "own Core address yBank; its 1514000-duff fee leaves a coin of 372900 duffs",
+        ] {
+            assert!(advice.contains(part), "{part:?} in {advice}");
+        }
+    }
 
     /// A lookup of the bank's identity index recovers its identity only once every hash was
     /// answered: the first found, in the SDK's order, or none on a complete miss.

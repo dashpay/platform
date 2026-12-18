@@ -931,7 +931,8 @@ impl BankWallet {
             target,
             duffs,
         )
-        .await?;
+        .await?
+        .txid();
         tracing::info!(
             target: "platform_wallet::e2e::bank",
             %txid,
@@ -1037,20 +1038,19 @@ fn is_nonce_class_error(err: &PlatformWalletError) -> bool {
 /// pre-flight checks (under-funded balance, lock serialisation) and
 /// for selecting the appropriate `duffs` amount — this helper does
 /// nothing more than translate the inputs into the split
-/// build/sign/broadcast path and surface the resulting `Txid`.
+/// build/sign/broadcast path and surface the sent transaction.
 pub(super) async fn core_send(
     wallet: &Arc<PlatformWallet>,
     seed: &[u8; 64],
     account_type: StandardAccountType,
     target: &dashcore::Address,
     duffs: u64,
-) -> FrameworkResult<dashcore::Txid> {
+) -> FrameworkResult<dashcore::Transaction> {
     let outputs = vec![(target.clone(), duffs)];
     let signer = super::signer::SeedBackedCoreSigner::new(*seed, wallet.core().network());
-    let tx = core_send_from_account(wallet, account_type, 0, outputs, &signer)
+    core_send_from_account(wallet, account_type, 0, outputs, &signer)
         .await
-        .map_err(wallet_err)?;
-    Ok(tx.txid())
+        .map_err(wallet_err)
 }
 
 /// Build, sign, and broadcast a Core transaction from a standard account.

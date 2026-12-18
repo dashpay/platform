@@ -230,6 +230,7 @@ impl TestWallet {
             amount,
         )
         .await
+        .map(|tx| tx.txid())
     }
 
     /// Transfer credits to one or more outputs. Auto-selects inputs

@@ -126,18 +126,21 @@ impl PersistentTestWalletRegistry {
     }
 
     /// Mark the entry [`EntryStatus::Failed`] with the Core coins its sweep
-    /// left `outstanding`; no-op if the entry is absent.
+    /// left `outstanding`; no-op if the entry is absent. Unlike
+    /// [`Self::mutate`], the entry changes in memory even when the write
+    /// fails, so later sweeps in this process keep the coins and the next
+    /// successful write saves them.
     pub fn keep_failed(
         &self,
         hash: &WalletSeedHash,
         outstanding: &[dashcore::OutPoint],
     ) -> FrameworkResult<()> {
-        self.mutate(|map| {
-            if let Some(entry) = map.get_mut(hash) {
-                entry.status = EntryStatus::Failed;
-                entry.core_outstanding = outstanding.iter().map(ToString::to_string).collect();
-            }
-        })
+        let mut guard = self.state.lock();
+        if let Some(entry) = guard.get_mut(hash) {
+            entry.status = EntryStatus::Failed;
+            entry.core_outstanding = outstanding.iter().map(ToString::to_string).collect();
+        }
+        atomic_write_json(&self.path, &guard)
     }
 
     /// Apply `change` to a copy of the map, write it to disk, then publish it.
