@@ -7020,12 +7020,15 @@ extension ManagedPlatformWallet {
     /// the record and never resume that outpoint; a new call cannot pay twice,
     /// and the error's `payment?.isRetryable` says whether the store's failure
     /// was transient or a permanent refusal.
-    /// A failure without it is safe to retry, except
+    /// A failure for which no outpoint was reported is safe to retry, except
     /// `transactionBroadcastUnconfirmed`: check the tracked locks for one
-    /// before funding another. After it is called, do not retry with a new
-    /// lock, or the identity may be paid twice, except as listed:
+    /// before funding another. Once an outpoint was reported, do not retry
+    /// with a new lock, or the identity may be paid twice, except as listed:
     /// - `transactionBroadcastRejected`: Core rejected the lock and it was
     ///   removed with its inputs released; a new call is safe.
+    /// - `assetLockAbandonedBeforeSend`: the lock was removed before anything
+    ///   was sent, as above; drop the record, never resume that outpoint, and
+    ///   a new call is safe.
     /// - `transactionBroadcastUnconfirmed`: the lock may be on the network,
     ///   or its row may come back after a restart while its inputs stay
     ///   reserved. Never build a new lock; resume that outpoint with
@@ -7036,7 +7039,8 @@ extension ManagedPlatformWallet {
     ///   track the outpoint now: the lock may still be on the network (the
     ///   wallet may have been removed after Core accepted it, and a reimport
     ///   finds it only after the rescan), so it is no reason to build a new
-    ///   lock. Only `transactionBroadcastRejected` licenses a new call.
+    ///   lock. Only `transactionBroadcastRejected` and
+    ///   `assetLockAbandonedBeforeSend` license a new call.
     /// In both resume cases a row that is `recoveredFromChain` by then is
     /// resumed only by the user's explicit recovery, as below.
     ///
