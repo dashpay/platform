@@ -13,6 +13,8 @@ pub use load::{restore_account_address_pools, AddressPoolRestoreStats};
 mod persistence_load;
 pub mod platform_address_sync;
 #[cfg(feature = "shielded")]
+mod shielded_spend;
+#[cfg(feature = "shielded")]
 pub mod shielded_sync;
 #[cfg(feature = "shielded")]
 pub mod shielded_tip;

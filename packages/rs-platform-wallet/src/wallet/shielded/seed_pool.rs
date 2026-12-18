@@ -178,9 +178,13 @@ impl PlatformWallet {
             });
 
             let num_actions = shield_from_asset_lock_num_actions(dummy_outputs);
-            let pool_fee =
-                Self::shield_from_asset_lock_pool_fee(num_actions, self.core().sdk.version())
-                    .map_err(|e| seed_refusal(e, batches_submitted > 0))?;
+            let pool_fee = Self::fallback_lock_fee(
+                num_actions,
+                REAL_NOTE_VALUE_CREDITS,
+                None,
+                self.core().sdk.version(),
+            )
+            .map_err(|e| seed_refusal(e, batches_submitted > 0))?;
             let lock_credits = pool_fee
                 .checked_add(REAL_NOTE_VALUE_CREDITS)
                 .ok_or_else(|| {

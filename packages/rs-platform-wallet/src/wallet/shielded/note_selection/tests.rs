@@ -1,3 +1,4 @@
+use dpp::version::mocks::v9_test::TEST_PLATFORM_V9;
 use std::assert_matches;
 #[test]
 fn should_bound_token_pool_spends_and_price_them_as_consensus_does() {
@@ -1101,5 +1102,68 @@ fn should_refuse_a_shielded_spend_plan_only_before_the_shielded_pool_activates()
             "{kind:?} is not active at protocol 11"
         );
         plan_at(12).unwrap_or_else(|e| panic!("{kind:?} is active at protocol 12: {e}"));
+    }
+}
+
+#[test]
+fn should_price_whole_notes_and_bound_the_archive_estimate() {
+    let pv = &TEST_PLATFORM_V9;
+    let total = (1u64 << 32) + 1;
+    let inputs = [test_note(total, 0)];
+    for kind in [
+        ShieldedFeeKind::Base,
+        ShieldedFeeKind::Unshield,
+        ShieldedFeeKind::Withdrawal,
+        ShieldedFeeKind::IdentityTopUp,
+        ShieldedFeeKind::TokenPurchase,
+    ] {
+        let estimate = kind.estimate(2, pv).unwrap();
+        assert!(estimate > kind.compute(2, pv).unwrap());
+        assert_eq!(
+            kind.estimate(2, PlatformVersion::latest()).unwrap(),
+            kind.compute(2, PlatformVersion::latest()).unwrap()
+        );
+        if !matches!(kind, ShieldedFeeKind::TokenPurchase) {
+            let amount = sweep_amount(&inputs, kind.into(), pv).unwrap();
+            let (_, selected, fee) =
+                select_priced_notes(&inputs, amount, 2, kind.into(), pv).unwrap();
+            assert_eq!(amount + fee, selected);
+            assert!(fee <= estimate);
+            assert!(amount < 1 << 32);
+        }
+    }
+}
+
+#[test]
+fn should_refuse_archive_spends_beyond_the_action_limit() {
+    // The mock number is outside the spend's active protocol range.
+    let pv = &PlatformVersion {
+        protocol_version: PlatformVersion::latest().protocol_version,
+        ..TEST_PLATFORM_V9
+    };
+    let notes: Vec<_> = (0..17).map(|i| test_note(NOTE, i)).collect();
+    for kind in [ShieldedSpendKind::Unshield, withdrawal(1)] {
+        let amount = 16 * NOTE;
+        assert_matches!(
+            kind.fee_kind().estimate(17, pv),
+            Err(PlatformWalletError::ShieldedSpendTooManyNotes {
+                needed: 17,
+                max: 16
+            })
+        );
+        assert_matches!(
+            plan_spend(&notes, kind, ShieldedSpendAmount::Exact(amount), pv),
+            Err(PlatformWalletError::ShieldedSpendTooManyNotes {
+                needed: 17,
+                max: 16
+            })
+        );
+        assert_matches!(
+            select_notes_with_fee(&notes, amount, 2, kind.fee_kind(), pv),
+            Err(PlatformWalletError::ShieldedSpendTooManyNotes {
+                needed: 17,
+                max: 16
+            })
+        );
     }
 }

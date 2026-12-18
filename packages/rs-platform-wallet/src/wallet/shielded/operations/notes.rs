@@ -254,12 +254,37 @@ pub(super) fn stored_note_to_save<S: ShieldedStore>(
     })
 }
 
+#[cfg(test)]
 pub(super) async fn reserve_unspent_notes<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Arc<RwLock<S>>,
     id: SubwalletId,
     amount: u64,
     kind: ShieldedSpendKind,
+    expected_plan: Option<&[u8; 32]>,
+    platform_version: &PlatformVersion,
+) -> WalletResult<(Vec<ShieldedNote>, u64, u64, NoteReservation<S>)> {
+    reserve_priced_spend(
+        sdk,
+        store,
+        id,
+        amount,
+        kind,
+        None,
+        expected_plan,
+        platform_version,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn reserve_priced_spend<S: ShieldedStore>(
+    sdk: &Arc<dash_sdk::Sdk>,
+    store: &Arc<RwLock<S>>,
+    id: SubwalletId,
+    amount: u64,
+    kind: ShieldedSpendKind,
+    shape: Option<PoolSpend<'_>>,
     expected_plan: Option<&[u8; 32]>,
     platform_version: &PlatformVersion,
 ) -> WalletResult<(Vec<ShieldedNote>, u64, u64, NoteReservation<S>)> {
@@ -275,7 +300,7 @@ pub(super) async fn reserve_unspent_notes<S: ShieldedStore>(
         id,
         amount,
         SPEND_MIN_ACTIONS,
-        kind.fee_kind(),
+        SelectionFee(kind.fee_kind(), shape),
         expected_plan.map(|digest| (kind, digest)),
         usize::MAX,
         platform_version,
@@ -288,13 +313,13 @@ pub(super) async fn reserve_unspent_notes<S: ShieldedStore>(
 /// its fee (an `PrivateDocumentCreateFromShieldedPool`) reserves with an `amount` of 0. Callers
 /// must pair this with [`finalize_pending`] / [`NoteReservation::cancel`], and hand the guard over
 /// once they own the reservation.
-pub(super) async fn reserve_notes_covering<S: ShieldedStore>(
-    sdk: &Arc<dash_sdk::Sdk>,
+pub(super) async fn reserve_notes_covering<'a, S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     id: SubwalletId,
     amount: u64,
     outputs: usize,
-    fee_kind: ShieldedFeeKind,
+    fee_kind: impl Into<SelectionFee<'a>>,
+    platform_version: &PlatformVersion,
 ) -> WalletResult<(Vec<ShieldedNote>, u64, u64, NoteReservation<S>)> {
     reserve_notes_matching(
         None,
@@ -305,17 +330,17 @@ pub(super) async fn reserve_notes_covering<S: ShieldedStore>(
         fee_kind,
         None,
         usize::MAX,
-        sdk.version(),
+        platform_version,
     )
     .await
 }
 
-pub(super) async fn reserve_notes_covering_at_most<S: ShieldedStore>(
+pub(super) async fn reserve_notes_covering_at_most<'a, S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     id: SubwalletId,
     amount: u64,
     outputs: usize,
-    fee_kind: ShieldedFeeKind,
+    fee_kind: impl Into<SelectionFee<'a>>,
     max_notes: usize,
     platform_version: &PlatformVersion,
 ) -> WalletResult<(Vec<ShieldedNote>, u64, u64, NoteReservation<S>)> {
@@ -334,13 +359,13 @@ pub(super) async fn reserve_notes_covering_at_most<S: ShieldedStore>(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn reserve_notes_matching<S: ShieldedStore>(
+pub(super) async fn reserve_notes_matching<'a, S: ShieldedStore>(
     network_version_gate: Option<&Arc<dash_sdk::Sdk>>,
     store: &Arc<RwLock<S>>,
     id: SubwalletId,
     amount: u64,
     outputs: usize,
-    fee_kind: ShieldedFeeKind,
+    fee_kind: impl Into<SelectionFee<'a>>,
     expected_plan: Option<(ShieldedSpendKind, &[u8; 32])>,
     max_notes: usize,
     platform_version: &PlatformVersion,
@@ -356,7 +381,7 @@ pub(super) async fn reserve_notes_matching<S: ShieldedStore>(
         .get_unspent_notes(id)
         .map_err(PlatformWalletError::shielded_store)?;
     let selection =
-        match select_notes_with_fee(&unspent, amount, outputs, fee_kind, platform_version) {
+        match select_priced_notes(&unspent, amount, outputs, fee_kind.into(), platform_version) {
             Err(
                 PlatformWalletError::ShieldedNoUnspentNotes
                 | PlatformWalletError::ShieldedInsufficientBalance { .. }
@@ -530,17 +555,22 @@ fn release_reserved_notes<S: ShieldedStore>(
 /// [`select_notes_for_denomination`]. Returns the selected notes, total input value, and the
 /// predicted fee. Callers must pair this with [`finalize_pending`] / [`NoteReservation::cancel`], and
 /// hand the guard over once they own the reservation.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn reserve_unspent_notes_for_denomination<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Arc<RwLock<S>>,
     id: SubwalletId,
     denomination: u64,
     min_actions: usize,
-    num_keys: usize,
+    keys: &[(IdentityPublicKey, IdentityPublicKeyInCreation)],
+    fallback: PlatformAddress,
+    platform_version: &PlatformVersion,
 ) -> WalletResult<(Vec<ShieldedNote>, u64, u64, NoteReservation<S>)> {
-    ensure_allowed_denomination(denomination, sdk.version())?;
+    ensure_allowed_denomination(denomination, platform_version)?;
 
     let mut guard = store.write().await;
+    ensure_version_unchanged(sdk, platform_version, None)
+        .map_err(PlatformWalletError::before_dispatch)?;
     let unspent = guard
         .get_unspent_notes(id)
         .map_err(PlatformWalletError::shielded_store)?;
@@ -548,10 +578,34 @@ pub(super) async fn reserve_unspent_notes_for_denomination<S: ShieldedStore>(
         &unspent,
         denomination,
         min_actions,
-        num_keys,
-        sdk.version(),
+        keys.len(),
+        platform_version,
     )?
     .into_owned();
+    let predicted_fee = if platform_version.dpp.methods.archive_fee.is_some() {
+        let keys: Vec<_> = keys.iter().map(|(_, key)| key.clone()).collect();
+        PoolSpend::Create {
+            keys: &keys,
+            fallback,
+            denomination,
+        }
+        .quote(
+            selected.len().max(min_actions),
+            predicted_fee,
+            SpendAmount::Gross(denomination),
+            StateTransitionForm::Legacy,
+            platform_version,
+        )
+        .map_err(PlatformWalletError::shielded_build)?
+        .fee
+    } else {
+        predicted_fee
+    };
+    if predicted_fee >= denomination {
+        return Err(PlatformWalletError::ShieldedBuildError(
+            "identity denomination cannot cover the fee".into(),
+        ));
+    }
     let reservation = mark_notes_pending(&mut *guard, store, id, &selected)?;
     Ok((selected, total_input, predicted_fee, reservation))
 }

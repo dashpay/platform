@@ -73,9 +73,11 @@ impl PlatformWallet {
         account_index: u32,
         dummy_outputs: usize,
     ) -> WalletResult<WalletDrainPreview> {
-        let pool_fee_credits = Self::shield_from_asset_lock_pool_fee(
+        let platform_version = self.core().sdk.version();
+        let pool_fee_credits = Self::lock_floor_fee(
             shield_from_asset_lock_num_actions(dummy_outputs),
-            self.core().sdk.version(),
+            None,
+            platform_version,
         )?;
         let (candidates, height) = {
             let manager = self.wallet_manager().read().await;
@@ -123,7 +125,11 @@ impl PlatformWallet {
             estimated_recipient_credits: None,
             estimated_lock_duffs: None,
         };
-        if candidates.len() > max_asset_lock_inputs(self.sdk().version()) {
+        // Dash Core relays at most `max_asset_lock_transaction_inputs` (100)
+        // asset-lock inputs and Platform consensus holds an instant proof to
+        // the same bound — tighter than the builder's standard-transaction
+        // limit — so report it before sizing the payload.
+        if candidates.len() > max_asset_lock_inputs(platform_version) {
             preview.status = WalletDrainPreviewStatus::InputLimitMayBeExceeded;
             return Ok(preview);
         }
@@ -146,7 +152,18 @@ impl PlatformWallet {
                 preview.estimated_lock_duffs = lock_duffs;
                 let recipient = lock_duffs
                     .and_then(|duffs| duffs.checked_mul(CREDITS_PER_DUFF))
-                    .and_then(|credits| credits.checked_sub(pool_fee_credits))
+                    .and_then(|credits| {
+                        let quote = Self::solve_lock(
+                            credits,
+                            shield_from_asset_lock_num_actions(dummy_outputs),
+                            &Self::fallback_proof(),
+                            None,
+                            platform_version,
+                        )
+                        .ok()?;
+                        preview.pool_fee_credits = quote.fee;
+                        Some(quote.amount)
+                    })
                     .filter(|credits| *credits > 0);
                 preview.estimated_recipient_credits = recipient;
                 if recipient.is_some() {

@@ -1995,6 +1995,12 @@ async fn should_end_funding_without_dispatch_if_teardown_queued_before_reconnect
             status.clone(),
         )
         .await;
+        fixture
+            .manager
+            .core
+            .sdk
+            .mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+            .unwrap();
         let mut resume = Box::pin(fixture.manager.resume_asset_lock(&fixture.out_point, None));
         assert!(futures::poll!(resume.as_mut()).is_pending());
         let generation = fixture.manager.core.generation();
