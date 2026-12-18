@@ -758,8 +758,9 @@ public enum SDKError: Error {
   /// The Rust `DashSDKErrorCode` this error stands for, as Rust numbers it,
   /// so a host that passes errors on (a bridge to another language, a log)
   /// can carry the code instead of the case. Each coarse case is built from
-  /// one code (`fromDashSDKError(_:)`) and returns it; a case Swift throws
-  /// itself returns the code of its case.
+  /// one code (`fromDashSDKError(_:)`) and returns it. A case Swift throws
+  /// itself (`.invalidState("SDK not initialized")`) returns the code of its
+  /// case too: the enum does not record whether Rust or Swift built a case.
   ///
   /// `nil` when the error carries no code: `.consensusRejection`, whose
   /// verdict replaced the coarse code it came with, and `.unknown`, built

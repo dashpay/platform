@@ -16,9 +16,9 @@ struct DashSdkBridgeError: Error {
 /// `DashSdkErrorInfo` in `src/types.ts`.
 ///
 /// The fields are read off the SDK error unchanged: the Rust result code from
-/// the error's `resultCode`, the delivery and the retry from the error's own
-/// classification, and the message from its description. Nothing is mapped
-/// or defaulted here; an error that carries no Rust code reports `null`.
+/// the error's `resultCode`, the consensus verdict from its `consensusError`,
+/// the delivery and the retry from its own classification, and the message
+/// from its description. Nothing is mapped or defaulted here.
 enum DashSdkErrors {
     /// `NATIVE_ERROR_CODE` in `src/errors.ts`.
     static let rejectionCode = "DASH_SDK_ERROR"
@@ -40,41 +40,36 @@ enum DashSdkErrors {
             return info(
                 domain: "wallet",
                 code: NSNumber(value: error.resultCode.rawValue),
+                consensus: error.consensusError,
                 delivery: delivery(error.delivery),
                 retryable: error.isRetryable,
                 message: error.localizedDescription
             )
         case let error as SDKError:
-            // An SDK error that carries no Rust code (a consensus verdict
-            // that replaced the coarse code, or a code this SDK does not
-            // name) is reported as `bridge`, as `DashSdkErrorDomain` says.
-            guard let code = error.resultCode else {
-                return info(
-                    domain: "bridge", code: nil, delivery: nil, retryable: false,
-                    message: error.localizedDescription)
-            }
+            // `SDKError` carries no retry or delivery classification.
             return info(
                 domain: "sdk",
-                code: NSNumber(value: code),
+                code: error.resultCode.map { NSNumber(value: $0) },
+                consensus: error.consensusError,
                 delivery: nil,
                 retryable: false,
                 message: error.localizedDescription
             )
         case let error as WalletStorageError:
             return info(
-                domain: "keystore", code: nil, delivery: nil, retryable: false,
+                domain: "keystore", code: nil, consensus: nil, delivery: nil, retryable: false,
                 message: error.localizedDescription)
         case let error as KeychainSigner.Error:
             return info(
-                domain: "keystore", code: nil, delivery: nil, retryable: false,
+                domain: "keystore", code: nil, consensus: nil, delivery: nil, retryable: false,
                 message: error.localizedDescription)
         case let error as DashSdkBridgeError:
             return info(
-                domain: "bridge", code: nil, delivery: nil, retryable: false,
+                domain: "bridge", code: nil, consensus: nil, delivery: nil, retryable: false,
                 message: error.message)
         default:
             return info(
-                domain: "bridge", code: nil, delivery: nil, retryable: false,
+                domain: "bridge", code: nil, consensus: nil, delivery: nil, retryable: false,
                 message: error.localizedDescription)
         }
     }
@@ -88,9 +83,21 @@ enum DashSdkErrors {
         }
     }
 
+    /// `ConsensusErrorKind`. The Swift SDK reads no verdict of a family it
+    /// does not name, so `unknown` never occurs here.
+    private static func consensusKind(_ kind: PlatformConsensusError.Kind) -> String {
+        switch kind {
+        case .basic: return "basic"
+        case .signature: return "signature"
+        case .fee: return "fee"
+        case .state: return "state"
+        }
+    }
+
     private static func info(
         domain: String,
         code: NSNumber?,
+        consensus: PlatformConsensusError?,
         delivery: String?,
         retryable: Bool,
         message: String
@@ -98,6 +105,8 @@ enum DashSdkErrors {
         [
             "domain": domain,
             "code": code ?? NSNull(),
+            "consensusCode": consensus.map { NSNumber(value: $0.code) } ?? NSNull(),
+            "consensusKind": consensus.map { consensusKind($0.kind) } ?? NSNull(),
             "delivery": delivery ?? NSNull(),
             "retryable": retryable,
             "message": message,

@@ -320,6 +320,15 @@ enum DashSdkMarshal {
         data.isEmpty ? NSNull() : hex(data)
     }
 
+    /// `DashPaySyncSummary`.
+    static func dashPaySyncSummary(_ summary: DashPaySyncSummary) -> [String: Any] {
+        [
+            "success": NSNumber(value: summary.success),
+            "errors": NSNumber(value: summary.errors),
+            "syncUnixSeconds": decimal(summary.syncUnixSeconds),
+        ]
+    }
+
     /// `PrivateContactSyncReport`. The Swift SDK returns the requests the
     /// pass ingested; `requestCount` is how many there are.
     static func privateSyncReport(_ result: PrivateContactSyncResult) -> [String: Any] {

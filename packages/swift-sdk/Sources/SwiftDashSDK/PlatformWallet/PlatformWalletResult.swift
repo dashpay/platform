@@ -1606,8 +1606,12 @@ public enum PlatformWalletError: LocalizedError {
     /// and this returns that code. Two cases are built from the catch-all
     /// `.errorUnknown` (99): `.unknown` and `.consensusRejection`. A code whose
     /// JSON detail does not decode is built as `.unknown` and so reads 99, not
-    /// the code it came with. A case Swift throws itself, before Rust is
-    /// asked, reads the code of its case.
+    /// the code it came with.
+    ///
+    /// A case Swift throws itself, before Rust is asked (a guard on an
+    /// argument or on the manager's state), reads the code of its case too:
+    /// the enum does not record whether Rust or Swift built a case, so this
+    /// accessor cannot tell the two apart.
     public var resultCode: PlatformWalletResultCode {
         switch self {
         case .nullPointer: return .errorNullPointer

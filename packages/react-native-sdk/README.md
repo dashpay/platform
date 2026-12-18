@@ -236,24 +236,17 @@ not hex of the length its type has or not a decimal number, and
 `acceptContactRequest` when the wallet holds no incoming request from that
 sender.
 
-On iOS the module itself rejects with `bridge`, before any SDK call, for:
+On iOS:
 
-- an unknown manager id, and a wallet id its manager has not loaded
-  (`loadWallets` or `createWallet`) for a call made on the wallet;
-- a value that does not convert: hex that is not hex, bytes of the wrong length
-  for their type (32 for wallet and identity ids, 43 for a shielded address),
-  a decimal string that is not an unsigned 64-bit integer, a number that is
-  not an unsigned 32-bit integer, or a tag or network this version does not
-  know;
-- `acceptContactRequest` when the wallet holds no incoming request from that
-  sender;
-- `openManager` for a network that already has an open manager, when the SDK
-  itself takes the second one (an SDK built with `trusted`); with `adaptive`
-  the SDK's own refusal (wallet code 2) is passed on instead.
-
-A Swift `SDKError` that carries no Rust code (Platform's verdict, which
-replaces the coarse code, or a code the Swift SDK has no case for) is also
-reported as `bridge`.
+- The module also rejects with `bridge` for a wallet id its manager has not
+  loaded (`loadWallets` or `createWallet`), in a call made on the wallet, and
+  for a number that is not an unsigned 32-bit integer. Wallet and identity ids
+  are 32 bytes, a shielded address 43.
+- A `wallet` or `sdk` error the Swift SDK raised itself carries the code of
+  its case, not `null`: the Swift SDK's error types do not record whether
+  Rust or Swift raised them.
+- `consensusKind` is never `unknown`: the Swift SDK drops a consensus verdict
+  of a family it does not name, code and all, so both fields are `null`.
 
 ## Left out of this version
 

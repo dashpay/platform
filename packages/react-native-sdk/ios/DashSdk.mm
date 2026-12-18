@@ -375,6 +375,37 @@ RCT_EXPORT_MODULE(DashSdk)
                      reject:reject];
 }
 
+// MARK: - DashPay sync
+
+- (void)startDashPaySync:(NSString *)managerId
+                 resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl startDashPaySync:managerId resolve:resolve reject:reject];
+}
+
+- (void)stopDashPaySync:(NSString *)managerId
+                resolve:(RCTPromiseResolveBlock)resolve
+                 reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl stopDashPaySync:managerId resolve:resolve reject:reject];
+}
+
+- (void)setDashPaySyncInterval:(NSString *)managerId
+                       seconds:(NSString *)seconds
+                       resolve:(RCTPromiseResolveBlock)resolve
+                        reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl setDashPaySyncInterval:managerId seconds:seconds resolve:resolve reject:reject];
+}
+
+- (void)dashPaySyncNow:(NSString *)managerId
+               resolve:(RCTPromiseResolveBlock)resolve
+                reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl dashPaySyncNow:managerId resolve:resolve reject:reject];
+}
+
 // MARK: - Contacts
 
 - (void)sendContactRequest:(NSString *)managerId

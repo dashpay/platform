@@ -126,7 +126,15 @@ public final class DashSdkImpl: NSObject, Sendable {
                 network: entry.network,
                 name: name,
                 birthHeight: try birthHeight.map { try DashSdkMarshal.uint32($0, field: "birthHeight") })
-            try Self.storeWalletMnemonic(mnemonic, for: wallet.walletId)
+            do {
+                try Self.storeWalletMnemonic(mnemonic, for: wallet.walletId)
+            } catch {
+                // A wallet that cannot sign is not left behind: it is removed,
+                // and the storage error is what the caller gets, whether or
+                // not the removal succeeded.
+                try? entry.manager.deleteWallet(walletId: wallet.walletId)
+                throw error
+            }
             return DashSdkMarshal.hex(wallet.walletId)
         }
     }
@@ -135,7 +143,8 @@ public final class DashSdkImpl: NSObject, Sendable {
     /// Keychain under its wallet id. The Swift SDK's `createWallet` does not
     /// keep it, and every later call that derives from the seed (signing,
     /// the first shielded bind, contact request crypto) reads it back through
-    /// `MnemonicResolver`. `deleteWallet` removes it with the wallet.
+    /// `MnemonicResolver`. The SDK's `deleteWallet` removes it with the
+    /// wallet.
     ///
     /// This follows the Swift SDK's current host contract. Whether the SDK
     /// should instead take the mnemonic from the host for each operation is
@@ -231,9 +240,8 @@ public final class DashSdkImpl: NSObject, Sendable {
             let wallet = try registry.wallet(entry, try DashSdkMarshal.id(walletId, field: "walletId"))
             let results = try await wallet.searchDpnsNames(
                 prefix: prefix, limit: try DashSdkMarshal.uint32(limit, field: "limit"))
-            // `fullName` is Rust's `label`, the name as its owner registered it.
             return results.map { result -> [String: Any] in
-                ["label": result.fullName, "identityId": DashSdkMarshal.hex(result.identityId)]
+                ["fullName": result.fullName, "identityId": DashSdkMarshal.hex(result.identityId)]
             }
         }
     }
@@ -603,6 +611,60 @@ public final class DashSdkImpl: NSObject, Sendable {
                 amount: try DashSdkMarshal.uint64(amount, field: "amount"),
                 identitySigner: KeychainSigner(modelContainer: entry.modelContainer, network: entry.network))
             return DashSdkMarshal.decimal(balance)
+        }
+    }
+
+    // MARK: - DashPay sync
+
+    /// Starts the recurring DashPay sync with the SDK's interval. The module
+    /// never starts it by itself.
+    @objc(startDashPaySync:resolve:reject:)
+    public func startDashPaySync(
+        _ managerId: String,
+        resolve: @escaping DashSdkResolve,
+        reject: @escaping DashSdkReject
+    ) {
+        run(resolve, reject) { registry in
+            try registry.entry(managerId).manager.startDashPaySync()
+            return nil
+        }
+    }
+
+    @objc(stopDashPaySync:resolve:reject:)
+    public func stopDashPaySync(
+        _ managerId: String,
+        resolve: @escaping DashSdkResolve,
+        reject: @escaping DashSdkReject
+    ) {
+        run(resolve, reject) { registry in
+            try registry.entry(managerId).manager.stopDashPaySync()
+            return nil
+        }
+    }
+
+    @objc(setDashPaySyncInterval:seconds:resolve:reject:)
+    public func setDashPaySyncInterval(
+        _ managerId: String,
+        seconds: String,
+        resolve: @escaping DashSdkResolve,
+        reject: @escaping DashSdkReject
+    ) {
+        run(resolve, reject) { registry in
+            try registry.entry(managerId).manager.setDashPaySyncInterval(
+                seconds: try DashSdkMarshal.uint64(seconds, field: "seconds"))
+            return nil
+        }
+    }
+
+    @objc(dashPaySyncNow:resolve:reject:)
+    public func dashPaySyncNow(
+        _ managerId: String,
+        resolve: @escaping DashSdkResolve,
+        reject: @escaping DashSdkReject
+    ) {
+        run(resolve, reject) { registry in
+            let summary = try await registry.entry(managerId).manager.dashPaySyncNow()
+            return DashSdkMarshal.dashPaySyncSummary(summary)
         }
     }
 

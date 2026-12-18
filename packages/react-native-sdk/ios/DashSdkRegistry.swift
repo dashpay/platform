@@ -48,6 +48,10 @@ final class DashSdkRegistry {
     /// Where events go: the `emitOnEvent` of the live module instance.
     private var emitter: (token: UUID, emit: @Sendable (NSDictionary) -> Void)?
 
+    /// Counts invalidations. An open that started before one does not
+    /// register its manager: nothing in JavaScript holds its id any more.
+    private var generation: UInt64 = 0
+
     private init() {}
 
     // MARK: - Module instances
@@ -63,6 +67,7 @@ final class DashSdkRegistry {
         if emitter?.token == token {
             emitter = nil
         }
+        generation &+= 1
         for id in Array(entries.keys) {
             _ = beginClose(id)
         }
@@ -73,22 +78,25 @@ final class DashSdkRegistry {
     /// Creates the SDK and its manager for `network` and returns the new
     /// manager's id.
     ///
-    /// One manager per network per process: when this process already has a
-    /// manager of `network` open, a new manager is configured on that
-    /// manager's SDK so the SDK's own refusal reaches the caller. An SDK
-    /// whose context provider has no SPV slot (a `trusted` one) takes a
-    /// second manager without refusing; that manager is shut down again and
-    /// the call is refused here instead.
+    /// One manager per network per process: a second one would share the
+    /// first one's SwiftData store and shielded store, and the Swift SDK
+    /// refuses a second manager only on the same SDK object (and not at all
+    /// for a `trusted` one). So an open of a network that already has an
+    /// open manager is refused here, before anything is created.
     func open(
         network: Network,
         contextProvider: SDK.ContextProviderKind?,
         storePath: String?
     ) async throws -> String {
+        let startedIn = generation
         try await refuseIfOpen(network)
         let container = try await modelContainer(storePath: storePath)
         // Checked again: the container open suspended, and another open or
-        // close of this network may have run meanwhile.
+        // close of this network, or an invalidation, may have run meanwhile.
         try await refuseIfOpen(network)
+        guard generation == startedIn else {
+            throw DashSdkBridgeError("the module was invalidated while the manager was being opened")
+        }
 
         // Nothing below suspends until the entry is registered, so no other
         // open of this network can interleave.
@@ -168,15 +176,10 @@ final class DashSdkRegistry {
         while let pending = closing.values.first(where: { $0.network == network }) {
             await pending.task.value
         }
-        guard let existing = entries.values.first(where: { $0.network == network }) else {
-            return
+        if let existing = entries.values.first(where: { $0.network == network }) {
+            throw DashSdkBridgeError(
+                "manager \(existing.id) is already open for this network; close it before opening it again")
         }
-        let second = PlatformWalletManager()
-        // Throws the SDK's refusal of a second manager on one SDK.
-        try second.configure(sdk: existing.sdk, modelContainer: existing.modelContainer)
-        _ = await second.shutdown()
-        throw DashSdkBridgeError(
-            "manager \(existing.id) is already open for this network; close it before opening another")
     }
 
     /// The container of `storePath` (`DashModelContainer.createAsync(url:)`),
@@ -187,7 +190,7 @@ final class DashSdkRegistry {
         if let pending = containers[key] {
             return try await pending.value
         }
-        let task = Task.detached(priority: .userInitiated) { () throws -> ModelContainer in
+        let task = Task.detached(priority: .userInitiated) { () async throws -> ModelContainer in
             if let storePath {
                 return try await DashModelContainer.createAsync(url: URL(fileURLWithPath: storePath))
             }
