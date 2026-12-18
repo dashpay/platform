@@ -112,6 +112,12 @@ the entries of the type.
 | Get the next address only | `reserveDashPayPaymentAddress(fromIdentityId:toContactIdentityId:)` | |
 | Private requests | `syncPrivateContactRequests` here; `sendPrivateContactRequest` and `acceptPrivateContactRequest` on `PlatformWalletManager` | `syncPrivateContactRequests` here; `sendPrivateContactRequest` and `acceptPrivateContactRequest` on `PlatformWalletManager` |
 
+To accept an incoming request of either kind, both SDKs offer
+`acceptContactRequestReplyingInKind` on `PlatformWalletManager`. It replies the way the
+request came: privately, paid from a shielded account, to a private request without a
+reply, and with a `contactRequest` otherwise. The SDK decides which reply a request takes,
+so this is the accept a wallet calls.
+
 Both SDKs keep contacts, their keys and the address indexes in the wallet's store and do
 the encryption in Rust. In Rust the calls are on the `platform-wallet` crate's identity
 wallet, over `dash_sdk::platform::dashpay`.
