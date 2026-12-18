@@ -11,10 +11,7 @@ pub use state_transition_types::*;
 use bincode::{Decode, DecodeUntrusted, Encode};
 #[cfg(all(feature = "state-transition-signing", feature = "core_key_wallet"))]
 use dashcore::crypto::ecdsa::{EcdsaPublicKey, EcdsaRecSignature};
-#[cfg(any(
-    feature = "state-transition-signing",
-    feature = "state-transition-validation"
-))]
+#[cfg(feature = "state-transition-signing")]
 use dashcore::signer;
 #[cfg(feature = "state-transition-validation")]
 use dashcore::signer::double_sha;
