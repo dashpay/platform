@@ -36,6 +36,7 @@ pub const TEST_PLATFORM_V8: PlatformVersion = PlatformVersion {
             engine: DriveAbciEngineMethodVersions {
                 init_chain: 1,
                 check_tx: 1,
+                run_block_proposal: 1,
                 consensus_params_update: 3,
                 ..TEST_PLATFORM_V7.drive_abci.methods.engine
             },
@@ -89,6 +90,7 @@ mod tests {
             assert!(version.consensus.tenderdash_consensus_version < 3);
             assert_eq!(version.drive_abci.methods.engine.init_chain, 0);
             assert_eq!(version.drive_abci.methods.engine.check_tx, 0);
+            assert_eq!(version.drive_abci.methods.engine.run_block_proposal, 0);
             assert!(version.drive_abci.methods.engine.consensus_params_update < 3);
         }
     }
@@ -109,6 +111,7 @@ mod tests {
             .process_raw_state_transitions = 1;
         expected.drive_abci.methods.engine.init_chain = 1;
         expected.drive_abci.methods.engine.check_tx = 1;
+        expected.drive_abci.methods.engine.run_block_proposal = 1;
         expected
             .drive_abci
             .validation_and_processing

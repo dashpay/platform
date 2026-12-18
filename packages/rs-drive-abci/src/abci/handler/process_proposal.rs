@@ -386,6 +386,8 @@ where
     let invalid_unpaid_tx_count = state_transition_results.invalid_unpaid_count();
     let unexpected_execution_results = failed_tx_count + invalid_unpaid_tx_count;
 
+    #[cfg(any(test, feature = "mocks"))]
+    let archive_fees = state_transition_results.aggregated_fees().archive_fee;
     let storage_fees = state_transition_results.aggregated_fees().storage_fee;
     let processing_fees = state_transition_results.aggregated_fees().processing_fee;
 
@@ -449,6 +451,8 @@ where
     {
         let mut witnesses = request.witnesses.into_iter();
         block_execution_context.set_proposer_results(Some(ProposerResults {
+            #[cfg(any(test, feature = "mocks"))]
+            archive_fees,
             proposed_app_version: request.proposed_app_version,
             validator_set_quorum_hash: request.quorum_hash.as_slice().try_into().map_err(|_| {
                 AbciError::BadRequestDataSize("invalid proposal quorum hash".into())

@@ -19,7 +19,7 @@ use dpp::serialization::PlatformSerializable;
 use dpp::shielded::builder::build_split_shield_from_identity_transition;
 use dpp::state_transition::split_form::sign::AddressInput;
 use dpp::util::hash::hash_single;
-use dpp::version::mocks::{v11_test::TEST_PLATFORM_V11, v7_test::TEST_PLATFORM_V7};
+use dpp::version::mocks::v7_test::TEST_PLATFORM_V7;
 use drive::drive::credit_pools::epochs::operations_factory::EpochOperations;
 use drive::util::batch::grovedb_op_batch::GroveDbOpBatchV0Methods;
 use drive::util::batch::GroveDbOpBatch;
@@ -555,11 +555,7 @@ async fn should_prepare_proposal_and_process_proposal_under_a_committed_pause() 
 
 #[tokio::test]
 async fn should_prepare_proposal_and_process_proposal_as_legacy_before_activation() {
-    for version in [
-        PlatformVersion::latest(),
-        &TEST_PLATFORM_V7,
-        &TEST_PLATFORM_V11,
-    ] {
+    for version in [PlatformVersion::latest(), &TEST_PLATFORM_V7] {
         let mut p = platform();
         let pairs = transfers(&mut p).await;
         ready(&mut p, version);

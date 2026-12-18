@@ -1,4 +1,3 @@
-use crate::abci::AbciError;
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::types::block_state_info;
@@ -18,6 +17,7 @@ use dpp::version::PlatformVersion;
 use drive::grovedb::Transaction;
 
 mod v0;
+mod v1;
 
 impl<C> Platform<C>
 where
@@ -49,7 +49,7 @@ where
     ///
     pub fn run_block_proposal(
         &self,
-        mut block_proposal: block_proposal::v0::BlockProposal,
+        block_proposal: block_proposal::v0::BlockProposal,
         known_from_us: bool,
         platform_state: &PlatformState,
         transaction: &Transaction,
@@ -173,56 +173,6 @@ Your software version: {}, latest supported protocol version: {}."#,
             last_committed_platform_version
         };
 
-        // Activation is based on the committed version, even if this block
-        // upgrades. At genesis the initial parameter record is in the transaction.
-        // Legacy proposals carry no sidecar and never read the new record.
-        let inputs = &mut block_proposal.raw_state_transitions;
-        if platform_state.split_form_active_at_height(block_proposal.height)? {
-            let limit = if inputs.has_envelope() {
-                let limit = match self
-                    .fetch_consensus_params(Some(transaction), last_committed_platform_version)?
-                {
-                    Some(params) => {
-                        params
-                            .block
-                            .ok_or_else(|| {
-                                ExecutionError::CorruptedCachedState(
-                                    "effective consensus parameters have no block group"
-                                        .to_string(),
-                                )
-                            })?
-                            .max_witness_bytes
-                    }
-                    None => last_committed_platform_version.consensus.max_witness_bytes,
-                };
-                usize::try_from(limit).unwrap_or_default()
-            } else {
-                0
-            };
-            if known_from_us {
-                inputs.budget = inputs.budget.min(limit);
-            } else if !inputs.valid_sidecar(limit) {
-                return Ok(ValidationResult::new_with_error(
-                    AbciError::BadRequest("invalid proposal witness sidecar".to_string()).into(),
-                ));
-            }
-        } else if !known_from_us
-            && (inputs.witnesses.is_some_and(|entries| {
-                !entries.is_empty()
-                    && (entries.len() != inputs.txs.len() || entries.iter().any(|w| !w.is_empty()))
-            }) || (block_platform_version.consensus.segregated_witness_active
-                || inputs.header.is_some())
-                && inputs.has_envelope())
-        {
-            // Below consensus version three, Tenderdash sends empty witnesses
-            // and strips the witness header from FinalizeBlock. Shipped decoders
-            // already reject 0xff envelopes. The upgrade block can select the
-            // split decoder, but envelopes are valid only from the next height.
-            return Ok(ValidationResult::new_with_error(
-                AbciError::BadRequest("witnesses are not active at this height".to_string()).into(),
-            ));
-        }
-
         match block_platform_version
             .drive_abci
             .methods
@@ -239,9 +189,20 @@ Your software version: {}, latest supported protocol version: {}."#,
                 block_platform_version,
                 timer,
             ),
+            1 => self.run_block_proposal_v1(
+                block_proposal,
+                known_from_us,
+                epoch_info,
+                transaction,
+                platform_state,
+                block_platform_state,
+                last_committed_platform_version,
+                block_platform_version,
+                timer,
+            ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "run_block_proposal".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }
