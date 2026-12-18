@@ -43,6 +43,8 @@ where
         .ok_or(crate::PlatformWalletError::InputSumOverflow)
 }
 
+#[cfg(feature = "shielded")]
+pub(crate) use archive_reserve::archive_fee_of_size;
 #[cfg(test)]
 pub(crate) use archive_reserve::version_charging_archive_fee;
 pub(crate) use archive_reserve::ArchiveReserve;

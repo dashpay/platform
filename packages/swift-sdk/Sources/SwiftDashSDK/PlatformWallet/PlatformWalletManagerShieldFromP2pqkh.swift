@@ -1,0 +1,193 @@
+import Foundation
+import DashSDKFFI
+
+// Platform → Shielded from the wallet's own P2PQKH (`dash1q`) addresses as
+// well as its P2PKH ones. Rust chooses the inputs, decides whether the
+// mnemonic is needed and signs for the P2PQKH addresses; these calls marshal.
+extension PlatformWalletManager {
+    /// The cached amount a Platform Payment account can shield with
+    /// [`shieldedShieldWithP2pqkh`] or [`shieldedShieldToRecipientWithP2pqkh`]:
+    /// [`shieldedShieldPreflight`] with the account's P2PQKH addresses counted
+    /// as well as its P2PKH ones.
+    ///
+    /// A P2PQKH address counts with the balance Platform last proved for it,
+    /// and for nothing while the wallet holds no proven balance for it: read
+    /// the balances first (`refreshP2pqkhAddresses(_:)`, or a Platform address
+    /// sync). No mnemonic is read and nothing is signed.
+    ///
+    /// Rust tries every address as the one that pays the fee (the lowest in
+    /// address order, where P2PKH addresses come before P2PQKH ones), lets the
+    /// addresses above it join, those that add the most after their own bytes
+    /// are paid for first, and keeps the set that shields the most among those tried: counting
+    /// the P2PQKH addresses never shields less than the P2PKH ones alone.
+    /// `feeReserveCredits` is what that set leaves on the paying address: the
+    /// shared fee reserve and, from protocol version 16, the archive fee of
+    /// the whole transition, which each P2PQKH input raises by its signature
+    /// of about 5.3 kB. One shield holds at most ten P2PQKH inputs.
+    ///
+    /// P2PQKH addresses exist from protocol version 16. Below it the result is
+    /// the one [`shieldedShieldPreflight`] gives.
+    public func shieldedShieldPreflightWithP2pqkh(
+        walletId: Data,
+        paymentAccount: UInt32 = 0
+    ) async throws -> ShieldedShieldPreflight {
+        try await shieldPreflight(
+            "shieldedShieldPreflightWithP2pqkh", walletId: walletId,
+            paymentAccount: paymentAccount,
+            export: platform_wallet_manager_shielded_shield_preflight_with_p2pqkh)
+    }
+
+    /// Platform → Shielded, spending from the P2PQKH addresses of
+    /// `paymentAccount` as well as its P2PKH ones, into the bound shielded
+    /// sub-wallet's pool.
+    ///
+    /// [`shieldedShield`] with both kinds of input. Rust chooses the inputs as
+    /// [`shieldedShieldPreflightWithP2pqkh`] describes: every amount up to its
+    /// `maxShieldableCredits` is one this call can make from the same cached
+    /// balances.
+    ///
+    /// `addressSigner` signs for the P2PKH addresses, and may read the
+    /// wallet's mnemonic through its own resolver to do so, as in
+    /// [`shieldedShield`]. The P2PQKH ones are signed for in Rust, with keys
+    /// derived from the mnemonic Rust reads from `storage` for this call and
+    /// wipes. Call this while the Keychain can be read.
+    ///
+    /// P2PQKH addresses exist from protocol version 16. Below it, and when no
+    /// P2PQKH address of the account holds proven credits, this behaves like
+    /// [`shieldedShield`]: Rust does not ask `storage` for the mnemonic.
+    ///
+    /// Throws what [`shieldedShield`] throws, `.shieldedSpendUnconfirmed`
+    /// included (do NOT retry). With nothing sent it also throws
+    /// `.walletOperation` when the mnemonic cannot be read or is not this
+    /// wallet's, and `.shieldedInsufficientBalance` for an amount above the
+    /// preflight's maximum (a shortfall of the payment account, not of notes).
+    ///
+    /// The balances of the addresses spent from are not written back by the
+    /// shield: run a Platform address sync, or `refreshP2pqkhAddresses(_:)`
+    /// for the P2PQKH ones, before the next preflight.
+    ///
+    /// Admitted until its result is delivered, as [`shieldedShield`] is.
+    public func shieldedShieldWithP2pqkh(
+        walletId: Data,
+        shieldedAccount: UInt32 = 0,
+        paymentAccount: UInt32 = 0,
+        amount: UInt64,
+        addressSigner: KeychainSigner,
+        storage: WalletStorage = WalletStorage()
+    ) async throws {
+        try checkShieldWithP2pqkhArguments(walletId: walletId)
+        let resolver = MnemonicResolver(storage: storage)
+        let calls = nativeShieldedSpendCalls
+        try await withAdmittedNativeOperation("shieldedShieldWithP2pqkh") { handle -> Void in
+            // Rust calls back into both, which their handles do not retain.
+            // The handles are read in here because the raw pointers are not
+            // `Sendable` (their owners are).
+            try withExtendedLifetime((addressSigner, resolver)) {
+                let signerHandle = addressSigner.handle
+                let resolverHandle = try Self.handle(of: resolver)
+                try walletId.withUnsafeBytes { widRaw in
+                    guard let widPtr = widRaw.baseAddress?.assumingMemoryBound(to: UInt8.self)
+                    else {
+                        throw PlatformWalletError.invalidParameter("walletId baseAddress is nil")
+                    }
+                    try calls.shieldWithP2pqkh(
+                        handle, widPtr, shieldedAccount, paymentAccount, amount,
+                        signerHandle, resolverHandle
+                    ).check()
+                }
+            }
+        }
+    }
+
+    /// Platform → EXTERNAL Shielded, spending from the P2PQKH addresses of
+    /// `paymentAccount` as well as its P2PKH ones.
+    ///
+    /// [`shieldedShieldToRecipient`] with both kinds of input: the recipient
+    /// and `memo` are as there, and the inputs, `addressSigner`, `storage`,
+    /// what happens below protocol version 16, the errors and the balances
+    /// afterwards are as in [`shieldedShieldWithP2pqkh`].
+    public func shieldedShieldToRecipientWithP2pqkh(
+        walletId: Data,
+        shieldedAccount: UInt32 = 0,
+        paymentAccount: UInt32 = 0,
+        recipientRaw43: Data,
+        amount: UInt64,
+        memo: String? = nil,
+        addressSigner: KeychainSigner,
+        storage: WalletStorage = WalletStorage()
+    ) async throws {
+        try checkShieldWithP2pqkhArguments(walletId: walletId)
+        guard recipientRaw43.count == 43 else {
+            throw PlatformWalletError.invalidParameter(
+                "recipient must be exactly 43 raw Orchard bytes"
+            )
+        }
+        // The memo crosses the FFI as a C string, which ends at the first
+        // NUL: a memo holding one would be sent cut short.
+        guard memo?.utf8.contains(0) != true else {
+            throw PlatformWalletError.invalidParameter(
+                "memo must not contain NUL characters"
+            )
+        }
+        let resolver = MnemonicResolver(storage: storage)
+        let calls = nativeShieldedSpendCalls
+        try await withAdmittedNativeOperation("shieldedShieldToRecipientWithP2pqkh") {
+            handle -> Void in
+            // Keepalive and handles as in `shieldedShieldWithP2pqkh`.
+            try withExtendedLifetime((addressSigner, resolver)) {
+                let signerHandle = addressSigner.handle
+                let resolverHandle = try Self.handle(of: resolver)
+                try walletId.withUnsafeBytes { widRaw in
+                    guard let widPtr = widRaw.baseAddress?.assumingMemoryBound(to: UInt8.self)
+                    else {
+                        throw PlatformWalletError.invalidParameter("walletId baseAddress is nil")
+                    }
+                    try recipientRaw43.withUnsafeBytes { recipientRaw in
+                        guard let recipientPtr = recipientRaw.baseAddress?
+                            .assumingMemoryBound(to: UInt8.self)
+                        else {
+                            throw PlatformWalletError.invalidParameter(
+                                "recipient baseAddress is nil"
+                            )
+                        }
+                        // `nil` / empty → null pointer (no memo); otherwise the
+                        // text as a C string. Rust checks the 32-byte limit.
+                        let send: (UnsafePointer<CChar>?) throws -> Void = { memoCStr in
+                            try calls.shieldToRecipientWithP2pqkh(
+                                handle, widPtr, shieldedAccount, paymentAccount,
+                                recipientPtr, amount, memoCStr, signerHandle, resolverHandle
+                            ).check()
+                        }
+                        if let memo, !memo.isEmpty {
+                            try memo.withCString { try send($0) }
+                        } else {
+                            try send(nil)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func checkShieldWithP2pqkhArguments(walletId: Data) throws {
+        guard isConfigured, handle != NULL_HANDLE else {
+            throw PlatformWalletError.invalidHandle(
+                "PlatformWalletManager not configured"
+            )
+        }
+        guard walletId.count == 32 else {
+            throw PlatformWalletError.invalidParameter(
+                "walletId must be exactly 32 bytes"
+            )
+        }
+    }
+
+    private nonisolated static func handle(
+        of resolver: MnemonicResolver
+    ) throws -> UnsafeMutablePointer<MnemonicResolverHandle> {
+        guard let handle = resolver.handle else {
+            throw PlatformWalletError.invalidParameter("MnemonicResolver has no handle")
+        }
+        return handle
+    }
+}

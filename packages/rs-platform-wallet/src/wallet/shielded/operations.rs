@@ -101,7 +101,9 @@ use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, trace, warn};
 
-const SHIELD_NUM_ACTIONS: usize = 2;
+/// The Orchard actions of a shield's outputs-only bundle: its one output, padded to the
+/// minimum Orchard builds.
+pub(in crate::wallet) const SHIELD_NUM_ACTIONS: usize = 2;
 
 const SHIELD_FEE_RESERVE_MULTIPLIER: u64 = 2;
 
@@ -700,6 +702,11 @@ pub async fn shield_to<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: Orchar
     .await
     .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
 
+    // The fee the activity row shows: only the signed transition fixes the bytes Platform
+    // charges the archive fee for, which the witnesses of `P2pqkh` inputs make most of.
+    let recorded_fee = shield_activity_fee(fee, &state_transition, sdk.version())
+        .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
+
     trace!("Shield credits: state transition built, broadcasting...");
     let network = sdk.network;
 
@@ -713,7 +720,7 @@ pub async fn shield_to<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: Orchar
             kind,
             direction,
             amount,
-            fee: Some(fee),
+            fee: Some(recorded_fee),
             counterparty: external_counterparty,
             memo: non_zero_memo(&memo),
             actions: shielded_actions(&state_transition),
@@ -5408,6 +5415,17 @@ fn spend_amount(net: Credits, total: Credits, fee: Credits, pv: &PlatformVersion
     }
 }
 
+/// What a signed shield from Platform addresses costs input 0, for its activity row: the flat
+/// shield fee `flat` and the archive fee `platform_version` charges for the transition's bytes.
+fn shield_activity_fee(
+    flat: Credits,
+    state_transition: &StateTransition,
+    platform_version: &PlatformVersion,
+) -> Result<Credits, ProtocolError> {
+    let bytes = state_transition.serialize_to_bytes()?;
+    with_archive(flat, bytes.len(), platform_version)
+}
+
 fn with_archive(
     flat: Credits,
     tx_len: usize,
@@ -7257,7 +7275,57 @@ mod shield_input_fetch_error_tests {
 #[cfg(test)]
 mod reserve_shield_fee_tests {
     use super::*;
+    use crate::wallet::platform_addresses::version_charging_archive_fee;
+    use dpp::address_funds::AddressWitness;
+    use dpp::identity::KeyType;
+    use dpp::state_transition::shield_transition::v0::ShieldTransitionV0;
+    use dpp::state_transition::shield_transition::ShieldTransition;
     use dpp::version::LATEST_PLATFORM_VERSION;
+
+    fn shield_with_witness(address: PlatformAddress, key_type: Option<KeyType>) -> StateTransition {
+        StateTransition::Shield(ShieldTransition::V0(ShieldTransitionV0 {
+            inputs: BTreeMap::from([(address, (1, 1_000_000_000))]),
+            actions: Vec::new(),
+            amount: 1,
+            anchor: [0; 32],
+            proof: Vec::new(),
+            binding_signature: [0; 64],
+            fee_strategy: vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
+            user_fee_increase: 0,
+            input_witnesses: vec![
+                AddressWitness::unsigned_placeholder(&address, key_type).expect("witness")
+            ],
+        }))
+    }
+
+    #[test]
+    fn should_record_the_archive_fee_of_the_signed_shield_where_it_is_charged() {
+        const FLAT: Credits = 100_000_000;
+        let charging = version_charging_archive_fee();
+        let below = PlatformVersion::get(15).expect("version 15");
+        assert!(below.dpp.methods.archive_fee.is_none());
+
+        let classical = shield_with_witness(addr(1), None);
+        let post_quantum =
+            shield_with_witness(PlatformAddress::P2pqkh([2; 32]), Some(KeyType::ML_DSA_65));
+        let mut recorded = Vec::new();
+        for transition in [&classical, &post_quantum] {
+            let size = transition.serialize_to_bytes().expect("bytes").len();
+            let archive = with_archive(0, size, &charging).expect("archive fee");
+            assert!(archive > 0);
+            assert_eq!(
+                shield_activity_fee(FLAT, transition, &charging).expect("fee"),
+                FLAT + archive
+            );
+            assert_eq!(
+                shield_activity_fee(FLAT, transition, below).expect("fee"),
+                FLAT
+            );
+            recorded.push(archive);
+        }
+        // The post-quantum witness is what most of the bytes are.
+        assert!(recorded[1] > recorded[0] + 5_000 * 6_750);
+    }
 
     fn addr(b: u8) -> PlatformAddress {
         PlatformAddress::P2pkh([b; 20])
