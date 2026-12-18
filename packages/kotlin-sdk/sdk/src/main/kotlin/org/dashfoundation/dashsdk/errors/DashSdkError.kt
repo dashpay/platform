@@ -101,6 +101,19 @@ sealed class DashSdkError(
         get() = native?.paymentDelivery
 
     /**
+     * The Rust result code this error was mapped from, as Rust numbers it,
+     * with the Rust enum it belongs to; `null` when no native result is
+     * behind the error (Kotlin raised it, for example on a native reply it
+     * could not decode). For a host that passes the code on across a
+     * boundary of its own, such as a React Native bridge, so the code
+     * crosses without the offset the JNI bridge adds to a platform-wallet
+     * code ([PLATFORM_WALLET_CODE_OFFSET]). Within Kotlin, branch on the
+     * error's type, [delivery] and [isRetryable] instead.
+     */
+    val nativeResultCode: NativeResultCode?
+        get() = native?.let(NativeResultCode::of)
+
+    /**
      * The tracked asset lock the failed payment holds when [delivery] is
      * [PaymentDelivery.LOCK_HELD], `null` otherwise: resume it (for example
      * with `resumeFundFromAssetLockExternal`) instead of paying again. The
