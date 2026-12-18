@@ -1,5 +1,5 @@
 use dpp::DashPlatformProtocolInitError;
-use wasm_bindgen::JsValue;
+use wasm_bindgen::{JsError, JsValue};
 
 use dpp::errors::ProtocolError;
 
@@ -31,6 +31,18 @@ pub fn from_dpp_err(pe: ProtocolError) -> JsValue {
             DataContractNotPresentNotConsensusErrorWasm::new(err.data_contract_id()).into()
         }
         ProtocolError::ValueError(value_error) => PlatformValueErrorWasm::from(value_error).into(),
+        // A signer handed a private key that is not the identity key's: dpp refuses it before
+        // signing. An Error, so the caller gets a message and a stack, not a bare string.
+        ProtocolError::InvalidSignaturePublicKeyError(_) => JsError::new(
+            "Invalid signature public key: the private key is not the private key of the \
+             identity key it is to sign for",
+        )
+        .into(),
+        // A contract a network would not register as it is held: an Error, so the caller
+        // reads the way out (`rebuildAt`) from its message
+        not_whole @ ProtocolError::DataContractNotWholeError(_) => {
+            JsError::new(&not_whole.to_string()).into()
+        }
         _ => JsValue::from_str(&format!("Error conversion not implemented: {pe:#}",)),
     }
 }

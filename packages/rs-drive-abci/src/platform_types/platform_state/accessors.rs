@@ -58,6 +58,17 @@ pub trait PlatformStateV0Methods {
     fn current_platform_version(&self) -> Result<&'static PlatformVersion, Error> {
         PlatformVersion::get(self.current_protocol_version_in_consensus()).map_err(Error::from)
     }
+    /// Whether the activation height has passed for a block built on this committed state.
+    /// Use the state before executing the proposal, so the upgrade block itself stays legacy.
+    /// InitChain installs the initial version before the first block. Callers also check
+    /// the effective block witness limit, which can subsequently disable witnesses.
+    fn split_form_active_at_height(&self, height: u64) -> Result<bool, Error> {
+        Ok(height > self.last_committed_block_height()
+            && self
+                .current_platform_version()?
+                .consensus
+                .segregated_witness_active)
+    }
     /// Returns the upcoming protocol version for the next epoch.
     fn next_epoch_protocol_version(&self) -> ProtocolVersion;
 
@@ -105,10 +116,13 @@ pub trait PlatformStateV0Methods {
     /// Returns quorums used to validate instant locks.
     fn instant_lock_validating_quorums(&self) -> &SignatureVerificationQuorumSet;
 
-    /// Returns the full list of masternodes.
+    /// Returns the full list of masternodes. A payout address and an operator payout address
+    /// in it carry the 20 bytes of the payout and do not name where Core pays (see
+    /// `platform_types::masternode::payout_address`).
     fn full_masternode_list(&self) -> &BTreeMap<ProTxHash, MasternodeListItem>;
 
-    /// Returns the list of high performance masternodes.
+    /// Returns the list of high performance masternodes, whose payout addresses are as in the
+    /// full list.
     fn hpmn_masternode_list(&self) -> &BTreeMap<ProTxHash, MasternodeListItem>;
 
     /// Returns information about the platform initialization state, if it exists.
@@ -841,6 +855,7 @@ impl PlatformStateV0Methods for PlatformState {
 mod tests {
     use super::*;
     use crate::config::PlatformConfig;
+    use crate::platform_types::masternode::payout_address::stored_payout_address;
     use dpp::dashcore::hashes::Hash;
     use dpp::dashcore::Network;
 
@@ -976,7 +991,7 @@ mod tests {
                 revocation_reason: 0,
                 owner_address: Some([0u8; 20]),
                 voting_address: [0u8; 20],
-                payout_address: Some([0u8; 20]),
+                payout_address: Some(stored_payout_address([0u8; 20])),
                 payouts: None,
                 pub_key_operator: vec![0u8; 48],
                 operator_payout_address: None,

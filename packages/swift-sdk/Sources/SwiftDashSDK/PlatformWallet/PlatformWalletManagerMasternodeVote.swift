@@ -75,7 +75,7 @@ extension PlatformWalletManager {
             // across the synchronous FFI call, whose callback fires during it.
             let resolver = MnemonicResolver()
             var outIndex: UInt32 = 0
-            let invalid = PlatformWalletError.invalidParameter
+            let invalid: (String) -> PlatformWalletError = { .invalidParameter($0) }
             let ffiResult = try withExtendedLifetime(resolver) { () throws -> PlatformWalletFFIResult in
                 try withDecisionProposalCString(dataContractId, field: "dataContractId", invalid: invalid) { contractPtr in
                     try withDecisionProposalCString(documentTypeName, field: "documentTypeName", invalid: invalid) { typePtr in

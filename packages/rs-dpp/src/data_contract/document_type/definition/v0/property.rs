@@ -138,7 +138,8 @@ names! {
     pub enum ValueType {
         /// Text.
         "string" => String,
-        /// A whole number.
+        /// A whole number, with no type it is stored as: written only where nothing is
+        /// stored, inside a `contains`. A property names its integer type (`u8` to `i64`).
         "integer" => Integer,
         /// A number.
         "number" => Number,
@@ -150,7 +151,118 @@ names! {
         "object" => Object,
         /// Nothing.
         "null" => Null,
+        /// A whole number stored in one byte, from 0 to 255.
+        "u8" => U8,
+        /// A whole number stored in two bytes, from 0 to 65,535.
+        "u16" => U16,
+        /// A whole number stored in four bytes, from 0 to 4,294,967,295.
+        "u32" => U32,
+        /// A whole number stored in eight bytes, from 0 to 18,446,744,073,709,551,615.
+        "u64" => U64,
+        /// A whole number stored in one byte, from -128 to 127.
+        "i8" => I8,
+        /// A whole number stored in two bytes, from -32,768 to 32,767.
+        "i16" => I16,
+        /// A whole number stored in four bytes, from -2,147,483,648 to 2,147,483,647.
+        "i32" => I32,
+        /// A whole number stored in eight bytes, from -9,223,372,036,854,775,808 to
+        /// 9,223,372,036,854,775,807.
+        "i64" => I64,
     }
+}
+
+impl ValueType {
+    /// The integer types a property names, narrowest first, the unsigned before the signed.
+    pub const INTEGER_TYPES: [ValueType; 8] = [
+        ValueType::U8,
+        ValueType::U16,
+        ValueType::U32,
+        ValueType::U64,
+        ValueType::I8,
+        ValueType::I16,
+        ValueType::I32,
+        ValueType::I64,
+    ];
+
+    /// The least and the most a value of the integer type the kind names may be. `None` for a
+    /// kind that names none: `integer` among them, which says a whole number and no type it
+    /// is stored as, and so is written only where nothing is stored, inside a `contains`.
+    pub fn integer_range(self) -> Option<(i128, i128)> {
+        let range = |least: i128, most: i128| Some((least, most));
+        match self {
+            ValueType::U8 => range(u8::MIN.into(), u8::MAX.into()),
+            ValueType::U16 => range(u16::MIN.into(), u16::MAX.into()),
+            ValueType::U32 => range(u32::MIN.into(), u32::MAX.into()),
+            ValueType::U64 => range(u64::MIN.into(), u64::MAX.into()),
+            ValueType::I8 => range(i8::MIN.into(), i8::MAX.into()),
+            ValueType::I16 => range(i16::MIN.into(), i16::MAX.into()),
+            ValueType::I32 => range(i32::MIN.into(), i32::MAX.into()),
+            ValueType::I64 => range(i64::MIN.into(), i64::MAX.into()),
+            ValueType::String
+            | ValueType::Integer
+            | ValueType::Number
+            | ValueType::Boolean
+            | ValueType::Array
+            | ValueType::Object
+            | ValueType::Null => None,
+        }
+    }
+
+    /// Whether the kind names the integer type a value is stored as.
+    pub fn names_an_integer_type(self) -> bool {
+        self.integer_range().is_some()
+    }
+
+    /// Whether a value of the kind is a whole number: `integer`, or a named integer type.
+    pub fn is_whole_number(self) -> bool {
+        self == ValueType::Integer || self.names_an_integer_type()
+    }
+
+    /// Whether `number`, as a schema writes one, is a whole number inside the integer type the
+    /// kind names: an integer, or a number written with a fraction of zero, which a schema's
+    /// bound may be. `false` for a kind that names no integer type.
+    pub(crate) fn holds_whole_number(self, number: &serde_json::Number) -> bool {
+        let Some((least, most)) = self.integer_range() else {
+            return false;
+        };
+        whole_number(number).is_some_and(|whole| (least..=most).contains(&whole))
+    }
+
+    /// The integer type, of those a property names, that `name` is: `None` for any other
+    /// text, `integer` among them.
+    pub fn integer_type_named(name: &str) -> Option<Self> {
+        Self::INTEGER_TYPES
+            .into_iter()
+            .find(|integer_type| integer_type.name() == name)
+    }
+
+    /// What a refusal says of the integer type: its name and the range it holds.
+    pub(crate) fn integer_type_description(self) -> String {
+        match self.integer_range() {
+            Some((least, most)) => format!("`{}`, from {least} to {most}", self.name()),
+            None => format!("`{}`", self.name()),
+        }
+    }
+}
+
+/// `number` as the whole number it is, where it is one within the 64-bit integers a value
+/// holds: an integer, or a number written with a fraction or an exponent (`5.0`, `1e3`)
+/// whose fraction is zero and which a float holds exactly. `None` for any other number.
+///
+/// A float holds every whole number up to two to the 53rd power exactly, and past it only
+/// some: `9223372036854775807.0` is read as two to the 63rd power, one more than was written.
+/// A bound that large is written as the integer it is, which is read exactly.
+pub(crate) fn whole_number(number: &serde_json::Number) -> Option<i128> {
+    if let Some(unsigned) = number.as_u64() {
+        return Some(i128::from(unsigned));
+    }
+    if let Some(signed) = number.as_i64() {
+        return Some(i128::from(signed));
+    }
+    // Two to the 53rd power: a float holds every whole number up to it exactly
+    const EXACT_IN_A_FLOAT: f64 = 9_007_199_254_740_992.0;
+    let float = number.as_f64()?;
+    (float.fract() == 0.0 && float.abs() <= EXACT_IN_A_FLOAT).then_some(float as i128)
 }
 
 names! {

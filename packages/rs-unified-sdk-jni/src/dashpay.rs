@@ -21,7 +21,10 @@
 
 use crate::identity::ManagedIdentityHandleGuard;
 use crate::pubkey_rows::decode_registration_pubkeys_blob;
-use crate::support::{guard, read_jcstring, take_pwffi_error, throw_sdk_exception, JCStringError};
+use crate::support::{
+    guard, paid_jstring, read_jcstring, take_pwffi_error, throw_handback_failure,
+    throw_pwffi_result, throw_sdk_exception, JCStringError,
+};
 use jni::objects::{JByteArray, JClass, JString, JValue};
 use jni::sys::{
     jboolean, jbooleanArray, jint, jlong, jlongArray, jobject, jstring, JNI_FALSE, JNI_TRUE,
@@ -29,7 +32,9 @@ use jni::sys::{
 use jni::JNIEnv;
 use platform_wallet_ffi::core_wallet_types::OutPointFFI;
 use platform_wallet_ffi::dashpay_profile::{DashPayProfileFFI, PaymentAddressUpdateFFI};
-use platform_wallet_ffi::error::{platform_wallet_ffi_result_free, PlatformWalletFFIResultCode};
+use platform_wallet_ffi::error::{
+    platform_wallet_ffi_result_free, PlatformWalletFFIResult, PlatformWalletFFIResultCode,
+};
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::identity_registration_with_signer::IdentityPubkeyFFI;
 use platform_wallet_ffi::invitation::InvitationPreviewFFI;
@@ -749,7 +754,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_createO
         unsafe {
             platform_wallet_ffi::dashpay_profile_ffi_free(&mut profile as *mut DashPayProfileFFI)
         };
-        new_jstring(env, json)
+        paid_jstring(env, &json)
     })
 }
 
@@ -1136,15 +1141,19 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_createI
             // Success with no link is a broken invariant, not an empty
             // result: the funded voucher is recorded (persistence callback)
             // and reclaimable from the Sent list, but there is nothing to
-            // share — fail loudly instead of returning "".
-            throw_sdk_exception(
-                env,
-                99,
+            // share — fail loudly instead of returning "". Only the wallet
+            // knows whether the voucher's lock is still resumable, and this
+            // binding cannot ask it: the wallet's class for a payment whose
+            // result could not be handed back (`MaybeSent`, not retryable),
+            // never a held lock (← Swift `createInvitation`).
+            let failure = PlatformWalletFFIResult::handback_failure(
+                PlatformWalletFFIResultCode::ErrorNullPointer,
                 "create succeeded but returned no link; the voucher is recorded and reclaimable",
             );
+            throw_pwffi_result(env, &failure);
             return ptr::null_mut();
         };
-        new_jstring(env, value)
+        paid_jstring(env, &value)
     })
 }
 
@@ -1225,7 +1234,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_claimIn
         let identity_id = match env.byte_array_from_slice(&out_id) {
             Ok(value) => value,
             Err(_) => {
-                throw_sdk_exception(env, 99, "identity result byte[] allocation failed");
+                // The invitation is claimed: a handback failure.
+                throw_handback_failure(
+                    env,
+                    PlatformWalletFFIResultCode::ErrorSerialization,
+                    "identity result byte[] allocation failed",
+                );
                 return ptr::null_mut();
             }
         };
@@ -1243,8 +1257,11 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_claimIn
                 value.into_raw()
             }
             Err(_) => {
-                let _ = env.exception_clear();
-                throw_sdk_exception(env, 99, "identity result object allocation failed");
+                throw_handback_failure(
+                    env,
+                    PlatformWalletFFIResultCode::ErrorSerialization,
+                    "identity result object allocation failed",
+                );
                 ptr::null_mut()
             }
         }

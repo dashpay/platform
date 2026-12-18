@@ -32,6 +32,30 @@ public enum GroupActionMode: Equatable, Sendable {
     case signExisting(position: UInt16, actionId: Data, actionIsProposer: Bool)
 }
 
+// MARK: - Token price tier
+
+/// One tier of a tiered direct-purchase price schedule
+/// (`TokenPricingSchedule::SetPrices` in rs-dpp): buying at least
+/// `minimumAmount` tokens costs `pricePerToken` credits per token, up to
+/// the next tier.
+public struct TokenPriceTier: Equatable, Sendable {
+    /// The smallest purchase, in raw token units, this tier applies to.
+    public var minimumAmount: UInt64
+    /// Credits per token from `minimumAmount` up to the next tier.
+    public var pricePerToken: UInt64
+
+    public init(minimumAmount: UInt64, pricePerToken: UInt64) {
+        self.minimumAmount = minimumAmount
+        self.pricePerToken = pricePerToken
+    }
+
+    /// The rows `platform_wallet_token_set_price_tiers` reads, in the
+    /// order given. Nothing is sorted, merged or dropped here.
+    static func ffiRows(_ tiers: [TokenPriceTier]) -> [TokenPriceTierFFI] {
+        tiers.map { TokenPriceTierFFI(amount: $0.minimumAmount, price: $0.pricePerToken) }
+    }
+}
+
 // MARK: - Token configuration change
 /// A token configuration item whose value is who may do something: the 26
 /// `TokenConfigurationChangeItem` variants that carry an
@@ -197,7 +221,7 @@ public enum TokenConfigChange: Sendable, Equatable {
     /// MarketplaceTradeMode(TokenTradeMode): the token's configuration for
     /// trading through Platform. Changing it places no order. Platform
     /// decides whether the token may become tradeable (it must be
-    /// transferable, and the network at protocol version 16 or later) and
+    /// transferable, and the network at protocol version 17 or later) and
     /// refuses the update otherwise; setting `notTradeable` has neither
     /// condition.
     case marketplaceTradeMode(TokenTradeMode)
@@ -303,10 +327,11 @@ extension ManagedPlatformWallet {
     /// `contractId` from `identityId` to `recipient`.
     ///
     /// The data contract is fetched server-side and the signing key
-    /// is selected on the Rust side (first AUTHENTICATION /
-    /// MASTER-or-HIGH / ECDSA_SECP256K1). The `signingKeyId` argument
-    /// is reserved for a future "explicit key id" mode and is ignored
-    /// by the current FFI.
+    /// is selected on the Rust side: a CRITICAL AUTHENTICATION key of
+    /// the wallet's key types, smallest signature first; a CRITICAL
+    /// TRANSFER key when no AUTHENTICATION key qualifies. The
+    /// `signingKeyId` argument is reserved for a future "explicit key
+    /// id" mode and is ignored by the current FFI.
     ///
     /// Lifetime contract: same as `createDataContract` — the
     /// `signer` instance MUST stay alive for the entire `await`.
@@ -367,10 +392,11 @@ extension ManagedPlatformWallet {
     /// group-action semantics.
     ///
     /// The data contract is fetched server-side and the signing key
-    /// is selected on the Rust side (first AUTHENTICATION /
-    /// MASTER-or-HIGH / ECDSA_SECP256K1). The `signingKeyId` argument
-    /// is reserved for a future "explicit key id" mode and is ignored
-    /// by the current FFI.
+    /// is selected on the Rust side: a CRITICAL AUTHENTICATION key of
+    /// the wallet's key types, smallest signature first (a TRANSFER key
+    /// signs only a lone transfer or claim). The `signingKeyId`
+    /// argument is reserved for a future "explicit key id" mode and is
+    /// ignored by the current FFI.
     ///
     /// - Returns: The proof-verified post-burn balance the broadcast
     ///   already carried, keyed by raw 32-byte identity id — for a
@@ -432,7 +458,7 @@ extension ManagedPlatformWallet {
     /// `groupAction` selects single-signer vs group-action semantics.
     ///
     /// Same signing-key resolution and lifetime contract as
-    /// `tokenTransfer` / `tokenBurn`.
+    /// `tokenBurn`.
     ///
     /// - Returns: The proof-verified post-mint balance the broadcast
     ///   already carried, keyed by raw 32-byte identity id — for a
@@ -539,7 +565,7 @@ extension ManagedPlatformWallet {
     /// single-signer vs group-action semantics.
     ///
     /// Same signing-key resolution and lifetime contract as
-    /// `tokenTransfer` / `tokenBurn`.
+    /// `tokenBurn`.
     public func tokenFreeze(
         identityId: Identifier,
         contractId: Identifier,
@@ -690,7 +716,7 @@ extension ManagedPlatformWallet {
     /// it targets the token itself — there is no per-identity target.
     ///
     /// Same signing-key resolution and lifetime contract as
-    /// `tokenTransfer` / `tokenBurn`.
+    /// `tokenBurn`.
     public func tokenPause(
         identityId: Identifier,
         contractId: Identifier,
@@ -737,7 +763,7 @@ extension ManagedPlatformWallet {
     /// it targets the token itself — there is no per-identity target.
     ///
     /// Same signing-key resolution and lifetime contract as
-    /// `tokenTransfer` / `tokenBurn`.
+    /// `tokenBurn`.
     public func tokenResume(
         identityId: Identifier,
         contractId: Identifier,
@@ -784,12 +810,11 @@ extension ManagedPlatformWallet {
     /// the schedule on the Rust side, disabling direct purchase.
     /// `groupAction` selects single-signer vs group-action semantics.
     ///
-    /// Only the flat-price form is exposed at this layer; tiered
-    /// (`SetPrices`) schedules are intentionally unsupported until a
-    /// future wave surfaces them.
+    /// This is the flat-price form. For a tiered (`SetPrices`) schedule
+    /// call `tokenSetPriceTiers`.
     ///
     /// Same signing-key resolution and lifetime contract as
-    /// `tokenTransfer` / `tokenBurn`.
+    /// `tokenBurn`.
     public func tokenSetPrice(
         identityId: Identifier,
         contractId: Identifier,
@@ -833,6 +858,80 @@ extension ManagedPlatformWallet {
         }.value
     }
 
+    /// Set a tiered direct-purchase price schedule for the token at
+    /// `tokenPosition` on `contractId`: each tier gives the price per
+    /// token from its `minimumAmount` up, and the smallest
+    /// `minimumAmount` is the minimum purchase. `groupAction` selects
+    /// single-signer vs group-action semantics.
+    ///
+    /// The tiers are sent as given. Platform validates the schedule (it
+    /// refuses an empty one) and its refusal is thrown with the
+    /// consensus code. The one refusal made before the broadcast is for
+    /// two tiers with the same `minimumAmount`, which a schedule cannot
+    /// hold. To clear the schedule or set one flat price call
+    /// `tokenSetPrice`.
+    ///
+    /// - Throws: `PlatformWalletError.invalidParameter`, before anything
+    ///   is signed or sent, for an identity, contract or group action id
+    ///   that is not 32 bytes and for a `publicNote` containing a NUL.
+    ///
+    /// Same signing-key resolution and lifetime contract as
+    /// `tokenBurn`.
+    public func tokenSetPriceTiers(
+        identityId: Identifier,
+        contractId: Identifier,
+        tokenPosition: UInt16,
+        tiers: [TokenPriceTier],
+        publicNote: String?,
+        groupAction: GroupActionMode = .none,
+        signer: KeychainSigner
+    ) async throws {
+        try ManagedPlatformWallet.requireTokenSetPriceTiersArguments(
+            identityId: identityId,
+            contractId: contractId,
+            publicNote: publicNote,
+            groupAction: groupAction
+        )
+        let handle = self.handle
+        let signerHandle = signer.handle
+        let identityBytes = identityId.toFFIByteArray()
+        let contractBytes = contractId.toFFIByteArray()
+        let groupTuple = groupAction.toFFITuple()
+        let rows = TokenPriceTier.ffiRows(tiers)
+
+        try await Task.detached(priority: .userInitiated) { [self] in
+            // Pin the wallet and `signer` for the whole FFI call (see
+            // `claimContractFees`).
+            let result = withExtendedLifetime((self, signer)) {
+                identityBytes.withUnsafeBufferPointer { idBp in
+                    contractBytes.withUnsafeBufferPointer { contractBp in
+                        rows.withUnsafeBufferPointer { rowsBp in
+                            ManagedPlatformWallet.tokenWithOptionalCString(publicNote) { notePtr in
+                                ManagedPlatformWallet.tokenWithOptionalActionId(groupTuple.actionId) { actionIdPtr in
+                                    platform_wallet_token_set_price_tiers(
+                                        handle,
+                                        idBp.baseAddress!,
+                                        contractBp.baseAddress!,
+                                        tokenPosition,
+                                        rowsBp.baseAddress,
+                                        UInt(rowsBp.count),
+                                        notePtr,
+                                        groupTuple.kind,
+                                        groupTuple.position,
+                                        actionIdPtr,
+                                        groupTuple.actionIsProposer,
+                                        signerHandle
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            try result.check()
+        }.value
+    }
+
     /// Purchase `amount` of the token at `tokenPosition` on
     /// `contractId`, debiting `expectedTotalCost` credits from
     /// `identityId`. Direct Purchase is not group-gated, so there is
@@ -844,7 +943,7 @@ extension ManagedPlatformWallet {
     /// price-change races between fetch and submit.
     ///
     /// Same signing-key resolution and lifetime contract as
-    /// `tokenTransfer` / `tokenBurn`. The underlying builder takes no
+    /// `tokenBurn`. The underlying builder takes no
     /// `public_note`, so none is surfaced here.
     public func tokenPurchase(
         identityId: Identifier,
@@ -889,12 +988,12 @@ extension ManagedPlatformWallet {
     /// governs the specific change being made.
     ///
     /// Same signing-key resolution and lifetime contract as
-    /// `tokenTransfer` / `tokenBurn`.
+    /// `tokenBurn`.
     ///
     /// - Throws: a refusal by Platform as
     ///   `PlatformWalletError.consensusRejection`, with its consensus code
     ///   (for making a token tradeable: 10603 on a network below protocol
-    ///   version 16, 10281 for a token that is not transferable); an update
+    ///   version 17, 10281 for a token that is not transferable); an update
     ///   that was broadcast and whose outcome is unknown as
     ///   `PlatformWalletError.transactionBroadcastUnconfirmed`.
     public func tokenUpdateConfig(
@@ -906,13 +1005,77 @@ extension ManagedPlatformWallet {
         groupAction: GroupActionMode = .none,
         signer: KeychainSigner
     ) async throws -> TokenConfigUpdateOutcome {
+        try await tokenUpdateConfig(
+            identityId: identityId,
+            contractId: contractId,
+            tokenPosition: tokenPosition,
+            changeItemTag: change.ffiTag,
+            changeItemPayloadJSON: change.payloadJSON(),
+            publicNote: publicNote,
+            groupAction: groupAction,
+            signer: signer
+        )
+    }
+
+    /// Co-sign a configuration change another group member proposed:
+    /// `tokenUpdateConfig` with the change sent back as Rust returned it in
+    /// `TokenGroupActionParams.configUpdate`. Platform refuses a
+    /// co-signature whose change differs from the proposed one.
+    ///
+    /// This form only signs the existing proposal `actionId` of the group
+    /// at `groupPosition`, as a member who did not propose it; it cannot
+    /// open a new proposal. The proposer signed when proposing, and Platform
+    /// reads a signature flagged as the proposer's as a new proposal. The
+    /// outcome is `.pending` while the proposal still waits for signatures,
+    /// and applied once this signature closes it.
+    public func tokenUpdateConfig(
+        identityId: Identifier,
+        contractId: Identifier,
+        tokenPosition: UInt16,
+        proposedChange: TokenProposedConfigChange,
+        publicNote: String?,
+        groupPosition: UInt16,
+        actionId: Data,
+        signer: KeychainSigner
+    ) async throws -> TokenConfigUpdateOutcome {
+        guard actionId.count == 32 else {
+            throw PlatformWalletError.invalidParameter("actionId must be 32 bytes")
+        }
+        // The payload crosses to Rust as a C string, which ends at the
+        // first NUL: refuse one so Rust reads the whole text or none.
+        try KeyDerivation.requireNoNUL(proposedChange.payloadJSON, "proposedChange.payloadJSON")
+        return try await tokenUpdateConfig(
+            identityId: identityId,
+            contractId: contractId,
+            tokenPosition: tokenPosition,
+            changeItemTag: proposedChange.ffiTag,
+            changeItemPayloadJSON: proposedChange.payloadJSON,
+            publicNote: publicNote,
+            groupAction: .signExisting(
+                position: groupPosition,
+                actionId: actionId,
+                actionIsProposer: false
+            ),
+            signer: signer
+        )
+    }
+
+    /// The call both `tokenUpdateConfig` forms make.
+    private func tokenUpdateConfig(
+        identityId: Identifier,
+        contractId: Identifier,
+        tokenPosition: UInt16,
+        changeItemTag tag: UInt8,
+        changeItemPayloadJSON payload: String,
+        publicNote: String?,
+        groupAction: GroupActionMode,
+        signer: KeychainSigner
+    ) async throws -> TokenConfigUpdateOutcome {
         let handle = self.handle
         let signerHandle = signer.handle
         let identityBytes = identityId.toFFIByteArray()
         let contractBytes = contractId.toFFIByteArray()
         let groupTuple = groupAction.toFFITuple()
-        let tag = change.ffiTag
-        let payload = change.payloadJSON()
 
         return try await Task.detached(priority: .userInitiated) { [self] in
             var jsonPtr: UnsafeMutablePointer<CChar>? = nil
@@ -951,14 +1114,43 @@ extension ManagedPlatformWallet {
             try result.check()
             guard let jsonPtr else {
                 throw PlatformWalletError.walletOperation(
-                    "token_update_config_and_refresh returned no JSON"
+                    "token_update_config_and_refresh returned no JSON",
+                    payment: .handbackFailure
                 )
             }
-            return try TokenConfigUpdateOutcome.decode(fromJSON: String(cString: jsonPtr))
+            let json = String(cString: jsonPtr)
+            return try PlatformWalletError.readingPaidOutput {
+                try TokenConfigUpdateOutcome.decode(fromJSON: json)
+            }
         }.value
     }
 
     // MARK: Helpers
+
+    /// Throws for arguments `tokenSetPriceTiers` could not hand to the C
+    /// function as given: an id that is not 32 bytes (lowering it would
+    /// trap) or a note with a NUL in it (the C string would end there and
+    /// Platform would get the prefix). This checks the shape of the call,
+    /// not the schedule.
+    static func requireTokenSetPriceTiersArguments(
+        identityId: Identifier,
+        contractId: Identifier,
+        publicNote: String?,
+        groupAction: GroupActionMode
+    ) throws {
+        guard identityId.count == 32 else {
+            throw PlatformWalletError.invalidParameter("identityId must be 32 bytes")
+        }
+        guard contractId.count == 32 else {
+            throw PlatformWalletError.invalidParameter("contractId must be 32 bytes")
+        }
+        if case .signExisting(_, let actionId, _) = groupAction, actionId.count != 32 {
+            throw PlatformWalletError.invalidParameter("actionId must be 32 bytes")
+        }
+        if let publicNote {
+            try KeyDerivation.requireNoNUL(publicNote, "publicNote")
+        }
+    }
 
     /// Run `body` with a NUL-terminated C string for `value`, or NULL
     /// when `value` is nil. Mirrors `createDataContract`'s
@@ -1021,30 +1213,48 @@ extension ManagedPlatformWallet {
         var outJSON: UnsafeMutablePointer<CChar>? = nil
         try body(&outJSON).check()
 
+        // Every caller (transfer, burn, mint) is a paid write Rust reported
+        // as done: an output that is missing or does not decode carries
+        // Rust's handback class, never passes for a (partial) result. `{}`
+        // is a genuine empty result.
         guard let cStr = outJSON else {
-            // Success with a null payload shouldn't happen (the FFI
-            // always writes at least `{}` on success), but treat it as
-            // "no balances" rather than trapping.
-            return [:]
+            throw PlatformWalletError.deserialization(
+                "token balances missing after a successful call",
+                payment: .handbackFailure
+            )
         }
         defer { platform_wallet_string_free(cStr) }
 
-        let jsonString = String(cString: cStr)
+        return try decodeTokenBalances(String(cString: cStr))
+    }
+
+    /// The balances a paid token write returned, keyed by 32-byte token
+    /// identifier. Anything that does not decode, a row included, throws
+    /// with Rust's handback class: the write already happened. `{}` is a
+    /// genuine empty result.
+    static func decodeTokenBalances(_ jsonString: String) throws -> [Data: UInt64] {
         guard let data = jsonString.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw PlatformWalletError.deserialization(
-                "failed to parse token balances JSON: \(jsonString)"
+                "failed to parse token balances JSON: \(jsonString)",
+                payment: .handbackFailure
             )
         }
 
         var balances: [Data: UInt64] = [:]
         for (base58Id, value) in object {
-            guard let idData = Data.identifier(fromBase58: base58Id) else { continue }
-            // Balances are decimal strings (u64-safe); ignore anything
-            // that doesn't parse rather than coercing it to 0.
-            if let str = value as? String, let amount = UInt64(str) {
-                balances[idData] = amount
+            // Balances are decimal strings (u64-safe), keyed by a 32-byte
+            // identifier: base58 decodes any width, so the size is checked.
+            guard let idData = Data.identifier(fromBase58: base58Id),
+                  idData.count == 32,
+                  let str = value as? String,
+                  let amount = UInt64(str) else {
+                throw PlatformWalletError.deserialization(
+                    "unreadable token balance row \(base58Id) in: \(jsonString)",
+                    payment: .handbackFailure
+                )
             }
+            balances[idData] = amount
         }
         return balances
     }

@@ -98,11 +98,17 @@ Platform uses data contracts to define application data schemas:
 - Keep PRs focused, link issues, include tests, and fill the PR template (`.github/PULL_REQUEST_TEMPLATE.md`).
 - Branching: bugfixes and new features to the current `vX-dev` branch.
 
-## Specs are working artifacts — never commit them
-A design doc / spec / plan written to drive a change (the problem, chosen approach, alternatives rejected, failure modes, test plan) exists to guide the work, not to ship. It goes stale the moment the code lands.
-- Keep it in the working tree but **never stage or commit it**. Enforce this by discipline, not git plumbing: stage with explicit paths (`git add <file> …`), never a blind `git add -A`/`git add .`. Do NOT edit `.git/info/exclude`, add a `.gitignore` entry, or use any other git trick to hide it — just don't add it.
-- Delete it once the task ships. If a branch already committed one, `git rm --cached <path>` before merge; the file stays on disk for the life of the task.
-- Only commit documentation the project keeps long-term: user/developer guides, architecture references, runbooks, API docs. A fact worth keeping after merge goes in a code comment, a test name, the commit message, or the PR description — not a design doc.
+## Specs are working artifacts — never commit them here
+A design doc / spec / plan written to drive a change (the problem, chosen approach, alternatives rejected, failure modes, test plan) exists to guide the work, not to ship in this repository. It goes stale the moment the code lands.
+- Keep it in the working tree but **never stage or commit it to this repository**. Enforce this by discipline, not git plumbing: stage with explicit paths (`git add <file> …`), never a blind `git add -A`/`git add .`. Do NOT edit `.git/info/exclude`, add a `.gitignore` entry, or use any other git trick to hide it — just don't add it.
+- When the task ships, a spec with lasting value (why it is built this way, alternatives rejected, failure modes, review findings) goes to the private repository [`dashpay/design-specs`](https://github.com/dashpay/design-specs), under `platform/<topic>/` (for example `platform/document-permissions/`), with a row in that repository's README topic table. It is private because specs hold cost analysis, attack paths and review logs. Ask a maintainer for access if you cannot push there. Then delete the spec from the working tree. A spec with no lasting value is just deleted.
+- If a branch already committed one, `git rm --cached <path>` before merge; the file stays on disk for the life of the task.
+- Only commit documentation the project keeps long-term: user/developer guides, architecture references, runbooks, API docs. A fact worth keeping after merge goes in a code comment, a test name, the commit message, the PR description, or a GitHub issue for public-safe decisions and deferred work — not a design doc.
+
+## AI Skills
+Project skills live in `.claude/skills/` (`.agents/skills`, where Codex looks, and `.codex/skills` link to the same folder). [book/src/contributing/ai-skills.md](book/src/contributing/ai-skills.md) lists them, with what each does and when to use it.
+- When you add, rename or remove a skill, update that page's table in the same change; a test in `.github/scripts/tests` checks that the two agree.
+- A pull request that has gone through about four review rounds or more usually has a design problem, not a reviewer problem. Run the `review-rounds` skill on it before pushing another round of fixes. To judge someone else's pull request, run the skill from a clean checkout of a long-lived branch (`master` or a `vX-dev` branch), not of the pull request: it reads the pull request by number, and a pull request must not supply the instructions it is judged by.
 
 ## Agent-Specific Instructions
 
@@ -160,4 +166,5 @@ xcodebuild -project SwiftExampleApp/SwiftExampleApp.xcodeproj \
 
 ## Security & Configuration Tips
 - Do not commit secrets; prefer local env setup via `scripts/configure_dotenv.sh`.
+- Run gitleaks on the staged changes before every commit: the `gitleaks` hook from `.pre-commit-config.yaml` (`pre-commit install`), or `gitleaks git --pre-commit --staged`. Never bypass it (`--no-verify`, `SKIP=gitleaks` or similar). A false positive on a public test fixture gets an exact-match allowlist entry in `.gitleaks.toml`, not a bypass.
 - When resetting local data, use `yarn reset` or `yarn run dashmate group reset --hard` cautiously.

@@ -6,6 +6,7 @@
 //!
 //! Kotlin counterpart: `org.dashfoundation.dashsdk.ffi.QueriesNative`.
 
+use crate::destinations::{decode_rows, parse_address_rows};
 use crate::results::{
     throw_sdk_error, unwrap_address_info, unwrap_address_info_map, unwrap_handle,
     unwrap_identity_balance_map, unwrap_string,
@@ -18,7 +19,7 @@ use rs_sdk_ffi::{
     dash_sdk_add_known_contracts, dash_sdk_address_fetch_info, dash_sdk_addresses_fetch_infos,
     dash_sdk_calculate_token_id, dash_sdk_contested_resource_get_identity_votes,
     dash_sdk_contested_resource_get_resources, dash_sdk_contested_resource_get_vote_state,
-    dash_sdk_contested_resource_get_voters_for_identity,
+    dash_sdk_contested_resource_get_voters_for_identity, dash_sdk_contract_group_get_info,
     dash_sdk_data_contract_check_property_constraints, dash_sdk_data_contract_destroy,
     dash_sdk_data_contract_fetch, dash_sdk_data_contract_fetch_json,
     dash_sdk_data_contract_fetch_result_free, dash_sdk_data_contract_fetch_with_serialization,
@@ -38,9 +39,9 @@ use rs_sdk_ffi::{
     dash_sdk_identity_fetch_keys_remaining_budgets, dash_sdk_identity_fetch_nonce,
     dash_sdk_identity_fetch_public_keys, dash_sdk_identity_fetch_token_balances,
     dash_sdk_protocol_version_get_upgrade_state, dash_sdk_protocol_version_get_upgrade_vote_status,
-    dash_sdk_refresh_protocol_version, dash_sdk_system_get_current_quorums_info,
-    dash_sdk_system_get_epochs_info, dash_sdk_system_get_path_elements,
-    dash_sdk_system_get_prefunded_specialized_balance,
+    dash_sdk_refresh_protocol_version, dash_sdk_system_get_current_epoch,
+    dash_sdk_system_get_current_quorums_info, dash_sdk_system_get_epochs_info,
+    dash_sdk_system_get_path_elements, dash_sdk_system_get_prefunded_specialized_balance,
     dash_sdk_system_get_total_credits_in_platform, dash_sdk_token_get_contract_info,
     dash_sdk_token_get_direct_purchase_prices,
     dash_sdk_token_get_perpetual_distribution_last_claim,
@@ -394,8 +395,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_dataCon
     })
 }
 
-/// Search documents of a type; returns a JSON array of documents.
-/// `whereJson`/`orderByJson` may be null.
+/// Search documents of a type; returns the JSON object
+/// `{"documents":[…],"total_count":n}`.
+/// `whereJson`/`orderByJson`/`startAfter` may be null. `startAfter` is the
+/// base58 id of the last document of the previous page.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_documentSearch(
     mut env: JNIEnv,
@@ -407,6 +410,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_documen
     order_by_json: JString,
     limit: jint,
     start_at: jint,
+    start_after: JString,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         let doc_type = require_cstr!(env, document_type, "documentType");
@@ -416,6 +420,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_documen
         let Ok(order_c) = opt_c_string(env, &order_by_json, "orderByJson") else {
             return ptr::null_mut();
         };
+        let Ok(start_after_c) = opt_c_string(env, &start_after, "startAfter") else {
+            return ptr::null_mut();
+        };
         let params = DashSDKDocumentSearchParams {
             data_contract_handle: contract_handle as *const DataContractHandle,
             document_type: doc_type.as_ptr(),
@@ -423,6 +430,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_documen
             order_by_json: c_ptr(&order_c),
             limit: limit.max(0) as u32,
             start_at: start_at.max(0) as u32,
+            start_after: c_ptr(&start_after_c),
         };
         let result = unsafe { dash_sdk_document_search(sdk as *const SDKHandle, &params) };
         unsafe { unwrap_string(env, result) }
@@ -846,8 +854,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_identit
 
 // ── Addresses ────────────────────────────────────────────────────────────
 
-/// Fetch a single Platform address's balance + nonce. `address` is the raw
-/// 21-byte address (type byte + 20-byte hash). Returns a JSON object
+/// Fetch a single Platform address's balance + nonce. `address` is the
+/// address in storage form (type byte then the hash: 21 bytes for P2PKH or
+/// P2SH, 33 for P2PQKH or P2PQSH), passed whole; Rust decodes it and refuses
+/// a malformed one. Returns a JSON object
 /// `{"addressHex":..,"nonce":..,"balance":..,"found":..}`, or null after
 /// throwing.
 #[no_mangle]
@@ -876,53 +886,41 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_address
     })
 }
 
-/// Fetch balance + nonce for many Platform addresses. `addresses` is a flat
-/// `byte[]` of `count * addressLen` bytes (each address of identical
-/// `addressLen`, typically 21). Returns a JSON array of per-address objects,
-/// or null after throwing.
+/// Fetch balance + nonce for many Platform addresses. Returns a JSON array of
+/// per-address objects in input order, or null after throwing: code 1 for a
+/// null or malformed `addresses` BLOB, the rs-sdk-ffi code for a refused
+/// address or a failed query.
+///
+/// `addresses` layout (big-endian): `u32 rowCount` then per row
+/// `u8 addressLen, u8[addressLen] address`, each address in storage form
+/// (21 or 33 bytes, types may be mixed), as the typed destination rows frame
+/// them. The frame reads no type byte; Rust decodes each address and refuses
+/// a malformed one.
+///
+/// Renamed from `addressesFetchInfos` when its `addressLen` argument was
+/// dropped: a JNI short symbol does not encode the arguments, so the new name
+/// makes a stale native library fail with `UnsatisfiedLinkError` instead of
+/// receiving mismatched arguments.
 #[no_mangle]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_addressesFetchInfos(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_addressesFetchInfosRows(
     mut env: JNIEnv,
     _class: JClass,
     sdk: jlong,
     addresses: JByteArray,
-    address_len: jint,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let addr_len = address_len.max(0) as usize;
-        let bytes = match env.convert_byte_array(&addresses) {
-            Ok(b) => b,
-            Err(_) => {
-                let _ = env.exception_clear();
-                throw_sdk_exception(env, 1, "addresses byte[] was null/invalid");
-                return ptr::null_mut();
-            }
-        };
-        if addr_len == 0 || bytes.len() % addr_len != 0 {
-            throw_sdk_exception(
-                env,
-                1,
-                &format!(
-                    "addresses length ({}) must be a positive multiple of addressLen ({})",
-                    bytes.len(),
-                    addr_len
-                ),
-            );
+        let Some(rows) = decode_rows(env, &addresses, "addresses", parse_address_rows) else {
             return ptr::null_mut();
-        }
-        let count = bytes.len() / addr_len;
-        // Build the pointer + length arrays the FFI expects.
-        let ptrs: Vec<*const u8> = (0..count)
-            .map(|i| unsafe { bytes.as_ptr().add(i * addr_len) })
-            .collect();
-        let lengths: Vec<usize> = std::iter::repeat_n(addr_len, count).collect();
-        // SAFETY: `bytes`, `ptrs`, and `lengths` all outlive the call.
+        };
+        let ptrs: Vec<*const u8> = rows.iter().map(|row| row.as_ptr()).collect();
+        let lengths: Vec<usize> = rows.iter().map(Vec::len).collect();
+        // SAFETY: `rows`, `ptrs`, and `lengths` all outlive the call.
         let result = unsafe {
             dash_sdk_addresses_fetch_infos(
                 sdk as *const SDKHandle,
                 ptrs.as_ptr(),
                 lengths.as_ptr(),
-                count,
+                rows.len(),
             )
         };
         unsafe { unwrap_address_info_map(env, result) }
@@ -1323,8 +1321,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_systemG
     })
 }
 
-/// Epochs info as a JSON array. `startEpoch` (decimal string) may be null to
-/// start from the current epoch. Returns JSON, or null.
+/// Epochs info as a JSON array. `startEpoch` (decimal string) may be null,
+/// which starts from epoch 0 when ascending (not from the current epoch: use
+/// `systemGetCurrentEpoch`). Returns JSON, or null.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_systemGetEpochsInfo(
     mut env: JNIEnv,
@@ -1352,6 +1351,26 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_systemG
     })
 }
 
+/// The current (newest started) epoch as one JSON object with the keys
+/// `systemGetEpochsInfo` writes per epoch (`index`, `first_block_time`,
+/// `first_block_height`, `first_core_block_height`, `fee_multiplier_permille`,
+/// `protocol_version`), read with proofs through
+/// `dash_sdk_system_get_current_epoch`. Null without an exception when
+/// Platform has no epoch yet; a failed read throws.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_systemGetCurrentEpoch(
+    mut env: JNIEnv,
+    _class: JClass,
+    sdk: jlong,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let result = unsafe { dash_sdk_system_get_current_epoch(sdk as *const SDKHandle) };
+        unsafe { unwrap_string(env, result) }
+            .map(|s| s.into_raw())
+            .unwrap_or(ptr::null_mut())
+    })
+}
+
 // ── Group ────────────────────────────────────────────────────────────────
 
 /// Group info (required power + members) at a contract position, as JSON.
@@ -1372,6 +1391,27 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_groupGe
                 group_contract_position.clamp(0, u16::MAX as jint) as u16,
             )
         };
+        unsafe { unwrap_string(env, result) }
+            .map(|s| s.into_raw())
+            .unwrap_or(ptr::null_mut())
+    })
+}
+
+/// A contract group's owner, admins, name and description, proved, as JSON
+/// (`{"ownerId","adminIds":[...],"name"?,"description"?}`, ids base58). Null
+/// without an exception when the proof shows no such group; a malformed id or
+/// a failed fetch throws.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_contractGroupGetInfo(
+    mut env: JNIEnv,
+    _class: JClass,
+    sdk: jlong,
+    contract_group_id: JString,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let group = require_cstr!(env, contract_group_id, "contractGroupId");
+        let result =
+            unsafe { dash_sdk_contract_group_get_info(sdk as *const SDKHandle, group.as_ptr()) };
         unsafe { unwrap_string(env, result) }
             .map(|s| s.into_raw())
             .unwrap_or(ptr::null_mut())

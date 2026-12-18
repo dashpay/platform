@@ -36,12 +36,16 @@ use platform_value::{Value, ValueMapHelper};
 use platform_version::version::PlatformVersion;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod definitions;
+
+use definitions::Written;
+
 impl DocumentTypeRef<'_> {
     /// Every object of the type keeps its members in their order (the schema's map order, the
     /// positions for the type's own properties), and the members an update adds come after them:
     /// a document stored before reads the added members as absent. A list that loses a member is
     /// left to the schema compatibility check, which refuses every removal.
-    pub(super) fn validate_member_order_kept(
+    pub(in crate::data_contract::document_type::methods::validate_update) fn validate_member_order_kept(
         &self,
         new_document_type: DocumentTypeRef,
     ) -> SimpleConsensusValidationResult {
@@ -80,7 +84,7 @@ impl DocumentTypeRef<'_> {
     /// for a member documents stored before hold. The type's own undotted names are judged by
     /// generation 1's required-fields check; the lists of an object the update adds, by
     /// [`Self::first_unmeetable_gained_requirement`].
-    pub(super) fn validate_required_lists_kept(
+    pub(in crate::data_contract::document_type::methods::validate_update) fn validate_required_lists_kept(
         &self,
         new_document_type: DocumentTypeRef,
         platform_version: &PlatformVersion,
@@ -182,7 +186,7 @@ impl DocumentTypeRef<'_> {
     /// have to add the member, which changes the property it may not change. So it is in a type
     /// whose moderators change fields (`moderatorAbilities.changeFields`): a moderator's change
     /// checks the whole document again, and can not add the member to one stored before.
-    pub(super) fn validate_member_requiredness_kept(
+    pub(in crate::data_contract::document_type::methods::validate_update) fn validate_member_requiredness_kept(
         &self,
         new_document_type: DocumentTypeRef,
         new_contract_version: u32,
@@ -261,9 +265,26 @@ struct AddedMembers<'a> {
     /// Whether the type's moderators change fields of its documents
     /// (`moderatorAbilities.changeFields`).
     moderators_change_fields: bool,
-    /// The new type's schema, as written.
-    new_schema: &'a Value,
+    /// The new type as written, where the objects holding an added member are read.
+    holders: Holders<'a>,
     new_contract_version: u32,
+}
+
+/// The new type as written: its schema, or the definition it was built from.
+enum Holders<'a> {
+    Schema(&'a Value),
+    Definition(Written<'a>),
+}
+
+impl Holders<'_> {
+    /// Why an object holding the member at `path` keeps it from being added as required
+    /// ([`holding_object_refusal`], and the same read of a definition).
+    fn refusal(&self, path: &str) -> Option<String> {
+        match self {
+            Holders::Schema(schema) => holding_object_refusal(schema, path),
+            Holders::Definition(written) => definitions::holding_object_refusal(*written, path),
+        }
+    }
 }
 
 impl<'a> AddedMembers<'a> {
@@ -279,7 +300,7 @@ impl<'a> AddedMembers<'a> {
                 .map(String::as_str)
                 .collect(),
             moderators_change_fields: !new_document_type.moderator_changeable_fields().is_empty(),
-            new_schema: new_document_type.schema(),
+            holders: Holders::Schema(new_document_type.schema()),
             new_contract_version,
         }
     }
@@ -381,7 +402,7 @@ fn added_member_error(
         }
         // A document stored before must add the member on replace, so everything holding it
         // must let it do so
-        if let Some(refusal) = holding_object_refusal(added.new_schema, path) {
+        if let Some(refusal) = added.holders.refusal(path) {
             return Some(format!(
                 "new required field '{path}' can not be added: {refusal}; add it as optional"
             ));

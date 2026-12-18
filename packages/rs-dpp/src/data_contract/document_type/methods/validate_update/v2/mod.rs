@@ -54,51 +54,10 @@ impl DocumentTypeRef<'_> {
         new_contract_version: u32,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
-        if new_document_type.documents_can_be_erased() != self.documents_can_be_erased() {
-            return Ok(SimpleConsensusValidationResult::new_with_error(
-                DocumentTypeUpdateError::new(
-                    self.data_contract_id(),
-                    self.name(),
-                    format!(
-                        "document type can not change whether its documents can be erased: changing from {} to {}",
-                        self.documents_can_be_erased(),
-                        new_document_type.documents_can_be_erased()
-                    ),
-                )
-                .into(),
-            ));
-        }
+        let result = self.validate_erasure_and_sum_width_kept(new_document_type);
 
-        if new_document_type.uses_big_sums() != self.uses_big_sums() {
-            let width = |big_sums: bool| if big_sums { "128" } else { "64" };
-            return Ok(SimpleConsensusValidationResult::new_with_error(
-                DocumentTypeUpdateError::new(
-                    self.data_contract_id(),
-                    self.name(),
-                    format!(
-                        "document type can not change the width it keeps its sums in: the bounds \
-                         of its summed property would take it from {}-bit to {}-bit sums",
-                        width(self.uses_big_sums()),
-                        width(new_document_type.uses_big_sums()),
-                    ),
-                )
-                .into(),
-            ));
-        }
-
-        if self.documents_can_be_erased()
-            && self.documents_can_be_deleted()
-            && !new_document_type.documents_can_be_deleted()
-        {
-            return Ok(SimpleConsensusValidationResult::new_with_error(
-                DocumentTypeUpdateError::new(
-                    self.data_contract_id(),
-                    self.name(),
-                    "document type whose documents can be erased can not stop allowing deletion"
-                        .to_string(),
-                )
-                .into(),
-            ));
+        if !result.is_valid() {
+            return Ok(result);
         }
 
         let result = self.validate_member_order_kept(new_document_type);
@@ -121,6 +80,63 @@ impl DocumentTypeRef<'_> {
         }
 
         self.validate_update_v1(new_document_type, new_contract_version, platform_version)
+    }
+
+    /// The lifecycle rules and the sum width rule of the module documentation, in that
+    /// order: the first three checks of [`Self::validate_update_v2`], which read the parsed
+    /// types only.
+    pub(super) fn validate_erasure_and_sum_width_kept(
+        &self,
+        new_document_type: DocumentTypeRef,
+    ) -> SimpleConsensusValidationResult {
+        if new_document_type.documents_can_be_erased() != self.documents_can_be_erased() {
+            return SimpleConsensusValidationResult::new_with_error(
+                DocumentTypeUpdateError::new(
+                    self.data_contract_id(),
+                    self.name(),
+                    format!(
+                        "document type can not change whether its documents can be erased: changing from {} to {}",
+                        self.documents_can_be_erased(),
+                        new_document_type.documents_can_be_erased()
+                    ),
+                )
+                .into(),
+            );
+        }
+
+        if new_document_type.uses_big_sums() != self.uses_big_sums() {
+            let width = |big_sums: bool| if big_sums { "128" } else { "64" };
+            return SimpleConsensusValidationResult::new_with_error(
+                DocumentTypeUpdateError::new(
+                    self.data_contract_id(),
+                    self.name(),
+                    format!(
+                        "document type can not change the width it keeps its sums in: the bounds \
+                         of its summed property would take it from {}-bit to {}-bit sums",
+                        width(self.uses_big_sums()),
+                        width(new_document_type.uses_big_sums()),
+                    ),
+                )
+                .into(),
+            );
+        }
+
+        if self.documents_can_be_erased()
+            && self.documents_can_be_deleted()
+            && !new_document_type.documents_can_be_deleted()
+        {
+            return SimpleConsensusValidationResult::new_with_error(
+                DocumentTypeUpdateError::new(
+                    self.data_contract_id(),
+                    self.name(),
+                    "document type whose documents can be erased can not stop allowing deletion"
+                        .to_string(),
+                )
+                .into(),
+            );
+        }
+
+        SimpleConsensusValidationResult::new()
     }
 }
 

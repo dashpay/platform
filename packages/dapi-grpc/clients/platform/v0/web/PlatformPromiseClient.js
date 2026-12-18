@@ -328,6 +328,22 @@ class PlatformPromiseClient {
   }
 
   /**
+   * The public keys platform addresses have stored (protocol version 16)
+   *
+   * @param {!GetAddressesPublicKeysRequest} getAddressesPublicKeysRequest
+   * @param {?Object<string, string>} metadata
+   * @return {Promise<!GetAddressesPublicKeysResponse>}
+   */
+  getAddressesPublicKeys(getAddressesPublicKeysRequest, metadata = {}) {
+    return promisify(
+      this.client.getAddressesPublicKeys.bind(this.client),
+    )(
+      getAddressesPublicKeysRequest,
+      metadata,
+    );
+  }
+
+  /**
    * @param {!GetPrivateDocumentEntriesRequest} getPrivateDocumentEntriesRequest
    * @param {?Object<string, string>} metadata
    * @return {Promise<!GetPrivateDocumentEntriesResponse>}

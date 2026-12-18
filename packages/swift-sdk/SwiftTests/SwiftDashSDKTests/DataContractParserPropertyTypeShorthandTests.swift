@@ -268,6 +268,34 @@ final class DataContractParserPropertyTypeShorthandTests: XCTestCase {
         XCTAssertTrue(title.isRequired)
     }
 
+    /// From protocol version 16 an integer property names its type. The name
+    /// is kept on the row as written, beside the `"integer"` spelling a
+    /// contract kept from before still uses, and both read as integers.
+    func testShouldPersistANamedIntegerTypeAsWrittenBesideInteger() throws {
+        let (context, _) = try parse(properties: [
+            "count": ["type": "u8", "minimum": 1, "maximum": 100, "position": 0],
+            "offset": ["type": "i64", "position": 1],
+            "size": ["type": "integer", "minimum": 0, "position": 2]
+        ])
+
+        let count = try property("count", in: context)
+        XCTAssertEqual(count.type, "u8")
+        XCTAssertEqual(count.minValue, 1)
+        XCTAssertEqual(count.maxValue, 100)
+        XCTAssertEqual(DocumentIntegerType(schemaType: count.type), .u8)
+
+        let offset = try property("offset", in: context)
+        XCTAssertEqual(offset.type, "i64")
+        XCTAssertNil(offset.minValue)
+        XCTAssertNil(offset.maxValue)
+        XCTAssertEqual(DocumentIntegerType(schemaType: offset.type), .i64)
+
+        let size = try property("size", in: context)
+        XCTAssertEqual(size.type, "integer")
+        XCTAssertNil(DocumentIntegerType(schemaType: size.type))
+        XCTAssertTrue(DocumentIntegerType.isInteger(schemaType: size.type))
+    }
+
     /// The long form is a view the parser reads, never what the caller keeps:
     /// the dictionary handed in and the contract JSON stored beside it
     /// (`PersistentDataContract.serializedContract`) still hold the shorthand.

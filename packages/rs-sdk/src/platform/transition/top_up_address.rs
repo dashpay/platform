@@ -5,9 +5,13 @@ use super::broadcast::BroadcastStateTransition;
 use super::put_settings::PutSettings;
 use super::validation::ensure_valid_state_transition_structure;
 use crate::{Error, Sdk};
-use dpp::address_funds::{AddressFundsFeeStrategy, PlatformAddress};
+use dpp::address_funds::{AddressFundsFeeStrategy, AddressFundsFeeStrategyStep, PlatformAddress};
+use dpp::consensus::basic::BasicError;
+use dpp::consensus::ConsensusError;
 use dpp::dashcore::PrivateKey;
-use dpp::errors::consensus::basic::state_transition::TransitionNoOutputsError;
+use dpp::errors::consensus::basic::state_transition::{
+    InvalidRemainderOutputCountError, TransitionNoOutputsError,
+};
 use dpp::fee::Credits;
 use dpp::identity::signer::Signer;
 use dpp::prelude::{AddressNonce, AssetLockProof, UserFeeIncrease};
@@ -81,6 +85,43 @@ pub trait TopUpAddress<S: Signer<PlatformAddress>> {
 
 pub type AddressWithBalance = (PlatformAddress, Option<Credits>);
 pub type AddressesWithBalances = BTreeMap<PlatformAddress, Option<Credits>>;
+
+/// The fee strategy to pass [`TopUpAddress::top_up`] on
+/// [`AddressesWithBalances`] for a top-up paid by its asset lock alone: the
+/// remainder output (the `None` amount) absorbs the fee.
+///
+/// Such a top-up has no address inputs, so `DeductFromInput` has nothing to
+/// resolve against, and an explicit amount is exactly what the caller asked
+/// to deliver; the remainder is the one output that can pay. `ReduceOutput(i)`
+/// is positional over the outputs map, in `PlatformAddress` order, so `i` is
+/// the remainder's position in `outputs`, which a caller holding a list in
+/// its own order cannot name.
+///
+/// Outputs with no remainder are refused with the consensus error structure
+/// validation gives them (`InvalidRemainderOutputCountError`); a second
+/// remainder is left to that validation, which refuses it.
+pub fn remainder_output_fee_strategy(
+    outputs: &AddressesWithBalances,
+) -> Result<AddressFundsFeeStrategy, Error> {
+    let index = outputs
+        .values()
+        .position(|amount| amount.is_none())
+        .ok_or_else(|| {
+            Error::from(ConsensusError::from(
+                BasicError::InvalidRemainderOutputCountError(
+                    InvalidRemainderOutputCountError::new(0),
+                ),
+            ))
+        })?;
+    // `ReduceOutput` carries a u16: refuse rather than wrap onto another
+    // output. Unreachable within the protocol's output limit.
+    let index = u16::try_from(index).map_err(|_| {
+        Error::Generic(format!(
+            "the remainder output's index {index} does not fit a fee strategy step"
+        ))
+    })?;
+    Ok(vec![AddressFundsFeeStrategyStep::ReduceOutput(index)])
+}
 
 #[async_trait::async_trait]
 impl<S: Signer<PlatformAddress>> TopUpAddress<S> for AddressWithBalance
@@ -280,4 +321,87 @@ async fn create_address_funding_from_asset_lock_transition<S: Signer<PlatformAdd
         sdk.version(),
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dpp::state_transition::address_funding_from_asset_lock_transition::v0::AddressFundingFromAssetLockTransitionV0;
+    use dpp::state_transition::StateTransitionStructureValidation;
+    use dpp::version::PlatformVersion;
+
+    /// The remainder is named by its position in `PlatformAddress` order,
+    /// not by where a caller listed it: here it sorts between the two
+    /// explicit outputs, whatever the insertion order.
+    #[test]
+    fn should_name_the_remainder_by_its_position_in_the_outputs_map() {
+        let mut outputs = AddressesWithBalances::new();
+        outputs.insert(PlatformAddress::P2pqsh([0x03; 32]), Some(500_000));
+        outputs.insert(PlatformAddress::P2pqkh([0x02; 32]), None);
+        outputs.insert(PlatformAddress::P2pkh([0x01; 20]), Some(700_000));
+
+        assert_eq!(
+            remainder_output_fee_strategy(&outputs).expect("one remainder"),
+            vec![AddressFundsFeeStrategyStep::ReduceOutput(1)]
+        );
+    }
+
+    /// A top-up paid by its asset lock alone has no address inputs, so a
+    /// `DeductFromInput` step is out of bounds whatever its index, and
+    /// structure validation refuses the transition; the remainder's
+    /// `ReduceOutput` step passes it. Post-quantum outputs, which the latest
+    /// protocol version credits.
+    #[test]
+    fn should_give_a_strategy_that_an_inputless_funding_passes_validation_with() {
+        let platform_version = PlatformVersion::latest();
+        let mut outputs = AddressesWithBalances::new();
+        outputs.insert(PlatformAddress::P2pqkh([0x22; 32]), None);
+        outputs.insert(PlatformAddress::P2pqsh([0x11; 32]), Some(500_000));
+        let transition = |fee_strategy| AddressFundingFromAssetLockTransitionV0 {
+            outputs: outputs.clone(),
+            fee_strategy,
+            ..Default::default()
+        };
+
+        let derived = remainder_output_fee_strategy(&outputs).expect("one remainder");
+        let result = transition(derived).validate_structure(platform_version);
+        assert!(result.is_valid(), "{:?}", result.errors);
+
+        let deduct_from_input = vec![AddressFundsFeeStrategyStep::DeductFromInput(0)];
+        let result = transition(deduct_from_input).validate_structure(platform_version);
+        assert!(
+            matches!(
+                result.errors.as_slice(),
+                [ConsensusError::BasicError(
+                    BasicError::FeeStrategyIndexOutOfBoundsError(_)
+                )]
+            ),
+            "{:?}",
+            result.errors
+        );
+    }
+
+    /// Outputs with no remainder have no output to charge: refused with the
+    /// consensus error structure validation gives them, never a strategy
+    /// aimed at an explicit payee.
+    #[test]
+    fn should_refuse_outputs_without_a_remainder() {
+        let mut outputs = AddressesWithBalances::new();
+        outputs.insert(PlatformAddress::P2pqkh([0x22; 32]), Some(500_000));
+
+        let error = remainder_output_fee_strategy(&outputs).expect_err("no remainder");
+        assert!(
+            matches!(
+                &error,
+                Error::Protocol(dpp::ProtocolError::ConsensusError(consensus))
+                    if matches!(
+                        consensus.as_ref(),
+                        ConsensusError::BasicError(
+                            BasicError::InvalidRemainderOutputCountError(e)
+                        ) if e.actual_count() == 0
+                    )
+            ),
+            "{error:?}"
+        );
+    }
 }

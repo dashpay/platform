@@ -54,11 +54,16 @@ struct SendTransactionView: View {
     /// credits".
     @Query private var syncStates: [PersistentPlatformAddressesSyncState]
 
-    init(wallet: PersistentWallet) {
+    /// The network this screen signs on: the wallet's own, or the app's
+    /// when the wallet row has none.
+    private let network: Network
+
+    init(wallet: PersistentWallet, network: Network) {
         self.wallet = wallet
-        _viewModel = StateObject(wrappedValue: SendViewModel(network: wallet.network ?? .testnet))
+        self.network = network
+        _viewModel = StateObject(wrappedValue: SendViewModel(network: network))
         let walletId = wallet.walletId
-        let walletNetworkRaw = (wallet.network ?? .testnet).rawValue
+        let walletNetworkRaw = network.rawValue
         _addressBalances = Query(
             filter: #Predicate<PersistentPlatformAddress> { $0.walletId == walletId }
         )
@@ -343,6 +348,21 @@ struct SendTransactionView: View {
                         .foregroundColor(.secondary)
                 }
             }
+
+            if flow == .shieldedToCore {
+                // The withdrawal pays the SDK's default Core fee rate (Rust
+                // owns the value); from protocol version 14 that Core fee
+                // comes out of the amount, so the L1 payout is lower.
+                HStack {
+                    Text("Core fee rate:")
+                    Spacer()
+                    Text("\(WithdrawalFees.defaultCoreFeePerByte) duffs/byte")
+                        .foregroundColor(.secondary)
+                }
+                Text("From protocol version 14 the Core fee comes out of the amount.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
         }
     }
 
@@ -373,13 +393,12 @@ struct SendTransactionView: View {
 
     @ViewBuilder
     private var qrScannerSheet: some View {
-        // Same network the view model was built with
-        // (`wallet.network ?? .testnet`) so the scanner validates
-        // against the wallet's chain. Assigning `recipientAddress`
-        // triggers the view model's `didSet` address-type
-        // detection; the amount is only adopted when the user
-        // hasn't already typed one.
-        QRScannerView(network: wallet.network ?? .testnet) { payment in
+        // Same network the view model was built with (`network`), so
+        // the scanner validates against the wallet's chain. Assigning
+        // `recipientAddress` triggers the view model's `didSet`
+        // address-type detection; the amount is only adopted when the
+        // user hasn't already typed one.
+        QRScannerView(network: network) { payment in
             viewModel.recipientAddress = payment.address
             if let amount = payment.amount, viewModel.amountString.isEmpty {
                 viewModel.amountString = amount
@@ -457,7 +476,8 @@ struct SendTransactionView: View {
             // source addresses in the credit-balance model),
             // so there's no change address to pick here.
             let signer = KeychainSigner(
-                modelContainer: modelContext.container
+                modelContainer: modelContext.container,
+                network: network
             )
             await viewModel.executeSend(
                 sdk: sdk,
@@ -590,7 +610,7 @@ struct SendTransactionView: View {
             ForEach($viewModel.additionalCoreRecipients) { $recipient in
                 CoreRecipientRow(
                     recipient: $recipient,
-                    network: wallet.network ?? .testnet,
+                    network: network,
                     onRemove: { viewModel.removeCoreRecipient(recipient.id) }
                 )
             }
@@ -985,7 +1005,8 @@ struct SendTransactionView: View {
 
 // MARK: - Subviews
 
-/// The send screen's four result alerts, in the order `body` used to
+/// The send screen's four result alerts (error, success, submitted, and the
+/// failure presented by Rust's payment class), in the order `body` used to
 /// apply them. `onDone` is the screen's `dismiss`, passed in so the
 /// alerts close the sheet exactly as before.
 private struct SendResultAlerts: ViewModifier {
@@ -1015,11 +1036,19 @@ private struct SendResultAlerts: ViewModifier {
                     Text(msg)
                 }
             }
-            .alert("Not Confirmed Yet", isPresented: .constant(viewModel.unconfirmedMessage != nil)) {
-                Button("Done") { onDone() }
+            .alert(
+                viewModel.paymentFailure?.title ?? "",
+                isPresented: .constant(viewModel.paymentFailure != nil)
+            ) {
+                // A failure that holds its slot closes the form (it may
+                // have left the wallet, or holds a lock); a `.notSent` one
+                // leaves it open for a corrected request.
+                Button("OK") {
+                    if viewModel.acknowledgePaymentFailure() { onDone() }
+                }
             } message: {
-                if let msg = viewModel.unconfirmedMessage {
-                    Text(msg)
+                if let failure = viewModel.paymentFailure {
+                    Text(failure.message)
                 }
             }
     }

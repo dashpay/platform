@@ -69,13 +69,16 @@ impl IdentityCreditTransferToAddressesTransitionMethodsV0
                 }
             }
             None => {
-                tracing::debug!("try_from_identity: No signing key specified, searching for TRANSFER key (full_range, all_key_types, allow_disabled=true)");
+                tracing::debug!("try_from_identity: No signing key specified, searching for an enabled TRANSFER key (full_range, all_key_types)");
 
+                // Disabled keys are never offered: Platform refuses a transfer signed with one
+                // at every protocol version (`PublicKeyIsDisabledError`), and `sign_external`
+                // refuses one before the signer is asked.
                 let key_result = identity.get_first_public_key_matching(
                     Purpose::TRANSFER,
                     SecurityLevel::full_range().into(),
                     KeyType::all_key_types().into(),
-                    true,
+                    false,
                 );
 
                 tracing::debug!(

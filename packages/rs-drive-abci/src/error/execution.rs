@@ -143,4 +143,15 @@ pub enum ExecutionError {
     /// CheckTx proof-verification capacity is currently unavailable.
     #[error("check tx proof verification capacity is temporarily unavailable")]
     CheckTxProofVerificationBusy,
+
+    /// CheckTx will not start another proof verification for this identity nonce yet.
+    #[error("check tx identity nonce verification is cooling down for {retry_after_secs} seconds")]
+    CheckTxIdentityNonceCooldown {
+        /// Whole seconds remaining before another verification may start, rounded up (minimum 1).
+        retry_after_secs: u64,
+        /// Number of verifications started for this identity nonce in the current history entry.
+        started: u32,
+        /// Whether an earlier verification for this identity nonce succeeded.
+        previously_verified: bool,
+    },
 }

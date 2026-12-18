@@ -6,9 +6,12 @@ pub mod asset_lock_submission;
 /// downstream crates (e.g. platform-wallet's shield path) reuse it
 /// instead of re-implementing the fetch-and-validate dance.
 pub use address_inputs::fetch_inputs_with_nonce;
+pub mod batch;
 pub mod broadcast;
 pub(crate) mod broadcast_identity;
 pub mod broadcast_request;
+/// Registering a new identity with its keys checked first at the network's protocol version.
+pub mod checked_identity_create;
 pub mod contract_fee_claim;
 pub mod contract_user_moderation;
 #[cfg(feature = "shielded")]
@@ -46,6 +49,8 @@ pub mod transfer_to_addresses;
 mod txid;
 #[cfg(feature = "shielded")]
 pub mod unshield;
+/// Choosing the key an identity update is signed with.
+pub mod update_identity;
 pub mod update_identity_key_limits;
 pub mod update_price_of_document;
 pub(crate) mod validation;
@@ -53,3 +58,4 @@ pub mod vote;
 pub mod waitable;
 pub mod withdraw_from_identity;
 pub use txid::TxId;
+pub use withdraw_from_identity::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;

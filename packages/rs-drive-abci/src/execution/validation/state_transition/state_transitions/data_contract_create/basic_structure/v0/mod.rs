@@ -230,6 +230,7 @@ mod tests {
         use dpp::consensus::basic::BasicError;
         use dpp::consensus::ConsensusError;
         use dpp::data_contract::accessors::v0::DataContractV0Setters;
+        use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
         use dpp::data_contract::INITIAL_DATA_CONTRACT_VERSION;
         use dpp::prelude::IdentityNonce;
         use dpp::state_transition::data_contract_create_transition::DataContractCreateTransitionV0;
@@ -248,8 +249,11 @@ mod tests {
 
             data_contract.set_version(6);
 
-            let data_contract_for_serialization = data_contract
-                .try_into_platform_versioned(platform_version)
+            let data_contract_for_serialization =
+                DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                    &data_contract,
+                    platform_version,
+                )
                 .expect("failed to convert data contract");
 
             let transition: DataContractCreateTransition = DataContractCreateTransitionV0 {

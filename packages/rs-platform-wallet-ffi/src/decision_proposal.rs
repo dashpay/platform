@@ -10,7 +10,7 @@
 //! key, refusing an edit that changes nothing, and the revision an edit
 //! is put at.
 
-use std::ffi::{CStr, CString};
+use std::ffi::CStr;
 use std::os::raw::c_char;
 use std::ptr;
 use std::slice;
@@ -144,12 +144,20 @@ unsafe fn proposal_edit(
 /// # Safety
 /// `out_document_json` must be a valid, writable pointer.
 unsafe fn write_document_json(
-    json: String,
+    json: Result<String, PlatformWalletError>,
     out_document_json: *mut *mut c_char,
 ) -> Result<(), PlatformWalletFFIResult> {
-    // A NUL byte inside the JSON would be a serializer bug; refuse it
-    // rather than panic across the FFI boundary.
-    *out_document_json = CString::new(json)?.into_raw();
+    // The proposal was already broadcast: a document that cannot be written
+    // out is a handback failure, not a refusal.
+    let json = paid_output(
+        json,
+        PlatformWalletFFIResultCode::ErrorSerialization,
+        "the confirmed document could not be written as JSON",
+    )?;
+    *out_document_json = paid_output_c_string(
+        json,
+        "the confirmed document JSON contained an interior NUL",
+    )?;
     Ok(())
 }
 
@@ -208,7 +216,7 @@ pub unsafe extern "C" fn platform_wallet_decision_proposal_create(
             let confirmed: Document = identity_wallet
                 .create_decision_proposal_with_signer(&owner_id, &input, signer)
                 .await?;
-            let json = confirmed_document_to_json(&confirmed)?;
+            let json = confirmed_document_to_json(&confirmed);
             Ok::<_, PlatformWalletError>((confirmed.id(), json))
         })
     });
@@ -280,7 +288,7 @@ pub unsafe extern "C" fn platform_wallet_decision_proposal_edit(
             let confirmed: Document = identity_wallet
                 .edit_decision_proposal_with_signer(&owner_id, &proposal_id, &edit, signer)
                 .await?;
-            confirmed_document_to_json(&confirmed)
+            Ok::<_, PlatformWalletError>(confirmed_document_to_json(&confirmed))
         })
     });
     let result = unwrap_option_or_return!(option);
@@ -293,6 +301,28 @@ pub unsafe extern "C" fn platform_wallet_decision_proposal_edit(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::CString;
+
+    /// The proposal was already broadcast: a confirmed document that cannot
+    /// be written out is a handback failure (`MaybeSent`, not retryable)
+    /// and leaves the out-param NULL.
+    #[test]
+    fn should_class_a_document_it_cannot_hand_back_as_a_handback_failure() {
+        let unwritable: Result<String, PlatformWalletError> = Err(
+            PlatformWalletError::InvalidIdentityData("no JSON".to_string()),
+        );
+        for json in [unwritable, Ok("a\0b".to_string())] {
+            let mut out: *mut c_char = std::ptr::null_mut();
+            let result =
+                unsafe { write_document_json(json, &mut out) }.expect_err("not handed back");
+            assert_eq!(
+                result.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::MaybeSent
+            );
+            assert!(!result.retryable);
+            assert!(out.is_null());
+        }
+    }
     use dash_sdk::error::StateTransitionBroadcastError;
     use dpp::consensus::state::document::invalid_document_revision_error::InvalidDocumentRevisionError;
     use dpp::consensus::ConsensusError;

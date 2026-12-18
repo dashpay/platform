@@ -23,16 +23,22 @@ use crate::data_contract::config::v0::DataContractConfigGettersV0;
 use crate::data_contract::config::v2::DataContractConfigGettersV2;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_value_error;
+#[cfg(feature = "validation")]
+use crate::data_contract::document_type::class_methods::shared_validation::SharedValidation;
+use crate::data_contract::document_type::class_methods::shared_validation::TypedBuild;
 use crate::data_contract::document_type::definition::v0::abilities as definition_abilities;
 use crate::data_contract::document_type::definition::v0::index::Index as DefinedIndex;
 use crate::data_contract::document_type::definition::v0::property::Property as DefinedProperty;
 use crate::data_contract::document_type::definition::v0::rule::Rule as DefinedRule;
 use crate::data_contract::document_type::definition::v0::support::SortedMap;
 use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
+#[cfg(feature = "validation")]
+use crate::data_contract::document_type::definition::SchemaDefinitions;
 use crate::data_contract::document_type::index::{
     reads_through_reference, Index, IndexGrammarAdmissions, IntegerRangeKeyType,
 };
 use crate::data_contract::document_type::index_level::IndexLevel;
+use crate::data_contract::document_type::permissions::ACTOR_ID;
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::property::array::TypedArrayProperty;
 use crate::data_contract::document_type::property::DocumentProperty;
@@ -63,7 +69,9 @@ use crate::data_contract::document_type::token_costs::TokenCosts;
 use crate::data_contract::document_type::v1::DocumentTypeV1;
 use crate::data_contract::document_type::v2::DocumentTypeV2;
 use crate::data_contract::document_type::DocumentTypeRef;
-use crate::data_contract::document_type::{property_names, DocumentType};
+#[cfg(feature = "validation")]
+use crate::data_contract::document_type::MAX_DOCUMENT_TYPE_NAME_LENGTH;
+use crate::data_contract::document_type::{property_names, ContestedPatterns, DocumentType};
 use crate::data_contract::document_type::{PrivateDocumentConfig, PRIVATE_DOCUMENT_TYPE_KEYWORDS};
 use crate::data_contract::errors::DataContractError;
 use crate::data_contract::storage_requirements::keys_for_document_type::StorageKeyRequirements;
@@ -80,7 +88,7 @@ use crate::ProtocolError;
 use platform_value::{Identifier, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::TryInto;
-use std::num::NonZeroU32;
+use std::num::{NonZeroU16, NonZeroU32};
 
 use crate::balances::credits::TokenAmount;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
@@ -97,7 +105,9 @@ use super::typed_properties;
 use super::typed_properties::TypedSource;
 #[cfg(feature = "validation")]
 use super::typed_schema_check;
-use super::{insert_values, insert_values_nested};
+use super::{
+    insert_defined_values, insert_defined_values_nested, insert_values, insert_values_nested,
+};
 
 #[cfg(feature = "validation")]
 use crate::consensus::basic::data_contract::{
@@ -123,17 +133,18 @@ use crate::consensus::basic::UnsupportedFeatureError;
 use crate::consensus::ConsensusError;
 #[cfg(feature = "validation")]
 use crate::data_contract::associated_token::token_configuration::accessors::v1::TokenConfigurationV1Getters;
+#[cfg(all(feature = "validation", not(feature = "legacy-schema-validation")))]
+use crate::data_contract::document_type::schema::legacy_schema_check_not_built;
 #[cfg(feature = "validation")]
-use crate::data_contract::document_type::schema::validate_max_depth;
-#[cfg(feature = "validation")]
-use crate::data_contract::document_type::validator::StatelessJsonSchemaLazyValidator;
-#[cfg(feature = "validation")]
-use crate::validation::meta_validators::{
-    DOCUMENT_META_SCHEMA_V0, DOCUMENT_META_SCHEMA_V1, DOCUMENT_META_SCHEMA_V2,
-    DOCUMENT_META_SCHEMA_V3,
+use crate::data_contract::document_type::schema::{
+    validate_definition_max_depth, validate_max_depth, MaxDepthValidationResult,
 };
 #[cfg(feature = "validation")]
-use jsonschema::JSONSchema;
+use crate::data_contract::document_type::validator::StatelessJsonSchemaLazyValidator;
+#[cfg(all(test, feature = "legacy-schema-validation"))]
+use crate::validation::crate_reference;
+#[cfg(feature = "validation")]
+use crate::validation::ConsensusValidationResult;
 #[cfg(feature = "validation")]
 use std::collections::HashSet;
 
@@ -324,7 +335,7 @@ pub(super) fn validate_document_type_name(name: &str) -> Result<(), ProtocolErro
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
         || name.is_empty()
-        || name.len() > 64
+        || name.len() > MAX_DOCUMENT_TYPE_NAME_LENGTH
     {
         return Err(ProtocolError::ConsensusError(Box::new(
             InvalidDocumentTypeNameError::new(name.to_string()).into(),
@@ -342,13 +353,38 @@ pub(super) fn validate_document_type_name(name: &str) -> Result<(), ProtocolErro
 /// done either way and the fee must not depend on whether the schema turned out
 /// to be valid.
 #[cfg(feature = "validation")]
-pub(super) fn validate_schema_depth_and_account_for_size(
+pub(in crate::data_contract::document_type::class_methods) fn validate_schema_depth_and_account_for_size(
     root_schema: &Value,
     validation_operations: &mut impl Extend<ProtocolValidationOperation>,
     platform_version: &PlatformVersion,
 ) -> Result<(), ProtocolError> {
-    let mut result = validate_max_depth(root_schema, platform_version)?;
+    let result = validate_max_depth(root_schema, platform_version)?;
+    account_for_depth_and_size(result, validation_operations)
+}
 
+/// [`validate_schema_depth_and_account_for_size`] for a document type built from its typed
+/// `definition`, with the contract's `definitions`: the walk of the schema they write back to
+/// ([`validate_definition_max_depth`]), without `definition` the walk of a contract of tokens
+/// alone, and the same refusal and the same operation recorded. Registration records the size
+/// of a definition in bytes, in place of the values the walk counts
+/// (`DefinitionSizeBilling`).
+#[cfg(feature = "validation")]
+pub(in crate::data_contract::document_type::class_methods) fn validate_definition_depth_and_account_for_size(
+    definition: Option<&DocumentTypeDefinitionV0>,
+    definitions: Option<&SortedMap<DefinedProperty>>,
+    validation_operations: &mut impl Extend<ProtocolValidationOperation>,
+    platform_version: &PlatformVersion,
+) -> Result<(), ProtocolError> {
+    let result = validate_definition_max_depth(definition, definitions, platform_version)?;
+    account_for_depth_and_size(result, validation_operations)
+}
+
+/// Records the size a depth walk measured, `result`, and refuses with its first error.
+#[cfg(feature = "validation")]
+fn account_for_depth_and_size(
+    mut result: ConsensusValidationResult<MaxDepthValidationResult>,
+    validation_operations: &mut impl Extend<ProtocolValidationOperation>,
+) -> Result<(), ProtocolError> {
     if !result.is_valid() {
         let error = result.errors.remove(0);
 
@@ -370,62 +406,64 @@ pub(super) fn validate_schema_depth_and_account_for_size(
     Ok(())
 }
 
-/// Pick the document meta-schema for a `document_type_schema` table value.
+/// The schema check of full validation through protocol version 14: the enriched schema,
+/// converted to its validating JSON form, is held to the generation's document meta-schema,
+/// then to what compiling it refuses
+/// ([`native_schema::check_document_type_schema_as_meta_schema`]). The schema as compiled is
+/// left in `json_schema_validator`, the type's, for the documents checked on the type built
+/// here: those versions checked them against the schema as registration had compiled it.
 ///
-/// This is a total function of the table value alone: the version tables pair
-/// each `try_from_schema` generation with its `document_type_schema`, so the
-/// pairing is enforced where it is authored, not re-checked down here. The
-/// grammar a generation admits is gated by its own `ParserGeneration` flags,
-/// not by which meta-schema validated the JSON.
-#[cfg(feature = "validation")]
-pub(super) fn select_document_meta_schema(
-    document_type_schema_version: u16,
-    method_name: &str,
-) -> Result<&'static JSONSchema, ProtocolError> {
-    Ok(match document_type_schema_version {
-        0 => &*DOCUMENT_META_SCHEMA_V0,
-        1 => &*DOCUMENT_META_SCHEMA_V1,
-        2 => &*DOCUMENT_META_SCHEMA_V2,
-        3 => &*DOCUMENT_META_SCHEMA_V3,
-        version => {
-            return Err(ProtocolError::UnknownVersionMismatch {
-                method: method_name.to_string(),
-                known_versions: vec![0, 1, 2, 3],
-                received: version,
-            })
-        }
-    })
-}
-
-/// Compile the enriched schema to its validating JSON form, check it against
-/// the generation's document meta-schema, and prime the document validator.
-#[cfg(feature = "validation")]
+/// Those versions decided it through the `jsonschema` crate, which Platform's own code
+/// replaces, deciding the same; a test of this crate can still select the crate
+/// (`crate_reference`) to compare the two.
+///
+/// A build without the `legacy-schema-validation` feature, as a client's is, holds none of
+/// it and refuses the check as not supported (below).
+#[cfg(feature = "legacy-schema-validation")]
 pub(super) fn validate_against_meta_schema_and_compile(
     root_schema: &Value,
+    json_schema_validator: &StatelessJsonSchemaLazyValidator,
     document_type_schema_version: u16,
     meta_schema_method_name: &str,
-    json_schema_validator: &StatelessJsonSchemaLazyValidator,
     platform_version: &PlatformVersion,
 ) -> Result<(), ProtocolError> {
-    // Make sure JSON Schema is compilable
-    let root_json_schema = root_schema.try_to_validating_json().map_err(|e| {
-        ProtocolError::ConsensusError(
-            ConsensusError::BasicError(BasicError::ValueError(e.into())).into(),
-        )
-    })?;
-
-    // Select the appropriate document meta-schema based on platform version
-    let meta_schema =
-        select_document_meta_schema(document_type_schema_version, meta_schema_method_name)?;
-
-    // Validate against JSON Schema
-    meta_schema
-        .validate(&root_json_schema)
-        .map_err(|mut errs| ConsensusError::from(errs.next().unwrap()))?;
-
-    json_schema_validator.compile(&root_json_schema, platform_version)?;
-
+    #[cfg(test)]
+    if crate_reference::selected() {
+        return crate_reference::check_document_type_schema(
+            root_schema,
+            document_type_schema_version,
+            meta_schema_method_name,
+            platform_version,
+        );
+    }
+    let compiled = native_schema::check_document_type_schema_as_meta_schema(
+        root_schema,
+        document_type_schema_version,
+        meta_schema_method_name,
+        platform_version,
+    )?;
+    json_schema_validator.keep_legacy_schema(compiled);
     Ok(())
+}
+
+/// [`validate_against_meta_schema_and_compile`] of a build without the
+/// `legacy-schema-validation` feature, as a client's is: the check is refused as not
+/// supported. Through protocol version 14 a schema is held to JSON Schema, which only a node
+/// builds (`legacy_schema`), and a caller that asked for full validation is not handed a
+/// schema nothing checked. A system contract, whose source is this crate's own, is built
+/// without full validation where it is not built in
+/// (`DataContractFactory::create_own_with_id`).
+#[cfg(all(feature = "validation", not(feature = "legacy-schema-validation")))]
+pub(super) fn validate_against_meta_schema_and_compile(
+    _root_schema: &Value,
+    _json_schema_validator: &StatelessJsonSchemaLazyValidator,
+    _document_type_schema_version: u16,
+    _meta_schema_method_name: &str,
+    _platform_version: &PlatformVersion,
+) -> Result<(), ProtocolError> {
+    Err(legacy_schema_check_not_built(
+        "the full validation of a document type's schema",
+    ))
 }
 
 /// Read the three document-history subscription flags, or return all-`false`
@@ -512,6 +550,10 @@ struct CoreParseContext<'a> {
     /// The typed definitions of the contract, when the document type is built from its
     /// definition and the contract has any: what a property's `$ref` refers to.
     definitions: Option<&'a SortedMap<DefinedProperty>>,
+    /// When the patterns of the contested indexes a typed definition declares are compiled.
+    /// Read where an index is read from a definition; a document type built from its schema
+    /// reads its indexes as it always did, and never reads this.
+    contested_patterns: ContestedPatterns,
     generation: &'a ParserGeneration,
     platform_version: &'a PlatformVersion,
 }
@@ -568,7 +610,7 @@ pub(super) fn parse_document_type_core(
     name: &str,
     schema: Value,
     schema_defs: Option<&BTreeMap<String, Value>>,
-    typed: Option<TypedSource<'_>>,
+    build: Option<&mut TypedBuild<'_, '_>>,
     token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
     data_contact_config: &DataContractConfig,
     full_validation: bool, // we don't need to validate if loaded from state
@@ -578,6 +620,7 @@ pub(super) fn parse_document_type_core(
     generation: &ParserGeneration,
     platform_version: &PlatformVersion,
 ) -> Result<DocumentTypeV1, ProtocolError> {
+    let typed = build.as_ref().map(|build| build.source);
     let ctx = CoreParseContext {
         data_contract_id,
         data_contract_system_version,
@@ -590,16 +633,24 @@ pub(super) fn parse_document_type_core(
         deleted_only_when_consumed,
         definition: typed.map(|typed| typed.definition),
         definitions: typed.and_then(|typed| typed.definitions),
+        contested_patterns: typed.map_or(ContestedPatterns::CompiledOnBuild, |typed| {
+            typed.contested_patterns
+        }),
         generation,
         platform_version,
     };
 
-    // Create a full root JSON Schema from shorten contract document type schema
-    let root_schema = DocumentType::enrich_with_base_schema(
-        schema.clone(),
-        schema_defs.map(|defs| Value::from(defs.clone())),
-        platform_version,
-    )?;
+    // Create a full root JSON Schema from shorten contract document type schema. A document type
+    // built from its definition reads neither `schema` nor `schema_defs`: every stage below
+    // reads the definition
+    let root_schema = match ctx.definition {
+        Some(_) => None,
+        None => Some(DocumentType::enrich_with_base_schema(
+            schema.clone(),
+            schema_defs.map(|defs| Value::from(defs.clone())),
+            platform_version,
+        )?),
+    };
 
     #[cfg(not(feature = "validation"))]
     if full_validation {
@@ -613,25 +664,44 @@ pub(super) fn parse_document_type_core(
 
     #[cfg(feature = "validation")]
     if full_validation {
-        validate_document_type_schema(
-            &ctx,
-            &root_schema,
-            &json_schema_validator,
-            validation_operations,
-        )?;
+        match (ctx.definition, &root_schema) {
+            (Some(definition), _) => validate_document_type_definition(
+                &ctx,
+                definition,
+                build
+                    .and_then(|build| build.shared.as_mut())
+                    .map(|(shared, size)| (&mut **shared, *size)),
+                validation_operations,
+            )?,
+            (None, Some(root_schema)) => validate_document_type_schema(
+                &ctx,
+                root_schema,
+                &json_schema_validator,
+                validation_operations,
+            )?,
+            (None, None) => return Err(no_root_schema()),
+        }
     }
 
     // This has already been validated, but we leave the map_err here for consistency
-    let schema_map = schema.to_map().map_err(|err| {
-        consensus_or_protocol_data_contract_error(DataContractError::InvalidContractStructure(
-            format!("document schema must be an object: {err}"),
-        ))
-    })?;
+    let schema_map: &[(Value, Value)] = match ctx.definition {
+        Some(_) => &[],
+        None => schema.to_map().map_err(|err| {
+            consensus_or_protocol_data_contract_error(DataContractError::InvalidContractStructure(
+                format!("document schema must be an object: {err}"),
+            ))
+        })?,
+    };
 
     let flags = parse_document_type_flags(&ctx, schema_map)?;
 
-    let properties =
-        parse_document_properties(&ctx, schema_map, &root_schema, validation_operations)?;
+    let properties = match (ctx.definition, &root_schema) {
+        (Some(definition), _) => parse_defined_properties(&ctx, definition, validation_operations)?,
+        (None, Some(root_schema)) => {
+            parse_document_properties(&ctx, schema_map, root_schema, validation_operations)?
+        }
+        (None, None) => return Err(no_root_schema()),
+    };
 
     let (indices, index_structure) = parse_indices(
         &ctx,
@@ -734,16 +804,100 @@ fn validate_document_type_schema(
     check_document_type_schema(ctx, root_schema, json_schema_validator)
 }
 
+/// [`validate_document_type_schema`] for a document type built from its typed `definition`, in
+/// its order: the name, the depth of the schema the definition writes back to (and the fee for
+/// its size), walked from the definition, then the definition checked as one, with the rules
+/// the schema check makes of that schema.
+#[cfg(feature = "validation")]
+fn validate_document_type_definition(
+    ctx: &CoreParseContext<'_>,
+    definition: &DocumentTypeDefinitionV0,
+    mut shared: Option<(&mut SharedValidation<'_>, u64)>,
+    validation_operations: &mut impl Extend<ProtocolValidationOperation>,
+) -> Result<(), ProtocolError> {
+    validate_document_type_name(ctx.name)?;
+
+    let mut definitions_to_check = ctx.definitions;
+    let mut accepted_size = None;
+    if let Some((shared, size)) = &mut shared {
+        let SchemaDefinitions::V0(entries) = shared.definitions;
+        if shared
+            .depth
+            .accepts(definition, entries, ctx.platform_version)?
+        {
+            accepted_size = Some(*size);
+        }
+        if shared.grammar_checked {
+            definitions_to_check = None;
+        }
+    }
+    if let Some(size) = accepted_size {
+        // The exact walk would bill this same encoded size through DefinitionSizeBilling.
+        validation_operations.extend(std::iter::once(
+            ProtocolValidationOperation::DocumentTypeSchemaValidationForSize(size),
+        ));
+    } else {
+        validate_definition_depth_and_account_for_size(
+            Some(definition),
+            ctx.definitions,
+            validation_operations,
+            ctx.platform_version,
+        )?;
+    }
+
+    // Checked with the rules the native check of the same generation makes of the schema the
+    // definition writes back to
+    match ctx
+        .platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .check_document_type_schema
+    {
+        0 | 1 => typed_schema_check::check_document_type_definition(
+            ctx.name,
+            definition,
+            definitions_to_check,
+            ctx.platform_version,
+        ),
+        3 => typed_schema_check::check_document_type_definition_admitting_permissions(
+            ctx.name,
+            definition,
+            definitions_to_check,
+            ctx.platform_version,
+        ),
+        version => Err(ProtocolError::UnknownVersionMismatch {
+            method: "DocumentType::check_document_type_schema".to_string(),
+            known_versions: vec![0, 1, 3],
+            received: version,
+        }),
+    }?;
+    if let Some((shared, _)) = shared {
+        shared.grammar_checked = true;
+    }
+    Ok(())
+}
+
+/// The error of a parse of a schema without the root schema it builds: one is built for every
+/// document type parsed from its schema, and only a type built from its definition goes without.
+fn no_root_schema() -> ProtocolError {
+    ProtocolError::CorruptedCodeExecution(
+        "a document type is parsed from its schema without the root schema it builds".to_string(),
+    )
+}
+
 /// The first rule of full validation under `check_document_type_schema` 1 (protocol version
 /// 15), run by the parser on the `schema` of the type `name` and the contract's `schema_defs`
 /// as sent, before it expands their property type shorthands: no object of either names a
-/// key twice ([`native_schema::refuse_a_repeated_doctype_key`]). Version 0 refuses nothing.
+/// key twice ([`native_schema::refuse_a_repeated_doctype_key`]). Version 3 refuses it as 1
+/// does; version 0 refuses nothing.
 ///
 /// The walk reads up to the whole schema and `$defs`, whatever their references say, and
 /// sets `read` to the number of values it read, refused or not, for the parser to bill when
 /// it is refused before it records the schema's size
-/// ([`validate_schema_depth_and_account_for_size`]). Version 0 walks nothing and leaves
-/// `read` as it is.
+/// ([`validate_schema_depth_and_account_for_size`]). Version 3 walks as 1 does; version 0
+/// walks nothing and leaves `read` as it is.
 #[cfg(feature = "validation")]
 pub(super) fn refuse_a_repeated_doctype_key(
     schema: &Value,
@@ -759,8 +913,9 @@ pub(super) fn refuse_a_repeated_doctype_key(
         .schema
         .check_document_type_schema
     {
+        // Generation 3 holds a schema to generation 1's rules, `permissions` admitted
         0 => Ok(()),
-        1 => {
+        1 | 3 => {
             let mut values_read = 0;
             let walked = native_schema::refuse_a_repeated_doctype_key(
                 schema,
@@ -773,7 +928,39 @@ pub(super) fn refuse_a_repeated_doctype_key(
         }
         version => Err(ProtocolError::UnknownVersionMismatch {
             method: "DocumentType::check_document_type_schema".to_string(),
-            known_versions: vec![0, 1],
+            known_versions: vec![0, 1, 3],
+            received: version,
+        }),
+    }
+}
+
+/// [`refuse_a_repeated_doctype_key`] for a document type built from its typed definition, which
+/// names no key twice: every group of its keywords and every map of names holds a name once,
+/// and so does the schema it writes back to. Version 1 refuses nothing and records that the
+/// walk ran, which holds back the size the depth check records until the parse is judged, as
+/// it does for a schema; the size is the one registration records for a definition
+/// (`DefinitionSizeBilling`), so the count of values read is not kept. Version 3 does as 1
+/// does; version 0 walks nothing.
+#[cfg(feature = "validation")]
+pub(super) fn definition_repeats_no_doctype_key(
+    read: &mut Option<u64>,
+    platform_version: &PlatformVersion,
+) -> Result<(), ProtocolError> {
+    match platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .check_document_type_schema
+    {
+        0 => Ok(()),
+        1 | 3 => {
+            *read = Some(0);
+            Ok(())
+        }
+        version => Err(ProtocolError::UnknownVersionMismatch {
+            method: "DocumentType::check_document_type_schema".to_string(),
+            known_versions: vec![0, 1, 3],
             received: version,
         }),
     }
@@ -783,8 +970,9 @@ pub(super) fn refuse_a_repeated_doctype_key(
 /// contested `index` of the type `name` must be decided by its index values
 /// ([`Index::contest_is_decided_by_index_values`]), or a document outside the contest could
 /// take the values of a document in it and leave the contest's award no unique index entry to
-/// take. Version 0 refuses nothing, so a contract registered earlier keeps such a contest; the
-/// document create's state validation guards it from protocol version 15.
+/// take. Version 3 refuses it as 1 does. Version 0 refuses nothing, so a contract registered
+/// earlier keeps such a contest; the document create's state validation guards it from
+/// protocol version 15.
 #[cfg(feature = "validation")]
 fn refuse_a_contest_not_decided_by_index_values(
     index: &Index,
@@ -799,8 +987,9 @@ fn refuse_a_contest_not_decided_by_index_values(
         .schema
         .check_document_type_schema
     {
+        // Generation 3 holds a schema to generation 1's rules, `permissions` admitted
         0 => Ok(()),
-        1 => {
+        1 | 3 => {
             if index.contest_is_decided_by_index_values(flattened_document_properties) {
                 Ok(())
             } else {
@@ -817,7 +1006,7 @@ fn refuse_a_contest_not_decided_by_index_values(
         }
         version => Err(ProtocolError::UnknownVersionMismatch {
             method: "DocumentType::check_document_type_schema".to_string(),
-            known_versions: vec![0, 1],
+            known_versions: vec![0, 1, 3],
             received: version,
         }),
     }
@@ -826,8 +1015,8 @@ fn refuse_a_contest_not_decided_by_index_values(
 /// A rule of full validation under `check_document_type_schema` 1 (protocol version 15): the
 /// contested `index` of the type `name` must be keyed by top-level properties of the document
 /// ([`Index::contest_is_keyed_by_top_level_properties`]), or no contested create could open or
-/// join its contest. Version 0 refuses nothing, so a contract registered earlier keeps such an
-/// index.
+/// join its contest. Version 3 refuses it as 1 does. Version 0 refuses nothing, so a contract
+/// registered earlier keeps such an index.
 #[cfg(feature = "validation")]
 fn refuse_a_contest_keyed_by_a_nested_or_system_property(
     index: &Index,
@@ -841,8 +1030,9 @@ fn refuse_a_contest_keyed_by_a_nested_or_system_property(
         .schema
         .check_document_type_schema
     {
+        // Generation 3 holds a schema to generation 1's rules, `permissions` admitted
         0 => Ok(()),
-        1 => {
+        1 | 3 => {
             if index.contest_is_keyed_by_top_level_properties() {
                 Ok(())
             } else {
@@ -858,33 +1048,26 @@ fn refuse_a_contest_keyed_by_a_nested_or_system_property(
         }
         version => Err(ProtocolError::UnknownVersionMismatch {
             method: "DocumentType::check_document_type_schema".to_string(),
-            known_versions: vec![0, 1],
+            known_versions: vec![0, 1, 3],
             received: version,
         }),
     }
 }
 
 /// The schema check of full validation, versioned on `check_document_type_schema`: 0 checks
-/// the enriched schema against the document meta-schema through the `jsonschema` crate and
-/// compiles it; 1 (protocol version 15) checks it natively ([`native_schema`]), with the
-/// rules of document meta-schema v3, once [`refuse_a_repeated_doctype_key`] has run on it
-/// as sent.
+/// the enriched schema against the document meta-schema the generation names and against what
+/// compiling it refuses ([`validate_against_meta_schema_and_compile`]); 1 (protocol version
+/// 15) checks it against the rules of protocol version 15 ([`native_schema`]), those of
+/// document meta-schema v3 with its own, once [`refuse_a_repeated_doctype_key`] has run on it
+/// as sent. 3 makes the rules of 1 with `permissions` among the keys a schema may
+/// hold.
 #[cfg(feature = "validation")]
 fn check_document_type_schema(
     ctx: &CoreParseContext<'_>,
     root_schema: &Value,
     json_schema_validator: &StatelessJsonSchemaLazyValidator,
 ) -> Result<(), ProtocolError> {
-    // A definition is checked as one, with the rules this check makes of the schema it writes
-    // back to
-    if let Some(definition) = ctx.definition {
-        return typed_schema_check::check_document_type_definition(
-            ctx.name,
-            definition,
-            ctx.definitions,
-            ctx.platform_version,
-        );
-    }
+    // A definition is checked as one, by `validate_document_type_definition`
     match ctx
         .platform_version
         .dpp
@@ -895,15 +1078,19 @@ fn check_document_type_schema(
     {
         0 => validate_against_meta_schema_and_compile(
             root_schema,
+            json_schema_validator,
             ctx.generation.document_type_schema_version,
             ctx.generation.meta_schema_method_name,
-            json_schema_validator,
             ctx.platform_version,
         ),
         1 => native_schema::check_document_type_schema(root_schema, ctx.platform_version),
+        3 => native_schema::check_document_type_schema_admitting_permissions(
+            root_schema,
+            ctx.platform_version,
+        ),
         version => Err(ProtocolError::UnknownVersionMismatch {
             method: "DocumentType::check_document_type_schema".to_string(),
-            known_versions: vec![0, 1],
+            known_versions: vec![0, 1, 3],
             received: version,
         }),
     }
@@ -912,7 +1099,8 @@ fn check_document_type_schema(
 /// Under full validation, the requirement `check_document_type_schema` 1 (protocol version
 /// 15) adds once a document type is parsed: the type, whose expanded schema is `schema`, with
 /// the contract's expanded `$defs`, must have a typed validation schema, which its documents
-/// are checked against natively. Version 0 requires nothing. Run last, so that a schema the
+/// are checked against natively. Version 3 requires it as 1 does; version 0 requires
+/// nothing. Run last, so that a schema the
 /// parser refuses is refused with the parser's error. Returns the native validator version 1
 /// built, for the type to keep. A type built from its typed definition, `typed`, has its
 /// validator built from the definition; `typed` is `None` for every type built from its schema.
@@ -920,7 +1108,7 @@ fn check_document_type_schema(
 pub(super) fn require_validation_schema(
     schema: &Value,
     schema_defs: Option<&BTreeMap<String, Value>>,
-    typed: Option<TypedSource<'_>>,
+    build: Option<TypedBuild<'_, '_>>,
     platform_version: &PlatformVersion,
 ) -> Result<Option<DocumentSchemaValidator>, ProtocolError> {
     match platform_version
@@ -930,11 +1118,13 @@ pub(super) fn require_validation_schema(
         .schema
         .check_document_type_schema
     {
+        // Generation 3 requires what generation 1 does
         0 => Ok(None),
-        1 => match typed {
-            Some(typed) => native_schema::check_definition_validation_schema(
-                typed.definition,
-                typed.definitions,
+        1 | 3 => match build {
+            Some(build) => native_schema::check_definition_validation_schema(
+                build.source.definition,
+                build.source.definitions,
+                build.shared.map(|(shared, _)| shared),
                 platform_version,
             )
             .map(Some),
@@ -943,7 +1133,7 @@ pub(super) fn require_validation_schema(
         },
         version => Err(ProtocolError::UnknownVersionMismatch {
             method: "DocumentType::require_validation_schema".to_string(),
-            known_versions: vec![0, 1],
+            known_versions: vec![0, 1, 3],
             received: version,
         }),
     }
@@ -1045,115 +1235,46 @@ fn parse_document_properties(
     validation_operations: &mut impl Extend<ProtocolValidationOperation>,
 ) -> Result<ParsedProperties, ProtocolError> {
     // Extract the properties
-    // From a definition, the positions it declares and its own properties: both in the order
-    // of `property_values`
-    let mut defined_properties: Vec<&DefinedProperty> = Vec::new();
-    let (property_values, declared_positions): (IndexMap<String, &Value>, Option<Vec<u64>>) =
-        match ctx.definition {
-            Some(definition) => {
-                let ordered = typed_properties::in_position_order(definition, schema_map)?;
-                let mut positions = Vec::with_capacity(ordered.len());
-                defined_properties.reserve(ordered.len());
-                let property_values = ordered
-                    .into_iter()
-                    .map(|(name, position, written, property)| {
-                        positions.push(position);
-                        defined_properties.push(property);
-                        (name, written)
-                    })
-                    .collect();
-                (property_values, Some(positions))
-            }
-            None => (
-                Value::inner_optional_index_map::<u64>(
-                    schema_map,
-                    property_names::PROPERTIES,
-                    property_names::POSITION,
-                )
-                .map_err(consensus_or_protocol_value_error)?
-                .unwrap_or_default(),
-                None,
-            ),
-        };
+    let property_values = Value::inner_optional_index_map::<u64>(
+        schema_map,
+        property_names::PROPERTIES,
+        property_names::POSITION,
+    )
+    .map_err(consensus_or_protocol_value_error)?
+    .unwrap_or_default();
 
     #[cfg(feature = "validation")]
-    if ctx.full_validation {
-        validation_operations.extend(std::iter::once(
-            ProtocolValidationOperation::DocumentTypeSchemaPropertyValidation(
-                property_values.values().len() as u64,
-            ),
-        ));
-
-        // We should validate that the positions are continuous
-        for (pos, value) in property_values.values().enumerate() {
-            let declared_position = match declared_positions
-                .as_ref()
-                .and_then(|positions| positions.get(pos))
-            {
-                Some(position) => {
-                    u32::try_from(*position).map_err(|_| platform_value::Error::IntegerSizeError)?
-                }
-                None => value.get_integer::<u32>(property_names::POSITION)?,
-            };
-            if declared_position != pos as u32 {
-                return Err(ConsensusError::BasicError(
-                    BasicError::MissingPositionsInDocumentTypePropertiesError(
-                        MissingPositionsInDocumentTypePropertiesError::new(
-                            pos as u32,
-                            ctx.data_contract_id,
-                            ctx.name.to_string(),
-                        ),
-                    ),
-                )
-                .into());
-            }
-        }
-    }
+    validate_property_positions(
+        ctx,
+        property_values.values().len(),
+        property_values.values().map(|value| {
+            value
+                .get_integer::<u32>(property_names::POSITION)
+                .map_err(ProtocolError::from)
+        }),
+        validation_operations,
+    )?;
 
     // Prepare internal data for efficient querying
     let mut flattened_document_properties: IndexMap<String, DocumentProperty> = IndexMap::new();
     let mut document_properties: IndexMap<String, DocumentProperty> = IndexMap::new();
 
-    let required_fields = match ctx.definition {
-        Some(definition) => typed_properties::required_fields(definition),
-        None => Value::inner_recursive_optional_array_of_strings(
-            schema_map,
-            "".to_string(),
-            property_names::PROPERTIES,
-            property_names::REQUIRED,
-        ),
-    };
+    let required_fields = Value::inner_recursive_optional_array_of_strings(
+        schema_map,
+        "".to_string(),
+        property_names::PROPERTIES,
+        property_names::REQUIRED,
+    );
 
-    let transient_fields = match ctx.definition {
-        Some(definition) => typed_properties::transient_fields(definition),
-        None => Value::inner_recursive_optional_array_of_strings(
-            schema_map,
-            "".to_string(),
-            property_names::PROPERTIES,
-            property_names::TRANSIENT,
-        ),
-    };
+    let transient_fields = Value::inner_recursive_optional_array_of_strings(
+        schema_map,
+        "".to_string(),
+        property_names::PROPERTIES,
+        property_names::TRANSIENT,
+    );
 
     // Based on the property name, determine the type
-    for (index, (property_key, property_value)) in property_values.into_iter().enumerate() {
-        let typed_property = match (ctx.definition, defined_properties.get(index)) {
-            (Some(definition), Some(property)) => {
-                Some(typed_properties::TypedProperty::of_the_document_type(
-                    TypedSource {
-                        definition,
-                        definitions: ctx.definitions,
-                    },
-                    property,
-                ))
-            }
-            (Some(_), None) => {
-                return Err(ProtocolError::CorruptedCodeExecution(format!(
-                    "the definition holds no property for \"{property_key}\", which its \
-                     written schema holds"
-                )))
-            }
-            (None, _) => None,
-        };
+    for (property_key, property_value) in property_values {
         // TODO: It's very inefficient. It must be done in one iteration and flattened properties
         //  must keep a reference? We even could keep only one collection
         insert_values(
@@ -1163,7 +1284,6 @@ fn parse_document_properties(
             None,
             property_key.clone(),
             property_value,
-            typed_property,
             root_schema,
             ctx.data_contact_config,
             ctx.platform_version,
@@ -1177,7 +1297,6 @@ fn parse_document_properties(
             true,
             property_key,
             property_value,
-            typed_property,
             root_schema,
             &mut Vec::new(),
             ctx.data_contact_config,
@@ -1189,6 +1308,113 @@ fn parse_document_properties(
     // Every property is in the flattened map now, so a `distinctFrom` target
     // can be resolved against its siblings. Gated on the same version that
     // parsed the declarations, so the two halves of the rule move together.
+    super::validate_distinct_from_targets(
+        &flattened_document_properties,
+        ctx.name,
+        ctx.platform_version,
+    )
+    .map_err(consensus_or_protocol_data_contract_error)?;
+
+    Ok(ParsedProperties {
+        flattened_document_properties,
+        document_properties,
+        required_fields,
+        transient_fields,
+    })
+}
+
+/// Under full validation, records how many properties the type declares and refuses positions
+/// that are not `0, 1, 2, ...` in the order of `positions`, each read as the type declares it.
+#[cfg(feature = "validation")]
+fn validate_property_positions(
+    ctx: &CoreParseContext<'_>,
+    count: usize,
+    positions: impl Iterator<Item = Result<u32, ProtocolError>>,
+    validation_operations: &mut impl Extend<ProtocolValidationOperation>,
+) -> Result<(), ProtocolError> {
+    if ctx.full_validation {
+        validation_operations.extend(std::iter::once(
+            ProtocolValidationOperation::DocumentTypeSchemaPropertyValidation(count as u64),
+        ));
+
+        // We should validate that the positions are continuous
+        for (pos, position) in positions.enumerate() {
+            if position? != pos as u32 {
+                return Err(ConsensusError::BasicError(
+                    BasicError::MissingPositionsInDocumentTypePropertiesError(
+                        MissingPositionsInDocumentTypePropertiesError::new(
+                            pos as u32,
+                            ctx.data_contract_id,
+                            ctx.name.to_string(),
+                        ),
+                    ),
+                )
+                .into());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// [`parse_document_properties`] for a document type built from its typed `definition`: the
+/// properties in the order of their positions, which and at what depth are required or
+/// transient, and each property read from the definition, a `$ref` by the name of the contract's
+/// definition it names ([`super::insert_defined_values`]). It reads no schema.
+#[cfg_attr(not(feature = "validation"), allow(unused_variables))]
+fn parse_defined_properties(
+    ctx: &CoreParseContext<'_>,
+    definition: &DocumentTypeDefinitionV0,
+    validation_operations: &mut impl Extend<ProtocolValidationOperation>,
+) -> Result<ParsedProperties, ProtocolError> {
+    let ordered = typed_properties::in_position_order(definition)?;
+
+    #[cfg(feature = "validation")]
+    validate_property_positions(
+        ctx,
+        ordered.len(),
+        ordered.iter().map(|(_, position, _)| {
+            u32::try_from(*position)
+                .map_err(|_| ProtocolError::from(platform_value::Error::IntegerSizeError))
+        }),
+        validation_operations,
+    )?;
+
+    let mut flattened_document_properties: IndexMap<String, DocumentProperty> = IndexMap::new();
+    let mut document_properties: IndexMap<String, DocumentProperty> = IndexMap::new();
+
+    let required_fields = typed_properties::required_fields(definition);
+    let transient_fields = typed_properties::transient_fields(definition);
+
+    let source = TypedSource {
+        definition,
+        definitions: ctx.definitions,
+        contested_patterns: ctx.contested_patterns,
+    };
+    for (property_key, _, property) in ordered {
+        let typed = typed_properties::TypedProperty::of_the_document_type(source, property);
+        insert_defined_values(
+            &mut flattened_document_properties,
+            &required_fields,
+            &transient_fields,
+            property_key.clone(),
+            typed,
+            ctx.platform_version,
+        )
+        .map_err(consensus_or_protocol_data_contract_error)?;
+
+        insert_defined_values_nested(
+            &mut document_properties,
+            &required_fields,
+            &transient_fields,
+            true,
+            property_key,
+            typed,
+            &mut Vec::new(),
+            ctx.platform_version,
+        )
+        .map_err(consensus_or_protocol_data_contract_error)?;
+    }
+
     super::validate_distinct_from_targets(
         &flattened_document_properties,
         ctx.name,
@@ -1305,6 +1531,7 @@ fn parse_indices(
                             Index::try_from_definition_for_platform_version(
                                 index,
                                 admissions,
+                                ctx.contested_patterns,
                                 ctx.platform_version,
                             )?
                         }
@@ -3935,7 +4162,7 @@ pub(super) fn apply_documents_ttl(
 /// refuses the key from protocol version 12 on (meta-schemas v1 to v3 close the doctype
 /// level), and no stored contract carries it (the protocol version 12 migration stripped every
 /// doctype-level key meta-schema v1 does not declare from the contracts admitted under
-/// meta-schema v0). 0 holds a schema declaring it to the doctype-level keywords a private type
+/// meta-schema v0). Both generations hold a schema declaring it to the doctype-level keywords a private type
 /// may declare ([`PRIVATE_DOCUMENT_TYPE_KEYWORDS`]).
 ///
 /// Run on every parse before any stage reads a doctype-level keyword, so that a keyword a
@@ -3959,13 +4186,14 @@ pub(super) fn declares_private_document(
         .parse_private_document
     {
         None => Ok(false),
-        Some(0) => match definition {
+        // Generation 1 extends only the declaration inside `private`.
+        Some(0 | 1) => match definition {
             Some(definition) => typed_keywords::declares_private_document_v0(definition, name),
             None => declares_private_document_v0(schema, name),
         },
         Some(version) => Err(ProtocolError::UnknownVersionMismatch {
             method: "DocumentType::parse_private_document".to_string(),
-            known_versions: vec![0],
+            known_versions: vec![0, 1],
             received: version,
         }),
     }
@@ -4006,6 +4234,63 @@ fn declares_private_document_v0(schema: &Value, name: &str) -> Result<bool, Prot
     Ok(true)
 }
 
+/// Read the schema form after `declares_private_document` has checked the generation.
+/// Protocol version 15 always uses the original one-store parser.
+pub(super) fn parse_private_document_keyword(
+    schema: &Value,
+    name: &str,
+    platform_version: &PlatformVersion,
+) -> Result<Option<PrivateDocumentConfig>, ProtocolError> {
+    match platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .parse_private_document
+    {
+        Some(0) => parse_private_document_keyword_v0(schema, name),
+        Some(1) => parse_private_document_keyword_v1(schema, name),
+        None => Ok(None),
+        Some(version) => Err(ProtocolError::UnknownVersionMismatch {
+            method: "DocumentType::parse_private_document".to_string(),
+            known_versions: vec![0, 1],
+            received: version,
+        }),
+    }
+}
+
+/// A system contract's source and the schema written back from a definition may declare
+/// `buckets` alongside `entrySize`. Require both distinct keys even without full validation.
+/// `apply_private_document` holds each to its limit as it does for a typed definition.
+fn parse_private_document_keyword_v1(
+    schema: &Value,
+    name: &str,
+) -> Result<Option<PrivateDocumentConfig>, ProtocolError> {
+    let Some(declaration) = schema
+        .to_map()
+        .ok()
+        .and_then(|map| Value::get_optional_from_map(map, property_names::PRIVATE))
+        .and_then(|value| value.to_map().ok())
+        .filter(|map| map.len() == 2)
+    else {
+        return parse_private_document_keyword_v0(schema, name);
+    };
+    let entry_size = Value::inner_integer_value::<u32>(declaration, property_names::ENTRY_SIZE)
+        .ok()
+        .and_then(NonZeroU32::new);
+    let buckets = Value::inner_integer_value::<u16>(declaration, property_names::BUCKETS)
+        .ok()
+        .and_then(NonZeroU16::new);
+    match (entry_size, buckets) {
+        (Some(size), Some(count)) => Ok(Some(PrivateDocumentConfig::with_buckets(size, count))),
+        _ => Err(consensus_or_protocol_data_contract_error(
+            DataContractError::InvalidContractStructure(format!(
+                "document type \"{name}\" must declare positive integers for `entrySize` and `buckets` in `private`"
+            )),
+        )),
+    }
+}
+
 /// Reads the `private` declaration (`{ "entrySize": n }`, an integer from 1 that fits a u32,
 /// and no other key) off the schema of a type [`declares_private_document`] found declaring
 /// it, once, after the core parse. Under full validation the core parse runs the native schema
@@ -4014,7 +4299,7 @@ fn declares_private_document_v0(schema: &Value, name: &str) -> Result<bool, Prot
 /// given. The shape is still enforced here, on every parse, and here alone for what that
 /// check admits and a u32 read refuses: an `entrySize` written as a float (`704.0`), or
 /// repeated inside the declaration.
-pub(super) fn parse_private_document_keyword(
+fn parse_private_document_keyword_v0(
     schema: &Value,
     name: &str,
 ) -> Result<Option<PrivateDocumentConfig>, ProtocolError> {
@@ -4073,8 +4358,10 @@ pub(super) fn parse_private_document_keyword(
 ///
 /// Under full validation (registration) it also holds `entrySize` to
 /// `max_private_document_entry_size`; a contract read back from state passed it.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn apply_private_document(
     document_type: &mut DocumentTypeV2,
+    definition: Option<&DocumentTypeDefinitionV0>,
     private_document: Option<PrivateDocumentConfig>,
     deleted_only_when_consumed: bool,
     data_contract_config: &DataContractConfig,
@@ -4092,25 +4379,40 @@ pub(super) fn apply_private_document(
     };
 
     // The names `dependentRequired` makes depend on each other (the key is declared once at
-    // most: `declares_private_document` refused a repeated one)
+    // most: `declares_private_document` refused a repeated one), read from the definition of a
+    // type built from one
     let mut dependent_required_fields: Vec<&str> = Vec::new();
-    let dependent_required = document_type
-        .schema
-        .to_map()
-        .ok()
-        .and_then(|schema_map| {
-            Value::get_optional_from_map(schema_map, property_names::DEPENDENT_REQUIRED)
-        })
-        .and_then(Value::as_map);
-    for (field, dependents) in dependent_required.into_iter().flatten() {
-        dependent_required_fields.extend(field.as_text());
-        dependent_required_fields.extend(
-            dependents
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_text),
-        );
+    match definition {
+        Some(definition) => {
+            for (field, dependents) in definition
+                .dependent_required
+                .iter()
+                .flat_map(|dependent_required| dependent_required.iter())
+            {
+                dependent_required_fields.push(field);
+                dependent_required_fields.extend(dependents.iter().map(String::as_str));
+            }
+        }
+        None => {
+            let dependent_required = document_type
+                .schema
+                .to_map()
+                .ok()
+                .and_then(|schema_map| {
+                    Value::get_optional_from_map(schema_map, property_names::DEPENDENT_REQUIRED)
+                })
+                .and_then(Value::as_map);
+            for (field, dependents) in dependent_required.into_iter().flatten() {
+                dependent_required_fields.extend(field.as_text());
+                dependent_required_fields.extend(
+                    dependents
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_text),
+                );
+            }
+        }
     }
 
     if document_type.documents_mutable {
@@ -4182,6 +4484,7 @@ pub(super) fn apply_private_document(
 
     if full_validation {
         private_document.ensure_entry_size_within_limit(name, platform_version)?;
+        private_document.ensure_buckets_within_limit(name, platform_version)?;
     }
 
     document_type.private_document = Some(private_document);
@@ -4465,10 +4768,12 @@ pub(super) fn parse_immutable_keyword(
 /// schema lints rather than storage-layout invariants, so stored contracts
 /// bypass them, which keeps a later tightening from ever making a committed
 /// contract unreadable.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn apply_immutable_fields(
     document_type: &mut DocumentTypeV2,
     listed: ImmutableKeyword<'_>,
     schema_defs: Option<&BTreeMap<String, Value>>,
+    typed: Option<TypedSource<'_>>,
     name: &str,
     full_validation: bool,
     platform_version: &PlatformVersion,
@@ -4489,6 +4794,7 @@ pub(super) fn apply_immutable_fields(
             document_type,
             &when,
             schema_defs,
+            typed,
             name,
             property_names::IMMUTABLE,
             &format!("condition of \"{property}\""),
@@ -4797,6 +5103,7 @@ fn parse_replace_condition(
     document_type: &DocumentTypeV2,
     when: &DeclaredCondition<'_>,
     schema_defs: Option<&BTreeMap<String, Value>>,
+    typed: Option<TypedSource<'_>>,
     name: &str,
     keyword: &str,
     subject: &str,
@@ -4830,11 +5137,13 @@ fn parse_replace_condition(
     super::validate_property_constraint_reads(
         document_type,
         schema_defs,
+        typed,
         subject,
         &condition,
         true,
         false,
         &condition_error,
+        platform_version,
     )
     .map_err(consensus_or_protocol_data_contract_error)?;
     if !condition.aggregate_reads().is_empty() {
@@ -4884,7 +5193,7 @@ fn parse_replace_condition(
 /// on every parse. Runs after the core parse, whose properties it reads.
 pub(super) fn apply_retracted_when(
     document_type: &mut DocumentTypeV2,
-    definition: Option<&DocumentTypeDefinitionV0>,
+    typed: Option<TypedSource<'_>>,
     data_contract_config: &DataContractConfig,
     schema_defs: Option<&BTreeMap<String, Value>>,
     name: &str,
@@ -4899,7 +5208,7 @@ pub(super) fn apply_retracted_when(
     };
     // The condition as it is declared: by the definition the document type is built from, or
     // by the schema
-    let declared = match definition {
+    let declared = match typed.map(|typed| typed.definition) {
         Some(definition) => definition
             .retracted_when
             .as_ref()
@@ -4936,12 +5245,22 @@ pub(super) fn apply_retracted_when(
         document_type,
         &when,
         schema_defs,
+        typed,
         name,
         keyword,
         "condition",
         full_validation,
         platform_version,
     )?;
+    // The condition says what a retracted document holds, whoever writes it, so it reads no
+    // actor. Only `parse_property_constraints` 2 reads the actor, so this refuses nothing under
+    // an earlier generation
+    if condition.reads_actor() {
+        return Err(structure_error(format!(
+            "document type \"{name}\" {keyword} reads {ACTOR_ID}: it says what a retracted \
+             document holds, whoever writes it"
+        )));
+    }
     document_type.retracted_when = Some(condition);
     Ok(())
 }

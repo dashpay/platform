@@ -1,14 +1,20 @@
 use super::index::StoredIndex;
 use super::nested::MAX_STORED_RULE_DECODE_DEPTH;
+use super::property::{measure_stored_properties, stored_properties};
 use super::rules::StoredRule;
 use crate::data_contract::accessors::v0::DataContractV0Getters;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
+use crate::data_contract::document_type::property::DocumentPropertyType;
 use crate::data_contract::document_type::property_constraints::PropertyConstraint;
+use crate::data_contract::document_type::ContractSchemaDefinitions;
 use crate::data_contract::document_type::{ContestedIndexFieldMatch, Index, LazyRegex};
-use crate::tests::fixtures::get_dpns_data_contract_fixture;
+use crate::data_contract::serialized_version::test_storage::contract_of_schemas;
+use crate::tests::fixtures::{get_data_contract_fixture, get_dpns_data_contract_fixture};
+use bincode::enc::write::SizeWriter;
 use bincode::error::DecodeError;
 use platform_serialization::PLATFORM_BINCODE_CONFIG;
 use platform_version::version::PlatformVersion;
+use serde_json::json;
 
 /// `present` under `depth` negations.
 fn negated(depth: usize) -> PropertyConstraint {
@@ -156,7 +162,7 @@ fn should_read_back_an_indexed_typed_array_with_the_index_structure_its_parse_bu
 
     let read_back = DocumentTypeInSerializationFormat::try_from_document_type(
         document_type.as_ref(),
-        None,
+        ContractSchemaDefinitions::None,
         platform_version,
     )
     .expect("expected the type to compile")
@@ -184,7 +190,6 @@ fn should_read_back_an_indexed_typed_array_with_the_index_structure_its_parse_bu
 #[test]
 fn should_write_stored_generation_0_only_with_index_structure_builder_0() {
     use crate::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
-    use crate::data_contract::schema::DataContractSchemaMethodsV0;
     use platform_version::version::PLATFORM_VERSIONS;
 
     for platform_version in PLATFORM_VERSIONS {
@@ -213,7 +218,7 @@ fn should_write_stored_generation_0_only_with_index_structure_builder_0() {
     let compile = |platform_version: &PlatformVersion| {
         DocumentTypeInSerializationFormat::try_from_document_type(
             document_type.as_ref(),
-            contract.schema_defs(),
+            contract.contract_definitions(),
             platform_version,
         )
     };
@@ -236,7 +241,7 @@ fn should_write_stored_generation_0_only_with_index_structure_builder_0() {
     unknown_generation
         .dpp
         .contract_versions
-        .contract_storage_document_type_version = 1;
+        .contract_storage_document_type_version = 2;
     assert!(compile(&unknown_generation).is_err());
 }
 
@@ -289,4 +294,81 @@ fn should_read_back_a_total_matched_by_the_elements_of_an_array() {
         round_trip(&rule).expect("expected the rule to decode"),
         rule
     );
+}
+
+/// The measure of a document type's stored properties, taken one property at a time, counts
+/// the bytes its stored property map encodes to: for the nested and the flattened properties
+/// of every document type of three contracts, one with an object nested in an object and an
+/// array of allowed values.
+#[test]
+fn should_measure_stored_properties_as_the_bytes_their_stored_map_encodes_to() {
+    let platform_version = PlatformVersion::latest();
+    let nested = contract_of_schemas(
+        65,
+        1,
+        json!({
+            "item": {
+                "type": "object",
+                "properties": {
+                    "outer": {
+                        "type": "object",
+                        "properties": {
+                            "inner": {
+                                "type": "object",
+                                "properties": { "v": { "type": "integer", "position": 0 } },
+                                "additionalProperties": false,
+                                "position": 0,
+                            },
+                        },
+                        "additionalProperties": false,
+                        "position": 0,
+                    },
+                    "tags": {
+                        "type": "array",
+                        "maxItems": 3,
+                        "uniqueItems": true,
+                        "items": { "type": "string", "maxLength": 20, "enum": ["spam", "abuse"] },
+                        "position": 1,
+                    },
+                },
+                "additionalProperties": false,
+            },
+        }),
+        None,
+        true,
+    )
+    .expect("expected the contract to build from its schema");
+    assert!(nested.document_types()["item"]
+        .properties()
+        .values()
+        .any(|property| matches!(property.property_type, DocumentPropertyType::Object(_))));
+    let contracts = [
+        get_dpns_data_contract_fixture(None, 0, platform_version.protocol_version)
+            .data_contract_owned(),
+        get_data_contract_fixture(None, 0, platform_version.protocol_version).data_contract_owned(),
+        nested,
+    ];
+    let mut measured_maps = 0;
+    for contract in &contracts {
+        for document_type in contract.document_types().values() {
+            for properties in [
+                document_type.properties(),
+                document_type.flattened_properties(),
+            ] {
+                let mut size = SizeWriter::default();
+                measure_stored_properties(properties, &mut size)
+                    .expect("expected to measure the properties");
+                assert_eq!(
+                    size.bytes_written,
+                    bincode::encode_to_vec(stored_properties(properties), PLATFORM_BINCODE_CONFIG)
+                        .expect("expected the stored properties to encode")
+                        .len(),
+                    "{}",
+                    document_type.name()
+                );
+                measured_maps += 1;
+            }
+        }
+    }
+    assert!(measured_maps >= 8, "{measured_maps}");
 }
