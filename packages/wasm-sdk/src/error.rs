@@ -1,4 +1,4 @@
-use crate::state_transitions::batch_result::BatchErrorWasm;
+use crate::state_transitions::wait_result::BatchErrorWasm;
 use dash_sdk::dpp::ProtocolError;
 use dash_sdk::error::SDK_AHEAD_OF_NETWORK_ADVICE;
 use dash_sdk::platform::encrypted_for::EncryptedForError;
@@ -87,6 +87,18 @@ pub struct WasmSdkError {
 // wasm-bindgen getters defined below in the second impl block
 
 impl WasmSdkError {
+    /// Preserve the typed cause while identifying the phase of a combined call.
+    pub(crate) fn broadcast_and_wait(error: SdkError) -> Self {
+        match error {
+            SdkError::StateTransitionResultUnconfirmed(cause) => {
+                let mut error = Self::with_context("Failed to wait for state transition result: broadcast accepted or possibly delivered", *cause);
+                error.is_retriable = false;
+                error
+            }
+            error => WasmSdkError::with_context("Failed to broadcast", error),
+        }
+    }
+
     pub(crate) fn batch(error: BatchErrorWasm) -> Self {
         let code = error
             .refusal()

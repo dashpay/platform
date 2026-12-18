@@ -24,7 +24,7 @@ export class StateTransitionsFacade {
   async waitForResponse(
     stateTransition: wasm.StateTransition,
     settings?: wasm.PutSettings,
-  ): Promise<wasm.StateTransitionProofResultType> {
+  ): Promise<wasm.StateTransitionWaitResult> {
     wasm.WasmSdk.guardStrictWait(stateTransition);
     const w = await this.sdk.getWasmSdkConnected();
     return w.waitForResponse(stateTransition, settings);
@@ -42,7 +42,7 @@ export class StateTransitionsFacade {
   async broadcastAndWait(
     stateTransition: wasm.StateTransition,
     settings?: wasm.PutSettings,
-  ): Promise<wasm.StateTransitionProofResultType> {
+  ): Promise<wasm.StateTransitionWaitResult> {
     wasm.WasmSdk.guardStrictWait(stateTransition);
     const w = await this.sdk.getWasmSdkConnected();
     return w.broadcastAndWait(stateTransition, settings);
@@ -56,13 +56,13 @@ export class StateTransitionsFacade {
    * and fee claims, and creates and deletes of indexOnly documents).
    * Execution-proved outcomes are accepted too. A snapshot authenticates
    * state at the proof's block; it does not prove this transition executed.
-   * For a merged batch the BatchResult preserves the guarantee, proof height,
+   * The StateTransitionWaitResult preserves the guarantee, proof height,
    * owner balance and optional verified receipt.
    */
   async waitForAffectedState(
     stateTransition: wasm.StateTransition,
     settings?: wasm.PutSettings,
-  ): Promise<wasm.StateTransitionProofResultType | wasm.BatchResult> {
+  ): Promise<wasm.StateTransitionWaitResult> {
     const w = await this.sdk.getWasmSdkConnected();
     return w.waitForAffectedState(stateTransition, settings);
   }
@@ -74,7 +74,7 @@ export class StateTransitionsFacade {
   async broadcastAndWaitForAffectedState(
     stateTransition: wasm.StateTransition,
     settings?: wasm.PutSettings,
-  ): Promise<wasm.StateTransitionProofResultType | wasm.BatchResult> {
+  ): Promise<wasm.StateTransitionWaitResult> {
     const w = await this.sdk.getWasmSdkConnected();
     return w.broadcastAndWaitForAffectedState(stateTransition, settings);
   }

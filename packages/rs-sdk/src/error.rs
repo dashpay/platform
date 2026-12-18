@@ -1,5 +1,6 @@
 //! Definitions of errors
 use crate::platform::encrypted_for::EncryptedForError;
+use crate::platform::transition::batch::VerifiedTransactionReceipt;
 use dapi_grpc::platform::v0::StateTransitionBroadcastError as StateTransitionBroadcastErrorProto;
 use dapi_grpc::tonic::Code;
 pub use dash_context_provider::ContextProviderError;
@@ -432,6 +433,21 @@ impl From<dash_platform_queries::Error> for Error {
             dash_platform_queries::Error::Drive(e) => Self::Drive(e),
             dash_platform_queries::Error::Protocol(e) => Self::Protocol(e),
         }
+    }
+}
+
+/// A refusal from a versioned wait. Only the receipt is authenticated.
+/// Keep the hints alongside it until the caller selects its error type.
+#[derive(Debug)]
+pub(crate) struct WaitRefusal {
+    pub error: StateTransitionBroadcastError,
+    pub item_index: Option<u32>,
+    pub receipt: Option<VerifiedTransactionReceipt>,
+}
+
+impl From<WaitRefusal> for Error {
+    fn from(refusal: WaitRefusal) -> Self {
+        refusal.error.into()
     }
 }
 

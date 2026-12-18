@@ -124,7 +124,8 @@ describe('Verified state transition waits', () => {
 
   it('should authenticate and return an affected-state result through the public JS API', async () => {
     await withFixture(async (client, transition, counts) => {
-      const result = await client.broadcastAndWaitForAffectedState(transition);
+      const wait = await client.broadcastAndWaitForAffectedState(transition);
+      const { result, metadata } = wait;
       try {
         expect(result).to.be.instanceOf(sdk.VerifiedContractModerationListStatuses);
         if (!(result instanceof sdk.VerifiedContractModerationListStatuses)) {
@@ -132,10 +133,16 @@ describe('Verified state transition waits', () => {
         }
         expect(result.banned).to.equal(false);
         expect(result.lists).to.deep.equal(['banlist']);
-        expect('height' in result).to.equal(false);
+        expect(wait).to.be.instanceOf(sdk.StateTransitionWaitResult);
+        expect(wait.executionProved).to.equal(false);
+        expect(wait.guarantee).to.equal('AffectedState');
+        expect(metadata.height).to.equal(100n);
+        expect(wait.receipt).to.equal(undefined);
         expect(counts).to.deep.equal({ broadcasts: 1, waits: 1 });
       } finally {
         result.free();
+        metadata.free();
+        wait.free();
       }
     });
   });

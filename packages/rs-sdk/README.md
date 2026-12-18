@@ -53,7 +53,10 @@ and keeps using it for retries. A signer confirming a group pool mint or burn mu
 proposal's form. Persist both attempts' raw bytes, witnesses and IDs together if the wallet
 needs to recover across restarts.
 
-Use `wait` for multiple items and `wait_for_attempt` for a singleton or a particular attempt.
+Use `wait` for the latest attempt or `wait_for_attempt(index)` for a particular one.
+Both return `StateTransitionWaitResult` for one or many items, as do
+`BroadcastStateTransition::wait_for_outcome` and `broadcast_and_wait_for_outcome`.
+Read `outcome.result()` for the payload and `is_execution_proved()` for execution evidence.
 The snapshot describes affected state at the metadata height. Only a verified receipt
 authenticates inclusion and the result code. Without one, retain the intent and wait again
 or use `resolve_by_hash`. It checks the retained transaction bytes against a proved block

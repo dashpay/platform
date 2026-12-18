@@ -1,7 +1,7 @@
 import { expect } from 'chai';
 import init, * as wasm from '@dashevo/wasm-sdk';
 import { EvoSDK, BatchBuilder } from '../../../dist/sdk.js';
-import type { BatchItem, BatchOptions, BatchResult } from '../../../dist/sdk.js';
+import type { BatchItem, BatchOptions, StateTransitionWaitResult } from '../../../dist/sdk.js';
 
 function mint(nonce: bigint): wasm.TokenTransition {
   return new wasm.TokenTransition(new wasm.TokenMintTransition({
@@ -85,14 +85,17 @@ describe('BatchFacade', () => {
     for (const receipt of [undefined, { blockHeight: 41n, code: 0, gasUsed: 500n }]) {
       const result = {
         guarantee: 'AffectedState',
-        items: ['tokenMint', 'tokenMint'].map((type, itemIndex) => ({
-          itemIndex, kind: { type }, cells: [{ state: { type: 'absent' } }],
-        })),
-        batchCells: [],
+        executionProved: receipt !== undefined,
+        result: {
+          items: ['tokenMint', 'tokenMint'].map((type, itemIndex) => ({
+            itemIndex, kind: { type }, cells: [{ state: { type: 'absent' } }],
+          })),
+          batchCells: [],
+        },
         ownerBalance: 100n,
         metadata: { height: 42n },
         receipt,
-      } as unknown as BatchResult;
+      } as unknown as StateTransitionWaitResult;
       wait.resolves(result);
       combined.resolves(result);
       expect(await sdk.stateTransitions.waitForAffectedState(transition)).to.equal(result);
@@ -108,11 +111,12 @@ describe('BatchFacade', () => {
         state: { type: 'present', value: { type: 'other', tag: 202, bytes: new Uint8Array([5]) } },
       }],
     };
-    const result = { items: [item] } as unknown as BatchResult;
+    const result = { result: { items: [item] } } as unknown as StateTransitionWaitResult;
     this.sinon.stub(binding, 'waitForAffectedState').resolves(result);
-    const outcome = await sdk.stateTransitions.waitForAffectedState(batch(1n, 2n)) as BatchResult;
-    expect(outcome.items[0].kind.tag).to.equal(201);
-    expect(outcome.items[0].cells[0].key.type).to.equal('other');
-    expect(outcome.items[0].cells[0].state.value?.tag).to.equal(202);
+    const outcome = await sdk.stateTransitions.waitForAffectedState(batch(1n, 2n));
+    const payload = outcome.result as wasm.VerifiedBatchFinalState;
+    expect(payload.items[0].kind.tag).to.equal(201);
+    expect(payload.items[0].cells[0].key.type).to.equal('other');
+    expect(payload.items[0].cells[0].state.value?.tag).to.equal(202);
   });
 });

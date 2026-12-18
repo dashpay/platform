@@ -18,7 +18,7 @@ use dash_sdk::dpp::state_transition::proof_result::{
 };
 use dash_sdk::dpp::state_transition::StateTransition;
 use dash_sdk::dpp::version::PlatformVersion;
-use dash_sdk::platform::transition::broadcast::{BroadcastStateTransition, WaitForOutcome};
+use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
 use dash_sdk::platform::ContextProvider;
 use dash_sdk::{error::ContextProviderError, Error as SdkError, SdkBuilder};
@@ -264,19 +264,24 @@ async fn assert_counts(setup: &Setup, broadcasts: usize, waits: usize) {
 async fn should_authenticate_wait_vectors_before_applying_a_guarantee_policy() {
     for execution in [false, true] {
         let setup = fixture(execution, Failure::None, |_| {});
-        let (outcome, metadata) = setup
+        let wait = setup
             .transition
-            .wait_for_outcome_with_metadata(setup.sdk.inner_sdk(), None)
+            .wait_for_outcome(
+                setup.sdk.inner_sdk(),
+                StateTransitionProofGuarantee::AffectedState,
+                None,
+            )
             .await
             .expect("GroveDB proof and quorum signature must authenticate");
         assert_eq!(
-            outcome.guarantee(),
+            wait.outcome.guarantee(),
             if execution {
                 StateTransitionProofGuarantee::ExecutionProved
             } else {
                 StateTransitionProofGuarantee::AffectedState
             }
         );
+        let metadata = wait.metadata;
         assert_eq!(metadata.height, 100);
         assert_eq!(metadata.height, vectors().inputs.height);
         assert_eq!(metadata.time_ms, vectors().inputs.time_ms);
