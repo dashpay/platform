@@ -975,7 +975,7 @@ async fn should_end_funding_when_rebind_and_removal_follow_peer_relay_without_fi
         let (manager, id) = test_platform_wallet_manager_with(persistence.clone()).await;
         manager
             .sdk
-            .mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+            .mock_verified_protocol_version(manager.sdk.version().protocol_version)
             .unwrap();
         let dir = tempfile::tempdir().unwrap();
         manager
@@ -1067,7 +1067,7 @@ async fn should_end_funding_when_removal_queues_behind_a_rebind_during_transport
     let (manager, id) = test_platform_wallet_manager_with(persistence.clone()).await;
     manager
         .sdk
-        .mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+        .mock_verified_protocol_version(manager.sdk.version().protocol_version)
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
     manager
