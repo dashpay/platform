@@ -40,7 +40,7 @@ macro_rules! group_action {
             group_info: Option<GroupStateTransitionInfoStatus>,
             options: Option<StateTransitionCreationOptions>,
         ) -> Result<$outcome, dash_sdk::Error> {
-            check_token_signing_key(signing_key, signer, &data_contract, token_position, TokenTransitionActionType::$kind_of_action)?;
+            check_token_signing_key(&self.core.sdk, signing_key, signer, &data_contract, token_position, TokenTransitionActionType::$kind_of_action).await?;
             let mut builder = $build(data_contract, token_position, identity_id $(, $input)?);
             if let Some(note) = public_note {
                 builder = builder.with_public_note(note);

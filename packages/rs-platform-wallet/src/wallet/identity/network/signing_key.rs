@@ -3,7 +3,7 @@
 use super::signing_requirement::SigningRequirement;
 use crate::error::{PlatformWalletError, SIGNER_KEY_UNAVAILABLE_PREFIX};
 use async_trait::async_trait;
-use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
+use dash_sdk::platform::emergency_switches::{EmergencySwitchSnapshot, StoppedKeyTypes};
 use dpp::address_funds::AddressWitness;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::signer::Signer;
@@ -250,7 +250,8 @@ pub(super) fn first_available<'a>(
 
 /// The key that signs a credit transfer or withdrawal by `requirement`
 /// ([`SigningRequirement::credit_transfer`] or [`SigningRequirement::withdrawal`]): `explicit`,
-/// checked by [`SigningRequirement::check`] and never substituted, or else the automatic choice
+/// checked by [`SigningRequirement::check`] against `switches` and never substituted, or else
+/// the automatic choice
 /// ([`SigningRequirement::select`] with the key types in `stopped` last), refused with
 /// [`ProtocolError::DesiredKeyWithTypePurposeSecurityLevelMissing`] when no key is eligible.
 pub(crate) fn credit_signing_key<'a>(
@@ -259,9 +260,10 @@ pub(crate) fn credit_signing_key<'a>(
     signer: &impl Signer<IdentityPublicKey>,
     requirement: &SigningRequirement<'_>,
     stopped: &StoppedKeyTypes,
+    switches: Option<&EmergencySwitchSnapshot>,
 ) -> Result<&'a IdentityPublicKey, dash_sdk::Error> {
     if let Some(key) = explicit {
-        requirement.check(key, signer)?;
+        requirement.check(key, signer, switches)?;
         return Ok(key);
     }
     requirement

@@ -1,7 +1,7 @@
 //! DPNS name registration, resolution, search, and contest queries.
 
 use super::signing_key::SigningAttempts;
-use super::signing_requirement::{DocumentSigningScope, SigningRequirement};
+use super::signing_requirement::{switches_for_check, DocumentSigningScope, SigningRequirement};
 use crate::WalletResult;
 
 use dpp::fee::Credits;
@@ -120,7 +120,13 @@ impl IdentityWallet {
             registration.signing_security_level_requirement(),
             registration.dpns_contract_id(),
         )
-        .check(&identity_public_key, &signer)?;
+        .check(
+            &identity_public_key,
+            &signer,
+            switches_for_check(&self.core.sdk, &identity_public_key)
+                .await
+                .as_ref(),
+        )?;
         let (result, _owner_balance, _metadata) = self
             .core
             .sdk

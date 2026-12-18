@@ -37,12 +37,14 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         use dash_sdk::platform::tokens::builders::purchase::TokenDirectPurchaseTransitionBuilder;
 
         check_token_signing_key(
+            &self.core.sdk,
             signing_key,
             signer,
             &data_contract,
             token_position,
             TokenTransitionActionType::DirectPurchase,
-        )?;
+        )
+        .await?;
 
         let mut builder = TokenDirectPurchaseTransitionBuilder::new(
             data_contract,

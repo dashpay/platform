@@ -161,12 +161,14 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         use dash_sdk::platform::tokens::builders::config_update::TokenConfigUpdateTransitionBuilder;
 
         check_token_signing_key(
+            &self.core.sdk,
             signing_key,
             signer,
             &data_contract,
             token_position,
             TokenTransitionActionType::ConfigUpdate,
-        )?;
+        )
+        .await?;
 
         let mut builder = TokenConfigUpdateTransitionBuilder::new(
             data_contract,

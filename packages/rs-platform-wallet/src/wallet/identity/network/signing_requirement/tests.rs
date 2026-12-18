@@ -1,11 +1,19 @@
+use super::super::key_selection::check_signing_key_eligibility;
 use super::super::key_selection::tests::{bound_key, identity, key, signature_refusal_of};
 use super::super::signing_key::first_available;
-use super::super::signing_key::tests::{available, KeyFilter};
+use super::super::signing_key::tests::{available, sdk_stopping, KeyFilter};
 use super::*;
 use crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX;
-use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
+use dash_sdk::dapi_grpc::platform::v0::get_emergency_switches_request::{
+    self, GetEmergencySwitchesRequestV0,
+};
+use dash_sdk::dapi_grpc::platform::v0::GetEmergencySwitchesRequest;
+use dash_sdk::platform::emergency_switches::{
+    EmergencySwitchStatuses, EmergencySwitchStatusesQuery, StoppedKeyTypes,
+};
 use dpp::consensus::basic::identity::WithdrawalOutputScriptNotAllowedWhenSigningWithOwnerKeyError;
 use dpp::consensus::signature::SignatureError;
+use dpp::consensus::state::state_error::StateError;
 use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
 use dpp::data_contracts::SystemDataContract;
 use dpp::identity::identity_public_key::accessors::v0::{
@@ -279,7 +287,7 @@ fn should_refuse_an_explicit_owner_key_with_a_destination_before_its_expiry() {
     let requirement = SigningRequirement::withdrawal(Some(output_script.clone()));
     let expired_owner = with_purpose(3, Purpose::OWNER).with_limits(None, Some(1));
     let refusal = requirement
-        .check(&expired_owner, &available(&[3]))
+        .check(&expired_owner, &available(&[3]), None)
         .unwrap_err();
     assert_eq!(
         refusal.consensus_error(),
@@ -290,7 +298,7 @@ fn should_refuse_an_explicit_owner_key_with_a_destination_before_its_expiry() {
     let mut high_owner = with_purpose(4, Purpose::OWNER);
     high_owner.set_security_level(SecurityLevel::HIGH);
     let refusal = requirement
-        .check(&high_owner, &available(&[4]))
+        .check(&high_owner, &available(&[4]), None)
         .unwrap_err();
     assert!(
         matches!(
@@ -302,7 +310,7 @@ fn should_refuse_an_explicit_owner_key_with_a_destination_before_its_expiry() {
         "a HIGH key is refused for its level first: {refusal:?}"
     );
     SigningRequirement::withdrawal(None)
-        .check(&with_purpose(5, Purpose::OWNER), &available(&[5]))
+        .check(&with_purpose(5, Purpose::OWNER), &available(&[5]), None)
         .expect("an OWNER key pays the payout address");
 }
 
@@ -537,10 +545,10 @@ fn should_check_an_explicit_identity_update_key_by_the_consensus_rule() {
     let mut bls_master = key(1, SecurityLevel::MASTER);
     bls_master.set_key_type(KeyType::BLS12_381);
     update
-        .check(&bls_master, &available(&[1]))
+        .check(&bls_master, &available(&[1]), None)
         .expect("a BLS12_381 MASTER key signs an identity update");
     let refusal = update
-        .check(&key(2, SecurityLevel::HIGH), &available(&[2]))
+        .check(&key(2, SecurityLevel::HIGH), &available(&[2]), None)
         .unwrap_err();
     assert!(
         matches!(
@@ -558,7 +566,9 @@ fn should_check_an_explicit_identity_update_key_by_the_consensus_rule() {
             id: Identifier::from([0x0C; 32]),
         }),
     );
-    let refusal = update.check(&bound_master, &available(&[3])).unwrap_err();
+    let refusal = update
+        .check(&bound_master, &available(&[3]), None)
+        .unwrap_err();
     assert!(
         matches!(
             signature_refusal_of(&refusal),
@@ -1134,4 +1144,111 @@ fn should_choose_the_key_the_replaced_selectors_chose() {
         }
     }
     assert!(compared > 10_000, "{compared}");
+}
+
+// --- a chosen key of a type an emergency switch stops ---
+
+/// The proved reads of the emergency switches `sdk` made.
+async fn switch_reads(sdk: &mut dash_sdk::Sdk) -> usize {
+    let request = GetEmergencySwitchesRequest {
+        version: Some(get_emergency_switches_request::Version::V0(
+            GetEmergencySwitchesRequestV0 { prove: true },
+        )),
+    };
+    sdk.mock().request_count(&request).await
+}
+
+/// An identity update's check of `key`, a key the caller chose, held to the switches read for it.
+async fn checked(sdk: &dash_sdk::Sdk, key: &IdentityPublicKey) -> Result<(), dash_sdk::Error> {
+    let switches = switches_for_check(sdk, key).await;
+    SigningRequirement::identity_update().check(key, &KeyFilter(|_| true), switches.as_ref())
+}
+
+fn switch_refusal(
+    error: &dash_sdk::Error,
+) -> Option<&StateTransitionRefusedByEmergencySwitchError> {
+    match error.consensus_error()? {
+        ConsensusError::StateError(StateError::StateTransitionRefusedByEmergencySwitchError(
+            refusal,
+        )) => Some(refusal),
+        _ => None,
+    }
+}
+
+/// A read made for the check that still shows the switch of the key's type paused refuses the
+/// key with Platform's refusal, naming the switch and when the pause ends.
+#[tokio::test]
+async fn should_refuse_a_chosen_key_of_a_type_a_fresh_read_still_stops() {
+    let mut sdk = sdk_stopping(KeyType::ECDSA_SECP256K1).await;
+
+    let refused = checked(&sdk, &key(1, SecurityLevel::MASTER))
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        switch_refusal(&refused),
+        Some(&StateTransitionRefusedByEmergencySwitchError::new(
+            EmergencySwitch::KeyTypeEcdsaSecp256k1,
+            Some(1_800_003_600_000),
+        )),
+        "{refused:?}"
+    );
+    assert_eq!(switch_reads(&mut sdk).await, 2);
+}
+
+/// The SDK's count of stopped types can be stale: a type a read made for the check shows
+/// switched back on is not refused, and one that read fails refuses nothing, as Platform decides.
+#[tokio::test]
+async fn should_not_refuse_a_chosen_key_the_fresh_read_allows_or_cannot_tell() {
+    let mut allowed = sdk_stopping(KeyType::ECDSA_SECP256K1).await;
+    allowed
+        .mock()
+        .remove_fetch_expectation::<EmergencySwitchStatuses, _>(EmergencySwitchStatusesQuery)
+        .await;
+    allowed
+        .mock()
+        .expect_fetch(
+            EmergencySwitchStatusesQuery,
+            Some(EmergencySwitchStatuses(Default::default())),
+        )
+        .await
+        .unwrap();
+    let mut unread = sdk_stopping(KeyType::ECDSA_SECP256K1).await;
+    unread
+        .mock()
+        .remove_fetch_expectation::<EmergencySwitchStatuses, _>(EmergencySwitchStatusesQuery)
+        .await;
+
+    for sdk in [&mut allowed, &mut unread] {
+        let checked = checked(sdk, &key(1, SecurityLevel::MASTER)).await;
+        assert!(checked.is_ok(), "{checked:?}");
+        assert_eq!(switch_reads(sdk).await, 2);
+    }
+    assert!(allowed.stopped_key_types().is_empty());
+}
+
+/// A key of a type the SDK does not count stopped is checked with no read.
+#[tokio::test]
+async fn should_not_read_the_switches_for_a_chosen_key_of_a_type_not_counted_stopped() {
+    let mut sdk = sdk_stopping(KeyType::BLS12_381).await;
+    assert!(checked(&sdk, &key(1, SecurityLevel::MASTER)).await.is_ok());
+    assert_eq!(switch_reads(&mut sdk).await, 1);
+}
+
+/// In Drive's order: the identity-signed checks refuse before the switch, and the switch before
+/// the key's contract bounds.
+#[tokio::test]
+async fn should_refuse_a_stopped_key_type_after_the_identity_signed_checks_before_the_bounds() {
+    let sdk = sdk_stopping(KeyType::ECDSA_SECP256K1).await;
+    let high = checked(&sdk, &key(1, SecurityLevel::HIGH))
+        .await
+        .unwrap_err();
+    assert!(signature_refusal_of(&high).is_some(), "{high:?}");
+    let bounds = ContractBounds::SingleContract {
+        id: Identifier::new([7; 32]),
+    };
+    let bound = checked(&sdk, &bound_key(2, SecurityLevel::MASTER, Some(bounds)))
+        .await
+        .unwrap_err();
+    assert!(switch_refusal(&bound).is_some(), "{bound:?}");
 }

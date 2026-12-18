@@ -477,6 +477,18 @@ pub(super) fn check_signing_key_eligibility(
     key_types: &[KeyType],
     scope: SigningScope<'_>,
 ) -> Result<(), dash_sdk::Error> {
+    check_identity_signed_key(key, purposes, security_levels, key_types, scope)?;
+    check_key_scope(key, security_levels, scope)
+}
+
+/// The checks of [`check_signing_key_eligibility`] Platform's identity-signed validation makes.
+pub(super) fn check_identity_signed_key(
+    key: &IdentityPublicKey,
+    purposes: &[Purpose],
+    security_levels: &[SecurityLevel],
+    key_types: &[KeyType],
+    scope: SigningScope<'_>,
+) -> Result<(), dash_sdk::Error> {
     if !key_types.contains(&key.key_type()) || !PLATFORM_SIGNING_KEY_TYPES.contains(&key.key_type())
     {
         return Err(signature_refusal(
@@ -512,6 +524,15 @@ pub(super) fn check_signing_key_eligibility(
             PublicKeyIsDisabledError::new(key.id()),
         )));
     }
+    Ok(())
+}
+
+/// The checks of [`check_signing_key_eligibility`] after the identity-signed ones.
+pub(super) fn check_key_scope(
+    key: &IdentityPublicKey,
+    security_levels: &[SecurityLevel],
+    scope: SigningScope<'_>,
+) -> Result<(), dash_sdk::Error> {
     if !scope.is_non_batch() && !security_levels.contains(&key.security_level()) {
         return Err(signature_refusal(
             SignatureError::InvalidSignaturePublicKeySecurityLevelError(

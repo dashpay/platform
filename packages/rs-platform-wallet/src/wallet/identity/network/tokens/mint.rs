@@ -45,12 +45,14 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         use dash_sdk::platform::tokens::builders::mint::TokenMintTransitionBuilder;
 
         check_token_signing_key(
+            &self.core.sdk,
             signing_key,
             signer,
             &data_contract,
             token_position,
             TokenTransitionActionType::Mint,
-        )?;
+        )
+        .await?;
 
         let recipient_id = if !data_contract
             .expected_token_configuration(token_position)

@@ -4,7 +4,7 @@
 //! identity ([`SigningRequirement::token`]), so those steps live here
 //! rather than being copy-pasted across each action file.
 
-use super::super::{Selection, SigningRequirement};
+use super::super::{switches_for_check, Selection, SigningRequirement};
 use crate::WalletResult;
 use dash_sdk::platform::contract_groups::ContractGroupMembershipsForContract;
 use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
@@ -27,14 +27,20 @@ use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::network::IdentityWallet;
 
-pub(super) fn check_token_signing_key(
+pub(super) async fn check_token_signing_key(
+    sdk: &dash_sdk::Sdk,
     key: &IdentityPublicKey,
     signer: &impl Signer<IdentityPublicKey>,
     data_contract: &DataContract,
     position: TokenContractPosition,
     action: TokenTransitionActionType,
 ) -> Result<(), dash_sdk::Error> {
-    SigningRequirement::token(data_contract.id(), position, action).check(key, signer)
+    let switches = switches_for_check(sdk, key).await;
+    SigningRequirement::token(data_contract.id(), position, action).check(
+        key,
+        signer,
+        switches.as_ref(),
+    )
 }
 
 /// The host's signer for a managed token operation, noting when it confirms it can sign the

@@ -42,12 +42,14 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         options: Option<StateTransitionCreationOptions>,
     ) -> Result<SetPriceResult, dash_sdk::Error> {
         check_token_signing_key(
+            &self.core.sdk,
             signing_key,
             signer,
             &data_contract,
             token_position,
             TokenTransitionActionType::SetPriceForDirectPurchase,
-        )?;
+        )
+        .await?;
 
         let mut builder = TokenChangeDirectPurchasePriceTransitionBuilder::new(
             data_contract,

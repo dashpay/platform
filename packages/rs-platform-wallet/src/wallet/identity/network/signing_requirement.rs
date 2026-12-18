@@ -3,10 +3,14 @@
 //! error when no key qualifies.
 
 use dash_sdk::platform::contract_groups::ContractGroupMembershipsForContract;
-use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
+use dash_sdk::platform::emergency_switches::{
+    EmergencySwitch, EmergencySwitchEffect, EmergencySwitchSnapshot, StoppedKeyTypes,
+};
 use dash_sdk::platform::transition::update_identity::{
     update_signing_key as sdk_update_signing_key, UpdateSigningKey,
 };
+use dash_sdk::Sdk;
+use dpp::consensus::state::emergency_switch::state_transition_refused_by_emergency_switch_error::StateTransitionRefusedByEmergencySwitchError;
 use dpp::consensus::ConsensusError;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::document_type::DocumentTypeRef;
@@ -23,7 +27,7 @@ use dpp::state_transition::identity_credit_withdrawal_transition::methods::valid
 use dpp::version::PlatformVersion;
 
 use super::key_selection::{
-    check_expiry_and_signer, check_signing_key_eligibility, has_eligible_key_where,
+    check_expiry_and_signer, check_identity_signed_key, check_key_scope, has_eligible_key_where,
     usable_signing_key_where, SigningBoundsCheck, SigningScope, PLATFORM_SIGNING_KEY_TYPES,
     WALLET_SIGNING_KEY_TYPES,
 };
@@ -43,7 +47,8 @@ use crate::error::PlatformWalletError;
 /// It takes a key of a type an emergency switch stops (`Sdk::stopped_key_types`) only when no
 /// key of another type can sign, whatever its purpose or step: Platform refuses a transition
 /// signed with one, and the refusal is then Platform's to give. [`check`](Self::check)
-/// accepts any key type Platform verifies.
+/// accepts any key type Platform verifies, except one a proved read made for the check shows
+/// stopped.
 #[derive(Debug, Clone)]
 pub struct SigningRequirement<'a> {
     /// The purposes consensus accepts, in the order the automatic choice takes them.
@@ -673,19 +678,26 @@ impl<'a> SigningRequirement<'a> {
     /// Each refusal is the consensus error Platform returns for it, in Drive's order (see
     /// [`check_signing_key`](super::check_signing_key)); a withdrawal refuses an OWNER key
     /// with a chosen destination after the key's own checks and before its expiry. A key
-    /// `signer` cannot sign with is refused with the signer-unavailable error.
+    /// `signer` cannot sign with is refused with the signer-unavailable error. A key whose
+    /// type's emergency switch `switches`, a proved read made for this check
+    /// (`Sdk::emergency_switch_snapshot`), shows paused or off is refused with Platform's
+    /// [`StateTransitionRefusedByEmergencySwitchError`], after the identity-signed checks as
+    /// Drive orders it; `None` refuses no key type.
     pub fn check(
         &self,
         key: &IdentityPublicKey,
         signer: &impl Signer<IdentityPublicKey>,
+        switches: Option<&EmergencySwitchSnapshot>,
     ) -> Result<(), dash_sdk::Error> {
-        check_signing_key_eligibility(
+        check_identity_signed_key(
             key,
             &self.purposes,
             &self.security_levels,
             &PLATFORM_SIGNING_KEY_TYPES,
             self.scope,
         )?;
+        refuse_a_stopped_key_type(key, switches)?;
+        check_key_scope(key, &self.security_levels, self.scope)?;
         validate_withdrawal_output_script(key, self.output_script.as_ref())
             .map_err(ConsensusError::from)?;
         check_expiry_and_signer(key, signer)
@@ -703,6 +715,54 @@ impl<'a> SigningRequirement<'a> {
             transition: transition.to_string(),
         }
     }
+}
+
+/// The emergency switches [`SigningRequirement::check`] holds `key`, a key the caller chose, to:
+/// a proved read made now (`Sdk::emergency_switch_snapshot`), only when the SDK counts the
+/// key's type as stopped (`Sdk::stopped_key_types`). The SDK reads the switches again only after
+/// a refusal, so its count can be stale; the read keeps a type switched back on from being
+/// refused. `None`, which refuses no key type, when the type is not counted stopped, which asks
+/// nothing, or when the read fails: Platform then decides.
+pub(crate) async fn switches_for_check(
+    sdk: &Sdk,
+    key: &IdentityPublicKey,
+) -> Option<EmergencySwitchSnapshot> {
+    if !sdk.stopped_key_types().contains(key.key_type()) {
+        return None;
+    }
+    sdk.emergency_switch_snapshot()
+        .await
+        .inspect_err(|error| {
+            tracing::debug!(key_id = key.id(), %error,
+                "emergency switch read for a chosen signing key failed; Platform decides");
+        })
+        .ok()
+}
+
+/// Platform's refusal of a transition signed with `key` when `switches` shows the switch of its
+/// type paused or off.
+fn refuse_a_stopped_key_type(
+    key: &IdentityPublicKey,
+    switches: Option<&EmergencySwitchSnapshot>,
+) -> Result<(), dash_sdk::Error> {
+    let switch = EmergencySwitch::for_key_type(key.key_type());
+    let Some(entry) =
+        switches.and_then(|read| read.switches().iter().find(|e| e.switch() == switch))
+    else {
+        return Ok(());
+    };
+    let paused_until_ms = match entry.effect() {
+        EmergencySwitchEffect::Allowed => return Ok(()),
+        EmergencySwitchEffect::Paused { until_ms } => Some(until_ms),
+        EmergencySwitchEffect::Off { .. } => None,
+    };
+    Err(
+        ConsensusError::from(StateTransitionRefusedByEmergencySwitchError::new(
+            switch,
+            paused_until_ms,
+        ))
+        .into(),
+    )
 }
 
 /// A key the contract bounds let sign outright.

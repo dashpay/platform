@@ -22,7 +22,7 @@ use dash_sdk::platform::transition::withdraw_from_identity::{
 use crate::error::PlatformWalletError;
 
 use super::signing_key::{credit_signing_key, SigningAttempts};
-use super::signing_requirement::SigningRequirement;
+use super::signing_requirement::{switches_for_check, SigningRequirement};
 use super::*;
 
 impl IdentityWallet {
@@ -118,6 +118,10 @@ impl IdentityWallet {
         let signer = &SigningAttempts::new(&signer);
         let to_address = &to_address;
         let stopped = &self.core.sdk.stopped_key_types();
+        let switches = &match signing_withdrawal_key_to_use {
+            Some(key) => switches_for_check(&self.core.sdk, key).await,
+            None => None,
+        };
         signer
             .sign_with_a_usable_key(
                 || {
@@ -128,6 +132,7 @@ impl IdentityWallet {
                             signer,
                             requirement,
                             stopped,
+                            switches.as_ref(),
                         )
                         .cloned(),
                     )

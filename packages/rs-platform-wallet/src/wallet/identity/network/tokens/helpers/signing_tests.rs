@@ -599,25 +599,18 @@ async fn should_sign_a_token_transfer_with_a_covering_group_bound_key_before_a_t
     assert_eq!(chosen.as_ref().ok().map(|key| key.id()), Some(3));
 }
 
-#[test]
-fn should_accept_an_explicit_transfer_key_for_a_token_transfer_or_claim_but_not_for_a_mint() {
-    let contract = some_contract();
-    let check = |action| {
-        check_token_signing_key(
-            &transfer_key(SecurityLevel::CRITICAL),
-            &KeyFilter(|_| true),
-            &contract,
-            0,
-            action,
-        )
-    };
+#[tokio::test]
+async fn should_accept_an_explicit_transfer_key_for_a_token_transfer_or_claim_but_not_for_a_mint() {
+    let (sdk, contract) = (dash_sdk::Sdk::new_mock(), some_contract());
+    let (key, filter) = (transfer_key(SecurityLevel::CRITICAL), KeyFilter(|_| true));
+    let check = |action| check_token_signing_key(&sdk, &key, &filter, &contract, 0, action);
     for action in [
         TokenTransitionActionType::Transfer,
         TokenTransitionActionType::Claim,
     ] {
-        assert!(check(action).is_ok(), "{action:?}");
+        assert!(check(action).await.is_ok(), "{action:?}");
     }
-    let mint = check(TokenTransitionActionType::Mint).unwrap_err();
+    let mint = check(TokenTransitionActionType::Mint).await.unwrap_err();
     assert_eq!(refused_purposes(&mint), Some(vec![Purpose::AUTHENTICATION]));
 }
 
