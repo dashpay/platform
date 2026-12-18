@@ -297,23 +297,29 @@ Every function rejects with a `DashSdkError` for an error the SDK reported:
 A `maybeSent` payment may still execute: show it as pending and never send it
 again. The codes are the SDKs' own; this package does not map them.
 
-Wallet code 85 (`shieldedTipPending`) is a refusal with `notSent`: the call
-sent nothing. Rust gives it for two reasons and does not say which:
+Wallet code 85 (`shieldedTipPending`) is a refusal with `notSent`: this call
+sent nothing. Rust gives it while another tip from this wallet is being sent,
+whoever that one pays, or while an earlier shielded payment to the recipient
+may still execute. It does not say which, and in both cases the earlier
+payment may be this same tip, sent twice.
 
-- **Another tip from this wallet is being sent right now.** Nothing is pending
-  for this recipient and no activity entry will appear for this attempt.
-  `reviewShieldedTip` then reports `unresolved: false`, and the host has no
-  earlier payment to this recipient whose outcome it does not know. The tip
-  can be offered again once the other one has ended.
-- **An earlier payment to this recipient is unresolved**, and it may be this
-  same tip. `reviewShieldedTip` reports `unresolved: true` while that lasts.
-  Neither a finished sync nor the refusal going away says how it ended.
-  `shieldedActivity` does: the entry of the earlier payment moves from pending
-  (status 0) to confirmed (1) or failed (2). Offer the tip again only after
-  it failed.
+The refusal says nothing about how an earlier attempt ended, and neither does
+its going away: a sync ends it both when the earlier payment executed and when
+it could not. So the rule is about the host's own earlier attempts to pay this
+recipient:
 
-When the host cannot tell which of its attempts an entry belongs to, it treats
-the outcome as unknown and does not send again.
+- An attempt whose call is still running ends with that call's own result.
+- An attempt that rejected with `maybeSent` ends in `shieldedActivity`: its
+  entry moves from pending (status 0) to confirmed (1) or failed (2).
+- Send the tip again only when every earlier attempt is known to have failed.
+  One whose outcome cannot be found is unknown, and the tip is not sent again.
+- With no earlier attempt of its own, the host has nothing to reconcile: the
+  refusal came from a different tip being sent, and this one can be tried when
+  that one has ended.
+
+`reviewShieldedTip`'s `unresolved` is not part of that rule. `true` means a
+saved payment to the recipient may still execute. `false` does not mean an
+earlier payment failed, and it does not cover a tip that is still being sent.
 
 The native contract: every promise rejects with code `DASH_SDK_ERROR`
 (`NATIVE_ERROR_CODE`) and the fields above in `userInfo`. Any other rejection
