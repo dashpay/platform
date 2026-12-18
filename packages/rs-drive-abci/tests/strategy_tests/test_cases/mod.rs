@@ -22,3 +22,4 @@ mod upgrade_fork_tests;
 mod vote_extension_round_tests;
 mod voting_tests;
 mod withdrawal_tests;
+mod witness_differential;
