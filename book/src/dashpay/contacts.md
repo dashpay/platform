@@ -110,7 +110,7 @@ the entries of the type.
 | Read requests | `syncContactRequests()` | `syncContactRequests()`, then `contacts(identityId)` |
 | Accept | `acceptContactRequest(_:signer:)` | `acceptContactRequest(request, ...)` |
 | Pay | `sendDashPayPayment(fromIdentityId:toContactIdentityId:amountDuffs:memo:)` | `sendPayment(fromIdentityId, toContactIdentityId, amountDuffs, ...)` |
-| Get the next address only | `reserveDashPayPaymentAddress(fromIdentityId:toContactIdentityId:)` | |
+| Get the next address only | `reserveDashPayPaymentAddress(fromIdentityId:toContactIdentityId:)` | `reservePaymentAddress(fromIdentityId, toContactIdentityId, coreSignerHandle)` |
 | Private requests | `syncPrivateContactRequests` here; `sendPrivateContactRequest` and `acceptPrivateContactRequest` on `PlatformWalletManager` | `syncPrivateContactRequests` here; `sendPrivateContactRequest` and `acceptPrivateContactRequest` on `PlatformWalletManager` |
 
 To accept an incoming request of either kind, both SDKs offer

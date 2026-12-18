@@ -185,7 +185,9 @@ pub(crate) fn sender_auth(
 }
 
 /// The SDK of the manager `handle`, or the invalid-handle result.
-fn manager_sdk(handle: Handle) -> Result<std::sync::Arc<dash_sdk::Sdk>, PlatformWalletFFIResult> {
+pub(crate) fn manager_sdk(
+    handle: Handle,
+) -> Result<std::sync::Arc<dash_sdk::Sdk>, PlatformWalletFFIResult> {
     PLATFORM_WALLET_MANAGER_STORAGE
         .with_item(handle, |manager| manager.sdk_arc())
         .ok_or_else(|| {

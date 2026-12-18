@@ -5,7 +5,8 @@ use std::os::raw::c_char;
 use std::ptr;
 
 use platform_wallet::{
-    panicked_payment_class, DashPayProfile, PaymentAddressUpdate, ProfileUpdate,
+    fetch_dashpay_profile, panicked_payment_class, DashPayProfile, PaymentAddressUpdate,
+    ProfileUpdate,
 };
 use rs_sdk_ffi::{SignerHandle, VTableSigner};
 
@@ -13,6 +14,7 @@ use crate::check_ptr;
 use crate::error::*;
 use crate::handle::*;
 use crate::identity_persistence::{fixed_address, platform_address_buffer};
+use crate::private_document_create::manager_sdk;
 use crate::runtime::block_on_worker;
 use crate::types::*;
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
@@ -385,6 +387,70 @@ pub unsafe extern "C" fn platform_wallet_get_contact_profile(
         },
     }
     PlatformWalletFFIResult::ok()
+}
+
+/// Read the DashPay profile `identity_id` publishes on Platform now, fetched
+/// with proof through the manager's SDK (`platform_wallet::fetch_dashpay_profile`).
+/// Needs no wallet and no key, so any identity can be read, not only one a
+/// wallet holds; nothing is read from or written to a wallet's profile
+/// caches.
+///
+/// The profile has the form the cached reads hand over
+/// ([`platform_wallet_get_dashpay_profile`], [`platform_wallet_get_contact_profile`]):
+/// the same sanitizing, and a text field holding a NUL handed over as absent.
+/// `out_has_profile` is false when the identity has no profile, which is also
+/// the answer for an identity the network does not hold (the read does not
+/// ask whether the identity exists). A network or proof failure is an error
+/// result.
+///
+/// Errors: `ErrorNullPointer` for a null pointer, `ErrorInvalidHandle` for an
+/// unknown manager `handle`, and the wallet's error for a failed fetch. In a
+/// build that unwinds, a panic inside the call is returned as
+/// `ErrorWalletOperation`; the iOS profiles build with `panic = "abort"`.
+///
+/// # Safety
+/// - `identity_id` must point to 32 readable bytes.
+/// - `out_profile` and `out_has_profile` must be writable. `*out_profile` is
+///   reset to the empty profile first, so release it with
+///   [`dashpay_profile_ffi_free`] whatever the result.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_manager_fetch_dashpay_profile(
+    handle: Handle,
+    identity_id: *const u8,
+    out_profile: *mut DashPayProfileFFI,
+    out_has_profile: *mut bool,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out_profile);
+    check_ptr!(out_has_profile);
+    // Zero-init the out-params before any fallible work so an early return
+    // (bad id, unknown manager, failed fetch) leaves a safe all-null struct,
+    // as the cached reads above do.
+    unsafe {
+        *out_profile = DashPayProfileFFI::empty();
+        *out_has_profile = false;
+    }
+    catch_panic_to_code(
+        "DashPay profile fetch",
+        PlatformWalletFFIResultCode::ErrorWalletOperation,
+        None,
+        "Nothing was sent or kept; ask again.",
+        || {
+            check_ptr!(identity_id);
+            let id = unwrap_result_or_return!(unsafe { read_identifier(identity_id) });
+            let sdk = match manager_sdk(handle) {
+                Ok(sdk) => sdk,
+                Err(result) => return result,
+            };
+            let fetched = block_on_worker(async move { fetch_dashpay_profile(&sdk, id).await });
+            if let Some(profile) = unwrap_result_or_return!(fetched) {
+                unsafe {
+                    *out_profile = DashPayProfileFFI::for_read(&profile);
+                    *out_has_profile = true;
+                }
+            }
+            PlatformWalletFFIResult::ok()
+        },
+    )
 }
 
 /// Release strings owned by a [`DashPayProfileFFI`].
@@ -883,6 +949,183 @@ mod tests {
 
             dashpay_profile_ffi_free(&mut out);
             crate::managed_identity_destroy(handle);
+        }
+    }
+
+    /// A manager, registered, over a mock SDK that answers the profile query
+    /// for `owner` with `stored` (`None`: no profile document for `owner`).
+    fn manager_answering_the_profile_of(
+        owner: Identifier,
+        stored: Option<dpp::document::Document>,
+    ) -> Handle {
+        use dash_sdk::drive::query::{OrderClause, WhereClause, WhereOperator};
+        use dash_sdk::platform::DocumentQuery;
+        use dash_sdk::query_types::Documents;
+        use dpp::data_contracts::SystemDataContract;
+        use dpp::document::DocumentV0Getters;
+        use dpp::platform_value::Value;
+        use dpp::system_data_contracts::load_system_data_contract;
+        use dpp::version::PlatformVersion;
+        use std::sync::Arc;
+
+        let contract =
+            load_system_data_contract(SystemDataContract::Dashpay, PlatformVersion::latest())
+                .expect("the DashPay contract");
+        let query = DocumentQuery::new(Arc::new(contract), "profile")
+            .expect("the profile query")
+            .with_where(WhereClause {
+                field: "$ownerId".into(),
+                operator: WhereOperator::In,
+                value: Value::Array(vec![owner.into()]),
+            })
+            .with_order_by(OrderClause {
+                field: "$ownerId".into(),
+                ascending: true,
+            })
+            .with_limit(100);
+        let answer: Documents = match stored {
+            Some(document) => [(document.id(), Some(document))].into(),
+            None => Documents::default(),
+        };
+        let mut sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_network(key_wallet::Network::Testnet)
+            .with_version(PlatformVersion::latest())
+            .build()
+            .expect("mock sdk");
+        crate::runtime::runtime().block_on(async {
+            sdk.mock()
+                .expect_fetch_many::<Identifier, dpp::document::Document, _, Documents>(
+                    query,
+                    Some(answer),
+                )
+                .await
+                .expect("the profile expectation");
+        });
+        PLATFORM_WALLET_MANAGER_STORAGE.insert(crate::test_fixtures::mock_manager_over(
+            sdk,
+            crate::test_fixtures::noop_persister(),
+        ))
+    }
+
+    /// The network read of any identity's profile hands it over as the
+    /// cached reads do: sanitized by the wallet (an `http:` avatar URL
+    /// dropped), a text field holding a NUL absent, the payment addresses
+    /// kept, the post-quantum Platform address at its full length.
+    #[test]
+    fn should_fetch_a_profile_through_the_manager_in_the_form_the_cached_reads_use() {
+        use dpp::document::{Document, DocumentV0};
+        use dpp::platform_value::Value;
+
+        let owner = Identifier::from([0x31; 32]);
+        let platform_address = dpp::address_funds::PlatformAddress::P2pqkh([7; 32]).to_bytes();
+        let stored = Document::V0(DocumentV0 {
+            id: Identifier::from([0x62; 32]),
+            owner_id: owner,
+            revision: Some(1),
+            properties: [
+                ("displayName".into(), Value::Text("Alice".to_string())),
+                ("publicMessage".into(), Value::Text("hi\0there".to_string())),
+                (
+                    "avatarUrl".into(),
+                    Value::Text("http://example.com/a.png".to_string()),
+                ),
+                ("corePaymentAddress".into(), Value::Bytes(vec![0x4c; 21])),
+                (
+                    "postQuantumPlatformPaymentAddress".into(),
+                    Value::Bytes(platform_address.clone()),
+                ),
+            ]
+            .into(),
+            ..Default::default()
+        });
+        let handle = manager_answering_the_profile_of(owner, Some(stored));
+
+        let mut out = DashPayProfileFFI::empty();
+        let mut has_profile = false;
+        let result = unsafe {
+            platform_wallet_manager_fetch_dashpay_profile(
+                handle,
+                owner.to_buffer().as_ptr(),
+                &mut out,
+                &mut has_profile,
+            )
+        };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+        assert!(has_profile);
+        unsafe {
+            assert_eq!(CStr::from_ptr(out.display_name).to_str().unwrap(), "Alice");
+        }
+        assert!(out.public_message.is_null(), "the NUL field is absent");
+        assert!(out.avatar_url.is_null(), "an http avatar URL is dropped");
+        assert!(out.core_payment_address_is_some);
+        assert_eq!(out.core_payment_address, [0x4c; 21]);
+        assert!(out.platform_payment_address_is_some);
+        assert_eq!(out.platform_payment_address_len, 33);
+        assert_eq!(out.platform_payment_address.to_vec(), platform_address);
+        assert!(!out.shielded_address_is_some);
+        unsafe { dashpay_profile_ffi_free(&mut out) };
+        let _ = PLATFORM_WALLET_MANAGER_STORAGE.remove(handle);
+    }
+
+    /// An identity without a profile document, which includes one the
+    /// network does not hold, is a successful read with no profile.
+    #[test]
+    fn should_fetch_no_profile_for_an_identity_without_one() {
+        let owner = Identifier::from([0x32; 32]);
+        let handle = manager_answering_the_profile_of(owner, None);
+
+        let mut out = DashPayProfileFFI::empty();
+        let mut has_profile = true;
+        let result = unsafe {
+            platform_wallet_manager_fetch_dashpay_profile(
+                handle,
+                owner.to_buffer().as_ptr(),
+                &mut out,
+                &mut has_profile,
+            )
+        };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+        assert!(!has_profile);
+        assert!(out.display_name.is_null());
+        unsafe { dashpay_profile_ffi_free(&mut out) };
+        let _ = PLATFORM_WALLET_MANAGER_STORAGE.remove(handle);
+    }
+
+    /// A refusal leaves the out-params empty and safe to free, whatever it
+    /// was: a null identity pointer or an unknown manager.
+    #[test]
+    fn should_leave_the_fetched_profile_empty_on_a_refusal() {
+        for (handle, identity_id, expected) in [
+            (
+                0,
+                ptr::null(),
+                PlatformWalletFFIResultCode::ErrorNullPointer,
+            ),
+            (
+                u64::MAX,
+                [0u8; 32].as_ptr(),
+                PlatformWalletFFIResultCode::ErrorInvalidHandle,
+            ),
+        ] {
+            let mut out = std::mem::MaybeUninit::<DashPayProfileFFI>::uninit();
+            let mut has_profile = true;
+            let mut result = unsafe {
+                platform_wallet_manager_fetch_dashpay_profile(
+                    handle,
+                    identity_id,
+                    out.as_mut_ptr(),
+                    &mut has_profile,
+                )
+            };
+            assert_eq!(result.code, expected);
+            assert!(!has_profile);
+            let mut out = unsafe { out.assume_init() };
+            assert!(out.display_name.is_null());
+            assert!(!out.core_payment_address_is_some);
+            unsafe {
+                dashpay_profile_ffi_free(&mut out);
+                platform_wallet_ffi_result_free(&mut result);
+            }
         }
     }
 
