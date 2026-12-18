@@ -1175,6 +1175,49 @@ fn should_fail_the_load_when_stored_platform_address_recipients_are_malformed() 
     assert!(std::error::Error::source(&err).is_some());
 }
 
+/// Only an address top-up is built to pay Platform addresses: recipients
+/// stored on a lock of any other funding type are a row the wallet never
+/// wrote, and the load fails rather than expose them.
+#[test]
+fn should_fail_the_load_when_platform_address_recipients_sit_on_another_funding_type() {
+    let (persister, _tmp, _) = fresh_persister();
+    let w = wid(0xB3);
+    ensure_wallet_meta(&persister, &w);
+    let outpoint = op(0x40);
+    persister
+        .store(
+            w,
+            platform_wallet::changeset::PlatformWalletChangeSet {
+                asset_locks: Some(AssetLockChangeSet {
+                    asset_locks: [(
+                        outpoint,
+                        AssetLockEntry {
+                            funding_type: AssetLockFundingType::IdentityTopUp,
+                            ..entry(outpoint, AssetLockStatus::Built)
+                        },
+                    )]
+                    .into_iter()
+                    .collect(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let conn = persister.lock_conn_for_test();
+    conn.execute(
+        "UPDATE asset_locks SET platform_address_recipients = ?1",
+        [platform_address_recipients(0x44).to_bytes()],
+    )
+    .unwrap();
+    let err = asset_locks::load_unconsumed(&conn, &w, &platform_wallet_storage::LoadCtx::strict())
+        .expect_err("recipients on an identity top-up fail the load");
+    assert!(
+        matches!(err, WalletStorageError::BlobDecode { .. }),
+        "{err:?}"
+    );
+}
+
 /// A completed external funding stays a consumed tombstone across a restart,
 /// with its recipients: rebuilt from the chain without them, it would be
 /// offered as the wallet's own lock. A consumed row without recipients stays
