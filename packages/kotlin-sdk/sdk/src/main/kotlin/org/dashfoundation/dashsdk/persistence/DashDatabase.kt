@@ -241,8 +241,7 @@ import org.dashfoundation.dashsdk.persistence.entities.WalletManagerMetadataEnti
  * here they ride the profile row and commit with it. NULL for every
  * pre-existing row: the profile publishes none until the next profile sync
  * rewrites it. Each cached contact profile's `checkedAtMs` is reset to 0, so
- * that sync fetches every contact profile again instead of treating a row
- * that never stored addresses as fresh for up to an hour.
+ * the next sync refetches every contact profile and fills the new columns.
  *
  * Version 22 (per-key repair record): adds three columns to `public_keys`, the
  * durable part of one identity key's repair record:
@@ -906,7 +905,7 @@ abstract class DashDatabase : RoomDatabase() {
                     db.execSQL("ALTER TABLE `$table` ADD COLUMN `platformPaymentAddress` BLOB")
                     db.execSQL("ALTER TABLE `$table` ADD COLUMN `shieldedAddress` BLOB")
                 }
-                // Names and avatars stay; only the fetch backoff is cleared.
+                // Names and avatars stay; only the check time is cleared.
                 db.execSQL("UPDATE `dashpay_contact_profiles` SET `checkedAtMs` = 0")
             }
         }

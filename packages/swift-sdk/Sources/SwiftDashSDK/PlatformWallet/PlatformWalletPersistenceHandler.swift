@@ -3967,8 +3967,8 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             // Upsert the cached contact-profile rows for this identity.
             //
             // One row per contact (keyed by `(owner, contact)`), distinct
-            // from the own-profile upsert above. Rust emits a row only for
-            // contacts it (re)fetched this sweep — present ones upsert,
+            // from the own-profile upsert above. Rust emits a row for every
+            // contact it has cached for this identity — present ones upsert,
             // confirmed-absent ones (`is_present == false`) delete. A
             // contact simply MISSING from this flush is "no update" (not a
             // delete). An empty array leaves any existing rows intact.
@@ -4291,7 +4291,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// own-profile `upsertDashpayProfile` does, just per contact.
     ///
     /// A contact NOT in this flush keeps its existing row (Rust emits a row
-    /// only for contacts it (re)fetched this sweep, so a missing snapshot is
+    /// for every contact it has cached for the identity, so a missing one is
     /// "no update"). A contact present in the flush as a `isPresent == false`
     /// tombstone is DELETED — that's a contact who removed their on-chain
     /// profile, and the stale name/avatar must not survive. The cache cannot
@@ -5965,7 +5965,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         /// implicit `$ownerId` is optional in the contract schema.
         let dashpayProfile: DashpayProfileSnapshot?
         /// Cached **contact** profiles for this identity — one per
-        /// (re)fetched entry of the Rust `contact_profiles` map
+        /// entry of the Rust `contact_profiles` map
         /// (`IdentityEntryFFI.contact_profiles`). Distinct from
         /// `dashpayProfile` (the owner's own profile): these are
         /// contacts' public profiles, keyed by the contact's identity
@@ -5978,7 +5978,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
 
     /// Owned snapshot of one `ContactProfileRowFFI` — the contact's
     /// identity id, the five public profile fields, and the
-    /// `checked_at_ms` self-heal timestamp. Decouples every contained
+    /// `checked_at_ms` check time. Decouples every contained
     /// `String` / `Data` from the FFI heap so the callback can return
     /// immediately and the Rust side can run its free-loop. Same
     /// `*_present`-gated decode as `DashpayProfileSnapshot` plus the
@@ -6003,8 +6003,8 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         var corePaymentAddress: Data? = nil
         var platformPaymentAddress: Data? = nil
         var shieldedAddress: Data? = nil
-        /// Wall-clock ms of the last fetch attempt on the Rust side
-        /// (`ContactProfileEntry.checked_at_ms`).
+        /// Wall-clock ms of the last check on the Rust side
+        /// (`ContactProfileEntry.checked_at_ms`), which gates the next refetch.
         let checkedAtMs: UInt64
     }
 
@@ -9775,10 +9775,9 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             }
 
             // Cached contact profiles — restores the contact_profiles map
-            // (present entries only) at load. Without this the cache
-            // starts empty on relaunch and the requests/contacts UI shows
-            // raw identity ids until the next profile sweep re-fetches
-            // every contact. Same ownership convention as the payments
+            // (present entries only) at load, so the requests/contacts UI
+            // shows names and avatars before the first profile sweep. Same
+            // ownership convention as the payments
             // array above: Swift allocates + frees (via
             // `allocation.contactProfileArrays` in `LoadAllocation.release`);
             // Rust only reads + copies out, never frees.
@@ -11221,7 +11220,7 @@ private func persistIdentitiesCallback(
             }
 
             // Walk the cached contact-profile rows into owned snapshots.
-            // Rust projects a row per (re)fetched contact — present
+            // Rust projects a row per cached contact — present
             // profiles and `is_present == false` tombstones for
             // confirmed-absent ones. Each `*_present` sub-flag is checked
             // individually because zero-valued payloads (empty strings,

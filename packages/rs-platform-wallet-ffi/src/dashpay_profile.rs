@@ -735,7 +735,7 @@ mod tests {
                 .managed_identity_mut(&owner_id)
                 .expect("the identity");
             *managed.dashpay_profile_mut() = Some(with_nul("Owner"));
-            managed.dashpay_contact_profiles_mut().insert(
+            managed.restore_dashpay_contact_profile(
                 contact_id,
                 ContactProfileEntry {
                     profile: Some(with_nul("Contact")),

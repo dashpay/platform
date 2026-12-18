@@ -1190,20 +1190,17 @@ fn round_trip_contact_profile_persists_and_overwrites() {
     let owner = identifier(1u8);
     let contact = identifier(2u8);
 
-    info_a
-        .managed_mut(&owner)
-        .dashpay_contact_profiles_mut()
-        .insert(
-            contact,
-            ContactProfileEntry {
-                profile: Some(DashPayProfile {
-                    display_name: Some("Bob".into()),
-                    avatar_url: Some("https://x/b.png".into()),
-                    ..Default::default()
-                }),
-                checked_at_ms: 100,
-            },
-        );
+    info_a.managed_mut(&owner).restore_dashpay_contact_profile(
+        contact,
+        ContactProfileEntry {
+            profile: Some(DashPayProfile {
+                display_name: Some("Bob".into()),
+                avatar_url: Some("https://x/b.png".into()),
+                ..Default::default()
+            }),
+            checked_at_ms: 100,
+        },
+    );
     let managed = info_a.managed(&owner);
     let mut id_cs = IdentityChangeSet::default();
     id_cs
@@ -1224,20 +1221,17 @@ fn round_trip_contact_profile_persists_and_overwrites() {
         Some("Bob")
     );
 
-    info_a
-        .managed_mut(&owner)
-        .dashpay_contact_profiles_mut()
-        .insert(
-            contact,
-            ContactProfileEntry {
-                profile: Some(DashPayProfile {
-                    display_name: Some("Bob".into()),
-                    avatar_url: None,
-                    ..Default::default()
-                }),
-                checked_at_ms: 200,
-            },
-        );
+    info_a.managed_mut(&owner).restore_dashpay_contact_profile(
+        contact,
+        ContactProfileEntry {
+            profile: Some(DashPayProfile {
+                display_name: Some("Bob".into()),
+                avatar_url: None,
+                ..Default::default()
+            }),
+            checked_at_ms: 200,
+        },
+    );
     let managed = info_a.managed(&owner);
     let mut id_cs = IdentityChangeSet::default();
     id_cs

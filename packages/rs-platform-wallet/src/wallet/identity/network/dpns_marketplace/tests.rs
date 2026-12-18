@@ -1246,6 +1246,7 @@ fn mirror_backed_identity_wallet_with_sdk(
         sdk_writer: Arc::new(super::super::sdk_writer::SdkWriter::new(sdk)),
         document_erase_gate: Default::default(),
         dpns_operation_gate: Default::default(),
+        contact_profile_sync_turn: Default::default(),
         dpns_sync_progress: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
         attached_batch_store: Default::default(),
         #[cfg(feature = "shielded")]

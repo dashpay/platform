@@ -8,7 +8,7 @@ import SwiftData
 /// Distinct from `PersistentDashpayProfile`, which is the owner's *own*
 /// profile (one per identity): this row is a *contact's* public profile,
 /// cached so the requests / contacts UI can show a display name + avatar
-/// without re-fetching on every launch. The cache is
+/// before the first profile sweep. The cache is
 /// relationship-independent — it serves established contacts, pending
 /// incoming-request senders, and (later) ignored senders from one table,
 /// matching the Rust map. It holds **only the public profile
@@ -25,9 +25,9 @@ import SwiftData
 /// this row; a confirmed-absent entry (`is_present == false`) DELETEs it,
 /// so a contact who removed their on-chain profile can't leave a stale
 /// name/avatar behind. Read back at load to rebuild the Rust
-/// `contact_profiles` map (present entries only — the negative cache
-/// re-derives on the first sweep) so the cache survives relaunch instead
-/// of refetching every contact.
+/// `contact_profiles` map (present entries only), so cached names and
+/// avatars show at once after a relaunch. When Rust refetches a contact is
+/// decided by `sync_contact_profiles` in rs-platform-wallet.
 ///
 /// Cascade-deleted from `PersistentIdentity.contactProfiles` — losing
 /// the owner identity drops its cached contact profiles.
@@ -96,11 +96,10 @@ public final class PersistentDashpayContactProfile {
     /// equality checks on cached avatars. `nil` when absent.
     public var avatarFingerprint: Data?
 
-    /// Wall-clock ms of the last fetch attempt on the Rust side
-    /// (`ContactProfileEntry.checked_at_ms`) — drives the self-heal
-    /// backoff. Round-tripped verbatim so the restored cache keeps the
-    /// same re-query schedule it had before relaunch. Stored as the
-    /// scalar so the predicate engine compares it directly.
+    /// Mirror of `ContactProfileEntry.checked_at_ms` as of the last stored
+    /// snapshot; Rust decides from it when to refetch the contact.
+    /// Round-tripped verbatim. Stored as the scalar so the predicate engine
+    /// compares it directly.
     public var checkedAtMs: UInt64
 
     // MARK: - Relationships
