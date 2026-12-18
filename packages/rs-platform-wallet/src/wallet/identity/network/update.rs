@@ -523,6 +523,7 @@ mod tests {
     use dpp::identity::key_disable_rule::LastAuthenticationKeyError;
     use dpp::identity::v0::IdentityV0;
     use dpp::identity::{KeyType, SecurityLevel};
+    use dpp::version::PlatformVersion;
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
@@ -862,6 +863,153 @@ mod tests {
             matches!(result, Err(PlatformWalletError::LastEnabledKey(_))),
             "{result:?}"
         );
+    }
+
+    /// A CRITICAL ML_DSA_65 TRANSFER key: only a network at protocol version 16 holds one.
+    fn post_quantum_transfer_key(id: u32) -> IdentityPublicKey {
+        IdentityPublicKey::V0(IdentityPublicKeyV0 {
+            id,
+            purpose: Purpose::TRANSFER,
+            security_level: SecurityLevel::CRITICAL,
+            contract_bounds: None,
+            key_type: KeyType::ML_DSA_65,
+            read_only: false,
+            data: BinaryData::new(vec![id as u8 + 2; 1952]),
+            disabled_at: None,
+        })
+    }
+
+    /// Signs nothing and counts the attempts; holds every key so the MASTER key is selectable.
+    #[derive(Debug, Default)]
+    struct CountsSigning(std::sync::atomic::AtomicUsize);
+
+    #[async_trait]
+    impl Signer<IdentityPublicKey> for CountsSigning {
+        async fn sign(
+            &self,
+            _key: &IdentityPublicKey,
+            _data: &[u8],
+        ) -> Result<BinaryData, ProtocolError> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(ProtocolError::Generic(
+                "not signing in this test".to_string(),
+            ))
+        }
+
+        async fn sign_create_witness(
+            &self,
+            _key: &IdentityPublicKey,
+            _data: &[u8],
+        ) -> Result<AddressWitness, ProtocolError> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(ProtocolError::Generic(
+                "not signing in this test".to_string(),
+            ))
+        }
+
+        fn can_sign_with(&self, _key: &IdentityPublicKey) -> bool {
+            true
+        }
+    }
+
+    /// A wallet holding `identity` over a mock SDK pinned at `pinned` (unpinned when `None`)
+    /// that has verified `verified` as the network's version when set, answering the identity
+    /// fetch with `identity` and its nonce query with `0`.
+    async fn manager_answering_at(
+        identity: &Identity,
+        pinned: Option<u32>,
+        verified: Option<u32>,
+    ) -> (
+        Arc<crate::PlatformWalletManager<NoopTestPersister>>,
+        Arc<crate::wallet::PlatformWallet>,
+    ) {
+        let mut builder = dash_sdk::SdkBuilder::new_mock().with_network(Network::Testnet);
+        if let Some(pinned) = pinned {
+            builder = builder.with_version(PlatformVersion::get(pinned).expect("a known version"));
+        }
+        let mut sdk = builder.build().expect("mock sdk");
+        if let Some(verified) = verified {
+            sdk.mock_verified_protocol_version(verified)
+                .expect("a mock network version");
+        }
+        sdk.mock()
+            .expect_fetch(identity.id(), Some(identity.clone()))
+            .await
+            .expect("identity expectation");
+        sdk.mock()
+            .expect_fetch::<IdentityNonceFetcher, Identifier>(
+                identity.id(),
+                Some(IdentityNonceFetcher(0)),
+            )
+            .await
+            .expect("nonce expectation");
+        let (manager, wallet_id) = test_platform_wallet_manager_with_sdk(sdk).await;
+        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
+        {
+            let persister = WalletPersister::new(wallet_id, Arc::new(NoPlatformPersistence));
+            let mut wm = manager.wallet_manager.write().await;
+            let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet info");
+            info.identity_manager
+                .add_identity(identity.clone(), 0, wallet_id, &persister)
+                .expect("add identity");
+        }
+        (manager, wallet)
+    }
+
+    /// An SDK pinned at protocol version 15 that verified a newer network's identity keeps its
+    /// sole ML_DSA_65 TRANSFER key: the managed update refuses to disable it before reserving
+    /// a nonce or signing anything.
+    #[tokio::test]
+    async fn should_refuse_disabling_a_sole_post_quantum_transfer_key_on_an_sdk_pinned_below_it() {
+        let mut identity = identity();
+        identity.add_public_key(post_quantum_transfer_key(3));
+        let (_manager, wallet) = manager_answering_at(&identity, Some(15), Some(16)).await;
+        assert_eq!(wallet.identity().sdk.version().protocol_version, 15);
+        let signer = CountsSigning::default();
+
+        let result = wallet
+            .identity()
+            .update_identity_with_external_signer(&identity.id(), vec![], vec![3], &signer, None)
+            .await;
+
+        assert!(
+            matches!(
+                result,
+                Err(PlatformWalletError::LastEnabledKey(ref refusal))
+                    if refusal.key_id == 3 && refusal.purpose == Purpose::TRANSFER
+            ),
+            "{result:?}"
+        );
+        assert_eq!(signer.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(next_nonce_without_bump(&wallet).await, 0);
+    }
+
+    /// The supplied-identity update refuses the same disable of a protocol version 16
+    /// identity on an SDK that has not learned the network's version yet.
+    #[tokio::test]
+    async fn should_refuse_disabling_a_sole_post_quantum_transfer_key_of_a_supplied_identity_before_version_discovery(
+    ) {
+        let mut identity = identity();
+        identity.add_public_key(post_quantum_transfer_key(3));
+        let (_manager, wallet) = manager_answering_at(&identity, None, None).await;
+        assert!(wallet.identity().sdk.version().protocol_version < 16);
+        let signer = CountsSigning::default();
+
+        let result = wallet
+            .identity()
+            .update_identity_with_signer(&identity, &0, vec![], vec![3], &signer, None)
+            .await;
+
+        assert!(
+            matches!(
+                result,
+                Err(PlatformWalletError::LastEnabledKey(ref refusal))
+                    if refusal.key_id == 3 && refusal.purpose == Purpose::TRANSFER
+            ),
+            "{result:?}"
+        );
+        assert_eq!(signer.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(next_nonce_without_bump(&wallet).await, 0);
     }
 
     /// A refused update is never broadcast, so it must not reserve a nonce:

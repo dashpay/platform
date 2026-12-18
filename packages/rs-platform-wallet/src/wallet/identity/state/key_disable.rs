@@ -51,16 +51,22 @@ pub enum KeyDisableRefusal {
 /// authorizes credit withdrawals and transfers.
 const PURPOSES_KEPT_ENABLED: [Purpose; 1] = [Purpose::TRANSFER];
 
+/// Whether `key` signs a credit withdrawal or transfer from the protocol
+/// version that activates its type: both require a CRITICAL key of a type that
+/// signs state transitions. `ECDSA_HASH160` keys, which identities created by
+/// older Dash Evo Tool versions carry, do.
+fn signs_withdrawals_and_transfers(key: &IdentityPublicKey) -> bool {
+    key.security_level() == SecurityLevel::CRITICAL && key.key_type().can_sign_state_transitions()
+}
+
 /// Whether identity-signed validation at `platform_version` lets `key` sign a
-/// credit withdrawal or transfer, both of which require a CRITICAL key of a
-/// type the version supports. `ECDSA_HASH160` keys, which identities created
-/// by older Dash Evo Tool versions carry, can.
+/// credit withdrawal or transfer: [`signs_withdrawals_and_transfers`], with a
+/// type the version supports.
 fn can_sign_withdrawals_and_transfers(
     key: &IdentityPublicKey,
     platform_version: &PlatformVersion,
 ) -> bool {
-    key.security_level() == SecurityLevel::CRITICAL
-        && key.key_type().can_sign_state_transitions()
+    signs_withdrawals_and_transfers(key)
         && key.key_type().initial_protocol_version() <= platform_version.protocol_version
 }
 
@@ -68,9 +74,12 @@ fn can_sign_withdrawals_and_transfers(
 /// `disable_public_keys` is one this wallet lets through: DIP-11 first (see
 /// [`dpp_check_keys_can_be_disabled`] for what counts as a valid
 /// authentication key), then the last enabled TRANSFER key able to sign. A
-/// TRANSFER key that cannot sign at `platform_version` neither counts as
-/// remaining nor is protected: disabling it costs no ability. A key added in
-/// the same update counts as remaining for both.
+/// TRANSFER key counts as remaining only when it can sign at
+/// `platform_version`. One disabled is protected whenever its type signs at
+/// some version, since the identity may come from a network newer than
+/// `platform_version` (an SDK pinned below it, or not yet told the network's
+/// version); one that never signs is not: disabling it costs no ability. A key
+/// added in the same update counts as remaining for both.
 ///
 /// No clock, exactly like dpp's identity update builder: an authentication
 /// key with any expiry does not count as remaining. So for the same keys, the
@@ -96,7 +105,7 @@ pub fn check_keys_can_be_disabled(
         let purpose = key.purpose();
         if !PURPOSES_KEPT_ENABLED.contains(&purpose)
             || key.disabled_at().is_some()
-            || !can_sign_withdrawals_and_transfers(key, platform_version)
+            || !signs_withdrawals_and_transfers(key)
         {
             continue;
         }
@@ -315,6 +324,34 @@ mod tests {
                     "{key_type:?} added in the same update at version {version}"
                 );
             }
+        }
+    }
+
+    /// The identity may come from a network newer than the version judged by (an SDK pinned
+    /// below it, or not yet told the network's version), so a sole TRANSFER key of a type a
+    /// later version activates is protected at every version.
+    #[test]
+    fn should_protect_a_sole_transfer_key_of_a_type_a_later_version_activates() {
+        let refused = Err(KeyDisableRefusal::LastEnabledKey(LastEnabledKeyError {
+            key_id: 3,
+            purpose: Purpose::TRANSFER,
+        }));
+        let sole = identity_with(vec![transfer_key(
+            3,
+            KeyType::ML_DSA_65,
+            SecurityLevel::CRITICAL,
+        )]);
+        for version in [15, 16] {
+            assert_eq!(
+                check_keys_can_be_disabled(
+                    &sole,
+                    &[],
+                    &[3],
+                    PlatformVersion::get(version).unwrap()
+                ),
+                refused,
+                "version {version}"
+            );
         }
     }
 
