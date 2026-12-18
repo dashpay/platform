@@ -93,10 +93,11 @@ use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::Identity;
 use dpp::prelude::Identifier;
 use key_wallet::account::account_type::StandardAccountType;
+use key_wallet::wallet::managed_wallet_info::fee::estimate_tx_size;
 use key_wallet::ChildIndex;
 use platform_wallet::wallet::asset_lock::tracked::AssetLockStatus;
 use platform_wallet::AssetLockFunding;
-use platform_wallet::PlatformWalletError;
+use platform_wallet::{PlatformWallet, PlatformWalletError};
 
 use crate::framework::bank::core_send_from_account;
 use crate::framework::prelude::*;
@@ -128,11 +129,6 @@ const CONCURRENT_LOCK_FUNDING_TOTAL: u64 = 500_000_000;
 /// so teardown sweeps the residual credits.
 const REGISTRATION_FUNDING: u64 = 100_000_000;
 const REGISTRATION_FUNDING_CREDITS: u64 = REGISTRATION_FUNDING + 150_000_000;
-
-/// Fee headroom reserved for the N+1-output UTXO split self-send. The
-/// split tx is small (~1-5K duffs at typical testnet fee rates); 10K
-/// gives comfortable margin so coin selection always succeeds.
-const SPLIT_TX_FEE_RESERVE: u64 = 10_000;
 
 /// Per-step wait deadline. Concurrent-load tests warrant a longer
 /// deadline than the single-shot cases.
@@ -171,11 +167,11 @@ async fn al_001_concurrent_asset_lock_builds() {
     // bank UTXO and N-1 of them fail with "No UTXOs available for
     // selection" (QA-011). We build a self-send with N+1 outputs to
     // freshly-derived BIP-44 account-0 receive addresses, each
-    // carrying ~CONCURRENT_LOCK_FUNDING_TOTAL / (N+1) duffs.
-    // Reserve fee headroom for the split tx itself (1-5K duffs typical;
-    // 10K gives margin). Each downstream concurrent top-up still gets
-    // ~125M duffs minus a small remainder.
-    let split_amount = (CONCURRENT_LOCK_FUNDING_TOTAL - SPLIT_TX_FEE_RESERVE) / (N as u64 + 1);
+    // carrying an even share of the final coins after the wallet's fee
+    // for the split itself.
+    let funding_coins = final_bip44_coins(s.test_wallet.platform_wallet()).await;
+    let split_amount =
+        split_amount(&funding_coins, N + 1).expect("the funding coins pay for the UTXO split");
     let mut split_outputs: Vec<(dashcore::Address, u64)> = Vec::with_capacity(N + 1);
     for _ in 0..=N {
         let addr = s
@@ -225,32 +221,16 @@ async fn al_001_concurrent_asset_lock_builds() {
         .await
         .expect("UTXO pre-split aggregate balance not observed by SPV within timeout");
 
+    // The wallet's builder spends only final coins, so the split coins
+    // must be confirmed or InstantSend-locked before the tasks start.
     {
-        use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
         let wallet = s.test_wallet.platform_wallet();
-        let wallet_id = wallet.wallet_id();
         wait_for(
-            || async {
-                let wm = wallet.wallet_manager().read().await;
-                let info = wm.get_wallet_info(&wallet_id)?;
-                let height = info.core_wallet.synced_height();
-                let count = info
-                    .core_wallet
-                    .accounts
-                    .standard_bip44_accounts
-                    .get(&ChildIndex::ZERO)
-                    .map(|a| a.spendable_utxos(height).len())
-                    .unwrap_or(0);
-                if count > N {
-                    Some(())
-                } else {
-                    None
-                }
-            },
+            || async { (final_bip44_coins(wallet).await.len() > N).then_some(()) },
             STEP_TIMEOUT,
         )
         .await
-        .expect("split UTXOs not spendable in BIP-44 account 0 within timeout");
+        .expect("split UTXOs not final in BIP-44 account 0 within timeout");
     }
 
     // Step 2: register N identities via the address-funded path. The
@@ -518,4 +498,99 @@ async fn al_001_concurrent_asset_lock_builds() {
     );
 
     s.teardown().await.expect("teardown");
+}
+
+/// The values of the final (confirmed or InstantSend-locked) coins of
+/// BIP-44 account 0: the coins the wallet's builder spends.
+async fn final_bip44_coins(wallet: &PlatformWallet) -> Vec<u64> {
+    use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
+    let wm = wallet.wallet_manager().read().await;
+    let Some(info) = wm.get_wallet_info(&wallet.wallet_id()) else {
+        return Vec::new();
+    };
+    let height = info.core_wallet.synced_height();
+    info.core_wallet
+        .accounts
+        .standard_bip44_accounts
+        .get(&ChildIndex::ZERO)
+        .map(|account| {
+            account
+                .spendable_utxos(height)
+                .iter()
+                .filter(|utxo| utxo.is_confirmed || utxo.is_instantlocked)
+                .map(|utxo| utxo.value())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Each of the `outputs` equal coins a self-send of `coins` splits them
+/// into: what is left after the wallet's fee for that transaction, with
+/// no change, divided evenly. `None` when the coins do not cover the fee.
+fn split_amount(coins: &[u64], outputs: usize) -> Option<u64> {
+    let size = estimate_tx_size(coins.len(), outputs, false);
+    let fee = platform_wallet::core_fee_for_size(size as u64)?;
+    let total = coins
+        .iter()
+        .try_fold(0u64, |total, coin| total.checked_add(*coin))?;
+    Some(total.checked_sub(fee)? / outputs as u64)
+}
+
+/// The standard funding, one confirmed coin of
+/// [`CONCURRENT_LOCK_FUNDING_TOTAL`] duffs, splits into N+1 coins the
+/// wallet's builder accepts; the old flat 10,000-duff reserve does not.
+#[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 4)]
+async fn al_001_split_fits_a_single_funding_coin() {
+    use crate::framework::offline_core::{funded_bip44_wallet, OFFLINE_SEED};
+    use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
+
+    let (manager, wallet) = funded_bip44_wallet(&[CONCURRENT_LOCK_FUNDING_TOTAL]).await;
+    let coins = final_bip44_coins(&wallet).await;
+    assert_eq!(coins, vec![CONCURRENT_LOCK_FUNDING_TOTAL]);
+    let amount = split_amount(&coins, N + 1).expect("the coin pays for the split");
+    let fee = platform_wallet::core_fee_for_size(estimate_tx_size(1, N + 1, false) as u64)
+        .expect("a fee");
+    assert_eq!(
+        amount,
+        (CONCURRENT_LOCK_FUNDING_TOTAL - fee) / (N as u64 + 1)
+    );
+
+    let signer = SeedBackedCoreSigner::new(OFFLINE_SEED, wallet.core().network());
+    let mut addresses = Vec::with_capacity(N + 1);
+    for _ in 0..=N {
+        addresses.push(
+            wallet
+                .core()
+                .next_receive_address_for_account(0)
+                .await
+                .expect("a split address"),
+        );
+    }
+    let split = |amount| {
+        addresses.iter().fold(
+            platform_wallet::core_transaction_builder(),
+            |builder, address| builder.add_output(address, amount),
+        )
+    };
+    let sources = [AccountTypePreference::BIP44];
+    let old = wallet
+        .core()
+        .finalize_transaction(
+            split((CONCURRENT_LOCK_FUNDING_TOTAL - 10_000) / (N as u64 + 1)),
+            &sources,
+            0,
+            &signer,
+        )
+        .await;
+    assert!(old.is_err(), "{old:?}");
+    let built = wallet
+        .core()
+        .finalize_transaction(split(amount), &sources, 0, &signer)
+        .await
+        .expect("the split builds");
+    assert_eq!(built.transaction().output.len(), N + 1);
+    wallet.core().abandon_transaction(&built).await;
+
+    let shutdown = manager.shutdown().await;
+    assert!(shutdown.all_clean(), "manager teardown: {shutdown:?}");
 }
