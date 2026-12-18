@@ -9,6 +9,7 @@ pub use dpp::prelude::AddressNonce;
 #[cfg(doc)]
 use crate::PlatformWalletError;
 
+mod admission_reserve;
 mod archive_reserve;
 mod balance_history;
 #[cfg(test)]
