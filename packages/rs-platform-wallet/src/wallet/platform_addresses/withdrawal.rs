@@ -120,6 +120,8 @@ impl PlatformAddressWallet {
         if names_a_p2pqkh_input(&input_selection) {
             self.require_p2pqkh_addresses_active(
                 "the withdrawal names a P2PQKH address and was not built",
+                "broadcast_state_transition",
+                "a withdrawal from a P2PQKH address",
             )
             .await?;
         }

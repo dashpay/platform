@@ -84,6 +84,11 @@ pub unsafe extern "C" fn platform_address_wallet_transfer(
 /// selected or signed. Whether an address of the decoded type may be
 /// credited is the wallet's and the protocol's decision: from protocol
 /// version 16 a P2PKH or P2SH output is refused with consensus error 10830.
+/// Below it a P2PQKH or P2PQSH output is refused before anything is asked
+/// or built, with `payment_delivery` `NotSent`:
+/// `ErrorProtocolVersionNotActive` (70) when the network does not have the
+/// address types yet, and `ErrorSdkPinnedBelowProtocolVersion` (75) when
+/// this SDK is pinned below them.
 ///
 /// The inputs are spent as on [`platform_address_wallet_transfer`]: from
 /// P2PKH addresses only. To spend from the wallet's own P2PQKH addresses use
@@ -768,6 +773,45 @@ mod tests {
             PlatformWalletFFIPaymentDelivery::NotSent
         );
         assert_eq!(resolver.asked(), 0);
+    }
+
+    /// A payment to a post-quantum address of either type, from inputs the
+    /// wallet chooses, is refused on a network that does not have the types
+    /// yet with the same code, and as not sent: the host may let the person
+    /// pay another address at once.
+    #[test]
+    fn should_say_nothing_was_sent_to_a_post_quantum_address_the_network_does_not_have() {
+        let since = PlatformAddress::P2pqkh([0; 32]).initial_protocol_version();
+        for destination in [
+            PlatformAddress::P2pqkh([0x33; 32]),
+            PlatformAddress::P2pqsh([0x33; 32]),
+        ] {
+            // Without proofs the mock does not ask for the version it was given.
+            let sdk = dash_sdk::SdkBuilder::new_mock()
+                .with_network(dashcore::Network::Testnet)
+                .with_proofs(false)
+                .build()
+                .expect("mock sdk");
+            sdk.mock_verified_protocol_version(since - 1)
+                .expect("a mock SDK takes a verified version");
+            let wallet = wallet_over(sdk, p2pqkh_storing_persister());
+
+            let signer = HostSigner::default();
+            let resolver = CountingResolver::new(None);
+            let refused = transfer_to_with_resolver(destination, &wallet, None, &signer, &resolver);
+            assert_eq!(
+                refused.code,
+                PlatformWalletFFIResultCode::ErrorProtocolVersionNotActive,
+                "{destination}"
+            );
+            assert_eq!(
+                refused.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::NotSent,
+                "{destination}"
+            );
+            assert_eq!(resolver.asked(), 0);
+            assert!(signer.asked().is_empty());
+        }
     }
 
     /// A mnemonic the host cannot give, and one of another wallet, stop the

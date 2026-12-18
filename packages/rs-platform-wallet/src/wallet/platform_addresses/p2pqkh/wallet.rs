@@ -91,7 +91,8 @@ impl PlatformAddressWallet {
     ///
     /// # Errors
     /// - [`PlatformWalletError::AddressOperation`] when one of `addresses` is not a `P2pqkh`
-    ///   address this wallet holds, or while the wallet's `P2pqkh` addresses are dormant
+    ///   address this wallet holds. No address is looked up then.
+    /// - The SDK's `ProtocolVersionNotActive` while the wallet's `P2pqkh` addresses are dormant
     ///   ([`Self::p2pqkh_addresses_active`]): a node of a network without the address type
     ///   refuses a lookup that names one. No address is looked up then.
     /// - The SDK's error when a lookup fails. What earlier lookups of the call returned
@@ -119,8 +120,12 @@ impl PlatformAddressWallet {
         if addresses.is_empty() {
             return Ok(PlatformAddressChangeSet::default());
         }
-        self.require_p2pqkh_addresses_active("no P2PQKH address was looked up")
-            .await?;
+        self.require_p2pqkh_addresses_active(
+            "no P2PQKH address was looked up",
+            "get_addresses_infos",
+            "looking up a P2PQKH address",
+        )
+        .await?;
 
         let lookup_limit = self.sdk.version().drive_abci.query.max_returned_elements as usize;
         let mut recorded = PlatformAddressChangeSet::default();
@@ -204,15 +209,30 @@ impl PlatformAddressWallet {
     }
 
     /// Refuses `operation` unless the wallet uses its `P2pqkh` addresses on the network it is
-    /// on ([`Self::p2pqkh_addresses_active`]).
+    /// on ([`Self::p2pqkh_addresses_active`]). The refusal names `method`, the request
+    /// `operation` would make of a node, and `feature`, what it needs the address type for.
     ///
     /// # Errors
-    /// [`PlatformWalletError::AddressOperation`] while they are dormant, and the SDK's error
-    /// when the network's version could not be asked.
+    /// The SDK's `ProtocolVersionNotActive` while they are dormant: nothing was sent
+    /// (`NotSent`), and it tells a network below the version apart from an SDK pinned below
+    /// it. The SDK's error when the network's version could not be asked.
     pub(crate) async fn require_p2pqkh_addresses_active(
         &self,
         operation: &str,
+        method: &'static str,
+        feature: &'static str,
     ) -> Result<(), PlatformWalletError> {
+        if self.p2pqkh_addresses_active().await? {
+            return Ok(());
+        }
+        self.sdk
+            .ensure_protocol_requirement(ProtocolRequirement {
+                protocol_version: p2pqkh_addresses_since(),
+                method,
+                feature: Some(feature),
+            })
+            .await?;
+        // Not refused: the network reached the version since it was asked.
         if self.p2pqkh_addresses_active().await? {
             return Ok(());
         }
@@ -220,7 +240,8 @@ impl PlatformAddressWallet {
             "{operation}: P2PQKH addresses exist from protocol version {}, which the network \
              does not run yet or this SDK is pinned below",
             p2pqkh_addresses_since()
-        )))
+        ))
+        .before_dispatch())
     }
 
     /// The `P2pqkh` address of `key_type` to receive at next in `account_index`: the lowest
@@ -234,10 +255,10 @@ impl PlatformAddressWallet {
     /// unseen.
     ///
     /// # Errors
-    /// - [`PlatformWalletError::AddressOperation`] while the wallet's `P2pqkh` addresses are
+    /// - The SDK's `ProtocolVersionNotActive` while the wallet's `P2pqkh` addresses are
     ///   dormant ([`Self::p2pqkh_addresses_active`]): the network does not have the address
-    ///   type yet, and credits sent to such an address could not arrive. Handing the wallet
-    ///   its seed does not lift it.
+    ///   type yet, or this SDK is pinned below it, and credits sent to such an address could
+    ///   not arrive. Handing the wallet its seed does not lift it.
     /// - [`PlatformWalletError::AddressNotFound`] when the wallet holds no unused address of
     ///   the key type in the account: none is derived yet, or every derived one is used. Hand
     ///   the wallet its seed ([`Self::derive_p2pqkh_addresses`]) and ask again.
@@ -257,8 +278,12 @@ impl PlatformAddressWallet {
                 self.wallet_id,
             )));
         }
-        self.require_p2pqkh_addresses_active("no P2PQKH receive address is offered")
-            .await?;
+        self.require_p2pqkh_addresses_active(
+            "no P2PQKH receive address is offered",
+            "broadcast_state_transition",
+            "receiving at a P2PQKH address",
+        )
+        .await?;
         let wm = self.wallet_manager.read().await;
         if !self.is_registered(&wm) {
             return Err(PlatformWalletError::WalletNotFound(hex::encode(

@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dpp::address_funds::{
-    AddressFundsFeeStrategy, AddressFundsFeeStrategyStep, AddressWitness, PlatformAddress,
+    validate_credited_address_types, AddressFundsFeeStrategy, AddressFundsFeeStrategyStep,
+    AddressWitness, PlatformAddress,
 };
 use dpp::fee::Credits;
 use dpp::identity::signer::Signer;
@@ -20,6 +21,7 @@ use dash_sdk::platform::FetchMany;
 use dash_sdk::query_types::AddressInfo;
 
 use super::archive_reserve::{archive_fee_of_size, ArchiveReserve};
+use super::p2pqkh::p2pqkh_addresses_since;
 pub use super::InputSelection;
 use super::{
     address_lookup_batches, checked_sum_credits, saturating_sum_credits, P2pqkhAddressBook,
@@ -191,13 +193,22 @@ impl PlatformAddressWallet {
         }
 
         // Refused before anything is asked or built: a node of a network without the address
-        // type refuses even the nonce lookup of such an input. Inputs picked automatically are
-        // held to the same answer where they are picked.
-        if names_a_p2pqkh_address(&input_selection, &outputs) {
+        // types refuses even the nonce lookup of such an input, and the transfer that pays to
+        // one. Inputs picked automatically are held to the same answer where they are picked.
+        if names_a_post_quantum_address(&input_selection, &outputs) {
             self.require_p2pqkh_addresses_active(
-                "the transfer names a P2PQKH address and was not built",
+                "the transfer names a post-quantum address and was not built",
+                "broadcast_state_transition",
+                "a transfer that names a post-quantum Platform address",
             )
             .await?;
+        }
+        // An output of a type this SDK's version no longer credits is refused here, with the
+        // consensus error the SDK's structure check gives the built transfer, so that the
+        // refusal also says that nothing was sent.
+        let credited = validate_credited_address_types(outputs.keys(), self.sdk.version());
+        if !credited.is_valid() {
+            return Err(PlatformWalletError::Sdk(credited.into()).before_dispatch());
         }
 
         let (address_infos, proof_height) = match input_selection {
@@ -689,13 +700,17 @@ fn auto_select_candidate_addresses<S: Signer<PlatformAddress>>(
     (candidates, p2pqkh_key_types)
 }
 
-/// Whether a transfer names a `P2pqkh` address before any input is selected for it: among the
-/// inputs the caller chose, or among `outputs`.
-fn names_a_p2pqkh_address(
+/// Whether a transfer names an address of a type that exists from the version `P2pqkh`
+/// addresses do (`P2pqkh` or `P2pqsh`) before any input is selected for it: a `P2pqkh` address
+/// among the inputs the caller chose, or either type among `outputs`.
+fn names_a_post_quantum_address(
     input_selection: &InputSelection,
     outputs: &BTreeMap<PlatformAddress, Credits>,
 ) -> bool {
-    names_a_p2pqkh_input(input_selection) || outputs.keys().any(PlatformAddress::is_p2pqkh)
+    names_a_p2pqkh_input(input_selection)
+        || outputs
+            .keys()
+            .any(|address| address.initial_protocol_version() >= p2pqkh_addresses_since())
 }
 
 /// Whether the caller chose a `P2pqkh` address as an input. Inputs the wallet is to choose name
