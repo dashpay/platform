@@ -157,6 +157,7 @@ pub use private_document_create::{
     PRIVATE_DOCUMENT_CREATE_FEE_PREVIEW_ACTIONS,
 };
 mod profile;
+pub use profile::fetch_dashpay_profile;
 mod public_keys;
 pub use public_keys::{fetch_identity_public_keys, FetchedIdentityPublicKeys};
 pub(crate) mod sdk_writer;

@@ -122,6 +122,8 @@ verbatim. Documented deviations from iOS are listed after the table.
 
 **Tests:** `androidTest/DashPayTabUITest.kt` ports the network-free launch-and-render flows from `DashPayTabUITests.swift` (recognized-state gating + hub entry points), adapted for the nav-section deviation.
 
+**SDK calls for host wallets, no screen:** `Dashpay.resolveDpnsName` (`platform_wallet_resolve_dpns_name`, port of Swift `ManagedPlatformWallet.resolveDpnsName(_:)`: the 32-byte id, or null for an unregistered name), `Dashpay.reservePaymentAddress` (`platform_wallet_reserve_dashpay_payment_address`, port of Swift `reserveDashPayPaymentAddress(fromIdentityId:toContactIdentityId:)`, keyed through the manager's `mnemonicResolverHandle`) and `PlatformWalletManager.fetchDashPayProfile` (`platform_wallet_manager_fetch_dashpay_profile`, port of Swift `PlatformWalletManager.fetchDashPayProfile(identityId:)`: any identity's profile read from the network with proof, in the JSON shape of `Dashpay.getProfile`, or null), one JNI export each in `rs-unified-sdk-jni/src/dashpay.rs`. Their caller is a host wallet: the example app's screens keep resolving names through the SDK-level `Sdk.dpns.resolve` and reading profiles from the caches. Compile-verified; `FfiSmokeTest.dashPayHostWalletSymbolsBindAndRejectInvalidInput` checks the symbols and has not been run on a device yet. Status: manifest row `dashpay.host_wallet_calls`.
+
 ## Views/DecisionProposals/
 
 Decision proposals (protocol version 15). The Kotlin SDK bridges every
