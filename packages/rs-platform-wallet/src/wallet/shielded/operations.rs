@@ -4221,16 +4221,18 @@ where
     // now and `policy` (from protocol version 16 Platform refuses a lasting classical master
     // key), all before any note is reserved or anything proved, saved or sent. A refusal, the
     // version not being provable included, is marked as made before anything was dispatched.
-    ensure_allowed_denomination(denomination, sdk.version())?;
+    let platform_version = sdk.version();
+    ensure_allowed_denomination(denomination, platform_version)?;
     let network_version = refuse_new_identity_keys(sdk, &submitted_public_keys, &policy).await?;
+    #[cfg(test)]
+    identity_create_key_admission_tests::after_key_admission(sdk).await;
+    ensure_version_unchanged(sdk, platform_version, None)
+        .map_err(PlatformWalletError::before_dispatch)?;
     let views = keys.viewing_keys();
     let change_addr = default_orchard_address(&views)?;
     let id = SubwalletId::new(wallet_id, account);
     let num_keys = public_keys.len();
 
-    let platform_version = sdk.version();
-    ensure_version_unchanged(sdk, platform_version, None)
-        .map_err(PlatformWalletError::before_dispatch)?;
     let (selected_notes, total_input, predicted_fee, mut reservation) =
         reserve_unspent_notes_for_denomination(
             sdk,

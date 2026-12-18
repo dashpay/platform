@@ -23,6 +23,9 @@ use dpp::{
 };
 use grovedb_commitment_tree::ProvingKey;
 use simple_signer::signer::SimpleSigner;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Mutex;
 
 type Store = Arc<RwLock<InMemoryShieldedStore>>;
 
@@ -38,6 +41,24 @@ struct UnreachableProver;
 impl OrchardProver for UnreachableProver {
     fn proving_key(&self) -> &ProvingKey {
         panic!("nothing is proved")
+    }
+}
+
+type Answer = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// What a test's SDK answers right after a create's keys are admitted, by the SDK's address.
+static AFTER_KEY_ADMISSION: Mutex<Vec<(usize, Answer)>> = Mutex::new(Vec::new());
+
+/// Called by a create right after its keys are admitted: runs what the test set for `sdk`.
+pub(super) async fn after_key_admission(sdk: &Arc<dash_sdk::Sdk>) {
+    let sdk = Arc::as_ptr(sdk) as usize;
+    let answer = {
+        let mut answers = AFTER_KEY_ADMISSION.lock().unwrap();
+        let at = answers.iter().position(|(answered, _)| *answered == sdk);
+        at.map(|at| answers.swap_remove(at).1)
+    };
+    if let Some(answer) = answer {
+        answer.await;
     }
 }
 
@@ -392,6 +413,65 @@ async fn should_cancel_identity_creation_at_archive_activation_when_the_anchor_r
         PlatformVersion::latest().protocol_version
     );
     assert_matches!(error.dispatched_source(), PlatformWalletError::ShieldedBuildError(message) if message.contains("version moved"));
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert_eq!(store.read().await.get_unspent_notes(ID).unwrap().len(), 1);
+}
+
+/// A version the key check's proved answer moves the SDK to stops the create before any note is
+/// reserved, proved or signed: the create runs at the version it started at.
+#[tokio::test]
+async fn should_cancel_identity_creation_when_the_key_check_moves_the_version() {
+    let latest = PlatformVersion::latest().protocol_version;
+    let mut sdk = SdkBuilder::new_mock()
+        .with_initial_version(PlatformVersion::get(15).unwrap())
+        .build()
+        .unwrap();
+    sdk.mock_verified_protocol_version(15).unwrap();
+    sdk.mock().set_response_protocol_version(latest);
+    sdk.mock()
+        .expect_fetch(NoParamQuery {}, Some(ShieldedAnchors(vec![[0; 32]])))
+        .await
+        .unwrap();
+    let sdk = Arc::new(sdk);
+    let store = store_with_a_note();
+    let key = master_key(KeyType::ECDSA_SECP256K1, vec![0x02; 33]);
+    let in_creation = IdentityPublicKeyInCreation::from(&key);
+    // A verified answer the network signed at its new version, as the key check's probe gets.
+    let answering = Arc::clone(&sdk);
+    let answer = async move {
+        ShieldedAnchors::fetch(&answering, NoParamQuery {})
+            .await
+            .unwrap();
+        answering.mock_verified_protocol_version(latest).unwrap();
+    };
+    AFTER_KEY_ADMISSION
+        .lock()
+        .unwrap()
+        .push((Arc::as_ptr(&sdk) as usize, Box::pin(answer)));
+
+    let error = identity_create_from_shielded_pool(
+        &sdk,
+        &store,
+        &RecordedAnchorCache::new(),
+        None,
+        WALLET,
+        &fixtures::orchard_keys(&[0x42; 32], 0),
+        0,
+        vec![(key, in_creation)],
+        CreationKeyPolicy {
+            allow_missing_levels: vec![SecurityLevel::CRITICAL, SecurityLevel::HIGH],
+            ..CreationKeyPolicy::default()
+        },
+        denomination(),
+        PlatformAddress::P2pkh([3; 20]),
+        &SimpleSigner::default(),
+        &UnreachableProver,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(sdk.protocol_version_number(), latest);
+    assert_matches!(error.dispatched_source(), PlatformWalletError::ShieldedBuildError(message)
+            if message.contains(&format!("moved from 15 to {latest}")));
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     assert_eq!(store.read().await.get_unspent_notes(ID).unwrap().len(), 1);
 }
