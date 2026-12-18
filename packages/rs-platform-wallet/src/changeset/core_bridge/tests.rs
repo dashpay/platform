@@ -1827,6 +1827,7 @@ fn asset_locks_only_batch_reaches_store() {
     asset_locks.asset_locks.insert(
         out_point,
         AssetLockEntry {
+            platform_address_recipients: None,
             operation_id: None,
             shielded_recipient: None,
             identity_recipient: None,

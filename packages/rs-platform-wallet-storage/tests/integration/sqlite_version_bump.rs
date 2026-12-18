@@ -384,6 +384,7 @@ fn asset_lock_changeset() -> AssetLockChangeSet {
             shielded_recipient: None,
             identity_recipient: None,
             minimum_recipient_credits: None,
+            platform_address_recipients: None,
             amount_duffs: 1,
             status: AssetLockStatus::Built,
             proof: None,

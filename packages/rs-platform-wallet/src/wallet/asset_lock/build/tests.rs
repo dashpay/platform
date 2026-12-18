@@ -656,6 +656,7 @@ impl PlatformWalletPersistence for CapturingPersistence {
                         .insert(
                             entry.out_point,
                             TrackedAssetLock {
+                                platform_address_recipients: None,
                                 operation_id: entry.operation_id,
                                 out_point: entry.out_point,
                                 transaction: entry.transaction.clone(),
@@ -1446,7 +1447,7 @@ async fn should_refuse_a_lock_whose_funding_address_its_key_does_not_derive() {
         dpp::prelude::Identifier::from([0x64; 32]),
     ));
 
-    let refused = fund_unbound_top_up(&manager, &signer, recipient).await;
+    let refused = fund_unbound_top_up(&manager, &signer, recipient.clone()).await;
 
     assert!(
         matches!(refused, Err(PlatformWalletError::AssetLockTransaction(ref message))
@@ -1486,7 +1487,7 @@ async fn should_refuse_an_unbound_top_up_lock_that_could_not_keep_its_recipient(
         )
         .await;
 
-        let error = fund_unbound_top_up(&manager, &signer, recipient)
+        let error = fund_unbound_top_up(&manager, &signer, recipient.clone())
             .await
             .expect_err("the lock must be refused");
 
@@ -3269,7 +3270,7 @@ async fn should_hand_back_the_funding_index_of_a_rejected_lock() {
                 0,
                 funding_type,
                 0,
-                recipient,
+                recipient.clone(),
                 &signer,
                 None,
                 None,
@@ -6760,3 +6761,34 @@ async fn should_fund_an_asset_lock_without_the_masternode_collateral() {
 use dashcore::Address as DashAddress;
 
 use key_wallet::managed_account::address_pool::AddressPoolType;
+
+/// No funding type records Platform-address recipients yet: the builder
+/// refuses them for every type rather than dropping the payees.
+#[test]
+fn should_refuse_platform_address_recipients_for_every_funding_type() {
+    use crate::changeset::PlatformAddressRecipients;
+    use dpp::address_funds::PlatformAddress;
+    let recipients = PlatformAddressRecipients::new(
+        [(PlatformAddress::P2pkh([0x11; 20]), None)]
+            .into_iter()
+            .collect(),
+    )
+    .unwrap();
+    for funding_type in [
+        AssetLockFundingType::IdentityRegistration,
+        AssetLockFundingType::IdentityTopUp,
+        AssetLockFundingType::IdentityTopUpNotBound,
+        AssetLockFundingType::IdentityInvitation,
+        AssetLockFundingType::AssetLockAddressTopUp,
+        AssetLockFundingType::AssetLockShieldedAddressTopUp,
+    ] {
+        assert!(
+            super::recorded_recipients(
+                funding_type,
+                Some(AssetLockRecipient::PlatformAddresses(recipients.clone())),
+            )
+            .is_err(),
+            "{funding_type:?} must refuse Platform-address recipients"
+        );
+    }
+}
