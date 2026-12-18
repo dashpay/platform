@@ -4,6 +4,7 @@ use super::super::signing_key::first_available;
 use super::super::signing_key::tests::{available, sdk_stopping, switch_reads, KeyFilter};
 use super::*;
 use crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX;
+use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::platform::emergency_switches::{
     EmergencySwitchStatus, EmergencySwitchStatuses, EmergencySwitchStatusesQuery, StoppedKeyTypes,
 };
@@ -1429,8 +1430,21 @@ async fn should_refuse_a_withdrawal_key_with_the_first_switch_that_stops_the_wit
         assert_eq!(switch_reads(&mut sdk).await, 2);
     }
 
-    let core_only = sdk_reading([(core, early.clone()), (key_type, allowed)]).await;
+    let core_only = sdk_reading([(core, early.clone()), (key_type, allowed.clone())]).await;
     let checked = checked_by(&core_only, &withdrawal, &transfer).await;
+    assert!(checked.is_ok(), "{checked:?}");
+    let core_only = EmergencySwitchSnapshot::new(
+        Some(EmergencySwitchStatuses(
+            [(core, early.clone()), (key_type, allowed)].into(),
+        )),
+        &ResponseMetadata {
+            time_ms: BLOCK_TIME_MS,
+            protocol_version: version.protocol_version,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let checked = withdrawal.check(&transfer, &KeyFilter(|_| true), Some(&core_only));
     assert!(checked.is_ok(), "{checked:?}");
 
     let both = sdk_reading([(core, early), (key_type, late)]).await;

@@ -1243,10 +1243,12 @@ impl Sdk {
         }
     }
 
-    /// The highest block height of the answers this SDK and its clones verified, for any
-    /// query, or the trusted initial height
-    /// ([`SdkBuilder::with_trusted_initial_height`]) when higher; 0 before either. Answers
-    /// are counted only while their height is checked ([`SdkBuilder::with_height_tolerance`]).
+    /// The freshness baseline this SDK and its clones share: the highest height of the
+    /// response metadata accepted as fresh, from the SDK's own proved answers and from
+    /// metadata a caller verified and passed to [`Self::verify_response_metadata`], or the
+    /// trusted initial height ([`SdkBuilder::with_trusted_initial_height`]) when higher; 0
+    /// before either. Metadata of a method checked by time only, or accepted while height
+    /// checks are off ([`SdkBuilder::with_height_tolerance`]), does not raise it.
     pub fn last_seen_height(&self) -> u64 {
         self.metadata_last_seen_height.load(Ordering::Acquire)
     }

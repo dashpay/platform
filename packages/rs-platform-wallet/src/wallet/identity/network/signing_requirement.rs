@@ -689,16 +689,18 @@ impl<'a> SigningRequirement<'a> {
     /// identity-signed checks and, for a transition other than a batch, its contract bounds
     /// and limits and a withdrawal's refusal of an OWNER key with a chosen destination; then
     /// Platform's [`StateTransitionRefusedByEmergencySwitchError`] when `switches` shows the
-    /// switch of the key's type paused or off, naming the first switch in id order that stops
-    /// the transition, as Platform does (for a withdrawal, a stop of transfers to Core before
-    /// the key type's); then a batch's levels and contract bounds; then the key's expiry. A
-    /// key `signer` cannot sign with is refused with the signer-unavailable error.
+    /// switch of the key's type paused or off, naming, as Platform does, the first in id order
+    /// of that switch and, for a withdrawal, the switch of transfers to Core; then a batch's
+    /// levels and contract bounds; then the key's expiry. A key `signer` cannot sign with is
+    /// refused with the signer-unavailable error. The switches that gate what the transition
+    /// carries, as the keys it adds or a shielded bundle, are left to Platform.
     ///
     /// `switches` is a proved read made for this check ([`Sdk::emergency_switch_snapshot`]),
     /// worth making only when [`Sdk::stopped_key_types`] counts the key's type stopped. Pass
     /// `None`, which refuses no key type and leaves the switches to Platform, when no read was
     /// made or it failed, when the SDK no longer counts the type stopped once it is in, and
-    /// when it answered from a block older than the SDK's [`Sdk::last_seen_height`].
+    /// when it answered from a block below the SDK's freshness baseline
+    /// ([`Sdk::last_seen_height`]).
     pub fn check(
         &self,
         key: &IdentityPublicKey,
@@ -746,7 +748,8 @@ impl<'a> SigningRequirement<'a> {
 /// refused. `None`, which refuses no key type, when the type is not counted stopped, which asks
 /// nothing, when the read fails, when the SDK no longer counts the type stopped once the
 /// read is in, as when another read answered from a later block allows it, or when the read
-/// answered from a block older than an answer the SDK verified: Platform then decides.
+/// answered from a block below the SDK's freshness baseline (`Sdk::last_seen_height`): Platform
+/// then decides.
 pub(crate) async fn switches_for_check(
     sdk: &Sdk,
     key: &IdentityPublicKey,
@@ -784,7 +787,7 @@ async fn switches_read_for_check(
             key_id = key.id(),
             block_height = read.block_height(),
             last_seen_height,
-            "switch read for a chosen signing key answered from a block older than one the SDK verified; Platform decides"
+            "switch read for a chosen signing key answered below the SDK's freshness baseline height; Platform decides"
         );
         return None;
     }
@@ -809,8 +812,9 @@ fn grpc_code(error: &dash_sdk::Error) -> Option<Code> {
 }
 
 /// Platform's refusal of a transition signed with `key` when `switches` shows the switch of its
-/// type paused or off. Like Platform's, it names the first switch in id order that stops the
-/// transition: for a withdrawal (`transfers_to_core`), a stop of transfers to Core comes first.
+/// type paused or off. Like Platform's, it names the first in id order of that switch and, for a
+/// withdrawal (`transfers_to_core`), the switch of transfers to Core, which comes first. The
+/// switches that gate the transition's payload are left to Platform.
 fn refuse_a_stopped_key_type(
     key: &IdentityPublicKey,
     switches: Option<&EmergencySwitchSnapshot>,
