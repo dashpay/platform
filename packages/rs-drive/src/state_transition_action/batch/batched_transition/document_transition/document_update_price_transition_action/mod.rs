@@ -5,7 +5,7 @@ use dpp::data_contract::document_type::property_constraints::{
     AggregateRead, StoredSystemValues,
 };
 use crate::state_transition_action::batch::batched_transition::document_transition::property_constraint_reads::PropertyConstraintReads;
-use dpp::document::Document;
+use dpp::document::{Document, DocumentV0Setters};
 use std::collections::BTreeMap;
 
 use dpp::platform_value::Identifier;
@@ -83,6 +83,38 @@ impl DocumentUpdatePriceTransitionActionAccessorsV0 for DocumentUpdatePriceTrans
                     values,
                 )
             }
+        }
+    }
+
+    fn storage_holder_id(&self) -> Option<Identifier> {
+        match self {
+            DocumentUpdatePriceTransitionAction::V0(v0) => v0.storage_holder_id,
+        }
+    }
+
+    fn set_storage_holder_id(&mut self, storage_holder_id: Option<Identifier>) {
+        match self {
+            DocumentUpdatePriceTransitionAction::V0(v0) => v0.storage_holder_id = storage_holder_id,
+        }
+    }
+
+    fn stored_document(&self) -> Option<&Document> {
+        match self {
+            DocumentUpdatePriceTransitionAction::V0(v0) => v0.stored_document.as_deref(),
+        }
+    }
+
+    fn set_stored_document(&mut self, stored_document: Document) {
+        match self {
+            DocumentUpdatePriceTransitionAction::V0(v0) => {
+                v0.stored_document = Some(Box::new(stored_document))
+            }
+        }
+    }
+
+    fn set_editor_id(&mut self, editor_id: Option<Identifier>) {
+        match self {
+            DocumentUpdatePriceTransitionAction::V0(v0) => v0.document.set_editor_id(editor_id),
         }
     }
 }

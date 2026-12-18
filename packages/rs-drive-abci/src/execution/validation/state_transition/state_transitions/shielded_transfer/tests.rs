@@ -3,9 +3,10 @@
 mod tests {
     use crate::execution::validation::state_transition::state_transitions::shielded_common::compute_platform_sighash;
     use crate::execution::validation::state_transition::state_transitions::test_helpers::{
-        create_dummy_serialized_action, get_proving_key, insert_anchor_into_state,
-        insert_nullifier_into_state, process_transition, serialize_authorized_bundle_u64,
-        set_pool_total_balance, setup_platform,
+        create_dummy_serialized_action, dummy_transfer_fee, get_proving_key,
+        insert_anchor_into_state, insert_nullifier_into_state, process_transition,
+        proved_transfer_fee, serialize_authorized_bundle_u64, set_pool_total_balance,
+        setup_platform,
     };
     use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
     use assert_matches::assert_matches;
@@ -42,13 +43,8 @@ mod tests {
         ))
     }
 
-    /// Minimum shielded fee for `num_actions`, sourced from the canonical
-    /// `dpp::shielded::compute_minimum_shielded_fee` (against `PlatformVersion::latest()`, which is
-    /// what every test in this module uses) so the test fixtures track the per-action fee constants
-    /// and can never go stale relative to consensus.
     fn minimum_fee(num_actions: usize) -> u64 {
-        dpp::shielded::compute_minimum_shielded_fee(num_actions, PlatformVersion::latest())
-            .expect("minimum shielded fee computation")
+        proved_transfer_fee(num_actions, PlatformVersion::latest())
     }
 
     /// Shorthand for creating a structurally valid (but cryptographically invalid) shielded
@@ -57,7 +53,7 @@ mod tests {
     fn create_default_shielded_transfer_transition() -> StateTransition {
         create_shielded_transfer_transition(
             vec![create_dummy_serialized_action()],
-            minimum_fee(1),
+            dummy_transfer_fee(1, PlatformVersion::latest()),
             [42u8; 32],     // non-zero anchor
             vec![0u8; 100], // dummy proof bytes
             [0u8; 64],      // dummy binding signature
@@ -109,7 +105,7 @@ mod tests {
 
             let transition = ShieldedTransferTransitionV0 {
                 actions,
-                value_balance: minimum_fee(1),
+                value_balance: dummy_transfer_fee(1, PlatformVersion::latest()),
                 anchor: [42u8; 32],
                 proof: vec![0u8; 100],
                 binding_signature: [0u8; 64],
@@ -411,7 +407,7 @@ mod tests {
 
             let transition = create_shielded_transfer_transition(
                 vec![bad_action],
-                minimum_fee(1), // minimum fee for 1 action (fee check runs before proof reconstruction)
+                dummy_transfer_fee(1, PlatformVersion::latest()), // minimum fee for 1 action (fee check runs before proof reconstruction)
                 anchor,
                 vec![0u8; 100],
                 [0u8; 64],
@@ -502,7 +498,7 @@ mod tests {
             // 2 actions with fee one credit below minimum
             let transition = create_shielded_transfer_transition(
                 vec![create_dummy_action(1), create_dummy_action(2)],
-                minimum_fee(2) - 1, // one credit below the 2-action minimum
+                dummy_transfer_fee(2, platform_version) - 1, // one credit below the 2-action minimum
                 [42u8; 32],
                 vec![0u8; 100],
                 [0u8; 64],
@@ -530,7 +526,7 @@ mod tests {
                     create_dummy_action(2),
                     create_dummy_action(3),
                 ],
-                minimum_fee(3) - 1, // one credit below the 3-action minimum
+                dummy_transfer_fee(3, platform_version) - 1, // one credit below the 3-action minimum
                 [42u8; 32],
                 vec![0u8; 100],
                 [0u8; 64],
@@ -559,7 +555,7 @@ mod tests {
                     create_dummy_action(3),
                     create_dummy_action(4),
                 ],
-                minimum_fee(4) - 1, // one credit below the 4-action minimum
+                dummy_transfer_fee(4, platform_version) - 1, // one credit below the 4-action minimum
                 [42u8; 32],
                 vec![0u8; 100],
                 [0u8; 64],
@@ -1049,8 +1045,8 @@ mod tests {
             action2.cmx = [99u8; 32]; // Different commitment
 
             let transition = create_shielded_transfer_transition(
-                vec![action1, action2], // Both have nullifier [1u8; 32]
-                minimum_fee(2),         // sufficient fee so we reach proof verification
+                vec![action1, action2],                  // Both have nullifier [1u8; 32]
+                dummy_transfer_fee(2, platform_version), // sufficient fee so we reach proof verification
                 anchor,
                 vec![0u8; 100],
                 [0u8; 64],

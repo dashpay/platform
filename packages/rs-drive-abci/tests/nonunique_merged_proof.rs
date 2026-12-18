@@ -996,7 +996,7 @@ mod signed {
                 Some(V1Result::Proof(proof)) => proof,
                 _ => panic!("proved V1 answer"),
             },
-            None => panic!("versioned answer"),
+            Some(Version::V2(_)) | None => panic!("versioned answer"),
         }
     }
 
@@ -1006,7 +1006,7 @@ mod signed {
         match &mut response.version {
             Some(Version::V0(v0)) => v0.metadata.as_mut(),
             Some(Version::V1(v1)) => v1.metadata.as_mut(),
-            None => None,
+            Some(Version::V2(_)) | None => None,
         }
         .expect("answer metadata")
     }

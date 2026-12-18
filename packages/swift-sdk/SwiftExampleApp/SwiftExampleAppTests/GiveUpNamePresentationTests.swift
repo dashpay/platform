@@ -10,8 +10,10 @@ final class GiveUpNamePresentationTests: XCTestCase {
             GiveUpNameUI.loadFailure(PlatformWalletError.protocolVersionNotActive(message)),
             .notAvailable(message)
         )
+        // Rust classes this refusal `.notSent`; the class is what lets the form go.
+        let notSent = PlatformPaymentClass(delivery: .notSent, isRetryable: false)
         guard case .failed(let submitted) = GiveUpNameUI.submitFailure(
-            PlatformWalletError.protocolVersionNotActive(message)
+            PlatformWalletError.protocolVersionNotActive(message, payment: notSent)
         ) else {
             return XCTFail("Expected a failure message")
         }
@@ -34,6 +36,18 @@ final class GiveUpNamePresentationTests: XCTestCase {
             ),
             .unconfirmed("no result in time")
         )
+        // Any failure Rust classed as maybe sent, whatever its case
+        XCTAssertEqual(
+            GiveUpNameUI.submitFailure(
+                PlatformWalletError.walletOperation("no confirmed state", payment: .maybeSent)
+            ),
+            .unconfirmed("no confirmed state")
+        )
+        // No class (a paid call's result Rust could not hand back): held too
+        XCTAssertEqual(
+            GiveUpNameUI.submitFailure(PlatformWalletError.serialization("no receipt")),
+            .unconfirmed("no receipt")
+        )
         // Reopened while the earlier give-up is unresolved: Rust refuses the read the same way
         XCTAssertEqual(
             GiveUpNameUI.loadFailure(
@@ -51,8 +65,10 @@ final class GiveUpNamePresentationTests: XCTestCase {
         }
         XCTAssertTrue(message.contains("alice"))
 
+        // Rust classes a signer's missing key `.notSent` (nothing was signed).
+        let notSent = PlatformPaymentClass(delivery: .notSent, isRetryable: false)
         guard case .failed(let signing) = GiveUpNameUI.submitFailure(
-            PlatformWalletError.signingKeyUnavailable("key 3 is watch-only")
+            PlatformWalletError.signingKeyUnavailable("key 3 is watch-only", payment: notSent)
         ) else {
             return XCTFail("Expected a failure message")
         }

@@ -50,7 +50,7 @@ final class ShieldFromIdentityToRecipientAdmissionTests: XCTestCase {
             newBalance.pointee = 7
             return PlatformWalletFFIResult(code: PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS, message: nil)
         }
-        let signer = KeychainSigner(modelContainer: try DashModelContainer.createInMemory())
+        let signer = KeychainSigner(modelContainer: try DashModelContainer.createInMemory(), network: .testnet)
         let spend = Task {
             try await manager.shieldedShieldFromIdentityToRecipient(
                 walletId: Data(repeating: 1, count: 32), shieldedAccount: 5,
@@ -65,7 +65,7 @@ final class ShieldFromIdentityToRecipientAdmissionTests: XCTestCase {
         do {
             try manager.deleteWallet(walletId: Data(repeating: 1, count: 32))
             XCTFail("deleteWallet must be rejected while the spend is in flight")
-        } catch PlatformWalletError.invalidHandle(let message) {
+        } catch PlatformWalletError.invalidHandle(let message, _) {
             XCTAssertTrue(message.contains("in flight"), "deleteWallet rejected for another reason: \(message)")
         }
 
@@ -107,7 +107,7 @@ final class ShieldFromIdentityToRecipientAdmissionTests: XCTestCase {
             newBalance.pointee = 7
             return PlatformWalletFFIResult(code: PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS, message: nil)
         }
-        let signer = KeychainSigner(modelContainer: try DashModelContainer.createInMemory())
+        let signer = KeychainSigner(modelContainer: try DashModelContainer.createInMemory(), network: .testnet)
         let spend = Task {
             try await manager.shieldedShieldFromIdentityToRecipient(
                 walletId: Data(repeating: 1, count: 32), identityId: Data(repeating: 2, count: 32),
@@ -118,8 +118,10 @@ final class ShieldFromIdentityToRecipientAdmissionTests: XCTestCase {
         do {
             try manager.clearShielded()
             XCTFail("clearShielded must be rejected while the spend is in flight")
-        } catch PlatformWalletError.shieldedOperationInProgress(let message) {
+        } catch PlatformWalletError.shieldedOperationInProgress(let message, let payment) {
             XCTAssertTrue(message.contains("in flight"), "clearShielded rejected for another reason: \(message)")
+            // Raised before Rust is asked: no payment class or retry decision.
+            XCTAssertNil(payment, "a host refusal carries no native class")
         }
 
         gate.signal()
@@ -129,9 +131,9 @@ final class ShieldFromIdentityToRecipientAdmissionTests: XCTestCase {
         // fail; it must no longer be the admission gate that refuses it.
         do {
             try manager.clearShielded()
-        } catch PlatformWalletError.shieldedOperationInProgress(let message) {
+        } catch PlatformWalletError.shieldedOperationInProgress(let message, _) {
             XCTAssertFalse(message.contains("in flight"), "clearShielded still gated after the spend: \(message)")
-        } catch PlatformWalletError.invalidHandle(let message) {
+        } catch PlatformWalletError.invalidHandle(let message, _) {
             XCTAssertFalse(message.contains("in flight"), "clearShielded still gated after the spend: \(message)")
         } catch {}
     }
@@ -151,7 +153,7 @@ final class ShieldFromIdentityToRecipientAdmissionTests: XCTestCase {
             seen.append(memo.map { String(cString: $0) })
             return PlatformWalletFFIResult(code: PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS, message: nil)
         }
-        let signer = KeychainSigner(modelContainer: try DashModelContainer.createInMemory())
+        let signer = KeychainSigner(modelContainer: try DashModelContainer.createInMemory(), network: .testnet)
         for memo in [nil, "", "hi"] as [String?] {
             try await manager.shieldedShieldFromIdentityToRecipient(
                 walletId: Data(repeating: 1, count: 32), identityId: Data(repeating: 2, count: 32),

@@ -878,6 +878,22 @@ public struct DataContractParser {
         return TokenOncePerIdentityDistribution(amount: amount)
     }
 
+    /// Whether a token configuration lets holders move the token to another
+    /// identity (protocol version 14).
+    ///
+    /// rs-dpp writes `transferable` as a JSON bool on a format-1 token
+    /// configuration and reads a missing key as true; a format-0
+    /// configuration has no such key and is always transferable. The value
+    /// is fixed when the contract is created: no token config update
+    /// changes it.
+    ///
+    /// This is the single place that key is read:
+    /// `PersistentToken.isTransferable` derives its value by calling
+    /// straight back into here.
+    static func parseTokenTransferable(_ tokenDict: [String: Any]) -> Bool {
+        tokenDict["transferable"] as? Bool ?? true
+    }
+
     private static func parseTokenConfiguration(token: PersistentToken, from tokenDict: [String: Any]) {
         // Basic properties
         // `maxSupply` is optional: absent or null means no cap, and an

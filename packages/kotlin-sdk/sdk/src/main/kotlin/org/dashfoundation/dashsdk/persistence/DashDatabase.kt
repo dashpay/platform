@@ -234,15 +234,43 @@ import org.dashfoundation.dashsdk.persistence.entities.WalletManagerMetadataEnti
  * `corePaymentAddress`, `platformPaymentAddress` and `shieldedAddress`
  * columns to `dashpay_profiles` and `dashpay_contact_profiles`, the payment
  * addresses an own or cached contact profile publishes, in their stored
- * form. Swift keeps them in the `PersistentDashpayPaymentAddresses` sidecar;
+ * form. The Platform address is a BLOB of its own length (21 bytes, or 33
+ * for a post-quantum one from protocol version 16), so the larger size
+ * needed no schema change. Swift keeps them in the
+ * `PersistentDashpayPaymentAddresses` sidecar;
  * here they ride the profile row and commit with it. NULL for every
  * pre-existing row: the profile publishes none until the next profile sync
  * rewrites it. Each cached contact profile's `checkedAtMs` is reset to 0, so
  * that sync fetches every contact profile again instead of treating a row
  * that never stored addresses as fresh for up to an hour.
+ *
+ * Version 22 (per-key repair record): adds three columns to `public_keys`, the
+ * durable part of one identity key's repair record:
+ * `privateKeyLeftUnchecked` (the persist path left the key as it was because
+ * its stored private key could not be checked, so the restart reconstruction
+ * asks for no repair of it), `privateKeyRefused` (Rust answered the stored
+ * private key is not this key's, at persist time or when signing, so the
+ * restart reconstruction asks for a repair of it, whatever is stored for its
+ * data since) and `derivationWalletId` (the wallet whose slot the key's
+ * derivation breadcrumb names, which its repair record names too). They ride
+ * the key's own row (identity id, key id and key type), so they die with the
+ * row's identity or wallet and are never shared with another identity key
+ * that holds the same data. The two flags are 0 and the wallet is null for
+ * every pre-existing row: no such record, as before the columns existed.
+ *
+ * Version 23 (identity top-up recipients, dashpay/platform#5924): adds the
+ * nullable `asset_locks.identityRecipientId` column, the identity an unbound
+ * identity top-up was built or assigned to pay, which native writes through
+ * `onPersistAssetLockIdentityRecipient` and reads back through
+ * `onLoadAssetLockIdentityRecipient` (SQLite
+ * `V026__asset_lock_identity_recipient`). NULL for every pre-existing lock:
+ * a lock tracked before recipients were recorded pays no recorded identity,
+ * and an unbound one must be assigned before it can be resumed. A trigger
+ * refuses changing a stored recipient, and triggers refuse storing one that
+ * is not 32 bytes (see `createIdentityRecipientTrigger`).
  */
 @Database(
-    version = 21,
+    version = 23,
     exportSchema = true,
     entities = [
         WalletEntity::class,
@@ -884,6 +912,79 @@ abstract class DashDatabase : RoomDatabase() {
         }
 
         /**
+         * v21 -> v22: the `public_keys.privateKeyLeftUnchecked`,
+         * `public_keys.privateKeyRefused` and `public_keys.derivationWalletId`
+         * columns, see the version-22 class doc above. 0, 0 and null for every
+         * pre-existing row.
+         */
+        val MIGRATION_21_22: Migration = object : Migration(21, 22) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `public_keys` ADD COLUMN `privateKeyLeftUnchecked` " +
+                        "INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "ALTER TABLE `public_keys` ADD COLUMN `privateKeyRefused` " +
+                        "INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL("ALTER TABLE `public_keys` ADD COLUMN `derivationWalletId` BLOB")
+            }
+        }
+
+        /**
+         * v22 -> v23: the nullable `asset_locks.identityRecipientId` column,
+         * see the version-23 class doc above. NULL for every pre-existing
+         * lock.
+         */
+        val MIGRATION_22_23: Migration = object : Migration(22, 23) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `asset_locks` ADD COLUMN `identityRecipientId` BLOB")
+                createIdentityRecipientTrigger(db)
+            }
+        }
+
+        /**
+         * A lock's identity recipient is a 32-byte identity id, permanent
+         * once stored, as the SQLite store's
+         * `V026__asset_lock_identity_recipient` column check and trigger make
+         * it (packages/rs-platform-wallet-storage/migrations). An INSERT or
+         * UPDATE storing anything else (another width, or not a blob) aborts,
+         * so a malformed first value can never be frozen; an UPDATE that
+         * changes a non-NULL `asset_locks.identityRecipientId` aborts. The
+         * handler checks both before it gets here; these stop any other
+         * writer, the public DAO's included. Room does not describe triggers
+         * in its schema, so [MIGRATION_22_23] creates them for an upgraded
+         * database and [identityRecipientTriggerCallback] for a new one.
+         */
+        internal fun createIdentityRecipientTrigger(db: SupportSQLiteDatabase) {
+            for (event in listOf("INSERT", "UPDATE OF `identityRecipientId`")) {
+                val name = if (event == "INSERT") "insert" else "update"
+                db.execSQL(
+                    "CREATE TRIGGER IF NOT EXISTS `asset_locks_identityRecipientId_width_$name` " +
+                        "BEFORE $event ON `asset_locks` " +
+                        "WHEN NEW.`identityRecipientId` IS NOT NULL " +
+                        "AND (typeof(NEW.`identityRecipientId`) != 'blob' " +
+                        "OR length(NEW.`identityRecipientId`) != 32) " +
+                        "BEGIN SELECT RAISE(ABORT, 'asset lock identity recipient must be 32 bytes'); END",
+                )
+            }
+            db.execSQL(
+                "CREATE TRIGGER IF NOT EXISTS `asset_locks_identityRecipientId_immutable` " +
+                    "BEFORE UPDATE OF `identityRecipientId` ON `asset_locks` " +
+                    "WHEN OLD.`identityRecipientId` IS NOT NULL " +
+                    "AND NEW.`identityRecipientId` IS NOT OLD.`identityRecipientId` " +
+                    "BEGIN SELECT RAISE(ABORT, 'asset lock identity recipient cannot change'); END",
+            )
+        }
+
+        /** Installs [createIdentityRecipientTrigger] on a newly created database. */
+        private val identityRecipientTriggerCallback = object : RoomDatabase.Callback() {
+            override fun onCreate(db: SupportSQLiteDatabase) {
+                createIdentityRecipientTrigger(db)
+            }
+        }
+
+        /**
          * Build the on-disk database. WAL is Room's default journal mode on
          * API 16+; writes go through the persistence handler inside
          * `withTransaction`, mirroring the changeset bracketing contract of
@@ -919,13 +1020,17 @@ abstract class DashDatabase : RoomDatabase() {
                     MIGRATION_18_19,
                     MIGRATION_19_20,
                     MIGRATION_20_21,
+                    MIGRATION_21_22,
+                    MIGRATION_22_23,
                 )
+                .addCallback(identityRecipientTriggerCallback)
                 .build()
 
         /** In-memory variant for tests. */
         fun createInMemory(context: Context): DashDatabase =
             Room.inMemoryDatabaseBuilder(context, DashDatabase::class.java)
                 .allowMainThreadQueries()
+                .addCallback(identityRecipientTriggerCallback)
                 .build()
     }
 }

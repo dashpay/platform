@@ -66,6 +66,7 @@ where
 #[cfg(test)]
 mod tests {
     use crate::config::PlatformConfig;
+    use crate::platform_types::masternode::payout_address::stored_payout_address;
     use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
     use crate::test::helpers::setup::TestPlatformBuilder;
     use dpp::block::block_info::BlockInfo;
@@ -117,7 +118,7 @@ mod tests {
                 revocation_reason: 0,
                 owner_address: Some(owner_address),
                 voting_address: [0x56; 20],
-                payout_address: Some(payout_address),
+                payout_address: Some(stored_payout_address(payout_address)),
                 payouts: None,
                 pub_key_operator: vec![0x57; 48],
                 operator_payout_address: None,
@@ -205,7 +206,7 @@ mod tests {
         );
 
         let payout = |address: [u8; 20], reward: u16| DMNPayout {
-            address,
+            address: Some(stored_payout_address(address)),
             script: ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array(address)),
             reward,
         };
@@ -231,7 +232,7 @@ mod tests {
 
         // The same processing does rotate the TRANSFER key on a payout address change.
         apply_update(DMNStateDiff {
-            payout_address: Some([0x5a; 20]),
+            payout_address: Some(stored_payout_address([0x5a; 20])),
             ..empty_state_diff()
         });
         assert_eq!(

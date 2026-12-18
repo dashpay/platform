@@ -375,6 +375,7 @@ pub fn sized_document(
         creator_id,
         moderated_at: None,
         moderated_by: None,
+        editor_id: None,
     };
     Ok((document.into(), fields))
 }

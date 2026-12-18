@@ -8,15 +8,13 @@ use dpp::identity::accessors::IdentitySettersV0;
 use dpp::identity::identity_public_key::accessors::v0::{
     IdentityPublicKeyGettersV0, IdentityPublicKeySettersV0,
 };
+use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
 use dpp::identity::Identity;
-use dpp::identity::IdentityPublicKey;
-use dpp::identity::KeyID;
-use dpp::identity::KeyType;
-use dpp::identity::Purpose;
-use dpp::identity::SecurityLevel;
+use dpp::identity::{IdentityPublicKey, KeyID, Purpose};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::Identifier;
 use dpp::ProtocolError;
+use std::future::ready;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dpp::identity::signer::Signer;
@@ -27,8 +25,12 @@ use crate::changeset::{KeyWithBreadcrumb, PersistenceError};
 use crate::error::{as_identity_revision_invalid, PlatformWalletError};
 use crate::wallet::identity::state::{check_keys_can_be_disabled, KeyDisableRefusal};
 
-use super::signing_key::AvailableSigningKey;
+use super::key_selection::WALLET_SIGNING_KEY_TYPES;
+use super::signing_key::{
+    master_signing_key, reports_key_unavailable, SigningAttempts, MASTER_SIGNING_LEVELS,
+};
 use super::*;
+use crate::wallet::identity::crypto::takes_a_derivation_breadcrumb;
 
 // Borrowed-signer adapter — see `dpns.rs` for the same pattern.
 pub(super) struct SignerRef<'a, S: ?Sized>(pub(super) &'a S);
@@ -61,10 +63,6 @@ where
         self.0.can_sign_with(key)
     }
 }
-
-// ---------------------------------------------------------------------------
-// Identity update (add/disable keys)
-// ---------------------------------------------------------------------------
 
 impl IdentityWallet {
     /// Whether this wallet lets an identity update that only disables
@@ -105,54 +103,6 @@ impl IdentityWallet {
     }
 
     /// Update an identity using an externally-supplied signer.
-    ///
-    /// Signing is routed through the supplied `&S: Signer<IdentityPublicKey>`.
-    /// Required for external-signable wallets.
-    ///
-    /// The identity is still looked up from the in-process
-    /// `IdentityManager` so we can pick the MASTER auth key the
-    /// identity-update state transition requires (DPP gates this on
-    /// MASTER specifically — HIGH/CRITICAL aren't accepted).
-    ///
-    /// An update [`check_keys_can_be_disabled`] refuses is refused before a
-    /// nonce is fetched or anything is signed: disabling the last valid
-    /// authentication key of a security level with
-    /// `PlatformWalletError::Sdk(dash_sdk::Error::Protocol(ProtocolError::LastAuthenticationKey(_)))`
-    /// (DIP-11), the last enabled TRANSFER key able to sign with
-    /// `PlatformWalletError::LastEnabledKey(_)`. Keys added in the same update
-    /// count as remaining.
-    ///
-    /// NOTE: callers that ADD keys via `add_public_keys` are
-    /// responsible for pre-persisting the new keys' private material
-    /// to whatever store the supplied signer reads from (iOS Keychain
-    /// in the typical case). The signer here only signs the update
-    /// transition itself; it does not derive the new keys.
-    ///
-    /// CACHE: the update starts with a `refresh_identity`, so it is built
-    /// from the chain's revision and key set even when the identity changed
-    /// on another device. Drive takes an update only at one above its
-    /// revision and charges for any other, and only a fetch brings a cache
-    /// behind the chain up to date. A failed refresh refuses the update
-    /// before anything is selected or signed, so nothing is charged, rather
-    /// than sign from a cache that may be behind. A node behind the chain
-    /// leaves the cache as it was, so an update built from such an answer
-    /// can still be refused; the next one fetches again.
-    ///
-    /// After a successful broadcast the in-process
-    /// `IdentityManager` takes the update locally (see
-    /// `apply_landed_update`): the cached revision moves to the
-    /// transition's and the added and disabled keys are applied. A cache
-    /// already refreshed to the transition or past it holds the update as
-    /// Platform has it and keeps it. A refresh that fetched the identity before the
-    /// update landed and finishes after this step does not take the cache
-    /// back: a fetched identity at a lower revision than the cache's keeps
-    /// the cache's revision, key set and every disable (see
-    /// `ManagedIdentity::take_fetched_identity`). When Drive refuses the
-    /// update for its revision and holds a lower one than the cache, the
-    /// cache takes Drive's (see `take_rejected_revision`), so the next
-    /// update carries the right one. When the call fails after the
-    /// broadcast (the proof wait timed out, say), the update may have
-    /// landed without this step: the next update's refresh picks it up.
     pub async fn update_identity_with_external_signer<S>(
         &self,
         identity_id: &Identifier,
@@ -169,14 +119,8 @@ impl IdentityWallet {
         use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
         use dpp::state_transition::proof_result::StateTransitionProofResult;
 
-        // Build from the chain, not a cache that may be behind it. Holds no
-        // wallet-manager lock across its fetch.
         self.refresh_identity(identity_id).await?;
 
-        // Snapshot the local identity + its `identity_index` (needed
-        // for the derivation breadcrumb on the post-broadcast apply
-        // pass below). Read lock only — the broadcast itself doesn't
-        // touch local state.
         let (mut identity, identity_index) = {
             let wm = self.wallet_manager.read().await;
             let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
@@ -189,16 +133,17 @@ impl IdentityWallet {
                 .identity(identity_id)
                 .map(|m| m.identity.clone())
                 .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
-            // `identity_index` may be `None` for out-of-wallet
-            // identities (third-party identities the user added by
-            // id). Tolerated here — we'll skip the breadcrumb on
-            // the local-apply pass and the persister callback still
-            // gets the new key, just without `(wallet_id,
-            // identity_index, key_index)` derivation metadata for
-            // the iOS Keychain re-derivation path.
             let index = manager.identity_index(identity_id);
             (identity, index)
         };
+
+        // The added keys are checked against the identity as the network holds it now,
+        // refreshed above: a plan made from an older view (another device added a key since,
+        // or an earlier update that landed without its confirmation already added this one)
+        // is refused before anything is signed, and nothing is sent. check_tx does not read
+        // the identity's keys, so Platform would find it only in a block, in validation or
+        // when the write fails, depending on the keys and the protocol version.
+        refuse_keys_the_identity_already_holds(&identity, &add_public_keys)?;
 
         // Refuse a disable this wallet does not allow before fetching a nonce
         // or signing anything.
@@ -209,26 +154,22 @@ impl IdentityWallet {
             self.sdk.version(),
         )?;
 
-        // Increment revision for the update transition.
         let transition_revision = update_revision(identity_id, identity.revision())?;
         identity.set_revision(transition_revision);
 
-        // Pick the MASTER signing key — DPP requires identity update
-        // transitions to be authorized by MASTER specifically.
-        let master_key_id = identity
-            .available_signing_key(
-                signer,
-                Purpose::AUTHENTICATION,
-                &[SecurityLevel::MASTER],
-                &[KeyType::ECDSA_SECP256K1],
-                true,
-            )?
-            .map(|key| key.id())
-            .ok_or_else(|| {
-                PlatformWalletError::InvalidIdentityData(
-                    "No signable master key found on identity".to_string(),
-                )
-            })?;
+        let signer = &SigningAttempts::new(signer);
+        let select_master_key = || -> Result<IdentityPublicKey, PlatformWalletError> {
+            master_signing_key(&identity, signer, &self.sdk.stopped_key_types())?
+                .cloned()
+                .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
+                    identity_id: *identity_id,
+                    purposes: vec![Purpose::AUTHENTICATION],
+                    security_levels: MASTER_SIGNING_LEVELS.to_vec(),
+                    key_types: WALLET_SIGNING_KEY_TYPES.to_vec(),
+                    transition: "an identity update".to_string(),
+                })
+        };
+        let first_master_key = select_master_key()?;
 
         // DIP-11 refusal before the nonce is reserved: a refused update is never
         // broadcast, so it must not advance the SDK's nonce cache.
@@ -241,35 +182,47 @@ impl IdentityWallet {
             .and_then(|s| s.user_fee_increase)
             .unwrap_or_default();
 
-        // `try_from_identity_with_signer` consumes the keys vec, so
-        // clone before handing it off — we need the originals to
-        // apply locally after the broadcast succeeds.
         let added_keys_for_local_apply = add_public_keys.clone();
         let disabled_ids_for_local_apply = disable_public_keys.clone();
 
-        let state_transition = IdentityUpdateTransition::try_from_identity_with_signer(
+        let (identity, add_public_keys, disable_public_keys, select_master_key) = (
             &identity,
-            &master_key_id,
-            add_public_keys,
-            disable_public_keys,
-            identity_nonce,
-            user_fee_increase,
-            &SignerRef(signer),
-            self.sdk.version(),
-            None,
-        )
-        .await
-        .map_err(|e| match e {
-            // The builder's DIP-11 refusal stays typed, as on the
-            // caller-supplied-identity entry point.
-            refusal @ ProtocolError::LastAuthenticationKey(_) => {
-                PlatformWalletError::Sdk(dash_sdk::Error::Protocol(refusal))
-            }
-            e => PlatformWalletError::InvalidIdentityData(format!(
-                "Failed to create identity update transition: {}",
-                e
-            )),
-        })?;
+            &add_public_keys,
+            &disable_public_keys,
+            &select_master_key,
+        );
+        let state_transition = signer
+            .sign_with_a_usable_key_after(
+                first_master_key,
+                || ready(select_master_key()),
+                |master_key| async move {
+                    IdentityUpdateTransition::try_from_identity_with_signer(
+                        identity,
+                        &master_key.id(),
+                        add_public_keys.clone(),
+                        disable_public_keys.clone(),
+                        identity_nonce,
+                        user_fee_increase,
+                        &SignerRef(signer),
+                        self.sdk.version(),
+                        None,
+                    )
+                    .await
+                    .map_err(|e| match e {
+                        // The builder's DIP-11 refusal stays typed, as on the
+                        // caller-supplied-identity entry point.
+                        refusal @ ProtocolError::LastAuthenticationKey(_) => {
+                            PlatformWalletError::Sdk(dash_sdk::Error::Protocol(refusal))
+                        }
+                        e if reports_key_unavailable(&e) => PlatformWalletError::Sdk(e.into()),
+                        e => PlatformWalletError::InvalidIdentityData(format!(
+                            "Failed to create identity update transition: {}",
+                            e
+                        )),
+                    })
+                },
+            )
+            .await?;
 
         if let Err(e) = state_transition
             .broadcast_and_wait::<StateTransitionProofResult>(&self.sdk, settings)
@@ -296,40 +249,6 @@ impl IdentityWallet {
         .await
     }
 
-    /// Post-broadcast local apply of an update Drive accepted at
-    /// `transition_revision`.
-    ///
-    /// Drive accepted the transition, so the on-chain identity
-    /// now carries the new keys / disabled flags. If we leave
-    /// the local `ManagedIdentity` cache untouched here:
-    ///   - The next state transition for this identity reuses
-    ///     the stale revision and Platform rejects it as a
-    ///     duplicate.
-    ///   - The Swift `PersistentPublicKey` rows never receive
-    ///     the new keys (rows arrive via the
-    ///     `IdentityKeysChangeSet` persister callback that
-    ///     `add_key` fires).
-    ///   - The Identity Keys list in the iOS app keeps showing
-    ///     only the pre-update key set.
-    ///
-    /// A cache behind `transition_revision` moves to it, and the update's
-    /// keys are layered in memory and stored with the scalar snapshot,
-    /// revision included, as one fallible write under the write lock, so
-    /// the landed revision is stored even when no key matched. An added
-    /// key carries the breadcrumb that lets the iOS Keychain re-derive the
-    /// matching private bytes from the wallet seed + DIP-9 path.
-    ///
-    /// A cache already refreshed to `transition_revision` or past it (a
-    /// fetch answered between the update's snapshot and this step) holds the
-    /// update as Platform has it, on-chain `disabled_at` included, and
-    /// whatever later updates did: the payload is not applied over it. The
-    /// fetch that put it there may not have been stored (a failed mobile
-    /// round leaves the fold in memory), so the update's keys are stored
-    /// here from the cache's own copies, with the scalar snapshot, as one
-    /// fallible write: an added key with the breadcrumb the update gives it
-    /// (a refresh stores its rows without one), a disabled key without one
-    /// (the persisters keep what the row holds). The snapshot is stored even
-    /// when no key matched.
     async fn apply_landed_update(
         &self,
         identity_id: &Identifier,
@@ -353,7 +272,9 @@ impl IdentityWallet {
             let mut keys: Vec<KeyWithBreadcrumb> = added_keys
                 .into_iter()
                 .map(|key| KeyWithBreadcrumb {
-                    breadcrumb: identity_index.map(|idx| (self.wallet_id, idx, key.id())),
+                    breadcrumb: identity_index
+                        .filter(|_| takes_a_derivation_breadcrumb(key.key_type()))
+                        .map(|idx| (self.wallet_id, idx, key.id())),
                     key: managed
                         .identity
                         .public_keys()
@@ -381,18 +302,13 @@ impl IdentityWallet {
         // subsequent update must not reuse the pre-broadcast value.
         managed.identity.set_revision(transition_revision);
 
-        // The added keys, then the disabled ones stamped with the local
-        // wall-clock time, a placeholder the next fetch at this revision or
-        // above reconciles to the on-chain block time. A disabled key keeps
-        // the breadcrumb of the managed identity's own wallet slot, so it
-        // keeps its private-key linkage. They are stored with the scalar
-        // snapshot as one write, so the landed revision is stored even when
-        // no key matched.
         let added_ids: Vec<u32> = added_keys.iter().map(|key| key.id()).collect();
         let mut keys: Vec<KeyWithBreadcrumb> = added_keys
             .into_iter()
             .map(|key| KeyWithBreadcrumb {
-                breadcrumb: identity_index.map(|idx| (self.wallet_id, idx, key.id())),
+                breadcrumb: identity_index
+                    .filter(|_| takes_a_derivation_breadcrumb(key.key_type()))
+                    .map(|idx| (self.wallet_id, idx, key.id())),
                 key,
             })
             .collect();
@@ -400,7 +316,6 @@ impl IdentityWallet {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
             .unwrap_or_default();
-        let slot = managed.wallet_id.zip(managed.identity_index);
         keys.extend(
             disabled_ids
                 .iter()
@@ -409,10 +324,8 @@ impl IdentityWallet {
                 .map(|mut key| {
                     key.set_disabled_at(disabled_at);
                     KeyWithBreadcrumb {
-                        breadcrumb: slot.map(|(wallet_id, identity_index)| {
-                            (wallet_id, identity_index, key.id())
-                        }),
                         key,
+                        breadcrumb: None,
                     }
                 }),
         );
@@ -421,32 +334,6 @@ impl IdentityWallet {
             .map_err(landed_but_not_stored)
     }
 
-    /// Take Drive's revision from an update it refused for its revision.
-    ///
-    /// Drive takes an identity update only at one above the identity's
-    /// revision and otherwise refuses it in the block with
-    /// `InvalidIdentityRevisionError`, which carries the revision it holds.
-    /// A cache ahead of that value cannot heal from a fetch, which comes back
-    /// older and keeps the cache's revision, so every update would be
-    /// refused again. A build before this one could leave a cache one past
-    /// the chain (a fetch answered between an update's snapshot and its
-    /// bump, which then counted twice). The cached revision moves down to
-    /// Drive's and is stored with the scalar snapshot, so the next update
-    /// built from the cache carries the right one; the key set is left as
-    /// it is.
-    ///
-    /// The cache is lowered only while it is still at the revision the
-    /// refused transition was built from (`transition_revision - 1`): a
-    /// fetch or another update that moved it since knows more than this
-    /// refusal. A cache at Drive's revision or below is left alone: raising
-    /// it would take no keys with it. The error comes from one node without
-    /// a proof, so a node that lies low gets later updates refused until a
-    /// fetch, which is taken at or above the lowered revision, brings the
-    /// cache back; it can never lock the cache ahead. A snapshot at a higher
-    /// revision still buffered in the store wins the merge over this one,
-    /// so a restart before it is written can bring the old revision back,
-    /// to be lowered again by the next refusal. A failed store is logged;
-    /// the caller gets the refusal either way.
     async fn take_rejected_revision(
         &self,
         identity_id: &Identifier,
@@ -483,27 +370,10 @@ impl IdentityWallet {
 
     /// Update an identity using an externally-provided identity and signer.
     ///
-    /// Unlike [`Self::update_identity_with_external_signer`], this method does
-    /// **not** look up the identity in the internal `IdentityManager`. The
-    /// caller supplies the `Identity`, master key ID, and a `Signer` directly.
-    ///
-    /// Keys in `add_public_keys` may be `IdentityPublicKey::V1` carrying a
-    /// `total_budget` and/or `expires_at` (protocol version 14). The
-    /// transition builder turns each key into the matching
-    /// `IdentityPublicKeyInCreation` version, so a V1 key is registered
-    /// with its limits inside the signed bytes and a V0 key is registered
-    /// exactly as before. The consensus rules on limits (AUTHENTICATION
-    /// purpose and a level below MASTER, non-zero budget, expiry in the
-    /// future) are not re-checked here: Platform validates them and the
-    /// caller receives the chain's error. See
-    /// `docs/protocol/authentication-key-limits.md`.
-    ///
-    /// An update [`check_keys_can_be_disabled`] refuses is refused before a
-    /// nonce is fetched or anything is signed, with the same errors as
-    /// [`Self::update_identity_with_external_signer`].
-    ///
-    /// Returns the [`StateTransitionProofResult`] from the broadcast so callers
-    /// can inspect proof-verified outcomes (e.g. updated keys, balance).
+    /// Builds and sends the update from `identity` as the caller gives it: it neither refreshes
+    /// the identity nor refuses a key the identity already holds, so such an update is refused
+    /// only by Platform, in a block. [`Self::update_identity_with_external_signer`] (the one the
+    /// FFI and the hosts use) does both before anything is signed.
     pub async fn update_identity_with_signer<S: Signer<IdentityPublicKey>>(
         &self,
         identity: &Identity,
@@ -535,7 +405,6 @@ impl IdentityWallet {
             .and_then(|s| s.user_fee_increase)
             .unwrap_or_default();
 
-        // Build the update transition.
         let state_transition = IdentityUpdateTransition::try_from_identity_with_signer(
             identity,
             master_key_id,
@@ -550,13 +419,48 @@ impl IdentityWallet {
         .await
         .map_err(|e| PlatformWalletError::Sdk(dash_sdk::Error::Protocol(e)))?;
 
-        // Broadcast and wait for confirmation.
         let result = state_transition
             .broadcast_and_wait(&self.sdk, settings)
             .await?;
 
         Ok(result)
     }
+}
+
+/// Refuses an update that adds a key `identity` cannot take: a key id it already holds, or a
+/// key it already holds under another id: the same type and data, or the same hash in
+/// another representation (Drive indexes an identity's keys by that hash, so an
+/// `ECDSA_HASH160` key carrying the hash of a held `ECDSA_SECP256K1` key is the same key), as
+/// [`PlatformWalletError::IdentityUpdateKeysAlreadyHeld`], made before anything was sent.
+fn refuse_keys_the_identity_already_holds(
+    identity: &Identity,
+    add_public_keys: &[IdentityPublicKey],
+) -> Result<(), PlatformWalletError> {
+    let held = identity.public_keys();
+    let held_hashes: Vec<[u8; 20]> = held
+        .values()
+        .filter_map(|key| key.public_key_hash().ok())
+        .collect();
+    let key_ids: Vec<KeyID> = add_public_keys
+        .iter()
+        .filter(|added| {
+            held.contains_key(&added.id())
+                || held
+                    .values()
+                    .any(|key| key.key_type() == added.key_type() && key.data() == added.data())
+                || added
+                    .public_key_hash()
+                    .is_ok_and(|hash| held_hashes.contains(&hash))
+        })
+        .map(|added| added.id())
+        .collect();
+    if key_ids.is_empty() {
+        return Ok(());
+    }
+    Err(PlatformWalletError::IdentityUpdateKeysAlreadyHeld {
+        identity_id: identity.id(),
+        key_ids,
+    })
 }
 
 /// The revision an update of an identity cached at `cached` carries: one
@@ -569,9 +473,8 @@ fn update_revision(identity_id: &Identifier, cached: u64) -> Result<u64, Platfor
     })
 }
 
-/// The error for a landed update the wallet could not store. The update is
-/// on Platform and in the cache either way, so the caller must not resubmit
-/// it.
+/// The error for a landed update the wallet could not store. The update is on Platform and in the
+/// cache either way, so the caller must not resubmit it.
 fn landed_but_not_stored(e: PersistenceError) -> PlatformWalletError {
     PlatformWalletError::Persistence(format!(
         "identity update landed on Platform and is in the wallet's cache, but the wallet could not \
@@ -600,431 +503,7 @@ mod update_revision_tests {
 }
 
 #[cfg(test)]
-mod update_identity_tests {
-    use super::super::signing_key::tests::{wallet_with_signing_keys_on, CapturingStore};
-    use super::*;
-    use crate::changeset::PlatformWalletPersistence;
-    use crate::wallet::persister::NoPlatformPersistence;
-    use crate::PlatformWallet;
-    use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
-    use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-    use std::sync::atomic::Ordering;
-    use std::sync::Arc;
-
-    async fn cached_identity(wallet: &IdentityWallet, identity_id: &Identifier) -> Identity {
-        let wm = wallet.wallet_manager.read().await;
-        wm.get_wallet_info(&wallet.wallet_id)
-            .unwrap()
-            .identity_manager
-            .identity(identity_id)
-            .unwrap()
-            .identity
-            .clone()
-    }
-
-    /// A wallet whose cached identity is at `revision` and also holds a
-    /// signable MASTER key (id 0).
-    async fn wallet_at_revision(revision: u64) -> Arc<PlatformWallet> {
-        wallet_at_revision_on(revision, Arc::new(NoPlatformPersistence)).await
-    }
-
-    /// [`wallet_at_revision`] over a given store.
-    async fn wallet_at_revision_on<P: PlatformWalletPersistence + 'static>(
-        revision: u64,
-        persistence: Arc<P>,
-    ) -> Arc<PlatformWallet> {
-        let wallet = wallet_with_signing_keys_on(
-            dash_sdk::SdkBuilder::new_mock().build().unwrap(),
-            persistence,
-        )
-        .await;
-        {
-            let identity_wallet = wallet.identity();
-            let mut wm = identity_wallet.wallet_manager.write().await;
-            let managed = wm
-                .get_wallet_info_mut(&identity_wallet.wallet_id)
-                .unwrap()
-                .identity_manager
-                .managed_identity_mut(&Identifier::default())
-                .unwrap();
-            managed.identity.add_public_key(
-                IdentityPublicKeyV0 {
-                    id: 0,
-                    purpose: Purpose::AUTHENTICATION,
-                    security_level: SecurityLevel::MASTER,
-                    key_type: KeyType::ECDSA_SECP256K1,
-                    data: vec![0; KeyType::ECDSA_SECP256K1.default_size()].into(),
-                    ..Default::default()
-                }
-                .into(),
-            );
-            managed.identity.set_revision(revision);
-        }
-        wallet
-    }
-
-    /// The key the landed-update tests add.
-    fn key_3() -> IdentityPublicKey {
-        IdentityPublicKeyV0 {
-            id: 3,
-            purpose: Purpose::AUTHENTICATION,
-            security_level: SecurityLevel::HIGH,
-            key_type: KeyType::ECDSA_SECP256K1,
-            data: vec![3; KeyType::ECDSA_SECP256K1.default_size()].into(),
-            ..Default::default()
-        }
-        .into()
-    }
-
-    #[tokio::test]
-    async fn should_take_a_landed_update_only_into_a_cache_behind_it() {
-        let identity_id = Identifier::default();
-        let added = key_3();
-        // A transition at 5 landed and the cache is still at 4: it takes
-        // the revision and the payload.
-        let wallet = wallet_at_revision(4).await;
-        let wallet = wallet.identity();
-        wallet
-            .apply_landed_update(&identity_id, Some(0), 5, vec![added.clone()], vec![])
-            .await
-            .unwrap();
-        let identity = cached_identity(wallet, &identity_id).await;
-        assert_eq!(identity.revision(), 5);
-        assert_eq!(identity.public_keys().get(&3), Some(&added));
-
-        let wallet = wallet_at_revision(4).await;
-        let wallet = wallet.identity();
-        wallet
-            .apply_landed_update(&identity_id, Some(0), 5, vec![], vec![1])
-            .await
-            .unwrap();
-        let identity = cached_identity(wallet, &identity_id).await;
-        assert_eq!(identity.revision(), 5);
-        assert!(identity.public_keys()[&1].disabled_at().is_some());
-
-        // A cache refreshed to 5 or past it already holds the update and
-        // what came after, and is left as it is: one past the chain would
-        // get the next update refused.
-        for cached in [5, 6] {
-            let wallet = wallet_at_revision(cached).await;
-            let wallet = wallet.identity();
-            {
-                let mut wm = wallet.wallet_manager.write().await;
-                wm.get_wallet_info_mut(&wallet.wallet_id)
-                    .unwrap()
-                    .identity_manager
-                    .managed_identity_mut(&identity_id)
-                    .unwrap()
-                    .identity
-                    .add_public_key(added.clone());
-            }
-            let before = cached_identity(wallet, &identity_id).await;
-            wallet
-                .apply_landed_update(&identity_id, Some(0), 5, vec![added.clone()], vec![1])
-                .await
-                .unwrap();
-            assert_eq!(
-                cached_identity(wallet, &identity_id).await,
-                before,
-                "cached at {cached}"
-            );
-        }
-    }
-
-    /// An update at 5 added key 3, a later one at 6 disabled it, and the
-    /// cache was refreshed to 6 before the confirmation of 5 came back: key
-    /// 3 stays disabled, and is stored that way with the breadcrumb the
-    /// update gives it (a refresh stores its rows without one). A cache at
-    /// the transition that lacks the added key takes the update's copy.
-    #[tokio::test]
-    async fn should_store_an_added_key_with_its_breadcrumb_when_the_cache_is_ahead() {
-        let identity_id = Identifier::default();
-        let store = Arc::new(CapturingStore::default());
-        let wallet = wallet_at_revision_on(6, store.clone()).await;
-        let wallet = wallet.identity();
-        let mut disabled = key_3();
-        disabled.set_disabled_at(1);
-        {
-            let mut wm = wallet.wallet_manager.write().await;
-            wm.get_wallet_info_mut(&wallet.wallet_id)
-                .unwrap()
-                .identity_manager
-                .managed_identity_mut(&identity_id)
-                .unwrap()
-                .identity
-                .add_public_key(disabled.clone());
-        }
-        wallet
-            .apply_landed_update(&identity_id, Some(0), 5, vec![key_3()], vec![])
-            .await
-            .unwrap();
-        let identity = cached_identity(wallet, &identity_id).await;
-        assert_eq!(identity.revision(), 6);
-        assert_eq!(identity.public_keys()[&3], disabled);
-        let stored = store.stored_key(identity_id, 3).expect("key 3 stored");
-        assert_eq!(stored.public_key, disabled);
-        assert_eq!(stored.wallet_id, Some(wallet.wallet_id));
-        assert_eq!(
-            stored
-                .derivation_indices
-                .map(|indices| (indices.identity_index, indices.key_index)),
-            Some((0, 3))
-        );
-
-        let store = Arc::new(CapturingStore::default());
-        let wallet = wallet_at_revision_on(5, store.clone()).await;
-        let wallet = wallet.identity();
-        wallet
-            .apply_landed_update(&identity_id, Some(0), 5, vec![key_3()], vec![])
-            .await
-            .unwrap();
-        let identity = cached_identity(wallet, &identity_id).await;
-        assert_eq!(identity.revision(), 5);
-        assert_eq!(identity.public_keys().get(&3), Some(&key_3()));
-        let stored = store.stored_key(identity_id, 3).expect("key 3 stored");
-        assert!(stored.derivation_indices.is_some());
-    }
-
-    /// A disable-only update at 5 whose confirmation finds the cache already
-    /// at 5 with the disable (a concurrent fetch's fold whose store failed):
-    /// the disabled key and the scalar snapshot are stored now, so a restart
-    /// does not bring the key back active. With no key matched, the snapshot
-    /// is still stored.
-    #[tokio::test]
-    async fn should_store_a_disable_the_cache_already_holds_when_the_confirmation_comes_back() {
-        let identity_id = Identifier::default();
-        let store = Arc::new(CapturingStore::default());
-        let wallet = wallet_at_revision_on(5, store.clone()).await;
-        let wallet = wallet.identity();
-        {
-            let mut wm = wallet.wallet_manager.write().await;
-            let managed = wm
-                .get_wallet_info_mut(&wallet.wallet_id)
-                .unwrap()
-                .identity_manager
-                .managed_identity_mut(&identity_id)
-                .unwrap();
-            let mut key = managed.identity.public_keys()[&1].clone();
-            key.set_disabled_at(7);
-            managed.identity.add_public_key(key);
-        }
-        store.take();
-        wallet
-            .apply_landed_update(&identity_id, Some(0), 5, vec![], vec![1])
-            .await
-            .unwrap();
-        let stored = store.stored_key(identity_id, 1).expect("key 1 stored");
-        assert_eq!(stored.public_key.disabled_at(), Some(7), "the cache's copy");
-        assert_eq!(stored.derivation_indices, None);
-        let changesets = store.take();
-        assert_eq!(changesets.len(), 1);
-        assert!(
-            changesets[0].identities.is_some(),
-            "with the scalar snapshot"
-        );
-
-        wallet
-            .apply_landed_update(&identity_id, Some(0), 5, vec![], vec![9])
-            .await
-            .unwrap();
-        let changesets = store.take();
-        assert_eq!(changesets.len(), 1, "the snapshot alone");
-        assert!(changesets[0].identities.is_some());
-    }
-
-    /// A cache at 4 behind an update that landed at 5 stores the landed
-    /// revision with the update's keys as one write: an added key with a
-    /// disable, and a disable of a key the cache lacks, which stores the
-    /// snapshot alone. A failed store is returned.
-    #[tokio::test]
-    async fn should_store_a_landed_revision_with_its_keys_in_one_write() {
-        let identity_id = Identifier::default();
-        let stored_revision = |changesets: &[crate::changeset::PlatformWalletChangeSet]| {
-            changesets[0]
-                .identities
-                .as_ref()
-                .and_then(|identities| identities.identities.get(&identity_id))
-                .map(|entry| entry.revision)
-        };
-        for (added, disabled) in [(vec![key_3()], vec![1]), (vec![], vec![9])] {
-            let store = Arc::new(CapturingStore::default());
-            let wallet = wallet_at_revision_on(4, store.clone()).await;
-            let wallet = wallet.identity();
-            store.take();
-            wallet
-                .apply_landed_update(&identity_id, Some(0), 5, added.clone(), disabled.clone())
-                .await
-                .unwrap();
-            let changesets = store.take();
-            assert_eq!(
-                changesets.len(),
-                1,
-                "added {added:?}, disabled {disabled:?}"
-            );
-            assert_eq!(stored_revision(&changesets), Some(5));
-            let rows = changesets[0]
-                .identity_keys
-                .as_ref()
-                .map_or(0, |keys| keys.upserts.len());
-            assert_eq!(rows, if added.is_empty() { 0 } else { 2 });
-            assert_eq!(cached_identity(wallet, &identity_id).await.revision(), 5);
-        }
-
-        let store = Arc::new(FailingStore::default());
-        let wallet = wallet_at_revision_on(4, store.clone()).await;
-        store.0.store(true, Ordering::SeqCst);
-        let error = wallet
-            .identity()
-            .apply_landed_update(&identity_id, Some(0), 5, vec![], vec![1])
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(&error, PlatformWalletError::Persistence(text) if text.contains("do not resubmit")),
-            "{error:?}"
-        );
-    }
-
-    /// Refuses every store once set.
-    #[derive(Default)]
-    struct FailingStore(std::sync::atomic::AtomicBool);
-
-    impl PlatformWalletPersistence for FailingStore {
-        fn store(
-            &self,
-            _: crate::wallet::platform_wallet::WalletId,
-            _: crate::changeset::PlatformWalletChangeSet,
-        ) -> Result<(), crate::changeset::PersistenceError> {
-            if self.0.load(Ordering::SeqCst) {
-                return Err(crate::changeset::PersistenceError::backend("store refused"));
-            }
-            Ok(())
-        }
-        fn flush(
-            &self,
-            _: crate::wallet::platform_wallet::WalletId,
-        ) -> Result<(), crate::changeset::PersistenceError> {
-            Ok(())
-        }
-        fn load(
-            &self,
-        ) -> Result<crate::changeset::ClientStartState, crate::changeset::PersistenceError>
-        {
-            Ok(Default::default())
-        }
-    }
-
-    /// Drive's refusal of an update for an identity it holds at `current`,
-    /// in the shape `shape` picks: the wait-stream envelope Drive answers
-    /// with, or a bare consensus error, matched as well.
-    fn revision_refusal(identity_id: Identifier, current: u64, shape: usize) -> dash_sdk::Error {
-        use dpp::consensus::state::identity::invalid_identity_revision_error::InvalidIdentityRevisionError;
-        use dpp::consensus::ConsensusError;
-
-        let cause: ConsensusError = InvalidIdentityRevisionError::new(identity_id, current).into();
-        match shape {
-            0 => dash_sdk::Error::StateTransitionBroadcastError(
-                dash_sdk::error::StateTransitionBroadcastError {
-                    code: 40203,
-                    message: cause.to_string(),
-                    cause: Some(cause),
-                },
-            ),
-            _ => dash_sdk::Error::Protocol(ProtocolError::ConsensusError(Box::new(cause))),
-        }
-    }
-
-    /// A cache one past the chain (6 over Drive's 5, which a build before
-    /// this one could leave) is refused on every update, and no fetch heals
-    /// it: each comes back older. Drive's refusal carries 5, the cache takes
-    /// it and stores it with the scalar snapshot, keys untouched, so the
-    /// next update is built at 6.
-    #[tokio::test]
-    async fn should_take_drives_revision_from_an_update_refused_for_its_revision() {
-        let identity_id = Identifier::default();
-        for shape in [0, 1] {
-            let store = Arc::new(CapturingStore::default());
-            let wallet = wallet_at_revision_on(6, store.clone()).await;
-            let wallet = wallet.identity();
-            let before = cached_identity(wallet, &identity_id).await;
-            assert_eq!(update_revision(&identity_id, before.revision()).unwrap(), 7);
-            store.take();
-
-            wallet
-                .take_rejected_revision(&identity_id, 7, &revision_refusal(identity_id, 5, shape))
-                .await;
-            let identity = cached_identity(wallet, &identity_id).await;
-            assert_eq!(identity.revision(), 5, "shape {shape}");
-            assert_eq!(identity.public_keys(), before.public_keys());
-            let changesets = store.take();
-            assert_eq!(changesets.len(), 1);
-            let stored = changesets[0]
-                .identities
-                .as_ref()
-                .and_then(|cs| cs.identities.get(&identity_id))
-                .expect("the scalar snapshot");
-            assert_eq!(stored.revision, 5);
-            assert_eq!(
-                update_revision(&identity_id, identity.revision()).unwrap(),
-                6
-            );
-        }
-    }
-
-    /// The cache is left alone when the refusal does not show it ahead of
-    /// Drive: Drive at the cache's revision or above it (raising the cache
-    /// would take no keys, and a lying node could lock it ahead), a cache
-    /// that moved after the refused transition was built (a later update
-    /// landed, or a fetch took a newer identity), a refusal for another
-    /// identity, or another error.
-    #[tokio::test]
-    async fn should_keep_the_cached_revision_unless_drive_holds_a_lower_one() {
-        let identity_id = Identifier::default();
-        let other = Identifier::from([7; 32]);
-        for (cached, transition, error) in
-            [
-                (5, 6, revision_refusal(identity_id, 5, 0)),
-                (5, 6, revision_refusal(identity_id, 9, 1)),
-                (7, 6, revision_refusal(identity_id, 5, 0)),
-                (6, 6, revision_refusal(identity_id, 3, 1)),
-                (5, 6, revision_refusal(other, 2, 0)),
-                (5, 6, dash_sdk::Error::Generic("timeout".to_string())),
-                (
-                    6,
-                    7,
-                    dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(revision_refusal(
-                        identity_id,
-                        5,
-                        0,
-                    ))),
-                ),
-                (
-                    6,
-                    7,
-                    dash_sdk::Error::NoAvailableAddressesToRetry(Box::new(
-                        dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(
-                            revision_refusal(identity_id, 5, 1),
-                        )),
-                    )),
-                ),
-            ]
-        {
-            let store = Arc::new(CapturingStore::default());
-            let wallet = wallet_at_revision_on(cached, store.clone()).await;
-            let wallet = wallet.identity();
-            let before = cached_identity(wallet, &identity_id).await;
-            store.take();
-            wallet
-                .take_rejected_revision(&identity_id, transition, &error)
-                .await;
-            assert_eq!(
-                cached_identity(wallet, &identity_id).await,
-                before,
-                "cached at {cached}: {error:?}"
-            );
-            assert!(store.take().is_empty(), "cached at {cached}: {error:?}");
-        }
-    }
-}
+mod update_identity_tests;
 
 #[cfg(test)]
 #[path = "lagging_fetch_tests.rs"]
@@ -1043,6 +522,7 @@ mod tests {
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use dpp::identity::key_disable_rule::LastAuthenticationKeyError;
     use dpp::identity::v0::IdentityV0;
+    use dpp::identity::{KeyType, SecurityLevel};
     use std::collections::BTreeMap;
     use std::sync::Arc;
 

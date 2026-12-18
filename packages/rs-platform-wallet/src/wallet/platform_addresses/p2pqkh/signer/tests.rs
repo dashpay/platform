@@ -1,0 +1,224 @@
+use super::*;
+use crate::wallet::platform_addresses::p2pqkh::derivation::{
+    P2pqkhAddressBranch, DEFAULT_P2PQKH_KEY_TYPE,
+};
+use dpp::{
+    address_funds::AddressFundsFeeStrategyStep,
+    serialization::Signable,
+    state_transition::{
+        address_funds_transfer_transition::{
+            methods::AddressFundsTransferTransitionMethodsV0, AddressFundsTransferTransition,
+        },
+        StateTransition, StateTransitionWitnessSigned,
+    },
+    version::PlatformVersion,
+};
+use key_wallet::Mnemonic;
+
+const MNEMONIC: &str =
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+fn seed() -> Zeroizing<[u8; 64]> {
+    Mnemonic::from_phrase(MNEMONIC).unwrap().to_seed("")
+}
+
+fn book() -> P2pqkhAddressBook {
+    let branch = P2pqkhAddressBranch::new(0, DEFAULT_P2PQKH_KEY_TYPE);
+    let mut book = P2pqkhAddressBook::default();
+    for (slot, hash) in book
+        .derive_missing(&seed(), Network::Testnet, &[branch])
+        .unwrap()
+        .into_iter()
+        .take(2)
+    {
+        book.insert_derived(slot, hash).unwrap();
+    }
+    book
+}
+
+fn addresses(book: &P2pqkhAddressBook) -> Vec<PlatformAddress> {
+    book.records().map(|record| record.address()).collect()
+}
+
+#[tokio::test]
+async fn should_sign_a_witness_platform_verifies_for_the_address() {
+    let book = book();
+    let signer = P2pqkhSeedSigner::new(&seed(), Network::Testnet, &book);
+    let platform_version = PlatformVersion::latest();
+    let data = b"signable bytes";
+
+    for address in addresses(&book) {
+        assert!(signer.can_sign_with(&address));
+        let witness = signer.sign_create_witness(&address, data).await.unwrap();
+        assert_eq!(
+            witness.p2pqkh_form(),
+            Some(P2pqkhWitnessForm::CarriesPublicKey)
+        );
+        assert_eq!(witness.public_key_to_store(), None);
+        address
+            .verify_bytes_against_witness(&witness, None, data, platform_version)
+            .unwrap();
+        assert!(address
+            .verify_bytes_against_witness(&witness, None, b"other bytes", platform_version)
+            .is_err());
+
+        let signature = signer.sign(&address, data).await.unwrap();
+        let AddressWitness::P2pqkh {
+            signature: witness_signature,
+            ..
+        } = witness
+        else {
+            panic!("a P2PQKH witness");
+        };
+        assert_eq!(signature, witness_signature);
+    }
+}
+
+#[tokio::test]
+async fn should_sign_a_transfer_that_spends_from_an_address_of_the_wallet() {
+    let book = book();
+    let signer = P2pqkhSeedSigner::new(&seed(), Network::Testnet, &book);
+    let platform_version = PlatformVersion::latest();
+    let [from, to] = addresses(&book)[..] else {
+        panic!("two addresses");
+    };
+
+    let transition = AddressFundsTransferTransition::try_from_inputs_with_signer(
+        BTreeMap::from([(from, (1, 1_000_000_000))]),
+        BTreeMap::from([(to, 1_000_000_000)]),
+        vec![AddressFundsFeeStrategyStep::ReduceOutput(0)],
+        &signer,
+        0,
+        platform_version,
+    )
+    .await
+    .unwrap();
+
+    let signable_bytes = transition.signable_bytes().unwrap();
+    let StateTransition::AddressFundsTransfer(transfer) = &transition else {
+        panic!("an address funds transfer");
+    };
+    let [witness] = &transfer.witnesses()[..] else {
+        panic!("one witness for one input");
+    };
+    assert!(witness.is_p2pqkh());
+    from.verify_bytes_against_witness(witness, None, &signable_bytes, platform_version)
+        .unwrap();
+    assert!(to
+        .verify_bytes_against_witness(witness, None, &signable_bytes, platform_version)
+        .is_err());
+}
+
+#[tokio::test]
+async fn should_not_sign_for_an_address_it_holds_no_key_for() {
+    let signer = P2pqkhSeedSigner::new(&seed(), Network::Testnet, &book());
+    for address in [
+        PlatformAddress::P2pqkh([9; 32]),
+        PlatformAddress::P2pkh([9; 20]),
+        PlatformAddress::P2pqsh([9; 32]),
+    ] {
+        assert!(!signer.can_sign_with(&address));
+        std::assert_matches!(
+            signer.sign_create_witness(&address, b"data").await,
+            Err(ProtocolError::AddressWitnessError(_))
+        );
+        assert!(signer.sign(&address, b"data").await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn should_refuse_to_sign_with_a_key_that_is_not_the_addresss() {
+    let book = book();
+    let mut other = *seed();
+    other[0] ^= 1;
+    let signer = P2pqkhSeedSigner::new(&other, Network::Testnet, &book);
+    let address = addresses(&book)[0];
+    assert!(signer.can_sign_with(&address));
+    std::assert_matches!(
+        signer.sign_create_witness(&address, b"data").await,
+        Err(ProtocolError::AddressWitnessError(_))
+    );
+    let signer = P2pqkhSeedSigner::new(&seed(), Network::Mainnet, &book);
+    assert!(signer.sign_create_witness(&address, b"data").await.is_err());
+}
+
+#[test]
+fn should_not_print_the_seed() {
+    let signer = P2pqkhSeedSigner::new(&[0xAB; 64], Network::Testnet, &book());
+    let printed = format!("{signer:?}");
+    assert!(printed.contains("addresses: 2"));
+    assert!(!printed.to_lowercase().contains("ab, ab"));
+    assert!(!printed.contains("171"));
+
+    let other = OtherSigner;
+    let combined = format!(
+        "{:?}",
+        WithP2pqkhSigner {
+            p2pqkh: &signer,
+            other: &other,
+        }
+    );
+    assert!(combined.contains("addresses: 2"));
+    assert!(!combined.contains("OtherSigner"));
+    assert!(!combined.contains("171"));
+}
+
+/// A signer of another kind of address, which records what it was asked.
+#[derive(Debug, Default)]
+struct OtherSigner;
+
+#[async_trait]
+impl Signer<PlatformAddress> for OtherSigner {
+    async fn sign(
+        &self,
+        _key: &PlatformAddress,
+        _data: &[u8],
+    ) -> Result<BinaryData, ProtocolError> {
+        Ok(BinaryData::new(vec![1]))
+    }
+
+    async fn sign_create_witness(
+        &self,
+        _key: &PlatformAddress,
+        _data: &[u8],
+    ) -> Result<AddressWitness, ProtocolError> {
+        Ok(AddressWitness::P2pkh {
+            signature: BinaryData::new(vec![1]),
+        })
+    }
+
+    fn can_sign_with(&self, key: &PlatformAddress) -> bool {
+        key.is_p2pkh()
+    }
+}
+
+#[tokio::test]
+async fn should_hand_every_other_address_to_the_other_signer() {
+    let book = book();
+    let p2pqkh = P2pqkhSeedSigner::new(&seed(), Network::Testnet, &book);
+    let other = OtherSigner;
+    let signer = WithP2pqkhSigner {
+        p2pqkh: &p2pqkh,
+        other: &other,
+    };
+    let owned = addresses(&book)[0];
+    let p2pkh = PlatformAddress::P2pkh([4; 20]);
+
+    assert!(signer.can_sign_with(&owned));
+    assert!(signer.can_sign_with(&p2pkh));
+    assert!(!signer.can_sign_with(&PlatformAddress::P2sh([4; 20])));
+    assert!(signer
+        .sign_create_witness(&owned, b"data")
+        .await
+        .unwrap()
+        .is_p2pqkh());
+    assert!(signer
+        .sign_create_witness(&p2pkh, b"data")
+        .await
+        .unwrap()
+        .is_p2pkh());
+    assert_eq!(
+        signer.sign(&p2pkh, b"data").await.unwrap(),
+        BinaryData::new(vec![1])
+    );
+}

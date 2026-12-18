@@ -382,7 +382,7 @@ struct KeyDetailView: View {
             }
         }
         do {
-            let signer = KeychainSigner(modelContainer: modelContext.container)
+            let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
             _ = try await wallet.previewIdentityKeyLimitsUpdate(
                 identityId: identity.identityId,
                 keyId: publicKey.id,
@@ -577,7 +577,7 @@ struct KeyDetailView: View {
         disableError = nil
 
         do {
-            let signer = KeychainSigner(modelContainer: modelContext.container)
+            let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
             try await wallet.updateIdentity(
                 identityId: identity.identityId,
                 addPublicKeys: [],

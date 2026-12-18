@@ -3,7 +3,6 @@ use crate::platform::transition::broadcast::BroadcastStateTransition;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::{Error, Sdk};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
-use dpp::data_contract::document_type::accessors::DocumentTypeV2Getters;
 use dpp::data_contract::document_type::action_fees::agreement::DocumentActionFeeAgreement;
 use dpp::data_contract::DataContract;
 use dpp::document::{Document, DocumentV0Getters};
@@ -214,30 +213,31 @@ impl DocumentCreateTransitionBuilder {
         )
         .await?;
 
-        let identity_contract_nonce = sdk
-            .get_identity_contract_nonce(
-                self.document.owner_id(),
-                self.data_contract.id(),
-                true,
-                self.settings,
-            )
-            .await?;
+        let (owner_id, contract_id) = (self.document.owner_id(), self.data_contract.id());
+        sdk.sign_with_identity_contract_nonce(
+            owner_id,
+            contract_id,
+            self.settings,
+            |identity_contract_nonce| async move {
+                let state_transition =
+                    BatchTransition::new_document_creation_transition_from_document(
+                        self.document.clone(),
+                        document_type,
+                        self.document_state_transition_entropy,
+                        identity_public_key,
+                        identity_contract_nonce,
+                        self.user_fee_increase.unwrap_or_default(),
+                        self.token_payment_info.clone(),
+                        signer,
+                        platform_version,
+                        state_transition_creation_options,
+                    )
+                    .await?;
 
-        let state_transition = BatchTransition::new_document_creation_transition_from_document(
-            self.document.clone(),
-            document_type,
-            self.document_state_transition_entropy,
-            identity_public_key,
-            identity_contract_nonce,
-            self.user_fee_increase.unwrap_or_default(),
-            self.token_payment_info.clone(),
-            signer,
-            platform_version,
-            state_transition_creation_options,
+                Ok(state_transition)
+            },
         )
-        .await?;
-
-        Ok(state_transition)
+        .await
     }
 }
 
@@ -253,9 +253,9 @@ impl Sdk {
     ///
     /// This method broadcasts a document creation transition to add a new document
     /// to the specified data contract. The result contains the created document.
-    /// For an indexOnly document type the proof shows the document's entry at the
-    /// proof's block, not that this create wrote it: no stronger proof exists for
-    /// such a document.
+    /// For an indexOnly document type, or a create whose token cost is paid from a
+    /// shielded pool, the proof shows the document at the proof's block, not that
+    /// this create wrote it: no stronger proof exists for such a write.
     ///
     /// # Arguments
     ///
@@ -283,12 +283,6 @@ impl Sdk {
         let platform_version = self.version();
 
         let put_settings = create_document_transition_builder.settings;
-        let index_only = create_document_transition_builder
-            .data_contract
-            .document_type_for_name(&create_document_transition_builder.document_type_name)
-            .map_err(|e| Error::Protocol(e.into()))?
-            .index_only();
-
         let state_transition = create_document_transition_builder
             .sign(self, signing_key, signer, platform_version)
             .await?;
@@ -298,22 +292,12 @@ impl Sdk {
         trace!(hex = %hex::encode(state_transition.serialize_to_bytes()?), "document_create: transition bytes");
         trace!(transition = ?state_transition, "document_create: transition details");
 
-        // An indexOnly document keeps no row: its proof shows the entry the create leaves,
-        // which an earlier create with the same values would show too, so it cannot prove that
-        // this create executed. That is the strongest proof such a document has, so it is
-        // accepted rather than failing a create that landed.
-        let proof_result = if index_only {
-            state_transition
-                .broadcast_and_wait_for_affected_state::<StateTransitionProofResult>(
-                    self,
-                    put_settings,
-                )
-                .await?
-        } else {
-            state_transition
-                .broadcast_and_wait::<StateTransitionProofResult>(self, put_settings)
-                .await?
-        };
+        // The verifier tags the outcome with the guarantee the proof gives this write
+        // (`TransitionSubmission::wait_for_document` explains the rule), and it is accepted
+        // as tagged
+        let proof_result = state_transition
+            .broadcast_and_wait_for_affected_state::<StateTransitionProofResult>(self, put_settings)
+            .await?;
 
         match proof_result {
             StateTransitionProofResult::VerifiedDocuments(documents) => {

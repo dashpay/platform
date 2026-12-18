@@ -1,3 +1,4 @@
+use crate::address_funds::validate_credited_address_types;
 use crate::consensus::basic::state_transition::ShieldedInvalidValueBalanceError;
 use crate::consensus::basic::BasicError;
 use crate::state_transition::state_transitions::shielded::common_validation::{
@@ -66,7 +67,11 @@ impl StateTransitionStructureValidation for UnshieldTransitionV0 {
             return result;
         }
 
-        SimpleConsensusValidationResult::new()
+        // The output address may not be a P2PKH or a P2SH address from protocol version 16, types
+        // that may no longer receive credits. Added in place: `deprecated_output_address_types` is
+        // `None` in the tables of every earlier protocol version, where this refuses nothing and
+        // the result is what it was.
+        validate_credited_address_types([&self.output_address], platform_version)
     }
 }
 
@@ -90,7 +95,7 @@ mod tests {
 
     fn valid_unshield_transition() -> UnshieldTransitionV0 {
         UnshieldTransitionV0 {
-            output_address: PlatformAddress::P2pkh([1u8; 20]),
+            output_address: PlatformAddress::P2pqkh([1u8; 32]),
             actions: vec![dummy_action()],
             unshielding_amount: 1_000_000u64,
             anchor: [7u8; 32],
@@ -231,5 +236,52 @@ mod tests {
                 BasicError::ShieldedZeroAnchorError(_)
             )]
         );
+    }
+
+    #[test]
+    fn should_refuse_a_p2pkh_or_p2sh_output_address() {
+        let platform_version = PlatformVersion::latest();
+        for output_address in [
+            PlatformAddress::P2pkh([1u8; 20]),
+            PlatformAddress::P2sh([1u8; 20]),
+        ] {
+            let mut transition = valid_unshield_transition();
+            transition.output_address = output_address;
+            let result = transition.validate_structure(platform_version);
+            assert_matches!(
+                result.errors.as_slice(),
+                [ConsensusError::BasicError(
+                    BasicError::DeprecatedPlatformAddressTypeError(error)
+                )] if error.address() == &output_address
+            );
+        }
+    }
+
+    #[test]
+    fn should_accept_a_p2pqkh_or_p2pqsh_output_address() {
+        let platform_version = PlatformVersion::latest();
+        for output_address in [
+            PlatformAddress::P2pqkh([1u8; 32]),
+            PlatformAddress::P2pqsh([1u8; 32]),
+        ] {
+            let mut transition = valid_unshield_transition();
+            transition.output_address = output_address;
+            let result = transition.validate_structure(platform_version);
+            assert!(result.is_valid(), "{output_address}: {:?}", result.errors);
+        }
+    }
+
+    #[test]
+    fn should_accept_a_p2pkh_or_p2sh_output_address_protocol_version_15() {
+        let platform_version = PlatformVersion::get(15).expect("protocol version 15");
+        for output_address in [
+            PlatformAddress::P2pkh([1u8; 20]),
+            PlatformAddress::P2sh([1u8; 20]),
+        ] {
+            let mut transition = valid_unshield_transition();
+            transition.output_address = output_address;
+            let result = transition.validate_structure(platform_version);
+            assert!(result.is_valid(), "{output_address}: {:?}", result.errors);
+        }
     }
 }

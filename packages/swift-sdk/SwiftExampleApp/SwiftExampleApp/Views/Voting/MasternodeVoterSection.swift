@@ -372,8 +372,7 @@ struct MasternodeVoterSection: View {
             .accessibilityIdentifier("\(accessibilityPrefix).proTxHash")
     }
 
-    /// Decode a 32-byte value typed as 64 hex characters. `Data(hexString:)`
-    /// drops a trailing odd nibble, so the length is checked first.
+    /// Decode a 32-byte value typed as 64 hex characters.
     private static func decode32(_ hex: String) -> Data? {
         let trimmed = hex.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count == 64, let data = Data(hexString: trimmed), data.count == 32 else {

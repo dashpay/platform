@@ -30,7 +30,7 @@ export interface ShieldTransitionOptions {
     anchor: Uint8Array;
     proof: Uint8Array;
     bindingSignature: Uint8Array;
-    feeStrategy?: FeeStrategyStep[];
+    feeStrategy?: Array<FeeStrategyStep | FeeStrategyStepObject>;
     userFeeIncrease?: number;
     inputWitnesses: AddressWitness[];
 }

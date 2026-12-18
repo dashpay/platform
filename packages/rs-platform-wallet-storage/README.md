@@ -78,13 +78,29 @@ runs migrations and migrating a structurally corrupt file only deepens the
 damage. Recovery also refuses `auto_backup_dir = None`, so the rescue
 attempt always keeps a rollback point.
 
-Two sites degrade under *both* policies, because their signal cannot
-distinguish corruption from a healthy wallet: a used address whose owner is
-not one of the wallet's funds accounts (what a masternode-operator wallet
-looks like — provider accounts are not funds accounts), and a restored
-address that does not resolve against its account xpub (foreign, or
-legitimately sparse past the bounded-work cap). Both re-warm on the next
-sync; the balance total is exact regardless.
+Both policies report unavailable address owners
+(`OrphanedUtxoOwner`), addresses unresolved by the bounded funds-account
+search (`UnresolvedUtxoAddress`), pool rows above their derivation budget
+(`PoolRowBeyondDerivationBudget`), and stored reservations no restored pool
+took back (`UnrestoredPoolReservation`). A used or reserved one-time funding
+key above that budget or without a matching restored pool instead fails
+the wallet: Strict aborts the load; Recovery drops that wallet and reports
+`WalletRehydration`. A live standard (BIP44 or BIP32) reservation under a
+nonzero key class also fails its wallet; the check runs once the wallet has a
+restored account.
+
+An external DashPay pool row that no longer matches the contact's current
+key is reported as `StaleContactPoolRow`. An address known at a different
+index in that contact pool fails validation, as does a typed row whose key
+does not produce its script. If no funds account derives the stale address
+within the bounded search, the loader reports its unspent outputs as
+`StaleContactUtxo` and excludes them from the balance while the stale row
+survives. The load derives the contact pool through its highest stored index,
+so the next payment to that contact persists the whole pool and overwrites
+every stale row within the derivation budget. On the next load, `fallback_account`
+places the old coin in the first funds account and the loader reports
+`UnresolvedUtxoAddress`. The balance then includes a coin the wallet cannot
+sign for. [Pool restore rules and known limitation](SCHEMA.md#core_address_pool)
 
 `LoadDegradation` also reports `unimplemented_rows`: rows sitting in tables
 `load()` has no reader for. Those are intact, merely unread, so they never
@@ -258,7 +274,7 @@ The wallet then refuses to trust a record such a commit may have taken.
 
 | Slot | Reader | Status |
 |---|---|---|
-| `platform_addresses` | `schema::platform_addrs::load_all` (a fixed set of grouped scans over `platform_address_sync`, `platform_addresses`, and `account_registrations`, driven by the `wallets::list_ids` wallet universe) | populated |
+| `platform_addresses` | `schema::platform_addrs::load_entry`, read per wallet in the same read transaction as that wallet's `wallets` entry, so both slots come from one snapshot | populated |
 | `wallets`            | per-wallet `schema::<area>` readers (see below) | populated |
 
 Each `ClientStartState::wallets` entry is a **keyless** `ClientWalletStartState`

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import contextlib
 import copy
+import io
+import json
 import sys
 import tempfile
 import unittest
@@ -133,12 +136,84 @@ class SdkParityManifestTest(unittest.TestCase):
 
         checker.validate_manifest(manifest, self.repo_root)
 
-    def test_stale_generated_summary_is_rejected(self) -> None:
-        summary_path = self.repo_root / "summary.md"
-        summary_path.write_text("stale\n", encoding="utf-8")
+    def _write_manifest(self, manifest: dict) -> None:
+        (self.repo_root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
 
-        with self.assertRaisesRegex(checker.ManifestError, "summary is stale"):
-            checker.check_summary(summary_path, checker.render_summary(self.manifest))
+    def _run_main(self, *extra: str) -> tuple[int, str]:
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()):
+            code = checker.main(
+                ["--repo-root", str(self.repo_root), "--manifest", "manifest.json", *extra]
+            )
+        return code, stdout.getvalue()
+
+    def test_check_mode_passes_without_a_committed_summary(self) -> None:
+        # Parallel PRs must not collide on a committed rendering: check mode
+        # validates the manifest alone and never reads or writes a summary.
+        self._write_manifest(self.manifest)
+
+        code, _ = self._run_main()
+
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            sorted(p.name for p in self.repo_root.iterdir()),
+            ["manifest.json", "src", "tests"],
+        )
+
+    def test_check_mode_rejects_an_invalid_manifest(self) -> None:
+        manifest = copy.deepcopy(self.manifest)
+        manifest["capabilities"][0]["hosts"]["kotlin"]["reason"] = None
+        self._write_manifest(manifest)
+
+        code, _ = self._run_main()
+
+        self.assertEqual(code, 1)
+
+    def test_rendered_summary_is_printed_for_the_job_summary(self) -> None:
+        # CI appends stdout to $GITHUB_STEP_SUMMARY, so stdout must be exactly
+        # the rendered Markdown with no status line mixed in.
+        self._write_manifest(self.manifest)
+
+        code, stdout = self._run_main("--print-summary")
+
+        self.assertEqual(code, 0)
+        self.assertEqual(stdout, checker.render_summary(self.manifest))
+
+    def test_print_summary_emits_nothing_for_an_invalid_manifest(self) -> None:
+        # Printing the summary must not weaken the gate: an invalid manifest
+        # still fails the step and leaves no partial rendering behind.
+        manifest = copy.deepcopy(self.manifest)
+        manifest["capabilities"][0]["hosts"]["kotlin"]["reason"] = None
+        self._write_manifest(manifest)
+
+        code, stdout = self._run_main("--print-summary")
+
+        self.assertEqual(code, 1)
+        self.assertEqual(stdout, "")
+
+    def test_write_summary_writes_the_rendering_to_the_given_path(self) -> None:
+        self._write_manifest(self.manifest)
+
+        code, _ = self._run_main("--write-summary", "out/summary.md")
+
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            (self.repo_root / "out/summary.md").read_text(encoding="utf-8"),
+            checker.render_summary(self.manifest),
+        )
+
+    def test_bare_write_summary_uses_the_git_ignored_default_path(self) -> None:
+        # The default path is listed in .gitignore so a local rendering cannot
+        # be committed by accident.
+        self._write_manifest(self.manifest)
+
+        code, _ = self._run_main("--write-summary")
+
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            (self.repo_root / checker.DEFAULT_SUMMARY).read_text(encoding="utf-8"),
+            checker.render_summary(self.manifest),
+        )
 
     def test_swift_example_app_test_rejects_swift_package_command(self) -> None:
         example_test = self.repo_root / "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests"

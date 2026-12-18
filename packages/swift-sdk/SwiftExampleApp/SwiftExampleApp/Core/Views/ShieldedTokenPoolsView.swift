@@ -29,7 +29,8 @@ struct ShieldedTokensRoute: Hashable {
 /// itself; "Watch a Token Pool" adds one of the app's known tokens by hand,
 /// and swiping a row stops watching that token. **Send** on a row opens
 /// `ShieldedTokenSendSheet` for that token and account (type 26, SH-26), and
-/// **Unshield** opens `ShieldedTokenUnshieldSheet` (type 27, SH-27).
+/// **Unshield** opens `ShieldedTokenUnshieldSheet` (type 27, SH-27), and
+/// **Burn** opens `ShieldedTokenBurnSheet` (SH-34).
 struct ShieldedTokenPoolsView: View {
     let walletId: Data
     @EnvironmentObject private var walletManager: PlatformWalletManager
@@ -47,6 +48,8 @@ struct ShieldedTokenPoolsView: View {
     @State private var sendTarget: ShieldedTokenSpendTarget?
     /// The row whose Unshield form is open.
     @State private var unshieldTarget: ShieldedTokenSpendTarget?
+    /// The row whose Burn form is open.
+    @State private var burnTarget: ShieldedTokenSpendTarget?
     /// Only the newest read may apply its result.
     @State private var readGeneration: UInt64 = 0
 
@@ -193,6 +196,14 @@ struct ShieldedTokenPoolsView: View {
                 onSubmitted: { Task { await loadBalances() } }
             )
         }
+        .sheet(item: $burnTarget) { target in
+            ShieldedTokenBurnSheet(
+                walletId: walletId,
+                target: target,
+                token: knownToken(target.balance),
+                onSubmitted: { Task { await loadBalances() } }
+            )
+        }
         .alert(
             "Could not stop watching",
             isPresented: Binding(
@@ -289,6 +300,14 @@ struct ShieldedTokenPoolsView: View {
                 .buttonStyle(.borderless)
                 .disabled(balance.balance == 0)
                 .accessibilityIdentifier("shieldedTokens.unshieldButton")
+                Button(role: .destructive) {
+                    burnTarget = ShieldedTokenSpendTarget(balance: balance, showsAccount: showsAccount)
+                } label: {
+                    Label("Burn", systemImage: "flame")
+                }
+                .buttonStyle(.borderless)
+                .disabled(balance.balance == 0)
+                .accessibilityIdentifier("shieldedTokens.burnButton")
             }
         }
         .padding(.vertical, 2)
@@ -387,6 +406,13 @@ struct ShieldedTokenSpendTarget: Identifiable {
 /// The recipient and amount are read-only while it proves and after the
 /// result.
 ///
+/// A wallet with an identity can have the identity pay instead (SH-32):
+/// **Fee paid by → Identity** sends the same transfer as a token batch the
+/// chosen identity signs, through
+/// `walletManager.shieldedTokenTransferFromIdentity`. That route has no fee
+/// quote and takes no credit pool notes; Rust checks the identity's credits
+/// before it proves.
+///
 /// The amount is typed in the token's smallest unit, as a whole number, and
 /// passed to Rust unchanged. The app's cached token decimals can be stale or
 /// from another network, so they never convert the amount; when the app has
@@ -401,7 +427,13 @@ struct ShieldedTokenSendSheet: View {
     @EnvironmentObject private var walletManager: PlatformWalletManager
     @EnvironmentObject private var platformState: AppState
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.modelContext) private var modelContext
+    /// The wallet's identities, any of which can pay the fee.
+    @Query private var identities: [PersistentIdentity]
 
+    @State private var feePayer: ShieldedTokenFeePayer = .creditPool
+    /// The identity chosen to sign the transfer and pay its fee.
+    @State private var payingIdentityId: Data?
     @State private var recipientText = ""
     @State private var amountText = ""
     @State private var isSubmitting = false
@@ -412,7 +444,27 @@ struct ShieldedTokenSendSheet: View {
     @State private var errorMessage: String?
     @State private var feeState: ShieldedTokenSpendFeeState = .idle
 
+    init(
+        walletId: Data,
+        target: ShieldedTokenSpendTarget,
+        token: PersistentToken?,
+        onSubmitted: @escaping () -> Void
+    ) {
+        self.walletId = walletId
+        self.target = target
+        self.token = token
+        self.onSubmitted = onSubmitted
+        _identities = Query(
+            filter: #Predicate<PersistentIdentity> { $0.wallet?.walletId == walletId }
+        )
+    }
+
     private var balance: ShieldedTokenPoolBalance { target.balance }
+
+    private var payingIdentity: PersistentIdentity? {
+        guard let payingIdentityId else { return nil }
+        return identities.first { $0.identityId == payingIdentityId }
+    }
 
     /// The 43 raw bytes of the typed recipient when it is an Orchard address
     /// on the current network.
@@ -455,9 +507,20 @@ struct ShieldedTokenSendSheet: View {
         )
     }
 
+    /// With the fee from the credit pool, Send waits for Rust's quote of the
+    /// typed amount. An identity-paid transfer has no quote (Platform meters
+    /// its fee), so it only needs the identity; Rust refuses one short of
+    /// credits before it proves anything.
     private var canSubmit: Bool {
-        !isSubmitting && resultMessage == nil && recipientRaw != nil && amount != nil
-            && feeState.allowsSubmit(amount: amount)
+        guard !isSubmitting, resultMessage == nil, recipientRaw != nil, amount != nil else {
+            return false
+        }
+        switch feePayer {
+        case .creditPool:
+            return feeState.allowsSubmit(amount: amount)
+        case .identity:
+            return payingIdentity != nil
+        }
     }
 
     /// A spend is in flight or was sent: the inputs are read-only and the
@@ -522,20 +585,32 @@ struct ShieldedTokenSendSheet: View {
                         token: token,
                         idPrefix: "shieldedTokenSend"
                     )
-                    ShieldedTokenSpendFeeLine(
-                        walletId: walletId,
-                        balance: balance,
-                        kind: .shieldedTransfer,
-                        amount: amount,
-                        isPaused: isLocked,
-                        accessibilityId: "shieldedTokenSend.fee",
-                        state: $feeState
-                    )
+                    if feePayer == .creditPool {
+                        ShieldedTokenSpendFeeLine(
+                            walletId: walletId,
+                            balance: balance,
+                            kind: .shieldedTransfer,
+                            amount: amount,
+                            isPaused: isLocked,
+                            accessibilityId: "shieldedTokenSend.fee",
+                            state: $feeState
+                        )
+                    }
                 } header: {
                     Text("Amount (smallest unit)")
                 } footer: {
                     Text("A whole number of the token's smallest unit, sent exactly as typed.")
                 }
+
+                ShieldedTokenFeePayerSection(
+                    identities: identities,
+                    feePayer: $feePayer,
+                    payingIdentityId: $payingIdentityId,
+                    isLocked: isLocked,
+                    idPrefix: "shieldedTokenSend",
+                    identityPickerId: "shieldedTokenSend.identityPicker",
+                    identityNote: "The identity signs the transfer and pays its fee in credits. Platform meters that fee, so there is no quote; the transfer is refused before proving when the identity is short of credits."
+                )
 
                 Section {
                     Button {
@@ -552,7 +627,11 @@ struct ShieldedTokenSendSheet: View {
                     .disabled(!canSubmit)
                     .accessibilityIdentifier("shieldedTokenSend.submit")
                 } footer: {
-                    Text("The fee is paid from this account's shielded credit balance.")
+                    Text(
+                        feePayer == .creditPool
+                            ? "The fee is paid from this account's shielded credit balance."
+                            : "The fee is paid from the chosen identity's credits. This transfer is not listed in Shielded Activity."
+                    )
                 }
 
                 if let resultMessage {
@@ -583,26 +662,53 @@ struct ShieldedTokenSendSheet: View {
                 }
             }
             .interactiveDismissDisabled(isSubmitting)
+            // A refusal is about the amount, recipient and fee payer it was
+            // given: it must not stay beside different ones.
+            .onChange(of: feePayer) { _, _ in errorMessage = nil }
+            .onChange(of: amountText) { _, _ in errorMessage = nil }
+            .onChange(of: recipientText) { _, _ in errorMessage = nil }
+            .onChange(of: payingIdentityId) { _, _ in errorMessage = nil }
         }
     }
 
     private func submit() async {
         guard canSubmit, let recipient = recipientRaw, let amount else { return }
+        let payer = feePayer
+        let identityId = payingIdentity?.identityId
         isSubmitting = true
         errorMessage = nil
         defer { isSubmitting = false }
         do {
             // Per-operation spend authority: the resolver fires for this
             // spend only.
-            try await walletManager.shieldedTokenTransfer(
-                walletId: walletId,
-                resolver: MnemonicResolver(),
-                account: balance.accountIndex,
-                dataContractId: balance.dataContractId,
-                tokenContractPosition: balance.tokenContractPosition,
-                recipientRaw43: recipient,
-                amount: amount
-            )
+            switch payer {
+            case .creditPool:
+                try await walletManager.shieldedTokenTransfer(
+                    walletId: walletId,
+                    resolver: MnemonicResolver(),
+                    account: balance.accountIndex,
+                    dataContractId: balance.dataContractId,
+                    tokenContractPosition: balance.tokenContractPosition,
+                    recipientRaw43: recipient,
+                    amount: amount
+                )
+            case .identity:
+                guard let identityId else { return }
+                try await walletManager.shieldedTokenTransferFromIdentity(
+                    walletId: walletId,
+                    resolver: MnemonicResolver(),
+                    account: balance.accountIndex,
+                    identityId: identityId,
+                    dataContractId: balance.dataContractId,
+                    tokenContractPosition: balance.tokenContractPosition,
+                    recipientRaw43: recipient,
+                    amount: amount,
+                    identitySigner: KeychainSigner(
+                        modelContainer: modelContext.container,
+                        network: platformState.currentNetwork
+                    )
+                )
+            }
             resultMayHaveGoneThrough = false
             resultMessage = "Submitted, pending until the next shielded sync. Do not send it again."
             onSubmitted()
@@ -821,6 +927,85 @@ struct ShieldedTokenSpendSourceSection: View {
     }
 }
 
+// MARK: - Fee payer
+
+/// Who pays the fee of a spend from a token's shielded pool. The two are
+/// different transitions: the pool-paid one spends the account's shielded
+/// credits, the identity-paid one is a token batch an identity signs.
+enum ShieldedTokenFeePayer: String, CaseIterable, Identifiable {
+    case creditPool = "Shielded credits"
+    case identity = "Identity"
+
+    var id: String { rawValue }
+}
+
+/// The **Fee** section of the Send and Unshield forms: the choice of who
+/// pays and, for an identity, which of the wallet's identities. Shown only
+/// when the wallet has an identity. The form only reads the choice; Rust
+/// checks the identity's credits and picks its signing key.
+struct ShieldedTokenFeePayerSection: View {
+    /// The wallet's identities, any of which can pay the fee.
+    let identities: [PersistentIdentity]
+    @Binding var feePayer: ShieldedTokenFeePayer
+    @Binding var payingIdentityId: Data?
+    let isLocked: Bool
+    /// The form's accessibility prefix (`shieldedTokenSend`, `shieldedTokenUnshield`).
+    let idPrefix: String
+    /// The accessibility id of the paying identity's menu. The Unshield form
+    /// already has an `identityPicker`, for its recipient.
+    let identityPickerId: String
+    /// What the identity-paid route means for this form, shown under the picker.
+    let identityNote: String
+
+    private var payingIdentity: PersistentIdentity? {
+        guard let payingIdentityId else { return nil }
+        return identities.first { $0.identityId == payingIdentityId }
+    }
+
+    var body: some View {
+        if !identities.isEmpty {
+            Section {
+                Picker("Fee paid by", selection: $feePayer) {
+                    ForEach(ShieldedTokenFeePayer.allCases) { payer in
+                        Text(payer.rawValue).tag(payer)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .disabled(isLocked)
+                .accessibilityIdentifier("\(idPrefix).feePayer")
+                if feePayer == .identity {
+                    Menu {
+                        ForEach(identities, id: \.identityId) { identity in
+                            Button(identity.displayName) {
+                                payingIdentityId = identity.identityId
+                            }
+                        }
+                    } label: {
+                        Label(
+                            payingIdentity?.displayName ?? "Choose an identity",
+                            systemImage: "person.crop.circle"
+                        )
+                    }
+                    .disabled(isLocked)
+                    .accessibilityIdentifier(identityPickerId)
+                    Text(identityNote)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .accessibilityIdentifier("\(idPrefix).identityFeeNote")
+                }
+            } header: {
+                Text("Fee")
+            }
+            .onChange(of: feePayer) { _, payer in
+                // The only identity of the wallet needs no choosing.
+                if payer == .identity, payingIdentityId == nil, identities.count == 1 {
+                    payingIdentityId = identities.first?.identityId
+                }
+            }
+        }
+    }
+}
+
 // MARK: - Unshield
 
 /// Move tokens from one account's notes in a token's shielded pool into an
@@ -834,6 +1019,13 @@ struct ShieldedTokenSpendSourceSection: View {
 /// Unshield stays off until Rust has quoted the typed amount, as Send does.
 /// The recipient and amount are read-only while it proves and after the
 /// result.
+///
+/// A wallet with an identity can have an identity pay instead (SH-33):
+/// **Fee paid by → Identity** sends the unshield as a token batch the chosen
+/// identity signs, through `walletManager.shieldedTokenUnshieldFromIdentity`.
+/// The paying identity and the recipient are chosen separately and need not
+/// be the same. That route has no fee quote and takes no credit pool notes;
+/// Rust checks the identity's credits before it proves.
 struct ShieldedTokenUnshieldSheet: View {
     let walletId: Data
     let target: ShieldedTokenSpendTarget
@@ -842,9 +1034,14 @@ struct ShieldedTokenUnshieldSheet: View {
     let onSubmitted: () -> Void
 
     @EnvironmentObject private var walletManager: PlatformWalletManager
+    @EnvironmentObject private var platformState: AppState
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.modelContext) private var modelContext
     @Query private var identities: [PersistentIdentity]
 
+    @State private var feePayer: ShieldedTokenFeePayer = .creditPool
+    /// The identity chosen to sign the unshield and pay its fee.
+    @State private var payingIdentityId: Data?
     @State private var recipientText = ""
     @State private var amountText = ""
     @State private var isSubmitting = false
@@ -902,9 +1099,26 @@ struct ShieldedTokenUnshieldSheet: View {
     /// The typed text is not a whole number of smallest units.
     private var amountRefused: Bool { !trimmedAmountText.isEmpty && amount == nil }
 
+    /// The wallet's identity chosen to pay the fee.
+    private var payingIdentity: PersistentIdentity? {
+        guard let payingIdentityId else { return nil }
+        return identities.first { $0.identityId == payingIdentityId }
+    }
+
+    /// With the fee from the credit pool, Unshield waits for Rust's quote of
+    /// the typed amount. An identity-paid unshield has no quote (Platform
+    /// meters its fee), so it only needs the identity; Rust refuses one
+    /// short of credits before it proves anything.
     private var canSubmit: Bool {
-        !isSubmitting && resultMessage == nil && recipientId != nil && amount != nil
-            && feeState.allowsSubmit(amount: amount)
+        guard !isSubmitting, resultMessage == nil, recipientId != nil, amount != nil else {
+            return false
+        }
+        switch feePayer {
+        case .creditPool:
+            return feeState.allowsSubmit(amount: amount)
+        case .identity:
+            return payingIdentity != nil
+        }
     }
 
     /// A spend is in flight or was sent: the inputs are read-only and the
@@ -977,20 +1191,36 @@ struct ShieldedTokenUnshieldSheet: View {
                         token: token,
                         idPrefix: "shieldedTokenUnshield"
                     )
-                    ShieldedTokenSpendFeeLine(
-                        walletId: walletId,
-                        balance: balance,
-                        kind: .unshield,
-                        amount: amount,
-                        isPaused: isLocked,
-                        accessibilityId: "shieldedTokenUnshield.fee",
-                        state: $feeState
-                    )
+                    if feePayer == .creditPool {
+                        ShieldedTokenSpendFeeLine(
+                            walletId: walletId,
+                            balance: balance,
+                            kind: .unshield,
+                            amount: amount,
+                            isPaused: isLocked,
+                            accessibilityId: "shieldedTokenUnshield.fee",
+                            state: $feeState
+                        )
+                    }
                 } header: {
                     Text("Amount (smallest unit)")
                 } footer: {
-                    Text("A whole number of the token's smallest unit, sent exactly as typed. The fee is paid from this account's shielded credit balance.")
+                    Text(
+                        feePayer == .creditPool
+                            ? "A whole number of the token's smallest unit, sent exactly as typed. The fee is paid from this account's shielded credit balance."
+                            : "A whole number of the token's smallest unit, sent exactly as typed. The fee is paid from the chosen identity's credits. This unshield is not listed in Shielded Activity."
+                    )
                 }
+
+                ShieldedTokenFeePayerSection(
+                    identities: identities,
+                    feePayer: $feePayer,
+                    payingIdentityId: $payingIdentityId,
+                    isLocked: isLocked,
+                    idPrefix: "shieldedTokenUnshield",
+                    identityPickerId: "shieldedTokenUnshield.feeIdentityPicker",
+                    identityNote: "The identity signs the unshield and pays its fee in credits; it need not be the recipient. Platform meters that fee, so there is no quote; the unshield is refused before proving when the identity is short of credits."
+                )
 
                 Section {
                     Button {
@@ -1036,26 +1266,53 @@ struct ShieldedTokenUnshieldSheet: View {
                 }
             }
             .interactiveDismissDisabled(isSubmitting)
+            // A refusal is about the amount, recipient and fee payer it was
+            // given: it must not stay beside different ones.
+            .onChange(of: feePayer) { _, _ in errorMessage = nil }
+            .onChange(of: amountText) { _, _ in errorMessage = nil }
+            .onChange(of: recipientText) { _, _ in errorMessage = nil }
+            .onChange(of: payingIdentityId) { _, _ in errorMessage = nil }
         }
     }
 
     private func submit() async {
         guard canSubmit, let recipient = recipientId, let amount else { return }
+        let payer = feePayer
+        let payingId = payingIdentity?.identityId
         isSubmitting = true
         errorMessage = nil
         defer { isSubmitting = false }
         do {
             // Per-operation spend authority: the resolver fires for this
             // spend only.
-            try await walletManager.shieldedTokenUnshield(
-                walletId: walletId,
-                resolver: MnemonicResolver(),
-                account: balance.accountIndex,
-                dataContractId: balance.dataContractId,
-                tokenContractPosition: balance.tokenContractPosition,
-                recipientIdentityId: recipient,
-                amount: amount
-            )
+            switch payer {
+            case .creditPool:
+                try await walletManager.shieldedTokenUnshield(
+                    walletId: walletId,
+                    resolver: MnemonicResolver(),
+                    account: balance.accountIndex,
+                    dataContractId: balance.dataContractId,
+                    tokenContractPosition: balance.tokenContractPosition,
+                    recipientIdentityId: recipient,
+                    amount: amount
+                )
+            case .identity:
+                guard let payingId else { return }
+                try await walletManager.shieldedTokenUnshieldFromIdentity(
+                    walletId: walletId,
+                    resolver: MnemonicResolver(),
+                    account: balance.accountIndex,
+                    identityId: payingId,
+                    dataContractId: balance.dataContractId,
+                    tokenContractPosition: balance.tokenContractPosition,
+                    recipientIdentityId: recipient,
+                    amount: amount,
+                    identitySigner: KeychainSigner(
+                        modelContainer: modelContext.container,
+                        network: platformState.currentNetwork
+                    )
+                )
+            }
             resultMayHaveGoneThrough = false
             resultMessage = "Submitted, pending until the next shielded sync. Do not send it again."
             onSubmitted()
@@ -1066,6 +1323,231 @@ struct ShieldedTokenUnshieldSheet: View {
             // a second unshield.
             resultMayHaveGoneThrough = true
             resultMessage = "The unshield may have gone through; a shielded sync confirms it once it lands. Do not retry. (\(unconfirmed.localizedDescription))"
+            onSubmitted()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+// MARK: - Burn
+
+/// Destroy tokens held in one account's notes in a token's shielded pool
+/// (batch `TokenTransition::BurnFromPool`, SH-34) through
+/// `walletManager.shieldedTokenBurnFromPoolFromIdentity`. Rust decides
+/// everything, as for `ShieldedTokenSendSheet`: whether the token's burning
+/// rule lets the identity burn, which notes are spent, the signing key and
+/// the identity's credits for the fee. The form only reads the identity that
+/// burns (one of this wallet's) and the amount, and shows Rust's answer. The
+/// amount is a whole number of the token's smallest unit, passed to Rust
+/// unchanged. There is no fee quote: an identity always pays, and Platform
+/// meters the fee. The inputs are read-only while it proves and after the
+/// result.
+struct ShieldedTokenBurnSheet: View {
+    let walletId: Data
+    let target: ShieldedTokenSpendTarget
+    /// The app's local record of the token, for its name and decimals only.
+    let token: PersistentToken?
+    let onSubmitted: () -> Void
+
+    @EnvironmentObject private var walletManager: PlatformWalletManager
+    @EnvironmentObject private var platformState: AppState
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.modelContext) private var modelContext
+    @Query private var identities: [PersistentIdentity]
+
+    /// The identity chosen to sign the burn and pay its fee.
+    @State private var burningIdentityId: Data?
+    @State private var amountText = ""
+    @State private var isSubmitting = false
+    /// Rust accepted the burn, or it may have gone through: either way the
+    /// form must not send it again.
+    @State private var resultMessage: String?
+    @State private var resultMayHaveGoneThrough = false
+    @State private var errorMessage: String?
+
+    init(
+        walletId: Data,
+        target: ShieldedTokenSpendTarget,
+        token: PersistentToken?,
+        onSubmitted: @escaping () -> Void
+    ) {
+        self.walletId = walletId
+        self.target = target
+        self.token = token
+        self.onSubmitted = onSubmitted
+        _identities = Query(
+            filter: #Predicate<PersistentIdentity> { $0.wallet?.walletId == walletId }
+        )
+    }
+
+    private var balance: ShieldedTokenPoolBalance { target.balance }
+
+    private var trimmedAmountText: String {
+        amountText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The amount in the token's smallest unit: the typed whole number,
+    /// exactly, parsed as the Send form parses it.
+    private var amount: UInt64? { ShieldedTokenSendSheet.smallestUnitAmount(trimmedAmountText) }
+
+    /// The typed text is not a whole number of smallest units.
+    private var amountRefused: Bool { !trimmedAmountText.isEmpty && amount == nil }
+
+    /// The wallet's identity chosen to burn.
+    private var burningIdentity: PersistentIdentity? {
+        guard let burningIdentityId else { return nil }
+        return identities.first { $0.identityId == burningIdentityId }
+    }
+
+    private var canSubmit: Bool {
+        !isSubmitting && resultMessage == nil && amount != nil && burningIdentity != nil
+    }
+
+    /// A burn is in flight or was sent: the inputs are read-only.
+    private var isLocked: Bool { isSubmitting || resultMessage != nil }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                ShieldedTokenSpendSourceSection(target: target, token: token)
+
+                Section {
+                    TextField("0", text: $amountText)
+                        .keyboardType(.numberPad)
+                        .font(.body.monospacedDigit())
+                        .disabled(isLocked)
+                        .accessibilityIdentifier("shieldedTokenBurn.amount")
+                    ShieldedTokenAmountFeedback(
+                        refused: amountRefused,
+                        amount: amount,
+                        token: token,
+                        idPrefix: "shieldedTokenBurn"
+                    )
+                } header: {
+                    Text("Amount (smallest unit)")
+                } footer: {
+                    Text("A whole number of the token's smallest unit, burned exactly as typed. The tokens are destroyed and the token's total supply falls by the amount. This cannot be undone.")
+                        .accessibilityIdentifier("shieldedTokenBurn.warning")
+                }
+
+                Section {
+                    if identities.isEmpty {
+                        Text("This wallet has no identity. A burn is signed and paid for by an identity the token lets burn.")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .accessibilityIdentifier("shieldedTokenBurn.noIdentity")
+                    } else {
+                        Menu {
+                            ForEach(identities, id: \.identityId) { identity in
+                                Button(identity.displayName) {
+                                    burningIdentityId = identity.identityId
+                                }
+                            }
+                        } label: {
+                            Label(
+                                burningIdentity?.displayName ?? "Choose an identity",
+                                systemImage: "person.crop.circle"
+                            )
+                        }
+                        .disabled(isLocked)
+                        .accessibilityIdentifier("shieldedTokenBurn.identityPicker")
+                    }
+                } header: {
+                    Text("Burning Identity")
+                } footer: {
+                    Text("The identity signs the burn and pays its fee in credits. It has to be one the token's burning rule lets burn by itself; the burn is refused before proving otherwise, or when the identity is short of credits. This burn is not listed in Shielded Activity.")
+                        .accessibilityIdentifier("shieldedTokenBurn.identityNote")
+                }
+
+                Section {
+                    Button(role: .destructive) {
+                        Task { await submit() }
+                    } label: {
+                        HStack {
+                            Text(isSubmitting ? "Proving and broadcasting…" : "Burn")
+                            if isSubmitting {
+                                Spacer()
+                                ProgressView()
+                            }
+                        }
+                    }
+                    .disabled(!canSubmit)
+                    .accessibilityIdentifier("shieldedTokenBurn.submit")
+                }
+
+                if let resultMessage {
+                    Section {
+                        Text(resultMessage)
+                            .font(.callout)
+                            .foregroundColor(resultMayHaveGoneThrough ? .orange : .green)
+                            .accessibilityIdentifier("shieldedTokenBurn.result")
+                    }
+                }
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage)
+                            .font(.callout)
+                            .foregroundColor(.red)
+                            .accessibilityIdentifier("shieldedTokenBurn.error")
+                    }
+                }
+            }
+            .accessibilityIdentifier("shieldedTokenBurn.form")
+            .navigationTitle("Burn Tokens")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(resultMessage == nil ? "Cancel" : "Done") { dismiss() }
+                        .disabled(isSubmitting)
+                        .accessibilityIdentifier("shieldedTokenBurn.close")
+                }
+            }
+            .interactiveDismissDisabled(isSubmitting)
+            .onAppear {
+                // The only identity of the wallet needs no choosing.
+                if burningIdentityId == nil, identities.count == 1 {
+                    burningIdentityId = identities.first?.identityId
+                }
+            }
+            // A refusal is about the amount and the identity it was given:
+            // it must not stay beside different ones.
+            .onChange(of: amountText) { _, _ in errorMessage = nil }
+            .onChange(of: burningIdentityId) { _, _ in errorMessage = nil }
+        }
+    }
+
+    private func submit() async {
+        guard canSubmit, let amount, let identityId = burningIdentity?.identityId else { return }
+        isSubmitting = true
+        errorMessage = nil
+        defer { isSubmitting = false }
+        do {
+            // Per-operation spend authority: the resolver fires for this
+            // burn only.
+            try await walletManager.shieldedTokenBurnFromPoolFromIdentity(
+                walletId: walletId,
+                resolver: MnemonicResolver(),
+                account: balance.accountIndex,
+                identityId: identityId,
+                dataContractId: balance.dataContractId,
+                tokenContractPosition: balance.tokenContractPosition,
+                amount: amount,
+                identitySigner: KeychainSigner(
+                    modelContainer: modelContext.container,
+                    network: platformState.currentNetwork
+                )
+            )
+            resultMayHaveGoneThrough = false
+            resultMessage = "Submitted, pending until the next shielded sync. Do not send it again."
+            onSubmitted()
+        } catch let unconfirmed as PlatformWalletError
+            where SendViewModel.mayHaveGoneThrough(unconfirmed) {
+            // The burn may already be on chain and Rust keeps its notes
+            // reserved: report it without inviting a retry, which would sign
+            // a second burn.
+            resultMayHaveGoneThrough = true
+            resultMessage = "The burn may have gone through; a shielded sync confirms it once it lands. Do not retry. (\(unconfirmed.localizedDescription))"
             onSubmitted()
         } catch {
             errorMessage = error.localizedDescription

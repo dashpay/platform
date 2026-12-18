@@ -67,9 +67,10 @@ pub use platform_address::transitions::{
 pub use platform_address::{
     FeeStrategyStepWasm, PlatformAddressInputWasm, PlatformAddressLikeArrayJs,
     PlatformAddressLikeJs, PlatformAddressOutputWasm, PlatformAddressSignerWasm,
-    PlatformAddressWasm, default_fee_strategy, fee_strategy_from_steps,
-    fee_strategy_from_steps_or_default, inputs_to_btree_map, outputs_to_btree_map,
-    outputs_to_optional_btree_map,
+    PlatformAddressWasm, address_amount_from_js, address_amounts_from_js_options,
+    default_fee_strategy, fee_strategy_from_js_options, fee_strategy_from_steps,
+    fee_strategy_from_steps_or_default, inputs_to_btree_map,
+    optional_address_amount_from_js_options, outputs_to_btree_map, outputs_to_optional_btree_map,
 };
 pub use shielded::{
     AddressWitnessWasm, IdentityTopUpFromShieldedPoolTransitionWasm,

@@ -103,7 +103,7 @@ The mempool handles pending transactions before they are added to blocks:
 |--------|-------------|---------|---------|
 | `platform.drive.tenderdash.mempool.size` | Maximum number of transactions in mempool | `5000` | `10000` |
 | `platform.drive.tenderdash.mempool.cacheSize` | Size of mempool cache | `10000` | `20000` |
-| `platform.drive.tenderdash.mempool.maxTxsBytes` | Maximum transaction size in bytes | `1048576` | `2097152` |
+| `platform.drive.tenderdash.mempool.maxTxsBytes` | Maximum total size of all transactions in mempool, in bytes | `104857600` | `209715200` |
 | `platform.drive.tenderdash.mempool.timeoutCheckTx` | Timeout for checking transactions | `1s` | `2s` |
 | `platform.drive.tenderdash.mempool.txEnqueueTimeout` | Timeout for enqueueing transactions | `1s` | `2s` |
 | `platform.drive.tenderdash.mempool.txSendRateLimit` | Rate limit for sending transactions | `0` | `1000` |
@@ -112,13 +112,40 @@ The mempool handles pending transactions before they are added to blocks:
 | `platform.drive.tenderdash.mempool.ttlDuration` | Time-to-live duration for transactions | `0s` | `60s` |
 | `platform.drive.tenderdash.mempool.ttlNumBlocks` | Time-to-live in number of blocks | `0` | `10` |
 
+Dashmate renders `max-tx-bytes = 113024` in Tenderdash's `config.toml`. This leaves
+1,024 bytes of headroom for peer messages above the largest transaction. Drive enforces
+20,480 bytes through protocol version 15. From version 16, contract creates and updates
+may take 112,000 bytes and all other transitions may take 65,535.
+
+Verify the rendered file after restarting and before protocol version 16 activates.
+A node with a smaller limit may refuse large transactions and disconnect peers relaying
+them. Tenderdash caches invalid transactions, so a transaction rejected before activation
+may need to be signed again with fresh bytes after the active version changes.
+
+`size` and `maxTxsBytes` together are the node's budget for pending transactions: the memory
+they take, the work of checking each of them again after every block, and the bytes relayed to
+peers. Tenderdash admits a transaction only while both have room. The default `maxTxsBytes` is
+100 MiB, the bytes of 50 full blocks. That fits 5,000 transactions of about 21 KB each,
+1,600 at 65,535 bytes each or about 936 contract transitions at 112,000 bytes each.
+Concurrent admissions can push the mempool slightly past either threshold because they
+check against the same remaining room.
+
+When the mempool is full, a new transaction can take the place of pending transactions that pay
+a lower fee increase, and only when those take at least as many bytes as it does; room that is
+still free is not counted towards it. Otherwise it is not kept. A higher fee increase therefore
+makes replacement possible and does not guarantee it.
+
+These limits are not consensus: nodes with different values agree on every block. A node with a
+smaller mempool holds fewer of the pending transactions, so a transaction waits for a proposer
+that holds it.
+
 Mempool configuration example:
 ```json
 {
   "mempool": {
     "size": 5000,
     "cacheSize": 10000,
-    "maxTxsBytes": 1048576,
+    "maxTxsBytes": 104857600,
     "timeoutCheckTx": "1s",
     "txEnqueueTimeout": "1s",
     "txSendRateLimit": 0,
@@ -213,5 +240,15 @@ The genesis configuration defines the initial state of the blockchain:
 | `platform.drive.tenderdash.genesis.genesis_time` | Block chain start time | ISO date string | `"2023-01-01T00:00:00Z"` |
 | `platform.drive.tenderdash.genesis.chain_id` | Unique chain identifier | String | `"dash-platform-testnet"` |
 | `platform.drive.tenderdash.genesis.validators` | Initial validator set | Array | See advanced docs |
+| `platform.drive.tenderdash.genesis.app_state` | Base64-encoded application state from the network's genesis | Generated for local and devnet if absent | See below |
+| `platform.drive.tenderdash.initialProtocolVersion` | Protocol version at genesis for local and devnet | `16` on the local preset | `12` |
 
-Genesis configuration is typically auto-generated based on other settings.
+On local networks and devnets, dashmate preserves a supplied `genesis.app_state` exactly, even
+when `initialProtocolVersion` differs. If the field is absent, dashmate encodes JSON such as
+`{"version":1,"initial_protocol_version":12}` using the first available value below.
+
+1. The configured `initialProtocolVersion`.
+2. A positive safe integer from the legacy `genesis.consensus_params.version.app_version`.
+3. The default for new chains, currently `16`.
+
+Mainnet and testnet always start at protocol version 1.

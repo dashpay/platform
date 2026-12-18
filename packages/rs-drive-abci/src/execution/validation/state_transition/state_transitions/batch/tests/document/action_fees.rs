@@ -38,6 +38,7 @@ mod action_fee_tests {
     use dpp::data_contract::document_type::{DocumentType, DocumentTypeRef};
     use dpp::data_contract::DataContract;
     use dpp::document::Document;
+    use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
     use dpp::identity::{Identity, IdentityPublicKey};
     use dpp::platform_value::{platform_value, Value};
     use dpp::state_transition::batch_transition::batched_transition::document_transition_action_type::DocumentTransitionActionType;
@@ -54,6 +55,10 @@ mod action_fee_tests {
     use drive::util::batch::GroveDbOpBatch;
     use drive::util::storage_flags::StorageFlags;
     use simple_signer::signer::SimpleSigner;
+
+    use crate::platform_types::platform_state::PlatformStateV0Methods;
+    use dpp::serialization::PlatformSerializable;
+    use std::sync::Arc;
 
     const IDENTITY_PUBLIC_KEY_BUDGET_EXCEEDED: u32 = 40218;
 
@@ -427,6 +432,62 @@ mod action_fee_tests {
             "a failed transition pays its gas and nothing else"
         );
         assert_eq!(pots(&setup, &tx), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn should_include_principal_in_archive_settlement_against_the_key_budget() {
+        let mode = GasFeesPaidBy::DocumentOwner;
+        let funds = dash_to_credits!(1);
+        let principal = OWNER_PART + MODERATORS_PART;
+        let setup_with_budget = |budget| {
+            let mut setup = game(mode, "fixed", funds, funds, Some(budget));
+            setup.platform_version = PlatformVersion::latest();
+            let mut state = setup.platform.state.load().as_ref().clone();
+            state.set_current_protocol_version_in_consensus(
+                PlatformVersion::latest().protocol_version,
+            );
+            setup.platform.state.store(Arc::new(state));
+            setup
+        };
+        let setup = setup_with_budget(funds);
+        let st = setup.card_creation(mode).await;
+        assert!(setup.check_tx(&st).is_empty());
+        let tx = setup.platform.drive.grove.start_transaction();
+        let SuccessfulExecution {
+            estimated_fees: Some(estimate),
+            fee_result: fee,
+            ..
+        } = setup.process(&st, &tx)
+        else {
+            panic!("expected creation")
+        };
+        assert_eq!(
+            fee.archive_fee,
+            6750 * st.serialize_to_bytes().unwrap().len() as u64
+        );
+        assert_eq!(
+            setup
+                .platform
+                .drive
+                .fetch_identity_key_remaining_budget(
+                    setup.user.id().to_buffer(),
+                    setup.user_key.id(),
+                    Some(&tx),
+                    PlatformVersion::latest()
+                )
+                .unwrap(),
+            Some(funds - principal - fee.total_base_fee())
+        );
+        // Only metered processing is allowed to overrun the key budget.
+        let short = principal + estimate.storage_fee + estimate.archive_fee - 1;
+        let setup = setup_with_budget(short);
+        let st = setup.card_creation(mode).await;
+        assert_eq!(
+            setup.check_tx(&st),
+            vec![IDENTITY_PUBLIC_KEY_BUDGET_EXCEEDED]
+        );
+        let tx = setup.platform.drive.grove.start_transaction();
+        assert_matches!(setup.process(&st, &tx), UnpaidConsensusError(_));
     }
 
     #[tokio::test]

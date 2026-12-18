@@ -45,7 +45,7 @@ const UPDATE: &str = "UPDATE_STORED_CONTRACT_FIXTURE";
 const FIXTURE: &str = "tests/fixtures/stored_contracts/stored.jsonl";
 
 /// The system contracts protocol version 15 has: every slot but the reserved feature flags and
-/// the token market contract, which arrives with the token marketplace in protocol version 16.
+/// the token market contract, which arrives with the token marketplace in protocol version 17.
 const SYSTEM_CONTRACTS: [SystemDataContract; 11] = [
     SystemDataContract::Withdrawals,
     SystemDataContract::MasternodeRewards,

@@ -6,6 +6,7 @@ use dpp::dashcore_rpc::dashcore_rpc_json::{DMNState, MasternodeListItem, Mastern
 use dpp::identity::hash::IdentityPublicKeyHashMethodsV0;
 use dpp::identity::IdentityPublicKey;
 use drive_abci::mimic::test_quorum::TestQuorumInfo;
+use drive_abci::platform_types::masternode::payout_address::stored_payout_address;
 use platform_version::version::PlatformVersion;
 use rand::prelude::{IteratorRandom, StdRng};
 use rand::Rng;
@@ -248,7 +249,10 @@ pub fn generate_test_masternodes(
                 revocation_reason: 0,
                 owner_address: Some(rng.gen::<[u8; 20]>()),
                 voting_address: generate_voting_address(rng, add_voting_keys_to_signer),
-                payout_address: Some(generate_payout_address(rng, add_payout_keys_to_signer)),
+                payout_address: Some(stored_payout_address(generate_payout_address(
+                    rng,
+                    add_payout_keys_to_signer,
+                ))),
                 payouts: None,
                 pub_key_operator,
                 operator_payout_address: None,
@@ -382,7 +386,10 @@ pub fn generate_test_masternodes(
                 revocation_reason: 0,
                 owner_address: Some(rng.gen::<[u8; 20]>()),
                 voting_address: generate_voting_address(rng, add_voting_keys_to_signer),
-                payout_address: Some(generate_payout_address(rng, add_payout_keys_to_signer)),
+                payout_address: Some(stored_payout_address(generate_payout_address(
+                    rng,
+                    add_payout_keys_to_signer,
+                ))),
                 payouts: None,
                 pub_key_operator,
                 operator_payout_address: None,

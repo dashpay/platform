@@ -83,6 +83,8 @@ impl<'a> TryFrom<&'a RequestPrepareProposal> for BlockProposal<'a> {
 
     fn try_from(value: &'a RequestPrepareProposal) -> Result<Self, Self::Error> {
         let RequestPrepareProposal {
+            witnesses: _,
+            max_witness_bytes: _,
             max_tx_bytes: _,
             txs,
             local_last_commit: _,
@@ -155,6 +157,9 @@ impl<'a> TryFrom<&'a RequestProcessProposal> for BlockProposal<'a> {
 
     fn try_from(value: &'a RequestProcessProposal) -> Result<Self, Self::Error> {
         let RequestProcessProposal {
+            witnesses: _,
+            witnesses_omitted: _,
+            witness_part_set_header: _,
             txs,
             proposed_last_commit: _,
             misbehavior: _,
@@ -267,6 +272,8 @@ mod tests {
 
     fn valid_prepare_proposal() -> RequestPrepareProposal {
         RequestPrepareProposal {
+            witnesses: vec![],
+            max_witness_bytes: 0,
             max_tx_bytes: 1024,
             txs: vec![vec![1, 2, 3]],
             local_last_commit: None,
@@ -285,6 +292,9 @@ mod tests {
 
     fn valid_process_proposal() -> RequestProcessProposal {
         RequestProcessProposal {
+            witnesses: vec![],
+            witnesses_omitted: false,
+            witness_part_set_header: None,
             txs: vec![vec![4, 5, 6]],
             proposed_last_commit: None,
             misbehavior: vec![],

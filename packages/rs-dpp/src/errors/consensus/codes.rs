@@ -128,6 +128,9 @@ impl ErrorWithCode for BasicError {
             Self::NonTransferableTokenTradeableError(_) => 10281,
             Self::DataContractCompiledMaxSizeExceededError(_) => 10282,
             Self::ContractError(DataContractError::DecodedValueBudgetExceeded(_)) => 10283,
+            Self::InvalidDocumentTypeDefinitionError(_) => 10284,
+            Self::DataContractMaxSerializedSizeExceededError(_) => 10285,
+            Self::DataContractExpandedDefinitionsSizeExceededError(_) => 10286,
 
             // Group Errors: 10350-10399
             Self::GroupPositionDoesNotExistError(_) => 10350,
@@ -182,6 +185,10 @@ impl ErrorWithCode for BasicError {
             Self::InvalidPrivateDocumentEntryCountError(_) => 10426,
             Self::InvalidPrivateDocumentEntrySizeError(_) => 10427,
             Self::DuplicatePrivateDocumentEntryError(_) => 10428,
+            Self::NonIncreasingBatchNonceError(_) => 10429,
+            Self::MultipleBatchShieldedBundlesError(_) => 10430,
+            Self::BatchDocumentEraseError(_) => 10431,
+            Self::BatchMintMissingRecipientError(_) => 10432,
 
             // Token Errors: 10450-10499
             Self::InvalidTokenIdError(_) => 10450,
@@ -239,6 +246,7 @@ impl ErrorWithCode for BasicError {
             Self::IdentityPublicKeyLimitsNotAllowedInShieldedIdentityCreationError(_) => 10538,
             Self::IdentityKeyLimitsUpdateEmptyError(_) => 10539,
             Self::IdentityPublicKeyTypeNotAllowedForPurposeError(_) => 10540,
+            Self::ClassicalIdentityPublicKeyNotAllowedError(_) => 10541,
 
             // State Transition Errors: 10600-10699
             Self::InvalidStateTransitionTypeError { .. } => 10600,
@@ -280,6 +288,7 @@ impl ErrorWithCode for BasicError {
             Self::ShieldedInvalidDenominationError(_) => 10827,
             Self::InvalidTokenDistributionEpochIntervalTooShortError(_) => 10828,
             Self::InvalidTokenOncePerIdentityDistributionAmountError(_) => 10829,
+            Self::DeprecatedPlatformAddressTypeError(_) => 10830,
 
             // Contract Moderation Errors: 10900-10949
             Self::InvalidContractModerationConfigError(_) => 10900,
@@ -323,6 +332,10 @@ impl ErrorWithCode for SignatureError {
             Self::PublicKeyWithLimitsCannotUpdateKeyLimitsError(_) => 20017,
             Self::PublicKeyWithLimitsCannotSignDataContractTransitionError(_) => 20018,
             Self::BasicMLDSAError(_) => 20019,
+            Self::BasicSLHDSAError(_) => 20020,
+            Self::BasicECDSAP384Error(_) => 20021,
+            Self::BasicMLDSAECDSAP384Error(_) => 20022,
+            Self::BasicMLDSA44Error(_) => 20023,
         }
     }
 }
@@ -406,6 +419,8 @@ impl ErrorWithCode for StateError {
             Self::PrivateDocumentEntrySizeMismatchError(_) => 40152,
             Self::ReferencedDocumentTypeRequirementNotMetError(_) => 40153,
             Self::DocumentSumOverflowError(_) => 40154,
+            Self::PrivateDocumentBucketNotFoundError(_) => 40155,
+            Self::DocumentActionNotPermittedError(_) => 40156,
 
             // Identity Errors: 40200-40299
             Self::IdentityAlreadyExistsError(_) => 40200,
@@ -483,6 +498,7 @@ impl ErrorWithCode for StateError {
             Self::TokenShieldedPaymentAmountMismatchError(_) => 40724,
             Self::TokenShieldedPaymentNotRequiredError(_) => 40725,
             Self::TokenNotTransferableError(_) => 40726,
+            Self::TokenClaimToPoolAmountMismatchError(_) => 40727,
 
             // Group errors: 40800-40899
             Self::IdentityNotMemberOfGroupError(_) => 40800,
@@ -557,6 +573,9 @@ impl ErrorWithCode for StateError {
             Self::EmergencySwitchFlipChangeLimitReachedError(_) => 41404,
             Self::EmergencySwitchFlipWithdrawalWhilePausedError(_) => 41405,
             Self::EmergencySwitchAlreadyOffError(_) => 41406,
+
+            // Withdrawal Errors: 41500-41549
+            Self::LargeWithdrawalTotalCreditsTooLowError(_) => 41500,
         }
     }
 }

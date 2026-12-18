@@ -3,6 +3,7 @@ import { Flags } from '@oclif/core';
 import GroupBaseCommand from '../../oclif/command/GroupBaseCommand.js';
 import printArrayOfObjects from '../../printers/printArrayOfObjects.js';
 import printObject from '../../printers/printObject.js';
+import { emergencySwitchStatusRows } from '../../status/emergencySwitches.js';
 import { OUTPUT_FORMATS } from '../../constants.js';
 import colors from '../../status/colors.js';
 import { ServiceStatusEnum } from '../../status/enums/serviceStatus.js';
@@ -91,6 +92,8 @@ export default class GroupStatusCommand extends GroupBaseCommand {
             plain['Platform Peers'] = scope.platform.tenderdash.peers || 'n/a';
             plain['Platform Network'] = scope.platform.tenderdash.network || 'n/a';
           }
+
+          Object.assign(plain, emergencySwitchStatusRows(scope.platform.emergencySwitches));
         }
 
         printObject(plain, flags.format);

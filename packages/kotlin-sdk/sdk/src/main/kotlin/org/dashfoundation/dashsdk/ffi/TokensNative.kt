@@ -205,7 +205,14 @@ internal object TokensNative {
      * (`{"actionTakers":<takers>}`, where `<takers>` is one of
      * `{"$type":"noOne"}`, `{"$type":"contractOwner"}`,
      * `{"$type":"mainGroup"}`, `{"$type":"identity","identity":"<base58>"}`
-     * or `{"$type":"group","position":<u16>}`). The typed `TokenConfigChange` offers
+     * or `{"$type":"group","position":<u16>}`), 32 = Conventions
+     * (`{"conventions":<conventions>}`, rs-dpp's JSON form of a
+     * `TokenConfigurationConvention`, e.g.
+     * `{"conventions":{"$formatVersion":"0","localizations":{"en":{"$formatVersion":"0","shouldCapitalize":true,"singularForm":"Token","pluralForm":"Tokens"}},"decimals":8}}`),
+     * 33 = PerpetualDistribution (`{"perpetualDistribution":<distribution>}`,
+     * rs-dpp's JSON form of a `TokenPerpetualDistribution`, or
+     * `{"perpetualDistribution":null}`; at protocol version 16 Platform
+     * refuses every change of this item, consensus code 10006). The typed `TokenConfigChange` offers
      * only MaxSupply so far. Group-gatable.
      * Returns the outcome JSON (see `TokenConfigUpdateOutcome.fromJson`).
      */

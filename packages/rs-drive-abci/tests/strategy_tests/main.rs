@@ -36,6 +36,7 @@
 extern crate core;
 use dpp::bls::SecretKey as BlsPrivateKey;
 mod addresses_with_balance;
+mod dpns_ops;
 mod execution;
 mod failures;
 mod masternode_list_item_helpers;

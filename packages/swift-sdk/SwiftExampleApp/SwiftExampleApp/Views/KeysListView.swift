@@ -306,7 +306,7 @@ struct KeysListView: View {
     defer { isDisabling = false }
 
     do {
-      let signer = KeychainSigner(modelContainer: modelContext.container)
+      let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
       try await wallet.updateIdentity(
         identityId: identity.identityId,
         addPublicKeys: [],

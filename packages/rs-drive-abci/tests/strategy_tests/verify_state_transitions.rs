@@ -11,6 +11,7 @@ use dpp::asset_lock::reduced_asset_lock_value::AssetLockValueGettersV0;
 use dpp::document::property_names::PRICE;
 use dpp::state_transition::proof_result::{StateTransitionProofResult};
 use dpp::state_transition::{StateTransition };
+use dpp::state_transition::shield_from_asset_lock_transition::ShieldFromAssetLockTransition;
 use dpp::state_transition::StateTransitionType;
 use dpp::state_transition::StateTransitionWitnessSigned;
 use dpp::state_transition::address_funding_from_asset_lock_transition::accessors::AddressFundingFromAssetLockTransitionAccessorsV0;
@@ -43,7 +44,7 @@ use drive::state_transition_action::batch::batched_transition::BatchedTransition
 use drive::state_transition_action::batch::batched_transition::document_transition::document_base_transition_action::DocumentBaseTransitionActionAccessorsV0;
 use drive::state_transition_action::batch::batched_transition::document_transition::document_create_transition_action::{DocumentCreateTransitionActionAccessorsV0, DocumentFromCreateTransitionAction};
 use drive::state_transition_action::batch::batched_transition::document_transition::document_purchase_transition_action::DocumentPurchaseTransitionActionAccessorsV0;
-use drive::state_transition_action::batch::batched_transition::document_transition::document_replace_transition_action::DocumentFromReplaceTransitionAction;
+use drive::state_transition_action::batch::batched_transition::document_transition::document_replace_transition_action::{DocumentFromReplaceTransitionAction, DocumentReplaceTransitionActionAccessorsV0};
 use drive::state_transition_action::batch::batched_transition::document_transition::document_transfer_transition_action::DocumentTransferTransitionActionAccessorsV0;
 use drive::state_transition_action::batch::batched_transition::document_transition::document_update_price_transition_action::DocumentUpdatePriceTransitionActionAccessorsV0;
 use drive::state_transition_action::batch::batched_transition::token_transition::token_base_transition_action::TokenBaseTransitionActionAccessorsV0;
@@ -279,6 +280,20 @@ pub(crate) fn verify_state_transitions_were_or_were_not_executed(
         .iter()
         .enumerate()
         .map(|(num, (state_transition, result))| {
+            // Rebuilding a shield action against committed state would reject its
+            // own spent nullifiers. Check those writes directly and query the proof below.
+            if let StateTransition::ShieldFromAssetLock(ShieldFromAssetLockTransition::V1(shield)) =
+                state_transition
+            {
+                assert_eq!(result.code, 0);
+                for action in &shield.actions {
+                    assert!(platform
+                        .drive
+                        .has_nullifier(&action.nullifier, None, &mut vec![], platform_version,)
+                        .expect("read shield nullifier"));
+                }
+                return (state_transition.clone(), None, true);
+            }
             // if let StateTransition::DocumentsBatch(batch) = state_transition {
             //     let _first = batch.document_transitions().first().unwrap();
             //
@@ -606,13 +621,18 @@ pub(crate) fn verify_state_transitions_were_or_were_not_executed(
                                     }
                                 }
                                 DocumentTransitionAction::ReplaceAction(replace_action) => {
+                                    // The document keeps its stored owner, whoever signs a
+                                    // replace a type's permissions grant to another identity
+                                    let owner_id = replace_action
+                                        .stored_owner_id()
+                                        .unwrap_or(batch_transition.owner_id());
                                     if *was_executed {
                                         // it's also possible we deleted something we replaced
                                         if let Some(document) = document {
                                             let mut expected_document =
                                                 Document::try_from_replace_transition_action(
                                                     replace_action,
-                                                    batch_transition.owner_id(),
+                                                    owner_id,
                                                     platform_version,
                                                 )
                                                 .expect("expected to get document");
@@ -636,7 +656,7 @@ pub(crate) fn verify_state_transitions_were_or_were_not_executed(
                                                 document,
                                                 Document::try_from_replace_transition_action(
                                                     replace_action,
-                                                    batch_transition.owner_id(),
+                                                    owner_id,
                                                     platform_version,
                                                 )
                                                 .expect("expected to get document")
@@ -1401,8 +1421,8 @@ pub(crate) fn verify_state_transitions_were_or_were_not_executed(
                 | StateTransitionAction::TokenUnshieldWithShieldedFeeAction(_)
                 | StateTransitionAction::TokenPurchaseFromShieldedPoolAction(_)
                 | StateTransitionAction::PrivateDocumentCreateFromShieldedPoolAction(_) => {
-                    // The strategy harness does not generate shielded transitions (no shielded
-                    // `OperationType`), so their proof-verification roundtrip isn't exercised here.
+                    // Scheduled shielded transitions exercise settlement and sum trees.
+                    // Their proof-verification roundtrip is covered in dedicated tests.
                     // IdentityCreateFromShieldedPool's strict prove/verify is covered by the unit
                     // test in rs-drive's verify module; its credit conservation is pinned by the
                     // converter conservation unit test (no AddToSystemCredits / RHS-internal).
