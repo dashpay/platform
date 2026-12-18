@@ -1,20 +1,48 @@
 use crate::abci::app::{BlockExecutionApplication, PlatformApplication, TransactionalApplication};
 use crate::abci::AbciError;
+use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::types::block_execution_context::v0::{
     BlockExecutionContextV0Setters, ProposerResults,
 };
 use crate::platform_types::block_execution_outcome;
 use crate::platform_types::block_proposal::v0::BlockProposal;
+use crate::platform_types::block_proposal::WITNESS_PART_BYTES;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
 use crate::rpc::core::CoreRPCLike;
 use dpp::dashcore::Network;
+use dpp::state_transition::split_form::ENVELOPE_MARKER;
 use dpp::version::TryIntoPlatformVersioned;
+use prost::encoding::{encode_key, encode_varint, WireType};
+use tenderdash_abci::merkle::merkle_hash;
 use tenderdash_abci::proto::abci as proto;
 use tenderdash_abci::proto::abci::tx_record::TxAction;
 use tenderdash_abci::proto::abci::{ExecTxResult, TxRecord};
 use tenderdash_abci::proto::types::CoreChainLock;
+use tenderdash_abci::proto::types::PartSetHeader;
+
+/// Tenderdash builds this header only after PrepareProposal returns. Derive
+/// it from the kept records for the proposer cache, including empty positions.
+fn prepared_witness_header(records: &[TxRecord]) -> Option<PartSetHeader> {
+    if !records.iter().any(|record| !record.witness.is_empty()) {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    for record in records
+        .iter()
+        .filter(|r| matches!(r.action(), TxAction::Unmodified | TxAction::Added))
+    {
+        encode_key(1, WireType::LengthDelimited, &mut bytes);
+        encode_varint(record.witness.len() as u64, &mut bytes);
+        bytes.extend_from_slice(&record.witness);
+    }
+    let parts: Vec<_> = bytes.chunks(WITNESS_PART_BYTES).collect();
+    Some(PartSetHeader {
+        total: u32::try_from(parts.len()).ok()?,
+        hash: merkle_hash(&parts).to_vec(),
+    })
+}
 
 pub fn prepare_proposal<'a, A, C>(
     app: &A,
@@ -92,6 +120,12 @@ where
         Err(_) => None,
     };
 
+    if !request.witnesses.is_empty() && request.witnesses.len() != request.txs.len() {
+        return Err(
+            AbciError::BadRequest("witness list is not aligned with transactions".into()).into(),
+        );
+    }
+
     // Filter out transactions exceeding max_block_size
     let mut transactions_exceeding_max_block_size = Vec::new();
     {
@@ -108,9 +142,34 @@ where
 
         if let Some(index_to_remove_at) = index_to_remove_at {
             transactions_exceeding_max_block_size.extend(request.txs.drain(index_to_remove_at..));
+            request.witnesses.truncate(index_to_remove_at);
         }
     }
 
+    // A legacy decoder sees only transaction bytes. Keep it unchanged and
+    // exclude any attempted pairing before it can execute a legacy transaction.
+    let mut removed = Vec::new();
+    if !request.witnesses.is_empty()
+        && !platform_state
+            .split_form_active_at_height(u64::try_from(request.height).unwrap_or_default())?
+    {
+        let mut witnesses = request.witnesses.drain(..);
+        let mut kept = Vec::new();
+        for tx in request.txs {
+            if witnesses.next().is_some_and(|w| !w.is_empty())
+                || tx.first() == Some(&ENVELOPE_MARKER)
+            {
+                removed.push(TxRecord {
+                    tx,
+                    action: TxAction::Removed.into(),
+                    witness: vec![],
+                });
+            } else {
+                kept.push(tx);
+            }
+        }
+        request.txs = kept;
+    }
     let mut block_proposal: BlockProposal = (&request).try_into()?;
 
     if let Some(core_chain_lock_update) = core_chain_lock_update.as_ref() {
@@ -126,10 +185,20 @@ where
         block_proposal.core_chain_locked_height = last_committed_core_height;
     }
 
+    // Replacing or rewinding the transaction invalidates any prior verdict,
+    // including when the new preparation fails before installing its result.
+    app.block_execution_context()
+        .write()
+        .map_err(|_| ExecutionError::CorruptedCodeExecution("poisoned block execution context"))?
+        .take();
+
     // Prepare transaction
     let transaction_guard = if request.height == app.platform().config.abci.genesis_height as i64 {
         // special logic on init chain
-        let transaction_guard = app.transaction().read().unwrap();
+        let transaction_guard = app
+            .transaction()
+            .read()
+            .map_err(|_| ExecutionError::CorruptedCodeExecution("poisoned block transaction"))?;
         if transaction_guard.is_none() {
             Err(Error::Abci(AbciError::BadRequest("received a prepare proposal request for the genesis height before an init chain request".to_string())))?;
         };
@@ -145,12 +214,16 @@ where
         transaction_guard
     } else {
         app.start_transaction();
-        app.transaction().read().unwrap()
+        app.transaction()
+            .read()
+            .map_err(|_| ExecutionError::CorruptedCodeExecution("poisoned block transaction"))?
     };
 
     let transaction = transaction_guard
         .as_ref()
-        .expect("transaction must be started");
+        .ok_or(ExecutionError::NotInTransaction(
+            "transaction must be started",
+        ))?;
 
     // Taken from the proposal execution is about to consume: process proposal needs them to
     // tell this block apart from a competing one at the same height and round, and nothing else
@@ -183,7 +256,7 @@ where
     // We need to let Tenderdash know about the transactions we should remove from execution
     let valid_tx_count = state_transitions_result.valid_count();
     let failed_tx_count = state_transitions_result.failed_count();
-    let delayed_tx_count = transactions_exceeding_max_block_size.len();
+    let mut delayed_tx_count = transactions_exceeding_max_block_size.len();
     let invalid_paid_tx_count = state_transitions_result.invalid_paid_count();
     let invalid_unpaid_tx_count = state_transitions_result.invalid_unpaid_count();
 
@@ -198,12 +271,11 @@ where
     let execution_results = state_transitions_result.into_execution_results();
     // sanity check
     if execution_results.len() != request.txs.len() {
-        return Err(Error::Execution(
-            crate::error::execution::ExecutionError::CorruptedCodeExecution(
-                "Size of execution results must match number of transactions in request",
-            ),
-        ));
+        return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
+            "Size of execution results must match number of transactions in request",
+        )));
     }
+    let mut witnesses = request.witnesses.into_iter();
     for (state_transition_execution_result, raw_state_transition) in
         execution_results.into_iter().zip(request.txs)
     {
@@ -236,8 +308,11 @@ where
                 );
                 TxAction::Removed
             }
-            // State Transition was not executed as it reached the maximum time limit
-            StateTransitionExecutionResult::NotExecuted(..) => TxAction::Delayed,
+            // The proposal ran out of time or sidecar space.
+            StateTransitionExecutionResult::NotExecuted(..) => {
+                delayed_tx_count += 1;
+                TxAction::Delayed
+            }
         };
 
         let tx_result: Option<ExecTxResult> =
@@ -249,13 +324,19 @@ where
             }
         }
 
+        let witness = witnesses.next().unwrap_or_default();
         tx_records.push(TxRecord {
-            witness: vec![],
+            witness: if tx_action == TxAction::Unmodified {
+                witness
+            } else {
+                vec![]
+            },
             action: tx_action.into(),
             tx: raw_state_transition,
         });
     }
 
+    tx_records.extend(removed);
     // Add up exceeding transactions to the response
     tx_records.extend(
         transactions_exceeding_max_block_size
@@ -289,6 +370,8 @@ where
     block_execution_context.set_proposer_results(Some(ProposerResults {
         #[cfg(any(test, feature = "mocks"))]
         archive_fees,
+        witness_part_set_header: prepared_witness_header(&response.tx_records),
+        witnesses_omitted: false,
         response: response.clone(),
         proposed_app_version,
         validator_set_quorum_hash,
@@ -296,7 +379,7 @@ where
 
     app.block_execution_context()
         .write()
-        .unwrap()
+        .map_err(|_| ExecutionError::CorruptedCodeExecution("poisoned block execution context"))?
         .replace(block_execution_context);
 
     let elapsed_time_ms = timer.elapsed().as_millis();
@@ -322,4 +405,42 @@ where
     );
 
     Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use prost::Message;
+    use tenderdash_abci::proto::types::WitnessData;
+
+    #[test]
+    fn should_prepare_proposal_header_over_only_the_kept_positions_across_parts() {
+        let record = |action: TxAction, witness| TxRecord {
+            action: action.into(),
+            witness,
+            ..Default::default()
+        };
+        let first = vec![1; WITNESS_PART_BYTES / 2];
+        let second = vec![2; WITNESS_PART_BYTES / 2];
+        let records = [
+            record(TxAction::Unmodified, first.clone()),
+            record(TxAction::Removed, vec![]),
+            record(TxAction::Unmodified, vec![]),
+            record(TxAction::Delayed, vec![]),
+            record(TxAction::Unmodified, second.clone()),
+        ];
+        let encoded = WitnessData {
+            witnesses: vec![first, vec![], second],
+        }
+        .encode_to_vec();
+        let (left, right) = encoded.split_at(WITNESS_PART_BYTES);
+        assert_eq!(
+            prepared_witness_header(&records),
+            Some(PartSetHeader {
+                total: 2,
+                hash: merkle_hash(&[left, right]).to_vec(),
+            })
+        );
+        assert_eq!(prepared_witness_header(&records[1..4]), None);
+    }
 }

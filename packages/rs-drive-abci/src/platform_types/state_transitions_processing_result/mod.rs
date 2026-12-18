@@ -13,6 +13,8 @@ use dpp::fee::fee_result::FeeResult;
 pub enum NotExecutedReason {
     /// The proposer ran out of time
     ProposerRanOutOfTime,
+    /// The encoded sidecar would exceed the proposal budget.
+    WitnessBudgetExceeded,
 }
 
 /// State Transition Execution Result represents a result of the single state transition execution.
@@ -53,7 +55,6 @@ pub enum StateTransitionExecutionResult {
         address_balance_changes: BTreeMap<PlatformAddress, CreditOperation>,
     },
     /// State Transition was not executed at all.
-    /// The only current reason for this is that the proposer reached the maximum time limit
     NotExecuted(NotExecutedReason),
 }
 

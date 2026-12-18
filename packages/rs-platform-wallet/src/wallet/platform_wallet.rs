@@ -26,6 +26,7 @@ use super::identity::network::{
     stored_input_key_refusal, top_up_fee_for_selection, top_up_size_for_inputs,
     IdentityFundingInputs, NoStoredKeyAddressSigner, TopUpScope,
 };
+use super::identity::network::{PendingBatchStore, StoreBatchNonces};
 #[cfg(feature = "shielded")]
 use super::identity::state::manager::NewIdentityKeyOrigin;
 use super::identity::{IdentityManager, IdentityWallet};
@@ -502,6 +503,86 @@ impl PlatformWallet {
     /// Access the core wallet (balance, UTXOs, addresses).
     pub fn core(&self) -> &CoreWallet<SpvBroadcaster> {
         &self.core
+    }
+
+    /// Where this wallet keeps the batches it signs until proofs resolve them: the durable
+    /// store attached with [`Self::set_pending_batch_store`], or else the database of the
+    /// shielded store the wallet is bound to. Both outlive the process, and the SDK reads the
+    /// unresolved batches each keeps before it hands out an identity-contract nonce, so a
+    /// batch kept before a restart keeps its nonces whatever the wallet signs first;
+    /// `IdentityWallet::resolve_pending_batch` settles them by proof. With neither, the
+    /// wallet has nowhere to keep a batch across a restart and signs none
+    /// ([`PlatformWalletError::PendingBatchStoreUnavailable`]).
+    pub fn pending_batch_store(&self) -> Result<Arc<dyn PendingBatchStore>, PlatformWalletError> {
+        if let Some(store) = self.identity.attached_batch_store.get() {
+            return Ok(store);
+        }
+        #[cfg(feature = "shielded")]
+        if let Some(coordinator) = self
+            .shielded_binding()
+            .and_then(|binding| binding.coordinator.upgrade())
+        {
+            return Ok(coordinator.store().clone());
+        }
+        Err(PlatformWalletError::PendingBatchStoreUnavailable)
+    }
+
+    /// Keep the batches this wallet signs in `store`, a durable store, instead of the
+    /// shielded store or for a wallet without one. The SDK reads the unresolved batches
+    /// `store` already keeps and pins their nonces before this returns, and from then on
+    /// before every identity-contract nonce it hands out until a read succeeds. A store that
+    /// does not outlive the process is refused, and so is one that cannot be read: then it is
+    /// not attached, and the SDK keeps reading it before each nonce until it can; once the
+    /// store is closed unread, every such nonce fails. Attaching the attached store again
+    /// changes nothing.
+    ///
+    /// The store the wallet keeps its batches in now is replaced only while it keeps no
+    /// unresolved batch of this wallet: after a restart nothing would read one there, and its
+    /// nonces could be handed out again. Otherwise this is refused and the store stays; once
+    /// its batches are resolved ([`IdentityWallet::resolve_pending_batch`]) it can be replaced.
+    /// No batch of this wallet is kept in the replaced store from then on.
+    pub async fn set_pending_batch_store(
+        &self,
+        store: Arc<dyn PendingBatchStore>,
+    ) -> Result<(), PlatformWalletError> {
+        if !store.is_durable() {
+            return Err(PlatformWalletError::InvalidParameter(
+                "a pending-batch store attached to a wallet must outlive the process".into(),
+            ));
+        }
+        let attached = &self.identity.attached_batch_store;
+        let _replacing = attached.replacing().await;
+        if attached
+            .get()
+            .is_some_and(|current| Arc::ptr_eq(&current, &store))
+        {
+            return Ok(());
+        }
+        let previous = self.pending_batch_store().ok();
+        if let Some(previous) = previous
+            .as_ref()
+            .filter(|previous| !Arc::ptr_eq(previous, &store))
+        {
+            let held = previous.unresolved_batches().await?;
+            if held
+                .iter()
+                .any(|batch| batch.wallet_id == self.wallet_id && !batch.is_resolved())
+            {
+                return Err(PlatformWalletError::InvalidParameter(
+                    "the wallet's pending-batch store still keeps unresolved batches of the \
+                     wallet; it is replaced only once they are resolved"
+                        .into(),
+                ));
+            }
+        }
+        self.sdk
+            .register_persisted_batch_source(Arc::new(StoreBatchNonces::of(&store)));
+        self.sdk
+            .restore_persisted_batch_nonces()
+            .await
+            .map_err(PlatformWalletError::Sdk)?;
+        attached.attach(store, previous.as_ref());
+        Ok(())
     }
 
     /// Access the identity wallet.
@@ -1104,6 +1185,7 @@ impl PlatformWallet {
             document_erase_gate: Default::default(),
             dpns_operation_gate: Default::default(),
             dpns_sync_progress: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
+            attached_batch_store: Default::default(),
             #[cfg(feature = "shielded")]
             contact_shielded_addresses: super::shielded::ContactShieldedAddresses::new(Arc::clone(
                 &shielded_keys,
@@ -1489,7 +1571,8 @@ impl PlatformWallet {
     /// Once installed, the reservations of the private contact requests the
     /// store holds unconfirmed payments for are restored into this wallet's
     /// identities ([`Self::restore_private_contact_payments`]), with no host
-    /// call and no crypto provider.
+    /// call and no crypto provider, and the wallet's SDK reads the batches the
+    /// store keeps before it hands out an identity-contract nonce.
     #[cfg(feature = "shielded")]
     async fn install_shielded_views(
         &self,
@@ -1505,6 +1588,10 @@ impl PlatformWallet {
             snapshot_generation,
         )
         .await?;
+        // Before this wallet's SDK hands out an identity-contract nonce it reads the batches
+        // the store keeps, without waiting for the store here.
+        self.sdk
+            .register_persisted_batch_source(coordinator.batch_nonce_source());
         // After the install transaction: the restore takes the store and
         // wallet locks on its own.
         self.restore_private_payments_or_defer(coordinator).await;

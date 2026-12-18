@@ -451,7 +451,7 @@ fn error_to_internal_error_execution_result(
 /// Every kind matched here is one that `StateTransitionIsAllowedValidationV0::validate_is_allowed`
 /// refuses, unpaid and before execution, below the protocol version that introduces token pools,
 /// so this returns an empty list at every earlier version.
-fn token_shielded_pools_touched(state_transition: &StateTransition) -> Vec<[u8; 32]> {
+pub(super) fn token_shielded_pools_touched(state_transition: &StateTransition) -> Vec<[u8; 32]> {
     match state_transition {
         StateTransition::Batch(batch) => batch
             .transitions_iter()

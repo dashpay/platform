@@ -11,6 +11,16 @@ pub(crate) const DPNS_USERNAMES_PAGE_LIMIT: u32 = DEFAULT_MAX_QUERY_LIMIT as u32
 pub(crate) const DPNS_USERNAMES_MAX_PAGES: usize = 10;
 
 mod balance;
+mod batch;
+#[cfg(feature = "shielded")]
+pub(crate) use batch::is_pool_deposit;
+pub(crate) use batch::{AttachedBatchStore, StoreBatchNonces};
+pub use batch::{
+    BatchSubmitOptions, InMemoryPendingBatchStore, PendingBatch, PendingBatchAttempt,
+    PendingBatchState, PendingBatchStore, ReservedNonces, SplitBatchRelay, WalletBatch,
+    WalletBatchError, WalletBatchOutcome, BATCH_SIGNING_PURPOSES, MAX_BATCH_ATTEMPTS,
+    MIN_BATCH_ITEMS,
+};
 mod contract;
 pub use contract::{ContractSectionChanges, DataContractUpdatePreview};
 mod contract_fee_claim;

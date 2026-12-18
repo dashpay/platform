@@ -1,4 +1,5 @@
 mod strict;
+pub(crate) use strict::SignedBundles;
 
 pub use strict::{verify_bundles_strict, ShieldedBundleInput, ShieldedBundleVerificationFailure};
 

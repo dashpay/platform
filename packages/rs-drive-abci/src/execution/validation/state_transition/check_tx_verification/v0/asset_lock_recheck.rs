@@ -27,7 +27,9 @@ use dpp::ProtocolError;
 
 /// Check the lock's own floor independently of the payer's ability to cover
 /// the archive fee. A recheck has no metered estimate to add to that fee.
-pub(super) fn recheck_asset_lock<C>(
+pub(in crate::execution::validation::state_transition::check_tx_verification) fn recheck_asset_lock<
+    C,
+>(
     platform: &PlatformRef<C>,
     transition: &StateTransition,
     proof: &AssetLockProof,
