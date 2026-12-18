@@ -21,6 +21,7 @@ import type {
   CreateWalletOptions,
   Credits,
   DashPayProfile,
+  DashPaySyncSummary,
   DashSdkEvent,
   DiscoverIdentitiesOptions,
   DpnsSearchResult,
@@ -75,8 +76,11 @@ export interface DashSdkSubscription {
 
 /**
  * Creates the SDK and its wallet manager for one network and returns the
- * manager's handle. One manager per network per process: both SDKs refuse a
- * second manager on the same SDK.
+ * manager's handle. One manager per network per process: a second manager
+ * for a network would share the first one's stores (the SwiftData store on
+ * iOS, the Room database and the secrets store on Android), so the module
+ * rejects opening a network that already has an open manager with a `bridge`
+ * error. Close the first one to open it again.
  *
  * iOS: `SDK(network:contextProvider:)`, the SwiftData container
  * (`DashModelContainer.create(url:)` or `create()`), then
@@ -120,11 +124,14 @@ export function loadWallets(managerId: ManagerId): Promise<WalletId[]> {
 
 /**
  * Creates a wallet from a mnemonic and returns its id. The SDK keeps an
- * encrypted copy of the mnemonic, which every later signing call reads.
+ * encrypted copy of the mnemonic, which every later signing call reads. A
+ * wallet whose mnemonic could not be stored is not left behind: the call
+ * rejects with the storage error and the wallet is gone.
  * iOS: `createWallet(mnemonic:network:name:birthHeight:)`, then
  * `WalletStorage.storeMnemonic(_:for:)` under the returned id, which the Swift
- * SDK leaves to its host. Android: `createWallet(mnemonic, name, birthHeight)`,
- * which stores the mnemonic itself.
+ * SDK leaves to its host; when storing throws, `deleteWallet` for that id,
+ * then the rejection. Android: `createWallet(mnemonic, name, birthHeight)`,
+ * which stores the mnemonic itself and rolls back the same way.
  */
 export function createWallet(managerId: ManagerId, options: CreateWalletOptions): Promise<WalletId> {
   return call(() => NativeDashSdk.createWallet(managerId, options));
@@ -210,7 +217,8 @@ export function searchNames(
 
 /**
  * The cached profile of one of the wallet's own identities, or `null` when it
- * has none. A local read; the SDK's DashPay sync refreshes it.
+ * has none. A local read. The DashPay sync fills and refreshes the cache, and
+ * it does not run by itself: see {@link startDashPaySync}.
  * iOS: `ManagedPlatformWallet.getDashPayProfile(identityId:)`, which rejects for
  * an identity the wallet does not hold. Android: `dashpay.getProfile(identityId)`,
  * which resolves `null` for it.
@@ -225,7 +233,8 @@ export function getOwnProfile(
 
 /**
  * The cached profile of a contact of `ownerIdentityId`, or `null` when none
- * is cached. A local read.
+ * is cached. A local read; the DashPay sync ({@link startDashPaySync}) fills
+ * the cache.
  * iOS: `ManagedPlatformWallet.getContactProfile(ownerIdentityId:contactIdentityId:)`.
  * Android: `dashpay.getContactProfile(ownerIdentityId, contactIdentityId)`.
  */
@@ -240,8 +249,9 @@ export function getContactProfile(
 
 /**
  * Reads any identity's profile from the network, with proof, or `null` when
- * it publishes none. Not in either SDK yet; added to both by a separate SDK
- * pull request.
+ * it publishes none or the network holds no such identity. Needs no wallet.
+ * `PlatformWalletManager.fetchDashPayProfile(identityId)` in both SDKs, which
+ * a separate SDK pull request adds.
  */
 export function fetchProfile(managerId: ManagerId, identityId: IdentityId): Promise<DashPayProfile | null> {
   return call(() => NativeDashSdk.fetchProfile(managerId, identityId));
@@ -440,6 +450,43 @@ export function shieldFromIdentity(managerId: ManagerId, args: ShieldFromIdentit
 }
 
 // ---------------------------------------------------------------------------
+// DashPay sync
+// ---------------------------------------------------------------------------
+
+/**
+ * Starts the recurring DashPay sync: contact requests and profiles of every
+ * loaded wallet. Neither SDK starts it by itself, and until it runs (or
+ * {@link dashPaySyncNow} does) the cached profiles and contact lists are not
+ * refreshed and no `dashPaySyncing` event fires. Starting it twice is a no-op.
+ * `startDashPaySync()` in both SDKs.
+ */
+export function startDashPaySync(managerId: ManagerId): Promise<void> {
+  return call(() => NativeDashSdk.startDashPaySync(managerId));
+}
+
+/** Stops the recurring DashPay sync. A pass already running ends by itself. `stopDashPaySync()` in both SDKs. */
+export function stopDashPaySync(managerId: ManagerId): Promise<void> {
+  return call(() => NativeDashSdk.stopDashPaySync(managerId));
+}
+
+/**
+ * Sets the seconds between DashPay sync passes, from the next pass on.
+ * iOS: `setDashPaySyncInterval(seconds:)`. Android: `setDashPaySyncInterval(seconds)`.
+ */
+export function setDashPaySyncInterval(managerId: ManagerId, seconds: UInt64String): Promise<void> {
+  return call(() => NativeDashSdk.setDashPaySyncInterval(managerId, seconds));
+}
+
+/**
+ * Runs one DashPay sync pass now and resolves when it ends. When a pass was
+ * already running, none is started and every field of the summary is zero.
+ * `dashPaySyncNow()` in both SDKs.
+ */
+export function dashPaySyncNow(managerId: ManagerId): Promise<DashPaySyncSummary> {
+  return call(() => NativeDashSdk.dashPaySyncNow(managerId));
+}
+
+// ---------------------------------------------------------------------------
 // Contacts
 // ---------------------------------------------------------------------------
 
@@ -510,7 +557,11 @@ export function contactLists(managerId: ManagerId, walletId: WalletId, identityI
 /**
  * Accepts the incoming request from `senderIdentityId`, replying the way it
  * came: privately, paid from the shielded account `account`, to a private
- * request; with a `contactRequest` otherwise.
+ * request; with a `contactRequest` otherwise. When the wallet holds no
+ * incoming request from that sender, both SDKs return nothing for the lookup
+ * and the module rejects with a `bridge` error (code `null`, not retryable)
+ * without calling accept. For an identity the wallet does not hold, iOS
+ * rejects with the SDK's `wallet` error and Android with that `bridge` error.
  * iOS: `managedIdentity(identityId:).getIncomingContactRequest(senderId:)`, then
  * `acceptContactRequestReplyingInKind(walletId:resolver:account:request:signer:)`.
  * Android: `dashpay.incomingContactRequest(ourIdentityId, senderId)`, then
@@ -532,8 +583,9 @@ export function acceptContactRequest(
  * How `ourIdentityId` and a contact exchanged private requests, and the
  * shielded address the contact asked to be paid at; `null` when neither
  * request was private.
- * iOS: `ManagedIdentity.privateContact(contactId:)`.
- * Android: `dashpay.privateContact(ourIdentityId, contactId)`.
+ * iOS: `ManagedIdentity.privateContact(contactId:)`; rejects for an identity
+ * the wallet does not hold.
+ * Android: `dashpay.privateContact(ourIdentityId, contactId)`; resolves `null` for it.
  */
 export function privateContact(
   managerId: ManagerId,

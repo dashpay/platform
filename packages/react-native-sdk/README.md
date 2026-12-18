@@ -30,6 +30,14 @@ Each call needs an SDK call on each platform. Where one is missing:
 | `fetchProfile` | Rejects with a `bridge` error until the Swift SDK has `PlatformWalletManager.fetchDashPayProfile(identityId:)` ([#7149](https://github.com/dashpay/platform/pull/7149)) | Waits on the SDK pull request that adds a typed, proved profile read |
 | Every other call | Ready | Ready |
 
+**The Android library cannot be resolved by a host yet.** It depends on
+`org.dashj:dash-sdk-android`, which no release has published to Maven Central
+so far: the release workflow builds the library and attaches
+`dash-sdk-android-<version>.aar` to each Platform GitHub release, and its
+Maven Central step is skipped until its publishing credentials are set up.
+Until then an Android host builds the Kotlin SDK itself and publishes it to
+its local Maven repository (`packages/kotlin-sdk/PUBLISHING.md`).
+
 ## Example
 
 ```typescript
@@ -113,7 +121,8 @@ Kotlin SDK's `KeySecurityPolicy` documentation
   needs Android user authentication (biometric or device credential) within
   the last 30 seconds (`KeystoreManager.AUTH_VALIDITY_SECONDS`). Outside that
   window signing fails unless a `BiometricGate` can show a prompt, which needs
-  an Activity. **A host that signs without an Activity on screen, for example
+  an Activity. This module passes the Kotlin SDK no `BiometricGate`, so it
+  never prompts. **A host that signs without an Activity on screen, for example
   from a background task or a plugin with no UI of its own, cannot sign under
   this policy.** On a device with no screen lock the SDK writes new keys under
   the device-bound key instead and reports that.
@@ -144,7 +153,8 @@ while it is locked.
 ## Handles
 
 - A **manager** is an opaque `ManagerId` string from `openManager`. There is one
-  per network per process: both SDKs refuse a second manager on the same SDK.
+  per network per process: a second one would share the first one's stores, so
+  `openManager` rejects for a network that already has an open manager.
   `closeManager` shuts it down. **On iOS that can take tens of seconds**: it
   waits for every native operation already admitted, such as a sync pass or a
   payment in flight, and has no upper bound if one never returns. Do not
@@ -165,8 +175,20 @@ names its manager. The events are `shieldedBalance`, `shieldedSyncProgress`,
 are not kept: after attaching, read the current state with `shieldedBalance`.
 `remove()` on the returned subscription stops delivery.
 
+A `shieldedBalance` event carries the latest state, and a revision can be
+skipped. `dashPaySyncing` mirrors a flag both SDKs read about once a second,
+so a pass shorter than that can go unreported.
+
+## Sync loops
+
+Neither SDK starts a sync by itself. `startShieldedSync` starts the shielded
+pool sync, and `startDashPaySync` the DashPay sync, which is what fills and
+refreshes the cached profiles and contact lists: until it runs, or
+`dashPaySyncNow` does, `getOwnProfile` and `getContactProfile` read an empty
+cache and no `dashPaySyncing` event fires.
+
 Neither SDK announces an incoming contact request. Run `syncContactRequests`
-and read `contactLists`.
+or `dashPaySyncNow` and read `contactLists`.
 
 ## Errors
 
@@ -175,9 +197,11 @@ Every function rejects with a `DashSdkError` for an error the SDK reported:
 | Field | Meaning |
 |---|---|
 | `domain` | `wallet` (Rust `PlatformWalletFFIResultCode`), `sdk` (Rust `DashSDKErrorCode`), `keystore` (the platform's secret store) or `bridge` (the native module itself, for example an unknown manager id or a value that is not hex) |
-| `code` | The Rust code, as Rust numbers it, for `wallet` and `sdk`; `null` otherwise |
+| `code` | The Rust code, as Rust numbers it, for `wallet` and `sdk`; `null` otherwise, and for an error an SDK raised itself before calling Rust |
+| `consensusCode` | The consensus error code when Platform refused a state transition (rs-dpp numbering); `null` otherwise |
+| `consensusKind` | Its family: `basic`, `signature`, `fee`, `state` or `unknown`; `null` when `consensusCode` is |
 | `delivery` | For a call that pays: `notSent`, `maybeSent` or `lockHeld`; `null` otherwise |
-| `retryable` | Whether the SDK says the same call may be made again |
+| `retryable` | Whether the SDK says the same call may be made again; always `false` for `keystore` and `bridge` |
 | `message` | For people, not for branching |
 
 A `maybeSent` payment may still execute: show it as pending and never send it
@@ -195,8 +219,22 @@ The native contract: every promise rejects with code `DASH_SDK_ERROR`
 is passed on unchanged.
 
 Where the two SDKs differ, the difference is passed on, not hidden:
-`getOwnProfile` and `contactLists` reject on iOS for an identity the wallet
-does not hold, and resolve `null` or empty lists on Android.
+
+- For an identity the wallet does not hold, `getOwnProfile`, `contactLists`
+  and `privateContact` reject on iOS and resolve `null` or empty lists on
+  Android. `acceptContactRequest` rejects on both, with the SDK's `wallet`
+  error on iOS and a `bridge` error on Android.
+- An argument an SDK refuses before it calls Rust is a `wallet` error on iOS
+  and a `bridge` error on Android, and the two SDKs do not refuse the same
+  values: a sync interval of `"0"`, an amount of `"0"`, more than 64 accounts
+  in `bindShielded`, and a page count or account number of 2^31 or more are
+  refused by the Kotlin SDK and passed to Rust by the Swift SDK.
+
+The module itself rejects, as `bridge` errors: an unknown manager id, a second
+`openManager` for a network that already has an open manager, a value that is
+not hex of the length its type has or not a decimal number, and
+`acceptContactRequest` when the wallet holds no incoming request from that
+sender.
 
 On iOS the module itself rejects with `bridge`, before any SDK call, for:
 
@@ -234,24 +272,27 @@ reported as `bridge`.
 
 The package version is the platform version: `scripts/release/bump_version.js`
 moves it with the workspaces, and the Android library depends on
-`org.dashj:dash-sdk-android` of the same version.
+`org.dashj:dash-sdk-android` of the same version (not on Maven Central yet,
+see Status).
 
 The iOS pod compiles the SwiftDashSDK sources with the module glue and links
 `DashSDKFFI.xcframework`. Neither is in git under this folder.
 `scripts/prepare-ios.mjs`, run by `prepack`, places them in `ios/vendor/`:
 
 - the sources are copied from `../swift-sdk/Sources/SwiftDashSDK`;
-- the xcframework is copied from a local build at
-  `../swift-sdk/DashSDKFFI.xcframework`, or downloaded from the Platform GitHub
-  release of the package version (`DashSDKFFI-<version>.xcframework.zip`).
+- the xcframework is downloaded from the Platform GitHub release of the
+  package version (`DashSDKFFI-<version>.xcframework.zip`).
 
 A download is refused unless its SHA-256 equals the release's published
 checksum file, and unless the Swift sources being packed are the ones the
 release's xcframework was built from (its `commit.txt` asset): the Swift code
 and the library must come from the same revision. That comparison covers the
 whole folder that is copied, so a file git does not track there, ignored or
-not, is refused too. `--from-release` ignores a
-local build. The packed package is about 107 MB.
+not, is refused too. The packed package is about 107 MB.
+
+For development, `npm run prepare:ios -- --local` takes the xcframework from a
+local build at `../swift-sdk/DashSDKFFI.xcframework` instead. Nothing checks a
+local build against the sources, so `prepack` never uses one.
 
 ## Development
 
