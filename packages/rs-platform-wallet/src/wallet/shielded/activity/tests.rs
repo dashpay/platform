@@ -640,7 +640,7 @@ fn should_date_each_note_by_the_pass_that_first_saw_it() {
     let mut d = derive_activity_with_sightings(
         &input,
         &BTreeMap::new(),
-        &vec![
+        &[
             FirstSeen {
                 from_position: 5,
                 at_ms: SEEN_AT,
