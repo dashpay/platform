@@ -17,19 +17,22 @@ final class AssetLockIdentityRecipientPersistenceTests: XCTestCase {
     private let outPointHex = String(repeating: "31", count: 32) + ":0"
     private var rawOutPoint: Data { Data(repeating: 0x31, count: 32) + Data(repeating: 0, count: 4) }
 
-    private func snapshot(status: Int) -> PlatformWalletPersistenceHandler.AssetLockEntrySnapshot {
+    private func snapshot(
+        status: Int, proof: Data? = nil
+    ) -> PlatformWalletPersistenceHandler.AssetLockEntrySnapshot {
         .init(outPointHex: outPointHex, transactionBytes: Data([3, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
               fundingTypeRaw: 2, identityIndexRaw: 0, accountIndexRaw: 0,
-              amountDuffs: 50_500, statusRaw: status, proofBytes: nil)
+              amountDuffs: 50_500, statusRaw: status, proofBytes: proof)
     }
 
     /// One store round: the row's upsert, then (optionally) its recipient,
     /// as Rust delivers them.
     private func round(
-        _ handler: PlatformWalletPersistenceHandler, status: Int, recipient: Data? = nil
+        _ handler: PlatformWalletPersistenceHandler, status: Int, recipient: Data? = nil, proof: Data? = nil
     ) throws {
         handler.beginChangeset(walletId: walletId)
-        XCTAssertTrue(handler.persistAssetLocks(walletId: walletId, upserts: [snapshot(status: status)], removed: []))
+        XCTAssertTrue(handler.persistAssetLocks(
+            walletId: walletId, upserts: [snapshot(status: status, proof: proof)], removed: []))
         if let recipient {
             try handler.persistAssetLockIdentityRecipient(
                 walletId: walletId, outPoint: rawOutPoint, identityId: recipient)
@@ -96,18 +99,35 @@ final class AssetLockIdentityRecipientPersistenceTests: XCTestCase {
             try handler.loadAssetLockIdentityRecipient(walletId: walletId, outPoint: rawOutPoint), recipient)
     }
 
-    /// A consumed row is terminal: a stale recipient naming another identity
-    /// is dropped for that row instead of failing the round, as the SQLite
-    /// store and the in-memory apply do.
-    func testShouldSkipAConflictingRecipientOnAConsumedRow() throws {
-        let container = try DashModelContainer.createInMemory()
-        let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
-        try round(handler, status: 1, recipient: recipient)
-        try round(handler, status: 4)
-        try round(handler, status: 4, recipient: otherRecipient)
-        XCTAssertEqual(
-            try handler.loadAssetLockIdentityRecipient(walletId: walletId, outPoint: rawOutPoint), recipient)
-        XCTAssertEqual(try handler.loadCachedAssetLocks(walletId: walletId).first?.statusRaw, 4)
+    /// A consumed row is terminal: a snapshot whose recipient names another
+    /// identity is stale and skipped whole for that row instead of failing
+    /// the round, as the SQLite store skips the row. Neither its recipient nor
+    /// any field its upsert staged (the proof here) reaches the row, whether
+    /// the recipient comes as the sidecar after the upsert (the native order)
+    /// or on the snapshot itself.
+    func testShouldSkipAConflictingConsumedSnapshotWhole() throws {
+        let storedProof = Data([1, 1, 1])
+        let staleProof = Data([2, 2, 2])
+        for inline in [false, true] {
+            let container = try DashModelContainer.createInMemory()
+            let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
+            try round(handler, status: 1, recipient: recipient)
+            try round(handler, status: 4, proof: storedProof)
+            if inline {
+                var stale = snapshot(status: 4, proof: staleProof)
+                stale.identityRecipient = otherRecipient
+                handler.beginChangeset(walletId: walletId)
+                XCTAssertTrue(handler.persistAssetLocks(walletId: walletId, upserts: [stale], removed: []))
+                XCTAssertTrue(handler.endChangeset(walletId: walletId, success: true))
+            } else {
+                try round(handler, status: 4, recipient: otherRecipient, proof: staleProof)
+            }
+            let row = try handler.loadCachedAssetLocks(walletId: walletId).first
+            XCTAssertEqual(row?.statusRaw, 4)
+            XCTAssertEqual(row?.proofBytes, storedProof, "inline: \(inline)")
+            XCTAssertEqual(
+                try handler.loadAssetLockIdentityRecipient(walletId: walletId, outPoint: rawOutPoint), recipient)
+        }
     }
 
     /// The consumed exception counts only a row consumed before the round. A
@@ -132,12 +152,14 @@ final class AssetLockIdentityRecipientPersistenceTests: XCTestCase {
     }
 
     /// An assignment is a round of its own with no upsert of the row: it
-    /// fills or repeats a live row's recipient and changes nothing else.
+    /// fills a live row that records no recipient, at every live status, and
+    /// a repeat changes nothing else.
     func testShouldAssignARecipientToALiveRowInARoundOfItsOwn() throws {
-        let container = try DashModelContainer.createInMemory()
-        let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
         for status in [0, 1, 2, 3, 5] {
+            let container = try DashModelContainer.createInMemory()
+            let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
             try round(handler, status: status)
+            XCTAssertNil(try handler.loadAssetLockIdentityRecipient(walletId: walletId, outPoint: rawOutPoint))
             for _ in 0..<2 {
                 handler.beginChangeset(walletId: walletId)
                 try handler.persistAssetLockIdentityRecipient(

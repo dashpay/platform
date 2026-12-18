@@ -277,8 +277,11 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// A shielded fund-from-asset-lock resume named a different Orchard
     /// recipient than the one its tracked lock recorded, or an unbound identity
     /// top-up lock was resumed or assigned to a different identity than the one
-    /// its row recorded. This call submitted nothing new, but the lock is held
-    /// (`.lockHeld`): resume it with the recorded recipient.
+    /// its row recorded. This call submitted nothing new. Read the error's
+    /// `payment?.delivery`: `.lockHeld` supplies the held outpoint, so resume
+    /// it with the recorded recipient; `.maybeSent` (a lock recovered from the
+    /// chain, whose Platform use is unknown) supplies none, so reconcile the
+    /// tracked locks rather than assume a lock is held.
     case errorAssetLockRecipientMismatch = 61
     /// A key of a DashPay invitation claim already belongs to another
     /// identity; the message is a JSON detail naming it.
@@ -445,7 +448,11 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     case errorWithdrawalAmountOutOfRange = 92
     /// An asset lock was built but its row could not be stored, so it was
     /// removed with its inputs released before anything was sent. Nothing was
-    /// paid; a new call is safe.
+    /// paid, and a new call cannot pay twice; the error's
+    /// `payment?.isRetryable` says whether the store's failure was transient
+    /// or a permanent refusal. An outpoint an operation already reported for
+    /// the lock (a build callback, as the CoinJoin drain's) names the
+    /// abandoned lock: never resume it.
     case errorAssetLockAbandonedBeforeSend = 93
     /// A fixed-amount asset lock built with a fee ceiling would pay a higher
     /// Core miner fee than the one the user approved. Abandoned before it was
@@ -1052,10 +1059,15 @@ public enum PlatformWalletError: LocalizedError {
     /// submitted or paid; resume with the recorded recipient
     /// (`PersistentAssetLock.shieldedRecipientRaw43` /
     /// `TrackedAssetLock.shieldedRecipientRaw43`). Locks tracked before the
-    /// recipient was recorded carry none and accept the caller's.
+    /// recipient was recorded carry none and accept the caller's. Also an
+    /// unbound identity top-up lock resumed or assigned to a different
+    /// identity than the one its row recorded.
     ///
-    /// `payment` is Rust's class: `.lockHeld` with the tracked lock to resume
-    /// with the recorded recipient.
+    /// `payment` is Rust's class; read `delivery`, not this case: `.lockHeld`
+    /// supplies the tracked lock to resume with the recorded recipient;
+    /// `.maybeSent` (a lock recovered from the chain, whose Platform use is
+    /// unknown) supplies none, so reconcile the tracked locks rather than
+    /// assume a lock is held.
     case assetLockRecipientMismatch(String, payment: PlatformPaymentClass? = nil)
     /// Code 89: an unbound identity top-up lock records no identity to pay,
     /// so no resume pays it; it may have been meant for someone else's
@@ -1079,7 +1091,11 @@ public enum PlatformWalletError: LocalizedError {
     case assetLockConsumptionUnknown(String, payment: PlatformPaymentClass? = nil)
     /// Code 93: an asset lock was built but its row could not be stored, so it
     /// was removed with its inputs released before anything was sent. Nothing
-    /// was paid and the call's outpoint is all zero: a new call is safe.
+    /// was paid, and a new call cannot pay twice; `payment?.isRetryable` says
+    /// whether the store's failure was transient or a permanent refusal. The
+    /// external identity top-up reports no outpoint for it, but an outpoint an
+    /// operation already reported (a build callback, as the CoinJoin drain's)
+    /// names the abandoned lock: never resume it.
     case assetLockAbandonedBeforeSend(String, payment: PlatformPaymentClass? = nil)
     /// The asset lock cannot be used yet: its transaction has not reached the
     /// queried node, or it needs a ChainLock proof and is not chain-locked

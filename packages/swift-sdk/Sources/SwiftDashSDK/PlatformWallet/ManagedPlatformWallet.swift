@@ -7028,8 +7028,11 @@ extension ManagedPlatformWallet {
     ///
     /// The outpoint reaches `onAssetLockBuilt` only when the native call returns, whatever the outcome: a process
     /// that dies during the call never gets it, although the lock may already be on the network or used. So on
-    /// every launch, before offering a new top-up, list the tracked locks and resume every one that records an
-    /// `identityRecipient` and is not consumed.
+    /// every launch, before offering a new top-up, reconcile the tracked locks that record an
+    /// `identityRecipient`: resume each one whose status is still pending (`built` through `chainLocked`). A
+    /// `recoveredFromChain` lock may already have been used on Platform, which the wallet cannot tell: do not
+    /// resume it at launch, show it as neither paid nor pending, and leave it to an explicit recovery the user
+    /// starts. None of these rows licenses building a replacement lock.
     ///
     /// The native call runs to completion even if the calling task is
     /// cancelled, and its outcome is still delivered.
