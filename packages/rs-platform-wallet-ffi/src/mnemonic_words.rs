@@ -17,7 +17,7 @@ use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::ptr;
 
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::address_private_key::secret_string_into_raw;
 use crate::error::{PlatformWalletFFIResult, PlatformWalletFFIResultCode};
@@ -168,7 +168,9 @@ pub unsafe extern "C" fn platform_wallet_mnemonic_validate(
 ///
 /// # Safety
 /// `mnemonic` must be null or a pointer returned by
-/// [`platform_wallet_mnemonic_generate`] that has not been freed yet. The
+/// [`platform_wallet_mnemonic_generate`],
+/// [`platform_wallet_mnemonic_normalize_phrase`] or
+/// [`platform_wallet_mnemonic_cleanup_phrase`] that has not been freed yet. The
 /// caller must not have written to the buffer: the free finds its length by
 /// the first NUL, so a moved terminator frees the wrong size and leaves the
 /// rest of the phrase unwiped.
@@ -181,8 +183,11 @@ pub unsafe extern "C" fn platform_wallet_mnemonic_free(mnemonic: *mut c_char) {
 }
 
 /// NFKD + lowercase + whitespace-collapse (`normalizePhrase:`). Raw key-wallet
-/// primitive (no platform policy). On success the caller owns `*out_string`
-/// and must free it via [`crate::xpub_render::platform_wallet_free_string`].
+/// primitive (no platform policy). The phrase is a secret: this function wipes
+/// every copy of it that it makes, except `*out_string`. On success the caller
+/// owns `*out_string` and must free it via
+/// [`crate::xpub_render::platform_wallet_free_string`], or via
+/// [`platform_wallet_mnemonic_free`] to zero the phrase first.
 ///
 /// # Safety
 /// `phrase` must point to a valid null-terminated UTF-8 C string; `out_string`
@@ -197,15 +202,17 @@ pub unsafe extern "C" fn platform_wallet_mnemonic_normalize_phrase(
     *out_string = std::ptr::null_mut();
 
     let p = unwrap_result_or_return!(CStr::from_ptr(phrase).to_str());
-    let normalized = key_wallet::Mnemonic::normalize_phrase(p);
-    let c = unwrap_result_or_return!(CString::new(normalized));
-    *out_string = c.into_raw();
+    let normalized = Zeroizing::new(key_wallet::Mnemonic::normalize_phrase(p));
+    *out_string = unwrap_result_or_return!(secret_string_into_raw(normalized));
     PlatformWalletFFIResult::ok()
 }
 
 /// Minimal cleanup + CJK auto-split (`cleanupPhrase:`). Raw key-wallet
-/// primitive. On success the caller owns `*out_string` and must free it via
-/// [`crate::xpub_render::platform_wallet_free_string`].
+/// primitive. As [`platform_wallet_mnemonic_normalize_phrase`] does, it wipes
+/// every copy of the phrase that it makes, except `*out_string`. On success the
+/// caller owns `*out_string` and must free it via
+/// [`crate::xpub_render::platform_wallet_free_string`], or via
+/// [`platform_wallet_mnemonic_free`] to zero the phrase first.
 ///
 /// # Safety
 /// `phrase` must point to a valid null-terminated UTF-8 C string; `out_string`
@@ -220,9 +227,8 @@ pub unsafe extern "C" fn platform_wallet_mnemonic_cleanup_phrase(
     *out_string = std::ptr::null_mut();
 
     let p = unwrap_result_or_return!(CStr::from_ptr(phrase).to_str());
-    let cleaned = key_wallet::Mnemonic::cleanup_phrase(p);
-    let c = unwrap_result_or_return!(CString::new(cleaned));
-    *out_string = c.into_raw();
+    let cleaned = Zeroizing::new(key_wallet::Mnemonic::cleanup_phrase(p));
+    *out_string = unwrap_result_or_return!(secret_string_into_raw(cleaned));
     PlatformWalletFFIResult::ok()
 }
 

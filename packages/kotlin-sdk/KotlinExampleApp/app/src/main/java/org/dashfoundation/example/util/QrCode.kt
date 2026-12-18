@@ -36,9 +36,10 @@ fun generateQrBitmap(content: String, sizePx: Int = 512): Bitmap? = try {
  * case-insensitive but the address casing is preserved (base58check /
  * bech32m payloads are case-sensitive).
  *
- * Address validation is intentionally lighter than iOS (which routes
- * through the Rust `DashAddress.parse` FFI — not bridged in the Kotlin
- * SDK yet): any non-empty candidate without whitespace is accepted.
+ * Unlike iOS, this parser does not check the address: any non-empty
+ * candidate without whitespace is accepted. The send screen checks the
+ * recipient it fills in with [DashAddress.parse] for the active network
+ * (Rust's `Address.validate` for a Core address), as iOS's parser does.
  */
 data class ScannedPayment(val address: String, val amount: String?) {
     companion object {
