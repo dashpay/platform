@@ -9,12 +9,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use dash_sdk::platform::Fetch;
+use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-use dpp::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel};
+use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
 use key_wallet::wallet::root_extended_keys::RootExtendedPrivKey;
 use platform_wallet::wallet::identity::network::derive_ecdsa_identity_auth_keypair_from_master;
 
-use super::signer::derive_identity_key;
+use super::signer::added_identity_key;
 use super::wait::wait_for_identity_visible_to_platform;
 use super::wallet_factory::{RegisteredIdentity, TestWallet};
 use super::{FrameworkError, FrameworkResult};
@@ -29,16 +31,16 @@ const POST_ROTATE_VISIBILITY_TIMEOUT: Duration = Duration::from_secs(60);
 /// post-registration gate uses.
 const POST_ROTATE_VISIBILITY_STREAK: u32 = 2;
 
-/// Rotate (add + disable) the AUTHENTICATION key on `identity` at the
-/// caller-chosen `(new_key_index, purpose, security_level)` slot,
-/// disabling the key currently sitting at `disable_key_id`.
+/// Rotate (add + disable) a key of `purpose` at `security_level` on
+/// `identity`: add one at the key id after the identity's highest, of the
+/// type the network admits at its protocol version
+/// ([`added_identity_key`]), and disable the key at `disable_key_id`.
 ///
 /// On success:
 ///   1. The new key is broadcast to Platform via
 ///      `IdentityUpdateTransition` and confirmed visible.
-///   2. The matching private bytes are injected into
-///      `identity.signer` so subsequent state transitions sign with
-///      the freshly-rotated key.
+///   2. `identity.signer` signs with the new key: a post-quantum key
+///      from the seed, a secp256k1 key from its injected private bytes.
 ///   3. `identity.critical_key` is overwritten with the new
 ///      [`IdentityPublicKey`] when the rotation targets the CRITICAL
 ///      auth slot (the only `RegisteredIdentity` field that holds a
@@ -57,42 +59,65 @@ const POST_ROTATE_VISIBILITY_STREAK: u32 = 2;
 ///   TODO). For TK-001c that's acceptable: the test signs the
 ///   post-rotation transfer with the NEW key, so the local stale
 ///   `disabled_at` flag never matters.
-/// - The new key must live in the seed's DIP-9 derivation tree —
-///   `key_index` is hardened-derived from `test_wallet`'s seed at
-///   `identity.identity_index`, so the new private bytes match the
-///   public payload broadcast on chain.
+/// - The new key lives in the seed's derivation tree at
+///   `identity.identity_index` and its key id, so the signer's private
+///   bytes match the public payload broadcast on chain.
 pub async fn rotate_identity_authentication_key(
     test_wallet: &TestWallet,
     identity: &mut RegisteredIdentity,
-    new_key_index: u32,
     purpose: Purpose,
     security_level: SecurityLevel,
     disable_key_id: u32,
 ) -> FrameworkResult<IdentityPublicKey> {
-    let network = test_wallet.platform_wallet().sdk().network;
+    let sdk = test_wallet.platform_wallet().sdk();
+    let network = sdk.network;
     let seed = test_wallet.seed_bytes();
 
-    // Re-derive the secret alongside the public key so the cache
-    // injection below uses the *same* bytes the broadcast keeps.
-    let new_secret =
-        derive_identity_secret(&seed, network, identity.identity_index, new_key_index)?;
-    let new_public_key = derive_identity_key(
+    let on_chain = Identity::fetch(sdk, identity.id)
+        .await
+        .map_err(|err| {
+            FrameworkError::Wallet(format!(
+                "rotate_identity_authentication_key: identity fetch: {err}"
+            ))
+        })?
+        .ok_or_else(|| {
+            FrameworkError::Wallet(format!(
+                "rotate_identity_authentication_key: identity {} not found",
+                identity.id
+            ))
+        })?;
+    let new_key_id = on_chain
+        .public_keys()
+        .keys()
+        .max()
+        .map_or(0, |max| max.saturating_add(1));
+    let network_version = sdk.network_protocol_version_now().await.map_err(|err| {
+        FrameworkError::Wallet(format!(
+            "rotate_identity_authentication_key: network protocol version: {err}"
+        ))
+    })?;
+    let new_public_key = added_identity_key(
         &seed,
         network,
         identity.identity_index,
-        new_key_index,
+        new_key_id,
         purpose,
         security_level,
+        network_version,
     )?;
 
-    // Inject the new (pubkey-hash, secret) pair into the signer
-    // BEFORE broadcast — `try_from_identity_with_signer` signs a
+    // Inject a new secp256k1 key's (pubkey-hash, secret) pair into the
+    // signer BEFORE broadcast — `try_from_identity_with_signer` signs a
     // proof-of-possession against the new key as part of the
     // identity-update transition, so the signer must already resolve
     // the new key to its matching secret at that point.
-    let signer_mut = Arc::make_mut(&mut identity.signer);
-    let pubkey_compressed = compressed_pubkey(&new_public_key)?;
-    signer_mut.inject_identity_key(&pubkey_compressed, new_secret);
+    if new_public_key.key_type() == KeyType::ECDSA_SECP256K1 {
+        let new_secret =
+            derive_identity_secret(&seed, network, identity.identity_index, new_key_id)?;
+        let signer_mut = Arc::make_mut(&mut identity.signer);
+        let pubkey_compressed = compressed_pubkey(&new_public_key)?;
+        signer_mut.inject_identity_key(&pubkey_compressed, new_secret);
+    }
 
     // Broadcast the add + disable in a single transition. The
     // production wallet handles MASTER-key selection internally
@@ -144,7 +169,7 @@ pub async fn rotate_identity_authentication_key(
 /// Re-derive the 32-byte secp256k1 secret for the DIP-9 identity
 /// auth slot at `(identity_index, key_index)`.
 ///
-/// Pulled out as a private helper because `derive_identity_key`
+/// Pulled out as a private helper because `added_identity_key`
 /// returns only the public payload and we need the secret bytes for
 /// the signer cache injection. Keeps the seed handling in one place
 /// rather than threading `RootExtendedPrivKey::new_master` through
@@ -172,11 +197,9 @@ fn derive_identity_secret(
 }
 
 /// Extract the 33-byte compressed secp256k1 pubkey from an
-/// [`IdentityPublicKey`] built via [`derive_identity_key`].
-///
-/// The helper only ever produces `ECDSA_SECP256K1` payloads, so the
-/// `data` field carries the raw 33-byte public key — exactly the
-/// shape the signer cache hashes at construction time.
+/// `ECDSA_SECP256K1` [`IdentityPublicKey`]: its `data` field carries the
+/// raw 33-byte public key — exactly the shape the signer cache hashes at
+/// construction time.
 fn compressed_pubkey(key: &IdentityPublicKey) -> FrameworkResult<[u8; 33]> {
     if key.key_type() != KeyType::ECDSA_SECP256K1 {
         return Err(FrameworkError::Wallet(format!(

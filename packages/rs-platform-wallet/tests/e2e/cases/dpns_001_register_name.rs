@@ -37,33 +37,6 @@ use crate::framework::wait::{
 /// margin (50M floor + sweep transfer fee ~6.5M + buffer).
 const REGISTRATION_FUNDING: u64 = 150_000_000;
 
-/// Headroom carried on the funding address residual so the chain-time
-/// `IdentityCreateFromAddresses` dynamic fee (~110.86M observed on
-/// testnet — `validate_fees_of_event_v0 PaidFromAddressInputs`
-/// baseline plus the slot-2 TRANSFER key's storage cost) clears with
-/// buffer for protocol-version drift. Mirrors the
-/// `setup_with_n_identities` `REGISTRATION_HEADROOM` constant in
-/// `framework/mod.rs` — the residual must absorb the dynamic fee
-/// after registration consumes `REGISTRATION_FUNDING`, otherwise the
-/// chain returns
-/// `AddressesNotEnoughFundsError(required=110_862_220)` (QA-701-B).
-const REGISTRATION_HEADROOM: u64 = 150_000_000;
-
-/// Bank → funding-address gross. Funds the registration transition
-/// (`REGISTRATION_FUNDING`) plus the dynamic-fee residual headroom
-/// (`REGISTRATION_HEADROOM`). Earlier sizings (~200M) left only ~70M
-/// after the registration consumed `REGISTRATION_FUNDING`, which fell
-/// short of the ~110.86M dynamic fee — DPNS-001 then panicked with
-/// "Insufficient combined address balances: total available is less
-/// than required 110862220". Reuses the same arithmetic as
-/// `setup_with_n_identities`'s funding policy.
-const FUNDING_CREDITS: u64 = REGISTRATION_FUNDING + REGISTRATION_HEADROOM;
-
-/// Floor `wait_for_balance` keys on before registration runs. Under
-/// Option C (DeductFromInput) the address receives exactly
-/// `FUNDING_CREDITS`, so the floor equals the funded amount.
-const FUNDING_FLOOR: u64 = FUNDING_CREDITS;
-
 /// Per-step deadline: bank funding observation, identity visibility,
 /// DPNS resolver visibility.
 const STEP_TIMEOUT: Duration = Duration::from_secs(120);
@@ -81,7 +54,15 @@ async fn dpns_001_register_and_resolve_name() {
 
     let s = setup().await.expect("e2e setup failed");
 
-    // 1. Bank-fund a fresh address.
+    // 1. Bank-fund a fresh address with the registration and the
+    //    estimated chain-time IdentityCreateFromAddresses fee, which the
+    //    chain takes from the address residual. Option C
+    //    (DeductFromInput) delivers exactly `funding_credits`.
+    let funding_credits = s
+        .test_wallet
+        .identity_registration_credits(REGISTRATION_FUNDING, 0)
+        .await
+        .expect("registration funding");
     let funding_addr = s
         .test_wallet
         .next_unused_address()
@@ -89,7 +70,7 @@ async fn dpns_001_register_and_resolve_name() {
         .expect("derive funding address");
     s.ctx
         .bank()
-        .fund_address(&funding_addr, FUNDING_CREDITS)
+        .fund_address(&funding_addr, funding_credits)
         .await
         .expect("bank.fund_address");
     // Found-025: the rs-sdk address-sync drops a fetched balance update
@@ -103,7 +84,7 @@ async fn dpns_001_register_and_resolve_name() {
     wait_for_address_balance_chain_confirmed_n(
         s.ctx.sdk(),
         &funding_addr,
-        FUNDING_FLOOR,
+        funding_credits,
         CHAIN_CONFIRMED_CONSECUTIVE_SUCCESSES,
         STEP_TIMEOUT,
     )

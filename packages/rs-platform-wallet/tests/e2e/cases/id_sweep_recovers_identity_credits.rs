@@ -37,16 +37,10 @@ use crate::framework::wait::{
     wait_for_address_balance_chain_confirmed_n, CHAIN_CONFIRMED_CONSECUTIVE_SUCCESSES,
 };
 
-/// Bank-funded credits the funding address starts with. Option C
-/// (DeductFromInput) delivers exactly this amount. Sized so the
-/// residual after 90M registration (150M) covers the chain-time
-/// IdentityCreateFromAddresses dynamic fee (~125M; grew from ~110.86M
-/// after QA-800 added a 4th CRITICAL key, +~550 bytes × 27_000
-/// credits/byte ≈ +14.85M) with ~25M buffer for the sweep
+/// Credits the funding address keeps beyond the registration and its
+/// estimated chain-time IdentityCreateFromAddresses fee, for the sweep
 /// teardown's combined-address-balance requirement.
-const FUNDING_CREDITS: u64 = 240_000_000;
-/// Under Option C the address receives exactly FUNDING_CREDITS.
-const FUNDING_FLOOR: u64 = 240_000_000;
+const TEARDOWN_BUFFER: u64 = 25_000_000;
 
 /// Credits committed to the swept identity. KEPT LARGER than
 /// 0.001 tDASH: this test exists to exercise the sweep path, which
@@ -80,7 +74,14 @@ async fn id_sweep_recovers_identity_credits() {
 
     let bank_identity_id = s.ctx.bank_identity().id;
 
-    // Register a fresh identity with comfortable headroom.
+    // Register a fresh identity with comfortable headroom. Option C
+    // (DeductFromInput) delivers exactly `funding_credits`.
+    let funding_credits = s
+        .test_wallet
+        .identity_registration_credits(REGISTRATION_FUNDING, 0)
+        .await
+        .expect("registration funding")
+        + TEARDOWN_BUFFER;
     let funding_addr = s
         .test_wallet
         .next_unused_address()
@@ -88,7 +89,7 @@ async fn id_sweep_recovers_identity_credits() {
         .expect("derive funding address");
     s.ctx
         .bank()
-        .fund_address(&funding_addr, FUNDING_CREDITS)
+        .fund_address(&funding_addr, funding_credits)
         .await
         .expect("bank.fund_address");
     // Found-025: the rs-sdk address-sync drops a fetched balance update
@@ -102,7 +103,7 @@ async fn id_sweep_recovers_identity_credits() {
     wait_for_address_balance_chain_confirmed_n(
         s.ctx.sdk(),
         &funding_addr,
-        FUNDING_FLOOR,
+        funding_credits,
         CHAIN_CONFIRMED_CONSECUTIVE_SUCCESSES,
         STEP_TIMEOUT,
     )

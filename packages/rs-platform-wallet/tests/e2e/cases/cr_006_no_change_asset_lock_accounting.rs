@@ -27,7 +27,7 @@ use platform_wallet::AssetLockFunding;
 
 use crate::framework::prelude::*;
 use crate::framework::signer::{
-    derive_identity_key, SeedBackedCoreSigner, SeedBackedIdentitySigner,
+    fresh_identity_keys, SeedBackedCoreSigner, SeedBackedIdentitySigner,
 };
 use crate::framework::tx_accounting::{assert_tracked_lock_accounting, wait_for_live_record};
 
@@ -61,26 +61,22 @@ async fn cr_006_no_change_asset_lock_accounting() {
     let wallet = s.test_wallet.platform_wallet();
     let wallet_id = wallet.wallet_id();
 
-    // Step 2: the identity's keys (MASTER, HIGH, TRANSFER — the trio the
-    // teardown identity sweep needs).
-    let keys = [
-        (0, Purpose::AUTHENTICATION, SecurityLevel::MASTER),
-        (1, Purpose::AUTHENTICATION, SecurityLevel::HIGH),
-        (2, Purpose::TRANSFER, SecurityLevel::CRITICAL),
-    ];
-    let mut keys_map = BTreeMap::new();
-    for (key_index, purpose, level) in keys {
-        let key = derive_identity_key(
-            &seed_bytes,
-            network,
-            IDENTITY_INDEX,
-            key_index,
-            purpose,
-            level,
-        )
-        .expect("derive identity key");
-        keys_map.insert(key.id() as u32, key);
+    // Step 2: the keys the base wallet gives a new identity at the
+    // network's protocol version; they hold MASTER, HIGH and TRANSFER, the
+    // trio the teardown identity sweep needs.
+    let fresh = fresh_identity_keys(wallet.sdk(), &seed_bytes, IDENTITY_INDEX)
+        .await
+        .expect("the new identity's keys");
+    for (purpose, level) in [
+        (Purpose::AUTHENTICATION, SecurityLevel::MASTER),
+        (Purpose::AUTHENTICATION, SecurityLevel::HIGH),
+        (Purpose::TRANSFER, SecurityLevel::CRITICAL),
+    ] {
+        fresh
+            .role(purpose, level)
+            .expect("a role the sweep signs with");
     }
+    let keys_map = fresh.keys;
     let identity_signer = SeedBackedIdentitySigner::new(&seed_bytes, network, IDENTITY_INDEX)
         .expect("build SeedBackedIdentitySigner");
     let asset_lock_signer = SeedBackedCoreSigner::new(seed_bytes, network);

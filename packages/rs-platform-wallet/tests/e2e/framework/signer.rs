@@ -1,22 +1,37 @@
-//! Seed-backed `Signer<IdentityPublicKey>` for the e2e harness, plus a
-//! [`derive_identity_key`] helper for building placeholder identity keys.
+//! Seed-backed `Signer<IdentityPublicKey>` for the e2e harness, plus the
+//! keys a test identity registers or adds: [`fresh_identity_keys`] for a
+//! new identity and [`added_identity_key`] for an identity update, each of
+//! the types the network admits at its protocol version.
 //!
-//! Identities use DIP-9
-//! (`m/9'/coin_type'/5'/0'/ECDSA'/identity_index'/key_index'`).
+//! secp256k1 identity keys use DIP-9
+//! (`m/9'/coin_type'/5'/0'/ECDSA'/identity_index'/key_index'`); the
+//! post-quantum ones are derived and signed by the SDK's seed helpers.
 //!
 //! Note: `Signer<PlatformAddress>` is provided directly by `SimpleSigner`
 //! (built via `super::make_platform_signer`) and no longer needs a wrapper.
 
+use std::collections::BTreeMap;
+
 use async_trait::async_trait;
+use dash_sdk::platform::identity_keys::{
+    derive_identity_key as derive_seed_identity_key, derive_identity_signing_keys,
+    sign_with_seed_identity_key, NEW_IDENTITY_KEYS,
+};
+use dash_sdk::Sdk;
 use dpp::address_funds::AddressWitness;
 use dpp::dashcore::signer as core_signer;
+use dpp::fee::Credits;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::signer::Signer;
 use dpp::identity::{IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
 use dpp::platform_value::BinaryData;
+use dpp::state_transition::identity_create_from_addresses_transition::IdentityCreateFromAddressesTransition;
 use dpp::util::hash::ripemd160_sha256;
+use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use key_wallet::Network;
+use platform_wallet::NewIdentityKeys;
 use simple_signer::signer::SimpleSigner;
 
 use super::signer_derivation::from_seed_for_identity;
@@ -28,15 +43,26 @@ pub const DEFAULT_GAP_LIMIT: u32 = 20;
 
 /// Seed-backed [`Signer<IdentityPublicKey>`] for one DIP-9 identity slot.
 ///
-/// Composes [`from_seed_for_identity`], which populates
+/// secp256k1 keys: composes [`from_seed_for_identity`], which populates
 /// `inner.address_private_keys` with `(ripemd160_sha256(pubkey), secret)`
-/// pairs for `key_index ∈ 0..gap_limit`. The trait impl looks up by
-/// hashing the [`IdentityPublicKey::data`] field — matching the same
-/// hash used at construction.
-#[derive(Clone, Debug)]
+/// pairs for `key_index ∈ 0..gap_limit`; the trait impl looks up by
+/// hashing the [`IdentityPublicKey::data`] field. Every other key type the
+/// seed derives is signed by the SDK's `sign_with_seed_identity_key`.
+#[derive(Clone)]
 pub struct SeedBackedIdentitySigner {
     inner: SimpleSigner,
+    seed: [u8; 64],
+    network: Network,
     identity_index: u32,
+}
+
+impl std::fmt::Debug for SeedBackedIdentitySigner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SeedBackedIdentitySigner")
+            .field("network", &self.network)
+            .field("identity_index", &self.identity_index)
+            .finish_non_exhaustive()
+    }
 }
 
 impl SeedBackedIdentitySigner {
@@ -61,6 +87,8 @@ impl SeedBackedIdentitySigner {
         let inner = from_seed_for_identity(seed_bytes, network, identity_index, gap_limit)?;
         Ok(Self {
             inner,
+            seed: *seed_bytes,
+            network,
             identity_index,
         })
     }
@@ -100,13 +128,25 @@ impl Signer<IdentityPublicKey> for SeedBackedIdentitySigner {
         key: &IdentityPublicKey,
         data: &[u8],
     ) -> Result<BinaryData, ProtocolError> {
-        match key.key_type() {
-            KeyType::ECDSA_SECP256K1 | KeyType::ECDSA_HASH160 => {}
-            other => {
-                return Err(ProtocolError::Generic(format!(
-                    "SeedBackedIdentitySigner: unsupported key type {other:?}"
-                )));
-            }
+        if identity_key_lookup(key).is_none() {
+            return sign_with_seed_identity_key(
+                &self.seed,
+                self.network,
+                self.identity_index,
+                key,
+                data,
+            )
+            .map_err(|err| ProtocolError::Generic(format!("SeedBackedIdentitySigner: {err}")))?
+            .map(BinaryData::from)
+            .ok_or_else(|| {
+                ProtocolError::Generic(format!(
+                    "SeedBackedIdentitySigner: the seed does not derive {} key {} of identity \
+                     index {}",
+                    key.key_type(),
+                    key.id(),
+                    self.identity_index
+                ))
+            });
         }
         let secret = lookup_identity_secret(&self.inner, key)?;
         let signature = core_signer::sign(data, &secret)?;
@@ -128,7 +168,10 @@ impl Signer<IdentityPublicKey> for SeedBackedIdentitySigner {
     fn can_sign_with(&self, key: &IdentityPublicKey) -> bool {
         match identity_key_lookup(key) {
             Some(pkh) => self.inner.address_private_keys.contains_key(&pkh),
-            None => false,
+            None => {
+                derive_identity_signing_keys(&self.seed, self.network, self.identity_index, [key])
+                    .is_ok_and(|held| !held.is_empty())
+            }
         }
     }
 }
@@ -195,7 +238,6 @@ pub fn derive_identity_key(
     purpose: Purpose,
     security_level: SecurityLevel,
 ) -> FrameworkResult<IdentityPublicKey> {
-    use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use key_wallet::wallet::root_extended_keys::RootExtendedPrivKey;
     use platform_wallet::wallet::identity::network::derive_ecdsa_identity_auth_keypair_from_master;
 
@@ -223,6 +265,145 @@ pub fn derive_identity_key(
         disabled_at: None,
     };
     Ok(IdentityPublicKey::V0(v0))
+}
+
+/// The keys a fresh test identity registers: the base wallet's set for the
+/// protocol version the network runs (`new_identity_keys_now`), classical
+/// below 16 and post-quantum from 16. The two sets number their roles
+/// differently, so keys are picked by role ([`Self::role`]), never by id.
+#[derive(Clone, Debug)]
+pub struct FreshIdentityKeys {
+    /// Every key of the set, by key id: what the identity create carries.
+    pub keys: BTreeMap<KeyID, IdentityPublicKey>,
+    /// Credits an asset-lock-funded identity create carrying [`Self::keys`] needs.
+    pub funding_minimum_credits: Credits,
+    /// The protocol version the network ran when the set was picked.
+    pub network_version: u32,
+}
+
+impl From<NewIdentityKeys> for FreshIdentityKeys {
+    fn from(set: NewIdentityKeys) -> Self {
+        Self {
+            keys: set
+                .keys
+                .into_iter()
+                .map(|new| (new.key.id(), new.key))
+                .collect(),
+            funding_minimum_credits: set.funding_minimum_credits,
+            network_version: set.network_version,
+        }
+    }
+}
+
+impl FreshIdentityKeys {
+    /// The key of `purpose` at `security_level` that no contract binds.
+    pub fn role(
+        &self,
+        purpose: Purpose,
+        security_level: SecurityLevel,
+    ) -> FrameworkResult<IdentityPublicKey> {
+        self.keys
+            .values()
+            .find(|key| {
+                key.purpose() == purpose
+                    && key.security_level() == security_level
+                    && key.contract_bounds().is_none()
+            })
+            .cloned()
+            .ok_or_else(|| {
+                FrameworkError::Wallet(format!(
+                    "the new identity's keys have no {purpose:?} {security_level:?} key"
+                ))
+            })
+    }
+
+    /// Credits an address-funded create of [`Self::keys`] takes from its
+    /// funding address on top of the identity's funding: dpp's estimate for
+    /// one input and no output at the network's version, which errs high.
+    pub fn address_registration_fee(&self) -> FrameworkResult<Credits> {
+        let platform_version = PlatformVersion::get(self.network_version).map_err(|err| {
+            FrameworkError::Wallet(format!(
+                "protocol version {} for the registration fee: {err}",
+                self.network_version
+            ))
+        })?;
+        IdentityCreateFromAddressesTransition::estimated_fee_for_keys(
+            self.keys.values(),
+            1,
+            false,
+            0,
+            platform_version,
+        )
+        .map_err(|err| FrameworkError::Wallet(format!("estimating the registration fee: {err}")))
+    }
+}
+
+/// [`FreshIdentityKeys`] of the identity at `identity_index` of `seed`, at
+/// the protocol version `sdk`'s network runs now.
+pub async fn fresh_identity_keys(
+    sdk: &Sdk,
+    seed: &[u8; 64],
+    identity_index: u32,
+) -> FrameworkResult<FreshIdentityKeys> {
+    platform_wallet::new_identity_keys_now(sdk, seed, sdk.network, identity_index)
+        .await
+        .map(FreshIdentityKeys::from)
+        .map_err(|err| {
+            FrameworkError::Wallet(format!(
+                "the keys of new identity index {identity_index}: {err}"
+            ))
+        })
+}
+
+/// A key of `purpose` at `security_level` and `key_id` for the identity at
+/// `identity_index` to add with an identity update at `network_version`: of
+/// the type a new identity registers in that role once the network has it
+/// (`NEW_IDENTITY_KEYS`), the secp256k1 key of [`derive_identity_key`]
+/// before.
+pub fn added_identity_key(
+    seed: &[u8; 64],
+    network: Network,
+    identity_index: u32,
+    key_id: KeyID,
+    purpose: Purpose,
+    security_level: SecurityLevel,
+    network_version: u32,
+) -> FrameworkResult<IdentityPublicKey> {
+    let Some(key_type) = NEW_IDENTITY_KEYS
+        .iter()
+        .find(|(role_purpose, role_level, key_type)| {
+            *role_purpose == purpose
+                && *role_level == security_level
+                && key_type.initial_protocol_version() <= network_version
+        })
+        .map(|(_, _, key_type)| *key_type)
+    else {
+        return derive_identity_key(
+            seed,
+            network,
+            identity_index,
+            key_id,
+            purpose,
+            security_level,
+        );
+    };
+    let derived = derive_seed_identity_key(seed, network, key_type, identity_index, key_id)
+        .map_err(|err| {
+            FrameworkError::Wallet(format!(
+                "deriving {key_type} key {key_id} of identity index {identity_index}: {err}"
+            ))
+        })?;
+    Ok(IdentityPublicKeyV0 {
+        id: key_id,
+        purpose,
+        security_level,
+        contract_bounds: None,
+        key_type,
+        read_only: false,
+        data: BinaryData::new(derived.public_key_data),
+        disabled_at: None,
+    }
+    .into())
 }
 
 /// Seed-backed [`key_wallet::signer::Signer`] (Core ECDSA) for the e2e
@@ -328,5 +509,116 @@ impl key_wallet::signer::ExtendedPubKeySigner for SeedBackedCoreSigner {
             .derive_priv(path)
             .map_err(|e| format!("SeedBackedCoreSigner: derive_priv({path}): {e}"))?;
         Ok(ExtendedPubKey::from_priv(&xpriv))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dash_sdk::platform::identity_keys::check_identity_create_keys;
+    use dpp::identity::hash::IdentityPublicKeyHashMethodsV0;
+
+    const SEED: [u8; 64] = [41u8; 64];
+    const IDENTITY_INDEX: u32 = 3;
+
+    /// A mock SDK that builds at `protocol_version`, the version its network runs.
+    fn mock_sdk_at(protocol_version: u32) -> Sdk {
+        let version =
+            dpp::version::PlatformVersion::get(protocol_version).expect("a known version");
+        let sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_version(version)
+            .build()
+            .expect("a mock SDK");
+        sdk.mock_verified_protocol_version(protocol_version)
+            .expect("a mock network version");
+        sdk
+    }
+
+    /// A fresh test identity registers keys the network admits at protocol versions 15 and 16
+    /// (no lasting classical key at 16), holding every role the harness signs with, and the
+    /// harness signer signs each of them that signs.
+    #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 4)]
+    async fn should_register_keys_the_network_admits_and_sign_them_at_15_and_16() {
+        for version in [15, 16] {
+            let sdk = mock_sdk_at(version);
+            let fresh = fresh_identity_keys(&sdk, &SEED, IDENTITY_INDEX)
+                .await
+                .expect("the new identity's keys");
+            check_identity_create_keys(version, fresh.keys.values())
+                .unwrap_or_else(|err| panic!("keys refused at {version}: {err:?}"));
+            assert_eq!(fresh.network_version, version);
+            assert!(fresh.address_registration_fee().expect("a fee estimate") > 0);
+            for (purpose, level) in [
+                (Purpose::AUTHENTICATION, SecurityLevel::MASTER),
+                (Purpose::AUTHENTICATION, SecurityLevel::HIGH),
+                (Purpose::TRANSFER, SecurityLevel::CRITICAL),
+                (Purpose::AUTHENTICATION, SecurityLevel::CRITICAL),
+            ] {
+                fresh
+                    .role(purpose, level)
+                    .unwrap_or_else(|err| panic!("{err} at {version}"));
+            }
+            let signer = SeedBackedIdentitySigner::new(&SEED, sdk.network, IDENTITY_INDEX)
+                .expect("an identity signer");
+            for key in fresh
+                .keys
+                .values()
+                .filter(|key| key.key_type().signs_with_private_key())
+            {
+                assert!(signer.can_sign_with(key), "key {} at {version}", key.id());
+                signer
+                    .sign(key, b"payload")
+                    .await
+                    .unwrap_or_else(|err| panic!("key {} at {version}: {err}", key.id()));
+            }
+        }
+    }
+
+    /// A key added by an identity update is secp256k1 at protocol version 15 and the
+    /// post-quantum type of its role at 16, and the harness signer signs it either way.
+    #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 4)]
+    async fn should_add_a_key_of_the_type_the_network_admits_at_15_and_16() {
+        for (version, transfer_type) in [(15, KeyType::ECDSA_SECP256K1), (16, KeyType::ML_DSA_65)] {
+            let key = added_identity_key(
+                &SEED,
+                Network::Testnet,
+                IDENTITY_INDEX,
+                7,
+                Purpose::TRANSFER,
+                SecurityLevel::CRITICAL,
+                version,
+            )
+            .expect("an added key");
+            assert_eq!((key.id(), key.key_type()), (7, transfer_type));
+            let signer = SeedBackedIdentitySigner::new(&SEED, Network::Testnet, IDENTITY_INDEX)
+                .expect("an identity signer");
+            signer
+                .sign(&key, b"payload")
+                .await
+                .unwrap_or_else(|err| panic!("added key at {version}: {err}"));
+        }
+    }
+
+    /// An identity the harness registered before protocol version 16, with the secp256k1
+    /// MASTER key of DIP-9's path, is among those its identity index is looked up by.
+    #[test]
+    fn should_look_a_legacy_master_key_up_by_its_identity_index() {
+        let legacy_master = derive_identity_key(
+            &SEED,
+            Network::Testnet,
+            IDENTITY_INDEX,
+            0,
+            Purpose::AUTHENTICATION,
+            SecurityLevel::MASTER,
+        )
+        .expect("the legacy MASTER key");
+        let legacy_hash = legacy_master.public_key_hash().expect("a key hash");
+        let hashes = dash_sdk::platform::identity_keys::master_key_hashes(
+            &SEED,
+            Network::Testnet,
+            IDENTITY_INDEX,
+        )
+        .expect("the MASTER key hashes");
+        assert!(hashes.iter().any(|asked| asked.hash == legacy_hash));
     }
 }

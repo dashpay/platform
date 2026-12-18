@@ -36,7 +36,7 @@ use crate::framework::shielded::{
     assert_adv_rejected, bind_shielded, broadcast_raw, build_unshield_st_against_notes,
     shielded_prover, teardown_sweep_shielded, unspent_notes, wait_for_shielded_balance,
 };
-use crate::framework::signer::{derive_identity_key, SeedBackedIdentitySigner};
+use crate::framework::signer::{fresh_identity_keys, SeedBackedIdentitySigner};
 use crate::framework::wait::{
     wait_for_address_balance_chain_confirmed_n, CHAIN_CONFIRMED_CONSECUTIVE_SUCCESSES,
 };
@@ -165,32 +165,29 @@ async fn sh_036_identity_create_from_shielded_pool() {
         .expect("capture funding notes");
     assert_eq!(funding_notes.len(), 1);
 
-    // --- 3. Build the new identity's key set: MASTER + HIGH + TRANSFER +
-    //        CRITICAL, exactly as the address-funded id_* path does. Convert
-    //        each to its `IdentityPublicKeyInCreation` form via the same
-    //        `(&key).into()` the FFI create path uses. ---
+    // --- 3. Build the new identity's key set: the keys the base wallet gives
+    //        a new identity at the network's protocol version, holding
+    //        MASTER + HIGH + TRANSFER + CRITICAL as the address-funded id_*
+    //        path does. Convert each to its `IdentityPublicKeyInCreation`
+    //        form via the same `(&key).into()` the FFI create path uses. ---
     let seed = s.test_wallet.seed_bytes();
-    let key_specs = [
-        (0u32, Purpose::AUTHENTICATION, SecurityLevel::MASTER),
-        (1, Purpose::AUTHENTICATION, SecurityLevel::HIGH),
-        (2, Purpose::TRANSFER, SecurityLevel::CRITICAL),
-        (3, Purpose::AUTHENTICATION, SecurityLevel::CRITICAL),
-    ];
-    let public_keys: Vec<(IdentityPublicKey, IdentityPublicKeyInCreation)> = key_specs
-        .iter()
-        .map(|&(key_index, purpose, security_level)| {
-            let key = derive_identity_key(
-                &seed,
-                network,
-                IDENTITY_INDEX,
-                key_index,
-                purpose,
-                security_level,
-            )
-            .expect("derive_identity_key");
-            let in_creation: IdentityPublicKeyInCreation = (&key).into();
-            (key, in_creation)
-        })
+    let fresh = fresh_identity_keys(s.ctx.sdk(), &seed, IDENTITY_INDEX)
+        .await
+        .expect("the new identity's keys");
+    for (purpose, level) in [
+        (Purpose::AUTHENTICATION, SecurityLevel::MASTER),
+        (Purpose::AUTHENTICATION, SecurityLevel::HIGH),
+        (Purpose::TRANSFER, SecurityLevel::CRITICAL),
+        (Purpose::AUTHENTICATION, SecurityLevel::CRITICAL),
+    ] {
+        fresh
+            .role(purpose, level)
+            .expect("a role the id_* path signs with");
+    }
+    let public_keys: Vec<(IdentityPublicKey, IdentityPublicKeyInCreation)> = fresh
+        .keys
+        .values()
+        .map(|key| (key.clone(), key.into()))
         .collect();
     let submitted_keys: Vec<IdentityPublicKey> =
         public_keys.iter().map(|(key, _)| key.clone()).collect();

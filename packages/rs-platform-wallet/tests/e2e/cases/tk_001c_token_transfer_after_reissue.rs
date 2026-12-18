@@ -9,10 +9,10 @@
 //! rejected on chain.
 //!
 //! Pins:
-//!   - first transfer (pre-rotation, slot-3 CRITICAL key) succeeds,
-//!   - rotation injects a new slot-4 CRITICAL key into the signer
-//!     and disables slot 3 on chain,
-//!   - second transfer (post-rotation, slot-4 CRITICAL key) succeeds
+//!   - first transfer (pre-rotation, the registered CRITICAL key) succeeds,
+//!   - rotation adds a new CRITICAL key at the next free key id and
+//!     disables the registered one on chain,
+//!   - second transfer (post-rotation, the new CRITICAL key) succeeds
 //!     and the peer's token balance reflects the cumulative move.
 
 use std::sync::Arc;
@@ -44,12 +44,6 @@ const TRANSFER_AMOUNT: u64 = 25;
 /// token reads round-trip the SDK + proof verifier so they need a
 /// looser budget than PA-side `wait_for_balance`.
 const STEP_TIMEOUT: Duration = Duration::from_secs(60);
-
-/// Slot index for the rotated-in CRITICAL key. The four keys created
-/// by `register_identity_from_addresses` occupy slots 0..=3 (MASTER,
-/// HIGH, TRANSFER, CRITICAL); slot 4 is the first free DIP-9
-/// identity-key index for the rotation.
-const ROTATED_KEY_INDEX: u32 = 4;
 
 #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 12)]
 #[ignore = "live network: needs tests/.env and a funded bank wallet; run with --ignored"]
@@ -148,7 +142,6 @@ async fn tk_001c_token_transfer_after_key_rotation() {
     let new_critical_key = rotate_identity_authentication_key(
         &two.setup.setup_guard.base.test_wallet,
         &mut two.setup.owner,
-        ROTATED_KEY_INDEX,
         Purpose::AUTHENTICATION,
         SecurityLevel::CRITICAL,
         old_critical_key_id,
@@ -165,7 +158,7 @@ async fn tk_001c_token_transfer_after_key_rotation() {
         "rotate_identity_authentication_key must update the cached critical_key"
     );
 
-    // --- transfer #2 (post-rotation, signed by slot-4 CRITICAL) -----
+    // --- transfer #2 (post-rotation, signed by the new CRITICAL key) -
     {
         let owner = &two.setup.owner;
         two.setup

@@ -432,17 +432,16 @@ async fn setup_with_per_identity_funding_inner(
     // bank.fund_address delivers exactly the requested amount; the chain
     // then charges the `IdentityCreateFromAddresses` dynamic fee from
     // the address residual after registration consumes `funding_per`.
-    // The current testnet dynamic fee is ~110.86M credits — a ~96M
-    // baseline (validate_fees_of_event_v0 PaidFromAddressInputs) plus
-    // ~14.85M for the slot-2 TRANSFER key's storage cost. Fund each
-    // address with `funding_per + 150M` so the residual (150M) covers
-    // the dynamic fee with ~39M buffer for protocol-version drift.
-    const REGISTRATION_HEADROOM: u64 = 150_000_000;
-
+    // The fee grows with the keys the network's protocol version admits,
+    // so each address gets `funding_per` plus dpp's estimate of that fee
+    // (`identity_registration_credits`), which errs high.
     for (identity_index, &funding_per) in funding_per_identity.iter().enumerate() {
         let identity_index = identity_index as u32;
         let funding_addr = base.test_wallet.next_unused_address().await?;
-        let bank_amount = funding_per + REGISTRATION_HEADROOM;
+        let bank_amount = base
+            .test_wallet
+            .identity_registration_credits(funding_per, identity_index)
+            .await?;
         base.ctx
             .bank()
             .fund_address(&funding_addr, bank_amount)

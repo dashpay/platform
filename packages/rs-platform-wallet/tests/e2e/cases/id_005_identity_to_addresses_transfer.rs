@@ -35,11 +35,6 @@ use crate::framework::wait::{
 /// chain-time transfer fee (~5M) from its balance.
 const REGISTRATION_FUNDING: u64 = 100_000_000;
 
-/// Bank-funded credits. `REGISTRATION_FUNDING + 150M` headroom for
-/// the chain-time IdentityCreateFromAddresses dynamic fee (~125M).
-const FUNDING_CREDITS: u64 = REGISTRATION_FUNDING + 150_000_000;
-const FUNDING_FLOOR: u64 = FUNDING_CREDITS;
-
 // >= 500_000 protocol minimum for identity→address transfer output.
 // See dashpay/platform DPP state-transition validation:
 // "Output amount X is below minimum 500000".
@@ -60,6 +55,13 @@ async fn id_005_identity_to_addresses_transfer() {
 
     let s = setup().await.expect("e2e setup failed");
 
+    // Bank-funded credits: REGISTRATION_FUNDING plus the estimated
+    // chain-time IdentityCreateFromAddresses fee.
+    let funding_credits = s
+        .test_wallet
+        .identity_registration_credits(REGISTRATION_FUNDING, 0)
+        .await
+        .expect("registration funding");
     let funding_addr = s
         .test_wallet
         .next_unused_address()
@@ -67,7 +69,7 @@ async fn id_005_identity_to_addresses_transfer() {
         .expect("derive funding address");
     s.ctx
         .bank()
-        .fund_address(&funding_addr, FUNDING_CREDITS)
+        .fund_address(&funding_addr, funding_credits)
         .await
         .expect("bank.fund_address");
     // Found-025: the rs-sdk address-sync drops a fetched balance update
@@ -81,7 +83,7 @@ async fn id_005_identity_to_addresses_transfer() {
     wait_for_address_balance_chain_confirmed_n(
         s.ctx.sdk(),
         &funding_addr,
-        FUNDING_FLOOR,
+        funding_credits,
         CHAIN_CONFIRMED_CONSECUTIVE_SUCCESSES,
         STEP_TIMEOUT,
     )
@@ -94,7 +96,7 @@ async fn id_005_identity_to_addresses_transfer() {
 
     // QA-802 — bias the funding-address gate toward more distinct DAPI
     // replicas before handing the address to the registration broadcast.
-    wait_for_address_known_to_platform(s.ctx.sdk(), &funding_addr, FUNDING_FLOOR, STEP_TIMEOUT)
+    wait_for_address_known_to_platform(s.ctx.sdk(), &funding_addr, funding_credits, STEP_TIMEOUT)
         .await
         .expect("funding address never reached strong-gate visibility");
 

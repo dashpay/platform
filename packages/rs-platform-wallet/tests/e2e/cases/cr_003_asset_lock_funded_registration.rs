@@ -35,13 +35,14 @@ use std::time::Duration;
 use dash_sdk::platform::Fetch;
 use dpp::balances::credits::CREDITS_PER_DUFF;
 use dpp::identity::accessors::IdentityGettersV0;
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::{KeyID, Purpose, SecurityLevel};
 use dpp::prelude::Identity;
 use platform_wallet::AssetLockFunding;
 
 use crate::framework::prelude::*;
 use crate::framework::signer::{
-    derive_identity_key, SeedBackedCoreSigner, SeedBackedIdentitySigner,
+    fresh_identity_keys, SeedBackedCoreSigner, SeedBackedIdentitySigner,
 };
 use crate::framework::wait::{wait_for_identity_balance, wait_for_identity_visible_to_platform};
 
@@ -101,47 +102,30 @@ async fn cr_003_asset_lock_funded_registration() {
          updating this assertion."
     );
 
-    // Step 2: derive the identity key set the new identity will be
-    // created with. Slot 0 → MASTER (mandatory signer for the
-    // IdentityCreate transition itself); slot 1 → HIGH (general
-    // signing); slot 2 → TRANSFER + CRITICAL (DPP enforces a TRANSFER
-    // key for credit-transfer transitions). Matches the trio
-    // `register_identity_from_addresses` builds for the address-funded
-    // path so downstream consumers (id_003 / id_005 / dpns_001) can
-    // exercise this identity uniformly with the address-funded ones.
-    let master_key = derive_identity_key(
+    // Step 2: the keys the base wallet gives a new identity at the
+    // network's protocol version (classical below 16, post-quantum from
+    // 16). They hold the roles the address-funded path signs with —
+    // MASTER (signs the IdentityCreate itself), HIGH and TRANSFER (DPP
+    // enforces one for credit transfers) — so downstream consumers
+    // (id_003 / id_005 / dpns_001) can exercise this identity uniformly
+    // with the address-funded ones.
+    let fresh = fresh_identity_keys(
+        s.test_wallet.platform_wallet().sdk(),
         &seed_bytes,
-        network,
         IDENTITY_INDEX,
-        0,
-        Purpose::AUTHENTICATION,
-        SecurityLevel::MASTER,
     )
-    .expect("derive MASTER auth key (slot 0, key 0)");
-    let high_key = derive_identity_key(
-        &seed_bytes,
-        network,
-        IDENTITY_INDEX,
-        1,
-        Purpose::AUTHENTICATION,
-        SecurityLevel::HIGH,
-    )
-    .expect("derive HIGH auth key (slot 0, key 1)");
-    let transfer_key = derive_identity_key(
-        &seed_bytes,
-        network,
-        IDENTITY_INDEX,
-        2,
-        Purpose::TRANSFER,
-        SecurityLevel::CRITICAL,
-    )
-    .expect("derive TRANSFER key (slot 0, key 2)");
-
-    use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-    let mut keys_map = BTreeMap::new();
-    keys_map.insert(master_key.id() as u32, master_key.clone());
-    keys_map.insert(high_key.id() as u32, high_key.clone());
-    keys_map.insert(transfer_key.id() as u32, transfer_key.clone());
+    .await
+    .expect("the new identity's keys");
+    for (purpose, level) in [
+        (Purpose::AUTHENTICATION, SecurityLevel::MASTER),
+        (Purpose::AUTHENTICATION, SecurityLevel::HIGH),
+        (Purpose::TRANSFER, SecurityLevel::CRITICAL),
+    ] {
+        fresh
+            .role(purpose, level)
+            .expect("a role the test signs with");
+    }
+    let keys_map = fresh.keys;
 
     let identity_signer = SeedBackedIdentitySigner::new(&seed_bytes, network, IDENTITY_INDEX)
         .expect("build SeedBackedIdentitySigner for identity slot 0");

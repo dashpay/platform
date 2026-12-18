@@ -17,20 +17,10 @@ use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::Identity;
 
 use crate::framework::prelude::*;
+use crate::framework::signer::fresh_identity_keys;
 use crate::framework::wait::{
     wait_for_address_balance_chain_confirmed_n, CHAIN_CONFIRMED_CONSECUTIVE_SUCCESSES,
 };
-
-/// Funds the bank submits to the funding address. Sized at
-/// `REGISTRATION_FUNDING + 150M`: the 150M residual covers the
-/// chain-time IdentityCreateFromAddresses dynamic fee (~125.71M
-/// observed) with buffer for protocol-version drift. Mirrors the
-/// `setup_with_n_identities` `REGISTRATION_HEADROOM` constant.
-const FUNDING_CREDITS: u64 = REGISTRATION_FUNDING + 150_000_000;
-
-/// Floor the wait_for_balance keys on before registration runs.
-/// Under Option C the address receives exactly FUNDING_CREDITS.
-const FUNDING_FLOOR: u64 = FUNDING_CREDITS;
 
 /// Credits committed to the new identity. KEPT LARGER than
 /// 0.001 tDASH: must stay above `IDENTITY_SWEEP_FLOOR` (50M,
@@ -65,6 +55,15 @@ async fn id_001_register_identity_from_addresses() {
 
     let s = setup().await.expect("e2e setup failed");
 
+    // The bank funds `REGISTRATION_FUNDING` plus the estimated chain-time
+    // IdentityCreateFromAddresses fee of the keys the network admits; the
+    // address receives exactly this, so it is also the funding floor.
+    let funding_credits = s
+        .test_wallet
+        .identity_registration_credits(REGISTRATION_FUNDING, 0)
+        .await
+        .expect("registration funding");
+
     let funding_addr = s
         .test_wallet
         .next_unused_address()
@@ -73,7 +72,7 @@ async fn id_001_register_identity_from_addresses() {
 
     s.ctx
         .bank()
-        .fund_address(&funding_addr, FUNDING_CREDITS)
+        .fund_address(&funding_addr, funding_credits)
         .await
         .expect("bank.fund_address");
 
@@ -88,7 +87,7 @@ async fn id_001_register_identity_from_addresses() {
     wait_for_address_balance_chain_confirmed_n(
         s.ctx.sdk(),
         &funding_addr,
-        FUNDING_FLOOR,
+        funding_credits,
         CHAIN_CONFIRMED_CONSECUTIVE_SUCCESSES,
         STEP_TIMEOUT,
     )
@@ -119,10 +118,13 @@ async fn id_001_register_identity_from_addresses() {
         registered.id,
         "fetched identity id must match the registered id"
     );
+    let submitted = fresh_identity_keys(s.ctx.sdk(), &s.test_wallet.seed_bytes(), 0)
+        .await
+        .expect("the keys the helper registers");
     assert_eq!(
-        on_chain.public_keys().len(),
-        4,
-        "registered identity must carry exactly four keys (MASTER + HIGH + TRANSFER + CRITICAL)"
+        on_chain.public_keys(),
+        &submitted.keys,
+        "registered identity must carry exactly the keys the network admits for a new identity"
     );
     assert!(
         on_chain.balance() >= IDENTITY_BALANCE_FLOOR,
@@ -131,7 +133,7 @@ async fn id_001_register_identity_from_addresses() {
         IDENTITY_BALANCE_FLOOR
     );
     // The chain-time IdentityCreateFromAddresses fee is paid from the
-    // address residual (the FUNDING_CREDITS - REGISTRATION_FUNDING
+    // address residual (the funding_credits - REGISTRATION_FUNDING
     // headroom), NOT from the credits committed to the identity. So
     // the identity ends up with exactly REGISTRATION_FUNDING.
     assert_eq!(
@@ -142,8 +144,8 @@ async fn id_001_register_identity_from_addresses() {
 
     // Address residual: register_from_addresses consumed
     // REGISTRATION_FUNDING from the address AND the chain-time
-    // dynamic fee (~125.71M observed). After both, residual <
-    // FUNDING_CREDITS - REGISTRATION_FUNDING (the headroom).
+    // dynamic fee. After both, residual <
+    // funding_credits - REGISTRATION_FUNDING (the headroom).
     s.test_wallet
         .sync_balances()
         .await
@@ -151,9 +153,9 @@ async fn id_001_register_identity_from_addresses() {
     let balances = s.test_wallet.balances().await;
     let funding_residual = balances.get(&funding_addr).copied().unwrap_or(0);
     assert!(
-        funding_residual < FUNDING_CREDITS - REGISTRATION_FUNDING,
+        funding_residual < funding_credits - REGISTRATION_FUNDING,
         "funding addr residual {funding_residual} must be less than headroom {} (chain fee should have been deducted from the residual)",
-        FUNDING_CREDITS - REGISTRATION_FUNDING,
+        funding_credits - REGISTRATION_FUNDING,
     );
     tracing::info!(
         target: "platform_wallet::e2e::cases::id_001",

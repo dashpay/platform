@@ -73,7 +73,6 @@ const IDENTITY_INDEX: u32 = 0;
 /// identically to `id_001` so the registered identity's post-reg
 /// balance clears the cleanup floor.
 const REGISTRATION_FUNDING: u64 = 100_000_000;
-const REGISTRATION_FUNDING_CREDITS: u64 = REGISTRATION_FUNDING + 150_000_000;
 
 /// Per-step wait deadline. 120 s mirrors `id_002` — generous enough
 /// for concurrent test runs sharing the testnet.
@@ -113,6 +112,11 @@ async fn id_002b_asset_lock_funded_top_up() {
     // doesn't care HOW the identity was created — only that there is
     // one to top up. Address-funded is faster and cheaper than asset
     // lock for this purpose, and is what `id_002` already uses.
+    let registration_funding_credits = s
+        .test_wallet
+        .identity_registration_credits(REGISTRATION_FUNDING, IDENTITY_INDEX)
+        .await
+        .expect("registration funding");
     let register_addr = s
         .test_wallet
         .next_unused_address()
@@ -120,7 +124,7 @@ async fn id_002b_asset_lock_funded_top_up() {
         .expect("derive register address");
     s.ctx
         .bank()
-        .fund_address(&register_addr, REGISTRATION_FUNDING_CREDITS)
+        .fund_address(&register_addr, registration_funding_credits)
         .await
         .expect("bank.fund_address(register)");
     // Found-025: the rs-sdk address-sync drops a fetched balance update
@@ -134,7 +138,7 @@ async fn id_002b_asset_lock_funded_top_up() {
     wait_for_address_balance_chain_confirmed_n(
         s.ctx.sdk(),
         &register_addr,
-        REGISTRATION_FUNDING_CREDITS,
+        registration_funding_credits,
         CHAIN_CONFIRMED_CONSECUTIVE_SUCCESSES,
         STEP_TIMEOUT,
     )

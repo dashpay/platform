@@ -31,11 +31,10 @@ use crate::framework::wait::{
 // sweep and the credits stay stranded (Marvin v32 forensics).
 // 100M sits 50M above the floor with margin for the chain-time
 // sweep transfer fee (~6.5M per `state_transition_min_fees`).
-// REGISTER_FUNDING_CREDITS = REGISTRATION_FUNDING + 150M headroom
-// for the chain-time IdentityCreateFromAddresses fee (~125M).
+// The register address gets REGISTRATION_FUNDING plus the estimated
+// chain-time IdentityCreateFromAddresses fee
+// (`identity_registration_credits`).
 const REGISTRATION_FUNDING: u64 = 100_000_000;
-const REGISTER_FUNDING_CREDITS: u64 = REGISTRATION_FUNDING + 150_000_000;
-const REGISTER_FUNDING_FLOOR: u64 = REGISTER_FUNDING_CREDITS;
 
 // TOP_UP_FUNDING_CREDITS: TOP_UP_AMOUNT + 15M headroom — the
 // chain-time IdentityTopUp dynamic fee (~13M) is paid from the
@@ -67,6 +66,11 @@ async fn id_002_top_up_identity_from_addresses() {
 
     let s = setup().await.expect("e2e setup failed");
 
+    let register_funding_credits = s
+        .test_wallet
+        .identity_registration_credits(REGISTRATION_FUNDING, 0)
+        .await
+        .expect("registration funding");
     let register_addr = s
         .test_wallet
         .next_unused_address()
@@ -74,7 +78,7 @@ async fn id_002_top_up_identity_from_addresses() {
         .expect("derive register address");
     s.ctx
         .bank()
-        .fund_address(&register_addr, REGISTER_FUNDING_CREDITS)
+        .fund_address(&register_addr, register_funding_credits)
         .await
         .expect("bank.fund_address(register)");
     // Found-025: the rs-sdk address-sync drops a fetched balance update
@@ -88,7 +92,7 @@ async fn id_002_top_up_identity_from_addresses() {
     wait_for_address_balance_chain_confirmed_n(
         s.ctx.sdk(),
         &register_addr,
-        REGISTER_FUNDING_FLOOR,
+        register_funding_credits,
         CHAIN_CONFIRMED_CONSECUTIVE_SUCCESSES,
         STEP_TIMEOUT,
     )

@@ -52,7 +52,7 @@ use platform_wallet::{PlatformWallet, ASSET_LOCK_FUNDING_SOURCES};
 use super::bank::{core_fee, core_top_up, BankWallet};
 use super::bank_identity::BankIdentity;
 use super::config::Config;
-use super::signer::{derive_identity_key, SeedBackedCoreSigner};
+use super::signer::{added_identity_key, SeedBackedCoreSigner};
 use super::wait::wait_for_identity_balance;
 use super::wallet_factory::{default_fee_strategy, DEFAULT_ACCOUNT_INDEX_PUB};
 use super::{FrameworkError, FrameworkResult};
@@ -213,11 +213,11 @@ const CORE_REFILL_TOPUP_TIMEOUT: Duration = Duration::from_secs(60);
 ///   - Fetch the identity from chain.
 ///   - If any TRANSFER-purpose key already exists, short-circuit (the
 ///     helper is idempotent on subsequent runs).
-///   - Otherwise derive a fresh ECDSA keypair at DIP-9
-///     `(identity_index, key_index = max_existing_key_id + 1)` — the
-///     same derivation tree the bootstrap MASTER/HIGH keys live on,
-///     so the existing [`BankIdentity::signer`] cache already holds
-///     its private bytes (pre-derived up to `DEFAULT_GAP_LIMIT`).
+///   - Otherwise derive a fresh TRANSFER key at
+///     `(identity_index, key_id = max_existing_key_id + 1)` of the type
+///     the network admits at its protocol version
+///     ([`added_identity_key`]); [`BankIdentity::signer`] signs either
+///     type from the bank's seed.
 ///   - Broadcast an `IdentityUpdate` that adds the new key, signed by
 ///     the bank identity's MASTER auth key.
 ///
@@ -278,13 +278,26 @@ pub async fn provision_transfer_key_if_missing(
         .map(|max| max.saturating_add(1))
         .unwrap_or(0);
 
-    let new_key = match derive_identity_key(
+    let network_version = match sdk.network_protocol_version_now().await {
+        Ok(version) => version,
+        Err(err) => {
+            tracing::warn!(
+                target: "platform_wallet::e2e::bank_rebalance",
+                bank_identity_id = %bank_identity.id,
+                error = %err,
+                "transfer-key provision skipped: the network's protocol version is not proved"
+            );
+            return Ok(None);
+        }
+    };
+    let new_key = match added_identity_key(
         bank.seed_bytes(),
         bank.network(),
         bank_identity.identity_index,
         next_key_id,
         Purpose::TRANSFER,
         SecurityLevel::CRITICAL,
+        network_version,
     ) {
         Ok(key) => key,
         Err(err) => {

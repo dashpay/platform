@@ -14,7 +14,7 @@ use dpp::address_funds::{AddressFundsFeeStrategy, AddressFundsFeeStrategyStep, P
 use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::v0::IdentityV0;
-use dpp::identity::{Identity, IdentityPublicKey, KeyID, Purpose, SecurityLevel};
+use dpp::identity::{Identity, IdentityPublicKey, Purpose, SecurityLevel};
 use dpp::prelude::{AddressNonce, Identifier};
 use dpp::version::PlatformVersion;
 use key_wallet::account::account_collection::PlatformPaymentAccountKey;
@@ -34,7 +34,7 @@ use simple_signer::signer::SimpleSigner;
 
 use super::harness::E2eContext;
 use super::registry::{EntryStatus, PersistentTestWalletRegistry, RegistryEntry, WalletSeedHash};
-use super::signer::{derive_identity_key, SeedBackedIdentitySigner};
+use super::signer::{fresh_identity_keys, SeedBackedIdentitySigner};
 use super::wait::wait_for_identity_balance;
 use super::wait_hub::WaitEventHub;
 use super::{make_platform_signer, FrameworkError, FrameworkResult};
@@ -408,6 +408,23 @@ impl TestWallet {
         self.wallet.sdk().network
     }
 
+    /// Credits to fund an address with so that registering identity
+    /// `identity_index` from it with `funding` also clears the create's
+    /// fee, which the network charges to the address's residual: the fee
+    /// of the keys [`Self::register_identity_from_addresses`] registers at
+    /// the network's protocol version
+    /// ([`super::signer::FreshIdentityKeys::address_registration_fee`]).
+    pub async fn identity_registration_credits(
+        &self,
+        funding: Credits,
+        identity_index: u32,
+    ) -> FrameworkResult<Credits> {
+        let fee = fresh_identity_keys(self.wallet.sdk(), &self.seed_bytes, identity_index)
+            .await?
+            .address_registration_fee()?;
+        Ok(funding.saturating_add(fee))
+    }
+
     /// Register a new identity, funded entirely from this wallet's
     /// platform-address balances.
     ///
@@ -418,22 +435,16 @@ impl TestWallet {
     ///    before this call). No pre-check is performed; passing an
     ///    under-funded address surfaces as a registration failure
     ///    downstream rather than a clear error here.
-    /// 2. Derives MASTER + HIGH ECDSA auth keys at DIP-9 slot
-    ///    `(identity_index, 0)` and `(identity_index, 1)`, a
-    ///    TRANSFER + CRITICAL ECDSA key at slot `(identity_index, 2)`,
-    ///    and an AUTHENTICATION + CRITICAL ECDSA key at slot
-    ///    `(identity_index, 3)`. The TRANSFER key is required by DPP
-    ///    (`identity_credit_transfer_transition` v0_methods.rs:63-83)
-    ///    for credit-transfer transitions; without it id_003 / id_005
-    ///    / id-sweep all fail with "no transfer public key". The
-    ///    CRITICAL auth key is required for token-batch state
-    ///    transitions (mint, burn, transfer, freeze, unfreeze,
-    ///    destroy_frozen, pause/resume, set_price, purchase,
-    ///    update_config) — DPP's `TokenBaseTransition` accepts ONLY
-    ///    `SecurityLevel::CRITICAL` and rejects HIGH with
-    ///    `InvalidSignaturePublicKeySecurityLevelError`.
-    /// 3. Builds a placeholder [`Identity`] populated with those
-    ///    four keys.
+    /// 2. Takes the keys the base wallet gives a new identity at the
+    ///    network's protocol version ([`fresh_identity_keys`]: classical
+    ///    below 16, post-quantum from 16) and picks the four roles the
+    ///    tests sign with by purpose and security level: MASTER, HIGH,
+    ///    TRANSFER (DPP requires it for credit transfers; without it
+    ///    id_003 / id_005 / id-sweep fail with "no transfer public key")
+    ///    and CRITICAL auth (DPP's `TokenBaseTransition` accepts ONLY
+    ///    `SecurityLevel::CRITICAL` for token-batch transitions).
+    /// 3. Builds a placeholder [`Identity`] carrying every key of the
+    ///    set.
     /// 4. Calls
     ///    [`IdentityWallet::register_from_addresses`](platform_wallet::wallet::identity::IdentityWallet::register_from_addresses)
     ///    with the funding map `{addr_1 → funding}`.
@@ -453,63 +464,19 @@ impl TestWallet {
             identity_index,
         )?);
 
-        // Slot 0 → MASTER, slot 1 → HIGH, slot 2 → TRANSFER, slot 3 →
-        // CRITICAL auth. MASTER is required for identity mutation,
-        // HIGH covers `DataContractCreate` (which accepts HIGH or
-        // CRITICAL) and most credit-balance state transitions,
-        // TRANSFER is enforced by DPP for credit transfers (rs-dpp
-        // `identity_credit_transfer_transition/v0/v0_methods.rs:63-83`
-        // calls `identity.get_first_public_key_matching(Purpose::TRANSFER, ...)`
-        // and rejects if absent), and CRITICAL is required for every
-        // token-batch transition (`TokenBaseTransition`'s
-        // `IdentitySignedV0::security_level_requirement` returns only
-        // `SecurityLevel::CRITICAL` — see rs-dpp
-        // `state_transition/batch_transition/batched_transition/token_base_transition/identity_signed/v0/`).
-        let master_key = derive_identity_key(
-            &self.seed_bytes,
-            network,
-            identity_index,
-            0,
-            Purpose::AUTHENTICATION,
-            SecurityLevel::MASTER,
-        )?;
-        let high_key = derive_identity_key(
-            &self.seed_bytes,
-            network,
-            identity_index,
-            1,
-            Purpose::AUTHENTICATION,
-            SecurityLevel::HIGH,
-        )?;
-        let transfer_key = derive_identity_key(
-            &self.seed_bytes,
-            network,
-            identity_index,
-            2,
-            Purpose::TRANSFER,
-            SecurityLevel::CRITICAL,
-        )?;
-        let critical_key = derive_identity_key(
-            &self.seed_bytes,
-            network,
-            identity_index,
-            3,
-            Purpose::AUTHENTICATION,
-            SecurityLevel::CRITICAL,
-        )?;
+        let fresh =
+            fresh_identity_keys(self.wallet.sdk(), &self.seed_bytes, identity_index).await?;
+        let master_key = fresh.role(Purpose::AUTHENTICATION, SecurityLevel::MASTER)?;
+        let high_key = fresh.role(Purpose::AUTHENTICATION, SecurityLevel::HIGH)?;
+        let transfer_key = fresh.role(Purpose::TRANSFER, SecurityLevel::CRITICAL)?;
+        let critical_key = fresh.role(Purpose::AUTHENTICATION, SecurityLevel::CRITICAL)?;
 
         // Build the placeholder identity. `id` is recomputed from
         // the input-address map by the SDK at submit time; we set
         // it to `Identifier::default()` per the wallet API contract.
-        use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-        let mut public_keys: BTreeMap<KeyID, IdentityPublicKey> = BTreeMap::new();
-        public_keys.insert(master_key.id(), master_key.clone());
-        public_keys.insert(high_key.id(), high_key.clone());
-        public_keys.insert(transfer_key.id(), transfer_key.clone());
-        public_keys.insert(critical_key.id(), critical_key.clone());
         let placeholder = Identity::V0(IdentityV0 {
             id: Identifier::default(),
-            public_keys,
+            public_keys: fresh.keys,
             balance: 0,
             revision: 0,
         });
@@ -532,12 +499,10 @@ impl TestWallet {
             .await
             .map_err(wallet_err)?;
 
-        // The balance check uses a post-fee threshold of `funding /
-        // 2` — registration fees on testnet are well below half the
-        // funding amount, so this gives us a deterministic "the
-        // identity exists and has been credited" assertion without
-        // hard-coding a specific fee number that a protocol bump
-        // could invalidate.
+        // The chain takes the registration fee from the funding
+        // address's residual, so the identity is credited `funding`;
+        // `funding / 2` gives a deterministic "the identity exists and
+        // has been credited" assertion without hard-coding a fee.
         wait_for_identity_balance(
             self.wallet.sdk(),
             registered.id(),
@@ -724,18 +689,18 @@ const DROP_SWEEP_TIMEOUT: Duration = Duration::from_secs(20);
 pub struct RegisteredIdentity {
     /// On-chain identity identifier.
     pub id: Identifier,
-    /// MASTER auth key (DPP `KeyID = 0`). Required for
+    /// MASTER auth key. Required for
     /// identity-mutation transitions (e.g. `IdentityUpdate`).
     pub master_key: IdentityPublicKey,
-    /// HIGH auth key (DPP `KeyID = 1`). Used for `DataContractCreate`
+    /// HIGH auth key. Used for `DataContractCreate`
     /// (CRITICAL or HIGH accepted) and most credit-balance state
     /// transitions.
     pub high_key: IdentityPublicKey,
-    /// TRANSFER + CRITICAL key (DPP `KeyID = 2`). Required by DPP
+    /// TRANSFER + CRITICAL key. Required by DPP
     /// for `IdentityCreditTransferTransition` — see rs-dpp
     /// `identity_credit_transfer_transition/v0/v0_methods.rs:63-83`.
     pub transfer_key: IdentityPublicKey,
-    /// AUTHENTICATION + CRITICAL key (DPP `KeyID = 3`). Required for
+    /// AUTHENTICATION + CRITICAL key. Required for
     /// every token-batch state transition (mint, burn, transfer,
     /// freeze, unfreeze, destroy_frozen, pause, resume, set_price,
     /// purchase, update_config). DPP's `TokenBaseTransition`

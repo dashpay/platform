@@ -858,12 +858,12 @@ Counts by priority: **P0: 17**, **P1: 53** (incl. CR-004 passing-as-regression +
 - **Preconditions**: bank-funded test wallet; identity-signer harness extension landed.
 - **Scenario**:
   1. Derive `addr_1`, bank-fund with `60_000_000`, wait for balance.
-  2. Build a placeholder `Identity` with one `MASTER` ECDSA key and one `HIGH` ECDSA key derived via DIP-9 (identity index `0`).
+  2. Build a placeholder `Identity` with the keys the base wallet gives a new identity at the network's protocol version (`fresh_identity_keys`, identity index `0`).
   3. Call `IdentityWallet::register_from_addresses(identity, {addr_1: 50_000_000}, output: None, identity_index: 0, identity_signer, address_signer, settings: None)`.
   4. Wait for the identity to appear on-chain by `sdk.fetch::<Identity>(identity.id())`.
 - **Assertions**:
   - Returned `Identity::id()` is non-zero and equals the on-chain fetched identity.
-  - On-chain identity public-keys count == 2.
+  - On-chain identity public keys equal the submitted set.
   - Identity balance == `50_000_000 - identity_create_fee` (`identity_create_fee > 0`).
   - `addr_1` residual balance == `60_000_000 - 50_000_000 - tx_fee`.
   - `IdentityManager::known_identities()` lists exactly this identity.

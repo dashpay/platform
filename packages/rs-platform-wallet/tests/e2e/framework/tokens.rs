@@ -1085,7 +1085,8 @@ pub async fn wait_for_token_supply(
 // ---------------------------------------------------------------------------
 
 /// Register a fresh identity on the existing test wallet attached
-/// to `setup`, funded with `funding` credits from the bank. Used by
+/// to `setup`, funded with `funding` credits from the bank plus the
+/// registration's estimated fee. Used by
 /// TK cases that need a third party past the helpers' baseline
 /// (e.g. an unauthorised-mint variant).
 ///
@@ -1109,9 +1110,20 @@ pub async fn register_extra_identity(
     // already consumed. Slot collisions would surface at registration.
     let next_index = setup.setup_guard.identities.len() as u32;
 
+    let funding_credits = test_wallet
+        .identity_registration_credits(funding, next_index)
+        .await?;
     let funding_addr = test_wallet.next_unused_address().await?;
-    ctx.bank().fund_address(&funding_addr, funding).await?;
-    wait_for_balance(test_wallet, &funding_addr, funding, Duration::from_secs(60)).await?;
+    ctx.bank()
+        .fund_address(&funding_addr, funding_credits)
+        .await?;
+    wait_for_balance(
+        test_wallet,
+        &funding_addr,
+        funding_credits,
+        Duration::from_secs(60),
+    )
+    .await?;
 
     let registered = test_wallet
         .register_identity_from_addresses(funding_addr, funding, next_index)

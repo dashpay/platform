@@ -28,15 +28,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use dash_sdk::platform::types::identity::PublicKeyHash;
-use dash_sdk::platform::Fetch;
+use dash_sdk::platform::identity_keys::{look_up_identity_index, master_key_hashes};
 use dash_sdk::Sdk;
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
-use dpp::identity::hash::IdentityPublicKeyHashMethodsV0;
 use dpp::identity::v0::IdentityV0;
-use dpp::identity::{Identity, IdentityPublicKey, KeyID, Purpose, SecurityLevel};
+use dpp::identity::Identity;
 use dpp::prelude::Identifier;
 use key_wallet::Network;
 use platform_wallet::{AssetLockFundingType, AssetLockStatus};
@@ -46,7 +44,7 @@ use super::bank::BankWallet;
 use super::bank_rebalance::{
     self, bootstrap_lock_duff, BOOTSTRAP_ASSET_LOCK_FEE_RESERVE, PLATFORM_BOOTSTRAP_FEE_RESERVE,
 };
-use super::signer::{derive_identity_key, SeedBackedIdentitySigner};
+use super::signer::{fresh_identity_keys, SeedBackedIdentitySigner};
 use super::wait::{wait_for_identity_balance, wait_for_identity_visible_to_platform};
 use super::{FrameworkError, FrameworkResult};
 
@@ -56,12 +54,11 @@ use super::{FrameworkError, FrameworkResult};
 /// registers a fresh test identity at index 0.
 pub const BANK_IDENTITY_INDEX: u32 = 0xBA77;
 
-/// Minimum credits the bank's primary Platform address must hold before
-/// the bootstrap registers the bank identity. Doubles as the self-fund
-/// trigger floor. Live paloma runs show the registration transition's
-/// chain-time `required_balance` is ~96M credits, so this sits well above
-/// that so a partially-funded address (e.g. ~87M from an interrupted prior
-/// run) still triggers a top-up rather than dead-ending in registration.
+/// Credits the bootstrap commits to the bank identity. The bank's primary
+/// Platform address must hold this plus the registration's estimated fee
+/// ([`super::signer::FreshIdentityKeys::address_registration_fee`]), which the chain takes
+/// from the address residual, before the bootstrap registers; short of
+/// that it self-funds.
 pub const BANK_IDENTITY_BOOTSTRAP_FUNDING: Credits = 200_000_000;
 
 /// Post-registration on-chain visibility timeout for the bootstrap
@@ -191,37 +188,19 @@ pub async fn resolve_bank_identity(
         ));
     }
 
-    // Bootstrap path — derive the deterministic master auth key first
-    // so we can decide between two cases without re-running derivation:
+    // Bootstrap path — decide between two cases:
     //   (a) the on-chain identity already exists (workdir was wiped
     //       between runs but Drive still holds the prior registration)
-    //       — fetch by master-key public-key hash and reuse the id;
+    //       — look the bank's identity index up by its MASTER key hashes
+    //       and reuse the id;
     //   (b) genuinely fresh — register from the bank's primary receive
     //       address.
     // Without (a) the second run after a wipe panics inside Drive with
     // `a unique key with that hash already exists` and cascades into
     // `tx already exists in cache` failures across the whole suite
     // (QA-100).
-    let bank_seed = bank.seed_bytes();
-    let master_key = derive_identity_key(
-        bank_seed,
-        network,
-        BANK_IDENTITY_INDEX,
-        0,
-        Purpose::AUTHENTICATION,
-        SecurityLevel::MASTER,
-    )?;
-    let high_key = derive_identity_key(
-        bank_seed,
-        network,
-        BANK_IDENTITY_INDEX,
-        1,
-        Purpose::AUTHENTICATION,
-        SecurityLevel::HIGH,
-    )?;
-
     let (id, core_outlay) = if let Some(existing_id) =
-        try_recover_on_chain(bank.platform_wallet().sdk(), &master_key).await?
+        try_recover_on_chain(bank.platform_wallet().sdk(), bank.seed_bytes(), network).await?
     {
         tracing::info!(
             target: "platform_wallet::e2e::bank_identity",
@@ -231,8 +210,7 @@ pub async fn resolve_bank_identity(
         );
         (existing_id, 0)
     } else {
-        let (id, core_outlay) =
-            bootstrap_register(bank, network, &master_key, &high_key, disable_spv).await?;
+        let (id, core_outlay) = bootstrap_register(bank, network, disable_spv).await?;
         tracing::info!(
             target: "platform_wallet::e2e::bank_identity",
             identity_id = %hex::encode(id),
@@ -261,30 +239,35 @@ pub async fn resolve_bank_identity(
     ))
 }
 
-/// Try to recover the bank identity by looking it up on chain via the
-/// deterministic master auth key's public-key hash.
+/// Try to recover the bank identity by looking [`BANK_IDENTITY_INDEX`] up
+/// on chain by the hashes its MASTER key may have: the post-quantum one a
+/// new identity registers and the secp256k1 one every identity registered
+/// before protocol version 16 carries (the SDK's `master_key_hashes`).
 ///
-/// Returns `Ok(Some(id))` when Drive already has an identity owning
-/// that unique key (the workdir-wipe-after-prior-run case), `Ok(None)`
-/// when the network confirms no such identity exists. Network errors
-/// surface as [`FrameworkError::Bank`] — we cannot safely fall through
-/// to a fresh registration because the collision-on-register would
-/// then panic the whole suite (QA-100).
+/// Returns `Ok(Some(id))` when Drive already has an identity there
+/// (the workdir-wipe-after-prior-run case), `Ok(None)` when every hash
+/// was answered and none found one. An unanswered hash surfaces as
+/// [`FrameworkError::Bank`] — we cannot safely fall through to a fresh
+/// registration because the collision-on-register would then panic the
+/// whole suite (QA-100).
 async fn try_recover_on_chain(
     sdk: &Sdk,
-    master_key: &IdentityPublicKey,
+    seed: &[u8; 64],
+    network: Network,
 ) -> FrameworkResult<Option<Identifier>> {
-    let pkh = master_key.public_key_hash().map_err(|err| {
+    let hashes = master_key_hashes(seed, network, BANK_IDENTITY_INDEX).map_err(|err| {
         FrameworkError::Bank(format!(
-            "computing public-key hash for bank-identity recovery: {err}"
+            "deriving the bank identity's MASTER key hashes for recovery: {err}"
         ))
     })?;
-    match Identity::fetch(sdk, PublicKeyHash(pkh)).await {
-        Ok(Some(identity)) => Ok(Some(identity.id())),
-        Ok(None) => Ok(None),
-        Err(err) => Err(FrameworkError::Bank(format!(
-            "looking up bank identity by public-key hash {} for recovery: {err}",
-            hex::encode(pkh)
+    let lookup = look_up_identity_index(sdk, &hashes).await;
+    if let Some(found) = lookup.found.first() {
+        return Ok(Some(found.identity.id()));
+    }
+    match lookup.unanswered.first() {
+        None => Ok(None),
+        Some((key_type, err)) => Err(FrameworkError::Bank(format!(
+            "looking up the bank identity by its {key_type} MASTER key hash for recovery: {err}"
         ))),
     }
 }
@@ -295,18 +278,19 @@ async fn try_recover_on_chain(
 /// for `master_key`'s public-key hash (see [`try_recover_on_chain`]).
 ///
 /// When the primary Platform address is short of
-/// [`BANK_IDENTITY_BOOTSTRAP_FUNDING`] and SPV is enabled, this self-funds
-/// the shortfall (plus [`BOOTSTRAP_FEE_RESERVE`]) via a one-time
+/// [`BANK_IDENTITY_BOOTSTRAP_FUNDING`] plus the registration's estimated fee
+/// and SPV is enabled, this self-funds the shortfall (plus
+/// [`PLATFORM_BOOTSTRAP_FEE_RESERVE`]) via a one-time
 /// Core→Platform asset-lock ([`bank_rebalance::asset_lock_core_to_platform`])
 /// before registering. It hard-errors with an operator-actionable message
 /// only when self-funding genuinely cannot proceed: `disable_spv` is set,
 /// or the bank's final Core coins can't fund the lock at the wallet's fee.
+/// It registers the keys the base wallet gives a new identity at the
+/// network's protocol version ([`fresh_identity_keys`]).
 /// Returns the id and the self-fund's Core outlay bound (`0` without one).
 async fn bootstrap_register(
     bank: &BankWallet,
     network: Network,
-    master_key: &IdentityPublicKey,
-    high_key: &IdentityPublicKey,
     disable_spv: bool,
 ) -> FrameworkResult<(Identifier, u64)> {
     let bank_wallet = bank.platform_wallet();
@@ -319,12 +303,16 @@ async fn bootstrap_register(
     // only hard-error when self-funding can't proceed. On the Ok path
     // `fund_from_asset_lock` writes the proof-attested balance
     // synchronously before returning, so no post-fund re-check is needed.
+    let fresh = fresh_identity_keys(bank_wallet.sdk(), seed, BANK_IDENTITY_INDEX).await?;
+    let required =
+        BANK_IDENTITY_BOOTSTRAP_FUNDING.saturating_add(fresh.address_registration_fee()?);
     let primary_balance = primary_platform_balance(bank, &funding_address).await;
-    let core_outlay = if needs_self_fund(primary_balance) {
+    let core_outlay = if needs_self_fund(primary_balance, required) {
         self_fund_bootstrap(
             bank,
             &funding_address,
             primary_balance,
+            required,
             network,
             disable_spv,
         )
@@ -334,14 +322,9 @@ async fn bootstrap_register(
     };
 
     let identity_signer = SeedBackedIdentitySigner::new(seed, network, BANK_IDENTITY_INDEX)?;
-
-    use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-    let mut public_keys: BTreeMap<KeyID, IdentityPublicKey> = BTreeMap::new();
-    public_keys.insert(master_key.id(), master_key.clone());
-    public_keys.insert(high_key.id(), high_key.clone());
     let placeholder = Identity::V0(IdentityV0 {
         id: Identifier::default(),
-        public_keys,
+        public_keys: fresh.keys,
         balance: 0,
         revision: 0,
     });
@@ -404,10 +387,20 @@ async fn primary_platform_balance(bank: &BankWallet, address: &PlatformAddress) 
 }
 
 /// The bootstrap must self-fund when the primary Platform balance is
-/// strictly below [`BANK_IDENTITY_BOOTSTRAP_FUNDING`]. A balance exactly at
-/// the floor is sufficient — no self-fund.
-fn needs_self_fund(primary_credits: Credits) -> bool {
-    primary_credits < BANK_IDENTITY_BOOTSTRAP_FUNDING
+/// strictly below the `required` credits of the registration and its fee.
+/// A balance exactly at `required` is sufficient — no self-fund.
+fn needs_self_fund(primary_credits: Credits, required: Credits) -> bool {
+    primary_credits < required
+}
+
+/// Gross credits a self-fund locks toward: the `required` registration
+/// credits, the post-bootstrap leaf-funding reserve, and the asset-lock
+/// funding fee deducted from the lock before it lands. The first two set
+/// the NET the address must hold; the third keeps that net intact.
+const fn self_fund_target(required: Credits) -> Credits {
+    required
+        .saturating_add(PLATFORM_BOOTSTRAP_FEE_RESERVE)
+        .saturating_add(BOOTSTRAP_ASSET_LOCK_FEE_RESERVE)
 }
 
 /// A tracked asset-lock is unconsumed (still holds committed Core value)
@@ -422,10 +415,10 @@ fn is_unconsumed_address_lock(
         && !matches!(status, AssetLockStatus::Consumed)
 }
 
-/// Top the bank's primary Platform `address` up to at least
-/// [`BANK_IDENTITY_BOOTSTRAP_FUNDING`] (plus
+/// Top the bank's primary Platform `address` up to at least the
+/// registration's `required` credits (plus
 /// [`PLATFORM_BOOTSTRAP_FEE_RESERVE`]) via a Core→Platform asset-lock,
-/// sizing the lock from the current balance.
+/// sizing the lock from the current balance ([`self_fund_target`]).
 ///
 /// Pre-checks that self-funding can actually proceed and returns an
 /// operator-actionable [`FrameworkError::Bank`] otherwise:
@@ -442,18 +435,19 @@ async fn self_fund_bootstrap(
     bank: &BankWallet,
     address: &PlatformAddress,
     current_credits: Credits,
+    required: Credits,
     network: Network,
     disable_spv: bool,
 ) -> FrameworkResult<u64> {
     if disable_spv {
         return Err(FrameworkError::Bank(format!(
-            "bank primary address {} balance {} below bootstrap funding {} and \
+            "bank primary address {} balance {} below the {} credits the bootstrap needs to register and \
              PLATFORM_WALLET_E2E_DISABLE_SPV is set, so the Core→Platform asset-lock \
              self-fund (which needs SPV for the ChainLocked proof) can't run. Enable SPV \
              or fund the bank's Platform address directly, then re-run.",
             address.to_bech32m_string(network),
             current_credits,
-            BANK_IDENTITY_BOOTSTRAP_FUNDING,
+            required,
         )));
     }
 
@@ -492,13 +486,7 @@ async fn self_fund_bootstrap(
         )));
     }
 
-    // Gross lock target: the registration funding floor + post-bootstrap
-    // leaf-funding reserve + the asset-lock funding fee (deducted from the
-    // lock before it lands). The first two set the NET the address must
-    // hold; the third keeps that net intact through the funding fee.
-    let target_credits = BANK_IDENTITY_BOOTSTRAP_FUNDING
-        .saturating_add(PLATFORM_BOOTSTRAP_FEE_RESERVE)
-        .saturating_add(BOOTSTRAP_ASSET_LOCK_FEE_RESERVE);
+    let target_credits = self_fund_target(required);
     let lock_duff = bootstrap_lock_duff(current_credits, target_credits);
     let confirmed_core_duff = bank.core_balance_confirmed();
     if let Some(top_up) =
@@ -520,7 +508,7 @@ async fn self_fund_bootstrap(
              Send testnet Core duffs to the Core address above, then re-run — the framework \
              will asset-lock them into Platform credits automatically.",
             addr = address.to_bech32m_string(network),
-            need = BANK_IDENTITY_BOOTSTRAP_FUNDING,
+            need = required,
         )));
     }
 
@@ -610,19 +598,20 @@ mod tests {
 
     #[test]
     fn self_fund_triggers_only_strictly_below_floor() {
-        assert!(needs_self_fund(BANK_IDENTITY_BOOTSTRAP_FUNDING - 1));
+        let required = BANK_IDENTITY_BOOTSTRAP_FUNDING + 125_000_000;
+        // The funding alone leaves the address nothing for the registration fee.
+        assert!(needs_self_fund(BANK_IDENTITY_BOOTSTRAP_FUNDING, required));
+        assert!(needs_self_fund(required - 1, required));
         // Exactly at the floor is sufficient — no self-fund (the `<` boundary).
-        assert!(!needs_self_fund(BANK_IDENTITY_BOOTSTRAP_FUNDING));
-        assert!(!needs_self_fund(BANK_IDENTITY_BOOTSTRAP_FUNDING + 1));
+        assert!(!needs_self_fund(required, required));
+        assert!(!needs_self_fund(required + 1, required));
     }
 
     #[test]
     fn lock_sizing_from_empty_hits_the_exact_duff_count() {
-        // 200M + 100M + 150M = 450M credits / 1000 credits-per-duff == 450_000 duffs.
-        let target = BANK_IDENTITY_BOOTSTRAP_FUNDING
-            .saturating_add(PLATFORM_BOOTSTRAP_FEE_RESERVE)
-            .saturating_add(BOOTSTRAP_ASSET_LOCK_FEE_RESERVE);
-        assert_eq!(bootstrap_lock_duff(0, target), 450_000);
+        // 325M + 100M + 150M = 575M credits / 1000 credits-per-duff == 575_000 duffs.
+        let target = self_fund_target(BANK_IDENTITY_BOOTSTRAP_FUNDING + 125_000_000);
+        assert_eq!(bootstrap_lock_duff(0, target), 575_000);
     }
 
     #[test]
@@ -657,12 +646,7 @@ mod tests {
         use super::super::offline_core::{funded_bip44_wallet, OFFLINE_SEED};
         use super::super::signer::SeedBackedCoreSigner;
 
-        let lock = bootstrap_lock_duff(
-            0,
-            BANK_IDENTITY_BOOTSTRAP_FUNDING
-                .saturating_add(PLATFORM_BOOTSTRAP_FEE_RESERVE)
-                .saturating_add(BOOTSTRAP_ASSET_LOCK_FEE_RESERVE),
-        );
+        let lock = bootstrap_lock_duff(0, self_fund_target(BANK_IDENTITY_BOOTSTRAP_FUNDING));
         /// The preflight's top-up, and the built lock's Core outlay with its bound.
         async fn self_fund(coins: &[u64], lock: u64) -> (Option<u64>, Option<(u64, u64)>) {
             let (manager, wallet) = funded_bip44_wallet(coins).await;

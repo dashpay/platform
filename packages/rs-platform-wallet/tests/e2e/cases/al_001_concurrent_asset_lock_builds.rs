@@ -128,7 +128,6 @@ const CONCURRENT_LOCK_FUNDING_TOTAL: u64 = 500_000_000;
 /// Same shape as `id_001` — well above the 50 M `IDENTITY_SWEEP_FLOOR`
 /// so teardown sweeps the residual credits.
 const REGISTRATION_FUNDING: u64 = 100_000_000;
-const REGISTRATION_FUNDING_CREDITS: u64 = REGISTRATION_FUNDING + 150_000_000;
 
 /// Per-step wait deadline. Concurrent-load tests warrant a longer
 /// deadline than the single-shot cases.
@@ -240,6 +239,11 @@ async fn al_001_concurrent_asset_lock_builds() {
     let mut pre_balances: Vec<u64> = Vec::with_capacity(N);
     for i in 0..N {
         let identity_index = i as u32;
+        let registration_funding_credits = s
+            .test_wallet
+            .identity_registration_credits(REGISTRATION_FUNDING, identity_index)
+            .await
+            .expect("registration funding");
         let funding_addr = s
             .test_wallet
             .next_unused_address()
@@ -247,7 +251,7 @@ async fn al_001_concurrent_asset_lock_builds() {
             .expect("derive register address");
         s.ctx
             .bank()
-            .fund_address(&funding_addr, REGISTRATION_FUNDING_CREDITS)
+            .fund_address(&funding_addr, registration_funding_credits)
             .await
             .expect("bank.fund_address(register)");
         // Found-025: the rs-sdk address-sync drops a fetched balance
@@ -262,7 +266,7 @@ async fn al_001_concurrent_asset_lock_builds() {
         wait_for_address_balance_chain_confirmed_n(
             s.ctx.sdk(),
             &funding_addr,
-            REGISTRATION_FUNDING_CREDITS,
+            registration_funding_credits,
             CHAIN_CONFIRMED_CONSECUTIVE_SUCCESSES,
             STEP_TIMEOUT,
         )
