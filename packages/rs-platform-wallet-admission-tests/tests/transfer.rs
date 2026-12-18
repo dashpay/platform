@@ -229,6 +229,10 @@ fn shapes(version: &PlatformVersion) -> Vec<(u8, Vec<KeyType>, (Recipient, u8))>
             shapes.push((0, vec![key_type; 11], recipients));
             shapes.push((4, vec![key_type; 10], recipients));
         }
+        if outputs == 1 {
+            shapes.push((0, vec![KeyType::ML_DSA_65; 12], recipients));
+            shapes.push((0, vec![KeyType::SLH_DSA_SHA2_128S; 8], recipients));
+        }
         shapes.push((1, P2PQKH_KEY_TYPES.to_vec(), recipients));
     }
     for outputs in [1, most_outputs] {
