@@ -15,6 +15,9 @@ final class InvitationAmountTests: XCTestCase {
         let warning = try XCTUnwrap(small.warning)
         XCTAssertTrue(warning.contains("0.00696739 DASH"), warning)
         XCTAssertTrue(warning.contains("You can still try"), warning)
+        XCTAssertTrue(
+            warning.contains("If Platform refuses because the amount is too small, the invitation is not used up."),
+            warning)
 
         XCTAssertNil(loaded(3_000_000, mayBeTooSmall: false).warning)
     }

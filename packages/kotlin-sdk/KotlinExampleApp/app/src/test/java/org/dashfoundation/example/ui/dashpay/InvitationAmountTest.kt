@@ -22,6 +22,10 @@ class InvitationAmountTest {
         val warning = invitationAmountWarning(small).orEmpty()
         assertTrue(warning, warning.contains("0.00696739 DASH"))
         assertTrue(warning, warning.contains("You can still try"))
+        assertTrue(
+            warning,
+            warning.contains("If Platform refuses because the amount is too small, the invitation is not used up."),
+        )
 
         assertNull(invitationAmountWarning(known(3_000_000L, mayBeTooSmall = false)))
     }

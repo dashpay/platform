@@ -408,7 +408,7 @@ internal fun invitationAmountWarning(amount: InvitationAmount): String? {
     val check = (amount as? InvitationAmount.Known)?.check?.takeIf { it.mayBeTooSmall } ?: return null
     return "This invitation may be too small: creating an identity can take up to " +
         "${bareDash(check.estimatedDuffs)} DASH. You can still try to claim it. If Platform " +
-        "refuses, the invitation is not used up."
+        "refuses because the amount is too small, the invitation is not used up."
 }
 
 /** What to show when Platform refused a claim because the voucher is too small. */
