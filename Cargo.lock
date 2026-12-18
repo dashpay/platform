@@ -5704,6 +5704,7 @@ dependencies = [
  "dash-spv",
  "dashcore",
  "dpp",
+ "drive-abci",
  "drive-proof-verifier",
  "futures",
  "grovedb-commitment-tree",
