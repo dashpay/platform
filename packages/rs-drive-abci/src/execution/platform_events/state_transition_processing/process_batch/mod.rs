@@ -36,11 +36,17 @@ pub(crate) fn enabled(platform_version: &PlatformVersion) -> bool {
 }
 
 pub(crate) fn eligible(transition: &StateTransition, platform_version: &PlatformVersion) -> bool {
+    enabled(platform_version) && within_batch_range(transition, platform_version)
+}
+
+pub(crate) fn within_batch_range(
+    transition: &StateTransition,
+    platform_version: &PlatformVersion,
+) -> bool {
     let cap = platform_version
         .system_limits
         .max_transitions_in_documents_batch;
-    enabled(platform_version)
-        && matches!(transition, StateTransition::Batch(BatchTransition::V1(batch))
+    matches!(transition, StateTransition::Batch(BatchTransition::V1(batch))
             if (2..=usize::from(cap)).contains(&batch.transitions.len()))
 }
 

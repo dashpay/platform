@@ -1,6 +1,6 @@
 mod batch;
 use crate::error::Error;
-use crate::execution::check_tx::{CheckTxLevel, CheckTxResult};
+use crate::execution::check_tx::{inactive_batch_error, CheckTxLevel, CheckTxResult};
 use crate::execution::platform_events::state_transition_processing::process_batch::eligible;
 use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::execution_operation::ValidationOperation;
@@ -185,6 +185,12 @@ where
 
         check_tx_result.unique_identifiers = state_transition.unique_identifiers();
 
+        if let Some(error) = inactive_batch_error(&state_transition, platform_version) {
+            return Ok(ValidationResult::new_with_data_and_errors(
+                check_tx_result,
+                vec![error],
+            ));
+        }
         if eligible(&state_transition, platform_version) {
             let errors = self.check_legacy_batch(
                 &state_transition,

@@ -1,4 +1,4 @@
-use super::{CheckTxInput, CheckTxLevel, CheckTxResult};
+use super::{inactive_batch_error, CheckTxInput, CheckTxLevel, CheckTxResult};
 use crate::error::{execution::ExecutionError, Error};
 use crate::execution::platform_events::state_transition_processing::process_batch::{
     eligible, enabled,
@@ -179,6 +179,12 @@ impl<C: CoreRPCLike> Platform<C> {
         }
         if self.effective_max_witness_bytes(None, platform_version)? == 0 {
             return inactive();
+        }
+        if let Some(error) = inactive_batch_error(&split.transition, platform_version) {
+            return Ok(ConsensusValidationResult::new_with_data_and_errors(
+                result,
+                vec![error],
+            ));
         }
         let input = match ExecutionInput::from_split_form(split, platform_version) {
             Ok(input) => input,

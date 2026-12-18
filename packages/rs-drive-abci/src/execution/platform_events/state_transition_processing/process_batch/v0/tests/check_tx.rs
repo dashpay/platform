@@ -218,6 +218,7 @@ async fn should_keep_protocol_version_16_at_cap_one_inert() {
         &unset,
     ] {
         for level in [FirstTimeCheck, Recheck] {
+            ITEM_HEIGHTS.take();
             let split = check(
                 &f.platform,
                 &pair.transaction,
@@ -228,6 +229,21 @@ async fn should_keep_protocol_version_16_at_cap_one_inert() {
             .unwrap();
             assert!(!split.is_valid());
             assert_eq!(split.data.unwrap().item_index, None);
+            if v.system_limits.max_transitions_in_documents_batch > 1 {
+                let legacy = check(&f.platform, &raw, &[], level, v).unwrap();
+                for errors in [legacy.errors, split.errors] {
+                    assert!(
+                        matches!(
+                            errors.as_slice(),
+                            [ConsensusError::BasicError(
+                                BasicError::UnsupportedFeatureError(_)
+                            )]
+                        ),
+                        "{errors:?}"
+                    );
+                }
+            }
+            assert!(ITEM_HEIGHTS.take().is_empty());
             // PV15 rechecks only previously admitted transactions. Its basic
             // count guard runs at first admission, after nonce validation.
             if v.system_limits.max_transitions_in_documents_batch == 1
