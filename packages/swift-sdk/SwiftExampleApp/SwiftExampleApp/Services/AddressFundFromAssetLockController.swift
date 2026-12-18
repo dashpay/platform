@@ -91,19 +91,20 @@ final class AddressFundFromAssetLockController: ObservableObject {
     /// the resume surface label and the live progress query.
     let platformAccountIndex: UInt32
 
-    /// 20-byte hash of the recipient platform address. Composite-key
+    /// Hash of the recipient platform address: 20 bytes for a P2PKH
+    /// address, 32 for the wallet's own P2PQKH one. Composite-key
     /// component so two concurrent funds to different addresses on
     /// the same account don't collide.
     let recipientHash: Data
 
-    /// `PlatformAddress` type byte for the recipient (0 = P2PKH,
-    /// 1 = P2SH). Carried so the post-success back-fill onto
+    /// `PlatformAddress` storage type byte for the recipient (0 = P2PKH,
+    /// 2 = P2PQKH: the two kinds a funding from Core credits). Carried
+    /// so the post-success back-fill onto
     /// `PersistentAssetLock.recipientPlatformAddressType` records
-    /// the real value rather than a hardcoded P2PKH constant. The
-    /// wallet only generates P2PKH today, but the field exists
-    /// because the stored type drives the bech32m encoder's type
-    /// byte (`0xb0` vs `0x80`) and a hardcoded `0` would silently
-    /// mis-tag any future P2SH funding for the lifetime of the row.
+    /// the real value rather than a hardcoded P2PKH constant: the
+    /// stored type drives the bech32m encoder's type byte, and a
+    /// hardcoded `0` would mis-tag a post-quantum funding for the
+    /// lifetime of the row.
     let recipientType: UInt8
 
     /// Timestamp of the most recent `submit` call. Used by the

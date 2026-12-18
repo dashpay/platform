@@ -3,7 +3,10 @@ import SwiftDashSDK
 
 enum DashAddressType: Equatable {
     case core(Data)      // Output script bytes
-    case platform(Data)  // 21-byte platform address (type byte + 20-byte hash)
+    /// A Platform address of any type, as its storage bytes: the storage
+    /// type byte then the hash, 21 bytes for P2PKH or P2SH and 33 for P2PQKH
+    /// or P2PQSH. This is the form `PlatformAddressDestination` takes.
+    case platform(Data)
     case orchard(Data)   // 43-byte raw Orchard address
     case unknown
 
@@ -38,19 +41,18 @@ struct DashAddress {
 
             // Check HRP validity
             // Platform and Orchard share the same HRP: "dash" (mainnet) / "tdash" (testnet/regtest)
-            // Distinguished by type byte: 0xb0/0x80 = platform, 0x10 = orchard
+            // Distinguished by type byte: 0x10 = orchard, every other one a
+            // Platform address type.
             let validHrp = (network == .mainnet) ? "dash" : "tdash"
 
-            if hrp == validHrp && data.count == 21 {
-                // Platform address bech32m wire bytes per
-                // rs-dpp/src/address_funds/platform_address.rs:41-47:
-                //   0xb0 = P2PKH, 0x80 = P2SH.
-                // 0x00/0x01 are the *storage* bytes (GroveDB keys) and must
-                // never appear in a `tdash1…`/`dash1…` string.
-                let typeByte = data[0]
-                if typeByte == 0xb0 || typeByte == 0x80 {
-                    return DashAddress(type: .platform(data), displayString: input)
-                }
+            // Rust reads a Platform address of any type (P2PKH `1k`, P2SH
+            // `1s`, P2PQKH `1q`, P2PQSH `1m`): its checksum, type byte and
+            // hash length are Rust's to judge. It accepts either HRP, so the
+            // network is matched here.
+            if hrp == validHrp, data.first != 0x10,
+               let storageBytes = try? PlatformAddressText.storageBytes(fromBech32m: input),
+               !storageBytes.isEmpty {
+                return DashAddress(type: .platform(storageBytes), displayString: input)
             }
 
             if hrp == validHrp && data.count >= 2 {
@@ -86,12 +88,13 @@ struct DashAddress {
         return Bech32m.encode(hrp: hrp, data: payload)
     }
 
-    /// Encode 21-byte platform address to bech32m display string.
+    /// Encode a 21-byte bech32m payload of a P2PKH or P2SH platform address
+    /// (bech32m type byte 0xb0 / 0x80, then the 20-byte hash) to its display
+    /// string. These are not the storage bytes `.platform(...)` carries.
     ///
     /// HRP matches what `parse(...)` accepts (`dash` / `tdash`) so a
     /// round-trip through `encodePlatform` → `parse` resolves as
-    /// `.platform(...)`. The type byte at `rawBytes[0]` (0xb0 / 0x80)
-    /// is what distinguishes platform from Orchard, not the HRP.
+    /// `.platform(...)`.
     static func encodePlatform(rawBytes: Data, network: Network) -> String? {
         guard rawBytes.count == 21 else { return nil }
         let hrp = (network == .mainnet) ? "dash" : "tdash"

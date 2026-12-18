@@ -1081,6 +1081,11 @@ struct BalanceCardView: View {
 
     @Query private var addressBalances: [PersistentPlatformAddress]
     @Query private var syncStates: [PersistentPlatformAddressesSyncState]
+    /// Credits last proven at the wallet's own post-quantum addresses, as
+    /// Rust sums them; `nil` until read. They have no
+    /// `PersistentPlatformAddress` rows, so `platformBalance` leaves them
+    /// out, and a funding from Core at protocol version 16 lands here.
+    @State private var postQuantumCredits: UInt64? = nil
     @Query private var shieldedNotes: [PersistentShieldedNote]
 
     init(
@@ -1234,7 +1239,7 @@ struct BalanceCardView: View {
             immatureCore: core.immature,
             platform: platformBalance,
             shielded: shieldedBalance
-        ) && shieldedNotes.isEmpty
+        ) && shieldedNotes.isEmpty && (postQuantumCredits ?? 0) == 0
 
         VStack(spacing: 12) {
             if allZero {
@@ -1307,6 +1312,19 @@ struct BalanceCardView: View {
                         )
                 )
 
+                // Credits at the wallet's post-quantum addresses, shown
+                // apart: the send screens do not spend from them, so they
+                // are not part of the Platform Balance above.
+                if let postQuantumCredits, postQuantumCredits > 0 {
+                    WalletBalanceRow(
+                        label: "Post-Quantum Addresses",
+                        amount: postQuantumCredits,
+                        color: .teal,
+                        unit: .credits
+                    )
+                    .accessibilityIdentifier("balanceCard.postQuantumBalance")
+                }
+
                 // Shielded Balance row — mirrors the Platform
                 // Balance row's trailing `+` affordance. When
                 // `onFundShielded` is wired the user can open the
@@ -1333,6 +1351,12 @@ struct BalanceCardView: View {
         .padding()
         .background(Color(UIColor.secondarySystemBackground))
         .cornerRadius(12)
+        // Read again when a Platform sync ends: a funding or a transfer to
+        // one of these addresses resyncs on success.
+        .task(id: platformBalanceSyncService.isSyncing) {
+            postQuantumCredits = try? walletManager.wallet(for: wallet.walletId)?
+                .platformAddressWallet().p2pqkhBalance().proven
+        }
     }
 }
 

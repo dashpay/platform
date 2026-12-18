@@ -56,6 +56,11 @@ struct FundFromAssetLockPlatformAddressView: View {
     @State private var fundingCoreAccountIndex: UInt32? = nil
     @State private var platformAccountIndex: UInt32? = nil
     @State private var selectedRecipientHash: Data? = nil
+    /// Which of the wallet's own addresses this funding credits, as Rust
+    /// answered for the selected platform account: its P2PQKH receive address
+    /// from protocol version 16, one of the P2PKH rows before it.
+    @State private var ownRecipient: OwnFundingRecipient<ManagedPlatformAddressWallet.P2pqkhAddress> = .asking
+    @State private var isDerivingRecipient = false
     @State private var amountDash: String = "0.001"
 
     // MARK: - Submit state
@@ -135,6 +140,9 @@ struct FundFromAssetLockPlatformAddressView: View {
                 )
             }
             .onAppear(perform: autoSelectDefaults)
+            .task(id: platformAccountIndex) {
+                await loadOwnRecipient()
+            }
             .onChange(of: activeController?.phase) { _, newPhase in
                 // On successful funding, stamp the recipient hash
                 // onto the matching consumed asset-lock row so the
@@ -210,6 +218,7 @@ struct FundFromAssetLockPlatformAddressView: View {
                 }
                 .onChange(of: platformAccountIndex) { _, _ in
                     selectedRecipientHash = nil
+                    ownRecipient = .asking
                     autoSelectRecipient()
                 }
             }
@@ -222,25 +231,68 @@ struct FundFromAssetLockPlatformAddressView: View {
 
     @ViewBuilder
     private var recipientSection: some View {
-        let options = recipientCandidates
         Section {
-            if options.isEmpty {
-                Text("No unused addresses available on this platform account. Sync first.")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            } else {
-                Picker("Recipient", selection: $selectedRecipientHash) {
-                    Text("Select…").tag(Optional<Data>.none)
-                    ForEach(options, id: \.addressHash) { row in
-                        Text("Addr #\(row.addressIndex) — \(row.address.prefix(12))…")
-                            .tag(Optional(row.addressHash))
+            switch ownRecipient {
+            case .asking:
+                HStack {
+                    ProgressView()
+                    Text("Asking the wallet which address to fund…")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            case .postQuantum(let address):
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("Post-quantum address", systemImage: "lock.shield")
+                    Text(address.bech32m)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundColor(.secondary)
+                        .textSelection(.enabled)
+                        .accessibilityIdentifier("fundPlatformAddress.postQuantumRecipient")
+                }
+            case .classical:
+                let options = recipientCandidates
+                if options.isEmpty {
+                    Text("No unused addresses available on this platform account. Sync first.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                } else {
+                    Picker("Recipient", selection: $selectedRecipientHash) {
+                        Text("Select…").tag(Optional<Data>.none)
+                        ForEach(options, id: \.addressHash) { row in
+                            Text("Addr #\(row.addressIndex) — \(row.address.prefix(12))…")
+                                .tag(Optional(row.addressHash))
+                        }
                     }
                 }
+            case .unavailable(let message, let canDerive):
+                Label(message, systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundColor(.red)
+                    .accessibilityIdentifier("fundPlatformAddress.recipientError")
+                if canDerive {
+                    Button(isDerivingRecipient ? "Deriving…" : "Derive post-quantum addresses") {
+                        Task { await deriveOwnRecipient() }
+                    }
+                    .disabled(isDerivingRecipient)
+                    .accessibilityIdentifier("fundPlatformAddress.deriveRecipient")
+                }
+                Button("Ask again") {
+                    Task { await loadOwnRecipient() }
+                }
+                .disabled(isDerivingRecipient)
+                .accessibilityIdentifier("fundPlatformAddress.retryRecipient")
             }
         } header: {
             Text("Destination Address")
         } footer: {
-            Text("Defaults to the lowest-index unused address on the selected platform account.")
+            switch ownRecipient {
+            case .postQuantum:
+                Text("The wallet's next unused post-quantum address on the selected platform account. From protocol version 16 only post-quantum addresses can be credited. This app cannot spend from them yet: see Post-Quantum Addresses for the balance.")
+            case .classical:
+                Text("Defaults to the lowest-index unused address on the selected platform account.")
+            case .asking, .unavailable:
+                Text("The wallet decides which of its addresses the network credits.")
+            }
         }
     }
 
@@ -501,18 +553,51 @@ struct FundFromAssetLockPlatformAddressView: View {
         return UInt64(duffsDouble.rounded(.toNearestOrAwayFromZero))
     }
 
+    /// The address this funding credits: its hash and storage type byte, by
+    /// which the app tracks the funding, and the destination handed to Rust.
+    private struct ResolvedRecipient {
+        let hash: Data
+        let type: UInt8
+        let destination: PlatformAddressDestination
+        let isPostQuantum: Bool
+    }
+
+    private var resolvedRecipient: ResolvedRecipient? {
+        switch ownRecipient {
+        case .asking, .unavailable:
+            return nil
+        case .postQuantum(let address):
+            // The type byte is read off the storage bytes Rust wrote, not
+            // restated here.
+            guard let type = address.destination.storageBytes.first else { return nil }
+            return ResolvedRecipient(
+                hash: address.hash, type: type, destination: address.destination,
+                isPostQuantum: true)
+        case .classical:
+            guard let hash = selectedRecipientHash,
+                let row = recipientCandidates.first(where: { $0.addressHash == hash })
+            else { return nil }
+            return ResolvedRecipient(
+                hash: row.addressHash,
+                type: row.addressType,
+                destination: PlatformAddressDestination(
+                    storageBytes: Data([row.addressType]) + row.addressHash),
+                isPostQuantum: false)
+        }
+    }
+
     private var canSubmit: Bool {
         if resumeFromLock != nil {
             // Resume only needs a recipient. The lock + amount +
             // funding account are fixed by the original build.
             return platformAccountIndex != nil
-                && selectedRecipientHash != nil
+                && resolvedRecipient != nil
                 && activeController == nil
         }
         let amount = parsedDuffs ?? 0
         return fundingCoreAccountIndex != nil
             && platformAccountIndex != nil
-            && selectedRecipientHash != nil
+            && resolvedRecipient != nil
             && amount >= Self.minDuffs
             && selectedCoreAccountBalanceDuffs >= amount
             && activeController == nil
@@ -533,9 +618,56 @@ struct FundFromAssetLockPlatformAddressView: View {
     }
 
     private func autoSelectRecipient() {
-        if selectedRecipientHash == nil {
+        if ownRecipient == .classical, selectedRecipientHash == nil {
             selectedRecipientHash = recipientCandidates.first?.addressHash
         }
+    }
+
+    private func ownAddressWallet() throws -> ManagedPlatformAddressWallet {
+        guard let managedHolder = walletManager.wallet(for: wallet.walletId) else {
+            throw PlatformWalletError.walletOperation("Wallet handle not found in the wallet manager.")
+        }
+        return try managedHolder.platformAddressWallet()
+    }
+
+    /// Ask Rust which of the wallet's own addresses to fund on the selected
+    /// platform account. It may ask the network for its protocol version.
+    private func loadOwnRecipient() async {
+        guard let accountIndex = platformAccountIndex else {
+            ownRecipient = .asking
+            return
+        }
+        ownRecipient = .asking
+        let offer: Result<ManagedPlatformAddressWallet.P2pqkhAddress, Error>
+        var addressesToDerive: UInt64?
+        do {
+            offer = .success(
+                try await ownAddressWallet().p2pqkhReceiveAddress(accountIndex: accountIndex))
+        } catch {
+            offer = .failure(error)
+        }
+        if case .unavailable = OwnFundingRecipient.resolved(offer: offer, addressesToDerive: nil) {
+            addressesToDerive = try? await ownAddressWallet().p2pqkhAddressesToDerive()
+        }
+        guard !Task.isCancelled, platformAccountIndex == accountIndex else { return }
+        ownRecipient = OwnFundingRecipient.resolved(
+            offer: offer, addressesToDerive: addressesToDerive)
+        autoSelectRecipient()
+    }
+
+    /// Have Rust derive the wallet's missing post-quantum addresses (it reads
+    /// the mnemonic from the Keychain for the call), then ask again.
+    private func deriveOwnRecipient() async {
+        guard !isDerivingRecipient else { return }
+        isDerivingRecipient = true
+        defer { isDerivingRecipient = false }
+        do {
+            _ = try await ownAddressWallet().deriveP2pqkhAddresses()
+        } catch {
+            submitError = SubmitError(
+                message: "Couldn't derive post-quantum addresses: \(error.localizedDescription)")
+        }
+        await loadOwnRecipient()
     }
 
     private func submit() {
@@ -546,16 +678,13 @@ struct FundFromAssetLockPlatformAddressView: View {
             submitError = SubmitError(message: refusal)
             return
         }
-        guard
-            let platformAcct = platformAccountIndex,
-            let hash = selectedRecipientHash
-        else { return }
+        guard let platformAcct = platformAccountIndex else { return }
         // Recipient resolution can race with SwiftData: between the
         // user tapping Fund Address and this body running, the
         // selected address may have flipped to `isUsed = true` (a
         // concurrent flow consumed it). Surface that as a fail-fast
         // error so the button isn't dead on tap.
-        guard let recipient = recipientCandidates.first(where: { $0.addressHash == hash }) else {
+        guard let recipient = resolvedRecipient else {
             submitError = SubmitError(
                 message: "The selected recipient address is no longer available (it may have been used by another funding). Pick a fresh address and try again."
             )
@@ -576,8 +705,25 @@ struct FundFromAssetLockPlatformAddressView: View {
         }
         let signer = KeychainSigner(modelContainer: modelContext.container, network: wallet.network ?? platformState.currentNetwork)
         let walletId = wallet.walletId
-        let recipientHash = recipient.addressHash
-        let recipientType = recipient.addressType
+        let recipientHash = recipient.hash
+        let recipientType = recipient.type
+        // The typed calls fund an address of either kind. Rust refuses a
+        // type the network does not credit before any DASH is locked for a
+        // fresh funding.
+        let destinations = [
+            PlatformAddressDestinationFunding(destination: recipient.destination, credits: nil)
+        ]
+        // The changeset a funding returns lists P2PKH addresses only, so the
+        // new balance of a post-quantum recipient is read from the wallet,
+        // which has recorded it by the time the call returns.
+        let recipientIsPostQuantum = recipient.isPostQuantum
+        let newBalance: ([ManagedPlatformAddressWallet.UpdatedBalance]) throws -> UInt64 = { updates in
+            guard recipientIsPostQuantum else {
+                return updates.first(where: { $0.hash == recipientHash })?.balance ?? 0
+            }
+            return try addressWallet.p2pqkhAddresses()
+                .first(where: { $0.address.hash == recipientHash })?.funds?.balance ?? 0
+        }
 
         // FFI closure — captured into the coordinator so the same
         // controller-lifetime guarantees apply to both fresh and
@@ -602,17 +748,10 @@ struct FundFromAssetLockPlatformAddressView: View {
                     outPointTxid: parsed.txid,
                     outPointVout: parsed.vout,
                     platformAccountIndex: platformAcct,
-                    recipients: [
-                        ManagedPlatformAddressWallet.FundFromAssetLockRecipient(
-                            addressType: recipientType,
-                            hash: recipientHash,
-                            credits: nil
-                        )
-                    ],
+                    destinations: destinations,
                     signer: signer
                 )
-                return updates
-                    .first(where: { $0.hash == recipientHash })?.balance ?? 0
+                return try newBalance(updates)
             }
         } else {
             // Fresh build path: needs the funding account + amount
@@ -626,17 +765,10 @@ struct FundFromAssetLockPlatformAddressView: View {
                     amountDuffs: duffs,
                     fundingAccountIndex: fundingAccountIndex,
                     platformAccountIndex: platformAcct,
-                    recipients: [
-                        ManagedPlatformAddressWallet.FundFromAssetLockRecipient(
-                            addressType: recipientType,
-                            hash: recipientHash,
-                            credits: nil
-                        )
-                    ],
+                    destinations: destinations,
                     signer: signer
                 )
-                return updates
-                    .first(where: { $0.hash == recipientHash })?.balance ?? 0
+                return try newBalance(updates)
             }
         }
 
@@ -802,8 +934,9 @@ struct FundFromAssetLockPlatformAddressView: View {
         lock.recipientPlatformAddressHash = recipientHash
         lock.recipientPlatformAddressType = recipientType
         // This screen only ever funds one of the wallet's OWN platform
-        // addresses (`fundFromAssetLock`), so the recipient hash names
-        // an address that has a `PersistentPlatformAddress` row. Stamp
+        // addresses (`fundFromAssetLock`): a P2PKH one, which has a
+        // `PersistentPlatformAddress` row (20-byte hash, type 0), or its
+        // P2PQKH receive address (32-byte hash, type 2). Stamp
         // the discriminator explicitly rather than leaving it `nil`, so
         // consumers never have to fall back on the legacy
         // "populated hash implies own" reading.

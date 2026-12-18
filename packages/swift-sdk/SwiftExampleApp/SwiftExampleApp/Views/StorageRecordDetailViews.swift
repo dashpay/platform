@@ -2986,12 +2986,14 @@ struct AssetLockStorageDetailView: View {
     }
 
     /// Render the recipient address-type byte as a human label.
-    /// 0 = P2PKH (the only shape the wallet generates today),
-    /// 1 = P2SH (reserved). Defensive for future-shape support.
+    /// 0 = P2PKH and 2 = P2PQKH are the kinds a funding from Core
+    /// credits; 1 = P2SH and 3 = P2PQSH are named for completeness.
     private func addressTypeLabel(_ raw: UInt8?) -> String {
         switch raw {
         case 0: return "P2PKH"
         case 1: return "P2SH"
+        case 2: return "P2PQKH"
+        case 3: return "P2PQSH"
         case .some(let v): return "Unknown(\(v))"
         case .none: return "—"
         }
@@ -3010,16 +3012,18 @@ struct AssetLockStorageDetailView: View {
         hash: Data,
         addressType: UInt8?
     ) -> String? {
-        guard hash.count == 20 else { return nil }
-        // Bech32m type byte: 0xb0 for P2PKH, 0x80 for P2SH (per
-        // DIP-0018). Note these differ from the storage discriminant
-        // (0 / 1) — same conversion the Rust side does in
-        // `PlatformAddress::to_bech32m_string` /
-        // `from_bech32m_string`.
+        // Bech32m type byte: 0xb0 for P2PKH, 0x80 for P2SH, 0x00 for
+        // P2PQKH, 0xd8 for P2PQSH (per DIP-0018). Note these differ from
+        // the storage discriminant (0 / 1 / 2 / 3) — same conversion the
+        // Rust side does in `PlatformAddress::to_bech32m_string` /
+        // `from_bech32m_string`. The classical types hash to 20 bytes, the
+        // post-quantum ones to 32.
         let typeByte: UInt8
-        switch addressType {
-        case 0: typeByte = 0xb0
-        case 1: typeByte = 0x80
+        switch (addressType, hash.count) {
+        case (0, 20): typeByte = 0xb0
+        case (1, 20): typeByte = 0x80
+        case (2, 32): typeByte = 0x00
+        case (3, 32): typeByte = 0xd8
         default: return nil
         }
         var payload5: [UInt8] = []
