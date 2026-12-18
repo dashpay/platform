@@ -24,6 +24,7 @@ pub mod fund_from_asset_lock;
 pub mod keys;
 pub mod note_selection;
 pub mod operations;
+mod pending_batches;
 pub mod prover;
 pub mod seed_pool;
 pub mod store;

@@ -6883,6 +6883,7 @@ dependencies = [
  "log",
  "once_cell",
  "platform-encryption",
+ "platform-version",
  "rs-sdk-trusted-context-provider",
  "secp256k1 0.33.1",
  "serde",
