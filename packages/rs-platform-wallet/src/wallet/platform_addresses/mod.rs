@@ -45,7 +45,7 @@ where
 
 #[cfg(test)]
 pub(crate) use archive_reserve::version_charging_archive_fee;
-pub(crate) use archive_reserve::ArchiveReserve;
+pub(crate) use archive_reserve::{archive_fee_of_size, ArchiveReserve};
 pub use balance_history::{
     AddressBalanceChange, AddressBalanceChangeEntry, AddressBalanceHistory,
     CompactedAddressBalanceChange, CompactedAddressBalanceChangeEntry,

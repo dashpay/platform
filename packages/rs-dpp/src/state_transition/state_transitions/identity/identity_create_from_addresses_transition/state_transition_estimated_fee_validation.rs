@@ -6,7 +6,7 @@ use crate::state_transition::identity_create_from_addresses_transition::accessor
 use crate::state_transition::identity_create_from_addresses_transition::v0::IdentityCreateFromAddressesTransitionV0;
 use crate::state_transition::identity_create_from_addresses_transition::IdentityCreateFromAddressesTransition;
 use crate::state_transition::state_transitions::identity::identity_create_fee_estimate::{
-    estimated_identity_create_fee, NEW_ADDRESS_STORAGE_BYTES,
+    estimated_identity_create_fee, key_transaction_bytes, NEW_ADDRESS_STORAGE_BYTES,
 };
 use crate::state_transition::{
     StateTransitionAddressEstimatedFeeValidation, StateTransitionAddressesFeeStrategy,
@@ -62,7 +62,9 @@ impl IdentityCreateFromAddressesTransition {
     ///
     /// An input whose witness asks Platform to store its public key (a `P2pqkh` witness with
     /// `store_public_key` set) costs the storage of that key on top, which this does not
-    /// count: a client funding such a spend leaves the first input more.
+    /// count: a client funding such a spend leaves the first input more. So does an input whose
+    /// witness is larger than a P2PKH one, for the archive fee of its extra bytes
+    /// ([`Self::estimated_transaction_bytes_for_keys`]).
     ///
     /// Not consensus: Drive meters the fee from the operations it runs, and nothing validates
     /// against this number. It errs high, by about 12 percent for the key sets a wallet
@@ -104,14 +106,35 @@ impl IdentityCreateFromAddressesTransition {
             } else {
                 0
             },
-            // Legacy P2PKH inputs include their witnesses. Allow for the output and framing.
-            64u64.saturating_add(144u64.saturating_mul(input_count as u64)),
+            input_and_framing_bytes(input_count),
             input_processing,
             user_fee_increase,
             platform_version,
         )?;
         Ok(floor.max(fee))
     }
+
+    /// The bytes of the transaction whose archive fee [`Self::estimated_fee_for_keys`] counts,
+    /// for `public_keys` and `input_count` inputs: each key with its proof of possession, and
+    /// each input as a P2PKH one with its witness. An input whose witness is larger (a
+    /// `P2pqkh` one) makes the transaction larger than this, and a client funding such a spend
+    /// leaves the first input the archive fee of the bytes above it.
+    pub fn estimated_transaction_bytes_for_keys<'a>(
+        public_keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
+        input_count: usize,
+    ) -> Result<u64, ProtocolError> {
+        public_keys
+            .into_iter()
+            .try_fold(input_and_framing_bytes(input_count), |bytes, key| {
+                Ok(bytes.saturating_add(key_transaction_bytes(key)?))
+            })
+    }
+}
+
+/// The transaction bytes the estimate allows for `input_count` legacy P2PKH inputs, which carry
+/// their witnesses, and for the output and framing.
+fn input_and_framing_bytes(input_count: usize) -> u64 {
+    64u64.saturating_add(144u64.saturating_mul(input_count as u64))
 }
 
 impl StateTransitionAddressEstimatedFeeValidation for IdentityCreateFromAddressesTransition {

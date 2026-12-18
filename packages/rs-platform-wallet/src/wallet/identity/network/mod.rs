@@ -66,8 +66,9 @@ pub use new_identity_keys::{
 mod register_from_addresses;
 pub use register_from_addresses::IdentityFundingInputs;
 pub(crate) use register_from_addresses::{
-    identity_create_size_for_inputs, identity_funding_fee_for_inputs,
-    identity_funding_fee_for_selection, stored_input_key_refusal, NoStoredKeyAddressSigner,
+    identity_create_size_for_inputs, identity_funding_counted_archive_for_inputs,
+    identity_funding_fee_for_inputs, identity_funding_fee_for_selection, stored_input_key_refusal,
+    NoStoredKeyAddressSigner,
 };
 mod registration;
 pub use crate::wallet::asset_lock::min_top_up_duffs;
