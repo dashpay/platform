@@ -8,18 +8,24 @@ import org.dashfoundation.dashsdk.security.KeystoreDeviceLockedException
 import org.dashfoundation.dashsdk.wallet.WalletCreateRollbackException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ErrorInfoTest {
 
-    /** A wallet code crosses as Rust numbers it, with Rust's delivery class and retry. */
+    /**
+     * A wallet code crosses as Rust numbers it, with Rust's delivery class
+     * and retry, and the SDK's text for people (which for code 18 adds its
+     * own warning to Rust's message).
+     */
     @Test
     fun shouldPassAWalletErrorOnAsRustReportedIt() {
         val maybeSent = wallet(18, "spend unconfirmed", delivery = MAYBE_SENT, retryable = false)
         assertEquals(
-            ErrorInfo("wallet", 18, null, null, "maybeSent", false, "spend unconfirmed"),
+            ErrorInfo("wallet", 18, null, null, "maybeSent", false, maybeSent.userMessage),
             ErrorInfo.of(maybeSent),
         )
+        assertTrue(maybeSent.userMessage.startsWith("spend unconfirmed"))
 
         val notSent = wallet(85, "tip pending", delivery = NOT_SENT, retryable = true)
         assertEquals(ErrorInfo("wallet", 85, null, null, "notSent", true, "tip pending"), ErrorInfo.of(notSent))

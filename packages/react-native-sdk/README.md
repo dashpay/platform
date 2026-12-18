@@ -16,18 +16,17 @@ JavaScript unchanged.
 
 ## Status
 
-This version holds the TypeScript API, the codegen spec and the packaging. The
-iOS and Android modules that implement the spec come in the next pull
-requests; until then the module is not registered and importing the package
-throws.
+This version holds the TypeScript API, the codegen spec, the packaging and
+the Android module (`android/`). The iOS module comes in a separate pull
+request; until it lands, importing the package on iOS throws.
 
 Each call needs an SDK call on each platform. Where one is missing:
 
 | Call | iOS (Swift SDK) | Android (Kotlin SDK) |
 |---|---|---|
-| `resolveName` | Ready | Waits on the SDK pull request that binds the wallet-scoped resolve |
-| `reserveContactPaymentAddress` | Ready | Waits on the SDK pull request that binds it |
-| `fetchProfile` | Waits on the SDK pull request that adds a typed, proved profile read | Same |
+| `resolveName` | Ready | Rejects with a `bridge` error until the Kotlin SDK has `Dashpay.resolveDpnsName` ([#7149](https://github.com/dashpay/platform/pull/7149)) |
+| `reserveContactPaymentAddress` | Ready | Rejects with a `bridge` error until the Kotlin SDK has `Dashpay.reservePaymentAddress` ([#7149](https://github.com/dashpay/platform/pull/7149)) |
+| `fetchProfile` | Waits on the SDK pull request that adds a typed, proved profile read | Rejects with a `bridge` error until the Kotlin SDK has `PlatformWalletManager.fetchDashPayProfile` ([#7149](https://github.com/dashpay/platform/pull/7149)) |
 | Every other call | Ready | Ready |
 
 **The Android library cannot be resolved by a host yet.** It depends on
@@ -36,7 +35,8 @@ so far: the release workflow builds the library and attaches
 `dash-sdk-android-<version>.aar` to each Platform GitHub release, and its
 Maven Central step is skipped until its publishing credentials are set up.
 Until then an Android host builds the Kotlin SDK itself and publishes it to
-its local Maven repository (`packages/kotlin-sdk/PUBLISHING.md`).
+its local Maven repository: see
+[Android: building against a local Kotlin SDK](#android-building-against-a-local-kotlin-sdk).
 
 ## Example
 
@@ -139,6 +139,57 @@ to be derived again. Mnemonics are not affected by the choice.
 iOS ignores this option. The Swift SDK's Keychain items are readable only
 while the device is unlocked, so calls that sign or read the mnemonic fail
 while it is locked.
+
+### Android: what the module holds
+
+- One Room database (`DashDatabase`, a fixed name in the app's database
+  folder) and one `WalletStorage` per `androidKeySecurityPolicy` value, built
+  on the first `openManager` and shared by every manager of the process, as
+  the Kotlin SDK's example app shares them. They live as long as the process.
+- Per manager, its own Kotlin `Sdk` and `PlatformWalletManager`, closed by
+  `closeManager` and when React Native tears the module down (a JavaScript
+  reload, for example); an `openManager` after a reload waits for that
+  teardown.
+- `iosStorePath` is not used on Android.
+
+### Android: building against a local Kotlin SDK
+
+Until `org.dashj:dash-sdk-android` is published (see Status), this is the only
+way to build the Android module. The module needs the Kotlin SDK of this
+branch, not the last release: every wallet, shielded and DashPay call it makes
+has the same signature in the Kotlin SDK at tag `v5.1.1`, but the error fields
+it reads are newer (`DashSdkError.delivery` and Rust's own retry flag, and
+`DashSdkError.nativeResultCode`, added for this module).
+
+Build the native library and publish the Kotlin SDK to the local Maven
+repository (`~/.m2`) under a version of your own:
+
+```bash
+cd packages/kotlin-sdk
+./build_android.sh   # libdash_sdk_jni.so for arm64-v8a and x86_64, see BUILD_GUIDE_FOR_AI.md
+./gradlew :sdk:publishToMavenLocal -PsdkVersion=5.2.0-local
+```
+
+Then point the module at it, in the host's `android/gradle.properties` (or
+with `-P` on the Gradle command line, or as extra properties of the host's
+root project):
+
+```properties
+dashSdkAndroidMavenLocal=true
+dashSdkAndroidVersion=5.2.0-local
+```
+
+| Property | Default | Effect |
+|---|---|---|
+| `dashSdkAndroidMavenLocal` | `false` | Also looks in the local Maven repository, for the `org.dashj` group only |
+| `dashSdkAndroidVersion` | this package's version | The `org.dashj:dash-sdk-android` version to depend on |
+
+With neither set, the module depends on `org.dashj:dash-sdk-android` at this
+package's version from the host's repositories, as a release will. A host
+whose `settings.gradle` declares its repositories with
+`RepositoriesMode.PREFER_SETTINGS` or `FAIL_ON_PROJECT_REPOS` does not use
+the repositories a library declares: add `mavenLocal()` to the host's own
+repositories instead.
 
 ## Encoding
 
@@ -295,3 +346,8 @@ iOS module implements `NativeDashSdkSpec` from `DashSdkSpec/DashSdkSpec.h`, and
 the Android module extends
 `org.dashfoundation.dashsdk.reactnative.NativeDashSdkSpec`, registered by
 `DashSdkPackage` (named in `react-native.config.js`).
+
+The Android module's conversions (hex, decimal strings, errors, results,
+events) have JVM tests in `android/src/test`. They need no device and no
+native library; run them with the library's `testDebugUnitTest` task in a
+host app's Gradle build that resolves the Kotlin SDK (see above).
