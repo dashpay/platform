@@ -107,26 +107,38 @@ final class AssetLockIdentityRecipientPersistenceTests: XCTestCase {
     /// or on the snapshot itself.
     func testShouldSkipAConflictingConsumedSnapshotWhole() throws {
         let storedProof = Data([1, 1, 1])
-        let staleProof = Data([2, 2, 2])
-        for inline in [false, true] {
-            let container = try DashModelContainer.createInMemory()
-            let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
-            try round(handler, status: 1, recipient: recipient)
-            try round(handler, status: 4, proof: storedProof)
-            if inline {
-                var stale = snapshot(status: 4, proof: staleProof)
-                stale.identityRecipient = otherRecipient
+        for terminal in [4, 6] {
+            for inline in [false, true] {
+                let container = try DashModelContainer.createInMemory()
+                let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
+                try round(handler, status: 1, recipient: recipient)
+                try round(handler, status: terminal, proof: storedProof)
+                let stored = try XCTUnwrap(handler.loadCachedAssetLocks(walletId: walletId).first)
+                // Every column the upsert writes differs from the stored row.
+                var stale = PlatformWalletPersistenceHandler.AssetLockEntrySnapshot(
+                    outPointHex: outPointHex, transactionBytes: Data([3, 0, 0, 0, 9, 9, 9, 9, 9, 9]),
+                    fundingTypeRaw: 2, identityIndexRaw: 7, accountIndexRaw: 3,
+                    amountDuffs: 99_999, statusRaw: terminal, proofBytes: Data([2, 2, 2]))
                 handler.beginChangeset(walletId: walletId)
-                XCTAssertTrue(handler.persistAssetLocks(walletId: walletId, upserts: [stale], removed: []))
+                if inline {
+                    stale.identityRecipient = otherRecipient
+                    XCTAssertTrue(handler.persistAssetLocks(walletId: walletId, upserts: [stale], removed: []))
+                } else {
+                    XCTAssertTrue(handler.persistAssetLocks(walletId: walletId, upserts: [stale], removed: []))
+                    try handler.persistAssetLockIdentityRecipient(
+                        walletId: walletId, outPoint: rawOutPoint, identityId: otherRecipient)
+                }
                 XCTAssertTrue(handler.endChangeset(walletId: walletId, success: true))
-            } else {
-                try round(handler, status: 4, recipient: otherRecipient, proof: staleProof)
+                let row = try XCTUnwrap(handler.loadCachedAssetLocks(walletId: walletId).first)
+                let label = "terminal \(terminal), inline \(inline)"
+                XCTAssertEqual(row.statusRaw, terminal, label)
+                XCTAssertEqual(row.proofBytes, stored.proofBytes, label)
+                XCTAssertEqual(row.transactionBytes, stored.transactionBytes, label)
+                XCTAssertEqual(row.amountDuffs, stored.amountDuffs, label)
+                XCTAssertEqual(row.identityIndexRaw, stored.identityIndexRaw, label)
+                XCTAssertEqual(row.accountIndexRaw, stored.accountIndexRaw, label)
+                XCTAssertEqual(row.identityRecipient, recipient, label)
             }
-            let row = try handler.loadCachedAssetLocks(walletId: walletId).first
-            XCTAssertEqual(row?.statusRaw, 4)
-            XCTAssertEqual(row?.proofBytes, storedProof, "inline: \(inline)")
-            XCTAssertEqual(
-                try handler.loadAssetLockIdentityRecipient(walletId: walletId, outPoint: rawOutPoint), recipient)
         }
     }
 
