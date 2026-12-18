@@ -98,7 +98,8 @@ pub(crate) fn platform_address_updates(
 /// map. Holds **only the public profile fields** parsed from the on-chain `profile` document; it
 /// must never receive anything derived from the encrypted `contactInfo` path.
 ///
-/// `profile` distinguishes three states:
+/// An entry is one of two states (a contact with no entry was never
+/// checked):
 /// - `Some(p)` — fetched and present;
 /// - `None` — **confirmed absent** (the contact published no profile). The
 ///   sweep re-checks it once per refresh window, like a present profile.

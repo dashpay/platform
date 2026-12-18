@@ -13,8 +13,8 @@ import java.util.Date
  *
  * Distinct from [DashpayProfileEntity], which is the owner's *own*
  * profile: this row is a *contact's* public profile, cached so the
- * requests / contacts UI can show a display name + avatar without
- * re-fetching on every launch. It holds **only the public profile
+ * requests / contacts UI can show a display name + avatar before the
+ * first profile sweep. It holds **only the public profile
  * fields** parsed from the on-chain `profile` document; it must never
  * receive anything derived from the encrypted `contactInfo` path.
  *
@@ -68,11 +68,9 @@ data class DashpayContactProfileEntity(
     /** 8-byte perceptual hash. */
     val avatarFingerprint: ByteArray? = null,
     /**
-     * Wall-clock ms of the last check on the Rust side
-     * (`ContactProfileEntry.checked_at_ms`). Restored into Rust, where the
-     * sweep skips the contact until a refresh window has passed since it.
-     * A change of it alone does not trigger a store, but a later snapshot
-     * carries it. Round-tripped verbatim. Swift `UInt64` → [Long].
+     * Mirror of `ContactProfileEntry.checked_at_ms` as of the last stored
+     * snapshot; Rust decides from it when to refetch the contact.
+     * Round-tripped verbatim. Swift `UInt64` → [Long].
      */
     val checkedAtMs: Long,
     /**

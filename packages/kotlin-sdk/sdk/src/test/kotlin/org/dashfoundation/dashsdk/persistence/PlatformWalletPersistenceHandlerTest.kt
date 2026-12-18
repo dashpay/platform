@@ -7855,9 +7855,8 @@ class PlatformWalletPersistenceHandlerTest {
     fun loadWalletListRoundTripsPaymentsAndContactProfiles() = runTest {
         // Relaunch-durability for the two #3841 stores: payments (Sent
         // entries + memos are NOT re-derivable from UTXOs — losing them
-        // here loses them forever) and the contact-profile cache (without
-        // it the contacts UI shows raw identity ids until the next
-        // profile sweep re-fetches every contact).
+        // here loses them forever) and the contact-profile cache (the
+        // contacts UI shows names from it before the first profile sweep).
         handler.onPersistWalletMetadata(walletId, testnet, groupId, 0)
         val xpub = ByteArray(78) { 30 }
         handler.onPersistAccountRegistration(

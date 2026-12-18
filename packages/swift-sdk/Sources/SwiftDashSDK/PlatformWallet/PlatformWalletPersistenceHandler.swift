@@ -9775,10 +9775,9 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             }
 
             // Cached contact profiles — restores the contact_profiles map
-            // (present entries only) at load. Without this the cache
-            // starts empty on relaunch and the requests/contacts UI shows
-            // raw identity ids until the next profile sweep re-fetches
-            // every contact. Same ownership convention as the payments
+            // (present entries only) at load, so the requests/contacts UI
+            // shows names and avatars before the first profile sweep. Same
+            // ownership convention as the payments
             // array above: Swift allocates + frees (via
             // `allocation.contactProfileArrays` in `LoadAllocation.release`);
             // Rust only reads + copies out, never frees.

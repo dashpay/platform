@@ -1592,9 +1592,8 @@ class IdentityRestoreData(
     /**
      * Cached contact-profile rows (present profiles only — tombstones
      * delete the Room row at persist time) to rehydrate the Rust
-     * `contact_profiles` map at load — without this the contacts UI
-     * shows raw identity ids after relaunch until the next profile sweep
-     * re-fetches every contact.
+     * `contact_profiles` map at load, so the contacts UI shows names and
+     * avatars before the first profile sweep.
      */
     @JvmField val contactProfiles: Array<ContactProfileRestoreData>,
 )

@@ -7928,15 +7928,12 @@ unsafe fn apply_payment_rows(rows: &[PaymentRestoreEntryFFI], managed: &mut Mana
 /// Rebuild the per-identity cached **contact** profiles
 /// (`contact_profiles`) from the persisted SwiftData rows at load.
 ///
-/// Without this the contact-profile cache starts empty on every
-/// relaunch, so the requests/contacts UI shows raw identity ids until
-/// a profile sweep re-fetches every contact — a visible
-/// cold-start flicker plus write amplification. Direct map inserts, NO
-/// persister round — the rows ARE the persisted state. Only **present**
-/// profiles are persisted, so every restored entry rebuilds as
-/// `ContactProfileEntry { profile: Some(..), checked_at_ms }`; the
-/// confirmed-absent negative cache rebuilds on the next sweep. Each restored
-/// `checked_at_ms` gates that contact's next refetch.
+/// So the requests/contacts UI shows names and avatars before the first
+/// profile sweep instead of raw identity ids. NO persister round — the rows
+/// ARE the persisted state. Only **present** profiles are restored, so every
+/// restored entry rebuilds as
+/// `ContactProfileEntry { profile: Some(..), checked_at_ms }`. When a
+/// contact is refetched is decided by `sync_contact_profiles`.
 ///
 /// # Safety
 ///
@@ -15049,10 +15046,7 @@ mod tests {
     /// The fold must rebuild `contact_profiles` (keyed by the contact's
     /// identity id) from the persisted rows, decoding the c-strings and
     /// the `_present`-gated avatar hash / fingerprint, and re-validating
-    /// the public avatar URL. Without this restore step there is no
-    /// contact-profile restore at all, so the cache starts empty on
-    /// relaunch and the requests/contacts UI shows raw ids until the next
-    /// sweep re-fetches every contact.
+    /// the public avatar URL, so the UI has names before the first sweep.
     #[test]
     fn restore_contact_profiles_fold_rebuilds_cache() {
         use crate::wallet_restore_types::ContactProfileRestoreEntryFFI;

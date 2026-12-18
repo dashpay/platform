@@ -44,7 +44,7 @@
   switches on `"integer"` to find integer fields has to take the eight names
   too. Protocol version 15 and below are unchanged, and refuse the names.
 - **platform-wallet (breaking):** a contact's DashPay profile is refetched
-  once a minute, where it was once an hour, and stored when it changed; a
+  at most once a minute, where it was once an hour, and stored when it changed; a
   store that fails or is not confirmed durable is retried on every sweep
   until one is.
   A cached contact profile is not replaced by an answer proved at a lower

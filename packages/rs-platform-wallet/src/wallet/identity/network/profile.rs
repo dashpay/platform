@@ -440,7 +440,8 @@ fn profile_from_properties(props: &std::collections::BTreeMap<String, Value>) ->
 const MAX_AVATAR_URL_LEN: usize = 2048;
 /// Re-fetch / re-check window for a cached contact profile: a present
 /// profile is refreshed and a confirmed-absent one re-checked at most once
-/// per window, so a contact's rename shows within about a minute.
+/// per window, so a contact's rename shows within about a window plus one
+/// DashPay sweep interval.
 const CONTACT_PROFILE_REFRESH_MS: u64 = 60_000;
 
 /// An `avatarUrl` is cached only if it is a bounded `https://` URL. An
@@ -521,7 +522,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     ///
     /// Like Android's `updateContactProfiles`, it iterates the full contact
     /// set every sweep (so a contact established before this shipped is
-    /// backfilled, and a dropped fetch self-heals next sweep), but fetches a
+    /// backfilled, and a dropped fetch is retried next sweep), but fetches a
     /// contact only once per `CONTACT_PROFILE_REFRESH_MS` where Android
     /// fetches every 15 s pass. It fetches per owner with failure isolation
     /// and writes the per-owner cache with full-replace + persist-on-change. Contacts that
@@ -542,6 +543,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// proven in one query too, but a profile missing from a filtered answer
     /// may be unchanged or deleted, so the full lookup, which proves absence,
     /// is used.
+    ///
+    /// A restored entry is due unless it was checked within the window, so
+    /// the first sweep after a relaunch normally refetches every contact; the
+    /// restore only makes names show before that sweep.
     ///
     /// A changed cache is stored as a full snapshot and must be confirmed
     /// durable: until it is, every sweep stores a fresh snapshot again,
@@ -764,8 +769,8 @@ type FetchedContactProfile = (Identifier, Option<DashPayProfile>, u64);
 /// Parse a profile document into the form the cache stores, for every path
 /// that caches one. An untrusted avatar URL is dropped rather than cached. A
 /// doc that parses to no populated field is `None` (confirmed-absent, the
-/// negative cache), not a cached-present empty profile — so self-heal keeps
-/// it honest.
+/// negative cache), not a cached-present empty profile, and is re-checked
+/// like any entry (see `should_fetch_profile`).
 fn cacheable_profile(props: &std::collections::BTreeMap<String, Value>) -> Option<DashPayProfile> {
     let mut profile = profile_from_properties(props);
     if profile

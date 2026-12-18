@@ -35,8 +35,7 @@ impl IdentityManager {
             existing
                 .dashpay_payments_mut()
                 .extend(entry.dashpay_payments);
-            // Each persisted contact profile replaces the cached one together
-            // with its proof-height watermark.
+            // Restored through `restore_dashpay_contact_profile`.
             for (contact_id, persisted) in entry.contact_profiles {
                 existing.restore_dashpay_contact_profile(contact_id, persisted);
             }

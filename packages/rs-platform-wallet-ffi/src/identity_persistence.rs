@@ -181,11 +181,12 @@ pub struct IdentityEntryFFI {
     /// land in separate SwiftData stores on the Swift side.
     pub contact_profiles: *const ContactProfileRowFFI,
     /// Number of rows pointed at by [`Self::contact_profiles`]. `0`
-    /// when the identity has no present cached contact profiles.
+    /// when the identity has no cached contact-profile entries.
     pub contact_profiles_count: usize,
 }
 
-/// Flat C mirror of one **present** cached contact profile —
+/// Flat C mirror of one cached contact-profile entry, a present profile or
+/// a confirmed-absent tombstone —
 /// `(contact_id, DashPayProfile, checked_at_ms)` — projected from a
 /// single entry of [`IdentityEntry::contact_profiles`].
 ///

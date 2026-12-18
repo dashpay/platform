@@ -353,13 +353,10 @@ pub struct IdentityRestoreEntryFFI {
     /// DashPay cached **contact** profiles owned by this identity,
     /// assembled from the per-identity `PersistentDashpayContactProfile`
     /// SwiftData rows. Restores the managed identity's contact-profile cache
-    /// (present entries only) at load — without this the contact-profile
-    /// cache starts empty on every relaunch and the requests/contacts UI
-    /// shows raw identity ids until the next profile sweep re-fetches
-    /// every contact (write amplification + a visible cold-start flicker).
-    /// Only **present** profiles are persisted/restored; the
-    /// confirmed-absent negative cache rebuilds harmlessly on the next
-    /// sweep. Swift-owned for the callback window; the strings ride the
+    /// (present entries only) at load, so the requests/contacts UI shows
+    /// names and avatars before the first profile sweep instead of raw
+    /// identity ids. When a contact is refetched is decided by
+    /// `sync_contact_profiles`. Swift-owned for the callback window; the strings ride the
     /// load allocation, NOT the Rust destructors. `null` / `0` when the
     /// identity has no cached contact profiles.
     pub contact_profiles: *const ContactProfileRestoreEntryFFI,
