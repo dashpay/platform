@@ -12,8 +12,9 @@
  * lowercase hex, 64-bit quantities are decimal strings.
  *
  * Every promise rejects with code `NATIVE_ERROR_CODE` (`errors.ts`) and
- * `userInfo` holding `domain`, `code`, `delivery`, `retryable` and `message`
- * (see `DashSdkErrorInfo` in `types.ts`).
+ * `userInfo` holding `domain`, `code`, `consensusCode`, `consensusKind`,
+ * `delivery`, `retryable` and `message` (see `DashSdkErrorInfo` in
+ * `types.ts`).
  */
 import type { CodegenTypes, TurboModule } from 'react-native';
 import { TurboModuleRegistry } from 'react-native';
@@ -41,7 +42,7 @@ export type NativeDiscoverIdentitiesOptions = {
 
 /** Plain shape of `DpnsSearchResult`. */
 export type NativeDpnsSearchResult = {
-  label: string;
+  fullName: string;
   identityId: string;
 };
 
@@ -197,6 +198,13 @@ export type NativePrivateContactInfo = {
   shieldedAddress: string | null;
 };
 
+/** Plain shape of `DashPaySyncSummary`. */
+export type NativeDashPaySyncSummary = {
+  success: number;
+  errors: number;
+  syncUnixSeconds: string;
+};
+
 /** Plain shape of `PrivateContactSyncReport`. */
 export type NativePrivateContactSyncReport = {
   requestCount: number;
@@ -290,6 +298,12 @@ export interface Spec extends TurboModule {
   shieldedTransfer(managerId: string, args: NativeShieldedTransferArgs): Promise<void>;
   shieldFromPlatformAddress(managerId: string, args: NativeShieldFromPlatformAddressArgs): Promise<void>;
   shieldFromIdentity(managerId: string, args: NativeShieldFromIdentityArgs): Promise<string>;
+
+  // DashPay sync
+  startDashPaySync(managerId: string): Promise<void>;
+  stopDashPaySync(managerId: string): Promise<void>;
+  setDashPaySyncInterval(managerId: string, seconds: string): Promise<void>;
+  dashPaySyncNow(managerId: string): Promise<NativeDashPaySyncSummary>;
 
   // Contacts
   sendContactRequest(managerId: string, walletId: string, args: NativeSendContactRequestArgs): Promise<void>;

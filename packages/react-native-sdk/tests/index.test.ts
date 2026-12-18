@@ -105,7 +105,7 @@ const cases: ForwardCase[] = [
   // Names
   forward('resolveName', [M, W, 'alice.dash'], 'resolveName', [M, W, 'alice.dash'], I),
   forward('resolveName', [M, W, 'nobody'], 'resolveName', [M, W, 'nobody'], null, 'unregistered name'),
-  forward('searchNames', [M, W, 'ali', 10], 'searchNames', [M, W, 'ali', 10], [{ label: 'alice', identityId: I }]),
+  forward('searchNames', [M, W, 'ali', 10], 'searchNames', [M, W, 'ali', 10], [{ fullName: 'alice.dash', identityId: I }]),
   // Profiles
   forward('getOwnProfile', [M, W, I], 'getOwnProfile', [M, W, I], profile),
   forward('getContactProfile', [M, W, I, C], 'getContactProfile', [M, W, I, C], null),
@@ -172,6 +172,10 @@ const cases: ForwardCase[] = [
   forward('shieldFromPlatformAddress', [M, shieldPlatformArgs], 'shieldFromPlatformAddress', [M, shieldPlatformArgs], undefined),
   forward('shieldFromIdentity', [M, shieldIdentityArgs], 'shieldFromIdentity', [M, shieldIdentityArgs], '99000'),
   // Contacts
+  forward('startDashPaySync', [M], 'startDashPaySync', [M], undefined),
+  forward('stopDashPaySync', [M], 'stopDashPaySync', [M], undefined),
+  forward('setDashPaySyncInterval', [M, '30'], 'setDashPaySyncInterval', [M, '30'], undefined),
+  forward('dashPaySyncNow', [M], 'dashPaySyncNow', [M], { success: 2, errors: 0, syncUnixSeconds: '1797600000' }),
   forward('sendContactRequest', [M, W, contactArgs], 'sendContactRequest', [M, W, contactArgs], undefined),
   forward(
     'sendPrivateContactRequest',
@@ -274,6 +278,8 @@ describe('errors', () => {
       const userInfo = {
         domain: 'wallet',
         code: 18,
+        consensusCode: 40722,
+        consensusKind: 'state',
         delivery: 'maybeSent',
         retryable: false,
         message: 'shielded spend unconfirmed',
@@ -294,6 +300,8 @@ describe('errors', () => {
       const sdkError = error as api.DashSdkError;
       expect(sdkError.domain).toBe('wallet');
       expect(sdkError.code).toBe(18);
+      expect(sdkError.consensusCode).toBe(40722);
+      expect(sdkError.consensusKind).toBe('state');
       expect(sdkError.delivery).toBe('maybeSent');
       expect(sdkError.retryable).toBe(false);
       expect(sdkError.message).toBe('shielded spend unconfirmed');
@@ -305,12 +313,22 @@ describe('errors', () => {
     nativeModule.closeManager.mockRejectedValueOnce({
       code: api.NATIVE_ERROR_CODE,
       message: 'unknown manager id',
-      userInfo: { domain: 'bridge', code: null, delivery: null, retryable: false, message: 'unknown manager id' },
+      userInfo: {
+        domain: 'bridge',
+        code: null,
+        consensusCode: null,
+        consensusKind: null,
+        delivery: null,
+        retryable: false,
+        message: 'unknown manager id',
+      },
     });
 
     await expect(api.closeManager('missing')).rejects.toMatchObject({
       domain: 'bridge',
       code: null,
+      consensusCode: null,
+      consensusKind: null,
       delivery: null,
       retryable: false,
       message: 'unknown manager id',

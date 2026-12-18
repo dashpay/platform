@@ -77,7 +77,10 @@ export interface OpenManagerOptions {
   iosStorePath?: string;
   /**
    * Android only, passed to `WalletStorage(context, policy)`. Omitted: the
-   * Kotlin SDK's default, `authGated`. iOS ignores it.
+   * Kotlin SDK's default, `authGated`. iOS ignores it. The module passes the
+   * Kotlin manager no `BiometricGate`, so it never shows a prompt: under
+   * `authGated`, signing outside the 30 seconds after a device unlock or
+   * authentication rejects.
    */
   androidKeySecurityPolicy?: AndroidKeySecurityPolicy;
 }
@@ -105,8 +108,8 @@ export interface DiscoverIdentitiesOptions {
 
 /** One result of {@link searchNames}. */
 export interface DpnsSearchResult {
-  /** The name as its owner registered it. */
-  label: string;
+  /** The full name, with its domain: `alice.dash`. */
+  fullName: string;
   identityId: IdentityId;
 }
 
@@ -291,6 +294,19 @@ export interface ShieldedActivityEntry {
   memo: Hex | null;
 }
 
+/**
+ * The result of {@link dashPaySyncNow}. All three fields zero means no pass
+ * ran because one was already running.
+ */
+export interface DashPaySyncSummary {
+  /** Wallets whose DashPay sync succeeded in this pass. */
+  success: number;
+  /** Wallets whose DashPay sync failed in this pass. */
+  errors: number;
+  /** When the pass ended, in seconds since the Unix epoch; `"0"` when no pass ran. */
+  syncUnixSeconds: UInt64String;
+}
+
 /** Arguments of {@link sendShieldedTip}. */
 export interface SendShieldedTipArgs {
   walletId: WalletId;
@@ -393,12 +409,17 @@ export interface PrivateContactSyncReport {
  * An event from native, delivered to {@link addListener}. Every event names the
  * manager it came from.
  *
- * - `shieldedBalance`: Rust emitted a new balance state for a wallet.
+ * - `shieldedBalance`: the latest balance state of a wallet. A revision can be
+ *   skipped: when Rust emits two in quick succession, Android delivers the
+ *   later one only.
  * - `shieldedSyncProgress`: notes downloaded so far in the running pass, and the chain height.
  * - `shieldedTreeProgress`: note commitments added to the local tree in the
  *   running pass; `total` is `"0"` when it is not known.
  * - `shieldedSyncCompleted`: a shielded sync pass over every wallet ended.
- * - `dashPaySyncing`: the DashPay sync started or stopped running.
+ * - `dashPaySyncing`: a DashPay sync pass started or ended. Both SDKs read
+ *   this flag about once a second, so a pass shorter than that can go
+ *   unreported. It only changes once {@link startDashPaySync} or
+ *   {@link dashPaySyncNow} has been called.
  */
 export type DashSdkEvent =
   | ({ type: 'shieldedBalance'; managerId: ManagerId } & ShieldedBalanceUpdate)
@@ -416,9 +437,15 @@ export type DashSdkEvent =
  * - `keystore`: the platform's secret store (Swift `WalletStorageError` and
  *   Keychain signer errors, Kotlin `KeystoreDeviceLockedException` and
  *   `KeySecurityPolicyUnavailableException`).
- * - `bridge`: this module's native glue, for example an unknown manager id or
- *   a value that is not valid hex or a valid decimal string, and SDK errors
- *   that carry no Rust code.
+ * - `bridge`: this module's native glue, for example an unknown manager id, a
+ *   network that already has an open manager, or a value that is not valid
+ *   hex of the right length or a valid decimal string.
+ *
+ * An argument an SDK refuses before it calls Rust has no single domain: the
+ * Kotlin SDK raises it as a plain argument error, which is `bridge` here, and
+ * the Swift SDK as a `wallet` error. For example a sync interval of `"0"` is
+ * a `bridge` error on Android, while on iOS it reaches Rust. Do not rely on
+ * the domain of such a refusal being the same on both platforms.
  */
 export type DashSdkErrorDomain = 'wallet' | 'sdk' | 'keystore' | 'bridge';
 
@@ -432,18 +459,33 @@ export type DashSdkErrorDomain = 'wallet' | 'sdk' | 'keystore' | 'bridge';
  */
 export type PaymentDelivery = 'notSent' | 'maybeSent' | 'lockHeld';
 
+/**
+ * The family of a consensus rejection, as rs-dpp groups its codes. `unknown`
+ * is a family this version of the SDK does not name.
+ */
+export type ConsensusErrorKind = 'basic' | 'signature' | 'fee' | 'state' | 'unknown';
+
 /** The fields native puts on every rejection, taken unchanged from the SDK error. */
 export interface DashSdkErrorInfo {
   domain: DashSdkErrorDomain;
   /**
    * The Rust result code for `wallet` and `sdk` errors, as Rust numbers it
    * (not the Kotlin SDK's offset form). `null` for `keystore` and `bridge`
-   * errors, which carry no Rust code.
+   * errors, and for a `wallet` or `sdk` error the Swift or Kotlin SDK raised
+   * itself before calling Rust: those carry no Rust code.
    */
   code: number | null;
+  /**
+   * The consensus error code when Platform refused a state transition (rs-dpp
+   * numbering, for example 40722), `null` for every other error. Branch on
+   * this, never on `message`.
+   */
+  consensusCode: number | null;
+  /** The family of `consensusCode`; `null` when `consensusCode` is. */
+  consensusKind: ConsensusErrorKind | null;
   /** The payment delivery class, for an error of a call that pays; `null` otherwise. */
   delivery: PaymentDelivery | null;
-  /** Whether the SDK says the same call may be retried. */
+  /** Whether the SDK says the same call may be retried. Always `false` for `keystore` and `bridge` errors. */
   retryable: boolean;
   message: string;
 }

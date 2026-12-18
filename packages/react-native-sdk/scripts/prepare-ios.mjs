@@ -3,9 +3,9 @@
 // (git-ignored, packed into the npm package):
 //
 // - SwiftDashSDK/: a copy of packages/swift-sdk/Sources/SwiftDashSDK.
-// - DashSDKFFI.xcframework: from a local build at
-//   packages/swift-sdk/DashSDKFFI.xcframework when there is one, otherwise
-//   downloaded from the Platform GitHub release of this package's version.
+// - DashSDKFFI.xcframework: downloaded from the Platform GitHub release of
+//   this package's version, or with `--local` taken from a local build at
+//   packages/swift-sdk/DashSDKFFI.xcframework.
 //
 // A download is refused unless its SHA-256 equals the release's published
 // checksum (DashSDKFFI-<version>.checksum.txt, written by
@@ -15,8 +15,10 @@
 // come from the same revision, or the Swift code calls a C interface the
 // library does not have.
 //
-// Runs from `prepack`; by hand: `npm run prepare:ios [-- --from-release]`.
-// `--from-release` ignores a local build. Node built-ins only.
+// `prepack` runs it without flags, so a published package always holds the
+// release's verified framework: a local build is unchecked and may be a stale
+// or a debug one, and is used only when asked for, for development:
+// `npm run prepare:ios -- --local`. Node built-ins only.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
@@ -74,8 +76,11 @@ export function parseBuiltCommit(commitText) {
   return commit;
 }
 
+/** How long one release asset may take to download before the attempt is given up. */
+const DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
+
 async function download(url) {
-  const response = await fetch(url);
+  const response = await fetch(url, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
   if (!response.ok) {
     throw new Error(`download failed: ${url} answered ${response.status} ${response.statusText}`);
   }
@@ -139,14 +144,20 @@ async function xcframeworkFromRelease(version, repoRoot, sourcesPath) {
   requireSourcesBuiltAt(repoRoot, commit, sourcesPath);
 
   const work = mkdtempSync(path.join(tmpdir(), 'dash-rn-sdk-xcframework-'));
-  const zipPath = path.join(work, names.zip);
-  writeFileSync(zipPath, zip);
-  const unpacked = path.join(work, 'unpacked');
-  mkdirSync(unpacked);
-  extract(zipPath, unpacked);
-  const framework = path.join(unpacked, 'DashSDKFFI.xcframework');
-  if (!existsSync(framework)) {
-    throw new Error(`${names.zip} holds no DashSDKFFI.xcframework at its top level`);
+  let framework;
+  try {
+    const zipPath = path.join(work, names.zip);
+    writeFileSync(zipPath, zip);
+    const unpacked = path.join(work, 'unpacked');
+    mkdirSync(unpacked);
+    extract(zipPath, unpacked);
+    framework = path.join(unpacked, 'DashSDKFFI.xcframework');
+    if (!existsSync(framework)) {
+      throw new Error(`${names.zip} holds no DashSDKFFI.xcframework at its top level`);
+    }
+  } catch (error) {
+    rmSync(work, { recursive: true, force: true });
+    throw error;
   }
   return {
     work,
@@ -171,7 +182,10 @@ async function main(argv) {
   let framework;
   let record;
   let work;
-  if (!argv.includes('--from-release') && existsSync(localFramework)) {
+  if (argv.includes('--local')) {
+    if (!existsSync(localFramework)) {
+      throw new Error(`--local: no local build at ${localFramework}; run packages/swift-sdk/build_ios.sh first`);
+    }
     framework = localFramework;
     record = { xcframework: 'local build', path: path.relative(repoRoot, localFramework) };
   } else {
