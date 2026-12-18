@@ -679,8 +679,8 @@ impl SqlitePersister {
 
     /// One asset lock's effective status by outpoint, `Consumed` rows
     /// included, or `None` when `wallet_id` stored none for it. As on load,
-    /// a lock carrying a cached InstantSend proof without matching verified
-    /// evidence reads as `Broadcast`.
+    /// a nonterminal lock carrying a cached InstantSend proof without matching
+    /// verified evidence reads as `Broadcast`.
     ///
     /// `load()` does not rehydrate a consumed lock without an operation ID,
     /// so a lock missing from the live wallet after a reopen may have been
