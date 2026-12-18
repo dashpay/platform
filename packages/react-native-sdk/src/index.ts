@@ -15,17 +15,6 @@
  * are on `ManagedPlatformWallet.dashpay`.
  */
 import NativeDashSdk from './NativeDashSdk';
-import type {
-  NativeContactLists,
-  NativeDashPayProfile,
-  NativeDpnsSearchResult,
-  NativeEvent,
-  NativePrivateContactInfo,
-  NativePrivateContactSyncReport,
-  NativeShieldedBalanceUpdate,
-  NativeShieldedIdentityBalance,
-  NativeShieldedTipReview,
-} from './NativeDashSdk';
 import { DashSdkError } from './errors';
 import type {
   ContactLists,
@@ -61,26 +50,6 @@ export * from './types';
 export { DashSdkError, isDashSdkError, NATIVE_ERROR_CODE } from './errors';
 
 /**
- * Compile-time check that every field of the public type `P` exists in the
- * plain native shape `N` with a compatible type. A result read from native is
- * then exposed as `P` by a type assertion alone, with no conversion at run
- * time.
- */
-type AssertAssignable<P, N> = [P] extends [N] ? true : never;
-const shapeChecks: [
-  AssertAssignable<DashSdkEvent, NativeEvent>,
-  AssertAssignable<ShieldedBalanceUpdate, NativeShieldedBalanceUpdate>,
-  AssertAssignable<ShieldedIdentityBalance, NativeShieldedIdentityBalance>,
-  AssertAssignable<ShieldedTipReview, NativeShieldedTipReview>,
-  AssertAssignable<DashPayProfile, NativeDashPayProfile>,
-  AssertAssignable<DpnsSearchResult, NativeDpnsSearchResult>,
-  AssertAssignable<ContactLists, NativeContactLists>,
-  AssertAssignable<PrivateContactInfo, NativePrivateContactInfo>,
-  AssertAssignable<PrivateContactSyncReport, NativePrivateContactSyncReport>,
-] = [true, true, true, true, true, true, true, true, true];
-void shapeChecks;
-
-/**
  * Runs one native call and turns its rejection into a {@link DashSdkError}
  * when it carries the module's error fields. Any other error is rethrown as
  * it came.
@@ -95,7 +64,7 @@ async function call<T>(invoke: () => Promise<T>): Promise<T> {
 
 /** A subscription returned by {@link addListener}. */
 export interface DashSdkSubscription {
-  /** Stops delivery to this listener. Calling it again does nothing. */
+  /** Stops delivery to this listener. */
   remove(): void;
 }
 
@@ -250,7 +219,7 @@ export function getOwnProfile(
   walletId: WalletId,
   identityId: IdentityId,
 ): Promise<DashPayProfile | null> {
-  return call(() => NativeDashSdk.getOwnProfile(managerId, walletId, identityId) as Promise<DashPayProfile | null>);
+  return call(() => NativeDashSdk.getOwnProfile(managerId, walletId, identityId));
 }
 
 /**
@@ -265,9 +234,7 @@ export function getContactProfile(
   ownerIdentityId: IdentityId,
   contactIdentityId: IdentityId,
 ): Promise<DashPayProfile | null> {
-  return call(
-    () => NativeDashSdk.getContactProfile(managerId, walletId, ownerIdentityId, contactIdentityId) as Promise<DashPayProfile | null>,
-  );
+  return call(() => NativeDashSdk.getContactProfile(managerId, walletId, ownerIdentityId, contactIdentityId));
 }
 
 /**
@@ -276,7 +243,7 @@ export function getContactProfile(
  * pull request.
  */
 export function fetchProfile(managerId: ManagerId, identityId: IdentityId): Promise<DashPayProfile | null> {
-  return call(() => NativeDashSdk.fetchProfile(managerId, identityId) as Promise<DashPayProfile | null>);
+  return call(() => NativeDashSdk.fetchProfile(managerId, identityId));
 }
 
 /**
@@ -539,7 +506,9 @@ export function acceptContactRequest(
   senderIdentityId: IdentityId,
   account: number,
 ): Promise<void> {
-  return call(() => NativeDashSdk.acceptContactRequest(managerId, walletId, ourIdentityId, senderIdentityId, account));
+  return call(
+    () => NativeDashSdk.acceptContactRequest(managerId, walletId, ourIdentityId, senderIdentityId, account),
+  );
 }
 
 /**
@@ -571,5 +540,7 @@ export function reserveContactPaymentAddress(
   fromIdentityId: IdentityId,
   toContactIdentityId: IdentityId,
 ): Promise<string> {
-  return call(() => NativeDashSdk.reserveContactPaymentAddress(managerId, walletId, fromIdentityId, toContactIdentityId));
+  return call(
+    () => NativeDashSdk.reserveContactPaymentAddress(managerId, walletId, fromIdentityId, toContactIdentityId),
+  );
 }
