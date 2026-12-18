@@ -288,3 +288,40 @@ async fn should_keep_protocol_version_16_at_cap_one_inert() {
         );
     }
 }
+
+#[tokio::test]
+async fn should_skip_the_ordinary_decoder_only_for_eligible_split_batches() {
+    let f = Fixture::new();
+    let mut v = version();
+    let st = f.pair(f.transfer(1, 2).await, f.transfer(2, 3).await).await;
+    let legacy = st.serialize_to_bytes().unwrap();
+    let pair = RawStateTransition::split(&sign(st, &f.signer, &f.key).await, None, &v).unwrap();
+    for engine in [0, 1] {
+        v.drive_abci.methods.engine.check_tx = engine;
+        for level in [FirstTimeCheck, Recheck] {
+            let mut broken = v.clone();
+            // Any ordinary decode, even one whose result is discarded, fails here.
+            broken
+                .drive_abci
+                .methods
+                .state_transition_processing
+                .decode_raw_state_transitions = 99;
+            assert!(matches!(
+                check(&f.platform, &legacy, &[], level, &broken),
+                Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
+                    received: 99,
+                    ..
+                }))
+            ));
+            for (tx, witness, version) in [
+                (&legacy, &[][..], &v),
+                (&pair.transaction, pair.witness.as_deref().unwrap(), &broken),
+            ] {
+                ITEM_HEIGHTS.take();
+                let result = check(&f.platform, tx, witness, level, version).unwrap();
+                assert!(result.is_valid(), "{engine} {level:?} {result:?}");
+                assert_eq!(ITEM_HEIGHTS.take().len(), 2);
+            }
+        }
+    }
+}
