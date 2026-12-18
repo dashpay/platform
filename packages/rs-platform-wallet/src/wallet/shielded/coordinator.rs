@@ -78,6 +78,8 @@ pub struct NetworkShieldedCoordinator {
 
     /// `store` as the SDK reads it for the batches it keeps, before it hands out an
     /// identity-contract nonce. One per store, so registering it again changes nothing.
+    batch_nonces: Arc<dyn PersistedBatchNonceSource>,
+
     anchor_cache: RecordedAnchorCache,
 
     accounts: Arc<RwLock<BTreeMap<SubwalletId, AccountViewingKeys>>>,
@@ -344,6 +346,7 @@ impl NetworkShieldedCoordinator {
             network,
             db_path,
             store,
+            batch_nonces,
             anchor_cache,
             accounts: Arc::new(RwLock::new(BTreeMap::new())),
             persisters: Arc::new(RwLock::new(BTreeMap::new())),
@@ -361,6 +364,12 @@ impl NetworkShieldedCoordinator {
             sync_pass: tokio::sync::Mutex::new(()),
             fan_out: tokio::sync::Mutex::new(()),
         }
+    }
+
+    /// The store as the SDK reads it for the batches it keeps
+    /// ([`dash_sdk::Sdk::register_persisted_batch_source`]).
+    pub(crate) fn batch_nonce_source(&self) -> Arc<dyn PersistedBatchNonceSource> {
+        Arc::clone(&self.batch_nonces)
     }
 
     pub(crate) fn subscribe_balance_changes(&self) -> watch::Receiver<u64> {

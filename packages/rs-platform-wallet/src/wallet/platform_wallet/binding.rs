@@ -231,6 +231,12 @@ impl PlatformWallet {
             snapshot_generation,
         )
         .await?;
+        // Before this wallet's SDK hands out an identity-contract nonce it reads the batches
+        // the store keeps, without waiting for the store here.
+        self.sdk()
+            .register_persisted_batch_source(coordinator.batch_nonce_source());
+        // After the install transaction: the restore takes the store and
+        // wallet locks on its own.
         self.restore_private_payments_or_defer(coordinator).await;
         Ok(())
     }
