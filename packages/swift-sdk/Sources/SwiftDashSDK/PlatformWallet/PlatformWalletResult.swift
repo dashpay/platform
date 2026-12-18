@@ -486,6 +486,11 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// was read: nothing was derived or sent. Not retryable: only a manager
     /// configured to store them lifts it.
     case errorP2pqkhAddressStorageUnsupported = 107
+    /// Platform refused a DashPay invitation claim because the voucher does
+    /// not pay for the identity it would create. Platform charges nothing for
+    /// this refusal and does not consume the voucher. The message is JSON
+    /// (`amountDuffs`, `requiredDuffs`); the typed case decodes it.
+    case errorInvitationVoucherTooSmall = 109
 
     init(ffi: PlatformWalletFFIResultCode) {
         switch ffi {
@@ -665,6 +670,8 @@ public enum PlatformWalletResultCode: Int32, Sendable {
             self = .errorIdentityUpdateKeysAlreadyHeld
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_P2PQKH_ADDRESS_STORAGE_UNSUPPORTED:
             self = .errorP2pqkhAddressStorageUnsupported
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_INVITATION_VOUCHER_TOO_SMALL:
+            self = .errorInvitationVoucherTooSmall
         default:
             self = .errorUnknown
         }
@@ -1062,6 +1069,18 @@ public enum PlatformWalletError: LocalizedError {
     /// `payment` says which: `.notSent` (not retryable) when the claim's
     /// preflight found it, `.maybeSent` when Platform refused the claim.
     case invitationClaimedByThisWallet(identityId: String, payment: PlatformPaymentClass? = nil)
+    /// Platform refused the invitation claim because the voucher, holding
+    /// `amountDuffs`, does not pay for the identity it would create, which
+    /// needs `requiredDuffs` (both Platform's figures). Platform charges
+    /// nothing for this refusal and does not consume the voucher: its sender
+    /// can still reclaim it as a top-up, and the invitee needs a larger one.
+    /// Not retryable. `consensus` is the refusal.
+    case invitationVoucherTooSmall(
+        amountDuffs: UInt64,
+        requiredDuffs: UInt64,
+        consensus: PlatformConsensusError?,
+        payment: PlatformPaymentClass? = nil
+    )
     /// The invitation claim could not verify Platform's answers yet (the
     /// quorum is not verified). Nothing was broadcast; retry once synced.
     case invitationNotReady(String, payment: PlatformPaymentClass? = nil)
@@ -1473,12 +1492,14 @@ public enum PlatformWalletError: LocalizedError {
     /// layer left untyped, so a caller can write
     /// `error.consensusError?.code == 40722` without pattern matching, and
     /// the refusal behind `.invitationKeysAlreadyRegistered` when Platform
-    /// refused the broadcast. `nil` for every other case, including the
+    /// refused the broadcast, or behind `.invitationVoucherTooSmall`. `nil`
+    /// for every other case, including the
     /// other typed promotions of specific rejections.
     public var consensusError: PlatformConsensusError? {
         switch self {
         case .consensusRejection(let consensus, _, _),
-             .invitationKeysAlreadyRegistered(_, let consensus?, _):
+             .invitationKeysAlreadyRegistered(_, let consensus?, _),
+             .invitationVoucherTooSmall(_, _, let consensus?, _):
             return consensus
         default:
             return nil
@@ -1524,6 +1545,7 @@ public enum PlatformWalletError: LocalizedError {
              .assetLockNotChainLocked(_, let payment),
              .invitationKeysAlreadyRegistered(_, _, let payment),
              .invitationClaimedByThisWallet(_, let payment),
+             .invitationVoucherTooSmall(_, _, _, let payment),
              .invitationNotReady(_, let payment),
              .privateContactRequestNeedsPrivateReply(_, let payment),
              .shieldedBuildRequired(_, let payment),
@@ -1712,6 +1734,9 @@ public enum PlatformWalletError: LocalizedError {
             return "A key of this invitation claim is already registered to identity \(identityId)."
         case .invitationClaimedByThisWallet(let identityId, _):
             return "This invitation was already claimed by this wallet as identity \(identityId)."
+        case .invitationVoucherTooSmall(let amountDuffs, let requiredDuffs, _, _):
+            return "The invitation holds \(amountDuffs) duffs, but the identity it would create "
+                + "needs \(requiredDuffs) duffs. It was not used up."
         case .contestedNameNotTradable(let label, let endsAtMs, _):
             if endsAtMs == 0 {
                 return "\"\(label)\" is in an active contested-name vote and cannot be traded "
@@ -1850,6 +1875,16 @@ public enum PlatformWalletError: LocalizedError {
         case .errorInvitationClaimedByThisWallet:
             if let identityId = InvitationErrorDetail.decode(detail)?.identityId {
                 self = .invitationClaimedByThisWallet(identityId: identityId, payment: payment)
+            } else {
+                self = .unknown(detail, payment: payment)
+            }
+        case .errorInvitationVoucherTooSmall:
+            // JSON detail, decoded like code 100: a malformed payload degrades
+            // to `.unknown(detail)` rather than trapping.
+            if let d = InvitationVoucherDetail.decode(detail) {
+                self = .invitationVoucherTooSmall(
+                    amountDuffs: d.amountDuffs, requiredDuffs: d.requiredDuffs,
+                    consensus: consensus, payment: payment)
             } else {
                 self = .unknown(detail, payment: payment)
             }
@@ -2079,6 +2114,18 @@ private struct IdentityFundingDetail: Decodable {
     static func decode(_ message: String?) -> IdentityFundingDetail? {
         guard let data = message?.data(using: .utf8) else { return nil }
         return try? JSONDecoder().decode(IdentityFundingDetail.self, from: data)
+    }
+}
+
+/// Decoder for the JSON detail FFI result code 109 puts in the result
+/// `message`: `{"amountDuffs":<u64>,"requiredDuffs":<u64>}`.
+private struct InvitationVoucherDetail: Decodable {
+    let amountDuffs: UInt64
+    let requiredDuffs: UInt64
+
+    static func decode(_ message: String?) -> InvitationVoucherDetail? {
+        guard let data = message?.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(InvitationVoucherDetail.self, from: data)
     }
 }
 
