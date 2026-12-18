@@ -1382,7 +1382,8 @@ pub(crate) mod gas_sponsorship_tests {
         let (raised, owner_paid, user_paid) =
             sponsored_creation_with_fee_increase(UserFeeIncrease::MAX).await;
         assert_eq!(
-            owner_paid, owner_paid_unraised,
+            owner_paid,
+            owner_paid_unraised + 2 * 6_750, // The maximum bid needs two more bytes.
             "the contract owner pays the fee as if no increase was chosen"
         );
         assert_eq!(

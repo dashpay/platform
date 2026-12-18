@@ -532,7 +532,12 @@ pub(super) fn test_document_context(st: &StateTransition) -> SpendContext {
         operation_version: pv.protocol_version,
         network_version: None,
         fee_kind,
-        planned_fee: fee_kind.compute(document.actions().len(), pv).unwrap(),
+        planned_fee: with_archive(
+            fee_kind.compute(document.actions().len(), pv).unwrap(),
+            st.serialize_to_bytes().unwrap().len(),
+            pv,
+        )
+        .unwrap(),
     }
 }
 

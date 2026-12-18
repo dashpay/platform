@@ -81,7 +81,6 @@ use dpp::voting::vote_choices::resource_vote_choice::ResourceVoteChoice;
 use dpp::withdrawal::Pooling;
 use drive::util::test_helpers::setup_contract;
 use platform_version::version::mocks::v7_test::{TEST_PLATFORM_V7, TEST_PROTOCOL_VERSION_7};
-use platform_version::version::mocks::{v10_test::TEST_PLATFORM_V10, v9_test::TEST_PLATFORM_V9};
 use rand::prelude::StdRng;
 use rand::SeedableRng;
 use simple_signer::signer::SimpleSigner;
@@ -199,44 +198,6 @@ impl Twins {
         twins
     }
 
-    /// Repeat the differential on the same pre-block state with byte fees enabled.
-    /// Neither transaction commits, so later fixtures still see the fee-off chain.
-    fn compare_archive_settlement(&self, raw: &[Vec<u8>]) {
-        let run = |p: &TempPlatform<MockCoreRPCLike>, pv: &PlatformVersion| {
-            let state = state_at(p, pv.protocol_version);
-            let mut checks = Vec::new();
-            for tx in raw {
-                for level in [CheckTxLevel::FirstTimeCheck, CheckTxLevel::Recheck] {
-                    checks.push(check_tx(p, &state, tx, level, pv));
-                }
-            }
-            let tx = p.drive.grove.start_transaction();
-            let result = p
-                .platform
-                .process_raw_state_transitions(
-                    raw,
-                    &state,
-                    &BlockInfo::default(),
-                    &tx,
-                    pv,
-                    false,
-                    None,
-                )
-                .unwrap();
-            let root = p
-                .drive
-                .grove
-                .root_hash(Some(&tx), &pv.drive.grove_version)
-                .value
-                .unwrap();
-            (checks, format!("{result:?}"), root)
-        };
-        assert_eq!(
-            run(&self.latest, &TEST_PLATFORM_V9),
-            run(&self.split, &TEST_PLATFORM_V10)
-        );
-    }
-
     fn assert_alike(&self) {
         assert_eq!(
             state_root(&self.latest),
@@ -272,7 +233,6 @@ impl Twins {
                     .expect("expected to serialize")
             })
             .collect::<Vec<_>>();
-        self.compare_archive_settlement(&raw_transitions);
         let latest_version = PlatformVersion::latest();
         let latest_state = state_at(&self.latest, latest_version.protocol_version);
         let split_state = state_at(&self.split, TEST_PROTOCOL_VERSION_7);

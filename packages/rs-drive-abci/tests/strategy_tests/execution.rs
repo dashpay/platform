@@ -821,6 +821,18 @@ pub(crate) async fn run_chain_for_strategy<'a>(
         .expect_verify_chain_lock()
         .returning(|_| Ok(true));
 
+    let mut strategy = strategy;
+    if !strategy.scheduled_votes.is_empty() {
+        let voting = add_voting_keys_to_signer
+            .as_ref()
+            .expect("scheduled votes need voting keys");
+        strategy
+            .strategy
+            .signer
+            .get_or_insert_with(SimpleSigner::default)
+            .private_keys
+            .extend(voting.private_keys.clone());
+    }
     create_chain_for_strategy(
         platform,
         block_count,
@@ -1026,6 +1038,7 @@ pub(crate) async fn continue_chain_for_strategy<'a>(
 
     let mut state_transitions_per_block = BTreeMap::new();
     let mut state_transition_results_per_block = BTreeMap::new();
+    let mut archive_fees = 0u64;
     let mut shielded_state: Option<crate::strategy::ShieldedState> = None;
 
     for block_height in block_start..(block_start + block_count) {
@@ -1155,6 +1168,7 @@ pub(crate) async fn continue_chain_for_strategy<'a>(
         }
 
         let MimicExecuteBlockOutcome {
+            archive_fees: block_archive_fees,
             consensus_param_updates: block_consensus_params,
             state_transaction_results,
             withdrawal_transactions: withdrawals_this_block,
@@ -1214,6 +1228,7 @@ pub(crate) async fn continue_chain_for_strategy<'a>(
             );
         }
 
+        archive_fees = archive_fees.checked_add(block_archive_fees).unwrap();
         state_transition_results_per_block.insert(block_height, state_transaction_results);
 
         if let Some(query_strategy) = &strategy.query_testing {
@@ -1302,6 +1317,7 @@ pub(crate) async fn continue_chain_for_strategy<'a>(
         withdrawals: total_withdrawals,
         validator_set_updates,
         state_transition_results_per_block,
+        archive_fees,
         instant_lock_quorums,
         signer,
     }

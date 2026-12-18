@@ -13,8 +13,12 @@ use crate::{
         identity::network::new_identity_keys,
     },
 };
-use dashcore::Txid;
-use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
+
+use dashcore::{BlockHash, InstantLock, Txid};
+use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
+use key_wallet::managed_account::transaction_record::{TransactionDirection, TransactionRecord};
+use key_wallet::transaction_checking::TransactionType;
+
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingAccount;
 use std::sync::Mutex;
 use zeroize::Zeroizing;
@@ -67,6 +71,7 @@ async fn should_consume_the_asset_lock_when_the_accepted_identity_cannot_be_stor
                 status: AssetLockStatus::ChainLocked,
                 proof: None,
                 shielded_recipient: None,
+                minimum_recipient_credits: None,
             },
         );
     }
@@ -161,6 +166,7 @@ async fn track_lock(
                 proof: None,
                 shielded_recipient: None,
                 identity_recipient: recorded,
+                minimum_recipient_credits: None,
             },
         );
     out_point
@@ -937,6 +943,116 @@ async fn should_give_no_breadcrumb_from_the_seed_of_another_wallet() {
     for key in &keys {
         assert_eq!(stored_breadcrumb(&store, identity.id(), key.key.id()), None);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_upgrade_a_large_instant_registration_proof_before_submission() {
+    let version = PlatformVersion::latest();
+    let keys = new_identity_keys(&[0x5A; 64], Network::Testnet, 0, version.protocol_version)
+        .unwrap()
+        .keys;
+    let keys: Vec<_> = keys.into_iter().map(|key| key.key).collect();
+    let amount = IdentityCreateTransition::estimated_funding_for_keys(&keys, 0, version)
+        .unwrap()
+        .div_ceil(CREDITS_PER_DUFF);
+    let (manager, id, _, signer) = fixtures::funded_bip44().await;
+    let wallet = platform_wallet_in(manager.clone(), id).await;
+    let (mut transaction, _) = wallet
+        .asset_locks()
+        .build_asset_lock_transaction(
+            amount,
+            0,
+            AssetLockFundingType::IdentityRegistration,
+            0,
+            &signer,
+        )
+        .await
+        .unwrap();
+    let input = transaction.input[0].clone();
+    transaction.input = (0..50)
+        .map(|index| {
+            let mut input = input.clone();
+            input.previous_output.vout = index;
+            input
+        })
+        .collect();
+    let out_point = OutPoint::new(transaction.txid(), 0);
+    let instant = AssetLockProof::Instant(InstantAssetLockProof::new(
+        InstantLock {
+            inputs: InstantLock::lock_inputs(&transaction),
+            txid: out_point.txid,
+            ..Default::default()
+        },
+        transaction.clone(),
+        0,
+    ));
+    let bytes = instant.serialized_len_in_state_transition().unwrap() as u64;
+    assert!(bytes > 8_000);
+    assert!(
+        amount * CREDITS_PER_DUFF
+            < IdentityCreateTransition::estimated_funding_for_keys_with_proof_bytes(
+                &keys, bytes, 0, version
+            )
+            .unwrap()
+    );
+    {
+        let mut wm = manager.write().await;
+        let info = wm.info_mut(&id);
+        let record = TransactionRecord::new(
+            transaction.clone(),
+            fixtures::BIP44,
+            TransactionContext::InChainLockedBlock(BlockInfo::new(120, BlockHash::all_zeros(), 0)),
+            TransactionType::Standard,
+            TransactionDirection::Outgoing,
+            vec![],
+            vec![],
+            0,
+        );
+        info.core_wallet
+            .accounts
+            .standard_bip44_accounts
+            .get_mut(&ChildIndex::ZERO)
+            .unwrap()
+            .transactions_mut()
+            .insert(out_point.txid, record);
+        info.tracked_asset_locks.insert(
+            out_point,
+            TrackedAssetLock {
+                operation_id: None,
+                out_point,
+                transaction,
+                account_index: 0,
+                funding_type: AssetLockFundingType::IdentityRegistration,
+                identity_index: 0,
+                amount,
+                status: AssetLockStatus::InstantSendLocked,
+                proof: Some(instant.clone()),
+                shielded_recipient: None,
+                identity_recipient: None,
+                minimum_recipient_credits: None,
+            },
+        );
+    }
+    let identity = wallet.identity();
+    let previous = identity
+        .registration_proof(
+            instant.clone(),
+            keys.iter(),
+            0,
+            PlatformVersion::get(15).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(previous, instant);
+    let proof = identity
+        .registration_proof(instant, keys.iter(), 0, version)
+        .await
+        .unwrap();
+    assert_matches!(&proof, AssetLockProof::Chain(chain) if chain.out_point == out_point && chain.core_chain_locked_height == 120);
+    let wm = manager.read().await;
+    let tracked = &wm.info(&id).tracked_asset_locks[&out_point];
+    assert_eq!(tracked.status, AssetLockStatus::ChainLocked);
+    assert_eq!(tracked.proof, Some(proof));
 }
 
 #[test]

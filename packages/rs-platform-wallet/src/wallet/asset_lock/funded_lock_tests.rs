@@ -192,6 +192,7 @@ async fn track_lock_of(
             identity_recipient: None,
             operation_id: None,
             shielded_recipient: None,
+            minimum_recipient_credits: None,
             out_point,
             transaction,
             account_index: 0,

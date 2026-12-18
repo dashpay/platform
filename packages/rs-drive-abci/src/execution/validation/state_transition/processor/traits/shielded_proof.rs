@@ -478,8 +478,7 @@ impl StateTransitionShieldedMinimumFeeValidationV0 for StateTransition {
                             (
                                 v0.unshielding_amount as i64,
                                 v0.actions.len(),
-                                if generation == 1 && platform_version.dpp.methods.archive_fee.is_some()
-                                {
+                                if generation == 1 {
                                     min_withdrawal_amount_with_core_fee(
                                         v0.core_fee_per_byte,
                                         platform_version,

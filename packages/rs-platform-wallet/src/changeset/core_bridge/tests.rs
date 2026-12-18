@@ -1820,6 +1820,7 @@ fn asset_locks_only_batch_reaches_store() {
             identity_recipient: None,
             operation_id: None,
             shielded_recipient: None,
+            minimum_recipient_credits: None,
             out_point,
             transaction: fixtures::transaction(3, vec![], vec![]),
             account_index: 0,

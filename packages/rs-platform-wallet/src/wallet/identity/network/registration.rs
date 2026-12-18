@@ -14,7 +14,9 @@ use dpp::identity::Identity;
 use dpp::identity::IdentityPublicKey;
 use dpp::identity::Purpose;
 use dpp::identity::SecurityLevel;
-use dpp::prelude::{Identifier, UserFeeIncrease};
+use dpp::prelude::{AssetLockProof, Identifier, UserFeeIncrease};
+use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
+use dpp::version::PlatformVersion;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
 use dash_sdk::platform::transition::put_identity::PutIdentity;
@@ -61,7 +63,8 @@ impl IdentityWallet {
     ///    for its amount.
     /// 2. Resolve the [`AssetLockFunding`] to an asset-lock proof +
     ///    derivation path.
-    /// 3. Submit via
+    /// 3. Switch to a ChainLock proof first if its estimate fits the lock
+    ///    and the actual InstantSend proof would cost too much to archive. Submit via
     ///    `Identity::put_to_platform_and_wait_for_response_with_signer`
     ///    inside `submit_with_cl_height_retry`, with IS→CL fallback
     ///    on **both** Core-side timeout (`FinalityTimeout`) and
@@ -228,11 +231,21 @@ impl IdentityWallet {
         let identity = self
             .asset_locks
             .with_funded_lock(tracked_out_point, async {
-                refuse_keys_the_network_refuses_now(
-                    &self.core.sdk,
-                    placeholder.public_keys().values(),
-                )
-                .await?;
+                // Again before submitting, at the version the network proves now: waiting for
+                // the lock's proof may have taken it across an upgrade. A refusal here, the
+                // version not being provable included, leaves the lock held for a resume.
+                let keys = placeholder.public_keys().values();
+                let network =
+                    refuse_keys_the_network_refuses_now(&self.core.sdk, keys.clone()).await?;
+                let version = PlatformVersion::get(network).map_err(|_| {
+                    PlatformWalletError::NetworkProtocolVersionUnsupported {
+                        network,
+                        latest_supported: PlatformVersion::latest().protocol_version,
+                    }
+                })?;
+                let proof = self
+                    .registration_proof(proof, keys, user_fee_increase, version)
+                    .await?;
                 let (submit_result, effective_proof) = self
                     .asset_locks
                     .submit_with_chain_lock_fallback(
@@ -267,6 +280,56 @@ impl IdentityWallet {
             .await;
 
         Ok(identity)
+    }
+
+    async fn registration_proof<'a>(
+        &self,
+        proof: AssetLockProof,
+        keys: impl Iterator<Item = &'a IdentityPublicKey> + Clone,
+        user_fee_increase: UserFeeIncrease,
+        platform_version: &PlatformVersion,
+    ) -> Result<AssetLockProof, PlatformWalletError> {
+        let AssetLockProof::Instant(instant) = &proof else {
+            return Ok(proof);
+        };
+        if platform_version.dpp.methods.archive_fee.is_none() {
+            return Ok(proof);
+        }
+        let output = instant.output().ok_or_else(|| {
+            PlatformWalletError::AssetLockTransaction("missing registration credit output".into())
+        })?;
+        let credits = output.value.checked_mul(CREDITS_PER_DUFF).ok_or_else(|| {
+            PlatformWalletError::AssetLockTransaction(
+                "registration lock value overflows credits".into(),
+            )
+        })?;
+        let proof_bytes = proof
+            .serialized_len_in_state_transition()
+            .map_err(dash_sdk::Error::Protocol)? as u64;
+        let required = IdentityCreateTransition::estimated_funding_for_keys_with_proof_bytes(
+            keys.clone(),
+            proof_bytes,
+            user_fee_increase,
+            platform_version,
+        )
+        .map_err(dash_sdk::Error::Protocol)?;
+        // Wait only when the compact proof brings the estimate within budget.
+        // A conservative estimate alone must never strand a funded lock.
+        if credits < required
+            && credits
+                >= IdentityCreateTransition::estimated_funding_for_keys(
+                    keys,
+                    user_fee_increase,
+                    platform_version,
+                )
+                .map_err(dash_sdk::Error::Protocol)?
+        {
+            return self
+                .asset_locks
+                .upgrade_to_persisted_chain_lock_proof(&out_point_from_proof(&proof), None)
+                .await;
+        }
+        Ok(proof)
     }
 
     async fn finish_accepted_registration(
@@ -366,10 +429,12 @@ fn refuse_funding_below_the_keys_minimum<'a>(
         }
         AssetLockFunding::DrainWalletBalance {
             account_index,
+            minimum_recipient_credits,
             minimum_lock_duffs,
             operation,
         } => Ok(AssetLockFunding::DrainWalletBalance {
             account_index,
+            minimum_recipient_credits,
             minimum_lock_duffs: raised(minimum_lock_duffs),
             operation,
         }),
@@ -968,10 +1033,12 @@ fn apply_top_up_minimum(funding: AssetLockFunding) -> WalletResult<AssetLockFund
         }),
         AssetLockFunding::DrainWalletBalance {
             account_index,
+            minimum_recipient_credits,
             minimum_lock_duffs,
             operation,
         } => Ok(AssetLockFunding::DrainWalletBalance {
             account_index,
+            minimum_recipient_credits,
             minimum_lock_duffs: floor(minimum_lock_duffs),
             operation,
         }),

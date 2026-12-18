@@ -388,14 +388,10 @@ where
         block_credit_mints: &mut Credits,
         platform_version: &PlatformVersion,
     ) -> Result<EventExecutionResult, Error> {
-        // Keep the original selection and debit paths while the archive fee is disabled.
-        // Pool spends still settle at the flat fee supplied by their transforms.
-        if platform_version.dpp.methods.archive_fee.is_none()
-            || matches!(
-                &event,
-                ExecutionEvent::PaidFixedCost { .. } | ExecutionEvent::Free { .. }
-            )
-        {
+        if matches!(
+            &event,
+            ExecutionEvent::PaidFixedCost { .. } | ExecutionEvent::Free { .. }
+        ) {
             return self.execute_event_v2(
                 event,
                 consensus_errors,

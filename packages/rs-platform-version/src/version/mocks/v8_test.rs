@@ -57,15 +57,11 @@ pub const TEST_PLATFORM_V8: PlatformVersion = PlatformVersion {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::version::mocks::v11_test::TEST_PLATFORM_V11;
     use crate::version::PLATFORM_VERSIONS;
 
     #[test]
     fn should_keep_the_legacy_consensus_policy_on_other_versions() {
-        for version in PLATFORM_VERSIONS
-            .iter()
-            .chain([&TEST_PLATFORM_V7, &TEST_PLATFORM_V11])
-        {
+        for version in PLATFORM_VERSIONS.iter().chain([&TEST_PLATFORM_V7]) {
             assert!(version.consensus.block.is_none());
             assert!(!version.consensus.segregated_witness_active);
             assert!(version.consensus.tenderdash_consensus_version < 3);

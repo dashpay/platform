@@ -1068,6 +1068,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         account_index: u32,
         minimum_lock_duffs: Option<u64>,
+        minimum_recipient_credits: Option<u64>,
         funding_type: AssetLockFundingType,
         identity_index: u32,
         recipient: Option<AssetLockRecipient>,
@@ -1086,7 +1087,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 identity_index,
                 recipient,
                 signer,
-                Some(operation),
+                Some((operation, minimum_recipient_credits)),
                 on_built,
                 on_dispatch,
             )
@@ -1118,7 +1119,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             identity_index,
             None,
             signer,
-            operation,
+            operation.map(|context| (context, None)),
             on_built,
             |_| {},
         )
@@ -1261,7 +1262,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         identity_index: u32,
         recipient: Option<AssetLockRecipient>,
         signer: &S,
-        operation: Option<&AssetLockOperationContext>,
+        drain: Option<(&AssetLockOperationContext, Option<u64>)>,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
         on_dispatch: impl FnOnce(OutPoint) + Send,
     ) -> WalletResult<(DerivationPath, OutPoint)> {
@@ -1273,7 +1274,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             identity_index,
             recipient,
             signer,
-            operation,
+            drain,
             on_built,
             on_dispatch,
             None,
@@ -1291,13 +1292,17 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         identity_index: u32,
         recipient: Option<AssetLockRecipient>,
         signer: &S,
-        operation: Option<&AssetLockOperationContext>,
+        drain: Option<(&AssetLockOperationContext, Option<u64>)>,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
         on_dispatch: impl FnOnce(OutPoint) + Send,
         held_gate: Option<HeldLifecycleGate<'_>>,
     ) -> WalletResult<(DerivationPath, OutPoint)> {
         let source_index = asset_lock_child_index(source_index, "funding account index")?;
         let identity_index = asset_lock_child_index(identity_index, "identity index")?;
+        let (operation, minimum_recipient_credits) = match drain {
+            Some((context, minimum)) => (Some(context), minimum),
+            None => (None, None),
+        };
         if operation.is_some() {
             self.require_wallet_drain_persistence()?;
         }
@@ -1527,6 +1532,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             proof: None,
             shielded_recipient,
             identity_recipient,
+            minimum_recipient_credits,
         };
         // A rejected lock's row is removed durably only for a drain and for an
         // unbound top-up recording the identity it pays: a lost removal would

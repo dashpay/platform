@@ -1,7 +1,7 @@
 use super::*;
 use dpp::shielded::compute_minimum_shielded_fee;
 
-const ARCHIVE: &PlatformVersion = &TEST_PLATFORM_V11;
+const ARCHIVE: &PlatformVersion = &TEST_PLATFORM_V8;
 
 fn expected_archive(split: &SplitStateTransitionV0, actions: usize, signer_bytes: u64) -> u64 {
     // The length-prefixed proof, binding signature and per-action witnesses.

@@ -39,7 +39,7 @@ struct PendingDispatch<'a> {
     built: bool,
     conflict: bool,
     proof: Option<AssetLockProof>,
-    shield_amount: Option<u64>,
+    shield_amount_and_minimum: Option<(u64, Option<u64>)>,
 }
 
 /// How a host reports the failure of one [`AssetLockManager::catch_up_asset_lock`]
@@ -319,6 +319,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 operation_id: None,
                 shielded_recipient: None,
                 identity_recipient: None,
+                minimum_recipient_credits: None,
                 out_point,
                 transaction: tx,
                 account_index,
@@ -887,7 +888,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             mut claim,
             built,
             conflict,
-            shield_amount,
+            shield_amount_and_minimum,
             ..
         } = pending;
         if let Some(error) = input_cap_violation(&transaction, self.core.sdk.version(), true) {
@@ -895,14 +896,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         }
         // Generic resume can relay a shield without going through the funding
         // planner. Only proofless rows need to fund a new Core send.
-        if let Some(amount) = shield_amount {
+        if let Some((amount, minimum)) = shield_amount_and_minimum {
             let version =
                 verified_network_version(|| self.core.sdk.network_protocol_version_now()).await?;
-            PlatformWallet::checked_lock_floor_fee(
-                shield_from_asset_lock_num_actions(0),
-                Some(amount),
-                version,
-            )?;
+            let actions = shield_from_asset_lock_num_actions(0);
+            PlatformWallet::check_drain_minimum(actions, amount, minimum, version)?;
+            PlatformWallet::checked_lock_floor_fee(actions, Some(amount), version)?;
         }
         let (timeout, ready) = self.await_broadcast_ready(out_point, timeout).await;
         let delivery = {
@@ -1051,10 +1050,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         built: lock.status == AssetLockStatus::Built,
                         conflict: conflict.is_some(),
                         proof: lock.proof.clone(),
-                        shield_amount: (lock.funding_type
+                        shield_amount_and_minimum: (lock.funding_type
                             == AssetLockFundingType::AssetLockShieldedAddressTopUp
                             || lock.shielded_recipient.is_some())
-                        .then_some(lock.amount),
+                        .then_some((lock.amount, lock.minimum_recipient_credits)),
                     })
                 }
                 AssetLockStatus::InstantSendLocked | AssetLockStatus::ChainLocked => {

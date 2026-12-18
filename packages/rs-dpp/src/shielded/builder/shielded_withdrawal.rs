@@ -260,7 +260,7 @@ mod tests {
 
         let result = build_shielded_withdrawal_transition(
             spends,
-            1_000_000,
+            2_000_000,
             CoreScript::new_p2pkh([1u8; 20]),
             1,
             Pooling::Never,
@@ -335,7 +335,7 @@ mod tests {
 
         let result = build_shielded_withdrawal_transition(
             vec![],
-            1,
+            2_000_000,
             CoreScript::new_p2pkh([1u8; 20]),
             1,
             Pooling::Never,
