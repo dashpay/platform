@@ -387,11 +387,72 @@ impl From<serde_json::Value> for TenderdashStatus {
     }
 }
 
+/// Build a `ResourceExhausted` status carrying `ratelimit-reset` so clients
+/// set this node aside for `reset_secs` instead of putting it on the
+/// health-ban ladder.
+pub(super) fn resource_exhausted_with_reset(
+    message: impl Into<String>,
+    reset_secs: u64,
+) -> DapiError {
+    let mut status = tonic::Status::resource_exhausted(message);
+    status
+        .metadata_mut()
+        .insert("ratelimit-reset", MetadataValue::from(reset_secs));
+    DapiError::Status(status)
+}
+
+fn parse_retry_after_secs(msg: &str) -> Option<u64> {
+    let rest = msg.split_once("retry_after_secs=")?.1;
+    let token = rest
+        .split(|c: char| c.is_whitespace() || matches!(c, ';' | ',' | ')' | ']'))
+        .next()?;
+    token.parse::<u64>().ok().filter(|&secs| secs > 0)
+}
+
 // Map some common Tenderdash error messages to DapiError variants
 pub(super) fn map_tenderdash_message(message: &str) -> Option<DapiError> {
     let msg = message.trim().to_lowercase();
     if msg == "tx already exists in cache" {
         return Some(DapiError::AlreadyExists(msg.to_string()));
+    }
+
+    if msg.starts_with("tx from the same sender already exists in mempool") {
+        tracing::debug!(
+            refusal = "duplicate_sender",
+            "Mapping Tenderdash CheckTx admission refusal"
+        );
+        return Some(DapiError::FailedPrecondition(
+            "not accepted: another state transition with the same unique identifier, such as the same identity nonce, is already pending on this node; check the result of the earlier submission before retrying"
+                .to_string(),
+        ));
+    }
+
+    if msg.contains("check tx admission for this identity nonce is cooling down") {
+        let retry_after_secs = parse_retry_after_secs(&msg);
+        tracing::debug!(
+            refusal = "identity_nonce_cooldown",
+            retry_after_secs,
+            "Mapping Drive CheckTx admission refusal"
+        );
+        let mapped = match retry_after_secs {
+            Some(seconds) => format!(
+                "not accepted: verification for this identity nonce started on this node recently; check the result of the earlier submission and retry after {seconds} seconds if it did not succeed"
+            ),
+            None => "not accepted: verification for this identity nonce started on this node recently; check the result of the earlier submission and retry later if it did not succeed"
+                .to_string(),
+        };
+        return Some(DapiError::FailedPrecondition(mapped));
+    }
+
+    if msg.contains("check tx verification capacity is temporarily unavailable") {
+        tracing::debug!(
+            refusal = "verification_busy",
+            "Mapping Drive CheckTx admission refusal"
+        );
+        return Some(resource_exhausted_with_reset(
+            "state transition verification capacity is temporarily unavailable; retry",
+            1,
+        ));
     }
 
     if msg.starts_with("tx too large.") {
@@ -402,7 +463,11 @@ pub(super) fn map_tenderdash_message(message: &str) -> Option<DapiError> {
     }
 
     if msg.starts_with("mempool is full") {
-        return Some(DapiError::ResourceExhausted(msg.to_string()));
+        tracing::debug!(
+            refusal = "mempool_full",
+            "Mapping Tenderdash CheckTx admission refusal"
+        );
+        return Some(resource_exhausted_with_reset(msg, 5));
     }
 
     if msg.contains("context deadline exceeded") {
@@ -548,12 +613,181 @@ mod tests {
 
     #[test]
     fn map_tenderdash_message_mempool_full() {
-        let result = map_tenderdash_message("mempool is full");
-        assert!(result.is_some());
-        assert!(matches!(
-            result.expect("should map to ResourceExhausted"),
-            DapiError::ResourceExhausted(_)
-        ));
+        for input in [
+            "mempool is full",
+            "Mempool is full: number of txs 100 (max: 100), total txs bytes 5000 (max: 5000)",
+        ] {
+            let status = map_tenderdash_message(input)
+                .expect("should map mempool full")
+                .to_status();
+            assert_eq!(status.code(), tonic::Code::ResourceExhausted);
+            assert_eq!(
+                status
+                    .metadata()
+                    .get("ratelimit-reset")
+                    .and_then(|value| value.to_str().ok()),
+                Some("5")
+            );
+        }
+    }
+
+    #[test]
+    fn map_tenderdash_message_duplicate_sender() {
+        for input in [
+            "Tx from the same sender already exists in mempool",
+            "tx from the same sender already exists in mempool: sender \"id:1\", pending tx DEADBEEF",
+        ] {
+            let status = map_tenderdash_message(input)
+                .expect("should map duplicate sender")
+                .to_status();
+            assert_eq!(status.code(), tonic::Code::FailedPrecondition);
+            assert_ne!(status.code(), tonic::Code::AlreadyExists);
+            assert_eq!(
+                status.message(),
+                "not accepted: another state transition with the same unique identifier, such as the same identity nonce, is already pending on this node; check the result of the earlier submission before retrying"
+            );
+            let lower = status.message().to_lowercase();
+            assert!(!lower.contains("different nonce"));
+            assert!(!lower.contains("different state transition"));
+            assert!(status.metadata().get("ratelimit-reset").is_none());
+        }
+    }
+
+    #[test]
+    fn map_tenderdash_message_identity_nonce_cooldown() {
+        let status = map_tenderdash_message(
+            "rpc error: code = ResourceExhausted desc = check tx admission for this identity nonce is cooling down; retry_after_secs=42",
+        )
+        .expect("should map cooldown with retry_after_secs")
+        .to_status();
+        assert_eq!(status.code(), tonic::Code::FailedPrecondition);
+        assert_eq!(
+            status.message(),
+            "not accepted: verification for this identity nonce started on this node recently; check the result of the earlier submission and retry after 42 seconds if it did not succeed"
+        );
+        let lower = status.message().to_lowercase();
+        assert!(!lower.contains("different nonce"));
+        assert!(!lower.contains("different state transition"));
+        assert!(status.metadata().get("ratelimit-reset").is_none());
+
+        for unparsable in [
+            "rpc error: code = ResourceExhausted desc = check tx admission for this identity nonce is cooling down; retry_after_secs=oops",
+            "rpc error: code = ResourceExhausted desc = check tx admission for this identity nonce is cooling down; retry_after_secs=0",
+            "rpc error: code = ResourceExhausted desc = check tx admission for this identity nonce is cooling down",
+        ] {
+            let status = map_tenderdash_message(unparsable)
+                .expect("should map cooldown without parsable seconds")
+                .to_status();
+            assert_eq!(status.code(), tonic::Code::FailedPrecondition);
+            assert_eq!(
+                status.message(),
+                "not accepted: verification for this identity nonce started on this node recently; check the result of the earlier submission and retry later if it did not succeed"
+            );
+            let lower = status.message().to_lowercase();
+            assert!(!lower.contains("different nonce"));
+            assert!(!lower.contains("different state transition"));
+        }
+    }
+
+    #[test]
+    fn map_tenderdash_message_verification_busy() {
+        let status = map_tenderdash_message(
+            "rpc error: code = ResourceExhausted desc = check tx verification capacity is temporarily unavailable",
+        )
+        .expect("should map busy")
+        .to_status();
+        assert_eq!(status.code(), tonic::Code::ResourceExhausted);
+        assert_eq!(
+            status.message(),
+            "state transition verification capacity is temporarily unavailable; retry"
+        );
+        assert_eq!(
+            status
+                .metadata()
+                .get("ratelimit-reset")
+                .and_then(|value| value.to_str().ok()),
+            Some("1")
+        );
+    }
+
+    #[test]
+    fn should_map_tenderdash_rpc_error_objects() {
+        let cases = [
+            (
+                serde_json::json!({
+                    "code": -32010,
+                    "message": "Tx from the same sender already exists in mempool",
+                    "data": "tx from the same sender already exists in mempool: sender \"id:1\", pending tx DEADBEEF",
+                }),
+                tonic::Code::FailedPrecondition,
+                None,
+                "already pending on this node",
+            ),
+            (
+                serde_json::json!({
+                    "code": -32002,
+                    "message": "Mempool is full",
+                    "data": "mempool is full: number of txs 100 (max: 100), total txs bytes 5000 (max: 5000)",
+                }),
+                tonic::Code::ResourceExhausted,
+                Some("5"),
+                "mempool is full",
+            ),
+            (
+                serde_json::json!({
+                    "code": -32603,
+                    "message": "Internal error",
+                    "data": "rpc error: code = ResourceExhausted desc = check tx admission for this identity nonce is cooling down; retry_after_secs=42",
+                }),
+                tonic::Code::FailedPrecondition,
+                None,
+                "retry after 42 seconds",
+            ),
+            (
+                serde_json::json!({
+                    "code": -32603,
+                    "message": "Internal error",
+                    "data": "rpc error: code = ResourceExhausted desc = check tx verification capacity is temporarily unavailable",
+                }),
+                tonic::Code::ResourceExhausted,
+                Some("1"),
+                "temporarily unavailable; retry",
+            ),
+        ];
+
+        for (error_json, expected_code, expected_reset, expected_substr) in cases {
+            let status = TenderdashStatus::from(error_json.clone()).to_status();
+            assert_eq!(status.code(), expected_code, "error object: {error_json}");
+            assert!(
+                status.message().contains(expected_substr),
+                "expected {:?} in {:?} for {error_json}",
+                expected_substr,
+                status.message()
+            );
+            assert_eq!(
+                status
+                    .metadata()
+                    .get("ratelimit-reset")
+                    .and_then(|value| value.to_str().ok()),
+                expected_reset,
+                "ratelimit-reset mismatch for {error_json}"
+            );
+            assert!(
+                status.metadata().get("code").is_none(),
+                "mapped admission refusal must not carry Drive code metadata: {error_json}"
+            );
+            assert!(
+                status.metadata().get_bin("drive-error-data-bin").is_none(),
+                "mapped admission refusal must not carry drive-error-data-bin: {error_json}"
+            );
+            assert!(
+                status
+                    .metadata()
+                    .get_bin("dash-serialized-consensus-error-bin")
+                    .is_none(),
+                "mapped admission refusal must not carry consensus error metadata: {error_json}"
+            );
+        }
     }
 
     #[test]

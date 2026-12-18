@@ -1,8 +1,10 @@
 # SwiftExampleApp → KotlinExampleApp Parity Checklist
 
 > Executable capability status and authoritative totals live in
-> [`PARITY_SUMMARY.md`](PARITY_SUMMARY.md), generated from
 > [`docs/sdk/sdk-parity-manifest.json`](../../docs/sdk/sdk-parity-manifest.json).
+> The rendered summary is not committed: read it in the job summary of the
+> "Build and test Kotlin SDK" CI run, or print it locally with
+> `python3 scripts/check_sdk_parity_manifest.py --print-summary`.
 > This checklist remains the detailed view-by-view mapping.
 
 One row per Swift view in
@@ -207,7 +209,7 @@ version 15.
   TransitionDetailView, WalletMemoryExplorerView, and CoreContentView)
 - **deferred**: 0
 
-The generated [`PARITY_SUMMARY.md`](PARITY_SUMMARY.md) remains authoritative
-for capability totals. Partial view rows above name their concrete remaining
+The manifest and its rendered summary remain authoritative for capability
+totals. Partial view rows above name their concrete remaining
 FFI, persistence, device, or restart gate; deliberately unavailable catalog
 operations surface the missing bridge at the point of use.

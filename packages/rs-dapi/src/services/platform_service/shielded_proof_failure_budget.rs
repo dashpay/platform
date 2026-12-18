@@ -341,6 +341,17 @@ impl ShieldedProofFailureBudget {
             entry.debt_until = entry.debt_until.max(now) + self.drain_interval * actions;
         }
     }
+
+    #[cfg(test)]
+    pub(super) fn source_debt(&self, source: SourceKey) -> Duration {
+        let sources = self
+            .sources
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        sources
+            .get(&source)
+            .map_or(Duration::ZERO, |entry| entry.debt(Instant::now()))
+    }
 }
 
 /// Actions reserved for one broadcast. Dropping it unsettled charges the
