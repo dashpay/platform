@@ -103,8 +103,9 @@ impl<'a> From<DocumentSigningScope<'a>> for SigningScope<'a> {
 /// How the automatic choice moves through the purposes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Choice {
-    /// Each purpose in order, the next only when no key of the previous one can sign; a key
-    /// of a stopped type only when no key of another type, of any purpose, can sign.
+    /// Each purpose in order, the next only when no key of the previous one of a type no
+    /// switch stops can sign; a key of a stopped type, of the first purpose with one, only
+    /// when no key of another type, of any purpose, can sign.
     PurposesInOrder,
     /// A token operation: an AUTHENTICATION key Platform authorizes outright, else one bound
     /// to a contract group that holds the token, else, for a lone transfer or claim and only
@@ -161,8 +162,10 @@ const CREDIT_SIGNING_LEVELS: [SecurityLevel; 1] = [SecurityLevel::CRITICAL];
 const TOKEN_SIGNING_LEVELS: [SecurityLevel; 1] = [SecurityLevel::CRITICAL];
 
 impl<'k> Selection<'k> {
-    /// The answer of a choice that already read the contract groups or takes no key bound to
-    /// one, which never stops for them: a stop would hold the answer of the keys asked about.
+    /// The answer of a choice that takes no key bound to a contract group
+    /// ([`SigningRequirement::select`]), which never stops for the groups: a stop would hold
+    /// the answer of the keys asked about. A choice that reads the groups continues from each
+    /// stop with [`SigningRequirement::finish_selection`] until [`Selection::Done`].
     fn answer(self) -> Result<Option<&'k IdentityPublicKey>, dash_sdk::Error> {
         match self {
             Selection::Done(chosen) => chosen,
@@ -297,8 +300,9 @@ impl<'a> SigningRequirement<'a> {
 
     /// A credit withdrawal paying `output_script`, or the identity's payout address when
     /// `None`: a CRITICAL TRANSFER key, or a CRITICAL OWNER key for the payout address only.
-    /// The automatic choice takes a TRANSFER key before an OWNER key, and an OWNER key before
-    /// a TRANSFER key of a type an emergency switch stops.
+    /// For the payout address the automatic choice takes a TRANSFER key of a type no emergency
+    /// switch stops, then such an OWNER key, then a TRANSFER key of a stopped type, then an
+    /// OWNER key of one; for a chosen destination, only a TRANSFER key.
     pub fn withdrawal(output_script: Option<CoreScript>) -> Self {
         Self {
             output_script,
