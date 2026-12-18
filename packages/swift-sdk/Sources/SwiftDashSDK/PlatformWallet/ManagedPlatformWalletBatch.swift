@@ -17,10 +17,11 @@ extension ManagedPlatformWallet {
     /// of its own call.
     ///
     /// The result's `intent` is the wallet's record. On failure the error's
-    /// `intent` is that record whenever the batch was signed; while
-    /// `mayStillExecute` holds, the wallet keeps every attempt and its nonces
-    /// reserved, and the items must not be signed again, together or one by
-    /// one.
+    /// `intent` is that record whenever it could be read, and the error's
+    /// `mayStillExecute`, not whether it has an intent, says whether the
+    /// batch may still execute. While it holds, the wallet keeps every
+    /// attempt and its nonces reserved, and the items must not be signed
+    /// again, together or one by one.
     ///
     /// Lifetime contract: the wallet and `signer` are pinned with
     /// `withExtendedLifetime` across the synchronous FFI call (Rust holds a

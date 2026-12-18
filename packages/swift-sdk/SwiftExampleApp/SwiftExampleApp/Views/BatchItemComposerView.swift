@@ -189,19 +189,55 @@ struct BatchItemDraft {
     var contractId = ""
     var documentType = ""
     var documentId = ""
-    var identityId = ""
+    // Each meaning keeps its own text, so switching kinds never carries a
+    // value into a field that means something else: a recipient never becomes
+    // the identity a freeze acts on, and a total price never becomes a price
+    // per token.
+    var recipientId = ""
+    var targetIdentityId = ""
     var tokenPosition = "0"
     var amount = ""
-    var price = ""
+    var documentPrice = ""
+    var pricePerToken = ""
+    var totalAgreedPrice = ""
     var propertiesJSON = "{}"
     var publicNote = ""
     var distribution: TokenDistributionType = .perpetual
     var pauses = true
 
+    /// The identity field the current kind shows.
+    var identityId: String {
+        get { self[keyPath: identityField] }
+        set { self[keyPath: identityField] = newValue }
+    }
+
+    /// The price field the current kind shows.
+    var price: String {
+        get { self[keyPath: priceField] }
+        set { self[keyPath: priceField] = newValue }
+    }
+
+    private var identityField: WritableKeyPath<BatchItemDraft, String> {
+        switch kind {
+        case .tokenFreeze, .tokenUnfreeze, .tokenDestroyFrozenFunds: return \.targetIdentityId
+        default: return \.recipientId
+        }
+    }
+
+    private var priceField: WritableKeyPath<BatchItemDraft, String> {
+        switch kind {
+        case .tokenSetPrice: return \.pricePerToken
+        case .tokenDirectPurchase: return \.totalAgreedPrice
+        default: return \.documentPrice
+        }
+    }
+
+    /// A 32-byte identifier written in base58. Base58 decodes text of any
+    /// length, so the length is checked here.
     private func identifier(_ text: String, _ field: String) throws -> Identifier {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let bytes = Data.identifier(fromBase58: trimmed), !trimmed.isEmpty else {
-            throw InputError("\(field) is not a base58 identifier")
+        guard let bytes = Data.identifier(fromBase58: trimmed), bytes.count == 32 else {
+            throw InputError("\(field) is not a base58 identifier of 32 bytes")
         }
         return bytes
     }
@@ -248,18 +284,18 @@ struct BatchItemDraft {
             return .documentTransfer(
                 contractId: contract, documentType: type,
                 documentId: try identifier(documentId, "Document id"),
-                recipientId: try identifier(identityId, "Recipient id"))
+                recipientId: try identifier(recipientId, "Recipient id"))
         case .documentUpdatePrice:
             return .documentUpdatePrice(
                 contractId: contract, documentType: type,
-                documentId: try identifier(documentId, "Document id"), price: try number(price, "Price"))
+                documentId: try identifier(documentId, "Document id"), price: try number(documentPrice, "Price"))
         case .documentPurchase:
             return .documentPurchase(
                 contractId: contract, documentType: type,
-                documentId: try identifier(documentId, "Document id"), price: try number(price, "Price"))
+                documentId: try identifier(documentId, "Document id"), price: try number(documentPrice, "Price"))
         case .tokenMint:
-            let recipient = identityId.trimmingCharacters(in: .whitespaces).isEmpty
-                ? nil : try identifier(identityId, "Recipient id")
+            let recipient = recipientId.trimmingCharacters(in: .whitespaces).isEmpty
+                ? nil : try identifier(recipientId, "Recipient id")
             return .tokenMint(
                 contractId: contract, tokenPosition: try position(), amount: try number(amount, "Amount"),
                 recipientId: recipient, publicNote: note)
@@ -270,19 +306,19 @@ struct BatchItemDraft {
         case .tokenTransfer:
             return .tokenTransfer(
                 contractId: contract, tokenPosition: try position(), amount: try number(amount, "Amount"),
-                recipientId: try identifier(identityId, "Recipient id"), publicNote: note)
+                recipientId: try identifier(recipientId, "Recipient id"), publicNote: note)
         case .tokenFreeze:
             return .tokenFreeze(
                 contractId: contract, tokenPosition: try position(),
-                identityId: try identifier(identityId, "Identity id"), publicNote: note)
+                identityId: try identifier(targetIdentityId, "Identity id"), publicNote: note)
         case .tokenUnfreeze:
             return .tokenUnfreeze(
                 contractId: contract, tokenPosition: try position(),
-                identityId: try identifier(identityId, "Identity id"), publicNote: note)
+                identityId: try identifier(targetIdentityId, "Identity id"), publicNote: note)
         case .tokenDestroyFrozenFunds:
             return .tokenDestroyFrozenFunds(
                 contractId: contract, tokenPosition: try position(),
-                identityId: try identifier(identityId, "Identity id"), publicNote: note)
+                identityId: try identifier(targetIdentityId, "Identity id"), publicNote: note)
         case .tokenClaim:
             return .tokenClaim(
                 contractId: contract, tokenPosition: try position(), distribution: distribution, publicNote: note)
@@ -291,13 +327,13 @@ struct BatchItemDraft {
                 contractId: contract, tokenPosition: try position(), action: pauses ? .pause : .resume,
                 publicNote: note)
         case .tokenSetPrice:
-            let pricing: BatchItem.TokenPricing? = price.trimmingCharacters(in: .whitespaces).isEmpty
-                ? nil : .singlePrice(try number(price, "Price"))
+            let pricing: BatchItem.TokenPricing? = pricePerToken.trimmingCharacters(in: .whitespaces).isEmpty
+                ? nil : .singlePrice(try number(pricePerToken, "Price"))
             return .tokenSetPrice(contractId: contract, tokenPosition: try position(), pricing: pricing, publicNote: note)
         case .tokenDirectPurchase:
             return .tokenDirectPurchase(
                 contractId: contract, tokenPosition: try position(), amount: try number(amount, "Amount"),
-                totalAgreedPrice: try number(price, "Total agreed price"))
+                totalAgreedPrice: try number(totalAgreedPrice, "Total agreed price"))
         }
     }
 }

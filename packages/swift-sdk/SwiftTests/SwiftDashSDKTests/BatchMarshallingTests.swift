@@ -364,6 +364,8 @@ final class BatchMarshallingTests: XCTestCase {
         XCTAssertNil(intent.wallet)
         XCTAssertTrue(error.mayStillExecute)
         XCTAssertEqual(error.intent, intent)
+        XCTAssertFalse(intent.neverSent, "nothing establishes that the batch stayed unsent")
+        XCTAssertTrue(intent.mayStillExecute, "the intent agrees with its error")
 
         // A typed refusal this SDK does not know yet keeps the signed batch.
         let future = Self.envelope(error: #"{"type": "future_refusal", "tag": 9}"#,
@@ -410,19 +412,27 @@ final class BatchMarshallingTests: XCTestCase {
         let intent = try XCTUnwrap(notSent.intent, "the signed batch stays beside the error")
         XCTAssertEqual(intent.state, .unresolved)
         XCTAssertEqual(intent.wallet?.identityId, Self.id(1))
+        // A caller that keeps only the intent still learns it was never sent.
+        XCTAssertTrue(intent.neverSent)
+        XCTAssertFalse(intent.mayStillExecute, "the intent agrees with its error")
         XCTAssertFalse(notSent.localizedDescription.contains("do not sign its items again"))
 
         // Possibly sent, or not classified at all: it may still execute.
+        let possiblySent = BatchIntent(
+            intentId: intent.intentId, attempts: intent.attempts, state: intent.state, wallet: intent.wallet)
         for delivery in [PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_MAYBE_SENT, PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_UNKNOWN] {
             let error = try failure(delivery, retryable: false)
             guard case .unresolvedAfterSigning(_, let kept) = error else {
                 return XCTFail("expected an unresolved batch for \(delivery), got \(error)")
             }
-            XCTAssertEqual(kept, intent)
+            XCTAssertEqual(kept, possiblySent)
             XCTAssertTrue(error.mayStillExecute)
+            XCTAssertTrue(kept.mayStillExecute, "the intent agrees with its error")
         }
         // The SDK's call gives no class, and is read the same way.
-        XCTAssertTrue(BatchError(nativeMessage: "x", envelopeJSON: signed).mayStillExecute)
+        let unclassified = BatchError(nativeMessage: "x", envelopeJSON: signed)
+        XCTAssertTrue(unclassified.mayStillExecute)
+        XCTAssertEqual(unclassified.intent?.mayStillExecute, true)
     }
 
     func testShouldDecodeMissingDetailAndExecutionNotProved() {
@@ -451,6 +461,39 @@ final class BatchMarshallingTests: XCTestCase {
         // An unknown typed refusal without a signed batch was not sent either.
         let future = Self.envelope(error: #"{"type": "future_refusal", "tag": 9}"#, intent: "null")
         XCTAssertEqual(BatchError(nativeMessage: "new", envelopeJSON: future), .sdkError("new"))
+    }
+
+    func testShouldNeverReadAnIncompleteErrorEnvelopeAsNotSent() {
+        // Rust writes both keys, each possibly null. An envelope missing one
+        // is not that report, so it proves nothing about what was sent, even
+        // with Rust's class saying nothing was.
+        let belowFloor = #"{"type": "insufficient_balance", "tag": 0, "required": 24000000, "found": 1}"#
+        let incomplete = [
+            "{}",
+            #"{"error": null}"#,
+            #"{"intent": null}"#,
+            #"{"error": \#(belowFloor)}"#,
+            #"{"error": null, "intents": \#(Self.intentJSON(state: Self.unresolved))}"#,
+        ]
+        for json in incomplete {
+            for payment in [nil, PlatformPaymentClass(delivery: .notSent, isRetryable: true)] {
+                let error = BatchError(nativeMessage: "x", envelopeJSON: json, payment: payment)
+                guard case .unreadableOutcome = error else {
+                    XCTFail("expected an unreadable outcome for \(json), got \(error)")
+                    continue
+                }
+                XCTAssertTrue(error.mayStillExecute, "\(json) may hide a sent batch")
+                XCTAssertNil(error.intent)
+            }
+        }
+
+        // Both keys present, with an explicit null, still read as before.
+        XCTAssertEqual(
+            BatchError(nativeMessage: "x", envelopeJSON: Self.envelope(error: belowFloor, intent: "null")),
+            .insufficientBalance(required: 24_000_000, found: 1, intent: nil))
+        let signed = BatchError(
+            nativeMessage: "x", envelopeJSON: Self.envelope(error: "null", intent: Self.intentJSON(state: Self.unresolved)))
+        guard case .unresolvedAfterSigning = signed else { return XCTFail("expected an unresolved batch, got \(signed)") }
     }
 
     func testShouldNeverReadAnUnreadableAnswerAsNothingHappened() {
@@ -628,6 +671,9 @@ final class BatchMarshallingTests: XCTestCase {
     func testShouldKeepIntegersExact() throws {
         let value = try BatchJSONValue(json: #"[18446744073709551615, -9223372036854775808, 1, 1.5, true, null, "s"]"#)
         XCTAssertEqual(value, [.uint(UInt64.max), .int(Int64.min), 1, 1.5, true, nil, "s"])
+        // Foundation reads an integral number as an integer however it is
+        // written; only a number with no integral value is a double.
+        XCTAssertEqual(try BatchJSONValue(json: "[1.0, 1e0, -2.0, 1.5, 1e20]"), [1, 1, -2, 1.5, 1e20])
         XCTAssertEqual(try BatchJSONValue(json: value.jsonString()), value)
         XCTAssertEqual(try BatchJSONValue.object(json: #"{"a": {"b": [1]}}"#), ["a": ["b": [1]]])
         XCTAssertThrowsError(try BatchJSONValue.object(json: "[1]"))

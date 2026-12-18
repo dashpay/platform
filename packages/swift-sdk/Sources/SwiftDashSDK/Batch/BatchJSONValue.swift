@@ -4,9 +4,11 @@ import Foundation
 /// item writes, a document a result cell holds, and the fields of a value this
 /// SDK does not model (`BatchOtherValue`).
 ///
-/// Integers keep their exact value: a whole number decodes as `.int` when it
-/// fits `Int64`, as `.uint` when only `UInt64` holds it, and only a number
-/// with a fraction or an exponent becomes `.double`.
+/// Integers keep their exact value: a number Foundation's `JSONDecoder`
+/// reads as an integer decodes as `.int` when it fits `Int64` and as `.uint`
+/// when only `UInt64` holds it. That includes an integral value written with
+/// a fraction or an exponent (`1.0` and `1e0` are `.int(1)`); only a number
+/// with no integral value, or one no 64-bit integer holds, becomes `.double`.
 public enum BatchJSONValue: Sendable, Equatable, Hashable {
     case null
     case bool(Bool)
@@ -123,6 +125,13 @@ struct BatchJSONObject {
 
     func isNull(_ key: String) -> Bool {
         value(key) == .null
+    }
+
+    /// Refuses an object missing any of `keys`; an explicit null is present.
+    func requirePresent(_ keys: String...) throws {
+        for key in keys where fields[key] == nil {
+            throw BatchJSONShapeError(description: "\(path).\(key): missing")
+        }
     }
 
     func object(_ key: String) throws -> BatchJSONObject {
