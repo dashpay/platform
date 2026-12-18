@@ -23,8 +23,11 @@
  * - A required number is declared nullable (`NSNumber` on iOS, `Double` on
  *   Android). `null` is not a value of it: native refuses it.
  *
- * A value of the wrong type, a missing required field and `null` for a
- * required number all reject as a `bridge` error.
+ * A missing or `null` required argument or field, a field of the wrong type,
+ * and a number that is not a whole number in range all reject as a `bridge`
+ * error. A top-level argument of the wrong JavaScript type does too on iOS; on
+ * Android React Native itself refuses it before the module runs, and the call
+ * throws a plain JavaScript `Error`.
  *
  * Every promise rejects with code `NATIVE_ERROR_CODE` (`errors.ts`) and
  * `userInfo` holding `domain`, `code`, `consensusCode`, `consensusKind`,

@@ -184,9 +184,12 @@ elsewhere than the network it was given.
   without a stored mnemonic may remain: `loadWallets` lists it and
   `deleteWallet` removes it.
 - Pass each argument as the type the API declares. React Native does not
-  type-check arguments, so the native modules do: a value of the wrong type, a
-  missing required field and `null` for a required value are rejected as a
-  `bridge` error before any SDK call.
+  type-check arguments, so the native modules do, before any SDK call: a
+  missing or `null` required argument or field, a field of the wrong type, and
+  a number that is not a whole number in range are rejected as a `bridge`
+  error that names the argument and never repeats its value. A top-level
+  argument of the wrong JavaScript type is a `bridge` error on iOS; on Android
+  React Native refuses it itself, as a plain JavaScript `Error`.
 
 ## Events
 
@@ -264,10 +267,11 @@ Where the two SDKs differ, the difference is passed on, not hidden:
   Rust by the Swift SDK.
 
 The module itself rejects, as `bridge` errors: an unknown manager id, a second
-`openManager` for a network that already has an open manager, a value that is
-not hex of the length its type has or not a decimal number, and
-`acceptContactRequest` when the wallet holds no incoming request from that
-sender.
+`openManager` for a network that already has an open manager, an argument or
+field that is missing, `null` or of the wrong type, a number that is not a
+whole number in range, a value that is not hex of the length its type has or
+not a decimal number, and `acceptContactRequest` when the wallet holds no
+incoming request from that sender.
 
 On iOS:
 
