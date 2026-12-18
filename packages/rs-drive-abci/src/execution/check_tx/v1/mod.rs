@@ -389,12 +389,12 @@ impl<C: CoreRPCLike> Platform<C> {
                 )?,
             };
             match verifier
-                .try_acquire_identity_nonce(
+                .try_acquire_split_identity_nonce(
                     key.cache_key(),
                     committed,
                     key.nonce(),
                     id,
-                    count,
+                    pending.as_ref().map(|_| count),
                     platform_version.protocol_version,
                 )
                 .map_err(|refusal| Error::Execution(refusal.into()))?
@@ -402,10 +402,7 @@ impl<C: CoreRPCLike> Platform<C> {
                 IdentityProofVerification::Cached => {
                     return Ok(SimpleConsensusValidationResult::new())
                 }
-                IdentityProofVerification::Required(mut permit) => {
-                    permit.bound_split_lifetime();
-                    permit
-                }
+                IdentityProofVerification::Required(permit) => permit,
             }
         } else if pending.is_some() {
             verifier

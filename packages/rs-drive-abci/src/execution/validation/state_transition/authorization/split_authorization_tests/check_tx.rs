@@ -3,7 +3,7 @@ use super::super::CheckTxAuthorization;
 use super::addresses::sign_inputs;
 use super::*;
 use crate::abci::check_tx;
-use crate::execution::check_tx::CheckTxInput;
+use crate::execution::check_tx::{CheckTxInput, CheckTxResult};
 use crate::execution::check_tx::CheckTxLevel::{self, FirstTimeCheck, Recheck};
 use crate::execution::validation::state_transition::processor::v1::address_witness_and_proof_tests::{
     transfer as address_transfer, with_tampered_witness, Addresses,
@@ -47,6 +47,27 @@ pub(in crate::execution::validation::state_transition) fn check(
 pub(in crate::execution::validation::state_transition) fn unpaid(response: ResponseCheckTx) {
     assert_ne!(response.code, 0);
     assert_eq!(response.gas_wanted, 0);
+}
+
+pub(super) fn estimate(
+    p: &Platform,
+    raw: &RawStateTransition,
+    level: CheckTxLevel,
+) -> Result<CheckTxResult, Error> {
+    let state = state_at(p, VERSION.protocol_version);
+    let checked = p.check_tx(
+        CheckTxInput::Pair(raw),
+        level,
+        &PlatformRef {
+            drive: &p.drive,
+            state: &state,
+            config: &p.config,
+            core_rpc: &p.core_rpc,
+        },
+        VERSION,
+    )?;
+    assert!(checked.is_valid(), "{:?}", checked.errors);
+    Ok(checked.into_data()?)
 }
 
 async fn transfers(p: &mut Platform) -> (RawStateTransition, RawStateTransition, Identifier, u32) {
@@ -231,10 +252,8 @@ async fn should_verify_again_if_the_material_at_the_same_key_id_changes() {
     assert_eq!(IDENTITY_CHECKS.with(|checks| checks.get()), before + 1);
 }
 
-#[tokio::test]
-async fn should_recheck_evicted_shield_and_release_its_reservation_on_internal_error() {
-    let mut p = platform();
-    let owner = sender(&mut p, 921, dash_to_credits!(5.0));
+async fn identity_shield(p: &mut Platform) -> (RawStateTransition, [u8; 32]) {
+    let owner = sender(p, 921, dash_to_credits!(5.0));
     let raw = build_split_shield_from_identity_transition(
         &owner.identity,
         &test_orchard_recipient(),
@@ -250,9 +269,64 @@ async fn should_recheck_evicted_shield_and_release_its_reservation_on_internal_e
     )
     .await
     .unwrap();
+    (raw, owner.identity.id().to_buffer())
+}
+
+#[tokio::test]
+async fn should_reserve_a_cached_split_pair_without_proof_capacity() {
+    let mut p = platform();
+    let (raw, key) = identity_shield(&mut p).await;
+    let verifier = &p.check_tx_proof_verifier;
+    let version = VERSION.protocol_version;
+    let assert_busy = || {
+        assert_matches!(
+            estimate(&p, &raw, FirstTimeCheck),
+            Err(Error::Execution(
+                ExecutionError::CheckTxProofVerificationBusy
+            ))
+        )
+    };
+    let capacity = verifier.try_acquire(usize::MAX).unwrap();
+    assert_busy();
+    drop(capacity);
+    assert_eq!(check(&p, &raw, FirstTimeCheck, VERSION).code, 0);
+    assert!(verifier.admitted_keys(raw.id(), version).is_some());
+    let before = SignedBundles::verification_counts();
+    let capacity = verifier.try_acquire(usize::MAX).unwrap();
+    verifier.set_split_expiry(key, 1, Instant::now());
+    estimate(&p, &raw, FirstTimeCheck).unwrap();
+    assert!(verifier.renew_verified_split(key, 1, raw.id(), version));
+    verifier.release_split(key, 1, raw.id(), version);
+    estimate(&p, &raw, FirstTimeCheck).unwrap();
+    assert!(verifier.renew_verified_split(key, 1, raw.id(), version));
+    assert_eq!(SignedBundles::verification_counts(), before);
+    drop(capacity);
+
+    let other = [42; 32];
+    verifier.release_split(key, 1, raw.id(), version);
+    for verified in [true, false] {
+        let IdentityProofVerification::Required(permit) = verifier
+            .try_acquire_split_identity_nonce(key, None, 1, other, Some(1), version)
+            .unwrap()
+        else {
+            panic!("expected a free nonce")
+        };
+        assert_busy();
+        if verified {
+            permit.mark_verified();
+        }
+        drop(permit);
+        assert_busy();
+        verifier.release_split(key, 1, other, version);
+    }
+}
+
+#[tokio::test]
+async fn should_recheck_evicted_shield_and_release_its_reservation_on_internal_error() {
+    let mut p = platform();
+    let (raw, key) = identity_shield(&mut p).await;
     assert_eq!(check(&p, &raw, FirstTimeCheck, VERSION).code, 0);
     let verifier = &p.check_tx_proof_verifier;
-    let key = owner.identity.id().to_buffer();
     let version = VERSION.protocol_version;
     let reservation = || verifier.try_acquire_identity_nonce(key, None, 1, raw.id(), 1, version);
     assert!(matches!(
@@ -260,11 +334,18 @@ async fn should_recheck_evicted_shield_and_release_its_reservation_on_internal_e
         Ok(IdentityProofVerification::Cached)
     ));
     verifier.evict_split_admission(raw.id(), version);
+    // A surviving nonce reservation alone cannot skip a pending proof.
+    let capacity = verifier.try_acquire(usize::MAX).unwrap();
+    assert_matches!(
+        estimate(&p, &raw, FirstTimeCheck),
+        Err(Error::Execution(
+            ExecutionError::CheckTxProofVerificationBusy
+        ))
+    );
     let shortened = Instant::now() + Duration::from_secs(60);
     verifier.set_split_expiry(key, 1, shortened);
     let before = SignedBundles::verification_counts();
     let identity_checks = IDENTITY_CHECKS.get();
-    let capacity = verifier.try_acquire(usize::MAX).unwrap();
     assert_eq!(check(&p, &raw, Recheck, VERSION).code, 0);
     assert_eq!(IDENTITY_CHECKS.get(), identity_checks + 1);
     assert!(verifier.admitted_keys(raw.id(), version).is_none());

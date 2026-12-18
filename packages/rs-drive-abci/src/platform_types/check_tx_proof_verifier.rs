@@ -51,6 +51,9 @@ struct NonceAttempt {
     verified: Option<VerifiedIdentityProof>,
     /// A failed split proof can coexist with an earlier verified legacy hash.
     split_deadline: Option<SplitDeadline>,
+    /// Clearing a spent split cooldown must leave split retries eligible even
+    /// if the first request after expiry was refused by the legacy backoff.
+    split_retry_ready: bool,
     /// Verifications started for this nonce (at least 1, saturating).
     started: u32,
     /// When the latest one started.
@@ -88,6 +91,13 @@ impl IdentityNonceCache {
         let now = now + self.clock_advance;
         now
     }
+}
+
+#[derive(Clone, Copy)]
+enum ProofRequest {
+    Legacy(usize),
+    Split(usize),
+    CachedSplit,
 }
 
 #[derive(Debug)]
@@ -347,7 +357,31 @@ impl CheckTxProofVerifier {
                 transaction_hash,
                 protocol_version,
             },
-            action_count,
+            ProofRequest::Legacy(action_count),
+            IdentityNonceCache::now,
+        )
+    }
+
+    /// A first-time split check has no pending actions only on an exact,
+    /// version-matched admission hit. It still needs an exclusive nonce.
+    pub(crate) fn try_acquire_split_identity_nonce(
+        &self,
+        identity_id: [u8; 32],
+        committed_nonce: Option<u64>,
+        nonce: u64,
+        transaction_hash: [u8; 32],
+        pending_actions: Option<usize>,
+        protocol_version: u32,
+    ) -> Result<IdentityProofVerification<'_>, IdentityNonceRefusal> {
+        self.try_acquire_identity_nonce_with_clock(
+            identity_id,
+            committed_nonce,
+            nonce,
+            VerifiedIdentityProof {
+                transaction_hash,
+                protocol_version,
+            },
+            pending_actions.map_or(ProofRequest::CachedSplit, ProofRequest::Split),
             IdentityNonceCache::now,
         )
     }
@@ -402,7 +436,7 @@ impl CheckTxProofVerifier {
             committed_nonce,
             nonce,
             proof,
-            action_count,
+            ProofRequest::Legacy(action_count),
             |_| now,
         )
     }
@@ -413,7 +447,7 @@ impl CheckTxProofVerifier {
         committed_nonce: Option<u64>,
         nonce: u64,
         proof: VerifiedIdentityProof,
-        action_count: usize,
+        request: ProofRequest,
         clock: impl FnOnce(&IdentityNonceCache) -> Instant,
     ) -> Result<IdentityProofVerification<'_>, IdentityNonceRefusal> {
         let identifier = Identifier::new(identity_id);
@@ -453,12 +487,23 @@ impl CheckTxProofVerifier {
                     .retain(|attempted, _| nonce_valid(*attempted));
                 attempts.committed_nonce = committed_nonce;
             }
+            let legacy = matches!(request, ProofRequest::Legacy(_));
+            let active = attempts.active.contains_key(&nonce);
+            if !legacy && active {
+                return Err(IdentityNonceRefusal::Busy);
+            }
             if let Some(entry) = attempts.attempted_nonces.get_mut(&nonce) {
+                if entry.verified.is_some()
+                    && matches!(entry.split_deadline, Some(SplitDeadline::Cooldown(until)) if now >= until)
+                {
+                    entry.split_deadline = None;
+                    entry.split_retry_ready = true;
+                }
                 match entry.split_deadline {
                     Some(SplitDeadline::Reservation(expires)) if now >= expires => {
                         attempts.attempted_nonces.remove(&nonce);
                     }
-                    _ if entry.verified == Some(proof) => {
+                    _ if legacy && entry.verified == Some(proof) => {
                         if let Some(SplitDeadline::Reservation(expires)) = &mut entry.split_deadline
                         {
                             *expires = now
@@ -468,15 +513,13 @@ impl CheckTxProofVerifier {
                         attempts.last_access = now;
                         return Ok(IdentityProofVerification::Cached);
                     }
-                    Some(SplitDeadline::Reservation(_)) => return Err(IdentityNonceRefusal::Busy),
-                    Some(SplitDeadline::Cooldown(until)) => {
-                        if now < until {
-                            return Err(IdentityNonceRefusal::Busy);
-                        }
-                        if entry.verified.is_none() {
-                            attempts.attempted_nonces.remove(&nonce);
-                        }
+                    Some(SplitDeadline::Cooldown(until)) if now >= until => {
+                        attempts.attempted_nonces.remove(&nonce);
                     }
+                    Some(SplitDeadline::Cooldown(_)) => return Err(IdentityNonceRefusal::Busy),
+                    _ if entry.verified == Some(proof) => {}
+                    Some(SplitDeadline::Reservation(_)) => return Err(IdentityNonceRefusal::Busy),
+                    None if !legacy && entry.split_retry_ready => {}
                     None => {
                         let wait = identity_nonce_cooldown(entry.started);
                         let elapsed = now.saturating_duration_since(entry.last_started);
@@ -491,16 +534,19 @@ impl CheckTxProofVerifier {
                     }
                 }
             }
-            if attempts.active.contains_key(&nonce) {
+            if active {
                 return Err(IdentityNonceRefusal::Busy);
             }
         }
 
         // Reject busy work or an all-active cache without mutating history or
         // reserving a nonce. The temporary permit is not identity-bound yet.
-        let mut permit = self
-            .try_acquire(action_count)
-            .ok_or(IdentityNonceRefusal::Busy)?;
+        let permit = match request {
+            ProofRequest::Legacy(count) | ProofRequest::Split(count) => {
+                Some(self.try_acquire(count).ok_or(IdentityNonceRefusal::Busy)?)
+            }
+            ProofRequest::CachedSplit => None,
+        };
         let victim = if !cache.identities.contains_key(&identity_id)
             && cache.identities.len() >= self.identity_cache_limit
         {
@@ -533,24 +579,40 @@ impl CheckTxProofVerifier {
                     last_access: now,
                 });
         attempts.last_access = now;
+        let initial = NonceAttempt {
+            verified: None,
+            split_deadline: None,
+            split_retry_ready: false,
+            started: 1,
+            last_started: now,
+            last_attempt: attempt_id,
+        };
+        let Some(mut permit) = permit else {
+            let expires = now
+                .checked_add(SPLIT_RESERVATION_LIFETIME)
+                .ok_or(IdentityNonceRefusal::Busy)?;
+            let entry = attempts.attempted_nonces.entry(nonce).or_insert(initial);
+            entry.verified = Some(proof);
+            entry.split_deadline = Some(SplitDeadline::Reservation(expires));
+            entry.split_retry_ready = false;
+            return Ok(IdentityProofVerification::Cached);
+        };
         attempts
             .attempted_nonces
             .entry(nonce)
             .and_modify(|entry| {
                 entry.split_deadline = None;
+                entry.split_retry_ready = false;
                 entry.started = entry.started.saturating_add(1);
                 entry.last_started = now;
                 entry.last_attempt = attempt_id;
             })
-            .or_insert(NonceAttempt {
-                verified: None,
-                split_deadline: None,
-                started: 1,
-                last_started: now,
-                last_attempt: attempt_id,
-            });
+            .or_insert(initial);
         attempts.active.insert(nonce, attempt_id);
         permit.identity = Some((identity_id, nonce, proof, attempt_id));
+        if matches!(request, ProofRequest::Split(_)) {
+            permit.bound_split_lifetime();
+        }
         Ok(IdentityProofVerification::Required(permit))
     }
 
@@ -572,12 +634,12 @@ pub(crate) struct CheckTxProofVerifierPermit<'a> {
 }
 
 impl CheckTxProofVerifierPermit<'_> {
-    pub(crate) fn bound_split_lifetime(&mut self) {
+    fn bound_split_lifetime(&mut self) {
         self.split_verified = Some(Cell::new(false));
     }
 
     /// Record success only after Halo 2 verification of this exact transaction
-    /// at this protocol version, either now or on a cached first-time admission.
+    /// at this protocol version.
     /// A split permit publishes success and its expiry together on drop. Dropping
     /// it unmarked starts the failure cooldown. Legacy success is visible immediately.
     pub(crate) fn mark_verified(&self) {
@@ -666,8 +728,12 @@ mod tests {
         for verified in [true, false] {
             let verifier = CheckTxProofVerifier::new(1);
             let key = [1; 32];
-            let acquire = |id| verifier.try_acquire_identity_nonce(key, None, 1, [id; 32], 1, 16);
-            let IdentityProofVerification::Required(legacy) = acquire(1).unwrap() else {
+            let acquire =
+                |id| verifier.try_acquire_split_identity_nonce(key, None, 1, [id; 32], Some(1), 16);
+            let IdentityProofVerification::Required(legacy) = verifier
+                .try_acquire_identity_nonce(key, None, 1, [1; 32], 1, 16)
+                .unwrap()
+            else {
                 panic!("fresh legacy attempt")
             };
             legacy.mark_verified();
@@ -677,10 +743,9 @@ mod tests {
                 Err(IdentityNonceRefusal::Cooldown { .. })
             ));
             verifier.age_identity_nonce_attempts(IDENTITY_NONCE_BASE_COOLDOWN);
-            let IdentityProofVerification::Required(mut split) = acquire(2).unwrap() else {
+            let IdentityProofVerification::Required(split) = acquire(2).unwrap() else {
                 panic!("first split attempt")
             };
-            split.bound_split_lifetime();
             if verified {
                 split.mark_verified();
             }
@@ -792,6 +857,58 @@ mod tests {
         verifier.release_split(key, 1, [1; 32], 1);
         assert!(matches!(acquire(2), Err(IdentityNonceRefusal::Busy)));
         assert!(matches!(acquire(1), Ok(IdentityProofVerification::Cached)));
+    }
+
+    #[test]
+    fn should_preserve_legacy_backoff_after_a_split_cooldown() {
+        let verifier = CheckTxProofVerifier::new(1);
+        let key = [7; 32];
+        let acquire = |id, request, now| {
+            verifier.try_acquire_identity_nonce_with_clock(
+                key,
+                None,
+                1,
+                VerifiedIdentityProof {
+                    transaction_hash: [id; 32],
+                    protocol_version: 1,
+                },
+                request,
+                |_| now,
+            )
+        };
+        let legacy_request = ProofRequest::Legacy(1);
+        let split_request = ProofRequest::Split(1);
+        let now = || verifier.identity_nonce_attempts.lock().unwrap().now();
+        let IdentityProofVerification::Required(legacy) =
+            acquire(1, legacy_request, now()).unwrap()
+        else {
+            panic!("fresh legacy nonce")
+        };
+        legacy.mark_verified();
+        drop(legacy);
+        verifier.age_identity_nonce_attempts(IDENTITY_NONCE_BASE_COOLDOWN);
+        let started = now();
+        let IdentityProofVerification::Required(split) =
+            acquire(2, split_request, started).unwrap()
+        else {
+            panic!("split attempt after the legacy cooldown")
+        };
+        drop(split);
+        let retry = now() + SPLIT_PROOF_COOLDOWN;
+        assert!(matches!(
+            acquire(3, legacy_request, retry),
+            Err(IdentityNonceRefusal::Cooldown {
+                retry_after, started: 2, previously_verified: true,
+            }) if retry_after == identity_nonce_cooldown(2) - retry.duration_since(started)
+        ));
+        assert!(matches!(
+            acquire(1, legacy_request, retry),
+            Ok(IdentityProofVerification::Cached)
+        ));
+        assert!(matches!(
+            acquire(2, split_request, retry),
+            Ok(IdentityProofVerification::Required(_))
+        ));
     }
 
     #[test]
