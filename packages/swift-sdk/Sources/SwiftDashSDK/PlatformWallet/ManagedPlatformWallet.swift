@@ -7071,7 +7071,12 @@ extension ManagedPlatformWallet {
                     accountIndex,
                     coreSigner.handle,
                     &newBalance,
-                    &outPoint
+                    &outPoint,
+                    // The export's early build callback is not forwarded yet
+                    // (#6347): `onAssetLockBuilt` gets the outpoint output
+                    // once the call returns, as documented above.
+                    nil,
+                    nil
                 )
             }
             let built = AssetLockBuiltOutPoint(reported: outPoint)
