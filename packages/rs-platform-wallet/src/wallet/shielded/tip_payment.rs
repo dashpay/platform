@@ -668,7 +668,8 @@ impl PlatformWallet {
 
     async fn ensure_wallet_identity(&self, identity_id: &Identifier) -> WalletResult<()> {
         let wm = self.wallet_manager().read().await;
-        wm.get_wallet_info(&self.wallet_id())
+        self.core()
+            .registered_info(&wm)
             .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id())))?
             .identity_manager
             .managed_identity(identity_id)
