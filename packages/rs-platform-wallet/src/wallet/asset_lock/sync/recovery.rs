@@ -887,10 +887,22 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             mut claim,
             built,
             conflict,
+            shield_amount,
             ..
         } = pending;
         if let Some(error) = input_cap_violation(&transaction, self.core.sdk.version(), true) {
             return Err(error);
+        }
+        // Generic resume can relay a shield without going through the funding
+        // planner. Only proofless rows need to fund a new Core send.
+        if let Some(amount) = shield_amount {
+            let version =
+                verified_network_version(|| self.core.sdk.network_protocol_version_now()).await?;
+            PlatformWallet::checked_lock_floor_fee(
+                shield_from_asset_lock_num_actions(0),
+                Some(amount),
+                version,
+            )?;
         }
         let (timeout, ready) = self.await_broadcast_ready(out_point, timeout).await;
         let delivery = {
@@ -1081,19 +1093,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     local_claim = Some(pending.claim);
                     proof
                 } else {
-                    // Generic resume can relay a shield without going through the funding
-                    // planner. Only proofless rows need to fund a new Core send.
-                    if let Some(amount) = pending.shield_amount {
-                        let version = verified_network_version(|| {
-                            self.core.sdk.network_protocol_version_now()
-                        })
-                        .await?;
-                        PlatformWallet::checked_lock_floor_fee(
-                            shield_from_asset_lock_num_actions(0),
-                            Some(amount),
-                            version,
-                        )?;
-                    }
                     self.resume_pending(out_point, pending, timeout, transport_missed)
                         .await?
                 }
