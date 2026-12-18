@@ -4,6 +4,7 @@ use crate::version::dpp_versions::DPPVersion;
 use crate::version::drive_abci_versions::drive_abci_method_versions::{
     DriveAbciEngineMethodVersions, DriveAbciMethodVersions,
 };
+use crate::version::drive_abci_versions::drive_abci_validation_versions::DriveAbciValidationVersions;
 use crate::version::drive_abci_versions::DriveAbciVersion;
 use crate::version::mocks::v7_test::TEST_PLATFORM_V7;
 use crate::version::mocks::TEST_PROTOCOL_VERSION_SHIFT_BYTES;
@@ -33,10 +34,15 @@ pub const TEST_PLATFORM_V8: PlatformVersion = PlatformVersion {
         methods: DriveAbciMethodVersions {
             engine: DriveAbciEngineMethodVersions {
                 init_chain: 1,
+                check_tx: 1,
                 consensus_params_update: 3,
                 ..TEST_PLATFORM_V7.drive_abci.methods.engine
             },
             ..TEST_PLATFORM_V7.drive_abci.methods
+        },
+        validation_and_processing: DriveAbciValidationVersions {
+            state_transition_to_execution_event_for_check_tx: 1,
+            ..TEST_PLATFORM_V7.drive_abci.validation_and_processing
         },
         ..TEST_PLATFORM_V7.drive_abci
     },
@@ -66,6 +72,7 @@ mod tests {
             assert!(!version.consensus.segregated_witness_active);
             assert!(version.consensus.tenderdash_consensus_version < 3);
             assert_eq!(version.drive_abci.methods.engine.init_chain, 0);
+            assert_eq!(version.drive_abci.methods.engine.check_tx, 0);
             assert!(version.drive_abci.methods.engine.consensus_params_update < 3);
         }
     }
@@ -80,6 +87,11 @@ mod tests {
         assert!(consensus.max_witness_bytes >= 65_539);
         assert!(consensus.witness_retention > 0);
         expected.drive_abci.methods.engine.init_chain = 1;
+        expected.drive_abci.methods.engine.check_tx = 1;
+        expected
+            .drive_abci
+            .validation_and_processing
+            .state_transition_to_execution_event_for_check_tx = 1;
         expected.drive_abci.methods.engine.consensus_params_update = 3;
         expected.consensus.tenderdash_consensus_version = 3;
         expected.consensus.block = consensus.block;

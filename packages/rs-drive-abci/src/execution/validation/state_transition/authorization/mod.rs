@@ -31,6 +31,7 @@ mod address_input_declaration;
 mod address_witness;
 mod asset_lock_signature;
 mod batch_shielded_bundle;
+mod check_tx;
 mod execution_input;
 mod identity_signature;
 mod proof_of_possession;
@@ -60,6 +61,7 @@ pub use asset_lock_signature::{
 };
 pub(crate) use batch_shielded_bundle::{batch_value_balance, BatchMemberAuthorization};
 pub use batch_shielded_bundle::{BatchBundleToCheck, BatchShieldedBundleAuthorization};
+pub(crate) use check_tx::{CheckTxAuthorization, ResolvedKeys};
 pub(crate) use dpp::state_transition::split_form::StateTransitionForm as TransitionForm;
 pub(crate) use execution_input::ExecutionInput;
 pub use identity_signature::IdentitySignatureAuthorization;

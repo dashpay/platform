@@ -144,9 +144,8 @@ impl StateTransitionSignerAwareActionTransformer for BatchTransition {
     }
 }
 
-/// A block passes its input's form. The split form charges each shielded document payment
-/// before contract resolution; the legacy form, CheckTx admission included, charges it on
-/// entry to per-document processing.
+/// CheckTx and block execution charge each split shielded document payment before
+/// contract resolution. Legacy payments are charged on entry to per-document processing.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::execution::validation::state_transition) fn transform_batch_into_action<
     C: CoreRPCLike,
@@ -216,8 +215,10 @@ pub(in crate::execution::validation::state_transition) trait BatchTransitionChec
 {
     /// Gas sponsorship starts with transformer v2, so earlier versions have no such batch and
     /// transform as the mode says.
+    #[allow(clippy::too_many_arguments)]
     fn transform_into_action_validating_against_state_for_check_tx<C: CoreRPCLike>(
         &self,
+        form: TransitionForm,
         platform: &PlatformRef<C>,
         block_info: &BlockInfo,
         signer_identity: Option<&PartialIdentity>,
@@ -228,8 +229,10 @@ pub(in crate::execution::validation::state_transition) trait BatchTransitionChec
 }
 
 impl BatchTransitionCheckTxStateValidatingTransformer for BatchTransition {
+    #[allow(clippy::too_many_arguments)]
     fn transform_into_action_validating_against_state_for_check_tx<C: CoreRPCLike>(
         &self,
+        form: TransitionForm,
         platform: &PlatformRef<C>,
         block_info: &BlockInfo,
         signer_identity: Option<&PartialIdentity>,
@@ -250,15 +253,16 @@ impl BatchTransitionCheckTxStateValidatingTransformer for BatchTransition {
                 &platform.into(),
                 block_info,
                 signer_identity,
-                TransitionForm::Legacy,
+                form,
                 true,
                 execution_context,
                 tx,
             ),
-            _ => self.transform_into_action_for_signer(
+            _ => transform_batch_into_action(
+                self,
+                form,
                 platform,
                 block_info,
-                &None,
                 signer_identity,
                 validation_mode,
                 execution_context,
