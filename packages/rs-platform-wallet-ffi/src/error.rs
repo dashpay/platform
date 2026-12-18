@@ -1175,7 +1175,8 @@ pub enum PlatformWalletFFIResultCode {
     /// (`ERROR_CODE_REGISTRY.md`).
     ErrorP2pqkhAddressStorageUnsupported = 107,
     /// Maps `PlatformWalletError::ShieldedClearIncomplete`: the last shielded
-    /// Clear reset native state but the host wipe has not succeeded since.
+    /// Clear reset native state, or failed part way through resetting it, and
+    /// the host wipe has not succeeded since.
     /// Every shielded operation on the network but a wallet's removal is
     /// refused with it, before anything is read, built or sent, across
     /// restarts, until a Clear completes: the host runs Clear again, then the

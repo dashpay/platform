@@ -1144,8 +1144,8 @@ sealed class DashSdkError(
 
         /**
          * `ErrorShieldedClearIncomplete` (native code 108). The last shielded
-         * Clear reset native state but did not wipe the host's shielded rows,
-         * so this shielded operation was refused before anything was read,
+         * Clear reset native state, or part of it, but did not wipe the host's
+         * shielded rows, so this shielded operation was refused before anything was read,
          * built or sent. The refusal holds across restarts until a Clear
          * completes: the host runs Clear again. Clear restores shielded
          * operations only; it does not settle an earlier payment, so read

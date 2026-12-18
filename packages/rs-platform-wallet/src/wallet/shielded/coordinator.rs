@@ -1940,11 +1940,12 @@ impl NetworkShieldedCoordinator {
     /// written aborts the Clear with nothing reset.
     ///
     /// A store reset failure returns its error before the host is called,
-    /// so the host keeps its rows while the tree may still be populated,
-    /// and the mark goes back to what it was. A host wipe failure after a
-    /// successful reset returns [`PlatformWalletError::Persistence`]; the
-    /// Rust half stays reset and the mark stays until a later Clear wipes the
-    /// host too. Either way the epoch advances.
+    /// so the host keeps its rows while the tree may still be populated.
+    /// The reset may have changed part of the native state, so the mark
+    /// stays. A host wipe failure after a successful reset returns
+    /// [`PlatformWalletError::Persistence`]; the Rust half stays reset. Either
+    /// way the mark stays until a later Clear completes, and the epoch
+    /// advances.
     ///
     /// Crate-internal, reached through the Clear's admission
     /// ([`ShieldedClearAdmission::clear`]): the manager's
@@ -1983,7 +1984,6 @@ impl NetworkShieldedCoordinator {
         self.keep_host_identity_accounts(host_identity_accounts)
             .await?;
 
-        let was_pending = clear_state.host_wipe_pending;
         if let Err(e) = self.store.write().await.set_host_wipe_pending(true) {
             return Err(PlatformWalletError::ShieldedStoreError(format!(
                 "the pending host wipe could not be recorded; clear aborted with nothing \
@@ -2067,15 +2067,10 @@ impl NetworkShieldedCoordinator {
         self.signal_balance_change();
 
         if let Some(e) = first_err {
-            // The host is not called and keeps its rows, which stay
-            // authoritative: the mark goes back to what it was, or stays set
-            // when that cannot be written, as the store then still reads it.
-            match self.store.write().await.set_host_wipe_pending(was_pending) {
-                Ok(()) => clear_state.host_wipe_pending = was_pending,
-                Err(marker) => {
-                    tracing::warn!(error = %marker, "the host wipe mark was not restored");
-                }
-            }
+            // The host is not called and keeps its rows, and the mark stays
+            // set: the reset may have changed part of the native state, so
+            // a bind restoring those rows onto it is refused until a Clear
+            // completes.
             return Err(e);
         }
 

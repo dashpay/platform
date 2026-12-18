@@ -1514,16 +1514,16 @@ pub enum PlatformWalletError {
     #[error("A shielded operation is in progress; clear the shielded state once it has finished")]
     ShieldedOperationInProgress,
 
-    /// The last shielded Clear reset native state but the host wipe has not
-    /// succeeded since, so the host may still hold the rows the reset
-    /// dropped. Durable across restarts: every shielded operation on the
-    /// network but a wallet's removal is refused with this, before anything
-    /// is read, built or sent, until a Clear completes. Not retryable: the
-    /// host runs Clear again first.
+    /// The last shielded Clear reset native state, or failed part way through
+    /// resetting it, and the host wipe has not succeeded since, so the host
+    /// may still hold the rows the reset dropped. Durable across restarts:
+    /// every shielded operation on the network but a wallet's removal is
+    /// refused with this, before anything is read, built or sent, until a
+    /// Clear completes. Not retryable: the host runs Clear again first.
     /// FFI mirror: `PlatformWalletFFIResultCode::ErrorShieldedClearIncomplete`.
     #[error(
-        "the last shielded Clear reset native state but did not wipe host storage; \
-         retry Clear before any shielded operation"
+        "the last shielded Clear reset native state, or part of it, but did not wipe host \
+         storage; retry Clear before any shielded operation"
     )]
     ShieldedClearIncomplete,
 

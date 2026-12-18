@@ -2149,9 +2149,9 @@ async fn clear_failure_still_invalidates_hydration_and_snapshots() {
 
     let result = coordinator.clear(&WipeCountingPersistence::default()).await;
     assert!(result.is_err());
-    assert_eq!(
-        coordinator.local_balance_snapshot(wallet_id).await.unwrap(),
-        ShieldedLocalBalanceState::RestoreIncomplete
+    assert_matches!(
+        coordinator.local_balance_snapshot(wallet_id).await,
+        Err(PlatformWalletError::ShieldedClearIncomplete)
     );
     assert!(!coordinator.is_hydrated(wallet_id).await);
     assert_ne!(coordinator.clear_epoch().await, epoch_before);

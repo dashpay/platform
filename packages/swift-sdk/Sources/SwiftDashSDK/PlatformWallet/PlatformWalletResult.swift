@@ -487,8 +487,8 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// was read: nothing was derived or sent. Not retryable: only a manager
     /// configured to store them lifts it.
     case errorP2pqkhAddressStorageUnsupported = 107
-    /// The last shielded Clear reset native state but did not wipe the
-    /// host's shielded rows. Every shielded operation on the network is
+    /// The last shielded Clear reset native state, or part of it, but did not
+    /// wipe the host's shielded rows. Every shielded operation on the network is
     /// refused before anything is read, built or sent until a Clear
     /// completes: call `clearShielded()` again, then retry the operation.
     case errorShieldedClearIncomplete = 108
@@ -1280,10 +1280,11 @@ public enum PlatformWalletError: LocalizedError {
     /// `ManagedPlatformAddressWallet.preflightWithdrawal(accountIndex:
     /// amountCredits:coreFeePerByte:)` reports it as numbers.
     case withdrawalAmountOutOfRange(String, payment: PlatformPaymentClass? = nil)
-    /// The last `PlatformWalletManager.clearShielded()` reset native state
-    /// but did not wipe the host's shielded rows (code 108), so this shielded
-    /// operation was refused before anything was read, built or sent. The
-    /// refusal holds across restarts until a Clear completes: call
+    /// The last `PlatformWalletManager.clearShielded()` reset native state,
+    /// or part of it, but did not wipe the host's shielded rows (code 108),
+    /// so this shielded operation was refused before anything was read,
+    /// built or sent. The refusal holds across restarts until a Clear
+    /// completes: call
     /// `clearShielded()` again. Clear restores shielded operations only; it
     /// does not settle an earlier payment, so read `payment` before running
     /// the operation again. Usually `.notSent`, but a refused resume of a
