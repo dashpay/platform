@@ -272,15 +272,12 @@ sender.
 On iOS:
 
 - The module also rejects with `bridge` for a wallet id its manager has not
-  loaded (`loadWallets` or `createWallet`), in a call made on the wallet; for
-  a number that is not an unsigned 32-bit integer; and for an argument whose
-  JavaScript type is not the one the spec gives it (React Native does not
-  check it). It converts every argument before any SDK call, so a bad value
-  always gives the same error. Wallet and identity ids are 32 bytes, a
-  shielded address 43.
-- An object argument (the `options` and `args` objects) that is not an object
-  at all is passed on by React Native's generated code without a check the
-  module could make: always pass the object the spec describes.
+  loaded (`loadWallets` or `createWallet`), in a call made on the wallet, and
+  for a number that is not an unsigned 32-bit integer. It reads and checks
+  every argument, and every field of an object argument, before any lookup or
+  SDK call, so a bad value always gives the same error, and its message names
+  the argument and field, never the value. Wallet and identity ids are 32
+  bytes, a shielded address 43.
 - `code` is the code of the Swift error's case, which is not always the
   number Rust sent: an error the Swift SDK raised itself, or a case it chose
   after a Rust failure, carries the code of its case; a wallet `unknown`

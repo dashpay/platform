@@ -225,14 +225,13 @@ final class DashSdkRegistry {
     /// `createWallet`) is refused here.
     func wallet(_ entry: DashSdkManagerEntry, _ walletId: Data) throws -> ManagedPlatformWallet {
         guard let wallet = entry.manager.wallet(for: walletId) else {
-            throw DashSdkBridgeError(
-                "no wallet \(DashSdkMarshal.hex(walletId)) is loaded in manager \(entry.id)")
+            throw DashSdkBridgeError("walletId names no wallet the manager has loaded")
         }
         return wallet
     }
 
     private func unknownManager(_ id: String) -> DashSdkBridgeError {
-        DashSdkBridgeError("unknown manager id \"\(id)\"")
+        DashSdkBridgeError("managerId names no open manager of this module")
     }
 
     private func refuseIfInvalidated() throws {

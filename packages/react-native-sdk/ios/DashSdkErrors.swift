@@ -1,16 +1,5 @@
 import Foundation
 
-/// A failure of the module's own glue: an unknown manager id, a value from
-/// JavaScript that does not convert (see `DashSdkMarshal`), or an SDK call
-/// this version cannot make. Reported with domain `bridge` and no code.
-struct DashSdkBridgeError: Error {
-    let message: String
-
-    init(_ message: String) {
-        self.message = message
-    }
-}
-
 /// `createWallet` created a wallet, could not store its mnemonic, and could
 /// not remove the wallet again either. Reported as the storage error, with
 /// the removal's failure added to its message: the wallet may remain on the
