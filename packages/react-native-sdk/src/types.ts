@@ -438,11 +438,14 @@ export type DashSdkEvent =
  *   Kotlin `DashSdkError.PlatformWallet`).
  * - `sdk`: a Rust `DashSDKErrorCode` (Swift `SDKError`, Kotlin `DashSdkError`).
  * - `keystore`: the platform's secret store (Swift `WalletStorageError` and
- *   Keychain signer errors, Kotlin `KeystoreDeviceLockedException` and
+ *   Keychain signer errors; on Android any `GeneralSecurityException`, which
+ *   includes `KeystoreDeviceLockedException`, and
  *   `KeySecurityPolicyUnavailableException`).
  * - `bridge`: this module's native glue, for example an unknown manager id, a
- *   network that already has an open manager, or a value that is not valid
- *   hex of the right length or a valid decimal string.
+ *   network that already has an open manager, an `androidKeySecurityPolicy`
+ *   other than the one this process already uses, an argument of the wrong
+ *   JavaScript type, or a value that is not valid hex of the right length or
+ *   a valid decimal string.
  *
  * An argument an SDK refuses before it calls Rust has no single domain: the
  * Kotlin SDK raises it as a plain argument error, which is `bridge` here, and

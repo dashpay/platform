@@ -80,7 +80,10 @@ export interface DashSdkSubscription {
  * for a network would share the first one's stores (the SwiftData store on
  * iOS, the Room database and the secrets store on Android), so the module
  * rejects opening a network that already has an open manager with a `bridge`
- * error. Close the first one to open it again.
+ * error. Close the first one to open it again. While a manager of that
+ * network is still shutting down, after {@link closeManager} or a JavaScript
+ * reload, the call waits for the shutdown to end, which has no upper bound
+ * (see {@link closeManager}).
  *
  * iOS: `SDK(network:contextProvider:)`, the SwiftData container
  * (`DashModelContainer.create(url:)` or `create()`), then
@@ -124,14 +127,22 @@ export function loadWallets(managerId: ManagerId): Promise<WalletId[]> {
 
 /**
  * Creates a wallet from a mnemonic and returns its id. The SDK keeps an
- * encrypted copy of the mnemonic, which every later signing call reads. A
- * wallet whose mnemonic could not be stored is not left behind: the call
- * rejects with the storage error and the wallet is gone.
+ * encrypted copy of the mnemonic, which every later signing call reads.
+ *
+ * When the mnemonic cannot be stored, the call rejects with the storage error
+ * and the wallet is removed again. That removal can itself be refused (on iOS
+ * while another call is in flight, on Android when the database delete
+ * fails): the rejection's `message` then says so, and a wallet without a
+ * stored mnemonic may remain. It cannot sign, {@link loadWallets} lists it,
+ * and {@link deleteWallet} removes it. After any rejection, call
+ * `loadWallets` before creating the wallet again.
+ *
  * iOS: `createWallet(mnemonic:network:name:birthHeight:)`, then
  * `WalletStorage.storeMnemonic(_:for:)` under the returned id, which the Swift
  * SDK leaves to its host; when storing throws, `deleteWallet` for that id,
  * then the rejection. Android: `createWallet(mnemonic, name, birthHeight)`,
- * which stores the mnemonic itself and rolls back the same way.
+ * which stores the mnemonic itself and rolls back; a mnemonic it had already
+ * stored can stay in its store after the wallet is removed.
  */
 export function createWallet(managerId: ManagerId, options: CreateWalletOptions): Promise<WalletId> {
   return call(() => NativeDashSdk.createWallet(managerId, options));

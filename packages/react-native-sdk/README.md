@@ -164,8 +164,9 @@ elsewhere than the network it was given.
 
 - A **manager** is an opaque `ManagerId` string from `openManager`. There is one
   per network per process: a second one would share the first one's stores, so
-  `openManager` rejects for a network that already has an open manager.
-  `closeManager` shuts it down. **On iOS that can take tens of seconds**: it
+  `openManager` rejects for a network that already has an open manager, and
+  waits while one of that network is still shutting down (after `closeManager`
+  or a JavaScript reload). `closeManager` shuts it down. **On iOS that can take tens of seconds**: it
   waits for every native operation already admitted, such as a sync pass or a
   payment in flight, and has no upper bound if one never returns. Do not
   block the UI on it.
@@ -175,6 +176,12 @@ elsewhere than the network it was given.
   `createWallet`. It never comes back: no call returns it. Both SDKs keep an
   encrypted copy (Keychain on iOS, Keystore-wrapped storage on Android) and
   read it for signing, and `deleteWallet` removes it. Signers stay native.
+- When `createWallet` rejects, the wallet is normally gone again. If its
+  removal was refused too, the rejection's `message` says so and a wallet
+  without a stored mnemonic may remain: `loadWallets` lists it and
+  `deleteWallet` removes it.
+- Pass each argument as the type the API declares. A wrong type is rejected
+  as a `bridge` error where the module can see it, but not everywhere.
 
 ## Events
 
