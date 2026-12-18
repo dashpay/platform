@@ -14,8 +14,8 @@ internal object KeyWalletNative {
 
     /**
      * Whether [phrase] is a BIP-39 mnemonic in any supported language
-     * (`platform_wallet_mnemonic_validate`). False for a NUL-holding string.
-     * Never throws.
+     * (`platform_wallet_mnemonic_validate`). False for a string holding
+     * U+0000 or an unpaired surrogate. Never throws.
      */
     external fun mnemonicValidate(phrase: String): Boolean
 

@@ -140,6 +140,12 @@ class KeyWalletHelpersTest {
         val withNul = "abandon\u0000about"
         assertEquals(withNul, Mnemonic.normalizePhrase(withNul))
         assertEquals(withNul, Mnemonic.cleanupPhrase(withNul))
+        // A whole emoji reaches Rust; half of one is handed back unchanged.
+        assertEquals("abandon about \uD83D\uDE00", Mnemonic.normalizePhrase("Abandon About \uD83D\uDE00"))
+        val halfEmoji = "abandon about \uD83D"
+        assertEquals(halfEmoji, Mnemonic.normalizePhrase(halfEmoji))
+        assertEquals(halfEmoji, Mnemonic.cleanupPhrase(halfEmoji))
+        assertFalse(Mnemonic.validate(halfEmoji))
         assertEquals(english, Mnemonic.cleanupPhrase(english))
     }
 

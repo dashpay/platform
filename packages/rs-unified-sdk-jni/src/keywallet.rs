@@ -18,8 +18,9 @@
 //! Kotlin counterpart: `org.dashfoundation.dashsdk.ffi.KeyWalletNative`.
 //!
 //! A phrase is read into a zeroizing NUL-terminated buffer
-//! ([`read_jcstring_zeroizing`]) and a phrase the FFI hands back is copied out
-//! of a zeroizing buffer, so no Rust copy of it outlives the call. A string
+//! ([`read_jcstring_zeroizing`]), and a phrase the FFI hands back is copied
+//! into a zeroizing buffer and handed to the JVM from zeroizing UTF-16
+//! ([`new_secret_jstring`]), so no copy of it made here outlives the call. A string
 //! holding U+0000 is refused here rather than cut short at the NUL, so the C
 //! side never answers for a prefix of what Kotlin passed.
 
@@ -28,7 +29,7 @@ use crate::support::{
     throw_sdk_exception, JCStringError,
 };
 use jni::objects::{JClass, JString};
-use jni::sys::{jboolean, jbyteArray, jint, jstring, JNI_FALSE, JNI_TRUE};
+use jni::sys::{jboolean, jbyteArray, jint, jsize, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use platform_wallet_ffi::derivation::{
     platform_wallet_first_receive_address_from_mnemonic,
@@ -120,6 +121,7 @@ unsafe fn owned_jstring(
     call: impl FnOnce(*mut *mut c_char) -> PlatformWalletFFIResult,
 ) -> jstring {
     match take_c_string(function, secret, call) {
+        Ok(text) if secret => new_secret_jstring(env, &text),
         Ok(text) => env
             .new_string(text.as_str())
             .map(|s| s.into_raw())
@@ -129,6 +131,30 @@ unsafe fn owned_jstring(
             ptr::null_mut()
         }
     }
+}
+
+/// `text` as a Java string, or null with an exception pending. Built with
+/// `NewString` from UTF-16 code units in a buffer sized once and zeroed on
+/// drop: jni-rs's `new_string` would leave an unwiped modified-UTF-8 copy of
+/// a phrase behind.
+fn new_secret_jstring(env: &mut JNIEnv, text: &str) -> jstring {
+    let mut units = Zeroizing::new(Vec::with_capacity(text.encode_utf16().count()));
+    units.extend(text.encode_utf16());
+    let Ok(length) = jsize::try_from(units.len()) else {
+        throw_sdk_exception(env, 1, "phrase is too long for a Java string");
+        return ptr::null_mut();
+    };
+    let raw = env.get_raw();
+    // SAFETY: `raw` is this thread's live `JNIEnv` and its function table is
+    // valid for the thread's lifetime.
+    let Some(new_string) = (unsafe { (**raw).NewString }) else {
+        throw_sdk_exception(env, 1, "JNI NewString is missing");
+        return ptr::null_mut();
+    };
+    // SAFETY: `units` holds `length` UTF-16 code units; `NewString` copies
+    // them into the Java heap and keeps no pointer to them. On failure it
+    // returns null with an OutOfMemoryError pending.
+    unsafe { new_string(raw, units.as_ptr(), length) }
 }
 
 /// The buffer [`read_phrase`] filled, as the C string it holds, or a throw
@@ -203,7 +229,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyWalletNative_mnemo
 /// `passphrase` on `networkOrd` (`Network.ffiValue`), without creating a
 /// wallet. A null or empty `passphrase` gives the id of the phrase alone.
 /// Throws Rust's error for a phrase in no wordlist or a passphrase no wallet
-/// can have, and code 1 for a null or NUL-holding string.
+/// can have, and code 1 for a null, NUL-holding or ill-formed UTF-16 string.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyWalletNative_walletIdFromMnemonic(
     mut env: JNIEnv,
@@ -250,7 +276,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyWalletNative_walle
 
 /// The first receive address of `mnemonic` on `networkOrd`: index 0 of the
 /// external chain of BIP-44 account 0. Throws Rust's error for a phrase in no
-/// wordlist, and code 1 for a null or NUL-holding string.
+/// wordlist, and code 1 for a null, NUL-holding or ill-formed UTF-16 string.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyWalletNative_firstReceiveAddressFromMnemonic(
     mut env: JNIEnv,
@@ -397,7 +423,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyWalletNative_mnemo
 }
 
 /// `phrase` NFKD-normalized, lowercased and with its whitespace collapsed.
-/// Throws code 1 for a null or NUL-holding string.
+/// Throws code 1 for a null, NUL-holding or ill-formed UTF-16 string.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyWalletNative_mnemonicNormalizePhrase(
     mut env: JNIEnv,
@@ -420,7 +446,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyWalletNative_mnemo
 }
 
 /// `phrase` with key-wallet's minimal cleanup and CJK ideographs split into
-/// words. Throws code 1 for a null or NUL-holding string.
+/// words. Throws code 1 for a null, NUL-holding or ill-formed UTF-16 string.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyWalletNative_mnemonicCleanupPhrase(
     mut env: JNIEnv,

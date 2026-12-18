@@ -13,6 +13,7 @@ import org.dashfoundation.dashsdk.security.WalletStorage
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -39,6 +40,11 @@ class CoreAddressPrivateKeyRevealTest {
     private val testMnemonic =
         "abandon abandon abandon abandon abandon abandon abandon abandon " +
             "abandon abandon abandon about"
+
+    // A second BIP39 English test vector (entropy 0x7f…), for a second wallet
+    // loaded beside the first.
+    private val otherMnemonic =
+        "legal winner thank year wave sausage worth useful legal winner thank yellow"
 
     // A valid testnet P2PKH address this wallet does not track.
     private val foreignAddress = "yMqShkrgjTRuReBGFpQr7FozEF1QcNBBYA"
@@ -171,6 +177,36 @@ class CoreAddressPrivateKeyRevealTest {
                 "a wallet the manager has not loaded is NotFound, got $unknownWallet",
                 unknownWallet is DashSdkError.NotFound,
             )
+        }
+    }
+
+    @Test
+    fun shouldRevealOnlyTheKeysOfTheWalletItIsAskedFor() = runBlocking {
+        PlatformWalletManager(sdk, Network.TESTNET, db, walletStorage).use { manager ->
+            val walletA = manager.createWallet(mnemonic = testMnemonic, name = "bip44-wallet-a")
+            val walletB = manager.createWallet(mnemonic = otherMnemonic, name = "bip44-wallet-b")
+            val firstA = Mnemonic.firstReceiveAddress(testMnemonic, Network.TESTNET)
+            val firstB = Mnemonic.firstReceiveAddress(otherMnemonic, Network.TESTNET)
+
+            // With both wallets loaded, each scan and reveal stays in the
+            // wallet the id names.
+            assertNull(
+                "wallet B's scan does not reach wallet A's address",
+                manager.wallet(forWalletId = walletB.walletId)!!.findBip44AddressPath(firstA),
+            )
+            val crossed = runCatching {
+                manager.bip44AddressPrivateKey(walletB.walletId, firstA)
+            }.exceptionOrNull()
+            assertTrue("wallet B has no key for wallet A's address, got $crossed", crossed is DashSdkError)
+
+            val keyA = manager.bip44AddressPrivateKey(walletA.walletId, firstA)
+            val keyB = manager.bip44AddressPrivateKey(walletB.walletId, firstB)
+            try {
+                assertFalse("each wallet reveals its own key", keyA.hex.contentEquals(keyB.hex))
+            } finally {
+                keyA.clear()
+                keyB.clear()
+            }
         }
     }
 

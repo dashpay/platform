@@ -8240,7 +8240,7 @@
           "sdk": "unsupported",
           "example_app": "not-applicable",
           "restart": "not_applicable",
-          "reason": "ManagedPlatformWallet.swift wraps all three (bip44AddressPrivateKey, findBip44AddressPath, bip44AccountXpub), but no Swift test or TEST_PLAN row calls them, so they count as unverified here; the example app calls none of them (its key reveal, CORE-24, uses platform_wallet_address_private_key). Nothing is stored, so there is nothing to resume after a restart."
+          "reason": "ManagedPlatformWallet.swift wraps all three (bip44AddressPrivateKey, findBIP44AddressPath, bip44AccountXpub), but no Swift test or TEST_PLAN row calls them, so they count as unverified here; the example app calls none of them (its key reveal, CORE-24, uses platform_wallet_address_private_key). Nothing is stored, so there is nothing to resume after a restart."
         },
         "kotlin": {
           "sdk": "supported",

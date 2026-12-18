@@ -11,9 +11,12 @@ import org.dashfoundation.dashsdk.ffi.MnemonicNative
  * Every operation runs in Rust (platform-wallet-ffi); the phrase transits
  * Kotlin only to be shown for backup, typed in, and stored encrypted.
  *
- * A phrase or passphrase holding U+0000 never reaches Rust cut short at the
- * NUL: [validate] answers false, [normalizePhrase] and [cleanupPhrase] return
- * it unchanged (as Swift does), and the other calls throw
+ * Rust reads a phrase as a C string of UTF-8, so a phrase or passphrase
+ * holding U+0000 (which would cut it short) or an unpaired UTF-16 surrogate
+ * (which has no UTF-8 form, such as half of an emoji left by a cut paste)
+ * never reaches Rust: [validate] answers false, [normalizePhrase] and
+ * [cleanupPhrase] return it unchanged (as Swift does for U+0000; a Swift
+ * `String` cannot hold a surrogate), and the other calls throw
  * [org.dashfoundation.dashsdk.errors.DashSdkError.InvalidParameter].
  */
 object Mnemonic {
@@ -109,19 +112,42 @@ object Mnemonic {
         return mapNativeErrors { KeyWalletNative.mnemonicWordList(language.ffiValue) }.split('\n')
     }
 
-    /** [phrase] NFKD-normalized, lowercased and with its whitespace collapsed. */
+    /**
+     * [phrase] NFKD-normalized, lowercased and with its whitespace collapsed,
+     * or [phrase] unchanged if Rust cannot read it (see [Mnemonic]).
+     */
     fun normalizePhrase(phrase: String): String {
-        // Rust would read only the part before the NUL; as Swift does, hand
-        // the phrase back unchanged.
-        if ('\u0000' in phrase) return phrase
+        if (!rustCanRead(phrase)) return phrase
         Sdk.initialize()
         return mapNativeErrors { KeyWalletNative.mnemonicNormalizePhrase(phrase) }
     }
 
-    /** [phrase] with minimal cleanup and CJK ideographs split into words. */
+    /**
+     * [phrase] with minimal cleanup and CJK ideographs split into words, or
+     * [phrase] unchanged if Rust cannot read it (see [Mnemonic]).
+     */
     fun cleanupPhrase(phrase: String): String {
-        if ('\u0000' in phrase) return phrase
+        if (!rustCanRead(phrase)) return phrase
         Sdk.initialize()
         return mapNativeErrors { KeyWalletNative.mnemonicCleanupPhrase(phrase) }
+    }
+
+    /**
+     * Whether [text] reaches Rust whole: it holds no U+0000 (Rust would read
+     * only the part before it) and no unpaired UTF-16 surrogate (JNI refuses
+     * one, as it has no UTF-8 form).
+     */
+    private fun rustCanRead(text: String): Boolean {
+        var i = 0
+        while (i < text.length) {
+            val c = text[i]
+            when {
+                c == '\u0000' -> return false
+                c.isHighSurrogate() && text.getOrNull(i + 1)?.isLowSurrogate() == true -> i += 2
+                c.isSurrogate() -> return false
+                else -> i++
+            }
+        }
+        return true
     }
 }
