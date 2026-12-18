@@ -791,10 +791,16 @@ async fn should_keep_a_batch_unresolved_when_only_its_bundles_note_is_spent() {
         .await
         .try_into()
         .unwrap();
+    // The receipt still proves inclusion when the node omits the consensus detail.
+    let mut paid = refusal(&split_attempt, true);
+    let Some(WaitResult::Error(error)) = &mut paid.result else {
+        panic!("expected a refusal")
+    };
+    error.data.clear();
     Answers::new()
         .accept(&legacy)
         .wait(&legacy, refusal(&legacy, false))
-        .wait(&split_attempt, refusal(&split_attempt, true))
+        .wait(&split_attempt, paid)
         .load(&sdk);
     let relay = Forbidden(AtomicUsize::new(0));
     let options = BatchSubmitOptions {
@@ -813,7 +819,7 @@ async fn should_keep_a_batch_unresolved_when_only_its_bundles_note_is_spent() {
     assert_eq!(batch.record().attempts.len(), 2);
     assert!(matches!(
         batch.wait_for_attempt(1).await,
-        Ok(dash_sdk::platform::transition::batch::VerifiedWait::Refusal { receipt: None, .. })
+        Err(BatchError::Refused(refusal)) if refusal.receipt.is_none()
     ));
 
     // A note of the bundle is proved spent by another transaction while the first nonce is
@@ -844,12 +850,8 @@ async fn should_keep_a_batch_unresolved_when_only_its_bundles_note_is_spent() {
     // only now is the rest released.
     assert!(matches!(
         batch.wait_for_attempt(0).await,
-        Ok(
-            dash_sdk::platform::transition::batch::VerifiedWait::Refusal {
-                receipt: Some(_),
-                ..
-            }
-        )
+        Err(BatchError::MissingDetail { receipt: Some(receipt), .. })
+            if receipt.proved_included_paid()
     ));
     let record = batch.into_record();
     assert!(matches!(

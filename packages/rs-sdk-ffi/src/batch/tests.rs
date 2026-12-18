@@ -7,7 +7,7 @@ use crate::test_utils::test_utils::{
 use crate::types::{IdentityPublicKeyHandle, SignerHandle};
 use crate::{
     dash_sdk_error_free, dash_sdk_result_free, dash_sdk_string_free, DashSDKConsensusErrorKind,
-    DashSDKError, DashSDKErrorCode, DashSDKResult, DashSDKResultDataType,
+    DashSDKError, DashSDKErrorCode, DashSDKResult, DashSDKResultDataType, FFIError,
 };
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::dpp::consensus::basic::document::BatchDocumentEraseError;
@@ -17,16 +17,21 @@ use dash_sdk::dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dash_sdk::dpp::identity::IdentityPublicKey;
 use dash_sdk::dpp::platform_value::string_encoding::Encoding;
 use dash_sdk::dpp::prelude::{DataContract, Identifier};
+use dash_sdk::dpp::state_transition::proof_result::{
+    StateTransitionProofOutcome, StateTransitionProofResult,
+};
 use dash_sdk::dpp::tokens::gas_fees_paid_by::GasFeesPaidBy;
 use dash_sdk::dpp::tokens::token_payment_info::v0::TokenPaymentInfoV0;
 use dash_sdk::dpp::tokens::token_payment_info::TokenPaymentInfo;
 use dash_sdk::dpp::tokens::token_pricing_schedule::TokenPricingSchedule;
 use dash_sdk::platform::transition::batch::{
-    BatchError, BatchItemKind, BatchItemResult, BatchRefusal, BatchResult, CellState,
-    ProofGuarantee, StateCell, StateKey, StateValue, VerifiedTransactionReceipt,
+    BatchError, BatchItemKind, BatchItemResult, BatchRefusal, CellState, StateCell, StateKey,
+    StateValue, VerifiedBatchFinalState, VerifiedTransactionReceipt,
 };
 use dash_sdk::platform::transition::batch::{BatchItemRequest, TokenGroupRequest};
+use dash_sdk::platform::transition::broadcast::StateTransitionWaitResult;
 use dash_sdk::query_types::IdentityBalance;
+use dash_sdk::Error;
 use serde_json::{json, Value};
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
@@ -415,8 +420,8 @@ fn token_cell(amount: u64) -> StateCell {
     }
 }
 
-fn result(receipt: Option<VerifiedTransactionReceipt>) -> BatchResult {
-    BatchResult {
+fn result(receipt: Option<VerifiedTransactionReceipt>) -> StateTransitionWaitResult {
+    let final_state = VerifiedBatchFinalState {
         items: vec![
             BatchItemResult {
                 item_index: 0,
@@ -471,8 +476,12 @@ fn result(receipt: Option<VerifiedTransactionReceipt>) -> BatchResult {
             },
             state: CellState::Other(vec![0xdd]),
         }],
-        guarantee: ProofGuarantee::AffectedState,
-        owner_balance: Some(u64::MAX),
+    };
+    StateTransitionWaitResult {
+        outcome: StateTransitionProofOutcome::affected_state(
+            StateTransitionProofResult::VerifiedBatchFinalState(final_state),
+        )
+        .with_owner_balance(Some(u64::MAX)),
         metadata: ResponseMetadata {
             height: 42,
             core_chain_locked_height: 7,
@@ -486,13 +495,26 @@ fn result(receipt: Option<VerifiedTransactionReceipt>) -> BatchResult {
 }
 
 #[test]
+fn should_reject_a_wait_without_merged_batch_state() {
+    let mut wait = result(None);
+    wait.outcome = StateTransitionProofOutcome::affected_state(
+        StateTransitionProofResult::VerifiedTokenBalanceAbsence(Identifier::new(OWNER)),
+    );
+    assert!(matches!(
+        batch_result_to_json(&wait),
+        Err(FFIError::SDKError(Error::InvalidProvedResponse(message)))
+            if message == "expected merged batch state"
+    ));
+}
+
+#[test]
 fn should_write_the_whole_outcome_in_wire_order_with_tags() {
     let receipt = VerifiedTransactionReceipt {
         block_height: 42,
         code: 0,
         gas_used: 123,
     };
-    let json = batch_result_to_json(&result(Some(receipt)));
+    let json = batch_result_to_json(&result(Some(receipt))).unwrap();
     assert_eq!(json["items"].as_array().unwrap().len(), 3);
     assert_eq!(
         json["items"][0],
@@ -536,12 +558,15 @@ fn should_write_the_whole_outcome_in_wire_order_with_tags() {
         })
     );
     // The execution part says so when the node sent no receipt.
-    assert_eq!(batch_result_to_json(&result(None))["receipt"], Value::Null);
+    assert_eq!(
+        batch_result_to_json(&result(None)).unwrap()["receipt"],
+        Value::Null
+    );
 }
 
 #[test]
 fn should_deliver_a_kind_the_sdk_does_not_model_as_other() {
-    let json = batch_result_to_json(&result(None));
+    let json = batch_result_to_json(&result(None)).unwrap();
     let item = &json["items"][2];
     assert_eq!(
         item["kind"],
@@ -722,7 +747,7 @@ fn should_classify_each_typed_batch_error_for_the_host() {
 
 #[test]
 fn should_free_a_string_result_and_its_error_once() {
-    let json = CString::new(batch_result_to_json(&result(None)).to_string()).unwrap();
+    let json = CString::new(batch_result_to_json(&result(None)).unwrap().to_string()).unwrap();
     let mut success = DashSDKResult::success_string(json.into_raw());
     assert_eq!(success.data_type, DashSDKResultDataType::String);
     unsafe { dash_sdk_result_free(&mut success) };

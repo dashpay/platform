@@ -11,18 +11,22 @@
 //! proof shows at `metadata.height` (`items`, `batch_cells`, `guarantee`, `owner_balance`),
 //! and the execution, proved by `receipt` when the node sent one.
 
+use crate::FFIError;
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::dpp::document::Document;
 use dash_sdk::dpp::group::group_action_status::GroupActionStatus;
 use dash_sdk::dpp::platform_value::string_encoding::Encoding;
 use dash_sdk::dpp::prelude::Identifier;
 use dash_sdk::dpp::serialization::ValueConvertible;
+use dash_sdk::dpp::state_transition::proof_result::StateTransitionProofResult;
 use dash_sdk::dpp::tokens::info::v0::IdentityTokenInfoV0Accessors;
 use dash_sdk::dpp::tokens::token_pricing_schedule::TokenPricingSchedule;
 use dash_sdk::platform::transition::batch::{
-    BatchItemKind, BatchItemResult, BatchResult, CellState, ProofGuarantee, StateCell, StateKey,
-    StateValue, VerifiedTransactionReceipt,
+    BatchItemKind, BatchItemResult, CellState, ProofGuarantee, StateCell, StateKey, StateValue,
+    VerifiedBatchFinalState, VerifiedTransactionReceipt,
 };
+use dash_sdk::platform::transition::broadcast::StateTransitionWaitResult;
+use dash_sdk::Error;
 use serde_json::{json, Map, Value};
 
 fn id(identifier: &Identifier) -> Value {
@@ -367,14 +371,26 @@ fn guarantee(guarantee: ProofGuarantee) -> Value {
     }
 }
 
+pub(super) fn merged_batch_state(
+    wait: &StateTransitionWaitResult,
+) -> Result<&VerifiedBatchFinalState, Error> {
+    let StateTransitionProofResult::VerifiedBatchFinalState(state) = wait.outcome.result() else {
+        return Err(Error::InvalidProvedResponse(
+            "expected merged batch state".into(),
+        ));
+    };
+    Ok(state)
+}
+
 /// The whole outcome of a batch, in its two parts.
-pub fn batch_result_to_json(result: &BatchResult) -> Value {
-    json!({
-        "items": result.items.iter().map(item_to_json).collect::<Vec<_>>(),
-        "batch_cells": result.batch_cells.iter().map(state_cell_to_json).collect::<Vec<_>>(),
-        "guarantee": guarantee(result.guarantee),
-        "owner_balance": result.owner_balance,
-        "metadata": metadata_to_json(&result.metadata),
-        "receipt": receipt_to_json(&result.receipt),
-    })
+pub fn batch_result_to_json(wait: &StateTransitionWaitResult) -> Result<Value, FFIError> {
+    let state = merged_batch_state(wait)?;
+    Ok(json!({
+        "items": state.items.iter().map(item_to_json).collect::<Vec<_>>(),
+        "batch_cells": state.batch_cells.iter().map(state_cell_to_json).collect::<Vec<_>>(),
+        "guarantee": guarantee(wait.outcome.guarantee()),
+        "owner_balance": wait.outcome.owner_balance(),
+        "metadata": metadata_to_json(&wait.metadata),
+        "receipt": receipt_to_json(&wait.receipt),
+    }))
 }

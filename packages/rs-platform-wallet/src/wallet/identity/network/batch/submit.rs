@@ -5,10 +5,10 @@
 //! resolve it ([`PendingBatch`]) and applies the proved signer balance to its own state.
 
 use dash_sdk::platform::transition::batch::{
-    BatchBuilder, BatchBundleSigner, BatchError, BatchIntent, BatchItem, BatchResult,
-    DocumentAction, PersistedBatchNonceResolution, SplitBatchTransport, VerifiedTransactionReceipt,
-    VerifiedWait,
+    BatchBuilder, BatchBundleSigner, BatchError, BatchIntent, BatchItem, DocumentAction,
+    PersistedBatchNonceResolution, SplitBatchTransport, VerifiedTransactionReceipt,
 };
+use dash_sdk::platform::transition::broadcast::StateTransitionWaitResult;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::transition::status_by_hash::TransitionStatusByHash;
 use dash_sdk::platform::Fetch;
@@ -29,8 +29,8 @@ use super::pending::{is_pool_deposit, PendingBatch, PendingBatchState, PendingBa
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::network::IdentityWallet;
 
-/// The fewest items a batch call takes. One item keeps the typed result of its single-item
-/// call, which a batch result does not carry.
+/// The fewest items a batch call takes. A single item has its own typed proof
+/// result instead of a merged batch snapshot.
 pub const MIN_BATCH_ITEMS: usize = 2;
 
 /// The purposes a batch signing key may have: a `TRANSFER` key signs single-item batches only,
@@ -63,7 +63,7 @@ pub struct BatchSubmitOptions<'r> {
 pub struct WalletBatchOutcome {
     /// The verified final state and, when the node sent one, the receipt that proves
     /// execution.
-    pub result: BatchResult,
+    pub result: StateTransitionWaitResult,
     /// The wallet's record of the intent: resolved when the receipt proved inclusion, and
     /// still kept unresolved otherwise.
     pub intent: PendingBatch,
@@ -587,14 +587,14 @@ impl WalletBatch<'_> {
     /// Wait for the latest attempt's verified outcome, in its two parts, and keep what it
     /// proved. A proved inclusion resolves the batch; an answer without a receipt leaves it
     /// unresolved. The signer's proved balance is applied to the wallet.
-    pub async fn wait(&mut self) -> Result<BatchResult, BatchError> {
+    pub async fn wait(&mut self) -> Result<StateTransitionWaitResult, BatchError> {
         let waited = self.intent.wait().await;
         self.settle().await;
         let result = waited?;
         self.wallet
             .persist_proven_owner_balance(
                 &self.record.identity_id,
-                result.owner_balance,
+                result.outcome.owner_balance(),
                 result.metadata.clone(),
             )
             .await;
@@ -602,7 +602,10 @@ impl WalletBatch<'_> {
     }
 
     /// Wait on the attempt at `index` of [`PendingBatch::attempts`], and keep what it proved.
-    pub async fn wait_for_attempt(&mut self, index: usize) -> Result<VerifiedWait, BatchError> {
+    pub async fn wait_for_attempt(
+        &mut self,
+        index: usize,
+    ) -> Result<StateTransitionWaitResult, BatchError> {
         let waited = self.intent.wait_for_attempt(index).await;
         self.settle().await;
         waited

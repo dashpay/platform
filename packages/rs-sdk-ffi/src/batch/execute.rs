@@ -7,8 +7,9 @@ use std::os::raw::c_char;
 use dash_sdk::dpp::identity::IdentityPublicKey;
 use dash_sdk::dpp::prelude::Identifier;
 use dash_sdk::platform::transition::batch::{
-    BatchBuilder, BatchError, BatchItemRequest, BatchResult, ResolvedBatch,
+    BatchBuilder, BatchError, BatchItemRequest, ResolvedBatch,
 };
+use dash_sdk::platform::transition::broadcast::StateTransitionWaitResult;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::Fetch;
 use dash_sdk::query_types::IdentityBalance;
@@ -18,7 +19,7 @@ use tracing::warn;
 use super::error_json::batch_error_to_dash_sdk_error;
 use super::intent_json::{batch_failure_to_json, signed_batch_to_json, SignedBatch};
 use super::item::{batch_items_from_json, MIN_BATCH_ITEMS};
-use super::result_json::batch_result_to_json;
+use super::result_json::{batch_result_to_json, merged_batch_state};
 use crate::sdk::SDKWrapper;
 use crate::signer::{VTableSigner, VTableSignerRef};
 use crate::types::{DashSDKPutSettings, IdentityPublicKeyHandle, SDKHandle, SignerHandle};
@@ -57,7 +58,7 @@ pub async fn execute_batch(
     key: &IdentityPublicKey,
     signer: &VTableSigner,
     settings: Option<PutSettings>,
-) -> Result<BatchResult, BatchFailure> {
+) -> Result<StateTransitionWaitResult, BatchFailure> {
     if items.len() < MIN_BATCH_ITEMS {
         return Err(FFIError::InvalidParameter(format!(
             "a batch takes at least {MIN_BATCH_ITEMS} items; send one item with its own call"
@@ -97,10 +98,16 @@ pub async fn execute_batch(
     if let Err(e) = intent.reconcile_nonces().await {
         warn!(error = %e, "batch nonces could not be reconciled; all stay reserved");
     }
-    outcome.map_err(|error| BatchFailure::Batch {
-        error,
-        intent: Some(SignedBatch::of(&intent)),
-    })
+    // Check the proof shape while a failure can still carry the signed intent.
+    outcome
+        .and_then(|wait| {
+            merged_batch_state(&wait)?;
+            Ok(wait)
+        })
+        .map_err(|error| BatchFailure::Batch {
+            error,
+            intent: Some(SignedBatch::of(&intent)),
+        })
 }
 
 unsafe fn write_error_json(out_error_json: *mut *mut c_char, json: Option<serde_json::Value>) {
@@ -208,13 +215,19 @@ pub unsafe extern "C" fn dash_sdk_batch_execute(
         Err(e) => return DashSDKResult::error(e.into()),
     };
     match outcome {
-        Ok(result) => match CString::new(batch_result_to_json(&result).to_string()) {
-            Ok(json) => DashSDKResult::success_string(json.into_raw()),
-            Err(e) => DashSDKResult::error(DashSDKError::new(
-                DashSDKErrorCode::SerializationError,
-                format!("the batch result could not be written as JSON: {e}"),
-            )),
-        },
+        Ok(result) => {
+            let json = match batch_result_to_json(&result) {
+                Ok(json) => json,
+                Err(error) => return DashSDKResult::error(error.into()),
+            };
+            match CString::new(json.to_string()) {
+                Ok(json) => DashSDKResult::success_string(json.into_raw()),
+                Err(e) => DashSDKResult::error(DashSDKError::new(
+                    DashSDKErrorCode::SerializationError,
+                    format!("the batch result could not be written as JSON: {e}"),
+                )),
+            }
+        }
         Err(BatchFailure::Ffi(e)) => DashSDKResult::error(e.into()),
         Err(BatchFailure::Batch { error, intent }) => {
             let intent = intent.as_ref().map(signed_batch_to_json);

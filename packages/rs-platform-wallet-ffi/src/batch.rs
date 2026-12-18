@@ -11,10 +11,12 @@ use std::ptr;
 
 use dash_sdk::platform::transition::batch::ResolvedBatch;
 use dash_sdk::platform::transition::put_settings::PutSettings;
+use dash_sdk::Error as SdkError;
 use dpp::platform_value::string_encoding::Encoding;
 use dpp::prelude::Identifier;
 use platform_wallet::wallet::identity::network::{
-    BatchSubmitOptions, PendingBatch, PendingBatchState, WalletBatchError, MIN_BATCH_ITEMS,
+    BatchSubmitOptions, PendingBatch, PendingBatchState, WalletBatchError, WalletBatchOutcome,
+    MIN_BATCH_ITEMS,
 };
 use platform_wallet::PaymentDelivery;
 use rs_sdk_ffi::{
@@ -238,12 +240,8 @@ pub unsafe extern "C" fn platform_wallet_batch_execute(
         })
     });
     let outcome = unwrap_option_or_return!(option);
-    match outcome {
-        Ok(outcome) => {
-            let json = json!({
-                "result": batch_result_to_json(&outcome.result),
-                "intent": pending_batch_to_json(&outcome.intent),
-            });
+    match outcome.and_then(batch_outcome_to_json) {
+        Ok(json) => {
             unwrap_result_or_return!(write_json(out_result_json, &json));
             PlatformWalletFFIResult::ok()
         }
@@ -254,6 +252,23 @@ pub unsafe extern "C" fn platform_wallet_batch_execute(
             }
             result
         }
+    }
+}
+
+fn batch_outcome_to_json(outcome: WalletBatchOutcome) -> Result<Value, WalletBatchError> {
+    match batch_result_to_json(&outcome.result) {
+        Ok(result) => Ok(json!({
+            "result": result,
+            "intent": pending_batch_to_json(&outcome.intent),
+        })),
+        Err(error) => Err(WalletBatchError::Batch {
+            error: match error {
+                FFIError::SDKError(source) => source,
+                other => SdkError::Generic(other.to_string()),
+            }
+            .into(),
+            intent: Some(Box::new(outcome.intent)),
+        }),
     }
 }
 

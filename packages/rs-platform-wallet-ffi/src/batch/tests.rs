@@ -3,6 +3,7 @@ use crate::test_fixtures::{mock_manager_over, noop_persister, refusing_signer};
 use crate::types::platform_wallet_string_free;
 use dash_sdk::platform::transition::batch::BatchError;
 use dash_sdk::platform::transition::batch::{BatchRefusal, VerifiedTransactionReceipt};
+use dash_sdk::platform::transition::broadcast::StateTransitionWaitResult;
 use dash_sdk::query_types::IdentityBalance;
 use dpp::consensus::basic::document::BatchDocumentEraseError;
 use dpp::consensus::codes::ErrorWithCode;
@@ -13,6 +14,9 @@ use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::v0::IdentityV0;
 use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
 use dpp::platform_value::{platform_value, BinaryData};
+use dpp::state_transition::proof_result::{
+    StateTransitionProofOutcome, StateTransitionProofResult,
+};
 use dpp::version::PlatformVersion;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use platform_wallet::wallet::identity::network::{
@@ -129,6 +133,31 @@ fn should_write_a_failure_with_its_typed_refusal_and_its_record() {
     assert_eq!(sent["error"], Value::Null);
     assert_eq!(sent["intent"]["held_nonces"][0]["first"], 1);
     assert!(batch_failure_to_json(&network, None).is_none());
+}
+
+#[test]
+fn should_keep_the_signed_intent_when_the_wait_has_no_merged_state() {
+    let pending = record(PendingBatchState::Unresolved);
+    let intent = pending_batch_to_json(&pending);
+    let error = batch_outcome_to_json(WalletBatchOutcome {
+        result: StateTransitionWaitResult {
+            outcome: StateTransitionProofOutcome::affected_state(
+                StateTransitionProofResult::VerifiedTokenBalanceAbsence(Identifier::new(OWNER)),
+            ),
+            metadata: Default::default(),
+            receipt: None,
+        },
+        intent: pending,
+    })
+    .unwrap_err();
+    let (envelope, result) = batch_failure(error);
+    assert_eq!(envelope, Some(json!({"error": null, "intent": intent})));
+    assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorUnknown);
+    assert_eq!(
+        result.payment_delivery,
+        PlatformWalletFFIPaymentDelivery::MaybeSent
+    );
+    assert!(!result.retryable);
 }
 
 #[test]
