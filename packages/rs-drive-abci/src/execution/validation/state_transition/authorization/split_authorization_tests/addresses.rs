@@ -712,7 +712,7 @@ async fn should_refuse_distinct_valid_signatures_for_a_repeated_script_key() {
 
 #[tokio::test]
 async fn should_carry_billable_declarations_for_every_executable_split_kind() {
-    let pv = &TEST_PLATFORM_V11;
+    let pv = &TEST_PLATFORM_V8;
     let mut p = platform();
     let addresses = Addresses::funded(&mut p);
     let signer = &addresses.signer;

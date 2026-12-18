@@ -429,14 +429,14 @@ mod durability_gate {
     }
 
     /// A voucher is sized by what a claim registers: a new identity's keys, paid from the voucher
-    /// alone. At the latest version that is the six keys, 514,611 duffs. A network still at
+    /// alone. At the latest version that is the six keys, 696,739 duffs. A network still at
     /// version 15 asks the same, although the 300,000-duff floor covers its own keys: the invitee
     /// may claim after it upgrades.
     #[test]
     fn should_size_the_voucher_minimum_by_the_keys_a_claim_registers() {
         for version in [15, PlatformVersion::latest().protocol_version] {
             let minimum = invitation_minimum_duffs(Network::Testnet, version).expect("a minimum");
-            assert_eq!(minimum, 514_611, "network at version {version}");
+            assert_eq!(minimum, 696_739, "network at version {version}");
             assert!(minimum < MAX_INVITATION_DUFFS);
         }
         assert!(
@@ -488,7 +488,7 @@ mod durability_gate {
                 .invitation_minimum_duffs_now()
                 .await
                 .expect("a minimum");
-            assert_eq!(minimum, 514_611);
+            assert_eq!(minimum, 696_739);
 
             for amount in [0, 299_999, 300_000, 450_000, minimum - 1] {
                 let error = identity
@@ -553,7 +553,7 @@ mod durability_gate {
             error.dispatched_source(),
             PlatformWalletError::IdentityFundingBelowMinimum {
                 funding_duffs: 450_000,
-                minimum_duffs: 514_611,
+                minimum_duffs: 696_739,
             }
         );
     }
@@ -593,7 +593,7 @@ mod durability_gate {
         let crypto_provider = SeedCryptoProvider::from_seed(*seed, Network::Testnet);
 
         let error = original
-            .create_invitation(600_000, 0, None, 1, 1, &UnreachableSigner, &crypto_provider)
+            .create_invitation(800_000, 0, None, 1, 1, &UnreachableSigner, &crypto_provider)
             .await
             .expect_err("refused");
 

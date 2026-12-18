@@ -48,7 +48,6 @@ use grovedb_commitment_tree::{
 };
 use nonempty::NonEmpty;
 use platform_value::{BinaryData, Identifier};
-use platform_version::version::mocks::v11_test::TEST_PLATFORM_V11;
 use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
 use platform_version::version::PlatformVersion;
 use sha2::{Digest, Sha256};
@@ -754,8 +753,7 @@ fn assert_amounts(built: &Built) {
 #[test]
 fn should_reject_a_whole_note_outside_the_core_range_before_proving() {
     use super::pricing::SpendAmount;
-    use crate::version::mocks::v9_test::TEST_PLATFORM_V9;
-    let pv = &TEST_PLATFORM_V9;
+    let pv = PlatformVersion::latest();
     let (fvk, ask) = keys();
     for gross in [200_000_000, pv.system_limits.max_withdrawal_amount * 2] {
         let (note, anchor) = spend(gross);
@@ -780,8 +778,10 @@ fn should_reject_a_whole_note_outside_the_core_range_before_proving() {
 
 #[test]
 fn should_price_archive_for_each_split_shielded_bundle_before_proving() {
-    let pv = &TEST_PLATFORM_V11;
-    for (open, closed) in build_all(pv, 1).iter().zip(built()) {
+    let pv = &TEST_PLATFORM_V8;
+    let mut without_archive = TEST_PLATFORM_V8;
+    without_archive.dpp.methods.archive_fee = None;
+    for (open, closed) in built().iter().zip(build_all(&without_archive, 1)) {
         assert_amounts(open);
         let archive = assert_archive_lengths(&open.raw, pv);
         assert_eq!(open.fee, closed.fee + archive, "{}", open.label);
@@ -790,7 +790,7 @@ fn should_price_archive_for_each_split_shielded_bundle_before_proving() {
 
 #[test]
 fn should_price_the_largest_split_shielded_bundles() {
-    let pv = &TEST_PLATFORM_V11;
+    let pv = &TEST_PLATFORM_V8;
     let n = max_shielded_actions_per_transition(pv) as usize;
     for built in build_all(pv, n) {
         assert_amounts(&built);

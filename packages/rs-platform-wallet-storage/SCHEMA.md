@@ -271,6 +271,7 @@ erDiagram
         BLOB operation_id "nullable, 16 bytes; wallet-drain operation (V019), immutable once set"
         BLOB shielded_recipient "nullable, 43 bytes; Orchard recipient (V020), immutable once set"
         BLOB identity_recipient "nullable, 32 bytes; unbound top-up recipient (V027), immutable once set"
+        INTEGER minimum_recipient_credits "nullable, confirmed wallet drain payout (V028)"
     }
 ```
 
@@ -752,8 +753,8 @@ never a `DELETE` — they are not routed through `AssetLockChangeSet::removed`),
 so the full lifecycle history stays on disk and remains visible via the
 unfiltered inspection reader (`schema::asset_locks::list_active`).
 
-Three nullable columns beside the frozen lifecycle blob record what a resume
-after a restart must keep. Each has a length CHECK and a BEFORE UPDATE
+Four nullable columns beside the frozen lifecycle blob record what a resume
+after a restart must keep. The three BLOB columns have a length CHECK and a BEFORE UPDATE
 trigger that aborts any change to a non-NULL value, so a stored value never
 changes; a later snapshot that leaves one NULL keeps the stored value.
 
@@ -762,6 +763,7 @@ changes; a later snapshot that leaves one NULL keeps the stored value.
 | `operation_id` | V019 | The wallet-drain operation the lock funds (16-byte UUID); unique per wallet (`asset_locks_wallet_operation_id`). | `asset_locks_operation_id_immutable` |
 | `shielded_recipient` | V020 | The raw Orchard address (43 bytes) a shielded funding was built to pay; a resume pays it and refuses another. | `asset_locks_shielded_recipient_immutable` |
 | `identity_recipient` | V027 | The identity (32-byte id) an unbound identity top-up (`IdentityTopUpNotBound`) was built, or later assigned, to pay; a resume pays it and refuses another. NULL on such a row means unassigned (rebuilt from the chain or recovered from a host's record). Written either with the lifecycle snapshot or on its own by `assign_identity_recipient`, which refuses to overwrite another recipient. | `asset_locks_identity_recipient_immutable` |
+| `minimum_recipient_credits` | V028 | Confirmed minimum payout for a wallet drain. A proofless resume checks it before Core relay. The writer keeps the largest known minimum across snapshots. | None |
 
 The rehydration feed reads through `schema::asset_locks::load_unconsumed`,
 which filters at the SQL level, so a spent one-shot lock is never resurrected
@@ -1033,3 +1035,4 @@ table-rebuild migration, as V004 does.
 | V024 | `V024__contact_request_columns.rs` | Adds one nullable column per `ContactRequest` field for each of a row's two requests (`contacts.outgoing_<field>`, `contacts.incoming_<field>`; 22 columns), including `encrypted_shielded_address` (the DashPay v3 `encryptedShieldedAddress` of a contact request), which no stored request has. A typed step (`sqlite::migrations::v024`) then moves each bincode record in `outgoing_request` / `incoming_request` into the columns and sets the record column NULL. A record that does not decode fails the migration under `Strict`; under `Recovery` it is skipped and stays in its record column, and that side of the row reads as having no request. The two record columns are retired, not dropped. |
 | V025 | `V025__platform_p2pqkh_addresses.rs` | Adds `platform_p2pqkh_addresses`, one row per `P2pqkh` platform address a wallet derived, keyed by `(wallet_id, account_index, key_class, key_type, address_index)` with the 32-byte address hash and the address's proven `balance` / `nonce` / `as_of_height` (all NULL until a proof has spoken for it), and a `used` marker that is only ever set. A table of its own rather than rows of `platform_addresses`, whose address is a 20-byte HASH160 and whose index is one of the account's BIP32 pool. Purely additive; an upgraded database starts with no such address. |
 | V027 | `V027__asset_lock_identity_recipient.rs` | Adds the nullable `asset_locks.identity_recipient BLOB` column (CHECK: NULL or exactly 32 bytes, the identity id) recording the identity an unbound identity top-up (`IdentityTopUpNotBound`) was built, or later assigned, to pay, so a resume after restart pays that identity and refuses another; the lifecycle blob is untouched. Adds the `asset_locks_identity_recipient_immutable` BEFORE UPDATE trigger, which aborts any change to a non-NULL `identity_recipient`. Purely additive; existing rows read back NULL, and an unbound top-up row without a recipient is unassigned until one is assigned. |
+| V028 | `V028__asset_lock_minimum_recipient_credits.rs` | Adds the nullable `asset_locks.minimum_recipient_credits INTEGER` column. Existing rows have no known minimum. |

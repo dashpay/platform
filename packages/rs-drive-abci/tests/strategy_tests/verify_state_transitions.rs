@@ -11,6 +11,7 @@ use dpp::asset_lock::reduced_asset_lock_value::AssetLockValueGettersV0;
 use dpp::document::property_names::PRICE;
 use dpp::state_transition::proof_result::{StateTransitionProofResult};
 use dpp::state_transition::{StateTransition };
+use dpp::state_transition::shield_from_asset_lock_transition::ShieldFromAssetLockTransition;
 use dpp::state_transition::StateTransitionType;
 use dpp::state_transition::StateTransitionWitnessSigned;
 use dpp::state_transition::address_funding_from_asset_lock_transition::accessors::AddressFundingFromAssetLockTransitionAccessorsV0;
@@ -279,6 +280,20 @@ pub(crate) fn verify_state_transitions_were_or_were_not_executed(
         .iter()
         .enumerate()
         .map(|(num, (state_transition, result))| {
+            // Rebuilding a shield action against committed state would reject its
+            // own spent nullifiers. Check those writes directly and query the proof below.
+            if let StateTransition::ShieldFromAssetLock(ShieldFromAssetLockTransition::V1(shield)) =
+                state_transition
+            {
+                assert_eq!(result.code, 0);
+                for action in &shield.actions {
+                    assert!(platform
+                        .drive
+                        .has_nullifier(&action.nullifier, None, &mut vec![], platform_version,)
+                        .expect("read shield nullifier"));
+                }
+                return (state_transition.clone(), None, true);
+            }
             // if let StateTransition::DocumentsBatch(batch) = state_transition {
             //     let _first = batch.document_transitions().first().unwrap();
             //
@@ -1406,8 +1421,8 @@ pub(crate) fn verify_state_transitions_were_or_were_not_executed(
                 | StateTransitionAction::TokenUnshieldWithShieldedFeeAction(_)
                 | StateTransitionAction::TokenPurchaseFromShieldedPoolAction(_)
                 | StateTransitionAction::PrivateDocumentCreateFromShieldedPoolAction(_) => {
-                    // The strategy harness does not generate shielded transitions (no shielded
-                    // `OperationType`), so their proof-verification roundtrip isn't exercised here.
+                    // Scheduled shielded transitions exercise settlement and sum trees.
+                    // Their proof-verification roundtrip is covered in dedicated tests.
                     // IdentityCreateFromShieldedPool's strict prove/verify is covered by the unit
                     // test in rs-drive's verify module; its credit conservation is pinned by the
                     // converter conservation unit test (no AddToSystemCredits / RHS-internal).

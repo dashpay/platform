@@ -304,6 +304,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 operation_id: None,
                 shielded_recipient: None,
                 identity_recipient: None,
+                minimum_recipient_credits: None,
                 out_point,
                 transaction: tx,
                 account_index,
@@ -875,7 +876,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             account_index,
             input_conflict,
             mut dispatch_claim,
-            shield_amount,
+            shield_amount_and_minimum,
         ) = {
             let wm = self.wallet_manager.read().await;
             let info = wm
@@ -951,7 +952,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 dispatch_claim,
                 (lock.funding_type == AssetLockFundingType::AssetLockShieldedAddressTopUp
                     || lock.shielded_recipient.is_some())
-                .then_some(lock.amount),
+                .then_some((lock.amount, lock.minimum_recipient_credits)),
             )
         };
 
@@ -1056,16 +1057,17 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 
         // Generic resume can relay a shield without going through the funding
         // planner. Only proofless rows need to fund a new Core send.
-        if let (AssetLockStatus::Built | AssetLockStatus::Broadcast, None, Some(amount)) =
-            (&status, &local_finality, shield_amount)
+        if let (
+            AssetLockStatus::Built | AssetLockStatus::Broadcast,
+            None,
+            Some((amount, minimum)),
+        ) = (&status, &local_finality, shield_amount_and_minimum)
         {
             let version =
                 verified_network_version(|| self.sdk.network_protocol_version_now()).await?;
-            PlatformWallet::checked_lock_floor_fee(
-                shield_from_asset_lock_num_actions(0),
-                Some(amount),
-                version,
-            )?;
+            let actions = shield_from_asset_lock_num_actions(0);
+            PlatformWallet::check_drain_minimum(actions, amount, minimum, version)?;
+            PlatformWallet::checked_lock_floor_fee(actions, Some(amount), version)?;
         }
 
         // 2. Resume from the current status.

@@ -187,8 +187,6 @@ mod tests {
     use dpp::validation::operations::ProtocolValidationOperation;
     use dpp::version::DefaultForPlatformVersion;
 
-    use platform_version::version::mocks::v9_test::TEST_PLATFORM_V9;
-
     #[test]
     fn should_accumulate_declared_lengths_without_wrapping_or_charging_when_disabled() {
         let mut ctx = make_context();
@@ -198,18 +196,27 @@ mod tests {
         });
         ctx.add_declared_witness_bytes(5).unwrap();
         ctx.add_declared_witness_bytes(7).unwrap();
-        assert_eq!(ctx.archive_fee(PlatformVersion::latest()).unwrap(), 0);
+        assert_eq!(
+            ctx.archive_fee(PlatformVersion::get(15).unwrap()).unwrap(),
+            0
+        );
         let expected = archive_fee(
             ArchiveBytes {
                 tx_bytes: 10,
                 declared_witness_bytes: 12,
             },
-            &TEST_PLATFORM_V9,
+            PlatformVersion::latest(),
         )
         .unwrap();
-        assert_eq!(ctx.archive_fee(&TEST_PLATFORM_V9).unwrap(), expected);
+        assert_eq!(
+            ctx.archive_fee(PlatformVersion::latest()).unwrap(),
+            expected
+        );
         assert!(ctx.add_declared_witness_bytes(u64::MAX).is_err());
-        assert_eq!(ctx.archive_fee(&TEST_PLATFORM_V9).unwrap(), expected);
+        assert_eq!(
+            ctx.archive_fee(PlatformVersion::latest()).unwrap(),
+            expected
+        );
     }
 
     fn make_context() -> StateTransitionExecutionContext {

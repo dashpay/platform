@@ -455,7 +455,6 @@ mod tests {
         test_orchard_address, test_spendable_note, TestProver,
     };
     use crate::shielded::builder::OrchardProver;
-    use crate::version::mocks::v9_test::TEST_PLATFORM_V9;
     use grovedb_commitment_tree::ExtractedNoteCommitment;
 
     fn keys() -> (FullViewingKey, SpendAuthorizingKey) {
@@ -518,7 +517,7 @@ mod tests {
 
     #[test]
     fn should_quote_the_proved_private_document_at_both_fee_schedules() {
-        for pv in [PlatformVersion::latest(), &TEST_PLATFORM_V9] {
+        for pv in [PlatformVersion::get(15).unwrap(), PlatformVersion::latest()] {
             let entries = vec![
                 BinaryData::new(vec![1; 1024]),
                 BinaryData::new(vec![2; 1024]),
