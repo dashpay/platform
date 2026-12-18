@@ -2158,8 +2158,10 @@ pub struct FFIPersister {
     /// The host already holds each of them, and the column is immutable, so a
     /// later write of the same row with the same recipients is a status-only
     /// update even for a host that wires the loader but not the writer.
-    /// Replaced by each complete, successful load, and an entry is forgotten
-    /// once the row writer takes its removal. A wallet registered (again)
+    /// Replaced by each complete, successful load. An entry is forgotten at
+    /// the end of a round that removes its row, unless the host confirms it
+    /// rolled that round back; within the round, a removed row never counts
+    /// as holding its recipients. A wallet registered (again)
     /// under an id runs a complete load first, which replaces the entries.
     loaded_platform_address_recipients: Mutex<BTreeMap<(WalletId, dashcore::OutPoint), Vec<u8>>>,
 }
