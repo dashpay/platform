@@ -248,8 +248,10 @@ elsewhere than the network it was given.
   removal was refused too, the rejection's `message` says so and a wallet
   without a stored mnemonic may remain: `loadWallets` lists it and
   `deleteWallet` removes it.
-- Pass each argument as the type the API declares. A wrong type is rejected
-  as a `bridge` error where the module can see it, but not everywhere.
+- Pass each argument as the type the API declares. React Native does not
+  type-check arguments, so the native modules do: a value of the wrong type, a
+  missing required field and `null` for a required value are rejected as a
+  `bridge` error before any SDK call.
 
 ## Events
 
