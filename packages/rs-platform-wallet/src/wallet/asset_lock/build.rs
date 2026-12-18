@@ -2104,14 +2104,22 @@ fn recorded_recipients(
         (AssetLockFundingType::IdentityTopUpNotBound, Some(AssetLockRecipient::Identity(id))) => {
             Ok((None, Some(id)))
         }
-        (AssetLockFundingType::IdentityTopUpNotBound, _) => {
-            Err(PlatformWalletError::InvalidParameter(
-                "an unbound identity top-up lock must name the identity it pays".into(),
-            ))
-        }
+        (
+            AssetLockFundingType::IdentityTopUpNotBound,
+            None | Some(AssetLockRecipient::Shielded(_) | AssetLockRecipient::PlatformAddresses(_)),
+        ) => Err(PlatformWalletError::InvalidParameter(
+            "an unbound identity top-up lock must name the identity it pays".into(),
+        )),
         (AssetLockFundingType::IdentityTopUp, Some(AssetLockRecipient::Identity(_)))
         | (_, None) => Ok((None, None)),
-        (funding_type, Some(recipient)) => Err(PlatformWalletError::InvalidParameter(format!(
+        (
+            funding_type,
+            Some(
+                recipient @ (AssetLockRecipient::Shielded(_)
+                | AssetLockRecipient::Identity(_)
+                | AssetLockRecipient::PlatformAddresses(_)),
+            ),
+        ) => Err(PlatformWalletError::InvalidParameter(format!(
             "a {funding_type:?} asset lock cannot record recipient {recipient:?}"
         ))),
     }

@@ -1105,7 +1105,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 );
                 let requested_identity = match recipient {
                     Some(AssetLockRecipient::Identity(identity)) => Some(identity),
-                    _ => None,
+                    Some(
+                        AssetLockRecipient::Shielded(_) | AssetLockRecipient::PlatformAddresses(_),
+                    )
+                    | None => None,
                 };
                 // A shielded-funding lock passes as an address top-up only
                 // under the shielded-remainder authority, and never while it

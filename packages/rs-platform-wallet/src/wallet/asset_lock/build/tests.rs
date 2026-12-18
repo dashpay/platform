@@ -6761,3 +6761,34 @@ async fn should_fund_an_asset_lock_without_the_masternode_collateral() {
 use dashcore::Address as DashAddress;
 
 use key_wallet::managed_account::address_pool::AddressPoolType;
+
+/// No funding type records Platform-address recipients yet: the builder
+/// refuses them for every type rather than dropping the payees.
+#[test]
+fn should_refuse_platform_address_recipients_for_every_funding_type() {
+    use crate::changeset::PlatformAddressRecipients;
+    use dpp::address_funds::PlatformAddress;
+    let recipients = PlatformAddressRecipients::new(
+        [(PlatformAddress::P2pkh([0x11; 20]), None)]
+            .into_iter()
+            .collect(),
+    )
+    .unwrap();
+    for funding_type in [
+        AssetLockFundingType::IdentityRegistration,
+        AssetLockFundingType::IdentityTopUp,
+        AssetLockFundingType::IdentityTopUpNotBound,
+        AssetLockFundingType::IdentityInvitation,
+        AssetLockFundingType::AssetLockAddressTopUp,
+        AssetLockFundingType::AssetLockShieldedAddressTopUp,
+    ] {
+        assert!(
+            super::recorded_recipients(
+                funding_type,
+                Some(AssetLockRecipient::PlatformAddresses(recipients.clone())),
+            )
+            .is_err(),
+            "{funding_type:?} must refuse Platform-address recipients"
+        );
+    }
+}
