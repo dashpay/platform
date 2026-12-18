@@ -11,31 +11,37 @@ public typealias DashSdkReject = @Sendable (String, String, NSError) -> Void
 /// directly.
 ///
 /// Each method takes the values of one method of `src/NativeDashSdk.ts`,
-/// converts them to the Swift SDK's types (`DashSdkMarshal`), makes the SDK
-/// call on the main actor, where `PlatformWalletManager` lives, and resolves
-/// with the result converted back, or rejects as `DashSdkErrors` describes.
-/// It decides nothing: no validation the SDK does, no defaults, no retries,
-/// no caching. A value from JavaScript that does not convert is refused with
-/// a `bridge` error before the SDK is called.
+/// converts every one of them to the Swift SDK's types (`DashSdkMarshal`)
+/// before anything else, looks up the manager and wallet, makes the SDK call
+/// on the main actor, where `PlatformWalletManager` lives, and resolves with
+/// the result converted back, or rejects as `DashSdkErrors` describes. It
+/// decides nothing: no validation the SDK does, no defaults, no retries, no
+/// caching. A value from JavaScript that does not convert is refused with a
+/// `bridge` error, so the same bad value always gives the same error.
 @objc(DashSdkImpl)
 public final class DashSdkImpl: NSObject, Sendable {
-    private let token = UUID()
+    /// The managers this module instance opened.
+    private let registry: DashSdkRegistry
 
-    /// `emit` delivers one `NativeEvent` to JavaScript.
+    /// `emit` delivers one `NativeEvent` to this instance's JavaScript.
     @objc public init(emit: @escaping @Sendable (NSDictionary) -> Void) {
+        registry = DashSdkRegistry(emit: emit)
         super.init()
-        let token = self.token
+    }
+
+    /// The module is going away: shut this instance's managers down.
+    @objc public func invalidate() {
+        let registry = self.registry
         Task { @MainActor in
-            DashSdkRegistry.shared.attach(token: token, emit: emit)
+            registry.invalidate()
         }
     }
 
-    /// The module is going away: shut every manager down.
-    @objc public func invalidate() {
-        let token = self.token
-        Task { @MainActor in
-            DashSdkRegistry.shared.invalidate(token: token)
-        }
+    /// Rejects with a `bridge` error: an argument the Objective-C++ module
+    /// found to be of another type than the spec gives it.
+    @objc(rejectInvalidArgument:reject:)
+    public static func rejectInvalidArgument(_ message: String, reject: @escaping DashSdkReject) {
+        DashSdkErrors.reject(DashSdkBridgeError(message), with: reject)
     }
 
     /// Runs `body` on the main actor and settles the promise with its result
@@ -45,9 +51,10 @@ public final class DashSdkImpl: NSObject, Sendable {
         _ reject: @escaping DashSdkReject,
         _ body: @escaping @Sendable @MainActor (DashSdkRegistry) async throws -> Any?
     ) {
+        let registry = self.registry
         Task { @MainActor in
             do {
-                resolve(try await body(DashSdkRegistry.shared))
+                resolve(try await body(registry))
             } catch {
                 DashSdkErrors.reject(error, with: reject)
             }
@@ -65,10 +72,9 @@ public final class DashSdkImpl: NSObject, Sendable {
         reject: @escaping DashSdkReject
     ) {
         run(resolve, reject) { registry in
-            try await registry.open(
-                network: try DashSdkMarshal.network(network),
-                contextProvider: try DashSdkMarshal.contextProvider(contextProvider),
-                storePath: iosStorePath)
+            let chain = try DashSdkMarshal.network(network)
+            let provider = try DashSdkMarshal.contextProvider(contextProvider)
+            return try await registry.open(network: chain, contextProvider: provider, storePath: iosStorePath)
         }
     }
 
@@ -120,19 +126,22 @@ public final class DashSdkImpl: NSObject, Sendable {
     ) {
         let birthHeight = birthHeight?.doubleValue
         run(resolve, reject) { registry in
+            let height = try birthHeight.map { try DashSdkMarshal.uint32($0, field: "birthHeight") }
             let entry = try registry.entry(managerId)
             let wallet = try await entry.manager.createWallet(
-                mnemonic: mnemonic,
-                network: entry.network,
-                name: name,
-                birthHeight: try birthHeight.map { try DashSdkMarshal.uint32($0, field: "birthHeight") })
+                mnemonic: mnemonic, network: entry.network, name: name, birthHeight: height)
             do {
                 try Self.storeWalletMnemonic(mnemonic, for: wallet.walletId)
             } catch {
-                // A wallet that cannot sign is not left behind: it is removed,
-                // and the storage error is what the caller gets, whether or
-                // not the removal succeeded.
-                try? entry.manager.deleteWallet(walletId: wallet.walletId)
+                // A wallet that cannot sign is not left behind. The removal
+                // is the SDK's synchronous `deleteWallet`, which refuses to
+                // run beside another native operation in flight; when it
+                // fails, the caller is told the wallet may remain.
+                do {
+                    try entry.manager.deleteWallet(walletId: wallet.walletId)
+                } catch let removalError {
+                    throw DashSdkWalletRemovalFailed(storageError: error, removalError: removalError)
+                }
                 throw error
             }
             return DashSdkMarshal.hex(wallet.walletId)
@@ -162,8 +171,8 @@ public final class DashSdkImpl: NSObject, Sendable {
         reject: @escaping DashSdkReject
     ) {
         run(resolve, reject) { registry in
-            try registry.entry(managerId).manager.deleteWallet(
-                walletId: try DashSdkMarshal.id(walletId, field: "walletId"))
+            let walletBytes = try DashSdkMarshal.id(walletId, field: "walletId")
+            try registry.entry(managerId).manager.deleteWallet(walletId: walletBytes)
             return nil
         }
     }
@@ -176,8 +185,8 @@ public final class DashSdkImpl: NSObject, Sendable {
         reject: @escaping DashSdkReject
     ) {
         run(resolve, reject) { registry in
-            let entry = try registry.entry(managerId)
             let walletBytes = try DashSdkMarshal.id(walletId, field: "walletId")
+            let entry = try registry.entry(managerId)
             // Every manager the module opens has a model container, so it
             // always has a persistence handler.
             guard let persistence = entry.manager.persistence else {
@@ -199,12 +208,11 @@ public final class DashSdkImpl: NSObject, Sendable {
         let startIndex = startIndex?.doubleValue
         let gapLimit = gapLimit?.doubleValue
         run(resolve, reject) { registry in
-            let entry = try registry.entry(managerId)
-            let wallet = try registry.wallet(entry, try DashSdkMarshal.id(walletId, field: "walletId"))
-            let found = try await wallet.discoverIdentities(
-                startIndex: try startIndex.map { try DashSdkMarshal.uint32($0, field: "startIndex") },
-                gapLimit: try gapLimit.map { try DashSdkMarshal.uint32($0, field: "gapLimit") })
-            return DashSdkMarshal.hexList(found)
+            let walletBytes = try DashSdkMarshal.id(walletId, field: "walletId")
+            let start = try startIndex.map { try DashSdkMarshal.uint32($0, field: "startIndex") }
+            let gap = try gapLimit.map { try DashSdkMarshal.uint32($0, field: "gapLimit") }
+            let wallet = try registry.wallet(try registry.entry(managerId), walletBytes)
+            return DashSdkMarshal.hexList(try await wallet.discoverIdentities(startIndex: start, gapLimit: gap))
         }
     }
 
@@ -219,8 +227,8 @@ public final class DashSdkImpl: NSObject, Sendable {
         reject: @escaping DashSdkReject
     ) {
         run(resolve, reject) { registry in
-            let entry = try registry.entry(managerId)
-            let wallet = try registry.wallet(entry, try DashSdkMarshal.id(walletId, field: "walletId"))
+            let walletBytes = try DashSdkMarshal.id(walletId, field: "walletId")
+            let wallet = try registry.wallet(try registry.entry(managerId), walletBytes)
             let identityId = try await wallet.resolveDpnsName(name)
             return DashSdkMarshal.orNull(identityId.map(DashSdkMarshal.hex))
         }
@@ -236,10 +244,10 @@ public final class DashSdkImpl: NSObject, Sendable {
         reject: @escaping DashSdkReject
     ) {
         run(resolve, reject) { registry in
-            let entry = try registry.entry(managerId)
-            let wallet = try registry.wallet(entry, try DashSdkMarshal.id(walletId, field: "walletId"))
-            let results = try await wallet.searchDpnsNames(
-                prefix: prefix, limit: try DashSdkMarshal.uint32(limit, field: "limit"))
+            let walletBytes = try DashSdkMarshal.id(walletId, field: "walletId")
+            let count = try DashSdkMarshal.uint32(limit, field: "limit")
+            let wallet = try registry.wallet(try registry.entry(managerId), walletBytes)
+            let results = try await wallet.searchDpnsNames(prefix: prefix, limit: count)
             return results.map { result -> [String: Any] in
                 ["fullName": result.fullName, "identityId": DashSdkMarshal.hex(result.identityId)]
             }
@@ -257,10 +265,10 @@ public final class DashSdkImpl: NSObject, Sendable {
         reject: @escaping DashSdkReject
     ) {
         run(resolve, reject) { registry in
-            let entry = try registry.entry(managerId)
-            let wallet = try registry.wallet(entry, try DashSdkMarshal.id(walletId, field: "walletId"))
-            let profile = try wallet.getDashPayProfile(
-                identityId: try DashSdkMarshal.id(identityId, field: "identityId"))
+            let walletBytes = try DashSdkMarshal.id(walletId, field: "walletId")
+            let identityBytes = try DashSdkMarshal.id(identityId, field: "identityId")
+            let wallet = try registry.wallet(try registry.entry(managerId), walletBytes)
+            let profile = try wallet.getDashPayProfile(identityId: identityBytes)
             return DashSdkMarshal.orNull(profile.map(DashSdkMarshal.profile))
         }
     }
@@ -275,11 +283,11 @@ public final class DashSdkImpl: NSObject, Sendable {
         reject: @escaping DashSdkReject
     ) {
         run(resolve, reject) { registry in
-            let entry = try registry.entry(managerId)
-            let wallet = try registry.wallet(entry, try DashSdkMarshal.id(walletId, field: "walletId"))
-            let profile = try wallet.getContactProfile(
-                ownerIdentityId: try DashSdkMarshal.id(ownerIdentityId, field: "ownerIdentityId"),
-                contactIdentityId: try DashSdkMarshal.id(contactIdentityId, field: "contactIdentityId"))
+            let walletBytes = try DashSdkMarshal.id(walletId, field: "walletId")
+            let owner = try DashSdkMarshal.id(ownerIdentityId, field: "ownerIdentityId")
+            let contact = try DashSdkMarshal.id(contactIdentityId, field: "contactIdentityId")
+            let wallet = try registry.wallet(try registry.entry(managerId), walletBytes)
+            let profile = try wallet.getContactProfile(ownerIdentityId: owner, contactIdentityId: contact)
             return DashSdkMarshal.orNull(profile.map(DashSdkMarshal.profile))
         }
     }
@@ -288,8 +296,9 @@ public final class DashSdkImpl: NSObject, Sendable {
     /// proved profile read (dashpay/platform#7149), this forwards to
     /// `PlatformWalletManager.fetchDashPayProfile(identityId:)`:
     ///
+    ///     let identityBytes = try DashSdkMarshal.id(identityId, field: "identityId")
     ///     let profile = try await registry.entry(managerId).manager.fetchDashPayProfile(
-    ///         identityId: try DashSdkMarshal.id(identityId, field: "identityId"))
+    ///         identityId: identityBytes)
     ///     return DashSdkMarshal.orNull(profile.map(DashSdkMarshal.profile))
     @objc(fetchProfile:identityId:resolve:reject:)
     public func fetchProfile(
@@ -314,10 +323,10 @@ public final class DashSdkImpl: NSObject, Sendable {
         reject: @escaping DashSdkReject
     ) {
         run(resolve, reject) { _ in
-            let text = DashPayProfile.paymentAddressString(
-                kind: try DashSdkMarshal.paymentAddressKind(kind),
-                bytes: try DashSdkMarshal.bytes(bytes, field: "bytes"),
-                network: try DashSdkMarshal.network(network))
+            let addressKind = try DashSdkMarshal.paymentAddressKind(kind)
+            let data = try DashSdkMarshal.bytes(bytes, field: "bytes")
+            let chain = try DashSdkMarshal.network(network)
+            let text = DashPayProfile.paymentAddressString(kind: addressKind, bytes: data, network: chain)
             return DashSdkMarshal.orNull(text)
         }
     }
@@ -335,10 +344,10 @@ public final class DashSdkImpl: NSObject, Sendable {
         // Elements that are not numbers become `nil` and are refused below.
         let accounts = accounts.map { ($0 as? NSNumber)?.doubleValue }
         run(resolve, reject) { registry in
+            let walletBytes = try DashSdkMarshal.id(walletId, field: "walletId")
+            let accountNumbers = try DashSdkMarshal.uint32s(accounts, field: "accounts")
             try registry.entry(managerId).manager.bindShielded(
-                walletId: try DashSdkMarshal.id(walletId, field: "walletId"),
-                resolver: MnemonicResolver(),
-                accounts: try DashSdkMarshal.uint32s(accounts, field: "accounts"))
+                walletId: walletBytes, resolver: MnemonicResolver(), accounts: accountNumbers)
             return nil
         }
     }
@@ -377,8 +386,8 @@ public final class DashSdkImpl: NSObject, Sendable {
         reject: @escaping DashSdkReject
     ) {
         run(resolve, reject) { registry in
-            try registry.entry(managerId).manager.setShieldedSyncInterval(
-                seconds: try DashSdkMarshal.uint64(seconds, field: "seconds"))
+            let interval = try DashSdkMarshal.uint64(seconds, field: "seconds")
+            try registry.entry(managerId).manager.setShieldedSyncInterval(seconds: interval)
             return nil
         }
     }
@@ -403,15 +412,15 @@ public final class DashSdkImpl: NSObject, Sendable {
         reject: @escaping DashSdkReject
     ) {
         run(resolve, reject) { registry in
-            let entry = try registry.entry(managerId)
-            let update = entry.manager.shieldedBalances[try DashSdkMarshal.id(walletId, field: "walletId")]
+            let walletBytes = try DashSdkMarshal.id(walletId, field: "walletId")
+            let update = try registry.entry(managerId).manager.shieldedBalances[walletBytes]
             return DashSdkMarshal.orNull(update.map(DashSdkMarshal.balanceUpdate))
         }
     }
 
     /// The wallet's `PersistentShieldedActivity` rows, read from the
-    /// manager's SwiftData container, unordered and unfiltered beyond the
-    /// wallet.
+    /// manager's SwiftData container, in the order the store gives them and
+    /// unfiltered beyond the wallet.
     @objc(shieldedActivity:walletId:resolve:reject:)
     public func shieldedActivity(
         _ managerId: String,
@@ -420,9 +429,8 @@ public final class DashSdkImpl: NSObject, Sendable {
         reject: @escaping DashSdkReject
     ) {
         run(resolve, reject) { registry in
-            let entry = try registry.entry(managerId)
             let walletBytes = try DashSdkMarshal.id(walletId, field: "walletId")
-            let context = ModelContext(entry.modelContainer)
+            let context = ModelContext(try registry.entry(managerId).modelContainer)
             let rows = try context.fetch(FetchDescriptor<PersistentShieldedActivity>(
                 predicate: #Predicate { $0.walletId == walletBytes }))
             return rows.map(DashSdkMarshal.activityEntry)
@@ -438,9 +446,10 @@ public final class DashSdkImpl: NSObject, Sendable {
         reject: @escaping DashSdkReject
     ) {
         run(resolve, reject) { registry in
+            let walletBytes = try DashSdkMarshal.id(walletId, field: "walletId")
+            let accountNumber = try DashSdkMarshal.uint32(account, field: "account")
             let address = try registry.entry(managerId).manager.shieldedDefaultAddress(
-                walletId: try DashSdkMarshal.id(walletId, field: "walletId"),
-                account: try DashSdkMarshal.uint32(account, field: "account"))
+                walletId: walletBytes, account: accountNumber)
             return DashSdkMarshal.orNull(address.map(DashSdkMarshal.hex))
         }
     }
@@ -454,10 +463,10 @@ public final class DashSdkImpl: NSObject, Sendable {
         reject: @escaping DashSdkReject
     ) {
         run(resolve, reject) { registry in
+            let walletBytes = try DashSdkMarshal.id(walletId, field: "walletId")
+            let identityBytes = try DashSdkMarshal.id(identityId, field: "identityId")
             let address = try await registry.entry(managerId).manager.prepareShieldedIdentityAddress(
-                walletId: try DashSdkMarshal.id(walletId, field: "walletId"),
-                identityId: try DashSdkMarshal.id(identityId, field: "identityId"),
-                resolver: MnemonicResolver())
+                walletId: walletBytes, identityId: identityBytes, resolver: MnemonicResolver())
             return DashSdkMarshal.hex(address)
         }
     }
@@ -471,9 +480,10 @@ public final class DashSdkImpl: NSObject, Sendable {
         reject: @escaping DashSdkReject
     ) {
         run(resolve, reject) { registry in
+            let walletBytes = try DashSdkMarshal.id(walletId, field: "walletId")
+            let identityBytes = try DashSdkMarshal.id(identityId, field: "identityId")
             let balance = try await registry.entry(managerId).manager.shieldedIdentityBalance(
-                walletId: try DashSdkMarshal.id(walletId, field: "walletId"),
-                identityId: try DashSdkMarshal.id(identityId, field: "identityId"))
+                walletId: walletBytes, identityId: identityBytes)
             return DashSdkMarshal.identityBalance(balance)
         }
     }
@@ -501,10 +511,10 @@ public final class DashSdkImpl: NSObject, Sendable {
         reject: @escaping DashSdkReject
     ) {
         run(resolve, reject) { registry in
+            let walletBytes = try DashSdkMarshal.id(walletId, field: "walletId")
+            let contact = try DashSdkMarshal.optionalId(contactIdentityId, field: "contactIdentityId")
             let review = try await registry.entry(managerId).manager.reviewShieldedTip(
-                walletId: try DashSdkMarshal.id(walletId, field: "walletId"),
-                username: username,
-                contactIdentityId: try DashSdkMarshal.optionalId(contactIdentityId, field: "contactIdentityId"))
+                walletId: walletBytes, username: username, contactIdentityId: contact)
             return DashSdkMarshal.tipReview(review)
         }
     }
@@ -527,6 +537,7 @@ public final class DashSdkImpl: NSObject, Sendable {
     ) {
         let sourceAccount = sourceAccount?.doubleValue
         run(resolve, reject) { registry in
+            let walletBytes = try DashSdkMarshal.id(walletId, field: "walletId")
             let source = try DashSdkMarshal.tipSource(
                 kind: sourceKind, identityId: sourceIdentityId, account: sourceAccount)
             let expectedRecipient = ShieldedTipRecipient(
@@ -534,13 +545,15 @@ public final class DashSdkImpl: NSObject, Sendable {
                     expectedRecipientIdentityId, field: "expectedRecipient.identityId"),
                 address: try DashSdkMarshal.shieldedAddress(
                     expectedRecipientAddress, field: "expectedRecipient.address"))
+            let contact = try DashSdkMarshal.optionalId(contactIdentityId, field: "contactIdentityId")
+            let credits = try DashSdkMarshal.uint64(amount, field: "amount")
             try await registry.entry(managerId).manager.sendShieldedTip(
-                walletId: try DashSdkMarshal.id(walletId, field: "walletId"),
+                walletId: walletBytes,
                 source: source,
                 username: username,
                 expectedRecipient: expectedRecipient,
-                contactIdentityId: try DashSdkMarshal.optionalId(contactIdentityId, field: "contactIdentityId"),
-                amount: try DashSdkMarshal.uint64(amount, field: "amount"),
+                contactIdentityId: contact,
+                amount: credits,
                 memo: memo,
                 resolver: MnemonicResolver())
             return nil
@@ -559,12 +572,16 @@ public final class DashSdkImpl: NSObject, Sendable {
         reject: @escaping DashSdkReject
     ) {
         run(resolve, reject) { registry in
+            let walletBytes = try DashSdkMarshal.id(walletId, field: "walletId")
+            let accountNumber = try DashSdkMarshal.uint32(account, field: "account")
+            let recipientBytes = try DashSdkMarshal.shieldedAddress(recipient, field: "recipient")
+            let credits = try DashSdkMarshal.uint64(amount, field: "amount")
             try await registry.entry(managerId).manager.shieldedTransfer(
-                walletId: try DashSdkMarshal.id(walletId, field: "walletId"),
+                walletId: walletBytes,
                 resolver: MnemonicResolver(),
-                account: try DashSdkMarshal.uint32(account, field: "account"),
-                recipientRaw43: try DashSdkMarshal.shieldedAddress(recipient, field: "recipient"),
-                amount: try DashSdkMarshal.uint64(amount, field: "amount"),
+                account: accountNumber,
+                recipientRaw43: recipientBytes,
+                amount: credits,
                 memo: memo)
             return nil
         }
@@ -581,12 +598,16 @@ public final class DashSdkImpl: NSObject, Sendable {
         reject: @escaping DashSdkReject
     ) {
         run(resolve, reject) { registry in
+            let walletBytes = try DashSdkMarshal.id(walletId, field: "walletId")
+            let shielded = try DashSdkMarshal.uint32(shieldedAccount, field: "shieldedAccount")
+            let payment = try DashSdkMarshal.uint32(paymentAccount, field: "paymentAccount")
+            let credits = try DashSdkMarshal.uint64(amount, field: "amount")
             let entry = try registry.entry(managerId)
             try await entry.manager.shieldedShield(
-                walletId: try DashSdkMarshal.id(walletId, field: "walletId"),
-                shieldedAccount: try DashSdkMarshal.uint32(shieldedAccount, field: "shieldedAccount"),
-                paymentAccount: try DashSdkMarshal.uint32(paymentAccount, field: "paymentAccount"),
-                amount: try DashSdkMarshal.uint64(amount, field: "amount"),
+                walletId: walletBytes,
+                shieldedAccount: shielded,
+                paymentAccount: payment,
+                amount: credits,
                 addressSigner: KeychainSigner(modelContainer: entry.modelContainer, network: entry.network))
             return nil
         }
@@ -603,12 +624,16 @@ public final class DashSdkImpl: NSObject, Sendable {
         reject: @escaping DashSdkReject
     ) {
         run(resolve, reject) { registry in
+            let walletBytes = try DashSdkMarshal.id(walletId, field: "walletId")
+            let shielded = try DashSdkMarshal.uint32(shieldedAccount, field: "shieldedAccount")
+            let identityBytes = try DashSdkMarshal.id(identityId, field: "identityId")
+            let credits = try DashSdkMarshal.uint64(amount, field: "amount")
             let entry = try registry.entry(managerId)
             let balance = try await entry.manager.shieldedShieldFromIdentity(
-                walletId: try DashSdkMarshal.id(walletId, field: "walletId"),
-                shieldedAccount: try DashSdkMarshal.uint32(shieldedAccount, field: "shieldedAccount"),
-                identityId: try DashSdkMarshal.id(identityId, field: "identityId"),
-                amount: try DashSdkMarshal.uint64(amount, field: "amount"),
+                walletId: walletBytes,
+                shieldedAccount: shielded,
+                identityId: identityBytes,
+                amount: credits,
                 identitySigner: KeychainSigner(modelContainer: entry.modelContainer, network: entry.network))
             return DashSdkMarshal.decimal(balance)
         }
@@ -650,8 +675,8 @@ public final class DashSdkImpl: NSObject, Sendable {
         reject: @escaping DashSdkReject
     ) {
         run(resolve, reject) { registry in
-            try registry.entry(managerId).manager.setDashPaySyncInterval(
-                seconds: try DashSdkMarshal.uint64(seconds, field: "seconds"))
+            let interval = try DashSdkMarshal.uint64(seconds, field: "seconds")
+            try registry.entry(managerId).manager.setDashPaySyncInterval(seconds: interval)
             return nil
         }
     }
@@ -682,13 +707,17 @@ public final class DashSdkImpl: NSObject, Sendable {
         reject: @escaping DashSdkReject
     ) {
         run(resolve, reject) { registry in
+            let walletBytes = try DashSdkMarshal.id(walletId, field: "walletId")
+            let sender = try DashSdkMarshal.id(senderId, field: "senderId")
+            let recipient = try DashSdkMarshal.id(recipientId, field: "recipientId")
+            let proof = try DashSdkMarshal.optionalBytes(autoAcceptProof, field: "autoAcceptProof")
             let entry = try registry.entry(managerId)
-            let wallet = try registry.wallet(entry, try DashSdkMarshal.id(walletId, field: "walletId"))
+            let wallet = try registry.wallet(entry, walletBytes)
             _ = try await wallet.sendContactRequest(
-                senderIdentityId: try DashSdkMarshal.id(senderId, field: "senderId"),
-                recipientIdentityId: try DashSdkMarshal.id(recipientId, field: "recipientId"),
+                senderIdentityId: sender,
+                recipientIdentityId: recipient,
                 accountLabel: accountLabel,
-                autoAcceptProof: try DashSdkMarshal.optionalBytes(autoAcceptProof, field: "autoAcceptProof"),
+                autoAcceptProof: proof,
                 signer: KeychainSigner(modelContainer: entry.modelContainer, network: entry.network))
             return nil
         }
@@ -707,15 +736,20 @@ public final class DashSdkImpl: NSObject, Sendable {
         reject: @escaping DashSdkReject
     ) {
         run(resolve, reject) { registry in
+            let walletBytes = try DashSdkMarshal.id(walletId, field: "walletId")
+            let accountNumber = try DashSdkMarshal.uint32(account, field: "account")
+            let sender = try DashSdkMarshal.id(senderId, field: "senderId")
+            let recipient = try DashSdkMarshal.id(recipientId, field: "recipientId")
+            let proof = try DashSdkMarshal.optionalBytes(autoAcceptProof, field: "autoAcceptProof")
             let entry = try registry.entry(managerId)
             _ = try await entry.manager.sendPrivateContactRequest(
-                walletId: try DashSdkMarshal.id(walletId, field: "walletId"),
+                walletId: walletBytes,
                 resolver: MnemonicResolver(),
-                account: try DashSdkMarshal.uint32(account, field: "account"),
-                senderIdentityId: try DashSdkMarshal.id(senderId, field: "senderId"),
-                recipientIdentityId: try DashSdkMarshal.id(recipientId, field: "recipientId"),
+                account: accountNumber,
+                senderIdentityId: sender,
+                recipientIdentityId: recipient,
                 accountLabel: accountLabel,
-                autoAcceptProof: try DashSdkMarshal.optionalBytes(autoAcceptProof, field: "autoAcceptProof"),
+                autoAcceptProof: proof,
                 signer: KeychainSigner(modelContainer: entry.modelContainer, network: entry.network))
             return nil
         }
@@ -729,8 +763,8 @@ public final class DashSdkImpl: NSObject, Sendable {
         reject: @escaping DashSdkReject
     ) {
         run(resolve, reject) { registry in
-            let entry = try registry.entry(managerId)
-            let wallet = try registry.wallet(entry, try DashSdkMarshal.id(walletId, field: "walletId"))
+            let walletBytes = try DashSdkMarshal.id(walletId, field: "walletId")
+            let wallet = try registry.wallet(try registry.entry(managerId), walletBytes)
             _ = try await wallet.syncContactRequests()
             return nil
         }
@@ -746,12 +780,12 @@ public final class DashSdkImpl: NSObject, Sendable {
     ) {
         let maxPages = maxPages?.doubleValue
         run(resolve, reject) { registry in
-            let entry = try registry.entry(managerId)
-            let wallet = try registry.wallet(entry, try DashSdkMarshal.id(walletId, field: "walletId"))
+            let walletBytes = try DashSdkMarshal.id(walletId, field: "walletId")
+            let pages = try maxPages.map { try DashSdkMarshal.uint32($0, field: "maxPages") }
+            let wallet = try registry.wallet(try registry.entry(managerId), walletBytes)
             let result: PrivateContactSyncResult
-            if let maxPages {
-                result = try await wallet.syncPrivateContactRequests(
-                    maxPages: try DashSdkMarshal.uint32(maxPages, field: "maxPages"))
+            if let pages {
+                result = try await wallet.syncPrivateContactRequests(maxPages: pages)
             } else {
                 result = try await wallet.syncPrivateContactRequests()
             }
@@ -768,10 +802,10 @@ public final class DashSdkImpl: NSObject, Sendable {
         reject: @escaping DashSdkReject
     ) {
         run(resolve, reject) { registry in
-            let entry = try registry.entry(managerId)
-            let wallet = try registry.wallet(entry, try DashSdkMarshal.id(walletId, field: "walletId"))
-            let identity = try wallet.managedIdentity(
-                identityId: try DashSdkMarshal.id(identityId, field: "identityId"))
+            let walletBytes = try DashSdkMarshal.id(walletId, field: "walletId")
+            let identityBytes = try DashSdkMarshal.id(identityId, field: "identityId")
+            let wallet = try registry.wallet(try registry.entry(managerId), walletBytes)
+            let identity = try wallet.managedIdentity(identityId: identityBytes)
             return [
                 "incoming": DashSdkMarshal.hexList(try identity.getIncomingContactRequestIds()),
                 "outgoing": DashSdkMarshal.hexList(try identity.getSentContactRequestIds()),
@@ -791,13 +825,14 @@ public final class DashSdkImpl: NSObject, Sendable {
         reject: @escaping DashSdkReject
     ) {
         run(resolve, reject) { registry in
-            let entry = try registry.entry(managerId)
             let walletBytes = try DashSdkMarshal.id(walletId, field: "walletId")
+            let ours = try DashSdkMarshal.id(ourIdentityId, field: "ourIdentityId")
+            let sender = try DashSdkMarshal.id(senderIdentityId, field: "senderIdentityId")
+            let accountNumber = try DashSdkMarshal.uint32(account, field: "account")
+            let entry = try registry.entry(managerId)
             let wallet = try registry.wallet(entry, walletBytes)
-            let identity = try wallet.managedIdentity(
-                identityId: try DashSdkMarshal.id(ourIdentityId, field: "ourIdentityId"))
-            guard let request = try identity.getIncomingContactRequest(
-                senderId: try DashSdkMarshal.id(senderIdentityId, field: "senderIdentityId"))
+            guard let request = try wallet.managedIdentity(identityId: ours)
+                .getIncomingContactRequest(senderId: sender)
             else {
                 throw DashSdkBridgeError(
                     "the wallet holds no incoming contact request from \(senderIdentityId) to \(ourIdentityId)")
@@ -805,7 +840,7 @@ public final class DashSdkImpl: NSObject, Sendable {
             _ = try await entry.manager.acceptContactRequestReplyingInKind(
                 walletId: walletBytes,
                 resolver: MnemonicResolver(),
-                account: try DashSdkMarshal.uint32(account, field: "account"),
+                account: accountNumber,
                 request: request,
                 signer: KeychainSigner(modelContainer: entry.modelContainer, network: entry.network))
             return nil
@@ -822,12 +857,11 @@ public final class DashSdkImpl: NSObject, Sendable {
         reject: @escaping DashSdkReject
     ) {
         run(resolve, reject) { registry in
-            let entry = try registry.entry(managerId)
-            let wallet = try registry.wallet(entry, try DashSdkMarshal.id(walletId, field: "walletId"))
-            let identity = try wallet.managedIdentity(
-                identityId: try DashSdkMarshal.id(ourIdentityId, field: "ourIdentityId"))
-            let info = try identity.privateContact(
-                contactId: try DashSdkMarshal.id(contactIdentityId, field: "contactIdentityId"))
+            let walletBytes = try DashSdkMarshal.id(walletId, field: "walletId")
+            let ours = try DashSdkMarshal.id(ourIdentityId, field: "ourIdentityId")
+            let contact = try DashSdkMarshal.id(contactIdentityId, field: "contactIdentityId")
+            let wallet = try registry.wallet(try registry.entry(managerId), walletBytes)
+            let info = try wallet.managedIdentity(identityId: ours).privateContact(contactId: contact)
             return DashSdkMarshal.orNull(info.map(DashSdkMarshal.privateContact))
         }
     }
@@ -842,11 +876,11 @@ public final class DashSdkImpl: NSObject, Sendable {
         reject: @escaping DashSdkReject
     ) {
         run(resolve, reject) { registry in
-            let entry = try registry.entry(managerId)
-            let wallet = try registry.wallet(entry, try DashSdkMarshal.id(walletId, field: "walletId"))
-            return try await wallet.reserveDashPayPaymentAddress(
-                fromIdentityId: try DashSdkMarshal.id(fromIdentityId, field: "fromIdentityId"),
-                toContactIdentityId: try DashSdkMarshal.id(toContactIdentityId, field: "toContactIdentityId"))
+            let walletBytes = try DashSdkMarshal.id(walletId, field: "walletId")
+            let from = try DashSdkMarshal.id(fromIdentityId, field: "fromIdentityId")
+            let to = try DashSdkMarshal.id(toContactIdentityId, field: "toContactIdentityId")
+            let wallet = try registry.wallet(try registry.entry(managerId), walletBytes)
+            return try await wallet.reserveDashPayPaymentAddress(fromIdentityId: from, toContactIdentityId: to)
         }
     }
 }

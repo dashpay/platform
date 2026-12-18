@@ -23,51 +23,137 @@ final class DashSdkManagerEntry {
     }
 }
 
-/// The managers of the process, by the `ManagerId` the module issued.
+/// What the managers of every module instance in the process share: the
+/// networks that have a manager, the shutdowns in progress, and the SwiftData
+/// containers.
 ///
-/// `PlatformWalletManager` is `@MainActor` and there is one per network per
-/// process, so the registry lives on the main actor and outlives a module
-/// instance: a JavaScript reload invalidates the module, which starts every
-/// manager's shutdown, and the next instance's `openManager` for that network
-/// waits for that shutdown to finish before it opens the network again.
+/// There is one manager per network per process, whichever React Native
+/// instance opened it: a second one would share the first one's SwiftData
+/// store and shielded store.
 @MainActor
-final class DashSdkRegistry {
-    static let shared = DashSdkRegistry()
+final class DashSdkProcess {
+    static let shared = DashSdkProcess()
 
-    private var entries: [String: DashSdkManagerEntry] = [:]
+    /// The manager id of each network that has an open manager.
+    private var openNetworks: [Network: String] = [:]
 
     /// Shutdowns in progress, by manager id.
     private var closing: [String: (network: Network, task: Task<Void, Never>)] = [:]
 
-    /// SwiftData containers by store location (`""` for the SDK's default
-    /// location). `DashModelContainer` asks callers that share a store to
-    /// share one container, so managers of different networks on the same
-    /// store use the same one, as SwiftExampleApp's managers do.
+    /// SwiftData containers by store (see `storeKey`). `DashModelContainer`
+    /// asks callers that share a store to share one container, so managers
+    /// of different networks on one store use the same one, as
+    /// SwiftExampleApp's managers do.
     private var containers: [String: Task<ModelContainer, Error>] = [:]
-
-    /// Where events go: the `emitOnEvent` of the live module instance.
-    private var emitter: (token: UUID, emit: @Sendable (NSDictionary) -> Void)?
-
-    /// Counts invalidations. An open that started before one does not
-    /// register its manager: nothing in JavaScript holds its id any more.
-    private var generation: UInt64 = 0
 
     private init() {}
 
-    // MARK: - Module instances
-
-    func attach(token: UUID, emit: @escaping @Sendable (NSDictionary) -> Void) {
-        emitter = (token, emit)
+    /// Waits for every shutdown of `network` in progress, then refuses when
+    /// `network` has an open manager.
+    func refuseIfOpen(_ network: Network) async throws {
+        while let pending = closing.values.first(where: { $0.network == network }) {
+            await pending.task.value
+        }
+        if let existing = openNetworks[network] {
+            throw DashSdkBridgeError(
+                "manager \(existing) is already open for this network; close it before opening it again")
+        }
     }
 
-    /// The module instance `token` is going away (`invalidate`): stop
-    /// delivering events to it and shut every manager down. The shutdowns are
-    /// not awaited; a later `openManager` of the same network waits for them.
-    func invalidate(token: UUID) {
-        if emitter?.token == token {
-            emitter = nil
+    func claim(_ network: Network, for id: String) {
+        openNetworks[network] = id
+    }
+
+    /// Frees the entry's network and starts its manager's shutdown. A later
+    /// open of the network waits for the shutdown to finish.
+    func beginShutdown(of entry: DashSdkManagerEntry) -> Task<Void, Never> {
+        let id = entry.id
+        if openNetworks[entry.network] == id {
+            openNetworks[entry.network] = nil
         }
-        generation &+= 1
+        let manager = entry.manager
+        let sdk = entry.sdk
+        let task = Task { @MainActor [weak self] in
+            _ = await manager.shutdown()
+            // The SDK outlives its manager's native teardown.
+            withExtendedLifetime(sdk) {}
+            self?.closing[id] = nil
+        }
+        // Set before the task can run: it runs on this actor after this
+        // synchronous section.
+        closing[id] = (entry.network, task)
+        return task
+    }
+
+    /// The container of `storePath` (`DashModelContainer.createAsync(url:)`),
+    /// or of the SDK's default location (`DashModelContainer.create()`),
+    /// opened off the main actor, once per store.
+    func modelContainer(storePath: String?) async throws -> ModelContainer {
+        let key = storePath.map(Self.storeKey) ?? ""
+        if let pending = containers[key] {
+            return try await pending.value
+        }
+        let task = Task.detached(priority: .userInitiated) { () async throws -> ModelContainer in
+            if let storePath {
+                return try await DashModelContainer.createAsync(url: URL(fileURLWithPath: storePath))
+            }
+            return try DashModelContainer.create()
+        }
+        containers[key] = task
+        do {
+            return try await task.value
+        } catch {
+            // A failed open is not kept, so a later call opens it again.
+            if containers[key] == task {
+                containers[key] = nil
+            }
+            throw error
+        }
+    }
+
+    /// One key per store file, however its path is spelled: the
+    /// standardized path with symbolic links resolved. A store that does not
+    /// exist yet is keyed by its resolved folder and its name.
+    nonisolated static func storeKey(_ storePath: String) -> String {
+        let url = URL(fileURLWithPath: storePath).standardizedFileURL
+        if FileManager.default.fileExists(atPath: url.path) {
+            return url.resolvingSymlinksInPath().path
+        }
+        return url.deletingLastPathComponent().resolvingSymlinksInPath()
+            .appendingPathComponent(url.lastPathComponent).path
+    }
+}
+
+/// The managers one module instance opened, by the `ManagerId` it issued, and
+/// where that instance's events go.
+///
+/// `PlatformWalletManager` is `@MainActor`, so the registry is too. When
+/// React Native invalidates the module (a JavaScript reload, for example) it
+/// starts the shutdown of this instance's managers only; the next instance's
+/// `openManager` of a network waits for that shutdown to finish.
+@MainActor
+final class DashSdkRegistry {
+    private var entries: [String: DashSdkManagerEntry] = [:]
+
+    /// This instance's shutdowns in progress, so a second `closeManager` of
+    /// the same id waits for the same shutdown.
+    private var closing: [String: Task<Void, Never>] = [:]
+
+    /// Set by `invalidate`. An open still in progress then does not register
+    /// its manager: nothing in JavaScript holds its id any more.
+    private var invalidated = false
+
+    /// Delivers one `NativeEvent` to this instance's JavaScript.
+    private let emit: @Sendable (NSDictionary) -> Void
+
+    nonisolated init(emit: @escaping @Sendable (NSDictionary) -> Void) {
+        self.emit = emit
+    }
+
+    /// Starts the shutdown of every manager of this instance. The shutdowns
+    /// are not awaited.
+    func invalidate() {
+        invalidated = true
         for id in Array(entries.keys) {
             _ = beginClose(id)
         }
@@ -78,27 +164,26 @@ final class DashSdkRegistry {
     /// Creates the SDK and its manager for `network` and returns the new
     /// manager's id.
     ///
-    /// One manager per network per process: a second one would share the
-    /// first one's SwiftData store and shielded store, and the Swift SDK
-    /// refuses a second manager only on the same SDK object (and not at all
-    /// for a `trusted` one). So an open of a network that already has an
-    /// open manager is refused here, before anything is created.
+    /// An open of a network that already has an open manager, in this or
+    /// another module instance, is refused before anything is created: the
+    /// Swift SDK refuses a second manager only on the same SDK object (and
+    /// not at all for a `trusted` one), and a second manager would share the
+    /// first one's stores.
     func open(
         network: Network,
         contextProvider: SDK.ContextProviderKind?,
         storePath: String?
     ) async throws -> String {
-        let startedIn = generation
-        try await refuseIfOpen(network)
-        let container = try await modelContainer(storePath: storePath)
+        let process = DashSdkProcess.shared
+        try refuseIfInvalidated()
+        try await process.refuseIfOpen(network)
+        let container = try await process.modelContainer(storePath: storePath)
         // Checked again: the container open suspended, and another open or
         // close of this network, or an invalidation, may have run meanwhile.
-        try await refuseIfOpen(network)
-        guard generation == startedIn else {
-            throw DashSdkBridgeError("the module was invalidated while the manager was being opened")
-        }
+        try await process.refuseIfOpen(network)
+        try refuseIfInvalidated()
 
-        // Nothing below suspends until the entry is registered, so no other
+        // Nothing below suspends until the network is claimed, so no other
         // open of this network can interleave.
         let sdk: SDK
         if let contextProvider {
@@ -114,13 +199,15 @@ final class DashSdkRegistry {
             id: id, network: network, sdk: sdk, manager: manager, modelContainer: container)
         entry.subscriptions = subscribe(managerId: id, manager: manager)
         entries[id] = entry
+        process.claim(network, for: id)
         return id
     }
 
     /// Shuts the manager down and releases it. Resolves once
-    /// `PlatformWalletManager.shutdown()` has returned.
+    /// `PlatformWalletManager.shutdown()` has returned; a second call while
+    /// that shutdown runs waits for the same one.
     func close(_ id: String) async throws {
-        guard let task = beginClose(id) else {
+        guard let task = beginClose(id) ?? closing[id] else {
             throw unknownManager(id)
         }
         await task.value
@@ -148,76 +235,40 @@ final class DashSdkRegistry {
         DashSdkBridgeError("unknown manager id \"\(id)\"")
     }
 
+    private func refuseIfInvalidated() throws {
+        if invalidated {
+            throw DashSdkBridgeError("the module was invalidated; no manager is opened")
+        }
+    }
+
     /// Removes the entry, cancels its event subscriptions and starts its
-    /// shutdown. `nil` when no such manager is open.
+    /// shutdown. `nil` when this instance has no such open manager.
     private func beginClose(_ id: String) -> Task<Void, Never>? {
         guard let entry = entries.removeValue(forKey: id) else {
             return nil
         }
         entry.subscriptions.forEach { $0.cancel() }
         entry.subscriptions.removeAll()
-        let manager = entry.manager
-        let sdk = entry.sdk
+        let shutdown = DashSdkProcess.shared.beginShutdown(of: entry)
         let task = Task { @MainActor [weak self] in
-            _ = await manager.shutdown()
-            // The SDK outlives its manager's native teardown.
-            withExtendedLifetime(sdk) {}
+            await shutdown.value
             self?.closing[id] = nil
         }
-        // Set before the task can run: it runs on this actor after this
-        // synchronous section.
-        closing[id] = (entry.network, task)
+        // Set before the task can run, as in `beginShutdown`.
+        closing[id] = task
         return task
-    }
-
-    /// Waits for every shutdown of `network` in progress, then refuses when
-    /// a manager of `network` is open (see `open`).
-    private func refuseIfOpen(_ network: Network) async throws {
-        while let pending = closing.values.first(where: { $0.network == network }) {
-            await pending.task.value
-        }
-        if let existing = entries.values.first(where: { $0.network == network }) {
-            throw DashSdkBridgeError(
-                "manager \(existing.id) is already open for this network; close it before opening it again")
-        }
-    }
-
-    /// The container of `storePath` (`DashModelContainer.createAsync(url:)`),
-    /// or of the SDK's default location (`DashModelContainer.create()`),
-    /// opened off the main actor, once per location.
-    private func modelContainer(storePath: String?) async throws -> ModelContainer {
-        let key = storePath ?? ""
-        if let pending = containers[key] {
-            return try await pending.value
-        }
-        let task = Task.detached(priority: .userInitiated) { () async throws -> ModelContainer in
-            if let storePath {
-                return try await DashModelContainer.createAsync(url: URL(fileURLWithPath: storePath))
-            }
-            return try DashModelContainer.create()
-        }
-        containers[key] = task
-        do {
-            return try await task.value
-        } catch {
-            // A failed open is not kept, so a later call opens it again.
-            if containers[key] == task {
-                containers[key] = nil
-            }
-            throw error
-        }
     }
 
     // MARK: - Events
 
-    private func emit(_ event: [String: Any]) {
-        emitter?.emit(event as NSDictionary)
+    private func send(_ event: [String: Any]) {
+        emit(event as NSDictionary)
     }
 
     /// Forwards the manager's published signals as `NativeEvent`s
     /// (`DashSdkEvent` in `src/types.ts`). Each publisher replays its
-    /// current value on subscription; that replay is not a signal and is
-    /// dropped.
+    /// current value on subscription; that replay is a state, not a signal,
+    /// and is dropped. The current balance is read with `shieldedBalance`.
     private func subscribe(managerId: String, manager: PlatformWalletManager) -> [AnyCancellable] {
         var subscriptions: [AnyCancellable] = []
 
@@ -230,7 +281,7 @@ final class DashSdkRegistry {
                     var event = DashSdkMarshal.balanceUpdate(update)
                     event["type"] = "shieldedBalance"
                     event["managerId"] = managerId
-                    self?.emit(event)
+                    self?.send(event)
                 }
                 previous = balances
             })
@@ -244,7 +295,7 @@ final class DashSdkRegistry {
                 .dropFirst()
                 .sink { [weak self] scanned, blockHeight in
                     guard let scanned, let blockHeight else { return }
-                    self?.emit([
+                    self?.send([
                         "type": "shieldedSyncProgress",
                         "managerId": managerId,
                         "scanned": DashSdkMarshal.decimal(scanned),
@@ -257,7 +308,7 @@ final class DashSdkRegistry {
                 .dropFirst()
                 .sink { [weak self] committed, total in
                     guard let committed, let total else { return }
-                    self?.emit([
+                    self?.send([
                         "type": "shieldedTreeProgress",
                         "managerId": managerId,
                         "committed": DashSdkMarshal.decimal(committed),
@@ -268,7 +319,7 @@ final class DashSdkRegistry {
         subscriptions.append(
             manager.$lastShieldedSyncEvent.dropFirst().sink { [weak self] event in
                 guard let event else { return }
-                self?.emit([
+                self?.send([
                     "type": "shieldedSyncCompleted",
                     "managerId": managerId,
                     "syncUnixSeconds": DashSdkMarshal.decimal(event.syncUnixSeconds),
@@ -278,7 +329,7 @@ final class DashSdkRegistry {
 
         subscriptions.append(
             manager.$dashPaySyncIsSyncing.dropFirst().sink { [weak self] syncing in
-                self?.emit([
+                self?.send([
                     "type": "dashPaySyncing",
                     "managerId": managerId,
                     "syncing": syncing,

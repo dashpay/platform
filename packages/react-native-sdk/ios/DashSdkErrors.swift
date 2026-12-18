@@ -11,6 +11,15 @@ struct DashSdkBridgeError: Error {
     }
 }
 
+/// `createWallet` created a wallet, could not store its mnemonic, and could
+/// not remove the wallet again either. Reported as the storage error, with
+/// the removal's failure added to its message: the wallet may remain on the
+/// device without its mnemonic.
+struct DashSdkWalletRemovalFailed: Error {
+    let storageError: Error
+    let removalError: Error
+}
+
 /// Builds the rejection every promise of the module uses: code
 /// `DASH_SDK_ERROR` and an `NSError` whose `userInfo` holds the fields of
 /// `DashSdkErrorInfo` in `src/types.ts`.
@@ -36,6 +45,14 @@ enum DashSdkErrors {
     /// The `DashSdkErrorInfo` fields of `error`.
     static func fields(of error: Error) -> [String: Any] {
         switch error {
+        case let error as DashSdkWalletRemovalFailed:
+            var info = fields(of: error.storageError)
+            let stored = (info["message"] as? String) ?? String(describing: error.storageError)
+            let removal = (fields(of: error.removalError)["message"] as? String)
+                ?? String(describing: error.removalError)
+            info["message"] = "\(stored). The wallet could not be removed again and may remain "
+                + "without its mnemonic: \(removal)"
+            return info
         case let error as PlatformWalletError:
             return info(
                 domain: "wallet",

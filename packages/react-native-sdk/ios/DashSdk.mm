@@ -1,5 +1,7 @@
 #import "DashSdk.h"
 
+#import <React/RCTUtils.h>
+
 // The Swift half of the module, compiled in the same pod (module SwiftDashSDK).
 #if __has_include(<SwiftDashSDK/SwiftDashSDK-Swift.h>)
 #import <SwiftDashSDK/SwiftDashSDK-Swift.h>
@@ -7,16 +9,76 @@
 #import "SwiftDashSDK-Swift.h"
 #endif
 
+#include <initializer_list>
+#include <mutex>
 #include <optional>
 
+namespace {
+
+/// One argument and the class the spec gives it. React Native does not check
+/// the type of an argument against the spec: a JavaScript number passed where
+/// the spec says string arrives as an `NSNumber`, and Swift would stop the
+/// process converting it to `String`.
+struct DashSdkArgument {
+  __unsafe_unretained id value;
+  __unsafe_unretained Class type;
+  bool optional;
+  const char *name;
+  const char *expected;
+};
+
+DashSdkArgument DashSdkString(id value, const char *name)
+{
+  return {value, [NSString class], false, name, "a string"};
+}
+
+DashSdkArgument DashSdkOptionalString(id value, const char *name)
+{
+  return {value, [NSString class], true, name, "a string or null"};
+}
+
+DashSdkArgument DashSdkArray(id value, const char *name)
+{
+  return {value, [NSArray class], false, name, "an array"};
+}
+
+DashSdkArgument DashSdkOptionalNumber(id value, const char *name)
+{
+  return {value, [NSNumber class], true, name, "a number or null"};
+}
+
+/// Whether every argument has its class; otherwise rejects with a `bridge`
+/// error naming the first one that does not. An optional argument may be
+/// `nil` (callers pass it through `RCTNilIfNull` first).
+BOOL DashSdkArgumentsValid(std::initializer_list<DashSdkArgument> arguments, RCTPromiseRejectBlock reject)
+{
+  for (const DashSdkArgument &argument : arguments) {
+    if (argument.value == nil && argument.optional) {
+      continue;
+    }
+    if (![argument.value isKindOfClass:argument.type]) {
+      [DashSdkImpl rejectInvalidArgument:[NSString stringWithFormat:@"%s must be %s", argument.name, argument.expected]
+                                  reject:reject];
+      return NO;
+    }
+  }
+  return YES;
+}
+
 /// An optional JavaScript number as an `NSNumber`, `nil` when absent.
-static NSNumber *_Nullable DashSdkOptionalNumber(std::optional<double> value)
+NSNumber *_Nullable DashSdkOptionalDouble(std::optional<double> value)
 {
   return value.has_value() ? @(value.value()) : nil;
 }
 
+} // namespace
+
 @implementation DashSdk {
   DashSdkImpl *_impl;
+  /// Guards `_invalidated` and every use of the emitter callback, so no event
+  /// reaches the callback once `invalidate` has returned.
+  std::mutex _emitMutex;
+  bool _invalidated;
 }
 
 RCT_EXPORT_MODULE(DashSdk)
@@ -37,13 +99,23 @@ RCT_EXPORT_MODULE(DashSdk)
   return self;
 }
 
-/// Emits one `NativeEvent`, once React Native has set the emitter callback:
-/// calling the callback before that would throw.
+- (void)setEventEmitterCallback:(EventEmitterCallbackWrapper *)eventEmitterCallbackWrapper
+{
+  std::lock_guard<std::mutex> lock(_emitMutex);
+  [super setEventEmitterCallback:eventEmitterCallbackWrapper];
+}
+
+/// Emits one `NativeEvent`, once React Native has set the emitter callback
+/// (calling it before that would throw) and never after `invalidate`: the
+/// generated callback refers to the module's C++ object, which React Native
+/// destroys after invalidating the module.
 - (void)emitEvent:(NSDictionary *)event
 {
-  if (_eventEmitterCallback) {
-    [self emitOnEvent:event];
+  std::lock_guard<std::mutex> lock(_emitMutex);
+  if (_invalidated || !_eventEmitterCallback) {
+    return;
   }
+  [self emitOnEvent:event];
 }
 
 - (std::shared_ptr<facebook::react::TurboModule>)getTurboModule:
@@ -54,6 +126,10 @@ RCT_EXPORT_MODULE(DashSdk)
 
 - (void)invalidate
 {
+  {
+    std::lock_guard<std::mutex> lock(_emitMutex);
+    _invalidated = true;
+  }
   [_impl invalidate];
 }
 
@@ -64,9 +140,19 @@ RCT_EXPORT_MODULE(DashSdk)
              reject:(RCTPromiseRejectBlock)reject
 {
   // `androidKeySecurityPolicy` is Android only and not read here.
-  [_impl openManagerWithNetwork:options.network()
-                contextProvider:options.contextProvider()
-                   iosStorePath:options.iosStorePath()
+  NSString *network = options.network();
+  NSString *contextProvider = options.contextProvider();
+  NSString *iosStorePath = options.iosStorePath();
+  if (!DashSdkArgumentsValid(
+          {DashSdkString(network, "network"),
+           DashSdkOptionalString(contextProvider, "contextProvider"),
+           DashSdkOptionalString(iosStorePath, "iosStorePath")},
+          reject)) {
+    return;
+  }
+  [_impl openManagerWithNetwork:network
+                contextProvider:contextProvider
+                   iosStorePath:iosStorePath
                         resolve:resolve
                          reject:reject];
 }
@@ -75,6 +161,9 @@ RCT_EXPORT_MODULE(DashSdk)
              resolve:(RCTPromiseResolveBlock)resolve
               reject:(RCTPromiseRejectBlock)reject
 {
+  if (!DashSdkArgumentsValid({DashSdkString(managerId, "managerId")}, reject)) {
+    return;
+  }
   [_impl closeManager:managerId resolve:resolve reject:reject];
 }
 
@@ -83,6 +172,9 @@ RCT_EXPORT_MODULE(DashSdk)
                   resolve:(RCTPromiseResolveBlock)resolve
                    reject:(RCTPromiseRejectBlock)reject
 {
+  if (!DashSdkArgumentsValid({DashSdkString(managerId, "managerId"), DashSdkString(dbPath, "dbPath")}, reject)) {
+    return;
+  }
   [_impl configureShielded:managerId dbPath:dbPath resolve:resolve reject:reject];
 }
 
@@ -90,6 +182,9 @@ RCT_EXPORT_MODULE(DashSdk)
             resolve:(RCTPromiseResolveBlock)resolve
              reject:(RCTPromiseRejectBlock)reject
 {
+  if (!DashSdkArgumentsValid({DashSdkString(managerId, "managerId")}, reject)) {
+    return;
+  }
   [_impl loadWallets:managerId resolve:resolve reject:reject];
 }
 
@@ -98,10 +193,19 @@ RCT_EXPORT_MODULE(DashSdk)
              resolve:(RCTPromiseResolveBlock)resolve
               reject:(RCTPromiseRejectBlock)reject
 {
+  NSString *mnemonic = options.mnemonic();
+  NSString *name = options.name();
+  if (!DashSdkArgumentsValid(
+          {DashSdkString(managerId, "managerId"),
+           DashSdkString(mnemonic, "mnemonic"),
+           DashSdkOptionalString(name, "name")},
+          reject)) {
+    return;
+  }
   [_impl createWallet:managerId
-             mnemonic:options.mnemonic()
-                 name:options.name()
-          birthHeight:DashSdkOptionalNumber(options.birthHeight())
+             mnemonic:mnemonic
+                 name:name
+          birthHeight:DashSdkOptionalDouble(options.birthHeight())
               resolve:resolve
                reject:reject];
 }
@@ -111,6 +215,9 @@ RCT_EXPORT_MODULE(DashSdk)
              resolve:(RCTPromiseResolveBlock)resolve
               reject:(RCTPromiseRejectBlock)reject
 {
+  if (!DashSdkArgumentsValid({DashSdkString(managerId, "managerId"), DashSdkString(walletId, "walletId")}, reject)) {
+    return;
+  }
   [_impl deleteWallet:managerId walletId:walletId resolve:resolve reject:reject];
 }
 
@@ -119,6 +226,9 @@ RCT_EXPORT_MODULE(DashSdk)
                   resolve:(RCTPromiseResolveBlock)resolve
                    reject:(RCTPromiseRejectBlock)reject
 {
+  if (!DashSdkArgumentsValid({DashSdkString(managerId, "managerId"), DashSdkString(walletId, "walletId")}, reject)) {
+    return;
+  }
   [_impl walletIdentityIds:managerId walletId:walletId resolve:resolve reject:reject];
 }
 
@@ -128,10 +238,13 @@ RCT_EXPORT_MODULE(DashSdk)
                    resolve:(RCTPromiseResolveBlock)resolve
                     reject:(RCTPromiseRejectBlock)reject
 {
+  if (!DashSdkArgumentsValid({DashSdkString(managerId, "managerId"), DashSdkString(walletId, "walletId")}, reject)) {
+    return;
+  }
   [_impl discoverIdentities:managerId
                    walletId:walletId
-                 startIndex:DashSdkOptionalNumber(options.startIndex())
-                   gapLimit:DashSdkOptionalNumber(options.gapLimit())
+                 startIndex:DashSdkOptionalDouble(options.startIndex())
+                   gapLimit:DashSdkOptionalDouble(options.gapLimit())
                     resolve:resolve
                      reject:reject];
 }
@@ -144,6 +257,11 @@ RCT_EXPORT_MODULE(DashSdk)
             resolve:(RCTPromiseResolveBlock)resolve
              reject:(RCTPromiseRejectBlock)reject
 {
+  if (!DashSdkArgumentsValid(
+          {DashSdkString(managerId, "managerId"), DashSdkString(walletId, "walletId"), DashSdkString(name, "name")},
+          reject)) {
+    return;
+  }
   [_impl resolveName:managerId walletId:walletId name:name resolve:resolve reject:reject];
 }
 
@@ -154,6 +272,11 @@ RCT_EXPORT_MODULE(DashSdk)
             resolve:(RCTPromiseResolveBlock)resolve
              reject:(RCTPromiseRejectBlock)reject
 {
+  if (!DashSdkArgumentsValid(
+          {DashSdkString(managerId, "managerId"), DashSdkString(walletId, "walletId"), DashSdkString(prefix, "prefix")},
+          reject)) {
+    return;
+  }
   [_impl searchNames:managerId walletId:walletId prefix:prefix limit:limit resolve:resolve reject:reject];
 }
 
@@ -165,6 +288,13 @@ RCT_EXPORT_MODULE(DashSdk)
               resolve:(RCTPromiseResolveBlock)resolve
                reject:(RCTPromiseRejectBlock)reject
 {
+  if (!DashSdkArgumentsValid(
+          {DashSdkString(managerId, "managerId"),
+           DashSdkString(walletId, "walletId"),
+           DashSdkString(identityId, "identityId")},
+          reject)) {
+    return;
+  }
   [_impl getOwnProfile:managerId walletId:walletId identityId:identityId resolve:resolve reject:reject];
 }
 
@@ -175,6 +305,14 @@ RCT_EXPORT_MODULE(DashSdk)
                   resolve:(RCTPromiseResolveBlock)resolve
                    reject:(RCTPromiseRejectBlock)reject
 {
+  if (!DashSdkArgumentsValid(
+          {DashSdkString(managerId, "managerId"),
+           DashSdkString(walletId, "walletId"),
+           DashSdkString(ownerIdentityId, "ownerIdentityId"),
+           DashSdkString(contactIdentityId, "contactIdentityId")},
+          reject)) {
+    return;
+  }
   [_impl getContactProfile:managerId
                   walletId:walletId
            ownerIdentityId:ownerIdentityId
@@ -188,6 +326,10 @@ RCT_EXPORT_MODULE(DashSdk)
              resolve:(RCTPromiseResolveBlock)resolve
               reject:(RCTPromiseRejectBlock)reject
 {
+  if (!DashSdkArgumentsValid(
+          {DashSdkString(managerId, "managerId"), DashSdkString(identityId, "identityId")}, reject)) {
+    return;
+  }
   [_impl fetchProfile:managerId identityId:identityId resolve:resolve reject:reject];
 }
 
@@ -197,6 +339,10 @@ RCT_EXPORT_MODULE(DashSdk)
                      resolve:(RCTPromiseResolveBlock)resolve
                       reject:(RCTPromiseRejectBlock)reject
 {
+  if (!DashSdkArgumentsValid(
+          {DashSdkString(kind, "kind"), DashSdkString(bytes, "bytes"), DashSdkString(network, "network")}, reject)) {
+    return;
+  }
   [_impl paymentAddressString:kind bytes:bytes network:network resolve:resolve reject:reject];
 }
 
@@ -208,6 +354,13 @@ RCT_EXPORT_MODULE(DashSdk)
              resolve:(RCTPromiseResolveBlock)resolve
               reject:(RCTPromiseRejectBlock)reject
 {
+  if (!DashSdkArgumentsValid(
+          {DashSdkString(managerId, "managerId"),
+           DashSdkString(walletId, "walletId"),
+           DashSdkArray(accounts, "accounts")},
+          reject)) {
+    return;
+  }
   [_impl bindShielded:managerId walletId:walletId accounts:accounts resolve:resolve reject:reject];
 }
 
@@ -215,6 +368,9 @@ RCT_EXPORT_MODULE(DashSdk)
                   resolve:(RCTPromiseResolveBlock)resolve
                    reject:(RCTPromiseRejectBlock)reject
 {
+  if (!DashSdkArgumentsValid({DashSdkString(managerId, "managerId")}, reject)) {
+    return;
+  }
   [_impl startShieldedSync:managerId resolve:resolve reject:reject];
 }
 
@@ -222,6 +378,9 @@ RCT_EXPORT_MODULE(DashSdk)
                  resolve:(RCTPromiseResolveBlock)resolve
                   reject:(RCTPromiseRejectBlock)reject
 {
+  if (!DashSdkArgumentsValid({DashSdkString(managerId, "managerId")}, reject)) {
+    return;
+  }
   [_impl stopShieldedSync:managerId resolve:resolve reject:reject];
 }
 
@@ -230,6 +389,9 @@ RCT_EXPORT_MODULE(DashSdk)
                         resolve:(RCTPromiseResolveBlock)resolve
                          reject:(RCTPromiseRejectBlock)reject
 {
+  if (!DashSdkArgumentsValid({DashSdkString(managerId, "managerId"), DashSdkString(seconds, "seconds")}, reject)) {
+    return;
+  }
   [_impl setShieldedSyncInterval:managerId seconds:seconds resolve:resolve reject:reject];
 }
 
@@ -237,6 +399,9 @@ RCT_EXPORT_MODULE(DashSdk)
                 resolve:(RCTPromiseResolveBlock)resolve
                  reject:(RCTPromiseRejectBlock)reject
 {
+  if (!DashSdkArgumentsValid({DashSdkString(managerId, "managerId")}, reject)) {
+    return;
+  }
   [_impl syncShieldedNow:managerId resolve:resolve reject:reject];
 }
 
@@ -245,6 +410,9 @@ RCT_EXPORT_MODULE(DashSdk)
                 resolve:(RCTPromiseResolveBlock)resolve
                  reject:(RCTPromiseRejectBlock)reject
 {
+  if (!DashSdkArgumentsValid({DashSdkString(managerId, "managerId"), DashSdkString(walletId, "walletId")}, reject)) {
+    return;
+  }
   [_impl shieldedBalance:managerId walletId:walletId resolve:resolve reject:reject];
 }
 
@@ -253,6 +421,9 @@ RCT_EXPORT_MODULE(DashSdk)
                  resolve:(RCTPromiseResolveBlock)resolve
                   reject:(RCTPromiseRejectBlock)reject
 {
+  if (!DashSdkArgumentsValid({DashSdkString(managerId, "managerId"), DashSdkString(walletId, "walletId")}, reject)) {
+    return;
+  }
   [_impl shieldedActivity:managerId walletId:walletId resolve:resolve reject:reject];
 }
 
@@ -262,6 +433,9 @@ RCT_EXPORT_MODULE(DashSdk)
                        resolve:(RCTPromiseResolveBlock)resolve
                         reject:(RCTPromiseRejectBlock)reject
 {
+  if (!DashSdkArgumentsValid({DashSdkString(managerId, "managerId"), DashSdkString(walletId, "walletId")}, reject)) {
+    return;
+  }
   [_impl shieldedDefaultAddress:managerId walletId:walletId account:account resolve:resolve reject:reject];
 }
 
@@ -271,6 +445,13 @@ RCT_EXPORT_MODULE(DashSdk)
                                resolve:(RCTPromiseResolveBlock)resolve
                                 reject:(RCTPromiseRejectBlock)reject
 {
+  if (!DashSdkArgumentsValid(
+          {DashSdkString(managerId, "managerId"),
+           DashSdkString(walletId, "walletId"),
+           DashSdkString(identityId, "identityId")},
+          reject)) {
+    return;
+  }
   [_impl prepareShieldedIdentityAddress:managerId
                                walletId:walletId
                              identityId:identityId
@@ -284,6 +465,13 @@ RCT_EXPORT_MODULE(DashSdk)
                         resolve:(RCTPromiseResolveBlock)resolve
                          reject:(RCTPromiseRejectBlock)reject
 {
+  if (!DashSdkArgumentsValid(
+          {DashSdkString(managerId, "managerId"),
+           DashSdkString(walletId, "walletId"),
+           DashSdkString(identityId, "identityId")},
+          reject)) {
+    return;
+  }
   [_impl shieldedIdentityBalance:managerId walletId:walletId identityId:identityId resolve:resolve reject:reject];
 }
 
@@ -292,6 +480,9 @@ RCT_EXPORT_MODULE(DashSdk)
                        resolve:(RCTPromiseResolveBlock)resolve
                         reject:(RCTPromiseRejectBlock)reject
 {
+  if (!DashSdkArgumentsValid({DashSdkString(managerId, "managerId"), DashSdkString(text, "text")}, reject)) {
+    return;
+  }
   [_impl parseShieldedTipAmount:managerId text:text resolve:resolve reject:reject];
 }
 
@@ -302,10 +493,21 @@ RCT_EXPORT_MODULE(DashSdk)
                   resolve:(RCTPromiseResolveBlock)resolve
                    reject:(RCTPromiseRejectBlock)reject
 {
+  // `null` arrives as `NSNull` under React Native's
+  // `enableModuleArgumentNSNullConversionIOS`.
+  NSString *contact = RCTNilIfNull(contactIdentityId);
+  if (!DashSdkArgumentsValid(
+          {DashSdkString(managerId, "managerId"),
+           DashSdkString(walletId, "walletId"),
+           DashSdkString(username, "username"),
+           DashSdkOptionalString(contact, "contactIdentityId")},
+          reject)) {
+    return;
+  }
   [_impl reviewShieldedTip:managerId
                   walletId:walletId
                   username:username
-         contactIdentityId:contactIdentityId
+         contactIdentityId:contact
                    resolve:resolve
                     reject:reject];
 }
@@ -317,17 +519,40 @@ RCT_EXPORT_MODULE(DashSdk)
 {
   JS::NativeDashSdk::NativeShieldedTipSource source = args.source();
   JS::NativeDashSdk::NativeShieldedTipRecipient expectedRecipient = args.expectedRecipient();
+  NSString *walletId = args.walletId();
+  NSString *sourceKind = source.kind();
+  NSString *sourceIdentityId = source.identityId();
+  NSString *username = args.username();
+  NSString *recipientIdentityId = expectedRecipient.identityId();
+  NSString *recipientAddress = expectedRecipient.address();
+  NSString *contactIdentityId = args.contactIdentityId();
+  NSString *amount = args.amount();
+  NSString *memo = args.memo();
+  if (!DashSdkArgumentsValid(
+          {DashSdkString(managerId, "managerId"),
+           DashSdkString(walletId, "walletId"),
+           DashSdkString(sourceKind, "source.kind"),
+           DashSdkOptionalString(sourceIdentityId, "source.identityId"),
+           DashSdkString(username, "username"),
+           DashSdkString(recipientIdentityId, "expectedRecipient.identityId"),
+           DashSdkString(recipientAddress, "expectedRecipient.address"),
+           DashSdkOptionalString(contactIdentityId, "contactIdentityId"),
+           DashSdkString(amount, "amount"),
+           DashSdkOptionalString(memo, "memo")},
+          reject)) {
+    return;
+  }
   [_impl sendShieldedTip:managerId
-                   walletId:args.walletId()
-                 sourceKind:source.kind()
-           sourceIdentityId:source.identityId()
-              sourceAccount:DashSdkOptionalNumber(source.account())
-                   username:args.username()
-  expectedRecipientIdentityId:expectedRecipient.identityId()
-   expectedRecipientAddress:expectedRecipient.address()
-          contactIdentityId:args.contactIdentityId()
-                     amount:args.amount()
-                       memo:args.memo()
+                   walletId:walletId
+                 sourceKind:sourceKind
+           sourceIdentityId:sourceIdentityId
+              sourceAccount:DashSdkOptionalDouble(source.account())
+                   username:username
+  expectedRecipientIdentityId:recipientIdentityId
+   expectedRecipientAddress:recipientAddress
+          contactIdentityId:contactIdentityId
+                     amount:amount
+                       memo:memo
                     resolve:resolve
                      reject:reject];
 }
@@ -337,12 +562,25 @@ RCT_EXPORT_MODULE(DashSdk)
                  resolve:(RCTPromiseResolveBlock)resolve
                   reject:(RCTPromiseRejectBlock)reject
 {
+  NSString *walletId = args.walletId();
+  NSString *recipient = args.recipient();
+  NSString *amount = args.amount();
+  NSString *memo = args.memo();
+  if (!DashSdkArgumentsValid(
+          {DashSdkString(managerId, "managerId"),
+           DashSdkString(walletId, "walletId"),
+           DashSdkString(recipient, "recipient"),
+           DashSdkString(amount, "amount"),
+           DashSdkOptionalString(memo, "memo")},
+          reject)) {
+    return;
+  }
   [_impl shieldedTransfer:managerId
-                 walletId:args.walletId()
+                 walletId:walletId
                   account:args.account()
-                recipient:args.recipient()
-                   amount:args.amount()
-                     memo:args.memo()
+                recipient:recipient
+                   amount:amount
+                     memo:memo
                   resolve:resolve
                    reject:reject];
 }
@@ -352,11 +590,18 @@ RCT_EXPORT_MODULE(DashSdk)
                           resolve:(RCTPromiseResolveBlock)resolve
                            reject:(RCTPromiseRejectBlock)reject
 {
+  NSString *walletId = args.walletId();
+  NSString *amount = args.amount();
+  if (!DashSdkArgumentsValid(
+          {DashSdkString(managerId, "managerId"), DashSdkString(walletId, "walletId"), DashSdkString(amount, "amount")},
+          reject)) {
+    return;
+  }
   [_impl shieldFromPlatformAddress:managerId
-                          walletId:args.walletId()
+                          walletId:walletId
                    shieldedAccount:args.shieldedAccount()
                     paymentAccount:args.paymentAccount()
-                            amount:args.amount()
+                            amount:amount
                            resolve:resolve
                             reject:reject];
 }
@@ -366,11 +611,22 @@ RCT_EXPORT_MODULE(DashSdk)
                    resolve:(RCTPromiseResolveBlock)resolve
                     reject:(RCTPromiseRejectBlock)reject
 {
+  NSString *walletId = args.walletId();
+  NSString *identityId = args.identityId();
+  NSString *amount = args.amount();
+  if (!DashSdkArgumentsValid(
+          {DashSdkString(managerId, "managerId"),
+           DashSdkString(walletId, "walletId"),
+           DashSdkString(identityId, "identityId"),
+           DashSdkString(amount, "amount")},
+          reject)) {
+    return;
+  }
   [_impl shieldFromIdentity:managerId
-                   walletId:args.walletId()
+                   walletId:walletId
             shieldedAccount:args.shieldedAccount()
-                 identityId:args.identityId()
-                     amount:args.amount()
+                 identityId:identityId
+                     amount:amount
                     resolve:resolve
                      reject:reject];
 }
@@ -381,6 +637,9 @@ RCT_EXPORT_MODULE(DashSdk)
                  resolve:(RCTPromiseResolveBlock)resolve
                   reject:(RCTPromiseRejectBlock)reject
 {
+  if (!DashSdkArgumentsValid({DashSdkString(managerId, "managerId")}, reject)) {
+    return;
+  }
   [_impl startDashPaySync:managerId resolve:resolve reject:reject];
 }
 
@@ -388,6 +647,9 @@ RCT_EXPORT_MODULE(DashSdk)
                 resolve:(RCTPromiseResolveBlock)resolve
                  reject:(RCTPromiseRejectBlock)reject
 {
+  if (!DashSdkArgumentsValid({DashSdkString(managerId, "managerId")}, reject)) {
+    return;
+  }
   [_impl stopDashPaySync:managerId resolve:resolve reject:reject];
 }
 
@@ -396,6 +658,9 @@ RCT_EXPORT_MODULE(DashSdk)
                        resolve:(RCTPromiseResolveBlock)resolve
                         reject:(RCTPromiseRejectBlock)reject
 {
+  if (!DashSdkArgumentsValid({DashSdkString(managerId, "managerId"), DashSdkString(seconds, "seconds")}, reject)) {
+    return;
+  }
   [_impl setDashPaySyncInterval:managerId seconds:seconds resolve:resolve reject:reject];
 }
 
@@ -403,6 +668,9 @@ RCT_EXPORT_MODULE(DashSdk)
                resolve:(RCTPromiseResolveBlock)resolve
                 reject:(RCTPromiseRejectBlock)reject
 {
+  if (!DashSdkArgumentsValid({DashSdkString(managerId, "managerId")}, reject)) {
+    return;
+  }
   [_impl dashPaySyncNow:managerId resolve:resolve reject:reject];
 }
 
@@ -414,12 +682,26 @@ RCT_EXPORT_MODULE(DashSdk)
                    resolve:(RCTPromiseResolveBlock)resolve
                     reject:(RCTPromiseRejectBlock)reject
 {
+  NSString *senderId = args.senderId();
+  NSString *recipientId = args.recipientId();
+  NSString *accountLabel = args.accountLabel();
+  NSString *autoAcceptProof = args.autoAcceptProof();
+  if (!DashSdkArgumentsValid(
+          {DashSdkString(managerId, "managerId"),
+           DashSdkString(walletId, "walletId"),
+           DashSdkString(senderId, "senderId"),
+           DashSdkString(recipientId, "recipientId"),
+           DashSdkOptionalString(accountLabel, "accountLabel"),
+           DashSdkOptionalString(autoAcceptProof, "autoAcceptProof")},
+          reject)) {
+    return;
+  }
   [_impl sendContactRequest:managerId
                    walletId:walletId
-                   senderId:args.senderId()
-                recipientId:args.recipientId()
-               accountLabel:args.accountLabel()
-            autoAcceptProof:args.autoAcceptProof()
+                   senderId:senderId
+                recipientId:recipientId
+               accountLabel:accountLabel
+            autoAcceptProof:autoAcceptProof
                     resolve:resolve
                      reject:reject];
 }
@@ -430,13 +712,27 @@ RCT_EXPORT_MODULE(DashSdk)
                           resolve:(RCTPromiseResolveBlock)resolve
                            reject:(RCTPromiseRejectBlock)reject
 {
+  NSString *senderId = args.senderId();
+  NSString *recipientId = args.recipientId();
+  NSString *accountLabel = args.accountLabel();
+  NSString *autoAcceptProof = args.autoAcceptProof();
+  if (!DashSdkArgumentsValid(
+          {DashSdkString(managerId, "managerId"),
+           DashSdkString(walletId, "walletId"),
+           DashSdkString(senderId, "senderId"),
+           DashSdkString(recipientId, "recipientId"),
+           DashSdkOptionalString(accountLabel, "accountLabel"),
+           DashSdkOptionalString(autoAcceptProof, "autoAcceptProof")},
+          reject)) {
+    return;
+  }
   [_impl sendPrivateContactRequest:managerId
                           walletId:walletId
                            account:args.account()
-                          senderId:args.senderId()
-                       recipientId:args.recipientId()
-                      accountLabel:args.accountLabel()
-                   autoAcceptProof:args.autoAcceptProof()
+                          senderId:senderId
+                       recipientId:recipientId
+                      accountLabel:accountLabel
+                   autoAcceptProof:autoAcceptProof
                            resolve:resolve
                             reject:reject];
 }
@@ -446,6 +742,9 @@ RCT_EXPORT_MODULE(DashSdk)
                     resolve:(RCTPromiseResolveBlock)resolve
                      reject:(RCTPromiseRejectBlock)reject
 {
+  if (!DashSdkArgumentsValid({DashSdkString(managerId, "managerId"), DashSdkString(walletId, "walletId")}, reject)) {
+    return;
+  }
   [_impl syncContactRequests:managerId walletId:walletId resolve:resolve reject:reject];
 }
 
@@ -455,7 +754,17 @@ RCT_EXPORT_MODULE(DashSdk)
                            resolve:(RCTPromiseResolveBlock)resolve
                             reject:(RCTPromiseRejectBlock)reject
 {
-  [_impl syncPrivateContactRequests:managerId walletId:walletId maxPages:maxPages resolve:resolve reject:reject];
+  // `null` arrives as `NSNull` under React Native's
+  // `enableModuleArgumentNSNullConversionIOS`.
+  NSNumber *pages = RCTNilIfNull(maxPages);
+  if (!DashSdkArgumentsValid(
+          {DashSdkString(managerId, "managerId"),
+           DashSdkString(walletId, "walletId"),
+           DashSdkOptionalNumber(pages, "maxPages")},
+          reject)) {
+    return;
+  }
+  [_impl syncPrivateContactRequests:managerId walletId:walletId maxPages:pages resolve:resolve reject:reject];
 }
 
 - (void)contactLists:(NSString *)managerId
@@ -464,6 +773,13 @@ RCT_EXPORT_MODULE(DashSdk)
              resolve:(RCTPromiseResolveBlock)resolve
               reject:(RCTPromiseRejectBlock)reject
 {
+  if (!DashSdkArgumentsValid(
+          {DashSdkString(managerId, "managerId"),
+           DashSdkString(walletId, "walletId"),
+           DashSdkString(identityId, "identityId")},
+          reject)) {
+    return;
+  }
   [_impl contactLists:managerId walletId:walletId identityId:identityId resolve:resolve reject:reject];
 }
 
@@ -475,6 +791,14 @@ RCT_EXPORT_MODULE(DashSdk)
                      resolve:(RCTPromiseResolveBlock)resolve
                       reject:(RCTPromiseRejectBlock)reject
 {
+  if (!DashSdkArgumentsValid(
+          {DashSdkString(managerId, "managerId"),
+           DashSdkString(walletId, "walletId"),
+           DashSdkString(ourIdentityId, "ourIdentityId"),
+           DashSdkString(senderIdentityId, "senderIdentityId")},
+          reject)) {
+    return;
+  }
   [_impl acceptContactRequest:managerId
                      walletId:walletId
                 ourIdentityId:ourIdentityId
@@ -491,6 +815,14 @@ RCT_EXPORT_MODULE(DashSdk)
                resolve:(RCTPromiseResolveBlock)resolve
                 reject:(RCTPromiseRejectBlock)reject
 {
+  if (!DashSdkArgumentsValid(
+          {DashSdkString(managerId, "managerId"),
+           DashSdkString(walletId, "walletId"),
+           DashSdkString(ourIdentityId, "ourIdentityId"),
+           DashSdkString(contactIdentityId, "contactIdentityId")},
+          reject)) {
+    return;
+  }
   [_impl privateContact:managerId
                walletId:walletId
           ourIdentityId:ourIdentityId
@@ -506,6 +838,14 @@ RCT_EXPORT_MODULE(DashSdk)
                              resolve:(RCTPromiseResolveBlock)resolve
                               reject:(RCTPromiseRejectBlock)reject
 {
+  if (!DashSdkArgumentsValid(
+          {DashSdkString(managerId, "managerId"),
+           DashSdkString(walletId, "walletId"),
+           DashSdkString(fromIdentityId, "fromIdentityId"),
+           DashSdkString(toContactIdentityId, "toContactIdentityId")},
+          reject)) {
+    return;
+  }
   [_impl reserveContactPaymentAddress:managerId
                              walletId:walletId
                        fromIdentityId:fromIdentityId

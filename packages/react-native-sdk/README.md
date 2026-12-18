@@ -249,14 +249,27 @@ sender.
 On iOS:
 
 - The module also rejects with `bridge` for a wallet id its manager has not
-  loaded (`loadWallets` or `createWallet`), in a call made on the wallet, and
-  for a number that is not an unsigned 32-bit integer. Wallet and identity ids
-  are 32 bytes, a shielded address 43.
-- A `wallet` or `sdk` error the Swift SDK raised itself carries the code of
-  its case, not `null`: the Swift SDK's error types do not record whether
-  Rust or Swift raised them.
+  loaded (`loadWallets` or `createWallet`), in a call made on the wallet; for
+  a number that is not an unsigned 32-bit integer; and for an argument whose
+  JavaScript type is not the one the spec gives it (React Native does not
+  check it). It converts every argument before any SDK call, so a bad value
+  always gives the same error. Wallet and identity ids are 32 bytes, a
+  shielded address 43.
+- An object argument (the `options` and `args` objects) that is not an object
+  at all is passed on by React Native's generated code without a check the
+  module could make: always pass the object the spec describes.
+- `code` is the code of the Swift error's case, which is not always the
+  number Rust sent: an error the Swift SDK raised itself, or a case it chose
+  after a Rust failure, carries the code of its case; a wallet `unknown`
+  carries 99 also for a Rust code newer than the Swift SDK; and an `sdk` error
+  carrying Platform's verdict, or a Rust code the Swift SDK has no case for,
+  carries `null`.
 - `consensusKind` is never `unknown`: the Swift SDK drops a consensus verdict
   of a family it does not name, code and all, so both fields are `null`.
+- If `createWallet` cannot store the mnemonic and the wallet cannot be
+  removed again either (the Swift SDK refuses the removal while another of
+  the manager's calls is running), the rejection is the storage error and its
+  `message` says the wallet may remain.
 
 ## Left out of this version
 
