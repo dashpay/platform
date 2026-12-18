@@ -3451,8 +3451,9 @@ pub async fn unshield_with_plan<S: ShieldedStore, P: OrchardProver>(
     let platform_version = sdk.version();
     // Before any note is reserved or any anchor read: an unshield to an address type this
     // version does not have is not built (dpp says why), so say that rather than a later error.
+    // Nothing is reserved or sent yet, and the refusal says so.
     check_unshield_output_address(to_address, platform_version)
-        .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
+        .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()).before_dispatch())?;
     // Nor is one to an address type that may no longer receive credits. No query for the
     // network's version: `ensure_version_unchanged` refuses before the proof when the anchor
     // fetch shows another one.
