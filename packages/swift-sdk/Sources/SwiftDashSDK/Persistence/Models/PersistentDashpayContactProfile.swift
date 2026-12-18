@@ -26,8 +26,9 @@ import SwiftData
 /// so a contact who removed their on-chain profile can't leave a stale
 /// name/avatar behind. Read back at load to rebuild the Rust
 /// `contact_profiles` map (present entries only — the negative cache
-/// re-derives on the first sweep) so the cache survives relaunch instead
-/// of refetching every contact.
+/// re-derives on the first sweep) so the cache survives relaunch: cached
+/// names and avatars show at once, and the first sweep refetches every
+/// contact whose refresh window has passed since `checkedAtMs`.
 ///
 /// Cascade-deleted from `PersistentIdentity.contactProfiles` — losing
 /// the owner identity drops its cached contact profiles.
