@@ -9,16 +9,25 @@ class NativeResultCodeTest {
 
     /**
      * A platform-wallet code reads back as Rust numbers it, without the
-     * offset the JNI bridge adds, whatever type it maps to: a dedicated type
-     * (18, shielded spend unconfirmed), the top-level NotFound (7) and the
-     * catch-all (85).
+     * offset the JNI bridge adds, whatever type it maps to: a dedicated
+     * wallet type (18, shielded spend unconfirmed; 85, shielded tip pending),
+     * the top-level NotFound that codes 7 and 8 map to, outside the wallet
+     * family, and the catch-all Generic (2).
      */
     @Test
     fun shouldReportAPlatformWalletCodeWithoutTheJniOffset() {
-        for (code in listOf(18, 7, 85)) {
+        val expectedTypes = mapOf(
+            18 to DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed::class.java,
+            85 to DashSdkError.PlatformWallet.ShieldedTipPending::class.java,
+            7 to DashSdkError.NotFound::class.java,
+            8 to DashSdkError.NotFound::class.java,
+            2 to DashSdkError.PlatformWallet.Generic::class.java,
+        )
+        for ((code, type) in expectedTypes) {
             val error = DashSdkError.fromNative(
                 DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + code, "wallet"),
             )
+            assertEquals("code $code", type, error.javaClass)
             assertEquals(
                 NativeResultCode(NativeResultCode.Family.PLATFORM_WALLET, code),
                 error.nativeResultCode,
