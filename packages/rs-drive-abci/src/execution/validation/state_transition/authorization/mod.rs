@@ -48,7 +48,7 @@ pub(in crate::execution::validation::state_transition) mod batch_shielded_bundle
 #[cfg(test)]
 mod shielded_bundle_tests;
 #[cfg(test)]
-pub(in crate::execution::validation::state_transition) mod split_authorization_tests;
+pub(in crate::execution) mod split_authorization_tests;
 #[cfg(test)]
 mod split_shielded_bundle_tests;
 #[cfg(test)]

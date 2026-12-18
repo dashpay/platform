@@ -1,3 +1,5 @@
+/// Batch authorization during block execution.
+pub mod batch_phase;
 /// The block execution context
 pub mod block_execution_context;
 /// A structure representing block fees
