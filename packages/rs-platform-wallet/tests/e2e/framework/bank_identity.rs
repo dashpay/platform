@@ -64,34 +64,6 @@ pub const BANK_IDENTITY_INDEX: u32 = 0xBA77;
 /// run) still triggers a top-up rather than dead-ending in registration.
 pub const BANK_IDENTITY_BOOTSTRAP_FUNDING: Credits = 200_000_000;
 
-/// Core (duff) headroom required on top of the asset-lock amount for the
-/// L1 lock transaction's own fee. The asset-lock builder picks the exact
-/// fee at broadcast time; this is a conservative pre-check floor so a
-/// self-fund attempt that can't even pay the Core fee fails with an
-/// actionable operator error instead of deep inside the broadcast.
-///
-/// The pre-check is a coarse gate against [`BankWallet::core_balance_confirmed`],
-/// which is not transactionally consistent with the spendable-UTXO set —
-/// it can pass on a confirmed figure the builder can't realise (funds in
-/// in-flight change, reserved UTXOs). The broadcast inside
-/// [`bank_rebalance::asset_lock_core_to_platform`] is the authoritative
-/// check; this only fails the obviously-too-poor bank fast and clearly.
-const BOOTSTRAP_CORE_FEE_RESERVE_DUFF: u64 = 10_000;
-
-/// Upper bound on the Core (duff) outlay one bootstrap self-fund can consume:
-/// the largest possible asset-lock — the full gross target locked from a
-/// zero-balance address — plus [`BOOTSTRAP_CORE_FEE_RESERVE_DUFF`]. The
-/// harness polls the confirmed Core atomic back to within this bound of its
-/// pre-bootstrap value before the fund-planner snapshot, because that atomic
-/// is fed asynchronously by the SPV pipeline and lags the awaited self-fund.
-pub const MAX_BOOTSTRAP_CORE_OUTLAY_DUFF: u64 = bootstrap_lock_duff(
-    0,
-    BANK_IDENTITY_BOOTSTRAP_FUNDING
-        .saturating_add(PLATFORM_BOOTSTRAP_FEE_RESERVE)
-        .saturating_add(BOOTSTRAP_ASSET_LOCK_FEE_RESERVE),
-)
-.saturating_add(BOOTSTRAP_CORE_FEE_RESERVE_DUFF);
-
 /// Post-registration on-chain visibility timeout for the bootstrap
 /// path. Generous because bootstrap only happens once per bank.
 const BOOTSTRAP_VISIBILITY_TIMEOUT: Duration = Duration::from_secs(60);
@@ -144,13 +116,17 @@ impl std::fmt::Debug for BankIdentity {
 ///    a prior process on this slot.
 /// 3. Auto-register from the bank's primary receive address, persist
 ///    the resulting id, return it.
+///
+/// Also returns the most Core duffs a bootstrap self-fund took from the
+/// bank, `0` without one: the confirmed Core balance, fed asynchronously
+/// by SPV, settles at most that far below its pre-bootstrap value.
 pub async fn resolve_bank_identity(
     bank: &BankWallet,
     workdir: &Path,
     bank_identity_env: Option<&str>,
     network: Network,
     disable_spv: bool,
-) -> FrameworkResult<BankIdentity> {
+) -> FrameworkResult<(BankIdentity, u64)> {
     // Build the signer up front — it's cheap and used by every
     // resolution branch below for downstream sweeps regardless of
     // how the id is sourced.
@@ -171,11 +147,14 @@ pub async fn resolve_bank_identity(
             identity_id = %hex::encode(id),
             "loaded bank identity from env"
         );
-        return Ok(BankIdentity {
-            id,
-            signer,
-            identity_index: BANK_IDENTITY_INDEX,
-        });
+        return Ok((
+            BankIdentity {
+                id,
+                signer,
+                identity_index: BANK_IDENTITY_INDEX,
+            },
+            0,
+        ));
     }
 
     let path = workdir.join("bank_identity.json");
@@ -202,11 +181,14 @@ pub async fn resolve_bank_identity(
             path = %path.display(),
             "loaded bank identity from workdir slot"
         );
-        return Ok(BankIdentity {
-            id,
-            signer,
-            identity_index: persisted.identity_index,
-        });
+        return Ok((
+            BankIdentity {
+                id,
+                signer,
+                identity_index: persisted.identity_index,
+            },
+            0,
+        ));
     }
 
     // Bootstrap path — derive the deterministic master auth key first
@@ -238,7 +220,7 @@ pub async fn resolve_bank_identity(
         SecurityLevel::HIGH,
     )?;
 
-    let id = if let Some(existing_id) =
+    let (id, core_outlay) = if let Some(existing_id) =
         try_recover_on_chain(bank.platform_wallet().sdk(), &master_key).await?
     {
         tracing::info!(
@@ -247,16 +229,17 @@ pub async fn resolve_bank_identity(
             path = %path.display(),
             "bank identity recovered from on-chain state (workdir was wiped, identity already registered)"
         );
-        existing_id
+        (existing_id, 0)
     } else {
-        let id = bootstrap_register(bank, network, &master_key, &high_key, disable_spv).await?;
+        let (id, core_outlay) =
+            bootstrap_register(bank, network, &master_key, &high_key, disable_spv).await?;
         tracing::info!(
             target: "platform_wallet::e2e::bank_identity",
             identity_id = %hex::encode(id),
             path = %path.display(),
             "registered bank identity and persisted to workdir slot"
         );
-        id
+        (id, core_outlay)
     };
 
     write_persisted(
@@ -268,11 +251,14 @@ pub async fn resolve_bank_identity(
         },
     )?;
 
-    Ok(BankIdentity {
-        id,
-        signer,
-        identity_index: BANK_IDENTITY_INDEX,
-    })
+    Ok((
+        BankIdentity {
+            id,
+            signer,
+            identity_index: BANK_IDENTITY_INDEX,
+        },
+        core_outlay,
+    ))
 }
 
 /// Try to recover the bank identity by looking it up on chain via the
@@ -314,15 +300,15 @@ async fn try_recover_on_chain(
 /// Core→Platform asset-lock ([`bank_rebalance::asset_lock_core_to_platform`])
 /// before registering. It hard-errors with an operator-actionable message
 /// only when self-funding genuinely cannot proceed: `disable_spv` is set,
-/// or the bank's confirmed Core balance can't cover the lock plus its L1
-/// fee.
+/// or the bank's final Core coins can't fund the lock at the wallet's fee.
+/// Returns the id and the self-fund's Core outlay bound (`0` without one).
 async fn bootstrap_register(
     bank: &BankWallet,
     network: Network,
     master_key: &IdentityPublicKey,
     high_key: &IdentityPublicKey,
     disable_spv: bool,
-) -> FrameworkResult<Identifier> {
+) -> FrameworkResult<(Identifier, u64)> {
     let bank_wallet = bank.platform_wallet();
     let seed = bank.seed_bytes();
     let funding_address = *bank.primary_receive_address();
@@ -334,7 +320,7 @@ async fn bootstrap_register(
     // `fund_from_asset_lock` writes the proof-attested balance
     // synchronously before returning, so no post-fund re-check is needed.
     let primary_balance = primary_platform_balance(bank, &funding_address).await;
-    if needs_self_fund(primary_balance) {
+    let core_outlay = if needs_self_fund(primary_balance) {
         self_fund_bootstrap(
             bank,
             &funding_address,
@@ -342,8 +328,10 @@ async fn bootstrap_register(
             network,
             disable_spv,
         )
-        .await?;
-    }
+        .await?
+    } else {
+        0
+    };
 
     let identity_signer = SeedBackedIdentitySigner::new(seed, network, BANK_IDENTITY_INDEX)?;
 
@@ -398,7 +386,7 @@ async fn bootstrap_register(
     )
     .await?;
 
-    Ok(registered.id())
+    Ok((registered.id(), core_outlay))
 }
 
 /// Confirmed credit balance of the bank's `address` on Platform, read
@@ -444,15 +432,19 @@ fn is_unconsumed_address_lock(
 /// - `disable_spv` is set (the asset-lock proof needs SPV);
 /// - a prior run left an unconsumed Platform asset-lock (minting a second
 ///   would orphan its Core value — see TODO(QA-001)); or
-/// - the bank's confirmed Core balance can't cover the lock plus its L1
-///   fee — names the Core top-up address and the shortfall.
+/// - the bank's final Core coins can't fund the lock at the wallet's fee
+///   ([`bank_rebalance::asset_lock_top_up`]) — names the Core top-up
+///   address and the coin that would cover it.
+///
+/// Returns the lock's Core outlay bound
+/// ([`bank_rebalance::asset_lock_core_to_platform`]).
 async fn self_fund_bootstrap(
     bank: &BankWallet,
     address: &PlatformAddress,
     current_credits: Credits,
     network: Network,
     disable_spv: bool,
-) -> FrameworkResult<()> {
+) -> FrameworkResult<u64> {
     if disable_spv {
         return Err(FrameworkError::Bank(format!(
             "bank primary address {} balance {} below bootstrap funding {} and \
@@ -508,9 +500,10 @@ async fn self_fund_bootstrap(
         .saturating_add(PLATFORM_BOOTSTRAP_FEE_RESERVE)
         .saturating_add(BOOTSTRAP_ASSET_LOCK_FEE_RESERVE);
     let lock_duff = bootstrap_lock_duff(current_credits, target_credits);
-    let required_core_duff = lock_duff.saturating_add(BOOTSTRAP_CORE_FEE_RESERVE_DUFF);
     let confirmed_core_duff = bank.core_balance_confirmed();
-    if confirmed_core_duff < required_core_duff {
+    if let Some(top_up) =
+        bank_rebalance::asset_lock_top_up(bank.platform_wallet(), lock_duff).await?
+    {
         let top_up_addr = match bank.primary_core_receive_address().await {
             Ok(addr) => addr.to_string(),
             Err(err) => format!("<unresolved: {err}>"),
@@ -520,14 +513,14 @@ async fn self_fund_bootstrap(
              Platform address : {addr}\n  \
              Platform balance : {current_credits} credits (need {need} to register)\n  \
              Core confirmed   : {confirmed_core_duff} duffs\n  \
-             Core required    : {required_core_duff} duffs (asset-lock {lock_duff} + L1 fee reserve {fee})\n  \
+             Core required    : an asset-lock of {lock_duff} duffs net of the wallet's fee\n  \
+             Core top-up      : at least {top_up} duffs in one coin\n  \
              Core top-up addr : {top_up_addr}\n\
              \n\
              Send testnet Core duffs to the Core address above, then re-run — the framework \
              will asset-lock them into Platform credits automatically.",
             addr = address.to_bech32m_string(network),
             need = BANK_IDENTITY_BOOTSTRAP_FUNDING,
-            fee = BOOTSTRAP_CORE_FEE_RESERVE_DUFF,
         )));
     }
 
@@ -654,5 +647,67 @@ mod tests {
             AssetLockFundingType::IdentityRegistration,
             &AssetLockStatus::Broadcast
         ));
+    }
+
+    /// From zero Platform credits the bootstrap locks its whole gross target. A bank holding
+    /// exactly the coin the preflight reports builds that lock and one duff less does not; the
+    /// lock's Core outlay stays within the bound the harness waits on, with or without change.
+    #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 4)]
+    async fn should_self_fund_from_zero_credits_with_exactly_the_reported_core_coin() {
+        use super::super::offline_core::{funded_bip44_wallet, OFFLINE_SEED};
+        use super::super::signer::SeedBackedCoreSigner;
+
+        let lock = bootstrap_lock_duff(
+            0,
+            BANK_IDENTITY_BOOTSTRAP_FUNDING
+                .saturating_add(PLATFORM_BOOTSTRAP_FEE_RESERVE)
+                .saturating_add(BOOTSTRAP_ASSET_LOCK_FEE_RESERVE),
+        );
+        /// The preflight's top-up, and the built lock's Core outlay with its bound.
+        async fn self_fund(coins: &[u64], lock: u64) -> (Option<u64>, Option<(u64, u64)>) {
+            let (manager, wallet) = funded_bip44_wallet(coins).await;
+            let top_up = bank_rebalance::asset_lock_top_up(&wallet, lock)
+                .await
+                .expect("a top-up");
+            let signer = SeedBackedCoreSigner::new(OFFLINE_SEED, Network::Testnet);
+            let built = wallet
+                .asset_locks()
+                .build_asset_lock_transaction(
+                    lock,
+                    0,
+                    AssetLockFundingType::AssetLockAddressTopUp,
+                    0,
+                    &signer,
+                )
+                .await;
+            let outlay = built.ok().map(|(tx, _)| {
+                let change: u64 = tx
+                    .output
+                    .iter()
+                    .filter(|output| !output.script_pubkey.is_op_return())
+                    .map(|output| output.value)
+                    .sum();
+                let spent = coins.iter().sum::<u64>() - change;
+                (spent, bank_rebalance::asset_lock_outlay_bound(&tx, lock))
+            });
+            let shutdown = manager.shutdown().await;
+            assert!(shutdown.all_clean(), "manager teardown: {shutdown:?}");
+            (top_up, outlay)
+        }
+
+        let (Some(coin), None) = self_fund(&[], lock).await else {
+            panic!("an empty bank cannot self-fund");
+        };
+        let (None, Some((spent, bound))) = self_fund(&[coin], lock).await else {
+            panic!("the reported coin funds the lock");
+        };
+        assert!(spent <= bound, "outlay {spent} above its bound {bound}");
+        let (Some(_), None) = self_fund(&[coin - 1], lock).await else {
+            panic!("one duff less than the reported coin does not fund the lock");
+        };
+        let (None, Some((spent, bound))) = self_fund(&[100 * lock], lock).await else {
+            panic!("a large coin funds the lock with change");
+        };
+        assert!(spent <= bound, "outlay {spent} above its bound {bound}");
     }
 }

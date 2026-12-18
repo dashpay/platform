@@ -35,13 +35,21 @@ use std::time::Duration;
 
 use dash_sdk::platform::Fetch;
 use dash_sdk::query_types::IdentityBalance;
+use dashcore::consensus::encode::VarInt;
+use dashcore::hashes::Hash;
+use dashcore::transaction::special_transaction::asset_lock::AssetLockPayload;
+use dashcore::transaction::TransactionPayload;
+use dashcore::{OutPoint, PubkeyHash, ScriptBuf, Transaction, TxOut};
 use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::{Identity, Purpose, SecurityLevel};
 use dpp::version::PlatformVersion;
+use key_wallet::wallet::managed_wallet_info::fee::estimate_tx_size;
+use key_wallet::wallet::managed_wallet_info::transaction_builder::MAX_STANDARD_ASSET_LOCK_SIZE;
+use platform_wallet::{PlatformWallet, ASSET_LOCK_FUNDING_SOURCES};
 
-use super::bank::BankWallet;
+use super::bank::{core_fee, core_top_up, BankWallet};
 use super::bank_identity::BankIdentity;
 use super::config::Config;
 use super::signer::{derive_identity_key, SeedBackedCoreSigner};
@@ -722,11 +730,14 @@ pub async fn assert_core_funded_for_one_pass(bank: &BankWallet) -> FrameworkResu
 /// so this hard-errors when `disable_spv` is set — Core-only bootstrap
 /// genuinely cannot run without SPV. All other failures surface as
 /// [`FrameworkError::Bank`] so the unified floor check reports them.
+///
+/// Returns the most Core duffs the lock took from the bank
+/// ([`asset_lock_outlay_bound`]); `0` when `amount_duff` is `0`.
 pub async fn asset_lock_core_to_platform(
     bank: &BankWallet,
     amount_duff: u64,
     disable_spv: bool,
-) -> FrameworkResult<()> {
+) -> FrameworkResult<u64> {
     use dpp::address_funds::PlatformAddress;
     use platform_wallet::AssetLockFunding;
 
@@ -739,7 +750,7 @@ pub async fn asset_lock_core_to_platform(
         ));
     }
     if amount_duff == 0 {
-        return Ok(());
+        return Ok(0);
     }
 
     let network = bank.network();
@@ -758,6 +769,8 @@ pub async fn asset_lock_core_to_platform(
     // The asset-lock-funded transition has NO address inputs (the value
     // source is the lock itself), so `DeductFromInput(0)` is out of bounds.
     // Take the fee from the single recipient output instead.
+    let built = parking_lot::Mutex::new(None);
+    let record_built = |out_point: OutPoint| *built.lock() = Some(out_point);
     wallet
         .platform()
         .fund_from_asset_lock(
@@ -772,7 +785,7 @@ pub async fn asset_lock_core_to_platform(
             bank.address_signer(),
             &core_signer,
             None,
-            None,
+            Some(&record_built),
         )
         .await
         .map_err(|e| {
@@ -780,6 +793,21 @@ pub async fn asset_lock_core_to_platform(
                 "asset-lock bootstrap: fund_from_asset_lock failed: {e}"
             ))
         })?;
+    let lock_tx = match built.into_inner() {
+        Some(out_point) => wallet
+            .asset_locks()
+            .list_tracked_locks()
+            .await
+            .into_iter()
+            .find(|lock| lock.out_point == out_point)
+            .map(|lock| lock.transaction),
+        None => None,
+    };
+    // Without the lock's row, its fee is still capped by the builder's size limit.
+    let outlay = lock_tx.map_or_else(
+        || amount_duff.saturating_add(core_fee(MAX_STANDARD_ASSET_LOCK_SIZE)),
+        |tx| asset_lock_outlay_bound(&tx, amount_duff),
+    );
 
     super::funding_ledger::record_e5_lock(amount_duff);
     tracing::info!(
@@ -788,7 +816,54 @@ pub async fn asset_lock_core_to_platform(
         recipient = %recipient.to_bech32m_string(network),
         "E5 bootstrap: asset-locked Core → Platform"
     );
-    Ok(())
+    Ok(outlay)
+}
+
+/// Core fee of an asset lock with one credit output spending `inputs`
+/// coins, with or without change, sized as key-wallet's builder sizes it:
+/// a one-output send plus the payload.
+pub(crate) fn asset_lock_fee(inputs: usize, change: bool) -> u64 {
+    let payload = TransactionPayload::AssetLockPayloadType(AssetLockPayload {
+        version: 1,
+        credit_outputs: vec![TxOut {
+            value: 0,
+            script_pubkey: ScriptBuf::new_p2pkh(&PubkeyHash::all_zeros()),
+        }],
+    })
+    .max_signed_size();
+    core_fee(estimate_tx_size(inputs, 1, change) + VarInt(payload as u64).len() + payload)
+}
+
+/// The smallest single coin that lets `wallet`'s pooled final coins fund an
+/// asset lock of `lock_duff` at the wallet's fee, as
+/// [`asset_lock_core_to_platform`] funds it, or `None` when they already can.
+pub(crate) async fn asset_lock_top_up(
+    wallet: &PlatformWallet,
+    lock_duff: u64,
+) -> FrameworkResult<Option<u64>> {
+    let sendable = wallet
+        .core()
+        .pooled_max_sendable(&ASSET_LOCK_FUNDING_SOURCES, DEFAULT_ACCOUNT_INDEX_PUB, None)
+        .await
+        .map_err(|err| FrameworkError::Wallet(err.to_string()))?;
+    let lock_overhead = asset_lock_fee(0, false) - core_fee(estimate_tx_size(0, 1, false));
+    Ok(core_top_up(
+        sendable.saturating_sub(lock_overhead),
+        lock_duff,
+        asset_lock_fee(1, false),
+    ))
+}
+
+/// The most Core duffs the asset lock `tx` of `lock_duff` takes from the
+/// wallet: the lock, the fee of its inputs with change, and change too
+/// small to keep, which coin selection leaves to the fee.
+pub(crate) fn asset_lock_outlay_bound(tx: &Transaction, lock_duff: u64) -> u64 {
+    let unkept_change = ScriptBuf::new_p2pkh(&PubkeyHash::all_zeros())
+        .dust_value()
+        .to_sat();
+    lock_duff
+        .saturating_add(asset_lock_fee(tx.input.len(), true))
+        .saturating_add(unkept_change)
 }
 
 /// E3 — top up the bank identity from the bank's Platform address pool by

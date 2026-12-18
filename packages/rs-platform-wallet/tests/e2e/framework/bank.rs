@@ -29,6 +29,8 @@ use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::signer::Signer;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::managed_wallet_info::coin_selection::SelectionStrategy;
+use key_wallet::wallet::managed_wallet_info::fee::estimate_tx_size;
+use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use key_wallet::wallet::Wallet;
 use key_wallet::{AccountType, ChildIndex, ChildNumber, Network, ReservationToken};
@@ -886,9 +888,10 @@ impl BankWallet {
     /// positive-balance arrival.
     ///
     /// Errors:
-    /// - [`FrameworkError::Bank`] when the bank's confirmed Core
-    ///   balance is below `duffs + CORE_TX_FEE_RESERVE`. The error
-    ///   message names the bank's primary receive address so the
+    /// - [`FrameworkError::Bank`] when the bank's final BIP-44 coins
+    ///   cannot pay `duffs` net of the wallet's fee
+    ///   ([`core_send_top_up`]). The error message names the coin that
+    ///   would cover it and the bank's primary receive address so the
     ///   operator knows where to top up testnet duffs.
     /// - [`FrameworkError::Wallet`] for build/sign/broadcast failures
     ///   surfaced from the underlying `CoreWallet`.
@@ -903,9 +906,7 @@ impl BankWallet {
     ) -> FrameworkResult<dashcore::Txid> {
         let _guard = FUNDING_MUTEX.lock().await;
 
-        let confirmed = self.wallet.balance().confirmed();
-        let required = duffs.saturating_add(CORE_TX_FEE_RESERVE);
-        if confirmed < required {
+        if let Some(top_up) = core_send_top_up(&self.wallet, duffs).await? {
             // Surface the operator-actionable pointer same shape as
             // the `BankWallet::load` under-funded panic so operators
             // hit the same documented format whether the bank is
@@ -914,12 +915,12 @@ impl BankWallet {
             return Err(FrameworkError::Bank(format!(
                 "Bank Core under-funded.\n  \
                  confirmed: {confirmed} duffs\n  \
-                 required : {required} duffs (send {duffs} + ~{CORE_TX_FEE_RESERVE} fee reserve)\n  \
-                 short by : {short} duffs\n  \
+                 required : {duffs} duffs sendable net of the wallet's fee\n  \
+                 top up   : at least {top_up} duffs in one coin\n  \
                  top up at: {receive_addr}\n\
                  \n\
                  Send testnet Core duffs to the address above, then re-run the test.",
-                short = required - confirmed,
+                confirmed = self.wallet.balance().confirmed(),
             )));
         }
 
@@ -934,6 +935,46 @@ impl BankWallet {
         super::funding_ledger::record_core_requested(duffs);
         Ok(txid)
     }
+}
+
+/// Fee of a `size_bytes`-byte Core transaction at the wallet's rate.
+pub(crate) fn core_fee(size_bytes: usize) -> u64 {
+    platform_wallet::core_fee_for_size(size_bytes as u64).unwrap_or(u64::MAX)
+}
+
+/// The smallest single coin that lifts `available`, what a wallet can pay
+/// out net of its fee, to `required`: the gap plus the fee of spending
+/// that coin, `first_coin_fee` when nothing is available yet and one
+/// more input's otherwise. `None` when nothing is missing.
+pub(crate) fn core_top_up(available: u64, required: u64, first_coin_fee: u64) -> Option<u64> {
+    if available >= required {
+        return None;
+    }
+    let spend_fee = if available == 0 {
+        first_coin_fee
+    } else {
+        core_fee(estimate_tx_size(1, 1, false) - estimate_tx_size(0, 1, false))
+    };
+    Some((required - available).saturating_add(spend_fee))
+}
+
+/// The smallest single coin that lets `wallet`'s final BIP-44 account-0
+/// coins pay `duffs` to one output at the wallet's fee, or `None` when
+/// they already can.
+pub(crate) async fn core_send_top_up(
+    wallet: &PlatformWallet,
+    duffs: u64,
+) -> FrameworkResult<Option<u64>> {
+    let sendable = wallet
+        .core()
+        .pooled_max_sendable(&[AccountTypePreference::BIP44], 0, None)
+        .await
+        .map_err(wallet_err)?;
+    Ok(core_top_up(
+        sendable,
+        duffs,
+        core_fee(estimate_tx_size(1, 1, false)),
+    ))
 }
 
 fn wallet_err(err: PlatformWalletError) -> FrameworkError {
@@ -979,13 +1020,6 @@ fn is_nonce_class_error(err: &PlatformWalletError) -> bool {
         )),
     )
 }
-
-/// Generous standard-tx fee reserve (~0.0001 DASH at 1 sat/B for a
-/// typical 1-input-2-output tx). The wallet's coin selector picks the
-/// actual fee from its config; this floor only gates the "is there
-/// enough to even try" pre-check on `BankWallet::send_core_to` and
-/// the dust-floor on the test-wallet Core sweep.
-pub const CORE_TX_FEE_RESERVE: u64 = 10_000;
 
 /// Build, sign, and broadcast a Core (Layer-1) transaction sending
 /// `duffs` from `wallet`'s BIP-44 account 0 to `target`.
@@ -1317,5 +1351,49 @@ mod tests {
             !is_nonce_class_error(&err2),
             "AddressOperation must NOT be classified as nonce-class"
         );
+    }
+
+    /// The preflight of a Core send names the single coin that lets the send build at the
+    /// wallet's own fee, from an empty wallet and from one duff short of that coin.
+    #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 4)]
+    async fn should_report_a_top_up_that_lets_the_send_build_at_the_wallets_fee() {
+        use super::super::offline_core::{funded_bip44_wallet, OFFLINE_SEED};
+        use super::super::signer::SeedBackedCoreSigner;
+
+        const SEND: u64 = 1_000_000;
+        async fn send(coins: &[u64]) -> (Option<u64>, bool) {
+            let (manager, wallet) = funded_bip44_wallet(coins).await;
+            let top_up = core_send_top_up(&wallet, SEND).await.expect("a top-up");
+            let to = wallet
+                .core()
+                .next_receive_address_for_account(0)
+                .await
+                .expect("an address to send to");
+            let signer = SeedBackedCoreSigner::new(OFFLINE_SEED, Network::Testnet);
+            let built = wallet
+                .core()
+                .finalize_transaction(
+                    platform_wallet::core_transaction_builder().add_output(&to, SEND),
+                    &[AccountTypePreference::BIP44],
+                    0,
+                    &signer,
+                )
+                .await;
+            if let Ok(built) = &built {
+                wallet.core().abandon_transaction(built).await;
+            }
+            let shutdown = manager.shutdown().await;
+            assert!(shutdown.all_clean(), "manager teardown: {shutdown:?}");
+            (top_up, built.is_ok())
+        }
+
+        let (Some(first), false) = send(&[]).await else {
+            panic!("an empty wallet cannot send");
+        };
+        assert_eq!(send(&[first]).await, (None, true));
+        let (Some(second), false) = send(&[first - 1]).await else {
+            panic!("one duff less than the reported coin cannot send");
+        };
+        assert_eq!(send(&[first - 1, second]).await, (None, true));
     }
 }

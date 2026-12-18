@@ -10,8 +10,8 @@
 //! `platform_wallet::e2e::bank` and embedded in the
 //! `FrameworkError::Bank` "Bank Core under-funded" message that
 //! `setup_with_core_funded_test_wallet` surfaces when the floor isn't
-//! met. End-to-end runs require at least
-//! `TEST_WALLET_CORE_FUNDING + CORE_TX_FEE_RESERVE` duffs so the
+//! met. End-to-end runs require bank coins that can send
+//! `TEST_WALLET_CORE_FUNDING` duffs net of the wallet's fee so the
 //! initial bank → test-wallet Core send clears.
 //!
 //! Pins the canonical asset-lock-funded registration contract:
@@ -54,7 +54,8 @@ const IDENTITY_INDEX: u32 = 0;
 /// account 0 prior to the asset-lock build. Sized at 2 DASH (testnet)
 /// to comfortably cover the lock amount + fee reserve + change UTXO
 /// without forcing the operator to top up between runs. The bank's
-/// `send_core_to` floor is `TEST_WALLET_CORE_FUNDING + CORE_TX_FEE_RESERVE`.
+/// `send_core_to` needs `TEST_WALLET_CORE_FUNDING` sendable net of the
+/// wallet's fee.
 const TEST_WALLET_CORE_FUNDING: u64 = 200_000_000;
 
 /// Amount locked into the asset-lock output (in duffs). 1 DASH on

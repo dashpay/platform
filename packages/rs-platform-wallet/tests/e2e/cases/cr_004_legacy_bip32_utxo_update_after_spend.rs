@@ -42,8 +42,8 @@ use crate::framework::wait::{wait_for_core_balance, wait_for_final_coins_of};
 const PER_UTXO_FUNDING: u64 = 50_000_000; // 0.5 DASH testnet
 
 /// Total funding the bank delivers across two `send_core_to` calls.
-/// Sized so the bank's `confirmed >= TOTAL + CORE_TX_FEE_RESERVE` gate
-/// clears with the same pre-funding floor used by CR-003.
+/// Sized so the bank's `send_core_to` preflight (each send net of the
+/// wallet's fee) clears with the same pre-funding floor used by CR-003.
 const TOTAL_FUNDING: u64 = PER_UTXO_FUNDING * 2;
 
 /// Deadline for each post-broadcast wait. Matches CR-003's

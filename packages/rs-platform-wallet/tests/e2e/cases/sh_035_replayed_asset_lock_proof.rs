@@ -53,7 +53,8 @@ use crate::framework::signer::SeedBackedCoreSigner;
 // asset-lock shield fee — shielding the full lock value is rejected before
 // the shield commits, so the REPLAY leg would never reach Drive's
 // single-use outpoint check. Core funding covers the lock plus its L1 tx
-// fee (+200_000 duffs headroom; an asset-lock tx fee is a few hundred duffs).
+// fee (+200_000 duffs headroom; a one-input asset-lock tx with change pays
+// 26,300 duffs at the wallet's rate).
 const TEST_WALLET_CORE_FUNDING: u64 = 1_950_000;
 const ASSET_LOCK_DUFFS: u64 = 1_750_000;
 const SHIELD_DUFFS: u64 = 1_400_000;

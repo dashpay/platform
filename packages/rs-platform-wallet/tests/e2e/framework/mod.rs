@@ -520,7 +520,8 @@ async fn setup_with_per_identity_funding_inner(
 ///    account 0 via [`platform_wallet::wallet::core::CoreWallet::next_receive_address_for_account`].
 /// 3. Send `duffs` from the bank's Core account to that address using
 ///    [`super::bank::BankWallet::send_core_to`] (gated on
-///    `confirmed >= duffs + CORE_TX_FEE_RESERVE`; under-funded errors
+///    the bank's final coins paying `duffs` net of the wallet's fee,
+///    [`super::bank::core_send_top_up`]; under-funded errors
 ///    surface as [`FrameworkError::Bank`] with the bank's Core receive
 ///    address embedded).
 /// 4. Wait up to [`CORE_FUNDING_TIMEOUT`] for the test wallet's

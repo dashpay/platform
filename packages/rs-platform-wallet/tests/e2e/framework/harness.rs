@@ -638,7 +638,7 @@ impl E2eContext {
         // Resolve / register the bank identity BEFORE the orphan
         // sweep so [`cleanup::sweep_orphans`] has a valid sweep
         // destination on its very first invocation.
-        let bank_identity = bank_identity::resolve_bank_identity(
+        let (bank_identity, bootstrap_core_outlay) = bank_identity::resolve_bank_identity(
             &bank,
             &workdir,
             config.bank_identity_id.as_deref(),
@@ -935,8 +935,7 @@ impl E2eContext {
         // both at/above `converge_min` AND unchanged since the prior read.
         // SPV-disabled runs never self-fund and can't advance the atomic, skip.
         if !config.disable_spv {
-            let converge_min = pre_bootstrap_core_duff
-                .saturating_sub(bank_identity::MAX_BOOTSTRAP_CORE_OUTLAY_DUFF);
+            let converge_min = pre_bootstrap_core_duff.saturating_sub(bootstrap_core_outlay);
             let timeout = config
                 .bank_core_gate_timeout
                 .unwrap_or(config::DEFAULT_BANK_CORE_GATE_TIMEOUT);
