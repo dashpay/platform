@@ -340,6 +340,51 @@ async fn should_wait_on_a_legacy_asset_lock_and_resume_with_only_the_reverified_
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_keep_a_legacy_proofless_observation_instant_send_locked_after_the_upgrade() {
+    let (wallet, info, tx) = registration_funding();
+    let op = OutPoint::new(tx.txid(), 0);
+    let lock = lock_for(&tx);
+    let entry = AssetLockEntry {
+        out_point: op,
+        transaction: tx.clone(),
+        account_index: 0,
+        funding_type: AssetLockFundingType::IdentityRegistration,
+        identity_index: 0,
+        operation_id: None,
+        shielded_recipient: None,
+        identity_recipient: None,
+        minimum_recipient_credits: None,
+        amount_duffs: 50_000,
+        status: AssetLockStatus::InstantSendLocked,
+        proof: None,
+    };
+    let mut snapshot = registration(&wallet, &info);
+    snapshot.core = Some(CoreChangeSet {
+        instant_locks_for_non_final_records: BTreeMap::from([(op.txid, lock.clone())]),
+        records: vec![record(tx.clone(), TransactionContext::InstantSend(lock))],
+        ..Default::default()
+    });
+    let mut locks = AssetLockChangeSet::default();
+    locks.asset_locks.insert(op, entry);
+    snapshot.asset_locks = Some(locks);
+    let (store, _tmp, path) = common::fresh_persister();
+    let w = wallet.wallet_id;
+    store.store(w, snapshot).unwrap();
+    rewind_to_v029(&store);
+    drop(store);
+
+    let store = SqlitePersister::open(SqlitePersisterConfig::new(&path)).unwrap();
+    assert_eq!(
+        store.asset_lock_status(&w, &op).unwrap(),
+        Some(AssetLockStatus::InstantSendLocked)
+    );
+    let state = store.load().unwrap();
+    let tracked = &state.wallets[&w].unused_asset_locks[&0][&op];
+    assert_eq!(tracked.status, AssetLockStatus::InstantSendLocked);
+    assert!(tracked.proof.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_keep_lock_first_observations_proofless_until_resume_or_chain_lock() {
     let (wallet, mut info, mut observed) = registration_funding();
     let w = wallet.wallet_id;

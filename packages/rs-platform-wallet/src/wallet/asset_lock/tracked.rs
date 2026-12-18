@@ -171,36 +171,30 @@ impl TrackedAssetLock {
     /// Restore a cached InstantSend proof only from verified evidence for
     /// this funding transaction. Broadcast keeps its inputs reserved and
     /// makes resume probe for local finality before attempting a resend.
+    /// A proof-less scan observation keeps its status: a proof would make it
+    /// look live, and Broadcast would have catch-up rebroadcast it.
     pub fn restore_instant_proof<E>(
         &mut self,
         verified_lock: impl FnOnce(&Txid) -> Result<Option<InstantLock>, E>,
     ) -> Result<(), E> {
-        if self.status.is_consumed() || matches!(self.proof, Some(AssetLockProof::Chain(_))) {
+        if self.status.is_consumed() || !matches!(self.proof, Some(AssetLockProof::Instant(_))) {
             return Ok(());
         }
-        if self.status != AssetLockStatus::InstantSendLocked
-            && !matches!(self.proof, Some(AssetLockProof::Instant(_)))
-        {
-            return Ok(());
-        }
-        if let Some(lock) = verified_lock(&self.out_point.txid)?
+        match verified_lock(&self.out_point.txid)?
             .filter(|lock| lock.txid == self.out_point.txid && lock.txid == self.transaction.txid())
         {
-            // A scan observation deliberately has no proof. Attaching one
-            // would make it look like a live operation and prevent later
-            // ChainLock enrichment from marking it RecoveredFromChain.
-            if self.proof.is_none() {
-                return Ok(());
+            Some(lock) => {
+                self.proof = Some(AssetLockProof::Instant(InstantAssetLockProof::new(
+                    lock,
+                    self.transaction.clone(),
+                    self.out_point.vout,
+                )));
+                self.status = AssetLockStatus::InstantSendLocked;
             }
-            self.proof = Some(AssetLockProof::Instant(InstantAssetLockProof::new(
-                lock,
-                self.transaction.clone(),
-                self.out_point.vout,
-            )));
-            self.status = AssetLockStatus::InstantSendLocked;
-        } else {
-            self.proof = None;
-            self.status = AssetLockStatus::Broadcast;
+            None => {
+                self.proof = None;
+                self.status = AssetLockStatus::Broadcast;
+            }
         }
         Ok(())
     }
