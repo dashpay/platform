@@ -7,7 +7,9 @@
 use super::super::{Selection, SigningRequirement};
 use crate::WalletResult;
 use dash_sdk::platform::contract_groups::ContractGroupMembershipsForContract;
+use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dash_sdk::platform::Fetch;
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -15,7 +17,7 @@ use dpp::address_funds::AddressWitness;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::{DataContract, TokenContractPosition};
 use dpp::identity::signer::Signer;
-use dpp::identity::IdentityPublicKey;
+use dpp::identity::{Identity, IdentityPublicKey};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::Identifier;
 use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
@@ -98,6 +100,35 @@ impl<S: Signer<IdentityPublicKey>> Signer<IdentityPublicKey> for KeyCheckWitness
     }
 }
 
+/// The automatic choice of `requirement`, reading the token contract's groups with
+/// `read_groups` each time the choice stops for them. A failed read is refused as made before
+/// anything was dispatched.
+async fn choose_token_key<'k, Fut>(
+    requirement: &SigningRequirement<'_>,
+    identity: &'k Identity,
+    signer: &impl Signer<IdentityPublicKey>,
+    stopped: &StoppedKeyTypes,
+    mut read_groups: impl FnMut() -> Fut,
+) -> Result<Option<&'k IdentityPublicKey>, PlatformWalletError>
+where
+    Fut: Future<Output = Result<Option<ContractGroupMembershipsForContract>, dash_sdk::Error>>,
+{
+    let mut selection = requirement.begin_selection(identity, signer, stopped);
+    loop {
+        match selection {
+            Selection::Done(chosen) => return Ok(chosen?),
+            Selection::NeedsContractGroups(step) => {
+                let memberships = read_groups()
+                    .await
+                    .map_err(|e| PlatformWalletError::Sdk(e).before_dispatch())?
+                    .unwrap_or_default();
+                selection =
+                    requirement.finish_selection(identity, signer, step, &memberships, stopped);
+            }
+        }
+    }
+}
+
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     pub(crate) async fn token_resolve_signing_key(
         &self,
@@ -122,18 +153,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         let stopped = self.core.sdk.stopped_key_types();
         let requirement =
             SigningRequirement::token(token_contract_id, token_contract_position, action);
-        let chosen = match requirement.begin_selection(&identity, signer, &stopped) {
-            Selection::Done(chosen) => chosen,
-            Selection::NeedsContractGroups(step) => {
-                let memberships =
-                    ContractGroupMembershipsForContract::fetch(&self.core.sdk, token_contract_id)
-                        .await
-                        .map_err(|e| PlatformWalletError::Sdk(e).before_dispatch())?
-                        .unwrap_or_default();
-                requirement.finish_selection(&identity, signer, step, &memberships, &stopped)
-            }
-        };
-        let signing_key = chosen?
+        let read_groups =
+            || ContractGroupMembershipsForContract::fetch(&self.core.sdk, token_contract_id);
+        let signing_key = choose_token_key(&requirement, &identity, signer, &stopped, read_groups)
+            .await?
             .ok_or_else(|| {
                 requirement.no_usable_key(
                     *identity_id,

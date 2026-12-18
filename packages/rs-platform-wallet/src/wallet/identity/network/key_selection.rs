@@ -316,8 +316,6 @@ fn qualifies(
         && accept(&scope.bounds_check(key))
 }
 
-/// [`usable_signing_key_where`] at wall-clock time `now`, in milliseconds since the Unix
-/// epoch; `None` when the clock cannot be read.
 #[expect(
     clippy::too_many_arguments,
     reason = "the selection inputs plus the clock reading a test scripts"

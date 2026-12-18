@@ -103,11 +103,13 @@ impl<'a> From<DocumentSigningScope<'a>> for SigningScope<'a> {
 /// How the automatic choice moves through the purposes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Choice {
-    /// Each purpose in order, the next only when no key of the previous one can sign.
+    /// Each purpose in order, the next only when no key of the previous one can sign; a key
+    /// of a stopped type only when no key of another type, of any purpose, can sign.
     PurposesInOrder,
     /// A token operation: an AUTHENTICATION key Platform authorizes outright, else one bound
     /// to a contract group that holds the token, else, for a lone transfer or claim and only
-    /// when no AUTHENTICATION key is eligible, a TRANSFER key.
+    /// when no AUTHENTICATION key is eligible, a TRANSFER key; among the key types no switch
+    /// stops first, then among every type, each pass reading the groups for itself.
     Token,
     /// The SDK's rule for an identity update
     /// (`dash_sdk::platform::transition::update_identity::update_signing_key`), so the
@@ -121,8 +123,9 @@ enum Choice {
 pub(crate) enum Selection<'k> {
     /// The answer: [`SigningRequirement::select`]'s.
     Done(Result<Option<&'k IdentityPublicKey>, dash_sdk::Error>),
-    /// No key Platform authorizes outright can sign, and a key bound to a contract group is
-    /// eligible: [`SigningRequirement::finish_selection`] continues with the groups read.
+    /// No key Platform authorizes outright can sign in a pass, and a key bound to a contract
+    /// group is eligible: [`SigningRequirement::finish_selection`] continues with the groups
+    /// read for that pass, and may stop again for the next.
     NeedsContractGroups(GroupStep<'k>),
 }
 
@@ -153,10 +156,8 @@ enum Groups<'g> {
     Read(&'g ContractGroupMembershipsForContract),
 }
 
-/// The security levels a credit transfer or withdrawal accepts, whatever the key's purpose.
 const CREDIT_SIGNING_LEVELS: [SecurityLevel; 1] = [SecurityLevel::CRITICAL];
 
-/// The security levels any batch holding a token transition accepts.
 const TOKEN_SIGNING_LEVELS: [SecurityLevel; 1] = [SecurityLevel::CRITICAL];
 
 impl<'k> Selection<'k> {
@@ -296,7 +297,8 @@ impl<'a> SigningRequirement<'a> {
 
     /// A credit withdrawal paying `output_script`, or the identity's payout address when
     /// `None`: a CRITICAL TRANSFER key, or a CRITICAL OWNER key for the payout address only.
-    /// The automatic choice takes every TRANSFER key it can before an OWNER key.
+    /// The automatic choice takes a TRANSFER key before an OWNER key, and an OWNER key before
+    /// a TRANSFER key of a type an emergency switch stops.
     pub fn withdrawal(output_script: Option<CoreScript>) -> Self {
         Self {
             output_script,
@@ -384,8 +386,11 @@ impl<'a> SigningRequirement<'a> {
     /// [`select`](Self::select) for a token operation that may also take a key bound to a
     /// contract group, when `memberships`, the token contract's contract groups as Platform
     /// records them, say its group holds the token or its whole contract. Such a key is taken
-    /// only when no key Platform authorizes outright can sign. Only a token operation takes a
-    /// group-bound key; for any other requirement this is [`select`](Self::select).
+    /// only when no key Platform authorizes outright can sign in the same pass: the key types
+    /// outside `stopped` first, then every type, so a group-bound key of a type no switch stops
+    /// comes before an outright key of a stopped one. Both passes take `memberships`. Only a
+    /// token operation takes a group-bound key; for any other requirement this is
+    /// [`select`](Self::select).
     /// [`needs_contract_groups`](Self::needs_contract_groups) tells whether the memberships
     /// can change the answer.
     pub fn select_with_contract_groups<'k>(
@@ -395,10 +400,13 @@ impl<'a> SigningRequirement<'a> {
         memberships: &ContractGroupMembershipsForContract,
         stopped: &StoppedKeyTypes,
     ) -> Result<Option<&'k IdentityPublicKey>, dash_sdk::Error> {
-        match self.begin_selection(identity, signer, stopped) {
-            Selection::Done(chosen) => chosen,
-            Selection::NeedsContractGroups(step) => {
-                self.finish_selection(identity, signer, step, memberships, stopped)
+        let mut selection = self.begin_selection(identity, signer, stopped);
+        loop {
+            match selection {
+                Selection::Done(chosen) => return chosen,
+                Selection::NeedsContractGroups(step) => {
+                    selection = self.finish_selection(identity, signer, step, memberships, stopped)
+                }
             }
         }
     }
@@ -455,10 +463,11 @@ impl<'a> SigningRequirement<'a> {
     }
 
     /// The automatic choice after [`Selection::NeedsContractGroups`] stopped at `step`, by the
-    /// token contract's `memberships` read from Platform. The signer is asked only about the
-    /// keys bound to a group that holds the token or its whole contract, then about TRANSFER
-    /// keys when no AUTHENTICATION key is eligible, then, when no key of a type outside
-    /// `stopped` can sign, about the keys of every type.
+    /// token contract's `memberships` read from Platform for that step's pass. The signer is
+    /// asked only about the keys bound to a group that holds the token or its whole contract,
+    /// then about TRANSFER keys when no AUTHENTICATION key is eligible. When no key of a type
+    /// outside `stopped` can sign, the pass of every type follows and stops again for its own
+    /// read of the groups where a group-bound key is eligible.
     pub(crate) fn finish_selection<'k>(
         &self,
         identity: &'k Identity,
@@ -466,7 +475,7 @@ impl<'a> SigningRequirement<'a> {
         step: GroupStep<'k>,
         memberships: &ContractGroupMembershipsForContract,
         stopped: &StoppedKeyTypes,
-    ) -> Result<Option<&'k IdentityPublicKey>, dash_sdk::Error> {
+    ) -> Selection<'k> {
         self.token_choice(
             identity,
             signer,
@@ -475,7 +484,6 @@ impl<'a> SigningRequirement<'a> {
             Some(step.outright),
             Groups::Read(memberships),
         )
-        .answer()
     }
 
     /// A token choice from `pass`, resumed after its outright step when `outright` holds that
@@ -484,7 +492,8 @@ impl<'a> SigningRequirement<'a> {
     /// transfer or claim and only when no AUTHENTICATION key is eligible, a TRANSFER key. The
     /// first pass takes the key types outside `stopped`; when it finds no key the signer can
     /// sign with, a pass of every type follows, so a key of a stopped type signs only when no
-    /// other can, whichever step would find that other.
+    /// other can, whichever step would find that other. Groups read for the first pass stop
+    /// the pass of every type at its group step, for a read of its own.
     fn token_choice<'k>(
         &self,
         identity: &'k Identity,
@@ -492,7 +501,7 @@ impl<'a> SigningRequirement<'a> {
         stopped: &StoppedKeyTypes,
         mut pass: TokenPass,
         mut outright: Option<Result<Option<&'k IdentityPublicKey>, dash_sdk::Error>>,
-        groups: Groups<'_>,
+        mut groups: Groups<'_>,
     ) -> Selection<'k> {
         loop {
             let key_types = self.pass_key_types(pass, stopped);
@@ -545,6 +554,9 @@ impl<'a> SigningRequirement<'a> {
                 && self.stops_a_selection_type(stopped)
             {
                 pass = TokenPass::EveryType;
+                if let Groups::Read(_) = groups {
+                    groups = Groups::Unread;
+                }
                 continue;
             }
             return Selection::Done(chosen);
