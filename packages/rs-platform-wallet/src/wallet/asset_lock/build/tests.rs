@@ -2020,6 +2020,98 @@ async fn should_send_under_the_callers_gate_when_a_teardown_queues_behind_it() {
     assert!(torn_down.load(std::sync::atomic::Ordering::SeqCst));
 }
 
+/// Broadcaster that queues a teardown on the generation while the send is
+/// in flight, and reports whether that teardown got through before the
+/// broadcast returned.
+#[derive(Default)]
+struct TeardownQueuingBroadcaster {
+    generation: std::sync::OnceLock<Arc<WalletGeneration>>,
+    calls: std::sync::atomic::AtomicUsize,
+    torn_down: Arc<std::sync::atomic::AtomicBool>,
+    torn_down_during_send: std::sync::atomic::AtomicBool,
+    teardown: Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+#[async_trait]
+impl TransactionBroadcaster for TeardownQueuingBroadcaster {
+    async fn broadcast(&self, transaction: &Transaction) -> Result<Txid, BroadcastError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let generation = Arc::clone(self.generation.get().expect("generation set"));
+        let teardown_generation = Arc::clone(&generation);
+        let torn_down = Arc::clone(&self.torn_down);
+        let teardown = tokio::spawn(async move {
+            let _guard = teardown_generation.teardown_guard().await;
+            torn_down.store(true, Ordering::SeqCst);
+        });
+        *self.teardown.lock().unwrap() = Some(teardown);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while generation.try_payment_guard_owned().is_some()
+                && !self.torn_down.load(Ordering::SeqCst)
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the teardown queues for the gate");
+        for _ in 0..16 {
+            tokio::task::yield_now().await;
+        }
+        self.torn_down_during_send
+            .store(self.torn_down.load(Ordering::SeqCst), Ordering::SeqCst);
+        Ok(transaction.txid())
+    }
+}
+
+#[tokio::test]
+async fn should_hold_the_gate_taken_at_admission_until_the_lock_is_sent() {
+    let broadcaster = Arc::new(TeardownQueuingBroadcaster::default());
+    let (manager, signer, _persistence) = funded_asset_lock_manager(Arc::clone(&broadcaster)).await;
+    assert!(broadcaster
+        .generation
+        .set(Arc::clone(manager.core.generation()))
+        .is_ok());
+
+    let (_, out_point) = tokio::time::timeout(
+        Duration::from_secs(10),
+        manager.broadcast_funded_asset_lock(
+            1_000_000,
+            0,
+            AssetLockFundingType::IdentityTopUp,
+            0,
+            &signer,
+        ),
+    )
+    .await
+    .expect("the send must not wait behind the teardown it holds off")
+    .unwrap();
+
+    assert_eq!(
+        broadcaster.calls.load(Ordering::SeqCst),
+        1,
+        "the lock was sent"
+    );
+    assert!(
+        !broadcaster.torn_down_during_send.load(Ordering::SeqCst),
+        "a teardown queued after admission waits for the send"
+    );
+    {
+        let wm = manager.core.wallet_manager.read().await;
+        let (_, info) = wm.get_wallet_and_info(&manager.core.wallet_id).unwrap();
+        let row = info
+            .tracked_asset_locks
+            .get(&out_point)
+            .expect("the sent lock stays tracked");
+        assert_ne!(row.status, AssetLockStatus::Built);
+    }
+
+    let teardown = broadcaster.teardown.lock().unwrap().take().unwrap();
+    tokio::time::timeout(Duration::from_secs(5), teardown)
+        .await
+        .expect("the teardown runs once the send has released the gate")
+        .unwrap();
+    assert!(broadcaster.torn_down.load(Ordering::SeqCst));
+}
+
 /// [`AlwaysRejectedBroadcaster`] that counts its calls, so a test can tell a
 /// retry refused before the network from one rejected by it.
 #[derive(Default)]

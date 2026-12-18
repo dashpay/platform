@@ -176,8 +176,8 @@ impl IdentityWallet {
             )));
         }
 
-        // The send runs under this permit: a second take would fail behind a teardown queued
-        // during signing, leaving the signed lock for catch-up with no invitation recorded.
+        // The build and its send run under this permit: the build's own non-waiting take would be
+        // refused behind a teardown queued since the permit was taken.
         let (path, out_point) = self
             .asset_locks
             .broadcast_funded_asset_lock_holding_gate(
