@@ -3,6 +3,7 @@ package org.dashfoundation.dashsdk.tokens
 import org.dashfoundation.dashsdk.errors.owningPaidHandle
 import org.dashfoundation.dashsdk.errors.readingPaidOutput
 import org.dashfoundation.dashsdk.wallet.op
+import org.dashfoundation.dashsdk.wallet.opReturningCompletedResult
 
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
@@ -681,13 +682,20 @@ class Dashpay internal constructor(private val walletHandle: Long,
      * before returning, so each successful call consumes an address for
      * good, shared with Core sends. It submits no payment and records no
      * history. Returns the address string. Blocking; runs on IO.
+     *
+     * A caller cancelled while the native call runs still gets the address
+     * once the call returns, instead of a `CancellationException` (see
+     * `opReturningCompletedResult`): the reservation is already saved, so an
+     * address dropped here would be used up without anyone being told. Swift's
+     * detached task hands its value back the same way. Handle the address
+     * before suspending again: the coroutine stays cancelled.
      * ← Swift `ManagedPlatformWallet.reserveDashPayPaymentAddress(fromIdentityId:toContactIdentityId:)`.
      */
     suspend fun reservePaymentAddress(
         fromIdentityId: ByteArray,
         toContactIdentityId: ByteArray,
         coreSignerHandle: Long,
-    ): String = gate.op {
+    ): String = gate.opReturningCompletedResult {
         val address = mapNativeErrors {
             DashpayNative.reservePaymentAddress(
                 walletHandle, fromIdentityId, toContactIdentityId, coreSignerHandle,

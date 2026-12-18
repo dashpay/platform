@@ -200,7 +200,7 @@ pub(crate) fn manager_sdk(
 
 /// What a host should know after a read here panicked: nothing was sent or
 /// kept, so asking again is safe.
-const READ_PANIC_GUIDANCE: &str = "Nothing was sent or kept; ask again.";
+pub(crate) const READ_PANIC_GUIDANCE: &str = "Nothing was sent or kept; ask again.";
 
 /// The keys of the identity `identity_id`, as the network proves it now,
 /// that an entry of any private document type may be sealed to: its enabled

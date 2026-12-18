@@ -14,7 +14,7 @@ use crate::check_ptr;
 use crate::error::*;
 use crate::handle::*;
 use crate::identity_persistence::{fixed_address, platform_address_buffer};
-use crate::private_document_create::manager_sdk;
+use crate::private_document_create::{manager_sdk, READ_PANIC_GUIDANCE};
 use crate::runtime::block_on_worker;
 use crate::types::*;
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
@@ -433,7 +433,7 @@ pub unsafe extern "C" fn platform_wallet_manager_fetch_dashpay_profile(
         "DashPay profile fetch",
         PlatformWalletFFIResultCode::ErrorWalletOperation,
         None,
-        "Nothing was sent or kept; ask again.",
+        READ_PANIC_GUIDANCE,
         || {
             check_ptr!(identity_id);
             let id = unwrap_result_or_return!(unsafe { read_identifier(identity_id) });
@@ -952,6 +952,25 @@ mod tests {
         }
     }
 
+    /// A mock SDK at the latest protocol version. It answers only the
+    /// requests a test tells it to expect, and fails every other one with a
+    /// transport error, as a failed network read would.
+    fn mock_sdk() -> dash_sdk::Sdk {
+        dash_sdk::SdkBuilder::new_mock()
+            .with_network(key_wallet::Network::Testnet)
+            .with_version(dpp::version::PlatformVersion::latest())
+            .build()
+            .expect("mock sdk")
+    }
+
+    /// A manager over `sdk`, registered. Remove it with
+    /// `PLATFORM_WALLET_MANAGER_STORAGE.remove`.
+    fn register_manager_over(sdk: dash_sdk::Sdk) -> Handle {
+        use crate::test_fixtures::{mock_manager_over, noop_persister};
+
+        PLATFORM_WALLET_MANAGER_STORAGE.insert(mock_manager_over(sdk, noop_persister()))
+    }
+
     /// A manager, registered, over a mock SDK that answers the profile query
     /// for `owner` with `stored` (`None`: no profile document for `owner`).
     fn manager_answering_the_profile_of(
@@ -959,7 +978,6 @@ mod tests {
         stored: Option<dpp::document::Document>,
     ) -> Handle {
         use crate::runtime::runtime;
-        use crate::test_fixtures::{mock_manager_over, noop_persister};
         use dash_sdk::drive::query::{OrderClause, WhereClause, WhereOperator};
         use dash_sdk::platform::DocumentQuery;
         use dash_sdk::query_types::Documents;
@@ -989,11 +1007,7 @@ mod tests {
             Some(document) => [(document.id(), Some(document))].into(),
             None => Documents::default(),
         };
-        let mut sdk = dash_sdk::SdkBuilder::new_mock()
-            .with_network(key_wallet::Network::Testnet)
-            .with_version(PlatformVersion::latest())
-            .build()
-            .expect("mock sdk");
+        let mut sdk = mock_sdk();
         runtime().block_on(async {
             sdk.mock()
                 .expect_fetch_many::<Identifier, dpp::document::Document, _, Documents>(
@@ -1003,7 +1017,28 @@ mod tests {
                 .await
                 .expect("the profile expectation");
         });
-        PLATFORM_WALLET_MANAGER_STORAGE.insert(mock_manager_over(sdk, noop_persister()))
+        register_manager_over(sdk)
+    }
+
+    /// Fetch the profile of `owner` through the manager `handle`, into
+    /// out-params that start as garbage and "has a profile", so the call is
+    /// seen to set both. Returns the result, the profile and the flag; free
+    /// the first two.
+    fn fetch_through(
+        handle: Handle,
+        owner: Identifier,
+    ) -> (PlatformWalletFFIResult, DashPayProfileFFI, bool) {
+        let mut out = std::mem::MaybeUninit::<DashPayProfileFFI>::uninit();
+        let mut has_profile = true;
+        let result = unsafe {
+            platform_wallet_manager_fetch_dashpay_profile(
+                handle,
+                owner.to_buffer().as_ptr(),
+                out.as_mut_ptr(),
+                &mut has_profile,
+            )
+        };
+        (result, unsafe { out.assume_init() }, has_profile)
     }
 
     /// The network read of any identity's profile hands it over as the
@@ -1093,6 +1128,62 @@ mod tests {
         assert!(!has_profile);
         assert!(out.display_name.is_null());
         unsafe { dashpay_profile_ffi_free(&mut out) };
+        let _ = PLATFORM_WALLET_MANAGER_STORAGE.remove(handle);
+    }
+
+    /// A profile document whose every field the wallet drops (here only an
+    /// `http:` avatar URL) reads as no profile, as the profile caches hold it.
+    #[test]
+    fn should_fetch_no_profile_when_the_wallet_drops_every_field() {
+        use dpp::document::{Document, DocumentV0};
+        use dpp::platform_value::Value;
+
+        let owner = Identifier::from([0x33; 32]);
+        let stored = Document::V0(DocumentV0 {
+            id: Identifier::from([0x63; 32]),
+            owner_id: owner,
+            revision: Some(1),
+            properties: [(
+                "avatarUrl".into(),
+                Value::Text("http://example.com/a.png".to_string()),
+            )]
+            .into(),
+            ..Default::default()
+        });
+        let handle = manager_answering_the_profile_of(owner, Some(stored));
+
+        let (result, mut out, has_profile) = fetch_through(handle, owner);
+        assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+        assert!(!has_profile);
+        assert!(out.avatar_url.is_null());
+        assert!(out.display_name.is_null());
+        unsafe { dashpay_profile_ffi_free(&mut out) };
+        let _ = PLATFORM_WALLET_MANAGER_STORAGE.remove(handle);
+    }
+
+    /// A fetch that fails after the manager's SDK was taken (the mock SDK
+    /// fails the request it was not told to expect, as a failed network read
+    /// would) is an error result with the wallet's code for an SDK failure,
+    /// the out-params left empty and safe to free.
+    #[test]
+    fn should_report_a_failed_fetch_with_the_profile_left_empty() {
+        let owner = Identifier::from([0x34; 32]);
+        let handle = register_manager_over(mock_sdk());
+
+        let (mut result, mut out, has_profile) = fetch_through(handle, owner);
+        assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorUnknown);
+        assert!(!result.message.is_null(), "the failure carries a message");
+        assert!(!has_profile);
+        assert!(out.display_name.is_null());
+        assert!(out.public_message.is_null());
+        assert!(out.avatar_url.is_null());
+        assert!(!out.core_payment_address_is_some);
+        assert!(!out.platform_payment_address_is_some);
+        assert!(!out.shielded_address_is_some);
+        unsafe {
+            dashpay_profile_ffi_free(&mut out);
+            platform_wallet_ffi_result_free(&mut result);
+        }
         let _ = PLATFORM_WALLET_MANAGER_STORAGE.remove(handle);
     }
 
