@@ -32,16 +32,15 @@ def dashSdkProperty = { name, fallback ->
   project.hasProperty(name) ? project.property(name) : dashSdkExt(name, fallback)
 }
 
-// Development only, both off by default, so a release resolves
-// org.dashj:dash-sdk-android:<package version> from Maven Central:
-// - dashSdkAndroidMavenLocal=true also looks for the Kotlin SDK in the local
-//   Maven repository (~/.m2), where `./gradlew :sdk:publishToMavenLocal` in
-//   packages/kotlin-sdk puts a local build;
-// - dashSdkAndroidVersion=<version> takes that version instead of this
-//   package's.
+// Development only, off by default, so a release resolves
+// org.dashj:dash-sdk-android:<package version>:
+// dashSdkAndroidVersion=<version> takes that version instead of this
+// package's, for a Kotlin SDK the host published to its local Maven repository
+// (`./gradlew :sdk:publishToMavenLocal` in packages/kotlin-sdk). The host adds
+// mavenLocal() to its own repositories: the app's classpath is resolved with
+// the host's repositories, not with this library's.
 // See "Building against a local Kotlin SDK" in the README.
 def dashSdkAndroidVersion = dashSdkProperty("dashSdkAndroidVersion", packageJson.version)
-def dashSdkAndroidMavenLocal = dashSdkProperty("dashSdkAndroidMavenLocal", "false").toString().toBoolean()
 
 android {
   namespace "org.dashfoundation.dashsdk.reactnative"
@@ -64,13 +63,6 @@ android {
 }
 
 repositories {
-  if (dashSdkAndroidMavenLocal) {
-    mavenLocal {
-      content {
-        includeGroup "org.dashj"
-      }
-    }
-  }
   google()
   mavenCentral()
 }

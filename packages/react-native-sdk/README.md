@@ -170,26 +170,37 @@ cd packages/kotlin-sdk
 ./gradlew :sdk:publishToMavenLocal -PsdkVersion=5.2.0-local
 ```
 
-Then point the module at it, in the host's `android/gradle.properties` (or
-with `-P` on the Gradle command line, or as extra properties of the host's
-root project):
+Then, in the host app:
 
-```properties
-dashSdkAndroidMavenLocal=true
-dashSdkAndroidVersion=5.2.0-local
-```
+1. Add the local Maven repository to the host's own repositories, for the
+   `org.dashj` group only. The app's classpath is resolved with the host's
+   repositories, so a repository this library declared would not be used. In
+   the root `android/build.gradle` of an app made from the React Native
+   template:
 
-| Property | Default | Effect |
-|---|---|---|
-| `dashSdkAndroidMavenLocal` | `false` | Also looks in the local Maven repository, for the `org.dashj` group only |
-| `dashSdkAndroidVersion` | this package's version | The `org.dashj:dash-sdk-android` version to depend on |
+   ```groovy
+   allprojects {
+       repositories {
+           mavenLocal {
+               content { includeGroup "org.dashj" }
+           }
+       }
+   }
+   ```
 
-With neither set, the module depends on `org.dashj:dash-sdk-android` at this
-package's version from the host's repositories, as a release will. A host
-whose `settings.gradle` declares its repositories with
-`RepositoriesMode.PREFER_SETTINGS` or `FAIL_ON_PROJECT_REPOS` does not use
-the repositories a library declares: add `mavenLocal()` to the host's own
-repositories instead.
+   A host whose `settings.gradle` declares its repositories in
+   `dependencyResolutionManagement` adds it there instead.
+
+2. Tell the module which version to depend on, in the host's
+   `android/gradle.properties` (or with `-P` on the Gradle command line, or as
+   an extra property of the host's root project):
+
+   ```properties
+   dashSdkAndroidVersion=5.2.0-local
+   ```
+
+Without `dashSdkAndroidVersion`, the module depends on
+`org.dashj:dash-sdk-android` at this package's version, as a release will.
 
 ### iOS: three `UserDefaults` keys the Swift SDK reads
 
