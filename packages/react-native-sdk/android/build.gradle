@@ -26,6 +26,23 @@ apply plugin: "com.facebook.react"
 
 def packageJson = new JsonSlurper().parse(file("../package.json"))
 
+// A Gradle property (-P, or a gradle.properties of the host) or an extra
+// property of the host's root project.
+def dashSdkProperty = { name, fallback ->
+  project.hasProperty(name) ? project.property(name) : dashSdkExt(name, fallback)
+}
+
+// Development only, both off by default, so a release resolves
+// org.dashj:dash-sdk-android:<package version> from Maven Central:
+// - dashSdkAndroidMavenLocal=true also looks for the Kotlin SDK in the local
+//   Maven repository (~/.m2), where `./gradlew :sdk:publishToMavenLocal` in
+//   packages/kotlin-sdk puts a local build;
+// - dashSdkAndroidVersion=<version> takes that version instead of this
+//   package's.
+// See "Building against a local Kotlin SDK" in the README.
+def dashSdkAndroidVersion = dashSdkProperty("dashSdkAndroidVersion", packageJson.version)
+def dashSdkAndroidMavenLocal = dashSdkProperty("dashSdkAndroidMavenLocal", "false").toString().toBoolean()
+
 android {
   namespace "org.dashfoundation.dashsdk.reactnative"
   compileSdkVersion dashSdkExt("compileSdkVersion", 35)
@@ -47,6 +64,13 @@ android {
 }
 
 repositories {
+  if (dashSdkAndroidMavenLocal) {
+    mavenLocal {
+      content {
+        includeGroup "org.dashj"
+      }
+    }
+  }
   google()
   mavenCentral()
 }
@@ -63,5 +87,12 @@ react {
 dependencies {
   implementation "com.facebook.react:react-android"
   // The Kotlin SDK is versioned with the platform, like this package.
-  implementation "org.dashj:dash-sdk-android:${packageJson.version}"
+  implementation "org.dashj:dash-sdk-android:${dashSdkAndroidVersion}"
+  // The module's own coroutine scopes; the Kotlin SDK's version.
+  implementation "org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2"
+
+  // JVM tests of the conversions (src/test): no device, no native library.
+  // Android's org.json is a stub on the JVM, so the tests take the real one.
+  testImplementation "junit:junit:4.13.2"
+  testImplementation "org.json:json:20240303"
 }
