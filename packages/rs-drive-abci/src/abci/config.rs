@@ -37,9 +37,44 @@ pub struct AbciConfig {
     /// Maximum time limit (in ms) to process state transitions to prepare proposal
     #[serde(default, deserialize_with = "from_opt_str_or_number")]
     pub proposer_tx_processing_time_limit: Option<u16>,
+
+    /// Maximum protobuf body size in bytes in either direction on the consensus socket.
+    /// Allow room above the combined 99 MiB block and sidecar for transaction records
+    /// and results. Both peers must also accommodate any application-specific events.
+    #[serde(
+        rename = "abci_consensus_max_message_size",
+        default = "AbciConfig::default_consensus_max_message_size",
+        deserialize_with = "deserialize_message_size"
+    )]
+    pub consensus_max_message_size: usize,
+}
+
+fn deserialize_message_size<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<usize, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Size {
+        Bytes(usize),
+        Text(String),
+    }
+    let bytes = match Size::deserialize(deserializer)? {
+        Size::Bytes(value) => value,
+        Size::Text(value) => value.parse().map_err(serde::de::Error::custom)?,
+    };
+    if bytes == 0 {
+        return Err(serde::de::Error::custom(
+            "ABCI_CONSENSUS_MAX_MESSAGE_SIZE must be greater than zero",
+        ));
+    }
+    Ok(bytes)
 }
 
 impl AbciConfig {
+    fn default_consensus_max_message_size() -> usize {
+        128 * 1024 * 1024
+    }
+
     pub(crate) fn default_genesis_height() -> u64 {
         1
     }
@@ -58,6 +93,7 @@ impl Default for AbciConfig {
             chain_id: "chain_id".to_string(),
             log: Default::default(),
             proposer_tx_processing_time_limit: Default::default(),
+            consensus_max_message_size: Self::default_consensus_max_message_size(),
         }
     }
 }
@@ -65,6 +101,42 @@ impl Default for AbciConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn should_reject_a_zero_consensus_frame_limit() {
+        for limit in [serde_json::json!(0), serde_json::json!("0")] {
+            let error = serde_json::from_value::<AbciConfig>(serde_json::json!({
+                "abci_consensus_bind_address": "tcp://127.0.0.1:1234",
+                "abci_consensus_max_message_size": limit,
+            }))
+            .unwrap_err();
+            assert!(error
+                .to_string()
+                .contains("ABCI_CONSENSUS_MAX_MESSAGE_SIZE"));
+        }
+    }
+
+    #[test]
+    fn should_configure_the_consensus_frame_limit_from_the_environment() {
+        let config = envy::from_iter::<_, AbciConfig>(
+            [
+                (
+                    "ABCI_CONSENSUS_BIND_ADDRESS".to_owned(),
+                    "tcp://127.0.0.1:1234".to_owned(),
+                ),
+                (
+                    "ABCI_CONSENSUS_MAX_MESSAGE_SIZE".to_owned(),
+                    "123456789".to_owned(),
+                ),
+            ]
+            .into_iter(),
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(config).unwrap()["abci_consensus_max_message_size"],
+            123456789
+        );
+    }
 
     #[test]
     fn default_genesis_height_returns_one() {
@@ -98,6 +170,7 @@ mod tests {
             chain_id: "test-chain".to_string(),
             log: Default::default(),
             proposer_tx_processing_time_limit: None,
+            consensus_max_message_size: 123456,
         };
 
         let serialized = serde_json::to_string(&config).expect("should serialize");
@@ -108,6 +181,7 @@ mod tests {
         assert_eq!(deserialized.genesis_height, 42);
         assert_eq!(deserialized.genesis_core_height, 10);
         assert_eq!(deserialized.chain_id, "test-chain");
+        assert_eq!(deserialized.consensus_max_message_size, 123456);
         assert!(deserialized.proposer_tx_processing_time_limit.is_none());
     }
 
@@ -121,6 +195,7 @@ mod tests {
         assert_eq!(config.genesis_height, 1);
         assert_eq!(config.genesis_core_height, 1);
         assert_eq!(config.chain_id, "");
+        assert_eq!(config.consensus_max_message_size, 128 * 1024 * 1024);
         assert!(config.proposer_tx_processing_time_limit.is_none());
     }
 
@@ -143,6 +218,7 @@ mod tests {
             chain_id: "clone-test".to_string(),
             log: Default::default(),
             proposer_tx_processing_time_limit: Some(1000),
+            consensus_max_message_size: 123456,
         };
 
         let cloned = config.clone();
