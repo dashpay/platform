@@ -26,6 +26,17 @@ final class PlatformRecipientAddressTests: XCTestCase {
         Bech32m.encode(hrp: hrp, data: Data([typeByte]) + hash)!
     }
 
+    func testShouldRenderOnlyRecipientsRustCanReadBack() {
+        for type in addressTypes {
+            for hrp in ["dash", "tdash"] {
+                XCTAssertEqual(
+                    PlatformRecipientInput.displayAddress(type: type.storage, hash: type.hash, network: hrp == "dash" ? .mainnet : .testnet),
+                    address(type.bech32m, type.hash, hrp: hrp))
+            }
+            XCTAssertNil(PlatformRecipientInput.displayAddress(type: type.storage, hash: Data(), network: .mainnet))
+        }
+    }
+
     func testShouldParseEveryPlatformAddressTypeToItsStorageBytes() {
         for type in addressTypes {
             let text = address(type.bech32m, type.hash)
@@ -131,18 +142,15 @@ final class PlatformRecipientAddressTests: XCTestCase {
             .postQuantum(offered))
     }
 
-    /// Only Rust's two "the type is not there" refusals send the funding to
-    /// a classical address.
-    func testShouldFundAClassicalAddressOnlyWhereRustSaysTheTypeIsNotThere() {
-        let refusals: [PlatformWalletError] = [
-            .protocolVersionNotActive("network at 15"),
-            .sdkPinnedBelowProtocolVersion("sdk pinned at 15"),
-        ]
-        for refusal in refusals {
-            XCTAssertEqual(
-                Recipient.resolved(offer: .failure(refusal), addressesToDerive: 5),
-                .classical, "\(refusal)")
-        }
+    func testShouldOnlyOfferClassicalFundingWhenTheNetworkIsBelowActivation() {
+        let inactive = PlatformWalletError.protocolVersionNotActive("network at 15")
+        XCTAssertEqual(
+            Recipient.resolved(offer: .failure(inactive), addressesToDerive: 5),
+            .classical)
+        let pinned = PlatformWalletError.sdkPinnedBelowProtocolVersion("sdk pinned at 15")
+        XCTAssertEqual(
+            Recipient.resolved(offer: .failure(pinned), addressesToDerive: 5),
+            .unavailable(message: pinned.localizedDescription, canDerive: false))
     }
 
     func testShouldNotFallBackToAClassicalAddressOnAnyOtherRefusal() {

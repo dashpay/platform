@@ -398,7 +398,7 @@ struct FundFromAssetLockPlatformAddressView: View {
                         Text("New balance")
                             .foregroundColor(.secondary)
                         Spacer()
-                        Text(formatCredits(newBalance))
+                        Text(newBalance.map(formatCredits) ?? "Unavailable")
                             .font(.system(.body, design: .monospaced))
                     }
                     Button {
@@ -719,12 +719,12 @@ struct FundFromAssetLockPlatformAddressView: View {
         // has gone through by then: a read that fails shows no balance and
         // never turns the result into a failure.
         let recipientIsPostQuantum = recipient.isPostQuantum
-        let newBalance: ([ManagedPlatformAddressWallet.UpdatedBalance]) -> UInt64 = { updates in
+        let newBalance: ([ManagedPlatformAddressWallet.UpdatedBalance]) -> UInt64? = { updates in
             guard recipientIsPostQuantum else {
-                return updates.first(where: { $0.hash == recipientHash })?.balance ?? 0
+                return updates.first(where: { $0.hash == recipientHash })?.balance
             }
             return (try? addressWallet.p2pqkhAddresses())?
-                .first(where: { $0.address.hash == recipientHash })?.funds?.balance ?? 0
+                .first(where: { $0.address.hash == recipientHash })?.funds?.balance
         }
 
         // FFI closure — captured into the coordinator so the same
@@ -732,7 +732,7 @@ struct FundFromAssetLockPlatformAddressView: View {
         // resume flows. Returning the proof-attested credit
         // balance of the recipient so the terminal section can
         // surface a meaningful number.
-        let body: () async throws -> UInt64
+        let body: () async throws -> UInt64?
         var resuming: AssetLockBuiltOutPoint?
         if let lock = resumeFromLock {
             // Resume path: outpoint is decoded from the persisted

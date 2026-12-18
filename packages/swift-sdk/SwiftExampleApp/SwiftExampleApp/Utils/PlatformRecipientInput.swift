@@ -8,6 +8,11 @@ import SwiftDashSDK
 /// Only the form is read here. Which address types the network credits is
 /// Rust's decision, made when the payment is submitted.
 enum PlatformRecipientInput {
+    /// Render the same storage bytes as the wallet's Rust address parser.
+    static func displayAddress(type: UInt8, hash: Data, network: Network) -> String? {
+        DashPayProfile.paymentAddressString(kind: .platform, bytes: Data([type]) + hash, network: network)
+    }
+
     /// The storage type byte of a P2PKH address.
     static let p2pkhStorageType: UInt8 = 0
 

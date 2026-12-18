@@ -38,7 +38,7 @@ final class AddressFundFromAssetLockController: ObservableObject {
         /// Step 4: the address has been credited. `newBalance` is
         /// the proof-attested credit balance the caller should
         /// surface in the terminal banner.
-        case completed(newBalance: UInt64)
+        case completed(newBalance: UInt64?)
         /// Failure terminal state, presented by `PaymentFailure` from
         /// Rust's payment class. Its message is shown inline in
         /// `AddressFundFromAssetLockProgressView`'s step 4, and its action
@@ -160,7 +160,7 @@ final class AddressFundFromAssetLockController: ObservableObject {
     /// to `.completed(balance)` / `.failed(failure)` accordingly.
     func submit(
         resuming: AssetLockBuiltOutPoint? = nil,
-        body: @escaping () async throws -> UInt64
+        body: @escaping () async throws -> UInt64?
     ) {
         guard phase.permitsSubmit(resuming: resuming) else { return }
         phase = .inFlight

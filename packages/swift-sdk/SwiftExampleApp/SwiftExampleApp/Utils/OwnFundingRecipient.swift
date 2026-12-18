@@ -17,7 +17,7 @@ enum OwnFundingRecipient<Address: Equatable>: Equatable {
     case asking
     /// Rust offers this address: fund it.
     case postQuantum(Address)
-    /// Rust refused because the network, or this SDK, does not have
+    /// Rust refused because the network does not have
     /// post-quantum addresses: fund one of the wallet's P2PKH addresses, as
     /// before protocol version 16.
     case classical
@@ -40,7 +40,10 @@ enum OwnFundingRecipient<Address: Equatable>: Equatable {
             return .postQuantum(address)
         case .failure(let error):
             switch error as? PlatformWalletError {
-            case .protocolVersionNotActive?, .sdkPinnedBelowProtocolVersion?:
+            case .sdkPinnedBelowProtocolVersion?:
+                // The SDK pin says nothing about which outputs the network credits.
+                return .unavailable(message: error.localizedDescription, canDerive: false)
+            case .protocolVersionNotActive?:
                 return .classical
             default:
                 break

@@ -101,7 +101,7 @@ final class AddressFundFromAssetLockCoordinator: ObservableObject {
         recipientHash: Data,
         recipientType: UInt8,
         resuming: AssetLockBuiltOutPoint? = nil,
-        body: @escaping () async throws -> UInt64
+        body: @escaping () async throws -> UInt64?
     ) -> AddressFundFromAssetLockController {
         let key = SlotKey(
             walletId: walletId,
