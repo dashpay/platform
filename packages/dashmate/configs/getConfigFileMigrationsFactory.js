@@ -1799,12 +1799,10 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
 
         Object.entries(configFile.configs)
           .forEach(([, options]) => {
-            // Move the Tenderdash image onto the floating minor tag the base
-            // config now pins, so a patch release published on that line is
-            // picked up without a Dashmate release. Configs written while the
-            // base config pinned an exact version hold that version, and only a
-            // migration moves them off it. Pulled from the base config so it
-            // tracks whatever is pinned there.
+            // Copy the base config's Tenderdash image to existing configs. Configs
+            // written while the base config pinned an exact version hold that
+            // version, and only a migration moves them off it. Pulled from the
+            // base config so it tracks whatever is pinned there.
             // Keyed at the next release, not the released 4.1.0: the runner
             // skips fromVersion===toVersion, so a key equal to an operator's
             // current version never fires.
