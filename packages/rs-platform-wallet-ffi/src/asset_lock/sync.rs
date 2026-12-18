@@ -324,7 +324,8 @@ unsafe fn asset_lock_manager_resume_inner(
 /// refuse at the protocol version the network runs, asked afresh, or where
 /// that version cannot be read: such a lock is left as it is, nothing sent,
 /// for the next catch-up or an explicit resume. This entry point returns
-/// `ok` for it.
+/// `ok` for it. Nothing spends a catch-up's proof, so a lock a ChainLock
+/// marks recovered while it waits keeps that status.
 ///
 /// Returns `ok` on a successful proof resolution or for such a lock left
 /// as it is, an error on timeout / wait failure. The Swift caller is

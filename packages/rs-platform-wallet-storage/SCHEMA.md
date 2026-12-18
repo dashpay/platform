@@ -97,6 +97,7 @@ erDiagram
         BLOB wallet_id PK
         BLOB txid PK
         BLOB islock_blob "bincode-encoded InstantLock"
+        INTEGER verified "V030: restore only verified locks"
     }
 
     CORE_SYNC_STATE {
@@ -532,8 +533,29 @@ changing accounting. Later repairs cannot replace this recovery copy.
 
 ### `core_instant_locks`
 
-Instant-lock blobs for transactions that are broadcast but not yet
-finalized. Rows are removed when the transaction becomes confirmed.
+The wallet stores InstantSend locks for transactions awaiting finality.
+Sweeping the transaction or deleting its wallet removes the row.
+
+V030 adds `verified INTEGER NOT NULL DEFAULT 0 CHECK (verified IN (0, 1))`.
+The pinned dash-spv queues locks awaiting quorum data and delivers them to
+the wallet only after verification. SQLite marks those writes as verified
+and does not reverify signatures. Old rows without verification evidence
+default to 0.
+
+Bulk load, `get_tx_record`, coin restoration and stored sweep claims use the
+same rule. Mined records retain their block context. For an unmined payment,
+the lock must have `verified = 1` and name the transaction in the row key.
+Otherwise the payment reads as unconfirmed, even if its stored record
+contains an InstantSend lock.
+
+The wallet also reconciles two separately stored snapshots on load.
+A confirmed DashPay send whose Core record now reads as mempool returns
+to pending. A resumable asset lock with an InstantSend proof uses the
+verified lock for its funding transaction to rebuild the proof. Without
+that evidence it returns to `Broadcast` and keeps the funding transaction
+and reservations. A scan observation without a cached proof stays proof-less
+until explicit resume or ChainLock promotion. ChainLock proofs and terminal
+receipts remain intact.
 
 - PK: `(wallet_id, txid)`.
 - FK: `wallet_id → wallets(wallet_id) ON DELETE CASCADE`.
@@ -1083,3 +1105,4 @@ table-rebuild migration, as V004 does.
 | V027 | `V027__asset_lock_identity_recipient.rs` | Adds the nullable `asset_locks.identity_recipient BLOB` column (CHECK: NULL or exactly 32 bytes, the identity id) recording the identity an unbound identity top-up (`IdentityTopUpNotBound`) was built, or later assigned, to pay, so a resume after restart pays that identity and refuses another; the lifecycle blob is untouched. Adds the `asset_locks_identity_recipient_immutable` BEFORE UPDATE trigger, which aborts any change to a non-NULL `identity_recipient`. Purely additive; existing rows read back NULL, and an unbound top-up row without a recipient is unassigned until one is assigned. |
 | V028 | `V028__asset_lock_minimum_recipient_credits.rs` | Adds the nullable `asset_locks.minimum_recipient_credits INTEGER` column. Existing rows have no known minimum. |
 | V029 | `V029__pending_operations.rs` | Adds the pending operation store: `outbox_operations` (one row per operation a wallet sent, or is about to send, and does not know the outcome of), `outbox_attempts` (its signed transitions, byte for byte) and `outbox_gates` (the resources it holds while open), with a partial unique index that allows one open operation per `(wallet_id, intent_key)` and a trigger that removes a deleted wallet's operations. Attempts and gates are deleted with their operation, by foreign key. No foreign key to `wallets`, because an operation can be recorded before its wallet's row is flushed. Purely additive; an upgraded database starts with no pending operation. |
+| V030 | `V030__instant_lock_verified.rs` | Adds `core_instant_locks.verified INTEGER NOT NULL DEFAULT 0 CHECK (verified IN (0, 1))`. Earlier rows no longer establish finality or veto sweep releases until verified again or mined. The typed migration keeps an existing matching column and its values, and rejects other definitions with `ColumnDefinitionMismatch`. |

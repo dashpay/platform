@@ -13,6 +13,7 @@ use refinery_core::error::WrapMigrationError;
 mod legacy_v008;
 mod v022;
 mod v024;
+mod v030;
 
 #[cfg(any(test, feature = "__test-helpers"))]
 pub use v024::encode_legacy_contact_request;
@@ -58,6 +59,7 @@ fn run_with_runner(
         pool_sql: hook_sql(11),
         accounting_sql: hook_sql(22),
         contact_requests_sql: hook_sql(24),
+        verified_locks_sql: hook_sql(30),
         policy,
     };
     // Grouped reports never claim that rolled-back migrations were applied.
@@ -75,6 +77,7 @@ struct MigrationTransaction<'conn> {
     pool_sql: String,
     accounting_sql: String,
     contact_requests_sql: String,
+    verified_locks_sql: String,
     policy: LoadPolicy,
 }
 
@@ -87,6 +90,11 @@ impl refinery_core::traits::sync::Transaction for MigrationTransaction<'_> {
     ) -> Result<usize, Self::Error> {
         let mut count = 0;
         for query in queries {
+            if query == self.verified_locks_sql {
+                v030::add_verified_column(&self.tx, query)?;
+                count += 1;
+                continue;
+            }
             self.tx.execute_batch(query)?;
             if query == self.registration_sql {
                 legacy_v008::backfill_registrations(&self.tx)?;
@@ -464,6 +472,7 @@ pub(crate) fn rewind_to_v021(conn: &rusqlite::Connection) {
          DROP TRIGGER asset_locks_identity_recipient_immutable; \
          ALTER TABLE asset_locks DROP COLUMN identity_recipient; \
          DROP TABLE core_locked_outpoints; \
+         ALTER TABLE core_instant_locks DROP COLUMN verified; \
          DROP TABLE platform_p2pqkh_addresses; \
          DROP TABLE private_contact_requests_v2; DROP TABLE key_exchange_channel_counters; \
          DROP TABLE key_exchange_tag_keys; DROP TABLE exchange_document_cursors; \

@@ -1,7 +1,7 @@
 use crate::test_support::prelude::*;
 
-use dashcore::{BlockHash, OutPoint, Transaction};
-
+use dashcore::{ephemerealdata::instant_lock::InstantLock, BlockHash, OutPoint, Transaction};
+use dpp::prelude::AssetLockProof;
 use key_wallet::{
     managed_account::transaction_record::{TransactionDirection, TransactionRecord},
     transaction_checking::transaction_router::TransactionType,
@@ -20,6 +20,24 @@ use crate::{
 
 use key_wallet_manager::WalletId;
 
+fn manager_without_history(
+    wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
+    wallet_id: WalletId,
+) -> AssetLockManager<AlwaysRejectedBroadcaster> {
+    AssetLockManager::new(
+        Arc::new(mock_testnet()),
+        Arc::clone(wallet_manager),
+        wallet_id,
+        Arc::new(Notify::new()),
+        Arc::new(AlwaysRejectedBroadcaster),
+        WalletPersister::new(
+            wallet_id,
+            Arc::new(NoopTestPersister) as Arc<dyn PlatformWalletPersistence>,
+        ),
+        crate::test_support::wallet_generation(wallet_manager, &wallet_id),
+    )
+}
+
 async fn wallet_with_built_asset_lock(
     funding_type: AssetLockFundingType,
     identity_index: u32,
@@ -28,20 +46,8 @@ async fn wallet_with_built_asset_lock(
     WalletId,
     Transaction,
 ) {
-    let (wallet_manager, wallet_id, generation, signer) = fixtures::funded_bip44().await;
-    let sdk = Arc::new(mock_testnet());
-    let manager = AssetLockManager::new(
-        sdk,
-        Arc::clone(&wallet_manager),
-        wallet_id,
-        Arc::new(Notify::new()),
-        Arc::new(AlwaysRejectedBroadcaster),
-        WalletPersister::new(
-            wallet_id,
-            Arc::new(NoopTestPersister) as Arc<dyn PlatformWalletPersistence>,
-        ),
-        Arc::clone(&generation),
-    );
+    let (wallet_manager, wallet_id, _generation, signer) = fixtures::funded_bip44().await;
+    let manager = manager_without_history(&wallet_manager, wallet_id);
     let (tx, _path) = manager
         .build_asset_lock_transaction(1_000_000, 0, funding_type, identity_index, &signer)
         .await
@@ -437,6 +443,43 @@ async fn foreign_credit_output_yields_nothing() {
 }
 
 #[tokio::test]
+async fn should_resume_from_the_credit_account_alone_without_indexed_history() {
+    let (wallet_manager, wallet_id, tx) =
+        wallet_with_built_asset_lock(AssetLockFundingType::IdentityRegistration, 0).await;
+    let lock = InstantLock {
+        txid: tx.txid(),
+        inputs: tx.input.iter().map(|input| input.previous_output).collect(),
+        ..Default::default()
+    };
+    let record = record_for(
+        &tx,
+        AccountType::IdentityRegistration,
+        TransactionContext::InstantSend(lock.clone()),
+    );
+    reconstruct_tracked_asset_locks(&wallet_manager, &wallet_id, &[&record]).await;
+    {
+        let mut wm = wallet_manager.write().await;
+        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+        info.core_wallet
+            .accounts
+            .identity_registration
+            .as_mut()
+            .unwrap()
+            .transactions_mut()
+            .insert(tx.txid(), record);
+    }
+    let manager = manager_without_history(&wallet_manager, wallet_id);
+    let op = OutPoint::new(tx.txid(), 0);
+    let (proof, _) = manager
+        .resume_asset_lock(&op, Some(Duration::ZERO))
+        .await
+        .unwrap();
+    assert!(
+        matches!(proof, AssetLockProof::Instant(p) if p.instant_lock == lock && p.transaction == tx)
+    );
+}
+
+#[tokio::test]
 async fn recovered_lock_resumes_from_attached_proof() {
     let (wallet_manager, wallet_id, tx) =
         wallet_with_built_asset_lock(AssetLockFundingType::IdentityRegistration, 0).await;
@@ -447,19 +490,7 @@ async fn recovered_lock_resumes_from_attached_proof() {
     );
     let _cs = reconstruct_tracked_asset_locks(&wallet_manager, &wallet_id, &[&record]).await;
 
-    let sdk = Arc::new(mock_testnet());
-    let manager = AssetLockManager::new(
-        sdk,
-        Arc::clone(&wallet_manager),
-        wallet_id,
-        Arc::new(Notify::new()),
-        Arc::new(AlwaysRejectedBroadcaster),
-        WalletPersister::new(
-            wallet_id,
-            Arc::new(NoopTestPersister) as Arc<dyn PlatformWalletPersistence>,
-        ),
-        crate::test_support::wallet_generation(&wallet_manager, &wallet_id),
-    );
+    let manager = manager_without_history(&wallet_manager, wallet_id);
     let out_point = OutPoint::new(tx.txid(), 0);
     let (proof, _path) = manager
         .resume_asset_lock(&out_point, Some(Duration::from_secs(1)))
@@ -509,19 +540,7 @@ async fn live_flow_advance_overwrites_chain_lock_recovery_classification() {
         AssetLockStatus::RecoveredFromChain
     );
 
-    let sdk = Arc::new(mock_testnet());
-    let manager = AssetLockManager::new(
-        sdk,
-        Arc::clone(&wallet_manager),
-        wallet_id,
-        Arc::new(Notify::new()),
-        Arc::new(AlwaysRejectedBroadcaster),
-        WalletPersister::new(
-            wallet_id,
-            Arc::new(NoopTestPersister) as Arc<dyn PlatformWalletPersistence>,
-        ),
-        crate::test_support::wallet_generation(&wallet_manager, &wallet_id),
-    );
+    let manager = manager_without_history(&wallet_manager, wallet_id);
     let live_proof = dpp::prelude::AssetLockProof::Chain(chain_proof(78, out_point));
     manager
         .advance_asset_lock_status(&out_point, AssetLockStatus::ChainLocked, Some(live_proof))

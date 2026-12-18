@@ -13,13 +13,20 @@ use crate::changeset::PersistenceError;
 use crate::error::PlatformWalletError;
 use crate::wallet::persister::{TransientMissTally, WalletPersister};
 
+use super::super::funding_account::funding_family;
 use super::super::manager::AssetLockManager;
 use super::super::tracked::AssetLockStatus;
 use super::locate::{chain_proof_height_from_lookup, HeaderLookup, Located};
+use super::reconstruction::is_reconstruction_candidate;
 
 const LOCATE_MIN_INTERVAL: Duration = Duration::from_secs(30);
 
 const LOCATE_RETRY_INTERVAL: Duration = Duration::from_secs(60);
+
+/// How often a resumed proof wait re-reads the wallet between lock events. A ChainLock dash-spv
+/// defers until initial sync completes, and a proof reconstruction attaches to the tracked entry,
+/// both land without one. Mined-height lookups stay throttled by [`LOCATE_MIN_INTERVAL`].
+const RESUMED_RECHECK_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Longest a single mined-height lookup may hold the ChainLock-proof wait. The wait cannot see lock
 /// events or its deadline while a lookup is in flight, so a stalled DAPI node must not be able to
@@ -235,7 +242,25 @@ pub(in crate::wallet::asset_lock) fn funding_tx_record(
     txid: &Txid,
 ) -> Option<TransactionRecord> {
     let mut record = funding_accounts(accounts, account_index)
-        .find_map(|account| account.transactions().get(txid).cloned())?;
+        .find_map(|account| account.transactions().get(txid).cloned())
+        .or_else(|| {
+            accounts.all_accounts().into_iter().find_map(|account| {
+                let record = account.transactions().get(txid)?;
+                // A mempool-only observation has no proof and must not
+                // hide a mined record in the persister.
+                if !is_reconstruction_candidate(record) || record.txid != *txid {
+                    return None;
+                }
+                match &record.context {
+                    TransactionContext::Mempool => None,
+                    TransactionContext::InstantSend(lock) if lock.txid != *txid => None,
+                    _ => Some(record.clone()),
+                }
+            })
+        })?;
+    // An InstantSend lock finalizes the transaction, not one account's record,
+    // and a spend with no change can leave the lock only on the credit
+    // output's account.
     if !record.is_confirmed() && !matches!(record.context, TransactionContext::InstantSend(_)) {
         let lock = accounts.all_accounts().into_iter().find_map(|account| {
             match &account.transactions().get(txid)?.context {
@@ -272,6 +297,10 @@ pub(in crate::wallet::asset_lock) fn funding_tx_is_finalized(
     txid: &Txid,
 ) -> bool {
     funding_accounts(accounts, account_index).any(|account| account.transaction_is_finalized(txid))
+        || accounts.all_accounts().into_iter().any(|account| {
+            account.transaction_is_finalized(txid)
+                && funding_family(&account.managed_account_type().to_account_type()).is_some()
+        })
 }
 
 pub(in crate::wallet::asset_lock) fn record_holds_local_finality(
@@ -879,6 +908,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let mut record_header_log = RecordHeaderLog::default();
         let mut read_state = PollReadState::default();
         let mut locate_state = LocateState::default();
+        let mut deadline_reread = false;
 
         let (account_index, tracked_tx) = {
             let wm = self.wallet_manager.read().await;
@@ -926,12 +956,28 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             // Check the transaction record context for finality. Falls
             // back to the persister so a chainlocked record evicted
             // from the in-memory map is still observed.
-            let in_memory = {
+            let (in_memory, tracked_proof) = {
                 let wm = self.wallet_manager.read().await;
-                wm.get_wallet_info(&self.wallet_id).and_then(|info| {
-                    funding_tx_record(&info.core_wallet.accounts, account_index, &out_point.txid)
-                })
+                let info = wm.get_wallet_info(&self.wallet_id);
+                (
+                    info.and_then(|info| {
+                        funding_tx_record(
+                            &info.core_wallet.accounts,
+                            account_index,
+                            &out_point.txid,
+                        )
+                    }),
+                    info.and_then(|info| info.tracked_asset_locks.get(out_point))
+                        .and_then(|lock| lock.proof.clone()),
+                )
             };
+            // A resumed lock's record can be evicted by the ChainLock whose
+            // proof reconstruction then attaches to the tracked entry.
+            if lookup == MinedHeightLookup::WhenRecordCannotProve {
+                if let Some(proof) = tracked_proof {
+                    return Ok(proof);
+                }
+            }
             let record = record_or_persister_for_poll(
                 in_memory,
                 &self.persister,
@@ -987,7 +1033,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 }
             }
 
-            let look_up = lookup == MinedHeightLookup::WhenRecordCannotProve && record_cannot_prove;
+            let resumed = lookup == MinedHeightLookup::WhenRecordCannotProve;
+            let look_up = resumed && record_cannot_prove && !deadline_reread;
             if look_up {
                 if let Some(height) = self
                     .located_chain_proof_height(out_point, &mut locate_state, deadline)
@@ -1006,30 +1053,34 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 }
             }
 
-            // Wait for a lock event notification, the lookup's retry tick
-            // while it is looking up, or the deadline when one is
-            // configured. The `notified` future is the one we armed above,
-            // so any IS/CL event since then is already buffered into it.
-            let retry_tick = tokio::time::sleep(LOCATE_RETRY_INTERVAL);
+            // Wait for a lock event notification, a resumed wait's recheck
+            // tick, or the deadline when one is configured. The `notified`
+            // future is the one we armed above, so any IS/CL event since then
+            // is already buffered into it.
+            let retry_tick = tokio::time::sleep(RESUMED_RECHECK_INTERVAL);
             match deadline {
                 Some(dl) => {
                     let remaining = dl.saturating_duration_since(tokio::time::Instant::now());
-                    if remaining.is_zero() {
-                        return Err(PlatformWalletError::FinalityTimeout(*out_point));
-                    }
-                    tokio::select! {
-                        _ = &mut notified => continue,
-                        _ = retry_tick, if look_up => continue,
-                        _ = tokio::time::sleep(remaining) => {
-                            return Err(PlatformWalletError::FinalityTimeout(*out_point));
+                    if !remaining.is_zero() {
+                        tokio::select! {
+                            _ = &mut notified => continue,
+                            _ = retry_tick, if resumed => continue,
+                            _ = tokio::time::sleep(remaining) => {}
                         }
                     }
+                    // What landed since the last recheck without a lock event
+                    // still counts; the re-read makes no lookup.
+                    if resumed && !deadline_reread {
+                        deadline_reread = true;
+                        continue;
+                    }
+                    return Err(PlatformWalletError::FinalityTimeout(*out_point));
                 }
                 // No deadline: wait indefinitely for the next lock event.
                 None => {
                     tokio::select! {
                         _ = &mut notified => {}
-                        _ = retry_tick, if look_up => {}
+                        _ = retry_tick, if resumed => {}
                     }
                     continue;
                 }

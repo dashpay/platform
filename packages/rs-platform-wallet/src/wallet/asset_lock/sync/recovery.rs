@@ -373,6 +373,16 @@ const BROADCAST_TRANSPORT_READY_WAIT: Duration = Duration::from_secs(15);
 
 const DEFERRED_RESUME_TRANSPORT_WAIT: Duration = Duration::from_secs(10 * 60);
 
+/// Who takes a resume's proof.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ResumeFor {
+    /// A caller that goes on to spend the lock: its status write wins.
+    Spend,
+    /// An automatic catch-up or retry, whose proof nobody spends: a
+    /// `RecoveredFromChain` classification made while it waited stays.
+    Refresh,
+}
+
 /// RAII membership in the manager's deferred-resume set: dropped on every
 /// exit of the retry task — completion, expiry, or the runtime tearing the
 /// task down — so an outpoint can be deferred again afterwards.
@@ -755,11 +765,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// missed and a send is still needed, defer a retry until transport starts. Refusal at the
     /// lifecycle gate schedules no retry, even if removal is later cancelled.
     ///
-    /// `timeout` bounds proof acquisition, including the fallback for a recovered row missing its
-    /// proof. `None` selects `UNCONFIRMED_BROADCAST_PROOF_TIMEOUT`, **not** an infinite wait: even
-    /// an accepted send can lose to a competing spend. Expiry on `Built` or `Broadcast` reports
-    /// [`PlatformWalletError::TransactionBroadcastUnconfirmed`] and preserves the row for a later
-    /// proof.
+    /// A proof-less `InstantSendLocked` observation waits for evidence without rebroadcasting.
+    /// `timeout` bounds proof acquisition, including that wait and the fallback for a recovered
+    /// row missing its proof. `None` selects `UNCONFIRMED_BROADCAST_PROOF_TIMEOUT`, **not** an
+    /// infinite wait: even an accepted send can lose to a competing spend. Expiry on `Built` or
+    /// `Broadcast` reports [`PlatformWalletError::TransactionBroadcastUnconfirmed`] and preserves
+    /// the row for a later proof.
     ///
     /// An apparent input conflict can shorten the wait, never veto the attempt. Restored records
     /// can predate an offline reorg and do not prove finalized ancestry. Recheck before reporting a
@@ -798,6 +809,18 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         timeout: Option<Duration>,
         authorize: &ResumeAuthorization<'_>,
     ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath), PlatformWalletError> {
+        self.resume_authorized_asset_lock_for(out_point, timeout, authorize, ResumeFor::Spend)
+            .await
+    }
+
+    /// [`Self::resume_authorized_asset_lock`] for `resume_for`.
+    async fn resume_authorized_asset_lock_for(
+        &self,
+        out_point: &OutPoint,
+        timeout: Option<Duration>,
+        authorize: &ResumeAuthorization<'_>,
+        resume_for: ResumeFor,
+    ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath), PlatformWalletError> {
         let transport_missed = AtomicBool::new(false);
         // The row `authorize` approved, so a deferred retry resumes that lock
         // and no other: cleanup may remove it meanwhile and a build for
@@ -809,7 +832,13 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             Ok(())
         };
         let result = self
-            .resume_asset_lock_with(out_point, timeout, &transport_missed, &recording)
+            .resume_asset_lock_with(
+                out_point,
+                timeout,
+                &transport_missed,
+                &recording,
+                resume_for,
+            )
             .await;
         if transport_missed.load(Ordering::Relaxed) {
             let approved = approved.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -832,6 +861,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// reconnect): [`Self::resume_asset_lock`], except where that resume would broadcast the
     /// lock's Core transaction for a payment Platform may refuse at the protocol version the
     /// network runs ([`Self::refuse_uncreditable_catch_up_send`]).
+    ///
+    /// Nothing spends a catch-up's proof, so a lock a ChainLock marks
+    /// [`RecoveredFromChain`](AssetLockStatus::RecoveredFromChain) during the wait keeps that
+    /// status.
     pub async fn catch_up_asset_lock(
         &self,
         out_point: &OutPoint,
@@ -848,7 +881,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             );
             return Ok(None);
         }
-        self.resume_asset_lock(out_point, timeout).await.map(Some)
+        self.resume_authorized_asset_lock_for(out_point, timeout, &|_| Ok(()), ResumeFor::Refresh)
+            .await
+            .map(Some)
     }
 
     async fn resume_asset_lock_attempt(
@@ -857,8 +892,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         timeout: Option<Duration>,
         authorize: &ResumeAuthorization<'_>,
     ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath), PlatformWalletError> {
-        self.resume_asset_lock_with(out_point, timeout, &AtomicBool::new(false), authorize)
-            .await
+        self.resume_asset_lock_with(
+            out_point,
+            timeout,
+            &AtomicBool::new(false),
+            authorize,
+            ResumeFor::Refresh,
+        )
+        .await
     }
 
     async fn resume_asset_lock_with(
@@ -867,6 +908,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         timeout: Option<Duration>,
         transport_missed: &AtomicBool,
         authorize: &ResumeAuthorization<'_>,
+        resume_for: ResumeFor,
     ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath), PlatformWalletError> {
         tracing::info!(outpoint = %out_point, ?timeout, "resume_asset_lock: entered");
 
@@ -1672,6 +1714,15 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 self.validate_or_upgrade_proof(proof, account_index, out_point)
                     .await?
             }
+            (AssetLockStatus::InstantSendLocked, _) if existing_proof.is_none() => {
+                // A block recorded before restart can be covered by a
+                // later ChainLock without a per-transaction promotion.
+                // Allow the header check to run, without rebroadcasting.
+                let bound = timeout.or(Some(UNCONFIRMED_BROADCAST_PROOF_TIMEOUT));
+                let proof = self.wait_for_resumed_proof(out_point, bound).await?;
+                self.validate_or_upgrade_proof(proof, account_index, out_point)
+                    .await?
+            }
             (AssetLockStatus::InstantSendLocked | AssetLockStatus::ChainLocked, _) => {
                 // Already have a proof — validate / upgrade if stale.
                 let proof = existing_proof.ok_or_else(|| {
@@ -1747,6 +1798,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             }
         };
 
+        // A `RecoveredFromChain` row keeps its status: a resume proves nothing about Platform-side
+        // consumption. A refresh spends nothing, so it never moves a row out of that status,
+        // including one a ChainLock reclassified while it waited.
         let new_status = if status == AssetLockStatus::RecoveredFromChain {
             AssetLockStatus::RecoveredFromChain
         } else {
@@ -1755,10 +1809,36 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 dpp::prelude::AssetLockProof::Chain(_) => AssetLockStatus::ChainLocked,
             }
         };
-        let cs = self
-            .advance_asset_lock_status(out_point, new_status, Some(proof.clone()))
-            .await?;
-        self.queue_asset_lock_changeset(cs);
+        let keeps_recovery = |current: &AssetLockStatus| {
+            resume_for == ResumeFor::Refresh && *current == AssetLockStatus::RecoveredFromChain
+        };
+        let advanced = match self
+            .advance_asset_lock_status_if(
+                out_point,
+                |current| !keeps_recovery(current),
+                new_status,
+                Some(proof.clone()),
+            )
+            .await?
+        {
+            Some(cs) => Some(cs),
+            None => {
+                // The status asserts a ChainLock proof: an InstantSend one
+                // leaves the row's own.
+                let chain_proof =
+                    matches!(proof, dpp::prelude::AssetLockProof::Chain(_)).then(|| proof.clone());
+                self.advance_asset_lock_status_if(
+                    out_point,
+                    keeps_recovery,
+                    AssetLockStatus::RecoveredFromChain,
+                    chain_proof,
+                )
+                .await?
+            }
+        };
+        if let Some(cs) = advanced {
+            self.queue_asset_lock_changeset(cs);
+        }
         drop(dispatch_claim.take());
 
         // 4. Re-derive the one-time credit-output derivation path. One read
@@ -1807,11 +1887,18 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 ));
             }
         };
-        let credit_output = asset_lock_payload.credit_outputs.first().ok_or_else(|| {
-            PlatformWalletError::AssetLockTransaction(
-                "AssetLockPayload has no credit outputs".to_string(),
-            )
-        })?;
+        // The proof and signing path must refer to the same credit output.
+        let credit_output = asset_lock_payload
+            .credit_outputs
+            .get(lock.out_point.vout as usize)
+            .ok_or_else(|| {
+                PlatformWalletError::AssetLockTransaction(format!(
+                    "asset lock {} names credit output {}, but its payload has {}",
+                    lock.out_point.txid,
+                    lock.out_point.vout,
+                    asset_lock_payload.credit_outputs.len()
+                ))
+            })?;
 
         // 2. Get the address from the credit output's script_pubkey.
         let address = DashAddress::from_script(&credit_output.script_pubkey, self.sdk.network)
