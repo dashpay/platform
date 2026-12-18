@@ -312,11 +312,82 @@ final class AssetLockIdentityRecipientPersistenceTests: XCTestCase {
                     persist(context, walletBytes, outPointBytes,
                             try XCTUnwrap(identity.bindMemory(to: UInt8.self).baseAddress))
                 }
-                XCTAssertEqual(refused, -1)
+                XCTAssertEqual(refused, PlatformWalletPersistRC.constraint)
                 XCTAssertFalse(handler.endChangeset(walletId: walletId, success: false))
                 XCTAssertEqual(load(nil, walletBytes, outPointBytes, &found, &loaded), -1)
             }
         }
+    }
+
+    /// Calls the identity-recipient C shim as Rust does and returns its code.
+    private func assignThroughCallback(_ handler: PlatformWalletPersistenceHandler, identity: Data) throws -> Int32 {
+        let persist = try XCTUnwrap(handler.makePersistenceCallbacksExtension().on_persist_asset_lock_identity_recipient_fn)
+        let context = Unmanaged.passUnretained(handler).toOpaque()
+        return try walletId.withUnsafeBytes { wallet in
+            try rawOutPoint.withUnsafeBytes { outPoint in
+                try identity.withUnsafeBytes { identityBytes in
+                    persist(context,
+                            try XCTUnwrap(wallet.bindMemory(to: UInt8.self).baseAddress),
+                            try XCTUnwrap(outPoint.bindMemory(to: UInt8.self).baseAddress),
+                            try XCTUnwrap(identityBytes.bindMemory(to: UInt8.self).baseAddress))
+                }
+            }
+        }
+    }
+
+    /// Calls the changeset-end C shim as Rust does and returns its code.
+    private func endThroughCallback(_ handler: PlatformWalletPersistenceHandler, success: Bool) throws -> Int32 {
+        let callbacks = handler.makeCallbacks()
+        let end = try XCTUnwrap(callbacks.on_changeset_end_fn)
+        return try walletId.withUnsafeBytes { wallet in
+            end(callbacks.context, try XCTUnwrap(wallet.bindMemory(to: UInt8.self).baseAddress), success)
+        }
+    }
+
+    /// Each refusal the persistence contract names (a missing row, a row
+    /// recording another identity, a consumed row recording none) reaches Rust
+    /// as `PlatformWalletPersistRC.constraint`, and the rollback that follows
+    /// answers `0`, so Rust keeps that classification instead of reading an
+    /// unknown disposition. A call outside a round is not a verdict on the
+    /// data and stays a plain failure.
+    func testShouldReportEachRefusedAssignmentAsAConstraintViolation() throws {
+        let refusals: [(String, (PlatformWalletPersistenceHandler) throws -> Void)] = [
+            ("missing row", { _ in }),
+            ("another identity recorded", { try self.round($0, status: 1, recipient: self.recipient) }),
+            ("consumed row recording none", { try self.round($0, status: 1); try self.round($0, status: 4) }),
+        ]
+        for (name, setUp) in refusals {
+            let container = try DashModelContainer.createInMemory()
+            let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
+            try setUp(handler)
+            handler.beginChangeset(walletId: walletId)
+            XCTAssertEqual(try assignThroughCallback(handler, identity: otherRecipient),
+                           PlatformWalletPersistRC.constraint, name)
+            XCTAssertEqual(try endThroughCallback(handler, success: false), 0, name)
+        }
+
+        let container = try DashModelContainer.createInMemory()
+        let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
+        try round(handler, status: 1)
+        XCTAssertEqual(try assignThroughCallback(handler, identity: recipient), -1)
+    }
+
+    /// The changeset-end shim answers a commit with `0` and a rollback with `0`
+    /// (it always completes), and the assignment a rolled-back round staged is
+    /// gone.
+    func testShouldAnswerACompletedRollbackWithZero() throws {
+        let container = try DashModelContainer.createInMemory()
+        let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
+        try round(handler, status: 1)
+        handler.beginChangeset(walletId: walletId)
+        XCTAssertEqual(try assignThroughCallback(handler, identity: recipient), 0)
+        XCTAssertEqual(try endThroughCallback(handler, success: false), 0)
+        XCTAssertNil(try handler.loadAssetLockIdentityRecipient(walletId: walletId, outPoint: rawOutPoint))
+
+        handler.beginChangeset(walletId: walletId)
+        XCTAssertEqual(try assignThroughCallback(handler, identity: recipient), 0)
+        XCTAssertEqual(try endThroughCallback(handler, success: true), 0)
+        XCTAssertEqual(try handler.loadAssetLockIdentityRecipient(walletId: walletId, outPoint: rawOutPoint), recipient)
     }
 
     func testShouldDeclareIdentityRecipientsAsBit18() {

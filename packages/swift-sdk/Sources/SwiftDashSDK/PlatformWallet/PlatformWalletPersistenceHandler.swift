@@ -26,6 +26,20 @@ private enum AssetLockPersistenceError: Error {
     case assignmentOnConsumedLock
     case missingRecord
     case requiresChangeset
+
+    /// What the identity-recipient callback returns for this refusal. The
+    /// contract (`assign_asset_lock_identity_recipient`) classifies a missing
+    /// row, a row recording another identity and a consumed row recording
+    /// none as constraint violations; anything else is not a verdict on the
+    /// data and stays a plain failure.
+    var identityRecipientRC: Int32 {
+        switch self {
+        case .missingRecord, .conflictingIdentityRecipient, .assignmentOnConsumedLock:
+            return PlatformWalletPersistRC.constraint
+        case .malformedRecord, .duplicateOperationId, .conflictingShieldedRecipient, .requiresChangeset:
+            return -1
+        }
+    }
 }
 
 struct LiveModelFetcher: ModelFetching {
@@ -69,9 +83,11 @@ public enum PlatformWalletPersistRC {
 /// retries on this handler's behalf. Returning the transient sentinel from
 /// a callback inside a changeset round additionally asserts that a failed
 /// round is rolled back whole — which this handler does, via
-/// `endChangeset(success: false)`. The handlers below currently return
-/// only `0` / `1` / `-1`, so they always read as fatal; opting in is a
-/// per-callback change.
+/// `endChangeset(success: false)`, whose C shim then reports the rollback
+/// done (`0`). The handlers below return `0` / `1` / `-1`, which read as
+/// fatal, except the identity-recipient callback, which returns
+/// `PlatformWalletPersistRC.constraint` for a refused assignment; opting
+/// in is a per-callback change.
 // All mutable state (`backgroundContext`, caches) is confined to `serialQueue`
 // — the handler's de-facto actor — so it is safe to hand to a `@Sendable`
 // closure (e.g. the off-main `serialQueue.async` backfill dispatch).
@@ -3844,13 +3860,13 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// silently advancing its in-memory state (pending queues, cleared drain
     /// entries, ignored-sender deltas) against writes that never reached disk.
     ///
-    /// Failing this call when `success` is already `false` means the rollback
-    /// itself did not complete, so the round's disposition is unknown. Rust
-    /// classifies that as fatal and will not invite a re-send, regardless of
-    /// any retry sentinel returned here — re-issuing a changeset the store
-    /// could neither apply nor undo risks merging it twice. A retry sentinel
-    /// is only honoured on a *clean* round, where the commit failed but the
-    /// rollback succeeded and nothing was left behind.
+    /// With `success == false` it always returns `false` (nothing was
+    /// committed), and the rollback always completes: `rollback()` cannot
+    /// fail, and every write of the round is staged in `backgroundContext`
+    /// (deferred drains run only after a commit). The C shim therefore
+    /// reports a rollback as done (`0`), so Rust keeps the classification
+    /// the failing callback gave; a nonzero answer to a rollback would mean
+    /// the round's disposition is unknown, which Rust escalates to fatal.
     @discardableResult
     func endChangeset(walletId: Data, success: Bool) -> Bool {
         onQueue {
@@ -11038,11 +11054,13 @@ private func changesetEndCallback(
         .fromOpaque(context)
         .takeUnretainedValue()
     let walletId = Data(bytes: walletIdPtr, count: 32)
-    // Forward the commit outcome: a failed/rolled-back save returns non-zero so
-    // Rust's `store()` reports a persistence failure (it would otherwise treat
-    // the round as durably committed and clear its pending state).
+    // Forward the commit outcome: a failed save returns non-zero so Rust's
+    // `store()` reports a persistence failure (it would otherwise treat the
+    // round as durably committed and clear its pending state). A rollback
+    // (`success == false`) always completes, so it answers `0`: Rust then
+    // reports the round by the failing callback's own classification.
     let committed = handler.endChangeset(walletId: walletId, success: success)
-    return committed ? 0 : 1
+    return committed || !success ? 0 : 1
 }
 
 private func persistSyncStateCallback(
@@ -13307,6 +13325,8 @@ private func persistAssetLockIdentityRecipientCallback(
             walletId: Data(bytes: walletId, count: 32), outPoint: Data(bytes: outPoint, count: 36),
             identityId: Data(bytes: identityId, count: 32))
         return 0
+    } catch let error as AssetLockPersistenceError {
+        return error.identityRecipientRC
     } catch { return -1 }
 }
 
