@@ -123,6 +123,16 @@ regexes = [
 
 # Exact matches for deterministic signing vectors and wallet fixtures.
 [[rules.allowlists]]
+description = "Compressed public identity keys for split transaction signature verification"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^packages/rs-dpp/src/state_transition/split_form/vectors\.json$''']
+regexes = [
+  '''^identity_key": "0362c0a046dacce86ddd0343c6d3c7c79c2208ba0d9c9cf24a6d046d21d21f90f7"$''',
+  '''^identity_key": "03e0df8a0643eb261167420cbfe13c4b141ea6692870f5023516782a6e16312e0d"$''',
+]
+
+[[rules.allowlists]]
 condition = "AND"
 regexTarget = "match"
 paths = ['''^packages/js-dash-sdk/src/SDK/Client/Client\.spec\.ts$''']
@@ -379,6 +389,18 @@ condition = "AND"
 regexTarget = "match"
 paths = ['''^packages/wasm-sdk/tests/unit/identity-keys\.spec\.ts$''']
 regexes = ['''^PINNED_PRIVATE_KEY[ \t]*=[ \t]*'[a-f0-9]{64}'$''']
+
+[[rules.allowlists]]
+description = "ML-KEM-768 + ECDH P-384 test public key: the compressed P-384 point of a fixed scalar"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^packages/wasm-dpp2/tests/unit/mocks/MlKem/index\.(?:ts|js)$''']
+regexes = ['''^mlKem768EncapsulationKeyHex,\r?\n[ \t]+'03b01bfc4a2d7fe2095e6627cc5caf9abd153d5b551fe7f6da615da9d1bfd101e8'$''']
+
+[[rules.allowlists]]
+description = "The ML_KEM_768_ECDH_P384 key type name: an exact public identifier repeated across bindings and tests, so not path-scoped"
+regexTarget = "secret"
+regexes = ['''^ML_KEM_768_ECDH_P384$''']
 
 [[rules]]
 id = "private-key"

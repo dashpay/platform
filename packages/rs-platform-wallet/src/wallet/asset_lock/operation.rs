@@ -42,9 +42,6 @@ pub struct AssetLockOperationContext {
     started: AtomicBool,
     registrations: AtomicUsize,
     snapshot: Mutex<AssetLockOperationSnapshot>,
-    // An unpublished Built row cannot enter the live manager: generic resume
-    // could dispatch it before durability. Retain it here so explicit retries
-    // can repeat the checkpoint after a rolled-back or uncertain write.
     checkpoint: Mutex<Option<TrackedAssetLock>>,
 }
 
@@ -91,9 +88,6 @@ impl AssetLockOperationContext {
 }
 
 /// Keeps a queued or running drain visible until its invocation finishes.
-/// Dropping the last registration releases a pre-build operation, including
-/// on cancellation or an early error. Once an outpoint may be durable, its
-/// context remains registered until durable recovery establishes its outcome.
 #[must_use = "hold the registration until the drain worker and outcome snapshot finish"]
 #[derive(Debug)]
 pub struct AssetLockOperationRegistration {
@@ -135,8 +129,6 @@ fn snapshot_for_lock(lock: &TrackedAssetLock) -> AssetLockOperationSnapshot {
 }
 
 impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
-    /// Keep queued/active callers' leases, but do not retain terminal contexts
-    /// for the manager's lifetime. Durable DrainCompleted remains authoritative.
     fn publish_completed_operation(&self, operation_id: [u8; 16], out_point: OutPoint) {
         let mut operations = self
             .drain_operations
@@ -151,12 +143,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         }
     }
 
-    /// Durable drain-completion receipt, then live publication. Called once
-    /// Platform has executed this drain's Type18, or rejected a resumed Type18
-    /// because this exact outpoint was already consumed by an earlier attempt.
-    /// Durable BEFORE visible: a failed store or flush leaves the live row and
-    /// the context Pending, and the next resume re-derives completion from
-    /// Platform's verdict. Idempotent on an already completed row.
+    /// Durable drain-completion receipt, then live publication. Called once Platform has executed
+    /// this drain's Type18, or rejected a resumed Type18 because this exact outpoint was already
+    /// consumed by an earlier attempt. Durable BEFORE visible: a failed store or flush leaves the
+    /// live row and the context Pending, and the next resume re-derives completion from Platform's
+    /// verdict. Idempotent on an already completed row.
     #[cfg(feature = "shielded")]
     pub(crate) async fn complete_wallet_drain(
         &self,
@@ -296,8 +287,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .get(&operation_id)
             .filter(|context| !ignore_context.is_some_and(|ignored| Arc::ptr_eq(context, ignored)))
             .map(|context| context.snapshot());
-        // Terminal evidence always wins, including a generic exact-outpoint
-        // resume completing while the original context still says Pending.
         for snapshot in [live, durable, context].into_iter().flatten() {
             if snapshot.state == AssetLockOperationState::Completed {
                 if let Some(out_point) = snapshot.out_point {
@@ -340,9 +329,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         }
     }
 
-    /// Retry an unpublished checkpoint or repair the gap between durability
-    /// and live tracking. Status remains read-only; only an explicit retry
-    /// can make the exact operation's missing row durable and resumable.
     #[cfg(any(feature = "shielded", test))]
     async fn hydrate_wallet_drain(
         &self,
@@ -402,8 +388,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     lock.out_point == out_point && lock.operation_id == Some(operation_id)
                 })
                 .ok_or(PlatformWalletError::AssetLockNotTracked(out_point))?;
-            // No replacement transaction or funding key is created. Keep the
-            // candidate and spend fence if this retry also fails/cancels.
             self.persist_drain_lock_snapshot(&candidate)?;
             candidate
         };
@@ -411,8 +395,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let info = manager
             .get_wallet_info_mut(&self.wallet_id)
             .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
-        // A live advance wins over the loaded snapshot. In particular, never
-        // replace a newer proof or consumption state.
         let current = info
             .tracked_asset_locks
             .entry(out_point)
@@ -466,9 +448,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             }
             AssetLockOperationState::NotSent => {}
         }
-        // A concurrent invocation may have registered the same UUID first and
-        // just resolved to NotSent. Its guard still owns the slot until drop;
-        // an unregistered contender must retry instead of building invisibly.
         if !self
             .drain_operations
             .lock()
@@ -526,8 +505,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     && context.snapshot().state == AssetLockOperationState::Pending
             });
         if durable_pending || live_pending || context_pending {
-            // This UUID did not dispatch anything. Preserve the existing
-            // operation, whose own status/outpoint must be resolved first.
             operation.set(AssetLockOperationState::NotSent, None);
             return Err(PlatformWalletError::AssetLockTransaction(
                 "another wallet drain is pending; resume that transfer before starting a new one"

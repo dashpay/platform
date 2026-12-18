@@ -492,6 +492,7 @@ struct IdentityDetailView: View {
             DashPayProfileEditorView(
                 identityId: identity.identityId,
                 walletId: identity.wallet?.walletId,
+                network: identity.network,
                 existing: dashpayProfile,
                 onSaved: { saved in
                     // Adopt the freshly-broadcast profile into the UI
@@ -1195,6 +1196,8 @@ struct DashPayProfileEditorView: View {
     /// current single-wallet UI but will need tightening once the
     /// app supports multiple concurrent wallets.
     let walletId: Data?
+    /// The identity's network, which the profile write signs for.
+    let network: Network
     let existing: DashPayProfile?
     let onSaved: (DashPayProfile) -> Void
 
@@ -1221,11 +1224,13 @@ struct DashPayProfileEditorView: View {
     init(
         identityId: Data,
         walletId: Data?,
+        network: Network,
         existing: DashPayProfile?,
         onSaved: @escaping (DashPayProfile) -> Void
     ) {
         self.identityId = identityId
         self.walletId = walletId
+        self.network = network
         self.existing = existing
         self.onSaved = onSaved
         _paymentAddresses = StateObject(
@@ -1445,7 +1450,7 @@ struct DashPayProfileEditorView: View {
                 // does. Routes the document state-transition signature
                 // through the iOS Keychain so watch-only wallets work
                 // end-to-end.
-                let signer = KeychainSigner(modelContainer: modelContext.container)
+                let signer = KeychainSigner(modelContainer: modelContext.container, network: network)
                 let saved: DashPayProfile
                 dispatched = true
                 if isCreating {

@@ -4,6 +4,7 @@ use crate::platform_types::platform_state::PlatformState;
 use crate::rpc::core::CoreRPCLike;
 use dpp::block::block_info::BlockInfo;
 use dpp::consensus::codes::ErrorWithCode;
+use dpp::fee::archive_fee::ArchiveBytes;
 use dpp::fee::Credits;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
@@ -42,10 +43,43 @@ use super::super::StateTransitionAwareError;
 #[cfg(test)]
 pub(crate) mod test_fault_injection {
     use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
+    use dpp::fee::fee_result::FeeResult;
+    use dpp::fee::Credits;
+    use dpp::ProtocolError;
     use std::cell::Cell;
 
     thread_local! {
         pub static FAIL_NEXT_SUCCESSFUL_EXECUTION: Cell<bool> = const { Cell::new(false) };
+        static METERED_OVERRUN: Cell<Option<(Credits, Credits)>> = const { Cell::new(None) };
+    }
+
+    /// Arm one actual charge within a synchronous execution. Clear it even if
+    /// execution returns before metering or the test unwinds.
+    pub(crate) fn with_metered_overrun<T>(
+        storage: Credits,
+        processing: Credits,
+        execute: impl FnOnce() -> T,
+    ) -> T {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                METERED_OVERRUN.set(None);
+            }
+        }
+
+        assert!(METERED_OVERRUN.get().is_none(), "nested fee overrun");
+        let _reset = Reset;
+        METERED_OVERRUN.set(Some((storage, processing)));
+        let result = execute();
+        assert!(METERED_OVERRUN.get().is_none(), "expected a metered charge");
+        result
+    }
+
+    pub(crate) fn inject_metered_overrun(fee: &mut FeeResult) -> Result<(), ProtocolError> {
+        if let Some((storage, processing)) = METERED_OVERRUN.take() {
+            fee.checked_add_assign(FeeResult::default_with_fees(storage, processing))?;
+        }
+        Ok(())
     }
 
     /// If armed, consume the flag and replace a successful execution with the
@@ -219,6 +253,10 @@ where
                             &platform_ref,
                             block_info,
                             state_transition,
+                            ArchiveBytes {
+                                tx_bytes: raw_state_transition.len() as u64,
+                                declared_witness_bytes: 0,
+                            },
                             Some(transaction),
                         )
                         .map(|validation_result| {
@@ -413,7 +451,7 @@ fn error_to_internal_error_execution_result(
 /// Every kind matched here is one that `StateTransitionIsAllowedValidationV0::validate_is_allowed`
 /// refuses, unpaid and before execution, below the protocol version that introduces token pools,
 /// so this returns an empty list at every earlier version.
-fn token_shielded_pools_touched(state_transition: &StateTransition) -> Vec<[u8; 32]> {
+pub(super) fn token_shielded_pools_touched(state_transition: &StateTransition) -> Vec<[u8; 32]> {
     match state_transition {
         StateTransition::Batch(batch) => batch
             .transitions_iter()

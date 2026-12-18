@@ -38,6 +38,11 @@ token-market-contract:
   - packages/token-market-contract/schema/**
   - packages/token-market-contract/Cargo.toml
 
+key-exchange-contract:
+  - packages/key-exchange-contract/src/**
+  - packages/key-exchange-contract/schema/**
+  - packages/key-exchange-contract/Cargo.toml
+
 dashpay-contract:
   - packages/dashpay-contract/src/**
   - packages/dashpay-contract/schema/**

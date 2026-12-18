@@ -18,6 +18,7 @@ use crate::sqlite::error::WalletStorageError;
 use crate::sqlite::load_ctx::{LoadCtx, LoadSite, SiteCoords};
 use crate::sqlite::schema::blob;
 use crate::sqlite::schema::blob::impl_persistable_blob;
+use crate::sqlite::schema::key_exchanges;
 
 // PUBLIC material only: identity snapshot reaching the `entry_blob` column.
 impl_persistable_blob!(IdentityEntry);
@@ -479,6 +480,21 @@ pub fn load_prekeyed(
         crate::sqlite::schema::identity_scan_states::load_for_wallet(conn, wallet_id, ctx)?
     {
         state.scan_states.insert(*wallet_id, scan_state);
+    }
+    // Each identity's key exchange book: its cursors and the exchanges it
+    // opened. An identity without rows reads every bucket from 0.
+    let mut books = key_exchanges::load_for_wallet(conn, wallet_id)?;
+    for managed in state
+        .wallet_identities
+        .values_mut()
+        .flat_map(|by_index| by_index.values_mut())
+        .chain(state.out_of_wallet_identities.values_mut())
+    {
+        if let Some(book) = books.remove(&managed.identity.id()) {
+            let restored = managed.key_exchanges_mut();
+            restored.restore(book.cursors, book.exchanges);
+            restored.restore_exchange_documents(book.documents);
+        }
     }
     Ok(state)
 }

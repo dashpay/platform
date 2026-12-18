@@ -187,8 +187,11 @@ impl AddressWitnessWasm {
 
     /// Creates a P2SH witness from a list of signatures and the redeem script.
     ///
-    /// For a 2-of-3 multisig, `signatures` would be `[OP_0, sig1, sig2]` and
-    /// `redeemScript` would be `OP_2 <pub1> <pub2> <pub3> OP_3 OP_CHECKMULTISIG`.
+    /// For a 2-of-3 multisig signed by the first and third keys, `signatures` would be
+    /// `[sig1, sig3]`, the 65-byte compact signatures in the order of their keys, and
+    /// `redeemScript` would be `OP_2 <pub1> <pub2> <pub3> OP_3 OP_CHECKMULTISIG`. From
+    /// protocol version 16 the witness carries exactly the threshold number of signatures
+    /// and no `OP_0` placeholder; earlier versions skip empty and `[0x00]` entries.
     ///
     /// Each entry in `signatures` must be a `Uint8Array`. The signature count is
     /// validated by DPP (`MAX_P2SH_SIGNATURES = 17`) on serialization; this

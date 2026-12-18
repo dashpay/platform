@@ -31,7 +31,7 @@ describe('DPNS', () => {
   before(async () => {
     topLevelDomain = 'dash';
     secondLevelDomain = getRandomDomain();
-    client = await createClientWithFundedWallet(1250000);
+    client = await createClientWithFundedWallet(2000000);
   });
 
   after(async () => {
@@ -51,9 +51,8 @@ describe('DPNS', () => {
 
   describe('Any Identity', () => {
     before(async () => {
-      // An identity create costs about 212,000 duffs more with the ML_DSA_65 keys an identity
-      // registers from protocol version 16; the names are paid from what is left
-      identity = await client.platform.identities.register(812000);
+      // Cover the registration and the subsequent name purchases.
+      identity = await client.platform.identities.register(1500000);
 
       await waitForSTPropagated();
     });

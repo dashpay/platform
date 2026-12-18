@@ -4,7 +4,7 @@
 
 pub(super) mod contract;
 
-use super::facts::changes_hands;
+use super::facts::{changes_hands, writer_reference_leaf_membership};
 
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use crate::data_contract::document_type::class_methods::try_from_schema::typed_properties::TypedSource;
@@ -16,8 +16,8 @@ use crate::data_contract::document_type::permissions::{
     RULE_WHEN,
 };
 use crate::data_contract::document_type::property::{
-    names_the_writer, DocumentPropertyReferenceTarget, LookupKeyParam, LookupKeySource,
-    WhereCondition, WhereContainsBound, WhereNotEqualBound,
+    DocumentPropertyReferenceTarget, LookupKeyParam, LookupKeySource, WhereCondition,
+    WhereContainsBound, WhereNotEqualBound,
 };
 use crate::data_contract::document_type::property_constraints::{
     ConstraintComparison, PropertyConstraint,
@@ -190,10 +190,11 @@ pub(super) fn validate_document_type_permissions_v0(
                 schema_defs,
                 typed,
                 &subject,
-                &when.with_actor_read_as_owner(),
+                when,
                 true,
                 false,
                 &error,
+                platform_version,
             )?;
             let nodes = when.node_count();
             if nodes > usize::from(max_nodes) {
@@ -396,57 +397,19 @@ fn owner_as_writer_in_leaf(leaf: &DocumentPropertyReferenceTarget) -> Option<Str
 
 /// The first leaf of the `ownerRefersTo` or `creatorRefersTo` `target` in membership form,
 /// with why; `None` when every leaf is in commitment form, as far as the declaring type can
-/// tell: a document lookup whose `findBy` holds a function reading a property of the referring
-/// document, finding a document of the writer's own (a `findBy` or `where` entry
-/// `"$ownerId": "$ownerId"`), in the contract `data_contract_id` (a `contractId` naming it is a
-/// reference within it). That the found type never changes hands is checked with the
-/// contract's other types ([`contract`]).
+/// tell ([`writer_reference_leaf_membership`]). That the found type never changes hands is
+/// checked with the contract's other types ([`contract`]).
 fn membership_leaf(
     target: &DocumentPropertyReferenceTarget,
     data_contract_id: Identifier,
 ) -> Option<(String, &'static str)> {
-    for (leaf_path, leaf) in target.leaves_with_paths() {
-        let reason = match leaf.as_any_document_reference() {
-            Some(declaration) => match declaration.lookup {
-                Some(lookup) => {
-                    let reads_document = lookup
-                        .hash_key()
-                        .is_some_and(|(_, key)| key.properties_read().next().is_some());
-                    let writers_own = lookup
-                        .keys
-                        .get(OWNER_ID)
-                        .is_some_and(LookupKeySource::is_writer)
-                        || declaration
-                            .property_agreement
-                            .iter()
-                            .any(|(referring, referenced)| {
-                                names_the_writer(referring) && referenced == OWNER_ID
-                            });
-                    if !reads_document {
-                        Some(
-                            "its findBy holds no function reading a property of the referring \
-                             document, so it finds a document by the writer alone",
-                        )
-                    } else if !writers_own {
-                        Some("it does not find a document of the writer's own")
-                    } else if declaration
-                        .contract_id
-                        .is_some_and(|contract_id| contract_id != data_contract_id)
-                    {
-                        Some("it finds a document of another contract")
-                    } else {
-                        None
-                    }
-                }
-                None => Some("it finds a document by id, not by findBy"),
-            },
-            None => Some("it holds of the writer, whatever the document says"),
-        };
-        if let Some(reason) = reason {
-            return Some((leaf_path, reason));
-        }
-    }
-    None
+    target
+        .leaves_with_paths()
+        .into_iter()
+        .find_map(|(leaf_path, leaf)| {
+            writer_reference_leaf_membership(leaf, data_contract_id)
+                .map(|reason| (leaf_path, reason))
+        })
 }
 
 /// Whether `condition` is, or holds as a direct child of a top-level `allOf`, the equality

@@ -144,7 +144,7 @@ mod tests {
 
     #[test]
     fn should_prove_and_verify_finalized_epoch_infos() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(15).unwrap();
         let drive = setup_drive_with_initial_state_structure(Some(platform_version));
         let transaction = drive.grove.start_transaction();
 
@@ -250,7 +250,7 @@ mod tests {
 
     #[test]
     fn should_prove_and_verify_single_finalized_epoch_info() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(15).unwrap();
         let drive = setup_drive_with_initial_state_structure(Some(platform_version));
         let transaction = drive.grove.start_transaction();
 
