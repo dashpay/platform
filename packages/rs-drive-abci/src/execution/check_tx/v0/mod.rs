@@ -1,5 +1,6 @@
 use crate::error::Error;
 use crate::execution::check_tx::{CheckTxLevel, CheckTxResult};
+use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::execution_operation::ValidationOperation;
 use crate::execution::validation::state_transition::check_tx_verification::{
     state_transition_to_execution_event_for_check_tx, CheckTxExecutionEvent,
@@ -20,6 +21,7 @@ use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::CoreRPCLike;
 
 use dpp::consensus::ConsensusError;
+use dpp::fee::archive_fee::ArchiveBytes;
 
 use crate::error::execution::ExecutionError;
 use crate::execution::types::state_transition_container::v0::{
@@ -72,6 +74,10 @@ where
             &platform_ref,
             self.state.load().last_block_info(),
             state_transition,
+            ArchiveBytes {
+                tx_bytes: raw_tx.len() as u64,
+                declared_witness_bytes: 0,
+            },
             Some(transaction),
         )?;
 
@@ -179,6 +185,10 @@ where
         let validation_result = state_transition_to_execution_event_for_check_tx(
             platform_ref,
             &state_transition,
+            ArchiveBytes {
+                tx_bytes: raw_tx.len() as u64,
+                declared_witness_bytes: 0,
+            },
             check_tx_level,
             &self.check_tx_proof_verifier,
             platform_version,
@@ -217,6 +227,29 @@ where
                 state_transition.user_fee_increase(),
                 platform_version,
             )?;
+            // Registration prices the right to register a contract, independently of
+            // block resources. Only fee validation generations from v2 include it
+            // in the funding estimate. PV1–15 select v0 or v1 and skip this adjustment.
+            // Keep the full estimate for settlement and bill every transaction byte.
+            if let (
+                2..,
+                StateTransition::DataContractCreate(_) | StateTransition::DataContractUpdate(_),
+                ExecutionEvent::Paid {
+                    additional_fixed_fee_cost: Some(registration),
+                    ..
+                },
+            ) = (
+                platform_version
+                    .drive_abci
+                    .methods
+                    .state_transition_processing
+                    .validate_fees_of_event,
+                &state_transition,
+                &execution_event,
+            ) {
+                check_tx_result.gas_wanted =
+                    check_tx_result.gas_wanted.saturating_sub(*registration);
+            }
             check_tx_result.fee_result = Some(estimated_fee_result);
 
             // A batch that spends a token shielded pool note the pool already records can only
@@ -268,6 +301,8 @@ where
                             platform_version,
                         )?,
                     };
+                    // CheckTx admission is node-local and not consensus, so every
+                    // protocol version uses this path in place.
                     let verification = self
                         .check_tx_proof_verifier
                         .try_acquire_identity_nonce(
@@ -278,9 +313,7 @@ where
                             state_transition.shielded_proof_action_count(),
                             platform_version.protocol_version,
                         )
-                        .ok_or(Error::Execution(
-                            ExecutionError::CheckTxProofVerificationBusy,
-                        ))?;
+                        .map_err(|refusal| Error::Execution(refusal.into()))?;
                     if let IdentityProofVerification::Required(permit) = verification {
                         let proof_result =
                             state_transition.validate_shielded_proof(platform_version)?;
@@ -707,7 +740,7 @@ mod tests {
                 166, 203, 222, 4, 64, 31, 215, 199, 149, 151, 190, 246, 251, 44,
             ]),
             public_keys: BTreeMap::from([(1, key.clone())]),
-            balance: 27_000_000_000, // 0.27 Dash
+            balance: 30_000_000_000, // 0.3 Dash
             revision: 0,
         }
         .into();
@@ -803,7 +836,9 @@ mod tests {
             // stored: 431 more bytes as definitions
             // and a compiled document type is in form 1, which holds its permissions (one byte
             // more for each of the contract's four types, none declaring permissions)
-            26003226550
+            // and DashPay v4 adds the private type `privateContactRequestV2`: a fifth document
+            // type to register, without an index, and its definition's bytes
+            28018224000
         );
 
         let check_result = platform
@@ -1404,7 +1439,7 @@ mod tests {
                 166, 203, 222, 4, 64, 31, 215, 199, 149, 151, 190, 246, 251, 44,
             ]),
             public_keys: BTreeMap::from([(1, key.clone())]),
-            balance: 27_000_000_000, // 0.27 Dash
+            balance: 30_000_000_000, // 0.3 Dash
             revision: 0,
         }
         .into();
@@ -1507,7 +1542,9 @@ mod tests {
             // stored: 431 more bytes as definitions
             // and a compiled document type is in form 1, which holds its permissions (one byte
             // more for each of the contract's four types, none declaring permissions)
-            26006453100
+            // and DashPay v4 adds the private type `privateContactRequestV2`: a fifth document
+            // type to register, without an index, and its definition's bytes
+            28036448000
         );
 
         let check_result = platform
@@ -1850,9 +1887,9 @@ mod tests {
             public_keys: BTreeMap::from([(1, key.clone())]),
             // we have enough balance only for 1 insertion (this is where this test is different);
             // from protocol version 15 one insertion stores the contract compiled, about 1.8
-            // times its bytes, and DashPay v3 adds its declarations and a document type, so it
-            // needs more
-            balance: 26_400_000_000,
+            // times its bytes, DashPay v3 adds its declarations and a document type, and DashPay
+            // v4 the private `privateContactRequestV2`, so it needs more
+            balance: 29_500_000_000,
             revision: 0,
         }
         .into();
@@ -2268,7 +2305,9 @@ mod tests {
             // stored: 431 more bytes as definitions
             // and a compiled document type is in form 1, which holds its permissions (one byte
             // more for each of the contract's four types, none declaring permissions)
-            26003226550
+            // and DashPay v4 adds the private type `privateContactRequestV2`: a fifth document
+            // type to register, without an index, and its definition's bytes
+            28018224000
         );
 
         platform
@@ -2381,8 +2420,11 @@ mod tests {
             // Platform address and its rule, and the rule that keeps the earlier address as
             // stored: 431 more bytes as definitions, read and stored
             // and a compiled document type is in form 1, which holds its permissions (one byte
-            // more for each of the updated contract's five types, none declaring permissions)
-            31003234920
+            // more for each of the updated contract's types, none declaring permissions)
+            // and DashPay v4 adds the private type `privateContactRequestV2`: a sixth document
+            // type in the updated contract, without an index, and its definition's bytes, read
+            // and stored
+            33003679570
         );
 
         let check_result = platform
@@ -4920,7 +4962,7 @@ mod tests {
                 166, 203, 222, 4, 64, 31, 215, 199, 149, 151, 190, 246, 251, 44,
             ]),
             public_keys: BTreeMap::from([(1, key.clone())]),
-            balance: 27_000_000_000, // 0.27 Dash
+            balance: 30_000_000_000, // 0.3 Dash
             revision: 0,
         }
         .into();
@@ -5193,7 +5235,7 @@ mod tests {
         let identity: Identity = IdentityV0 {
             id: Identifier::new([7; 32]),
             public_keys: BTreeMap::from([(1, key.clone())]),
-            balance: 27_000_000_000, // 0.27 Dash
+            balance: 30_000_000_000, // 0.3 Dash
             revision: 0,
         }
         .into();
@@ -5321,7 +5363,7 @@ mod tests {
                     BasicError::SerializedObjectParsingError(_)
                 ))
             );
-            assert_eq!(balance, 27_000_000_000, "nothing is charged");
+            assert_eq!(balance, 30_000_000_000, "nothing is charged");
         }
     }
 
@@ -5343,7 +5385,7 @@ mod tests {
                 execution_result,
                 StateTransitionExecutionResult::SuccessfulExecution { .. }
             );
-            assert!(balance < 27_000_000_000, "the create is paid");
+            assert!(balance < 30_000_000_000, "the create is paid");
         }
     }
 }

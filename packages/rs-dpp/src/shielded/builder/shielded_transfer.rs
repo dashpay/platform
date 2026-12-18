@@ -1,3 +1,5 @@
+use super::pricing::{PoolSpend, Quote, SpendAmount};
+use crate::state_transition::split_form::StateTransitionForm;
 use grovedb_commitment_tree::{
     Anchor, Builder, BundleType, DashMemo, FullViewingKey, NoteValue, PaymentAddress, Scope,
     SpendAuthorizingKey,
@@ -38,9 +40,8 @@ use super::{prove_and_sign_bundle, serialize_authorized_bundle, OrchardProver, S
 /// - `memo` - 36-byte structured memo for the recipient (4-byte type tag + 32-byte payload)
 /// - `platform_version` - Protocol version
 ///
-/// The fee is not a parameter: a shielded transfer's `value_balance` IS the fee and consensus
-/// pins it to exactly `compute_minimum_shielded_fee`, so there is nothing for the caller to
-/// choose. Returns the built transition together with the fee (in credits) that was applied.
+/// The transfer's value balance must equal the flat fee plus the archive
+/// charge. Returns the built transition and that fee in credits.
 #[allow(clippy::too_many_arguments)]
 pub fn build_shielded_transfer_transition<P: OrchardProver>(
     spends: Vec<SpendableNote>,
@@ -54,7 +55,7 @@ pub fn build_shielded_transfer_transition<P: OrchardProver>(
     memo: [u8; 36],
     platform_version: &PlatformVersion,
 ) -> Result<(StateTransition, Credits), ProtocolError> {
-    let (builder, fee) = transfer_builder(
+    let (builder, quote) = transfer_builder(
         spends,
         recipient,
         transfer_amount,
@@ -62,6 +63,7 @@ pub fn build_shielded_transfer_transition<P: OrchardProver>(
         fvk,
         anchor,
         memo,
+        StateTransitionForm::Legacy,
         platform_version,
     )?;
 
@@ -78,7 +80,8 @@ pub fn build_shielded_transfer_transition<P: OrchardProver>(
         sb.binding_signature,
         platform_version,
     )?;
-    Ok((state_transition, fee))
+    quote.verify_legacy(&state_transition)?;
+    Ok((state_transition, quote.fee))
 }
 
 /// Builds the split form of a ShieldedTransfer: the transaction and its witness, with the
@@ -101,7 +104,7 @@ pub fn build_split_shielded_transfer_transition<P: OrchardProver>(
     memo: [u8; 36],
     platform_version: &PlatformVersion,
 ) -> Result<(RawStateTransition, Credits), ProtocolError> {
-    let (builder, fee) = transfer_builder(
+    let (builder, quote) = transfer_builder(
         spends,
         recipient,
         transfer_amount,
@@ -109,6 +112,7 @@ pub fn build_split_shielded_transfer_transition<P: OrchardProver>(
         fvk,
         anchor,
         memo,
+        StateTransitionForm::Split,
         platform_version,
     )?;
     let bundle = UnprovenBundle::build(builder, std::slice::from_ref(ask))?;
@@ -128,7 +132,8 @@ pub fn build_split_shielded_transfer_transition<P: OrchardProver>(
         },
         platform_version,
     )?;
-    Ok((raw, fee))
+    quote.verify_split(&raw, platform_version)?;
+    Ok((raw, quote.fee))
 }
 
 /// The Orchard builder of a shielded transfer and its fee: spends `spends`, pays
@@ -142,9 +147,13 @@ fn transfer_builder(
     fvk: &FullViewingKey,
     anchor: Anchor,
     memo: [u8; 36],
+    form: StateTransitionForm,
     platform_version: &PlatformVersion,
-) -> Result<(Builder<DashMemo>, Credits), ProtocolError> {
-    let total_spent: u64 = spends.iter().map(|s| s.note.value().inner()).sum();
+) -> Result<(Builder<DashMemo>, Quote), ProtocolError> {
+    let total_spent = spends
+        .iter()
+        .try_fold(0u64, |total, s| total.checked_add(s.note.value().inner()))
+        .ok_or(ProtocolError::Overflow("shielded notes total"))?;
 
     // Conservative action count: at least (spends, 2) since we always have
     // a recipient output and likely a change output.
@@ -154,6 +163,14 @@ fn transfer_builder(
     // fee fingerprint that breaks shielded uniformity).
     let fee = compute_minimum_shielded_fee(num_actions, platform_version)?;
 
+    let quote = PoolSpend::Transfer.quote(
+        num_actions,
+        fee,
+        SpendAmount::Net(0),
+        form,
+        platform_version,
+    )?;
+    let fee = quote.fee;
     let required = transfer_amount.checked_add(fee).ok_or_else(|| {
         ProtocolError::ShieldedBuildError("fee + transfer_amount overflows u64".to_string())
     })?;
@@ -210,7 +227,7 @@ fn transfer_builder(
             })?;
     }
 
-    Ok((builder, fee))
+    Ok((builder, quote))
 }
 
 #[cfg(test)]
@@ -346,7 +363,17 @@ mod tests {
         let min_fee = crate::shielded::compute_minimum_shielded_fee(2, platform_version)
             .expect("fee computation should not overflow");
         let transfer_amount = 10u64;
-        let note = test_spendable_note(transfer_amount + min_fee);
+        let fee = PoolSpend::Transfer
+            .quote(
+                2,
+                min_fee,
+                SpendAmount::Net(0),
+                StateTransitionForm::Legacy,
+                platform_version,
+            )
+            .unwrap()
+            .fee;
+        let note = test_spendable_note(transfer_amount + fee);
         let spends = vec![note];
 
         let sk = grovedb_commitment_tree::SpendingKey::from_bytes([42u8; 32]).expect("valid sk");

@@ -11,10 +11,11 @@ use crate::handle::*;
 use crate::persistence::{
     FFIPersister, FreePrivateContactScanStateFn, FreePrivateContactScanStateWalletsFn,
     FreeTrackedMasternodesFn, FreeWalletLockedOutpointsFn, FreeWalletP2pqkhAddressesFn,
-    LoadAssetLockOperationIdFn, LoadAssetLockShieldedRecipientFn, LoadIdentityBalanceBlockTimeFn,
-    LoadPrivateContactScanStateFn, LoadPrivateContactScanStateWalletsFn, LoadTrackedMasternodesFn,
-    LoadWalletLockedOutpointsFn, LoadWalletP2pqkhAddressesFn, PersistAssetLockOperationIdFn,
-    PersistAssetLockShieldedRecipientFn, PersistDpnsNameStatesFn,
+    LoadAssetLockIdentityRecipientFn, LoadAssetLockOperationIdFn, LoadAssetLockShieldedRecipientFn,
+    LoadIdentityBalanceBlockTimeFn, LoadPrivateContactScanStateFn,
+    LoadPrivateContactScanStateWalletsFn, LoadTrackedMasternodesFn, LoadWalletLockedOutpointsFn,
+    LoadWalletP2pqkhAddressesFn, PersistAssetLockIdentityRecipientFn,
+    PersistAssetLockOperationIdFn, PersistAssetLockShieldedRecipientFn, PersistDpnsNameStatesFn,
     PersistIdentityBalanceBlockTimeFn, PersistP2pqkhAddressesFn, PersistPrivateContactScanStateFn,
     PersistTrackedMasternodesFn, PersistWalletChangesetChainLockHeightFn,
     PersistWalletChangesetOutpointLocksFn, PersistWalletChangesetSweepsFn,
@@ -434,6 +435,14 @@ unsafe fn persistence_extension_callbacks(
         load_wallet_p2pqkh_addresses_free: slot!(
             on_load_wallet_p2pqkh_addresses_free_fn,
             FreeWalletP2pqkhAddressesFn
+        ),
+        persist_asset_lock_identity_recipient: slot!(
+            on_persist_asset_lock_identity_recipient_fn,
+            PersistAssetLockIdentityRecipientFn
+        ),
+        load_asset_lock_identity_recipient: slot!(
+            on_load_asset_lock_identity_recipient_fn,
+            LoadAssetLockIdentityRecipientFn
         ),
     }
 }

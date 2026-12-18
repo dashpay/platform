@@ -11,10 +11,7 @@ pub use state_transition_types::*;
 use bincode::{Decode, DecodeUntrusted, Encode};
 #[cfg(all(feature = "state-transition-signing", feature = "core_key_wallet"))]
 use dashcore::crypto::ecdsa::{EcdsaPublicKey, EcdsaRecSignature};
-#[cfg(any(
-    feature = "state-transition-signing",
-    feature = "state-transition-validation"
-))]
+#[cfg(feature = "state-transition-signing")]
 use dashcore::signer;
 #[cfg(feature = "state-transition-validation")]
 use dashcore::signer::double_sha;
@@ -223,7 +220,9 @@ use crate::state_transition::shield_from_identity_transition::{
     ShieldFromIdentityTransition, ShieldFromIdentityTransitionSignable,
     ShieldFromIdentityTransitionSplitContent,
 };
-use crate::state_transition::shield_transition::{ShieldTransition, ShieldTransitionSignable};
+use crate::state_transition::shield_transition::{
+    ShieldTransition, ShieldTransitionSignable, ShieldTransitionSplitContent,
+};
 use crate::state_transition::shielded_transfer_transition::{
     ShieldedTransferTransition, ShieldedTransferTransitionSignable,
     ShieldedTransferTransitionSplitContent,
@@ -731,6 +730,7 @@ pub enum StateTransition {
     AddressFundsTransfer(AddressFundsTransferTransition),
     AddressFundingFromAssetLock(AddressFundingFromAssetLockTransition),
     AddressCreditWithdrawal(AddressCreditWithdrawalTransition),
+    #[platform_split]
     Shield(ShieldTransition),
     #[platform_split]
     ShieldedTransfer(ShieldedTransferTransition),
@@ -1478,7 +1478,7 @@ impl StateTransition {
         }
     }
 
-    fn check_active_version(
+    pub(crate) fn check_active_version(
         &self,
         platform_version: &PlatformVersion,
     ) -> Result<(), ProtocolError> {
@@ -2209,6 +2209,28 @@ impl StateTransition {
         >,
         options: StateTransitionSigningOptions,
     ) -> Result<(), ProtocolError> {
+        self.verify_external_signing_key(
+            identity_public_key,
+            get_data_contract_security_level_requirement,
+            options,
+        )?;
+        let data = self.signable_bytes()?;
+        self.set_signature(signer.sign(identity_public_key, data.as_slice()).await?);
+        self.set_signature_public_key_id(identity_public_key.id());
+        Ok(())
+    }
+
+    /// Checks that `identity_public_key` may sign this transition: its contract bounds, its
+    /// purpose and security level for the transition's kind, and that it is enabled.
+    #[cfg(feature = "state-transition-signing")]
+    fn verify_external_signing_key(
+        &self,
+        identity_public_key: &IdentityPublicKey,
+        get_data_contract_security_level_requirement: Option<
+            impl Fn(Identifier, String) -> Result<SecurityLevel, ProtocolError>,
+        >,
+        options: StateTransitionSigningOptions,
+    ) -> Result<(), ProtocolError> {
         self.verify_identity_key_bounds(identity_public_key)?;
         match self {
             StateTransition::DataContractCreate(st) => {
@@ -2397,9 +2419,6 @@ impl StateTransition {
                 st.verify_public_key_is_enabled(identity_public_key)?;
             }
         }
-        let data = self.signable_bytes()?;
-        self.set_signature(signer.sign(identity_public_key, data.as_slice()).await?);
-        self.set_signature_public_key_id(identity_public_key.id());
         Ok(())
     }
 

@@ -25,8 +25,8 @@ use crate::outbox::store::OutboxStoreError;
 enum Settled {
     /// Its outcome is known and durably in the wallet's state.
     Closed(OperationState),
-    /// It is still open: it may still execute, or its outcome is not in the
-    /// wallet's state yet.
+    /// It is still open: it may still execute, it is not known yet whether it
+    /// executed, or its outcome is not in the wallet's state yet.
     Open,
     /// The store no longer holds it.
     Gone,
@@ -136,6 +136,14 @@ impl PlatformWallet {
                     tracing::warn!(operation = %id, %error,
                         "a pending operation could not be sent again");
                 }
+                Ok(Settled::Open)
+            }
+            // Its nonces are used up, so sending its bytes again does nothing, and nothing
+            // shows yet whether it was the top-up that used them. It may have executed: the
+            // record keeps its hold, and a later settle asks again.
+            Ok(Resolution::NotYetAttributed { consumed_by_height }) => {
+                tracing::debug!(operation = %id, consumed_by_height,
+                    "a pending operation's inputs are consumed and its outcome is not known yet");
                 Ok(Settled::Open)
             }
             Ok(Resolution::NotApplied {

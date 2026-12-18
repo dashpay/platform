@@ -4,12 +4,15 @@ use sha2::{Digest, Sha256};
 
 /// Domain separator of the split-form bundle sighash. It differs from the legacy domain
 /// `DashPlatformSighash`, so a digest of one form never equals a digest of the other.
-const SPLIT_SIGHASH_DOMAIN: &[u8] = b"DashPlatformSplitSighash";
+const SPLIT_SIGHASH_DOMAIN: &[u8] = b"DashPlatformSplitSighashV0";
+
+/// Domain separator of the digest the bundle of a group action signs in the split form.
+const SPLIT_GROUP_SIGHASH_DOMAIN: &[u8] = b"DashPlatformSplitGroupSighashV0";
 
 /// The digest that the spend authorization signatures and the binding signature of one
 /// shielded bundle sign in the split form of a state transition:
 ///
-/// `SHA-256("DashPlatformSplitSighash" || u8(bundle_index) || SHA-256(signed_part))`
+/// `SHA-256("DashPlatformSplitSighashV0" || u8(bundle_index) || SHA-256(signed_part))`
 ///
 /// `signed_part` is the transaction without its witness hash: both envelope tag bytes, the
 /// body version, the content and every slot declaration, the SHA-256 hash of each bundle's
@@ -35,6 +38,36 @@ pub fn split_bundle_sighash(signed_part: &[u8], bundle_index: u8) -> [u8; 32] {
     hasher.finalize().into()
 }
 
+/// The digest that the spend authorization signatures and the binding signature of the bundle
+/// of a group action sign in the split form: a `MintToPool` or `BurnFromPool` token transition
+/// of a batch that carries group information, for the proposer and every other signer alike.
+///
+/// `SHA-256("DashPlatformSplitGroupSighashV0" || bundle_commitment || action_id || proof_hash)`
+///
+/// `bundle_commitment` is the Orchard commitment of the bundle
+/// ([`orchard_bundle_commitment`](super::orchard_bundle_commitment)): its actions without their
+/// signatures, its flags, its value balance and its anchor. `action_id` is the id of the group
+/// action, computed by the proposer from that commitment, and `proof_hash` is the SHA-256 hash
+/// of the bundle's proof, the hash its slot declares.
+///
+/// Nothing in it differs between the signers of one action, so the proposer's bundle, proved
+/// and signed once, verifies unchanged in the transaction of every other signer. The action id
+/// commits to the proposer, the proposer's nonce, the token, the amount and the bundle, so the
+/// bundle verifies for no other action; the proof hash keeps a signer from attaching another
+/// proof to the proposer's signatures.
+pub fn split_group_bundle_sighash(
+    bundle_commitment: &[u8; 32],
+    action_id: &[u8; 32],
+    proof_hash: &[u8; 32],
+) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(SPLIT_GROUP_SIGHASH_DOMAIN);
+    hasher.update(bundle_commitment);
+    hasher.update(action_id);
+    hasher.update(proof_hash);
+    hasher.finalize().into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -42,7 +75,7 @@ mod tests {
 
     /// The preimage spelled out byte by byte, independently of the implementation.
     fn expected(signed_part: &[u8], bundle_index: u8) -> [u8; 32] {
-        let mut preimage = b"DashPlatformSplitSighash".to_vec();
+        let mut preimage = b"DashPlatformSplitSighashV0".to_vec();
         preimage.push(bundle_index);
         preimage.extend_from_slice(&Sha256::digest(signed_part));
         Sha256::digest(&preimage).into()
@@ -66,22 +99,22 @@ mod tests {
             (
                 b"",
                 0,
-                "12950bfa2dcfcc9810b647a4b320493ea781c2afb6e0ad19858670ffb0c31f4e",
+                "dbc781b7591e49de9667cbda860992741fe5a5778777944e8c423337a5761278",
             ),
             (
                 b"",
                 1,
-                "2341b18d05c1e96672388d04a2db05f17493c693c9ec26c559a092190c64fb39",
+                "021824db21f0840f8b0473a2dc51ab8b0f79202cee24c2aa076a3c910584a47b",
             ),
             (
                 &[0xff, 0x01, 0x00],
                 0,
-                "6fa88d3b3ef8d1b3618120174d83d4b4e0e7c3d93c732d43d6a3905ef492c81e",
+                "de71936aca6183a5e09298b7526a9f9da5c0c055aca3cf058bda8c97533d8751",
             ),
             (
                 &[0xff, 0x01, 0x00],
                 1,
-                "0abd80d65ba6e32109404ea83b7b0824aebe3d5f3480b977392d62299f97a12a",
+                "56921fb9a14f3c313647f30e7a38a339ae5a634b3ceead1c8433dfbf57acd246",
             ),
         ];
         for (signed_part, bundle_index, sighash) in cases {
@@ -103,6 +136,45 @@ mod tests {
         let inner: [u8; 32] = Sha256::digest(signed_part).into();
         assert_ne!(first, compute_platform_sighash(&inner, &[]));
         assert_ne!(first, compute_platform_sighash(&inner, &[0]));
+    }
+
+    #[test]
+    fn should_hash_the_group_domain_the_commitment_the_action_id_and_the_proof_hash() {
+        let commitment = [0x11; 32];
+        let action_id = [0x22; 32];
+        let proof_hash = [0x33; 32];
+        let mut preimage = b"DashPlatformSplitGroupSighashV0".to_vec();
+        preimage.extend_from_slice(&commitment);
+        preimage.extend_from_slice(&action_id);
+        preimage.extend_from_slice(&proof_hash);
+        let expected: [u8; 32] = Sha256::digest(&preimage).into();
+        let sighash = split_group_bundle_sighash(&commitment, &action_id, &proof_hash);
+        assert_eq!(sighash, expected);
+        assert_eq!(
+            hex::encode(sighash),
+            "81f9cb7d9f46340b8258df87323edee38929d4e7150e1999b656b8fcc173b52c"
+        );
+    }
+
+    #[test]
+    fn should_change_the_group_sighash_with_every_input_byte() {
+        let inputs = [[0x11u8; 32], [0x22; 32], [0x33; 32]];
+        let digest =
+            |inputs: &[[u8; 32]; 3]| split_group_bundle_sighash(&inputs[0], &inputs[1], &inputs[2]);
+        let original = digest(&inputs);
+        for input in 0..3 {
+            for position in 0..32 {
+                let mut changed = inputs;
+                changed[input][position] ^= 0x01;
+                assert_ne!(digest(&changed), original, "{input} at {position}");
+            }
+        }
+        // The inputs are not interchangeable, and the domain separates it from the split
+        // sighash of the same bytes.
+        assert_ne!(digest(&[inputs[1], inputs[0], inputs[2]]), original);
+        assert_ne!(digest(&[inputs[0], inputs[2], inputs[1]]), original);
+        let concatenated: Vec<u8> = inputs.concat();
+        assert_ne!(split_bundle_sighash(&concatenated, 0), original);
     }
 
     #[test]

@@ -15,7 +15,7 @@ use dpp::prelude::{AddressNonce, Identifier};
 use dpp::state_transition::proof_result::StateTransitionProofResult;
 use tokio::sync::RwLockReadGuard;
 
-use super::record::OperationState;
+use super::record::{OperationState, PendingOperation};
 use crate::changeset::PlatformWalletChangeSet;
 use crate::error::PlatformWalletError;
 use crate::wallet::persister::{NotDurable, WalletPersister};
@@ -203,7 +203,8 @@ pub(crate) enum ApplyError {
 /// What a kind reads and writes through.
 #[derive(Clone, Copy)]
 pub(crate) struct HandlerContext<'a> {
-    /// The wallet the operation belongs to.
+    /// The wallet the operation belongs to, at the generation the caller
+    /// holds the lifecycle gate of.
     pub(crate) wallet: &'a PlatformWallet,
 }
 
@@ -266,6 +267,7 @@ impl OperationKind {
     pub(crate) async fn attribute(
         &self,
         context: HandlerContext<'_>,
+        _record: &PendingOperation,
         evidence: Evidence<'_>,
     ) -> Result<Attribution, PlatformWalletError> {
         match self {
@@ -289,6 +291,7 @@ impl OperationKind {
     pub(crate) async fn apply(
         &self,
         context: HandlerContext<'_>,
+        _record: &PendingOperation,
         outcome: &OperationState,
         lifecycle: &RwLockReadGuard<'_, ()>,
     ) -> Result<DurablyApplied, ApplyError> {
@@ -301,6 +304,10 @@ impl OperationKind {
             }
             #[cfg(any(test, feature = "test-utils"))]
             OperationKind::Probe(probe) => {
+                assert_eq!(
+                    &_record.state, outcome,
+                    "the record a handler applies shows the outcome"
+                );
                 if probe.stores {
                     DurablyApplied::from_store(
                         context.wallet.persister(),

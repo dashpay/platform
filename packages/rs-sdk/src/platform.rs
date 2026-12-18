@@ -39,6 +39,7 @@ pub mod moderation_charters;
 pub mod private_document_entries;
 #[cfg(test)]
 mod private_document_envelope_tests;
+pub mod private_document_exchange;
 pub mod private_document_scan;
 pub mod private_document_seal;
 pub mod proved_identity;

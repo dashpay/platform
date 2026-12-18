@@ -1,3 +1,4 @@
+use super::address::{set_witnesses, AddressSlot};
 use super::bundle::bundles_mut;
 use super::slots::{declarations, split_version, SlotDeclaration};
 use super::types::{
@@ -6,8 +7,10 @@ use super::types::{
 };
 use super::wire::{
     byte, invalid, invalid_write, put_varint, take, varint, write_error, ENVELOPE_LEN,
-    ENVELOPE_MARKER, ENVELOPE_VERSION,
+    ENVELOPE_MARKER, ENVELOPE_VERSION, WITNESS_HASH_LEN,
 };
+use crate::address_funds::PlatformAddress;
+use crate::consensus::ConsensusError;
 use crate::identifier::Identifier;
 use crate::identity::KeyType;
 use crate::state_transition::identity_create_from_shielded_pool_transition::{
@@ -23,6 +26,7 @@ use crate::state_transition::{
 use crate::util::hash::hash_single;
 use crate::version::PlatformVersion;
 use crate::ProtocolError;
+use std::collections::BTreeMap;
 
 fn check_sizes(
     body: &[u8],
@@ -44,13 +48,9 @@ fn check_sizes(
         total as u64,
         state_transition_size_limit(content, platform_version),
     )
-    .map_err(|e| ProtocolError::PlatformDeserializationError(e.to_string()))?;
-    if platform_version
-        .system_limits
-        .max_witness_size
-        .is_some_and(|limit| witness_len as u64 > limit)
-    {
-        return Err(invalid("witness exceeds max_witness_size"));
+    .map_err(ConsensusError::from)?;
+    if let Some(limit) = platform_version.system_limits.max_witness_size {
+        check_size(witness_len as u64, limit).map_err(ConsensusError::from)?;
     }
     Ok(())
 }
@@ -61,14 +61,20 @@ fn derived_identity_id(create: &IdentityCreateTransition) -> Result<Identifier, 
     }
 }
 
-enum EncodeMode {
+enum EncodeMode<'a> {
+    Measure,
     Signing,
+    Bind(&'a [SlotDeclaration]),
     Complete { signing_key_type: Option<KeyType> },
 }
 
+/// Encodes the body, and the witness in complete mode. `p2sh_checks` declares, by input
+/// address, a P2SH check bound other than the script's key count, which an `AddressWitness`
+/// cannot hold; every address it names must be a P2SH input.
 fn encode_parts(
     transition: &StateTransition,
-    mode: EncodeMode,
+    mode: EncodeMode<'_>,
+    p2sh_checks: Option<&BTreeMap<PlatformAddress, u8>>,
     platform_version: &PlatformVersion,
 ) -> Result<(Vec<u8>, Vec<u8>), ProtocolError> {
     let version = split_version(None, platform_version).map_err(write_error)?;
@@ -95,18 +101,67 @@ fn encode_parts(
     body.extend_from_slice(&content);
     put_varint(&mut body, slots.len() as u64)?;
     let mut witness = Vec::new();
+    let mut decoded = if let EncodeMode::Bind(declared) = mode {
+        if declared.len() != slots.len() || !declared.starts_with(&slots.ordinary) {
+            return Err(invalid("slot declarations differ from content"));
+        }
+        Some(declared.iter().skip(slots.ordinary.len()))
+    } else {
+        None
+    };
     for slot in slots.ordinary {
         slot.encode(&mut body)?;
         if let EncodeMode::Complete { signing_key_type } = mode {
             slot.write_signature(transition, signing_key_type, &mut witness)?;
         }
     }
+    let witnesses = transition.address_witnesses();
+    if slots.addresses.len() != witnesses.len() {
+        return Err(invalid_write("address witness count differs from inputs"));
+    }
+    let mut pending_address_bytes = 0usize;
+    let mut bounds_used = 0usize;
+    for (address, input) in slots.addresses.into_iter().zip(witnesses) {
+        let entry = matches!(mode, EncodeMode::Complete { .. }).then_some(&mut witness);
+        let declared = decoded.as_mut().and_then(Iterator::next);
+        // The joined script does not retain a reduced check bound.
+        let checks = match declared {
+            Some(SlotDeclaration::Address(AddressSlot::P2sh { checks })) => Some(*checks),
+            _ => p2sh_checks.and_then(|bounds| bounds.get(address)).copied(),
+        };
+        bounds_used += usize::from(p2sh_checks.is_some() && checks.is_some());
+        let (slot, entry_len) = AddressSlot::split(address, input, checks, entry, platform_version)
+            .map_err(write_error)?;
+        let declaration = SlotDeclaration::Address(slot);
+        if declared.is_some_and(|expected| *expected != declaration) {
+            return Err(invalid("address witness differs from its declaration"));
+        }
+        if !matches!(mode, EncodeMode::Complete { .. }) {
+            pending_address_bytes = pending_address_bytes
+                .checked_add(entry_len)
+                .ok_or_else(|| invalid_write("witness size overflow"))?;
+        }
+        declaration.encode(&mut body).map_err(write_error)?;
+    }
+    if bounds_used != p2sh_checks.map_or(0, BTreeMap::len) {
+        return Err(invalid_write(
+            "P2SH check bound for an address that is not an input",
+        ));
+    }
     // Budget every bundle before copying or hashing proofs. Even before
     // signing, the action counts determine the size of these witness entries.
-    let mut witness_len = witness.len();
+    let mut witness_len = witness
+        .len()
+        .checked_add(pending_address_bytes)
+        .ok_or_else(|| invalid_write("witness size overflow"))?;
     for bundle in &slots.bundles {
+        let len = if matches!(mode, EncodeMode::Measure) {
+            bundle.declared_entry_len()
+        } else {
+            bundle.entry_len()?
+        };
         witness_len = witness_len
-            .checked_add(bundle.entry_len()?)
+            .checked_add(len)
             .ok_or_else(|| invalid_write("witness size overflow"))?;
     }
     let declaration_len = slots
@@ -125,11 +180,18 @@ fn encode_parts(
         if matches!(mode, EncodeMode::Complete { .. }) {
             bundle.write_entry(&mut witness)?;
         }
-        SlotDeclaration::ShieldedBundle {
+        let declaration = SlotDeclaration::ShieldedBundle {
             bundle_index,
             proof_hash: hash_single(bundle.proof),
+        };
+        if decoded
+            .as_mut()
+            .and_then(Iterator::next)
+            .is_some_and(|expected| *expected != declaration)
+        {
+            return Err(invalid("bundle differs from its declaration"));
         }
-        .encode(&mut body)?;
+        declaration.encode(&mut body)?;
     }
     Ok((body, witness))
 }
@@ -151,13 +213,78 @@ pub(crate) fn require_split_form(platform_version: &PlatformVersion) -> Result<(
 
 /// Bytes to sign, also available before signatures have been produced. An identity signer
 /// must set the signing key ID first. A shielded transition must already carry its
-/// proofs, since their hashes are part of the declarations.
+/// proofs, since their hashes are part of the declarations. Address inputs require
+/// their witness variants, multisig script, public keys to store and P2PQSH signer
+/// choices. The writer declares the script's full key count as the P2SH check bound.
 pub fn split_signed_part(
     transition: &StateTransition,
     platform_version: &PlatformVersion,
 ) -> Result<Vec<u8>, ProtocolError> {
-    let (body, _) = encode_parts(transition, EncodeMode::Signing, platform_version)?;
+    let (body, _) = encode_parts(transition, EncodeMode::Signing, None, platform_version)?;
     Ok(signed_part(&body))
+}
+
+/// [`split_signed_part`] of a transition whose P2SH inputs declare the check bounds of
+/// `p2sh_checks` instead of their scripts' key counts.
+#[cfg(feature = "state-transition-signing")]
+pub(crate) fn split_signed_part_with_p2sh_checks(
+    transition: &StateTransition,
+    p2sh_checks: &BTreeMap<PlatformAddress, u8>,
+    platform_version: &PlatformVersion,
+) -> Result<Vec<u8>, ProtocolError> {
+    let (body, _) = encode_parts(
+        transition,
+        EncodeMode::Signing,
+        Some(p2sh_checks),
+        platform_version,
+    )?;
+    Ok(signed_part(&body))
+}
+
+/// Wire length including the envelope and witness hash, before signing or
+/// proving. Proof hashes occupy fixed-width slots regardless of their values.
+/// Like [split_signed_part], this uses the full P2SH check bound.
+pub fn split_transaction_len(
+    transition: &StateTransition,
+    platform_version: &PlatformVersion,
+) -> Result<usize, ProtocolError> {
+    let (body, _) = encode_parts(transition, EncodeMode::Measure, None, platform_version)?;
+    Ok(ENVELOPE_LEN + body.len())
+}
+
+impl SplitStateTransitionV0 {
+    /// Rebuild the signed part from the joined transition and check every decoded
+    /// declaration, including P2SH bounds. This does not verify signatures.
+    pub fn matches_signed_part(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Result<bool, ProtocolError> {
+        if !self.witness_present {
+            return Ok(false);
+        }
+        match encode_parts(
+            &self.transition,
+            EncodeMode::Bind(&self.slots),
+            None,
+            platform_version,
+        ) {
+            Ok((body, _)) => Ok(signed_part(&body) == self.signed_part),
+            // A changed declaration or joined witness can no longer encode its slot.
+            Err(
+                ProtocolError::PlatformDeserializationError(_)
+                | ProtocolError::PlatformSerializationError(_),
+            ) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Address declarations in input order, excluding other authorization slots.
+    pub fn address_slots(&self) -> impl Iterator<Item = &AddressSlot> {
+        self.slots.iter().filter_map(|slot| match slot {
+            SlotDeclaration::Address(address) => Some(address),
+            _ => None,
+        })
+    }
 }
 
 impl RawStateTransition {
@@ -168,9 +295,36 @@ impl RawStateTransition {
         signing_key_type: Option<KeyType>,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
+        Self::split_with_bounds(transition, signing_key_type, None, platform_version)
+    }
+
+    /// [`Self::split`] of a transition whose P2SH inputs declare the check bounds of
+    /// `p2sh_checks` instead of their scripts' key counts.
+    #[cfg(feature = "state-transition-signing")]
+    pub(crate) fn split_with_p2sh_checks(
+        transition: &StateTransition,
+        signing_key_type: Option<KeyType>,
+        p2sh_checks: &BTreeMap<PlatformAddress, u8>,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
+        Self::split_with_bounds(
+            transition,
+            signing_key_type,
+            Some(p2sh_checks),
+            platform_version,
+        )
+    }
+
+    fn split_with_bounds(
+        transition: &StateTransition,
+        signing_key_type: Option<KeyType>,
+        p2sh_checks: Option<&BTreeMap<PlatformAddress, u8>>,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
         let (body, witness) = encode_parts(
             transition,
             EncodeMode::Complete { signing_key_type },
+            p2sh_checks,
             platform_version,
         )?;
         let mut transaction = vec![ENVELOPE_MARKER, ENVELOPE_VERSION];
@@ -186,6 +340,10 @@ impl RawStateTransition {
     /// With `signing_key_type: None`, an identity witness entry may have any supported
     /// identity entry length. Pass the resolved key type to check its exact length before
     /// treating the pair as complete. Signature verification is a separate step.
+    ///
+    /// A known split version outside the active range (including a disabled split form)
+    /// returns the consensus `BasicError::UnsupportedFeatureError`. Drive ABCI must
+    /// treat it as a fee-less not-active refusal, never as `FailedToDecode`.
     pub fn decode(
         &self,
         signing_key_type: Option<KeyType>,
@@ -194,7 +352,7 @@ impl RawStateTransition {
         let witness = self.witness.as_deref();
         if self.form() == StateTransitionForm::Legacy {
             validate_state_transition_bytes_size(&self.transaction, platform_version)
-                .map_err(|e| ProtocolError::PlatformDeserializationError(e.to_string()))?;
+                .map_err(ConsensusError::from)?;
             if witness.is_some_and(|bytes| !bytes.is_empty()) {
                 return Err(invalid("legacy transaction has a witness"));
             }
@@ -221,7 +379,7 @@ impl RawStateTransition {
         if take(&mut input, 2)? != [ENVELOPE_MARKER, ENVELOPE_VERSION] {
             return Err(invalid("unknown witness envelope version"));
         }
-        let commitment = take(&mut input, 32)?;
+        let commitment = take(&mut input, WITNESS_HASH_LEN)?;
         check_sizes(input, 0, witness.map_or(0, <[u8]>::len), platform_version)?;
         if let Some(bytes) = witness {
             if bytes.is_empty() || hash_single(bytes) != commitment {
@@ -245,14 +403,24 @@ impl RawStateTransition {
         }
         let mut slots = required.ordinary;
         let ordinary_count = slots.len();
-        slots.extend((0..required.bundles.len()).map(|bundle_index| {
-            SlotDeclaration::ShieldedBundle {
-                bundle_index,
-                proof_hash: [0; 32],
-            }
-        }));
         for slot in &mut slots {
             slot.read(&mut input)?;
+        }
+        let address_count = required.addresses.len();
+        for address in required.addresses {
+            slots.push(SlotDeclaration::Address(AddressSlot::read(
+                address,
+                &mut input,
+                platform_version,
+            )?));
+        }
+        for bundle_index in 0..required.bundles.len() {
+            let mut slot = SlotDeclaration::ShieldedBundle {
+                bundle_index,
+                proof_hash: [0; 32],
+            };
+            slot.read(&mut input)?;
+            slots.push(slot);
         }
         if !input.is_empty() {
             return Err(invalid("trailing declaration bytes"));
@@ -270,11 +438,24 @@ impl RawStateTransition {
             create.identity_id = derive_identity_id_from_actions(&create.actions);
         }
         let mut entries = witness;
-        let (ordinary, shielded) = slots
+        let (ordinary, rest) = slots
             .split_at_checked(ordinary_count)
             .ok_or_else(|| invalid("missing signature slots"))?;
         for slot in ordinary {
             slot.join_signature(&mut transition, signing_key_type, entries.as_mut())?;
+        }
+        let (addresses, shielded) = rest
+            .split_at_checked(address_count)
+            .ok_or_else(|| invalid("missing address slots"))?;
+        if !addresses.is_empty() {
+            let mut witnesses = Vec::with_capacity(address_count);
+            for slot in addresses {
+                let SlotDeclaration::Address(address) = slot else {
+                    return Err(invalid("expected an address slot"));
+                };
+                witnesses.push(address.join(entries.as_mut())?);
+            }
+            set_witnesses(&mut transition, witnesses)?;
         }
         // Walk a mixed batch once, regardless of how many bundles it contains.
         if let Some(reader) = entries.as_mut().filter(|_| !shielded.is_empty()) {

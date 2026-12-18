@@ -5,6 +5,7 @@ use dash_sdk::dapi_client::DapiClientError;
 use dash_sdk::dapi_grpc::tonic::Code;
 use dash_sdk::dpp::consensus::codes::ErrorWithCode;
 use dash_sdk::dpp::ProtocolError;
+use dash_sdk::platform::identity_keys::IdentityCreateKeysError;
 use std::ffi::{CString, NulError};
 use std::os::raw::c_char;
 use thiserror::Error;
@@ -39,6 +40,13 @@ pub enum DashSDKErrorCode {
     /// The transition may have executed, but its result could not be verified.
     /// Reconcile the original operation before submitting another transition.
     StateTransitionResultUnconfirmed = 11,
+    /// A new identity was refused before anything was built, signed or sent: Platform at the
+    /// protocol version the network proved would refuse its keys, and charge the asset lock or
+    /// the input addresses for the refusal, or this SDK does not know that version and cannot
+    /// check them. Nothing was paid: the asset lock and the input addresses are untouched.
+    /// Change the keys (or update the SDK) and register again. No sent transition gives this
+    /// code.
+    IdentityCreateKeysRefused = 12,
     /// Internal error
     InternalError = 99,
 }
@@ -71,7 +79,7 @@ impl DashSDKConsensusErrorKind {
     /// for any other number: `ConsensusError::DefaultError` (1) names no
     /// rejection, and a wait-for-result failure that is not a consensus
     /// rejection carries a gRPC status code (1 to 16) instead.
-    fn of_code(code: u32) -> Self {
+    pub(crate) fn of_code(code: u32) -> Self {
         match code {
             10_000..=19_999 => Self::ConsensusErrorKindBasic,
             20_000..=29_999 => Self::ConsensusErrorKindSignature,
@@ -145,6 +153,11 @@ pub enum FFIError {
 
     #[error("Not found: {0}")]
     NotFound(String),
+
+    /// A new identity stopped by `CheckedIdentityCreate::check_now` before anything was built,
+    /// signed or sent: its keys refused, or the network's protocol version not proved.
+    #[error("Identity create stopped before sending: {0}")]
+    IdentityCreateKeysRefused(#[source] IdentityCreateKeysError),
 
     #[error("String contains null byte")]
     NulError(#[from] NulError),
@@ -250,117 +263,9 @@ impl From<FFIError> for DashSDKError {
                 };
                 (code, err.to_string())
             }
-            FFIError::SDKError(sdk_err) => {
-                // Extract more detailed error information
-                let error_str = sdk_err.to_string();
-
-                // Match typed enum variants first — string matching can collide with
-                // substrings inside Drive messages (e.g., "data contract not found"
-                // emitted as a DriveInternalError would otherwise be misclassified
-                // as NotFound).
-                let (code, detailed_msg) = if sdk_err.is_state_transition_result_unconfirmed() {
-                    (
-                        DashSDKErrorCode::StateTransitionResultUnconfirmed,
-                        error_str,
-                    )
-                } else if let dash_sdk::Error::DriveInternalError(inner) = sdk_err {
-                    // The DriveInternalError code already conveys the classification;
-                    // emit only the inner Drive message so downstream FFI consumers
-                    // don't double-render the "Drive internal error: " prefix.
-                    (DashSDKErrorCode::DriveInternalError, inner.clone())
-                } else if matches!(sdk_err, dash_sdk::Error::MissingDependency(..)) {
-                    // A proved absence of something the request needs. Its message names
-                    // the missing object by its id, a base58 string that can hold
-                    // "dapi", "timeout" or "connection", so it is classified by its
-                    // variant before the substring fallbacks below.
-                    (DashSDKErrorCode::NotFound, error_str)
-                } else if let dash_sdk::Error::InvalidRequest(reason) = sdk_err {
-                    // The caller's request has to change: no node answers it as the
-                    // requested result type, whatever words its message holds.
-                    (DashSDKErrorCode::InvalidParameter, reason.clone())
-                } else if matches!(sdk_err, dash_sdk::Error::ProtocolVersionNotActive { .. }) {
-                    // The SDK refused a request the network cannot serve yet, without
-                    // sending it, and retrying sooner does not help. Unless the query for
-                    // the network's version failed for a reason that can pass: then the
-                    // network may serve it already, and the failure is the network's. A
-                    // failed query is kept in the message either way.
-                    let code = if sdk_err.is_transient_protocol_version_refusal() {
-                        DashSDKErrorCode::NetworkError
-                    } else {
-                        DashSDKErrorCode::ProtocolError
-                    };
-                    match std::error::Error::source(sdk_err) {
-                        Some(cause) => (code, format!("{error_str}: {cause}")),
-                        None => (code, error_str),
-                    }
-                } else if let Some(code) = node_refusal_code(sdk_err) {
-                    // The request itself was refused as invalid: the caller has to change
-                    // it. Not a network failure, and never an empty result.
-                    (code, error_str)
-                } else if matches!(
-                    sdk_err,
-                    dash_sdk::Error::DapiClientError(_)
-                        | dash_sdk::Error::NoAvailableAddressesToRetry(_)
-                        // A node answered with stale metadata, for example signed at a
-                        // protocol version below the one the request needs; another node may
-                        // serve it, whatever protocol words the message holds.
-                        | dash_sdk::Error::StaleNode(_)
-                ) {
-                    // Transport / connectivity failure (e.g. all DAPI nodes
-                    // unreachable or serving expired TLS certificates). Match the
-                    // typed variant rather than the Display string: the message
-                    // ("Dapi client error: transport error: ...") matches none of
-                    // the substrings below, so it would otherwise fall through to
-                    // InternalError and surface in the UI as a misleading
-                    // "Internal Error" for what is really a network problem.
-                    (DashSDKErrorCode::NetworkError, error_str)
-                } else if sdk_err.is_quorum_source_unavailable() {
-                    // The quorum service that vouches for quorum keys gave no
-                    // answer, so a proof could not be checked: transient and
-                    // network-side, whatever words its message happens to hold.
-                    (DashSDKErrorCode::NetworkError, error_str)
-                } else if is_context_provider_misconfigured(sdk_err) {
-                    (DashSDKErrorCode::InvalidState, error_str)
-                } else if matches!(sdk_err, dash_sdk::Error::TimeoutReached(_, _))
-                    || error_str.contains("timeout")
-                    || error_str.contains("Timeout")
-                {
-                    // Typed SDK timeout, plus a substring fallback for timeouts
-                    // surfaced inside other error types' Display strings.
-                    (DashSDKErrorCode::Timeout, error_str)
-                } else if error_str.contains("I/O error") || error_str.contains("connection") {
-                    (
-                        DashSDKErrorCode::NetworkError,
-                        format!("Network connection failed: {}", error_str),
-                    )
-                } else if error_str.contains("DAPI") || error_str.contains("dapi") {
-                    // Check for specific DAPI issues
-                    if error_str.contains("No available addresses")
-                        || error_str.contains("empty address list")
-                    {
-                        (DashSDKErrorCode::NetworkError,
-                         "Cannot connect to network: No DAPI addresses configured. The SDK needs masternode quorum information to connect to the network.".to_string())
-                    } else {
-                        (
-                            DashSDKErrorCode::NetworkError,
-                            format!("DAPI error: {}", error_str),
-                        )
-                    }
-                } else if error_str.contains("protocol") || error_str.contains("Protocol") {
-                    (DashSDKErrorCode::ProtocolError, error_str)
-                } else if error_str.contains("not found") || error_str.contains("Not found") {
-                    (DashSDKErrorCode::NotFound, error_str)
-                } else {
-                    // Unclassified SDK error: pass the original message through
-                    // unchanged and map to InternalError rather than guessing a
-                    // network cause. (Previously this hardcoded a "Failed to fetch
-                    // balances:" prefix and the NetworkError code, mislabeling
-                    // unrelated failures such as proof-verification errors from
-                    // getDataContractHistory.)
-                    (DashSDKErrorCode::InternalError, error_str)
-                };
-
-                (code, detailed_msg)
+            FFIError::SDKError(sdk_err) => sdk_error_code_and_message(sdk_err),
+            FFIError::IdentityCreateKeysRefused(refusal) => {
+                identity_create_keys_refusal_code_and_message(refusal)
             }
             FFIError::SerializationError(_) => {
                 (DashSDKErrorCode::SerializationError, err.to_string())
@@ -384,6 +289,150 @@ impl From<FFIError> for DashSDKError {
             }
             _ => error,
         }
+    }
+}
+
+/// The code and message an SDK error reaches the host with.
+fn sdk_error_code_and_message(sdk_err: &dash_sdk::Error) -> (DashSDKErrorCode, String) {
+    // Extract more detailed error information
+    let error_str = sdk_err.to_string();
+
+    // Match typed enum variants first — string matching can collide with
+    // substrings inside Drive messages (e.g., "data contract not found"
+    // emitted as a DriveInternalError would otherwise be misclassified
+    // as NotFound).
+    if sdk_err.is_state_transition_result_unconfirmed() {
+        (
+            DashSDKErrorCode::StateTransitionResultUnconfirmed,
+            error_str,
+        )
+    } else if let dash_sdk::Error::DriveInternalError(inner) = sdk_err {
+        // The DriveInternalError code already conveys the classification;
+        // emit only the inner Drive message so downstream FFI consumers
+        // don't double-render the "Drive internal error: " prefix.
+        (DashSDKErrorCode::DriveInternalError, inner.clone())
+    } else if matches!(sdk_err, dash_sdk::Error::MissingDependency(..)) {
+        // A proved absence of something the request needs. Its message names
+        // the missing object by its id, a base58 string that can hold
+        // "dapi", "timeout" or "connection", so it is classified by its
+        // variant before the substring fallbacks below.
+        (DashSDKErrorCode::NotFound, error_str)
+    } else if let dash_sdk::Error::InvalidRequest(reason) = sdk_err {
+        // The caller's request has to change: no node answers it as the
+        // requested result type, whatever words its message holds.
+        (DashSDKErrorCode::InvalidParameter, reason.clone())
+    } else if matches!(sdk_err, dash_sdk::Error::ProtocolVersionNotActive { .. }) {
+        // The SDK refused a request the network cannot serve yet, without
+        // sending it, and retrying sooner does not help. Unless the query for
+        // the network's version failed for a reason that can pass: then the
+        // network may serve it already, and the failure is the network's. A
+        // failed query is kept in the message either way.
+        let code = if sdk_err.is_transient_protocol_version_refusal() {
+            DashSDKErrorCode::NetworkError
+        } else {
+            DashSDKErrorCode::ProtocolError
+        };
+        match std::error::Error::source(sdk_err) {
+            Some(cause) => (code, format!("{error_str}: {cause}")),
+            None => (code, error_str),
+        }
+    } else if let Some(code) = node_refusal_code(sdk_err) {
+        // The request itself was refused as invalid: the caller has to change
+        // it. Not a network failure, and never an empty result.
+        (code, error_str)
+    } else if matches!(
+        sdk_err,
+        dash_sdk::Error::DapiClientError(_)
+            | dash_sdk::Error::NoAvailableAddressesToRetry(_)
+            // A node answered with stale metadata, for example signed at a
+            // protocol version below the one the request needs; another node may
+            // serve it, whatever protocol words the message holds.
+            | dash_sdk::Error::StaleNode(_)
+    ) {
+        // Transport / connectivity failure (e.g. all DAPI nodes
+        // unreachable or serving expired TLS certificates). Match the
+        // typed variant rather than the Display string: the message
+        // ("Dapi client error: transport error: ...") matches none of
+        // the substrings below, so it would otherwise fall through to
+        // InternalError and surface in the UI as a misleading
+        // "Internal Error" for what is really a network problem.
+        (DashSDKErrorCode::NetworkError, error_str)
+    } else if sdk_err.is_quorum_source_unavailable() {
+        // The quorum service that vouches for quorum keys gave no
+        // answer, so a proof could not be checked: transient and
+        // network-side, whatever words its message happens to hold.
+        (DashSDKErrorCode::NetworkError, error_str)
+    } else if is_context_provider_misconfigured(sdk_err) {
+        (DashSDKErrorCode::InvalidState, error_str)
+    } else if matches!(sdk_err, dash_sdk::Error::TimeoutReached(_, _))
+        || error_str.contains("timeout")
+        || error_str.contains("Timeout")
+    {
+        // Typed SDK timeout, plus a substring fallback for timeouts
+        // surfaced inside other error types' Display strings.
+        (DashSDKErrorCode::Timeout, error_str)
+    } else if error_str.contains("I/O error") || error_str.contains("connection") {
+        (
+            DashSDKErrorCode::NetworkError,
+            format!("Network connection failed: {}", error_str),
+        )
+    } else if error_str.contains("DAPI") || error_str.contains("dapi") {
+        // Check for specific DAPI issues
+        if error_str.contains("No available addresses") || error_str.contains("empty address list")
+        {
+            (DashSDKErrorCode::NetworkError,
+             "Cannot connect to network: No DAPI addresses configured. The SDK needs masternode quorum information to connect to the network.".to_string())
+        } else {
+            (
+                DashSDKErrorCode::NetworkError,
+                format!("DAPI error: {}", error_str),
+            )
+        }
+    } else if error_str.contains("protocol") || error_str.contains("Protocol") {
+        (DashSDKErrorCode::ProtocolError, error_str)
+    } else if error_str.contains("not found") || error_str.contains("Not found") {
+        (DashSDKErrorCode::NotFound, error_str)
+    } else {
+        // Unclassified SDK error: pass the original message through
+        // unchanged and map to InternalError rather than guessing a
+        // network cause. (Previously this hardcoded a "Failed to fetch
+        // balances:" prefix and the NetworkError code, mislabeling
+        // unrelated failures such as proof-verification errors from
+        // getDataContractHistory.)
+        (DashSDKErrorCode::InternalError, error_str)
+    }
+}
+
+/// The code and message of a new identity's keys refused before anything was built, signed or
+/// sent ([`FFIError::IdentityCreateKeysRefused`]).
+///
+/// Every refusal of the keys themselves, and of a network version this build cannot check them
+/// at, is [`DashSDKErrorCode::IdentityCreateKeysRefused`], which no sent transition gives. It
+/// carries no `consensus_code`: Platform refused nothing, the SDK did, so a host does not take
+/// it for Platform's verdict on a transition it paid for. A network version that could not be
+/// proved keeps the code of the SDK error that stopped the proof (a network error can pass), with
+/// a message that says nothing was sent.
+fn identity_create_keys_refusal_code_and_message(
+    refusal: &IdentityCreateKeysError,
+) -> (DashSDKErrorCode, String) {
+    match refusal {
+        IdentityCreateKeysError::NetworkVersion(source) => {
+            let (code, message) = sdk_error_code_and_message(source);
+            (
+                code,
+                format!(
+                    "could not prove the network's protocol version to check the identity keys, \
+                     so nothing was sent: {message}"
+                ),
+            )
+        }
+        IdentityCreateKeysError::UnknownProtocolVersion { .. }
+        | IdentityCreateKeysError::NotActive { .. }
+        | IdentityCreateKeysError::Refused { .. }
+        | IdentityCreateKeysError::Check(_) => (
+            DashSDKErrorCode::IdentityCreateKeysRefused,
+            format!("refused before anything was sent: {refusal}"),
+        ),
     }
 }
 
@@ -556,6 +605,79 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The code, consensus code and message a host reads for `error`, freeing the message.
+    fn read(error: FFIError) -> (DashSDKErrorCode, u32, String) {
+        let error: DashSDKError = error.into();
+        // SAFETY: the message is the CString `DashSDKError::new` just allocated.
+        let message = unsafe { CString::from_raw(error.message) }
+            .into_string()
+            .expect("a UTF-8 message");
+        (error.code, error.consensus_code, message)
+    }
+
+    /// Every refusal of a new identity's keys, and of a network version this build cannot check
+    /// them at, reaches the host as `IdentityCreateKeysRefused`, which no sent transition
+    /// gives, with no consensus code: Platform refused nothing. A network version that could not
+    /// be proved keeps the code of the failure that stopped the proof, which can pass, and says
+    /// that nothing was sent.
+    #[test]
+    fn should_give_identity_key_refusals_their_own_code_and_no_consensus_code() {
+        use dash_sdk::dpp::address_funds::PlatformAddress;
+        use dash_sdk::dpp::consensus::state::address_funds::AddressInvalidNonceError;
+        use dash_sdk::dpp::consensus::ConsensusError;
+
+        let consensus: ConsensusError =
+            AddressInvalidNonceError::new(PlatformAddress::P2pkh([7; 20]), 1, 2).into();
+        for refusal in [
+            IdentityCreateKeysError::UnknownProtocolVersion {
+                network: 99,
+                latest_supported: 16,
+            },
+            IdentityCreateKeysError::NotActive {
+                active_from: 16,
+                network: 15,
+            },
+            IdentityCreateKeysError::Refused {
+                network: 16,
+                error: Box::new(consensus),
+            },
+            IdentityCreateKeysError::Check(Box::new(ProtocolError::Generic(
+                "no rules".to_string(),
+            ))),
+        ] {
+            let reason = refusal.to_string();
+            let (code, consensus_code, message) =
+                read(FFIError::IdentityCreateKeysRefused(refusal));
+            assert_eq!(
+                code,
+                DashSDKErrorCode::IdentityCreateKeysRefused,
+                "{message}"
+            );
+            assert_eq!(code as u32, 12);
+            assert_eq!(consensus_code, 0, "{message}");
+            assert_eq!(
+                message,
+                format!("refused before anything was sent: {reason}")
+            );
+        }
+
+        let unavailable = dash_sdk::Error::DapiClientError(DapiClientError::Transport(
+            TransportError::Grpc(dash_sdk::dapi_grpc::tonic::Status::unavailable("node down")),
+        ));
+        let (code, consensus_code, message) = read(FFIError::IdentityCreateKeysRefused(
+            IdentityCreateKeysError::NetworkVersion(Box::new(unavailable)),
+        ));
+        assert_eq!(code, DashSDKErrorCode::NetworkError, "{message}");
+        assert_eq!(consensus_code, 0);
+        assert!(
+            message.starts_with(
+                "could not prove the network's protocol version to check the identity keys, so \
+                 nothing was sent: "
+            ) && message.contains("node down"),
+            "{message}"
+        );
     }
 
     fn classify(err: dash_sdk::Error) -> DashSDKErrorCode {

@@ -52,6 +52,7 @@ mod sqlite_identity_index_uniqueness;
 mod sqlite_identity_key_restore;
 mod sqlite_identity_keys_reader;
 mod sqlite_identity_scan_state;
+mod sqlite_key_exchanges;
 mod sqlite_legacy_state_migration;
 mod sqlite_load_reconstruction;
 mod sqlite_load_wiring;

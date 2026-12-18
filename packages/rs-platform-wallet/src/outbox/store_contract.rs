@@ -19,8 +19,8 @@ use dpp::util::hash::hash_single;
 
 use super::kind::{Attribution, OperationKind, Probe};
 use super::record::{
-    Attempt, DispatchState, Gate, IntentKey, LandedBy, NewOperation, OperationId, OperationState,
-    PendingOperation,
+    Attempt, CannotLandReason, DispatchState, Gate, IntentKey, LandedBy, NewOperation, OperationId,
+    OperationState, PendingOperation,
 };
 use super::store::{InsertOutcome, OutboxStore, OutboxStoreError};
 use crate::wallet::platform_wallet::WalletId;
@@ -278,6 +278,66 @@ pub fn should_keep_the_bytes_and_the_delivery_of_an_attempt(store: &dyn OutboxSt
     assert_eq!(record.kind, probe(Attribution::Unknown));
 }
 
+pub fn should_refuse_an_attempt_whose_hash_is_not_the_hash_of_its_bytes(store: &dyn OutboxStore) {
+    let id = inserted(store, operation(WALLET, "intent", &[]));
+    let mut other_bytes = attempt();
+    *other_bytes.bytes.last_mut().expect("bytes") ^= 1;
+
+    assert!(matches!(
+        store.record_attempt(id, other_bytes),
+        Err(OutboxStoreError::NotAllowed { .. })
+    ));
+
+    // Nothing of it was kept, and the right pair is still accepted.
+    assert!(stored(store, id).attempts.is_empty());
+    store.record_attempt(id, attempt()).expect("attempt");
+}
+
+pub fn should_refuse_an_attempt_that_is_already_dispatched(store: &dyn OutboxStore) {
+    let id = inserted(store, operation(WALLET, "intent", &[]));
+
+    for dispatch in [DispatchState::MaybeSent, DispatchState::Admitted] {
+        assert!(matches!(
+            store.record_attempt(
+                id,
+                Attempt {
+                    dispatch,
+                    ..attempt()
+                }
+            ),
+            Err(OutboxStoreError::NotAllowed { .. })
+        ));
+    }
+
+    assert!(stored(store, id).attempts.is_empty());
+}
+
+pub fn should_keep_an_operation_a_node_admitted(store: &dyn OutboxStore) {
+    let not_allowed = |result: Result<(), OutboxStoreError>| {
+        matches!(result, Err(OutboxStoreError::NotAllowed { .. }))
+    };
+    let id = dispatched(store, WALLET, probe(Attribution::Unknown));
+    // Claimed, so it is not known to be unsent.
+    assert!(not_allowed(store.note_delivery(id, DispatchState::NotYet)));
+    store
+        .note_delivery(id, DispatchState::Admitted)
+        .expect("note delivery");
+
+    // The admission is not taken back, so the record cannot be withdrawn
+    // around it either.
+    assert!(not_allowed(
+        store.note_delivery(id, DispatchState::MaybeSent)
+    ));
+    assert!(not_allowed(store.withdraw(id)));
+
+    let record = stored(store, id);
+    assert_eq!(record.attempts[0].dispatch, DispatchState::Admitted);
+    assert_eq!(
+        store.gate_holder(WALLET, &[gate(1)]).expect("holder"),
+        Some((gate(1), id))
+    );
+}
+
 pub fn should_refuse_a_change_the_state_of_an_operation_does_not_allow(store: &dyn OutboxStore) {
     let not_allowed = |result: Result<(), OutboxStoreError>| {
         matches!(result, Err(OutboxStoreError::NotAllowed { .. }))
@@ -308,6 +368,33 @@ pub fn should_refuse_a_change_the_state_of_an_operation_does_not_allow(store: &d
     )));
     assert!(not_allowed(store.withdraw(id)));
     assert_eq!(stored(store, id).state, LANDED);
+}
+
+pub fn should_read_back_each_outcome_as_it_was_set(store: &dyn OutboxStore) {
+    let cannot_land = |reason| OperationState::CannotLand { reason };
+    for outcome in [
+        LANDED,
+        OperationState::Landed {
+            height: 101,
+            by: LandedBy::Handler,
+        },
+        OperationState::FailedPaid {
+            height: 102,
+            code: u32::MAX,
+        },
+        cannot_land(CannotLandReason::AnchorExpired),
+        cannot_land(CannotLandReason::InputUsed),
+        cannot_land(CannotLandReason::EffectAbsent),
+        OperationState::Unattributed {
+            consumed_by_height: 103,
+        },
+    ] {
+        let id = dispatched(store, WALLET, probe(Attribution::Unknown));
+        store.set_outcome(id, outcome).expect("set outcome");
+        assert_eq!(stored(store, id).state, outcome);
+        // Closed, so the next one can take the intent key and the gate.
+        store.mark_applied(id, CREATED_AT).expect("mark applied");
+    }
 }
 
 pub fn should_answer_not_found_for_a_write_to_a_purged_operation(store: &dyn OutboxStore) {
@@ -389,7 +476,11 @@ macro_rules! outbox_store_contract_tests {
             should_release_the_intent_key_and_the_gates_when_an_operation_is_closed,
             should_withdraw_a_recorded_operation_with_its_gates,
             should_keep_the_bytes_and_the_delivery_of_an_attempt,
+            should_refuse_an_attempt_whose_hash_is_not_the_hash_of_its_bytes,
+            should_refuse_an_attempt_that_is_already_dispatched,
+            should_keep_an_operation_a_node_admitted,
             should_refuse_a_change_the_state_of_an_operation_does_not_allow,
+            should_read_back_each_outcome_as_it_was_set,
             should_answer_not_found_for_a_write_to_a_purged_operation,
             should_purge_one_wallets_operations_and_leave_another_wallets,
             should_list_the_open_operations_of_a_wallet_oldest_first,

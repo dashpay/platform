@@ -3,12 +3,23 @@
 //! bundle is rebuilt from the decoded fields and its proof and every RedPallas signature are
 //! checked over the split sighash of its slot.
 
+use super::split_form_batch_tests::batch_bundle;
 use super::test_helpers::{test_orchard_address, test_spendable_note, TestProver};
 use super::*;
 use crate::address_funds::PlatformAddress;
+use crate::fee::archive_fee::{archive_fee, ArchiveBytes};
 use crate::fee::Credits;
 use crate::identity::core_script::CoreScript;
+use crate::serialization::PlatformSerializable;
 use crate::serialization::Signable;
+use crate::shielded::{
+    compute_minimum_shielded_fee, compute_private_document_create_from_shielded_pool_fee,
+    compute_shielded_identity_top_up_fee, compute_shielded_unshield_fee,
+    compute_shielded_withdrawal_fee, compute_token_purchase_from_shielded_pool_fee,
+    compute_token_shielded_transfer_with_shielded_fee_fee,
+    compute_token_unshield_with_shielded_fee_fee, max_shielded_actions_per_transition,
+    shielded_transition_archive_fee,
+};
 use crate::shielded::{
     compute_platform_sighash, split_bundle_sighash, token_pool_fee_bundle_extra_sighash_data,
     token_pool_paid_fee_binding_extra_sighash_data,
@@ -20,6 +31,7 @@ use crate::state_transition::private_document_create_from_shielded_pool_transiti
 use crate::state_transition::shielded_transfer_transition::v0::ShieldedTransferTransitionV0;
 use crate::state_transition::shielded_transfer_transition::ShieldedTransferTransition;
 use crate::state_transition::shielded_withdrawal_transition::ShieldedWithdrawalTransition;
+use crate::state_transition::split_form::StateTransitionForm;
 use crate::state_transition::split_form::{
     split_bundle_sighashes, split_signed_part, DecodedStateTransition, RawStateTransition,
     SlotDeclaration, SplitStateTransition, SplitStateTransitionV0,
@@ -42,26 +54,26 @@ use sha2::{Digest, Sha256};
 use std::sync::OnceLock;
 
 /// Orchard flags of a bundle whose spends are real.
-const SPENDS_AND_OUTPUTS: u8 = 0x03;
+pub(super) const SPENDS_AND_OUTPUTS: u8 = 0x03;
 /// Orchard flags of a bundle that only adds notes.
-const OUTPUTS_ONLY: u8 = 0x02;
+pub(super) const OUTPUTS_ONLY: u8 = 0x02;
 
-fn platform_version() -> &'static PlatformVersion {
+pub(super) fn platform_version() -> &'static PlatformVersion {
     &TEST_PLATFORM_V8
 }
 
-fn verifying_key() -> &'static VerifyingKey {
+pub(super) fn verifying_key() -> &'static VerifyingKey {
     static KEY: OnceLock<VerifyingKey> = OnceLock::new();
     KEY.get_or_init(VerifyingKey::build)
 }
 
-fn keys() -> (FullViewingKey, SpendAuthorizingKey) {
+pub(super) fn keys() -> (FullViewingKey, SpendAuthorizingKey) {
     let sk = SpendingKey::from_bytes([42u8; 32]).expect("valid spending key bytes");
     (FullViewingKey::from(&sk), SpendAuthorizingKey::from(&sk))
 }
 
 /// A funded note and the anchor its Merkle path proves it under.
-fn spend(value: u64) -> (SpendableNote, Anchor) {
+pub(super) fn spend(value: u64) -> (SpendableNote, Anchor) {
     let spend = test_spendable_note(value);
     let anchor = spend
         .merkle_path
@@ -75,13 +87,13 @@ const CONTRACT_ID: [u8; 32] = [0x72; 32];
 /// One shielded bundle of a decoded transition, with the flags and the value balance the
 /// verifier derives from the kind and the slot.
 #[derive(Clone)]
-struct BundleFields {
-    actions: Vec<SerializedAction>,
-    flags: u8,
-    value_balance: i64,
-    anchor: [u8; 32],
-    proof: Vec<u8>,
-    binding_signature: [u8; 64],
+pub(super) struct BundleFields {
+    pub(super) actions: Vec<SerializedAction>,
+    pub(super) flags: u8,
+    pub(super) value_balance: i64,
+    pub(super) anchor: [u8; 32],
+    pub(super) proof: Vec<u8>,
+    pub(super) binding_signature: [u8; 64],
 }
 
 fn bundle_fields(transition: &StateTransition) -> Vec<BundleFields> {
@@ -191,7 +203,7 @@ fn bundle_fields(transition: &StateTransition) -> Vec<BundleFields> {
 }
 
 /// The Orchard bundle of decoded fields, rebuilt as a node rebuilds it.
-fn reconstruct(fields: &BundleFields) -> Bundle<Authorized, i64, DashMemo> {
+pub(super) fn reconstruct(fields: &BundleFields) -> Bundle<Authorized, i64, DashMemo> {
     let actions = fields
         .actions
         .iter()
@@ -228,10 +240,10 @@ fn reconstruct(fields: &BundleFields) -> Bundle<Authorized, i64, DashMemo> {
 
 /// Which parts of a bundle verify over `sighash`: each spend authorization signature, the
 /// binding signature, and the batch check a node runs (proof and every signature together).
-struct Verdict {
-    spend_signatures: Vec<bool>,
-    binding_signature: bool,
-    batch: bool,
+pub(super) struct Verdict {
+    pub(super) spend_signatures: Vec<bool>,
+    pub(super) binding_signature: bool,
+    pub(super) batch: bool,
 }
 
 impl Verdict {
@@ -240,7 +252,10 @@ impl Verdict {
     }
 }
 
-fn signatures_over(bundle: &Bundle<Authorized, i64, DashMemo>, sighash: &[u8; 32]) -> Verdict {
+pub(super) fn signatures_over(
+    bundle: &Bundle<Authorized, i64, DashMemo>,
+    sighash: &[u8; 32],
+) -> Verdict {
     let spend_signatures = bundle
         .actions()
         .iter()
@@ -259,7 +274,11 @@ fn signatures_over(bundle: &Bundle<Authorized, i64, DashMemo>, sighash: &[u8; 32
     }
 }
 
-fn assert_verifies(bundle: &Bundle<Authorized, i64, DashMemo>, sighash: &[u8; 32], label: &str) {
+pub(super) fn assert_verifies(
+    bundle: &Bundle<Authorized, i64, DashMemo>,
+    sighash: &[u8; 32],
+    label: &str,
+) {
     bundle
         .verify_proof(verifying_key())
         .unwrap_or_else(|e| panic!("{label}: Halo 2 proof: {e:?}"));
@@ -273,7 +292,7 @@ fn assert_verifies(bundle: &Bundle<Authorized, i64, DashMemo>, sighash: &[u8; 32
     assert!(verdict.batch, "{label}: batch validation");
 }
 
-fn assert_signatures_fail(
+pub(super) fn assert_signatures_fail(
     bundle: &Bundle<Authorized, i64, DashMemo>,
     sighash: &[u8; 32],
     label: &str,
@@ -288,7 +307,7 @@ fn assert_signatures_fail(
     );
 }
 
-fn decode(raw: &RawStateTransition) -> SplitStateTransitionV0 {
+pub(super) fn decode(raw: &RawStateTransition) -> SplitStateTransitionV0 {
     match raw
         .decode(None, platform_version())
         .expect("the pair decodes")
@@ -305,16 +324,28 @@ struct Built {
     fee: Credits,
 }
 
-fn build_all() -> Vec<Built> {
-    let version = platform_version();
+/// Reuse the fixture path for sizing, as in the legacy action-limit tests.
+/// These bundles test the builder only and are never submitted to consensus.
+pub(super) fn input_notes(value: u64, count: usize) -> (Vec<SpendableNote>, Anchor) {
+    let (_, anchor) = spend(value);
+    (
+        (0..count).map(|_| test_spendable_note(value)).collect(),
+        anchor,
+    )
+}
+
+// Beside a full fee bundle, six token actions fit the pair size limit.
+const MAX_TOKEN_ACTIONS_WITH_FULL_FEE_BUNDLE: usize = 6;
+
+fn build_all(version: &PlatformVersion, count: usize) -> Vec<Built> {
     let (fvk, ask) = keys();
     let address = test_orchard_address();
     let note_value = 1_000_000_000_000;
     let mut built = Vec::new();
 
-    let (note, anchor) = spend(note_value);
+    let (note, anchor) = input_notes(note_value, count);
     let (raw, fee) = build_split_shielded_transfer_transition(
-        vec![note],
+        note,
         &address,
         5_000_000,
         &address,
@@ -333,9 +364,9 @@ fn build_all() -> Vec<Built> {
         fee,
     });
 
-    let (note, anchor) = spend(note_value);
+    let (note, anchor) = input_notes(note_value, count);
     let (raw, fee) = build_split_unshield_transition(
-        vec![note],
+        note,
         PlatformAddress::P2pkh([3u8; 20]),
         7_000_000,
         &address,
@@ -354,9 +385,9 @@ fn build_all() -> Vec<Built> {
         fee,
     });
 
-    let (note, anchor) = spend(note_value);
+    let (note, anchor) = input_notes(note_value, count);
     let (raw, fee) = build_split_shielded_withdrawal_transition(
-        vec![note],
+        note,
         200_000_000,
         CoreScript::new_p2pkh([4u8; 20]),
         1,
@@ -377,9 +408,9 @@ fn build_all() -> Vec<Built> {
         fee,
     });
 
-    let (note, anchor) = spend(note_value);
+    let (note, anchor) = input_notes(note_value, count);
     let (raw, fee) = build_split_identity_top_up_from_shielded_pool_transition(
-        vec![note],
+        note,
         Identifier::from([5u8; 32]),
         9_000_000,
         &address,
@@ -398,18 +429,15 @@ fn build_all() -> Vec<Built> {
         fee,
     });
 
-    let spender = |value| {
-        let (note, anchor) = spend(value);
-        (note, anchor)
-    };
-    let (token_note, token_anchor) = spender(1_000);
-    let (fee_note, fee_anchor) = spender(note_value);
+    let (token_note, token_anchor) =
+        input_notes(1_000, count.min(MAX_TOKEN_ACTIONS_WITH_FULL_FEE_BUNDLE));
+    let (fee_note, fee_anchor) = input_notes(note_value, count);
     let (raw, fee) = build_split_token_shielded_transfer_with_shielded_fee_transition(
         Identifier::from(TOKEN_ID),
         Identifier::from(CONTRACT_ID),
         0,
         TokenPoolSpender {
-            spends: vec![token_note],
+            spends: token_note,
             change_address: &address,
             fvk: &fvk,
             ask: &ask,
@@ -419,7 +447,7 @@ fn build_all() -> Vec<Built> {
         400,
         [5u8; 36],
         ShieldedFeePayer {
-            spends: vec![fee_note],
+            spends: fee_note,
             change_address: &address,
             fvk: &fvk,
             ask: &ask,
@@ -436,14 +464,15 @@ fn build_all() -> Vec<Built> {
         fee,
     });
 
-    let (token_note, token_anchor) = spender(1_000);
-    let (fee_note, fee_anchor) = spender(note_value);
+    let (token_note, token_anchor) =
+        input_notes(1_000, count.min(MAX_TOKEN_ACTIONS_WITH_FULL_FEE_BUNDLE));
+    let (fee_note, fee_anchor) = input_notes(note_value, count);
     let (raw, fee) = build_split_token_unshield_with_shielded_fee_transition(
         Identifier::from(TOKEN_ID),
         Identifier::from(CONTRACT_ID),
         0,
         TokenPoolSpender {
-            spends: vec![token_note],
+            spends: token_note,
             change_address: &address,
             fvk: &fvk,
             ask: &ask,
@@ -453,7 +482,7 @@ fn build_all() -> Vec<Built> {
         300,
         [6u8; 36],
         ShieldedFeePayer {
-            spends: vec![fee_note],
+            spends: fee_note,
             change_address: &address,
             fvk: &fvk,
             ask: &ask,
@@ -470,7 +499,7 @@ fn build_all() -> Vec<Built> {
         fee,
     });
 
-    let (fee_note, fee_anchor) = spender(note_value);
+    let (fee_note, fee_anchor) = input_notes(note_value, count);
     let (raw, fee) = build_split_token_purchase_from_shielded_pool_transition(
         Identifier::from(TOKEN_ID),
         Identifier::from(CONTRACT_ID),
@@ -481,7 +510,7 @@ fn build_all() -> Vec<Built> {
         3_000_000,
         [7u8; 36],
         ShieldedFeePayer {
-            spends: vec![fee_note],
+            spends: fee_note,
             change_address: &address,
             fvk: &fvk,
             ask: &ask,
@@ -502,9 +531,9 @@ fn build_all() -> Vec<Built> {
         BinaryData::new(vec![8u8; 585]),
         BinaryData::new(vec![9u8; 585]),
     ];
-    let (note, anchor) = spend(note_value);
+    let (note, anchor) = input_notes(note_value, count);
     let (raw, fee) = build_split_private_document_create_from_shielded_pool_transition(
-        vec![note],
+        note,
         Identifier::from(CONTRACT_ID),
         "privateContactRequest".to_string(),
         entries.clone(),
@@ -523,9 +552,9 @@ fn build_all() -> Vec<Built> {
         fee,
     });
 
-    let (note, anchor) = spend(note_value);
+    let (note, anchor) = input_notes(note_value, count);
     let (raw, fee) = build_split_private_document_create_from_shielded_pool_transition_in_bucket(
-        vec![note],
+        note,
         Identifier::from(CONTRACT_ID),
         "privateContactRequest".to_string(),
         3,
@@ -550,7 +579,42 @@ fn build_all() -> Vec<Built> {
 /// Every split-form transition, built once and shared by the tests of this module.
 fn built() -> &'static [Built] {
     static BUILT: OnceLock<Vec<Built>> = OnceLock::new();
-    BUILT.get_or_init(build_all)
+    BUILT.get_or_init(|| build_all(platform_version(), 1))
+}
+
+#[test]
+fn should_verify_every_shielded_wire_vector() {
+    #[derive(serde::Deserialize)]
+    struct Vector {
+        name: String,
+        transaction: String,
+        witness: String,
+    }
+    let vectors: Vec<Vector> = serde_json::from_str(include_str!(
+        "../../state_transition/split_form/vectors.json"
+    ))
+    .unwrap();
+    let mut verified = 0;
+    for vector in vectors {
+        let decoded = decode(&RawStateTransition {
+            transaction: hex::decode(vector.transaction).unwrap(),
+            witness: Some(hex::decode(vector.witness).unwrap()),
+        });
+        let hashes = decoded.bundle_sighashes().unwrap();
+        if hashes.is_empty() {
+            continue;
+        }
+        let fields = match &decoded.transition {
+            StateTransition::Batch(_) => vec![batch_bundle(&decoded.transition)],
+            other => bundle_fields(other),
+        };
+        assert_eq!(fields.len(), hashes.len());
+        for (bundle, hash) in fields.iter().zip(hashes) {
+            assert_verifies(&reconstruct(bundle), &hash, &vector.name);
+            verified += 1;
+        }
+    }
+    assert_eq!(verified, 4);
 }
 
 #[test]
@@ -606,7 +670,7 @@ fn should_build_every_bundle_only_kind_in_the_split_form_and_verify_over_the_spl
         for (bundle_index, (fields, sighash)) in fields.iter().zip(&sighashes).enumerate() {
             let label = format!("{label}, bundle {bundle_index}");
             // The digest spelled out, independently of the implementation.
-            let mut preimage = b"DashPlatformSplitSighash".to_vec();
+            let mut preimage = b"DashPlatformSplitSighashV0".to_vec();
             preimage.push(bundle_index as u8);
             preimage.extend_from_slice(&signed_part_hash);
             assert_eq!(
@@ -653,33 +717,139 @@ fn should_build_every_bundle_only_kind_in_the_split_form_and_verify_over_the_spl
 #[test]
 fn should_carry_the_fee_and_value_balance_each_kind_states() {
     for built in built() {
-        let decoded = decode(&built.raw);
-        let fields = bundle_fields(&decoded.transition);
-        match &decoded.transition {
-            StateTransition::ShieldedTransfer(_)
-            | StateTransition::PrivateDocumentCreateFromShieldedPool(_) => {
-                assert_eq!(fields[0].value_balance as u64, built.fee, "{}", built.label)
-            }
-            StateTransition::Unshield(_) => {
-                assert_eq!(fields[0].value_balance as u64, 7_000_000 + built.fee)
-            }
-            StateTransition::ShieldedWithdrawal(_) => {
-                assert_eq!(fields[0].value_balance as u64, 200_000_000 + built.fee)
-            }
-            StateTransition::IdentityTopUpFromShieldedPool(_) => {
-                assert_eq!(fields[0].value_balance as u64, 9_000_000 + built.fee)
-            }
-            StateTransition::TokenShieldedTransferWithShieldedFee(_)
-            | StateTransition::TokenUnshieldWithShieldedFee(_) => {
-                assert_eq!(fields[1].value_balance as u64, built.fee, "{}", built.label)
-            }
-            StateTransition::TokenPurchaseFromShieldedPool(_) => {
-                assert_eq!(fields[0].value_balance, -25);
-                assert_eq!(fields[1].value_balance as u64, 3_000_000 + built.fee)
-            }
-            other => panic!("unexpected {other:?}"),
-        }
+        assert_amounts(built);
     }
+}
+
+fn assert_amounts(built: &Built) {
+    let decoded = decode(&built.raw);
+    let fields = bundle_fields(&decoded.transition);
+    match &decoded.transition {
+        StateTransition::ShieldedTransfer(_)
+        | StateTransition::PrivateDocumentCreateFromShieldedPool(_) => {
+            assert_eq!(fields[0].value_balance as u64, built.fee, "{}", built.label)
+        }
+        StateTransition::Unshield(_) => {
+            assert_eq!(fields[0].value_balance as u64, 7_000_000 + built.fee)
+        }
+        StateTransition::ShieldedWithdrawal(_) => {
+            assert_eq!(fields[0].value_balance as u64, 200_000_000 + built.fee)
+        }
+        StateTransition::IdentityTopUpFromShieldedPool(_) => {
+            assert_eq!(fields[0].value_balance as u64, 9_000_000 + built.fee)
+        }
+        StateTransition::TokenShieldedTransferWithShieldedFee(_)
+        | StateTransition::TokenUnshieldWithShieldedFee(_) => {
+            assert_eq!(fields[1].value_balance as u64, built.fee, "{}", built.label)
+        }
+        StateTransition::TokenPurchaseFromShieldedPool(_) => {
+            assert_eq!(fields[0].value_balance, -25);
+            assert_eq!(fields[1].value_balance as u64, 3_000_000 + built.fee)
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[test]
+fn should_reject_a_whole_note_outside_the_core_range_before_proving() {
+    use super::pricing::SpendAmount;
+    let pv = PlatformVersion::latest();
+    let (fvk, ask) = keys();
+    for gross in [200_000_000, pv.system_limits.max_withdrawal_amount * 2] {
+        let (note, anchor) = spend(gross);
+        let error = build_shielded_withdrawal_transition(
+            vec![note],
+            SpendAmount::Gross(gross),
+            CoreScript::new_p2pkh([8; 20]),
+            1,
+            Pooling::Never,
+            &test_orchard_address(),
+            &fvk,
+            &ask,
+            anchor,
+            &TestProver,
+            [0; 36],
+            pv,
+        )
+        .unwrap_err();
+        assert!(matches!(error, ProtocolError::ShieldedBuildError(_)));
+    }
+}
+
+#[test]
+fn should_price_archive_for_each_split_shielded_bundle_before_proving() {
+    let pv = &TEST_PLATFORM_V8;
+    let mut without_archive = TEST_PLATFORM_V8;
+    without_archive.dpp.methods.archive_fee = None;
+    for (open, closed) in built().iter().zip(build_all(&without_archive, 1)) {
+        assert_amounts(open);
+        let archive = assert_archive_lengths(&open.raw, pv);
+        assert_eq!(open.fee, closed.fee + archive, "{}", open.label);
+    }
+}
+
+#[test]
+fn should_price_the_largest_split_shielded_bundles() {
+    let pv = &TEST_PLATFORM_V8;
+    let n = max_shielded_actions_per_transition(pv) as usize;
+    for built in build_all(pv, n) {
+        assert_amounts(&built);
+        let archive = assert_archive_lengths(&built.raw, pv);
+        let flat = match built.kind {
+            16 => compute_minimum_shielded_fee(n, pv),
+            17 => compute_shielded_unshield_fee(n, pv),
+            19 => compute_shielded_withdrawal_fee(n, pv),
+            22 => compute_shielded_identity_top_up_fee(n, pv),
+            26 => compute_token_shielded_transfer_with_shielded_fee_fee(
+                MAX_TOKEN_ACTIONS_WITH_FULL_FEE_BUNDLE,
+                n,
+                pv,
+            ),
+            27 => compute_token_unshield_with_shielded_fee_fee(
+                MAX_TOKEN_ACTIONS_WITH_FULL_FEE_BUNDLE,
+                n,
+                pv,
+            ),
+            28 => compute_token_purchase_from_shielded_pool_fee(2, n, pv),
+            29 => compute_private_document_create_from_shielded_pool_fee(n, 2, 585, pv),
+            _ => panic!(),
+        }
+        .unwrap();
+        assert_eq!(built.fee, flat + archive, "{}", built.label);
+    }
+}
+
+pub(super) fn assert_archive_lengths(raw: &RawStateTransition, pv: &PlatformVersion) -> Credits {
+    let DecodedStateTransition::Split(SplitStateTransition::V0(split)) =
+        raw.decode(None, pv).unwrap()
+    else {
+        panic!("expected split")
+    };
+    let bytes = ArchiveBytes {
+        tx_bytes: raw.transaction.len() as u64,
+        declared_witness_bytes: split
+            .declared_witness_bytes(pv)
+            .unwrap()
+            .total(None)
+            .unwrap(),
+    };
+    assert_eq!(
+        bytes.declared_witness_bytes,
+        raw.witness.as_ref().unwrap().len() as u64
+    );
+    let charged = archive_fee(bytes, pv).unwrap();
+    assert_eq!(
+        charged,
+        shielded_transition_archive_fee(&split.transition, StateTransitionForm::Split, pv).unwrap()
+    );
+    let legacy = split.transition.serialize_to_bytes().unwrap();
+    assert_eq!(
+        shielded_transition_archive_fee(&split.transition, StateTransitionForm::Legacy, pv)
+            .unwrap(),
+        legacy.len() as u64 * 6750
+    );
+    assert!(charged < legacy.len() as u64 * 6750);
+    charged
 }
 
 #[test]
@@ -714,7 +884,7 @@ fn should_refuse_a_swapped_bundle_index() {
 /// Positions of the signed part whose change is checked against every signature: the envelope
 /// and version bytes, the first and last content bytes, a sample of the content in between, and
 /// every byte of every proof hash declaration.
-fn checked_positions(signed_part: &[u8], declarations: usize) -> Vec<usize> {
+pub(super) fn checked_positions(signed_part: &[u8], declarations: usize) -> Vec<usize> {
     let declarations_start = signed_part.len() - declarations * 33;
     let mut positions: Vec<usize> = vec![0, 1, 2, 3, declarations_start - 1];
     positions.extend((4..declarations_start - 1).step_by(61));
@@ -1003,7 +1173,7 @@ fn should_refuse_to_build_the_split_form_where_the_protocol_has_none() {
     )
     .expect_err("no split form at the latest network version");
     assert!(
-        error.to_string().contains("split form is unavailable"),
+        matches!(error, ProtocolError::UnsupportedVersionMismatch { .. }),
         "{error}"
     );
 }

@@ -49,7 +49,7 @@ use dash_sdk::platform::transition::put_settings::PutSettings;
 use dpp::serialization::{PlatformDeserializableTrusted, PlatformSerializable};
 use dpp::state_transition::StateTransition;
 use dpp::util::hash::hash_single;
-use tokio::sync::{Mutex as AsyncMutex, RwLockReadGuard};
+use tokio::sync::Mutex as AsyncMutex;
 
 use self::kind::{DurablyApplied, OperationKind};
 use self::record::{
@@ -62,6 +62,7 @@ use crate::broadcast_outcome::{
 };
 use crate::error::PlatformWalletError;
 use crate::wallet::platform_wallet::WalletId;
+use crate::wallet::PlatformWallet;
 
 /// The time, in seconds since the Unix epoch.
 pub(crate) fn now() -> u64 {
@@ -116,6 +117,8 @@ impl From<ReserveError> for PlatformWalletError {
 pub(crate) struct Reservation {
     store: Arc<dyn OutboxStore>,
     id: OperationId,
+    /// The wallet the operation was recorded for.
+    wallet_id: WalletId,
     /// Whether dropping still withdraws the record.
     withdraw_on_drop: bool,
 }
@@ -194,10 +197,13 @@ pub(crate) enum SendError {
     /// was sent.
     #[error("the pending operation could not be recorded, so nothing was sent: {0}")]
     Store(OutboxStoreError),
-    /// The wallet's records were purged before the first dispatch. Nothing
-    /// was sent.
+    /// The wallet was removed, or re-created under its id, before the first
+    /// dispatch. Nothing was sent.
     #[error("the wallet was removed before the transition was sent")]
     WalletRemoved,
+    /// The operation was recorded for another wallet. Nothing was sent.
+    #[error("the pending operation belongs to another wallet")]
+    OtherWallet,
     /// No dispatch was sent, but the record, already marked dispatched,
     /// could not be withdrawn: a later rebroadcast may still send it.
     #[error(
@@ -282,6 +288,7 @@ impl Outbox {
             InsertOutcome::Inserted(id) => Ok(Reservation {
                 store: Arc::clone(&self.store),
                 id,
+                wallet_id,
                 withdraw_on_drop: true,
             }),
             InsertOutcome::IntentHeld { by } => Err(ReserveError::InProgress { by }),
@@ -386,18 +393,28 @@ impl Outbox {
     /// record is marked dispatched, durably, before the first dispatch. A
     /// store that cannot write either stops the send with nothing sent.
     ///
-    /// `_generation` is the payment guard of the wallet's generation, which
-    /// the caller holds: the wallet's removal, which purges its records,
-    /// waits until the send is over.
+    /// Nothing is sent for a wallet that was removed, also when the operation
+    /// was reserved after the removal purged the wallet's records, or through
+    /// a handle kept from before it. The send takes the wallet's generation
+    /// payment guard itself and holds it until it is over, so a removal
+    /// waits for it. The caller must not hold the guard.
     pub(crate) async fn send_recorded(
         &self,
         sdk: &dash_sdk::Sdk,
-        _generation: &RwLockReadGuard<'_, ()>,
+        wallet: &PlatformWallet,
         mut reservation: Reservation,
         state_transition: &StateTransition,
         settings: Option<PutSettings>,
     ) -> Result<Sent, SendError> {
         let id = reservation.id;
+        if reservation.wallet_id != wallet.wallet_id() {
+            return Err(SendError::OtherWallet);
+        }
+        // Held across the generation check and every dispatch it allows.
+        let _generation = wallet.core().generation_payment_guard().await;
+        if !wallet.core().is_current_generation().await {
+            return Err(SendError::WalletRemoved);
+        }
         let bytes = checked_broadcast_request(state_transition, sdk.version())
             .map_err(SendError::NeverSent)?
             .state_transition;

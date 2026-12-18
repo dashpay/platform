@@ -1,20 +1,6 @@
 //! Signs spends from a wallet's `P2pqkh` addresses with keys derived from its seed.
-//!
-//! [`P2pqkhSeedSigner`] is a dpp [`Signer`] of [`PlatformAddress`]es, so it goes wherever an
-//! address signer goes: a transfer, a withdrawal, an identity funded from addresses. It holds
-//! the wallet's seed for as long as it lives, and derives the key of an address each time it
-//! signs for it.
-//!
-//! It signs the witness that carries the public key and does not ask to have it stored
-//! (`AddressWitness::P2pqkh` with `store_public_key` unset), which is valid whatever Platform
-//! holds for the address. The two forms that rest on a stored key (store it, then leave it out
-//! of later witnesses) are not offered here: storing an ML-DSA-65 key costs about as much as
-//! four hundred spends save.
-//!
-//! [`WithP2pqkhSigner`] puts one in front of another address signer, for a transition that
-//! spends from addresses of both kinds.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use async_trait::async_trait;
@@ -32,18 +18,9 @@ use super::derivation::{
 };
 
 /// A signer for the `P2pqkh` addresses a wallet holds, from the wallet's seed.
-///
-/// Built by
-/// [`PlatformAddressWallet::p2pqkh_signer`](crate::wallet::PlatformAddressWallet::p2pqkh_signer),
-/// which checks that the seed is the wallet's. It signs for the addresses the wallet held
-/// when it was built; build another after deriving more.
 pub struct P2pqkhSeedSigner {
-    /// The wallet's BIP39 seed, on the heap, so that moving the signer moves a pointer and
-    /// leaves no copy of the seed behind where the signer was. Wiped on drop.
     seed: Box<Zeroizing<[u8; 64]>>,
-    /// The wallet's network, which decides the coin type its keys derive under.
     network: Network,
-    /// Where the key of each address the wallet holds is derived.
     slots: BTreeMap<P2pqkhAddressHash, P2pqkhAddressSlot>,
 }
 
@@ -58,11 +35,7 @@ impl fmt::Debug for P2pqkhSeedSigner {
 }
 
 impl P2pqkhSeedSigner {
-    /// A signer for the addresses of `book`, with keys derived from `seed` on `network`. The
-    /// caller vouches that `seed` is the seed the addresses were derived from; a key that
-    /// turns out not to hash to its address is refused when it is asked to sign.
     pub(crate) fn new(seed: &[u8; 64], network: Network, book: &P2pqkhAddressBook) -> Self {
-        // Written into its heap allocation, not built on the stack and moved there.
         let mut held = Box::new(Zeroizing::new([0u8; 64]));
         held.copy_from_slice(seed);
         Self {
@@ -127,8 +100,6 @@ impl Signer<PlatformAddress> for P2pqkhSeedSigner {
         key: &PlatformAddress,
         data: &[u8],
     ) -> Result<AddressWitness, ProtocolError> {
-        // With the public key `key_of` generated and checked against the address, so the key
-        // pair is generated once per signature.
         let (_, derived) = self.key_of(key)?;
         AddressWitness::p2pqkh_carrying_public_key(
             &derived.public_key,
@@ -196,6 +167,48 @@ where
     fn can_sign_with(&self, key: &PlatformAddress) -> bool {
         self.p2pqkh.can_sign_with(key) || self.other.can_sign_with(key)
     }
+}
+
+/// Stands in for a [`WithP2pqkhSigner`] while a spend is planned without the seed: it names
+/// the addresses that signer would sign for, and signs nothing.
+pub(super) struct HeldP2pqkhAddresses<'a, S> {
+    /// The `P2pqkh` addresses the wallet holds, and so its seed signs for.
+    pub(super) held: BTreeSet<PlatformAddress>,
+    /// Signs for every other address.
+    pub(super) other: &'a S,
+}
+
+impl<S> fmt::Debug for HeldP2pqkhAddresses<'_, S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HeldP2pqkhAddresses")
+            .field("held", &self.held.len())
+            .finish_non_exhaustive()
+    }
+}
+
+#[async_trait]
+impl<S: Signer<PlatformAddress>> Signer<PlatformAddress> for HeldP2pqkhAddresses<'_, S> {
+    async fn sign(&self, key: &PlatformAddress, _: &[u8]) -> Result<BinaryData, ProtocolError> {
+        Err(plans_only(key))
+    }
+
+    async fn sign_create_witness(
+        &self,
+        key: &PlatformAddress,
+        _: &[u8],
+    ) -> Result<AddressWitness, ProtocolError> {
+        Err(plans_only(key))
+    }
+
+    fn can_sign_with(&self, key: &PlatformAddress) -> bool {
+        self.held.contains(key) || self.other.can_sign_with(key)
+    }
+}
+
+fn plans_only(address: &PlatformAddress) -> ProtocolError {
+    ProtocolError::AddressWitnessError(format!(
+        "a spend that is only planned is not signed for the address {address}"
+    ))
 }
 
 #[cfg(test)]

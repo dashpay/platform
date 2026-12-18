@@ -13,11 +13,6 @@ use crate::spv_context_provider::SpvQuorumSource;
 
 /// Claim the SPV slot of `sdk`'s current context provider, for a manager to
 /// serve its SPV quorum keys through ([`PlatformWalletManager::serve_spv_quorums`]).
-///
-/// `Ok(None)` when the provider takes no keys from an SPV client. Fails with
-/// [`PlatformWalletError::InvalidParameter`] while another manager holds the
-/// slot: only one manager serves an SDK. The slot is the current provider's,
-/// so a provider set after the SDK was built is the one served.
 pub fn claim_spv_quorum_lease(sdk: &Sdk) -> Result<Option<SpvSourceLease>, PlatformWalletError> {
     let Some(slot) = sdk
         .context_provider()
@@ -33,16 +28,6 @@ pub fn claim_spv_quorum_lease(sdk: &Sdk) -> Result<Option<SpvSourceLease>, Platf
 impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// Serve this manager's SPV quorum keys through `lease` until
     /// [`Self::shutdown`].
-    ///
-    /// The keys come from the manager's own SPV client, read live on every
-    /// lookup, and only while that client is running and synced; otherwise
-    /// SPV serves no key, so a strict SPV SDK's lookups fail closed and an
-    /// adaptive one in Auto asks its trusted provider. Starting and stopping
-    /// SPV therefore needs nothing more here.
-    ///
-    /// `lease` is claimed by the caller from the SDK's slot before this
-    /// manager is built, so a slot another manager holds is refused before
-    /// anything else is set up.
     pub fn serve_spv_quorums(&self, lease: SpvSourceLease) {
         let source = Arc::new(SpvQuorumSource::new(
             Arc::clone(&self.spv_manager),
@@ -59,7 +44,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             .unwrap_or_else(PoisonError::into_inner) = Some(lease);
     }
 
-    /// Stop serving SPV quorum keys; the SDK's slot is free again.
     pub(super) fn withdraw_spv_quorums(&self) {
         let lease = self
             .spv_quorum_lease
@@ -121,10 +105,6 @@ mod tests {
         )
     }
 
-    /// A manager holds the SDK's slot from the moment it serves until it shuts
-    /// down. Meanwhile no other manager can claim it, and a lookup fails
-    /// closed while the manager's SPV client is not running, without blaming
-    /// the node.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn should_hold_the_slot_from_serving_until_shutdown() {
         let manager = manager();
@@ -158,10 +138,6 @@ mod tests {
         );
     }
 
-    /// A manager serves the SPV slot of its SDK's current provider. Native
-    /// code may replace the provider an SDK was built with; a manager that
-    /// claimed the replaced provider's slot would serve keys nobody reads,
-    /// and the current provider's lookups would fail closed for good.
     #[test]
     fn should_claim_the_slot_of_the_sdks_current_provider() {
         let sdk = dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk");

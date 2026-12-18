@@ -3902,7 +3902,7 @@ mod tests {
             // Get the fee from the result
             let fee = match &processing_result.execution_results()[0] {
                 StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. } => {
-                    fee_result.processing_fee + fee_result.storage_fee
+                    fee_result.total_base_fee()
                 }
                 _ => panic!("Expected successful execution"),
             };
@@ -4219,7 +4219,7 @@ mod tests {
 
             let fee = match &processing_result.execution_results()[0] {
                 StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. } => {
-                    fee_result.processing_fee + fee_result.storage_fee
+                    fee_result.total_base_fee()
                 }
                 _ => panic!("Expected successful execution"),
             };
@@ -4317,7 +4317,7 @@ mod tests {
 
             let fee = match &processing_result.execution_results()[0] {
                 StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. } => {
-                    fee_result.processing_fee + fee_result.storage_fee
+                    fee_result.total_base_fee()
                 }
                 _ => panic!("Expected successful execution"),
             };
@@ -7740,7 +7740,7 @@ mod tests {
                 StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. } => (
                     fee_result.processing_fee,
                     fee_result.storage_fee,
-                    fee_result.processing_fee + fee_result.storage_fee,
+                    fee_result.total_base_fee(),
                 ),
                 _ => panic!("Expected successful execution, got {:?}", result),
             }
@@ -7839,8 +7839,8 @@ mod tests {
                 storage_fee
             );
             assert_eq!(
-                total_fee, 7192680,
-                "Total fee changed! Was 7192680, now {}",
+                total_fee, 8198430,
+                "Total fee changed! Was 8198430, now {}",
                 total_fee
             );
         }
@@ -7935,8 +7935,8 @@ mod tests {
                 storage_fee
             );
             assert_eq!(
-                total_fee, 7192680,
-                "Total fee changed! Was 7192680, now {}",
+                total_fee, 8198430,
+                "Total fee changed! Was 8198430, now {}",
                 total_fee
             );
         }
@@ -8067,8 +8067,8 @@ mod tests {
                 storage_fee
             );
             assert_eq!(
-                total_fee, 7325040,
-                "Total fee changed! Was 7325040, now {}",
+                total_fee, 8992290,
+                "Total fee changed! Was 8992290, now {}",
                 total_fee
             );
         }
@@ -8197,8 +8197,8 @@ mod tests {
                 storage_fee
             );
             assert_eq!(
-                total_fee, 14033060,
-                "Total fee changed! Was 14033060, now {}",
+                total_fee, 15322310,
+                "Total fee changed! Was 15322310, now {}",
                 total_fee
             );
         }
@@ -8335,8 +8335,8 @@ mod tests {
                 storage_fee
             );
             assert_eq!(
-                total_fee, 7212680,
-                "Total fee changed! Was 7212680, now {}",
+                total_fee, 9386180,
+                "Total fee changed! Was 9386180, now {}",
                 total_fee
             );
         }
@@ -8473,8 +8473,8 @@ mod tests {
                 storage_fee
             );
             assert_eq!(
-                total_fee, 7227680,
-                "Total fee changed! Was 7227680, now {}",
+                total_fee, 10305680,
+                "Total fee changed! Was 10305680, now {}",
                 total_fee
             );
         }
@@ -8611,8 +8611,8 @@ mod tests {
                 storage_fee
             );
             assert_eq!(
-                total_fee, 7662360,
-                "Total fee changed! Was 7662360, now {}",
+                total_fee, 8668110,
+                "Total fee changed! Was 8668110, now {}",
                 total_fee
             );
         }
@@ -8760,8 +8760,8 @@ mod tests {
                 storage_fee
             );
             assert_eq!(
-                total_fee, 9693440,
-                "Total fee changed! Was 9693440, now {}",
+                total_fee, 20621690,
+                "Total fee changed! Was 20621690, now {}",
                 total_fee
             );
         }
@@ -8954,15 +8954,15 @@ mod tests {
 
             // Assert exact values for new address
             assert_eq!(
-                total_fee_new, 7192680,
-                "Total fee to new address changed! Was 7192680, now {}",
+                total_fee_new, 8198430,
+                "Total fee to new address changed! Was 8198430, now {}",
                 total_fee_new
             );
 
             // Assert exact values for existing address (much cheaper - only updates balance)
             assert_eq!(
-                total_fee_existing, 453840,
-                "Total fee to existing address changed! Was 453840, now {}",
+                total_fee_existing, 1459590,
+                "Total fee to existing address changed! Was 1459590, now {}",
                 total_fee_existing
             );
         }

@@ -2,7 +2,7 @@
 //!
 //! [`SqliteOutboxStore`] is the [`OutboxStore`] of a [`SqlitePersister`]'s
 //! database: the operations a wallet sent, or is about to send, and does not
-//! know the outcome of, in the `outbox_*` tables (migration V026), on the
+//! know the outcome of, in the `outbox_*` tables (migration V029), on the
 //! persister's own connection.
 //!
 //! Every write is one transaction, committed at `synchronous=EXTRA` with
@@ -10,18 +10,23 @@
 //! returned stored survives a power loss, which the engine relies on when it
 //! sends a transition right after its dispatch is claimed. The two settings
 //! are raised for the write and put back after it, so the persister's own
-//! commits keep the durability its configuration asks for.
+//! commits keep the durability its configuration asks for. Checkpoints, which
+//! move a record out of the WAL later, are synced through to the drive on
+//! every connection that can write (`sqlite::conn::open_conn`).
+//!
+//! An operation's attempts and gates go with its row, by foreign key.
 //!
 //! [`SqlitePersister`]: crate::sqlite::persister::SqlitePersister
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dpp::util::hash::hash_single;
 use platform_wallet::outbox::kind::OperationKind;
 use platform_wallet::outbox::record::{
     Attempt, DispatchState, Gate, IntentKey, NewOperation, NotAllowed, OperationId, OperationState,
-    PendingOperation, STATE_RECORDED,
+    PendingOperation, StoredState, STATE_RECORDED,
 };
 use platform_wallet::outbox::store::{
     InsertOutcome, OutboxStore, OutboxStoreError, CLOSED_RETENTION,
@@ -30,6 +35,7 @@ use platform_wallet::wallet::platform_wallet::WalletId;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 use crate::sqlite::config::Synchronous;
+use crate::sqlite::persister::{raise_secure_delete_for_erase, restore_secure_delete_steady_state};
 
 /// `PRAGMA synchronous` as SQLite reports `EXTRA`, its highest setting.
 const SYNCHRONOUS_EXTRA: i64 = 3;
@@ -39,10 +45,16 @@ const SYNCHRONOUS_EXTRA: i64 = 3;
 /// Taken from its persister
 /// ([`SqlitePersister::pending_operation_store`](crate::sqlite::persister::SqlitePersister::pending_operation_store)),
 /// which hands out one store for its lifetime, and given to the wallet
-/// manager built over that persister. It shares the persister's connection,
-/// so it must not be used after the persister is dropped.
+/// manager built over that persister. It uses the persister's connection
+/// and keeps no claim on it: once the persister is dropped the database is
+/// closed, and every call of the store answers
+/// [`OutboxStoreError::Storage`].
 pub struct SqliteOutboxStore {
-    conn: Arc<Mutex<Connection>>,
+    conn: Weak<Mutex<Connection>>,
+    /// Set by the persister as it is dropped, under the connection's lock:
+    /// a call in flight then can keep the connection alive for a moment, and
+    /// must not let a later call through.
+    closed: AtomicBool,
     /// The `synchronous` setting the persister runs at between this store's
     /// writes.
     steady_synchronous: Synchronous,
@@ -66,6 +78,14 @@ fn as_i64(value: u64, what: &'static str) -> Result<i64, OutboxStoreError> {
         .map_err(|_| OutboxStoreError::Storage(format!("{what} {value} is out of range")))
 }
 
+/// The height column of a stored state.
+fn height(state: StoredState) -> Result<Option<i64>, OutboxStoreError> {
+    state
+        .height
+        .map(|height| as_i64(height, "height"))
+        .transpose()
+}
+
 fn operation_id(bytes: &[u8]) -> Result<OperationId, OutboxStoreError> {
     <[u8; 16]>::try_from(bytes)
         .map(OperationId)
@@ -83,9 +103,10 @@ fn now() -> u64 {
 /// the connection back at `steady`.
 ///
 /// `fullfsync` makes the sync an `F_FULLFSYNC` on Apple platforms, where a
-/// plain `fsync` does not flush the drive's own cache. Neither setting can
-/// change inside a transaction, so `synchronous` is read back before `work`
-/// runs: a write that would commit at less than `EXTRA` is refused.
+/// plain `fsync` does not flush the drive's own cache. A setting that does
+/// not take is not always an error, so both are read back before `work`
+/// runs: a write that would commit at less than `EXTRA`, or without
+/// `fullfsync`, is refused.
 ///
 /// `EXTRA` and not `FULL`: with a rollback journal (the persister accepts
 /// `JournalMode::Delete`) `FULL` does not sync the directory after the
@@ -101,22 +122,30 @@ fn with_power_loss_durability<T>(
         Synchronous::Off | Synchronous::Normal | Synchronous::Full => true,
         Synchronous::Extra => false,
     };
-    let fullfsync: i64 = conn
+    let steady_fullfsync: i64 = conn
         .pragma_query_value(None, "fullfsync", |row| row.get(0))
         .map_err(storage("read fullfsync"))?;
-    conn.pragma_update(None, "fullfsync", "ON")
-        .map_err(storage("set fullfsync"))?;
-    if raise {
-        conn.pragma_update(None, "synchronous", "EXTRA")
-            .map_err(storage("set synchronous"))?;
-    }
-    let synchronous: Result<i64, OutboxStoreError> = conn
-        .pragma_query_value(None, "synchronous", |row| row.get(0))
-        .map_err(storage("read synchronous"));
-    let result = match synchronous {
-        Ok(synchronous) if synchronous >= SYNCHRONOUS_EXTRA => work(conn),
-        Ok(synchronous) => Err(OutboxStoreError::Storage(format!(
-            "synchronous is {synchronous}, so a commit would not be synced to disk"
+    // From the first setting changed, every way out puts both back.
+    let raised = (|| {
+        conn.pragma_update(None, "fullfsync", "ON")
+            .map_err(storage("set fullfsync"))?;
+        if raise {
+            conn.pragma_update(None, "synchronous", "EXTRA")
+                .map_err(storage("set synchronous"))?;
+        }
+        let raised_synchronous = conn
+            .pragma_query_value(None, "synchronous", |row| row.get::<_, i64>(0))
+            .map_err(storage("read synchronous"))?;
+        let raised_fullfsync = conn
+            .pragma_query_value(None, "fullfsync", |row| row.get::<_, i64>(0))
+            .map_err(storage("read fullfsync"))?;
+        Ok((raised_synchronous, raised_fullfsync))
+    })();
+    let result = match raised {
+        Ok((raised_synchronous, 1)) if raised_synchronous >= SYNCHRONOUS_EXTRA => work(conn),
+        Ok((raised_synchronous, raised_fullfsync)) => Err(OutboxStoreError::Storage(format!(
+            "synchronous is {raised_synchronous} and fullfsync is {raised_fullfsync}, so a commit \
+             would not be synced to disk"
         ))),
         Err(error) => Err(error),
     };
@@ -126,7 +155,7 @@ fn with_power_loss_durability<T>(
             tracing::warn!(%error, "synchronous could not be put back after a pending operation write");
         }
     }
-    if fullfsync == 0 {
+    if steady_fullfsync == 0 {
         if let Err(error) = conn.pragma_update(None, "fullfsync", "OFF") {
             tracing::warn!(%error, "fullfsync could not be put back after a pending operation write");
         }
@@ -143,11 +172,12 @@ impl SqliteOutboxStore {
     /// that is being signed in another process which has the database open
     /// is dropped with them, and that process then sends nothing for it.
     pub(crate) fn open(
-        conn: Arc<Mutex<Connection>>,
+        conn: Weak<Mutex<Connection>>,
         steady_synchronous: Synchronous,
     ) -> Result<Self, OutboxStoreError> {
         let store = Self {
             conn,
+            closed: AtomicBool::new(false),
             steady_synchronous,
         };
         let horizon = now().saturating_sub(CLOSED_RETENTION.as_secs());
@@ -160,29 +190,59 @@ impl SqliteOutboxStore {
     /// so nothing of them left the wallet), and closed operations past their
     /// retention: those closed before `horizon`.
     fn clean_up(tx: &Transaction<'_>, horizon: u64) -> Result<(), OutboxStoreError> {
-        let horizon = as_i64(horizon, "time")?;
-        let dropped = "SELECT op_id FROM outbox_operations
-             WHERE state = ?1 OR (open = 0 AND closed_at IS NOT NULL AND closed_at < ?2)";
-        for table in ["outbox_attempts", "outbox_gates"] {
-            tx.execute(
-                &format!("DELETE FROM {table} WHERE op_id IN ({dropped})"),
-                params![STATE_RECORDED, horizon],
-            )
-            .map_err(storage("clean up"))?;
-        }
         tx.execute(
             "DELETE FROM outbox_operations
              WHERE state = ?1 OR (open = 0 AND closed_at IS NOT NULL AND closed_at < ?2)",
-            params![STATE_RECORDED, horizon],
+            params![STATE_RECORDED, as_i64(horizon, "time")?],
         )
         .map_err(storage("clean up"))?;
         Ok(())
     }
 
-    fn conn(&self) -> Result<MutexGuard<'_, Connection>, OutboxStoreError> {
+    /// Run `work` on the persister's connection.
+    fn with_conn<T>(
+        &self,
+        work: impl FnOnce(&mut Connection) -> Result<T, OutboxStoreError>,
+    ) -> Result<T, OutboxStoreError> {
+        // The persister holds the connection; with it gone the database is
+        // closed, and its path may be open again under another persister.
+        let closed = || {
+            OutboxStoreError::Storage(
+                "the wallet database is closed: its persister was dropped".to_string(),
+            )
+        };
+        let conn = self.conn.upgrade().ok_or_else(closed)?;
         // A poisoned lock is a connection its persister no longer uses.
-        self.conn.lock().map_err(|_| {
+        let mut conn = conn.lock().map_err(|_| {
             OutboxStoreError::Storage("the database connection lock is poisoned".to_string())
+        })?;
+        // Read under the lock the persister sets it under: the connection
+        // can outlive the persister for as long as a call in flight holds it.
+        if self.closed.load(Ordering::Acquire) {
+            return Err(closed());
+        }
+        work(&mut conn)
+    }
+
+    /// Refuse every later call. The persister calls it as it is dropped,
+    /// holding the connection's lock, so no call is in flight.
+    pub(crate) fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+    }
+
+    /// Run `work` on one snapshot of the database, so what it reads with
+    /// several statements is one committed state also when another
+    /// connection writes meanwhile.
+    fn snapshot<T>(
+        &self,
+        work: impl FnOnce(&Connection) -> Result<T, OutboxStoreError>,
+    ) -> Result<T, OutboxStoreError> {
+        self.with_conn(|conn| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Deferred)
+                .map_err(storage("begin read"))?;
+            // Read only: dropped, it rolls back to nothing.
+            work(&tx)
         })
     }
 
@@ -192,8 +252,15 @@ impl SqliteOutboxStore {
         &self,
         work: impl FnOnce(&Transaction<'_>) -> Result<T, OutboxStoreError>,
     ) -> Result<T, OutboxStoreError> {
-        let mut conn = self.conn()?;
-        with_power_loss_durability(&mut conn, self.steady_synchronous, |conn| {
+        self.with_conn(|conn| Self::write_on(conn, self.steady_synchronous, work))
+    }
+
+    fn write_on<T>(
+        conn: &mut Connection,
+        steady_synchronous: Synchronous,
+        work: impl FnOnce(&Transaction<'_>) -> Result<T, OutboxStoreError>,
+    ) -> Result<T, OutboxStoreError> {
+        with_power_loss_durability(conn, steady_synchronous, |conn| {
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(storage("begin"))?;
@@ -211,7 +278,8 @@ impl SqliteOutboxStore {
             Vec<u8>,
             String,
             i64,
-            Vec<u8>,
+            Option<i64>,
+            Option<i64>,
             bool,
             i64,
             Option<i64>,
@@ -220,8 +288,9 @@ impl SqliteOutboxStore {
         );
         let row: Option<Row> = conn
             .query_row(
-                "SELECT wallet_id, kind, payload, intent_key, state, state_data, applied,
-                        created_at, last_attempt_at, rebroadcasts, closed_at
+                "SELECT wallet_id, kind, payload, intent_key, state, state_height,
+                        state_detail, applied, created_at, last_attempt_at, rebroadcasts,
+                        closed_at
                  FROM outbox_operations WHERE op_id = ?1",
                 params![id.0.as_slice()],
                 |row| {
@@ -237,6 +306,7 @@ impl SqliteOutboxStore {
                         row.get(8)?,
                         row.get(9)?,
                         row.get(10)?,
+                        row.get(11)?,
                     ))
                 },
             )
@@ -321,7 +391,8 @@ impl SqliteOutboxStore {
             payload,
             intent_key,
             state,
-            state_data,
+            state_height,
+            state_detail,
             applied,
             created_at,
             last_attempt_at,
@@ -332,9 +403,17 @@ impl SqliteOutboxStore {
             if !gates_read || !attempts_read {
                 return None;
             }
-            let optional_time = |time: Option<i64>| match time {
-                Some(time) => u64::try_from(time).ok().map(Some),
+            let optional = |value: Option<i64>| match value {
+                Some(value) => u64::try_from(value).ok().map(Some),
                 None => Some(None),
+            };
+            let state = StoredState {
+                tag: u8::try_from(state).ok()?,
+                height: optional(state_height)?,
+                detail: match state_detail {
+                    Some(detail) => Some(u32::try_from(detail).ok()?),
+                    None => None,
+                },
             };
             Some(PendingOperation {
                 id,
@@ -343,12 +422,12 @@ impl SqliteOutboxStore {
                 intent_key: IntentKey::new(intent_key),
                 gates,
                 attempts,
-                state: OperationState::decode(u8::try_from(state).ok()?, &state_data)?,
+                state: OperationState::decode(state)?,
                 applied,
                 created_at: u64::try_from(created_at).ok()?,
-                last_attempt_at: optional_time(last_attempt_at)?,
+                last_attempt_at: optional(last_attempt_at)?,
                 rebroadcasts: u32::try_from(rebroadcasts).ok()?,
-                closed_at: optional_time(closed_at)?,
+                closed_at: optional(closed_at)?,
             })
         })();
         Ok(Some(match operation {
@@ -380,17 +459,18 @@ impl SqliteOutboxStore {
             let stored_attempts = operation.attempts.len();
             change(&mut operation).map_err(|refused| OutboxStoreError::not_allowed(id, refused))?;
 
-            let (state, state_data) = operation.state.encode();
+            let state = operation.state.encode();
             let time = |time: Option<u64>| time.map(|time| as_i64(time, "time")).transpose();
             tx.execute(
                 "UPDATE outbox_operations
-                 SET state = ?2, state_data = ?3, applied = ?4, open = ?5,
-                     last_attempt_at = ?6, rebroadcasts = ?7, closed_at = ?8
+                 SET state = ?2, state_height = ?3, state_detail = ?4, applied = ?5, open = ?6,
+                     last_attempt_at = ?7, rebroadcasts = ?8, closed_at = ?9
                  WHERE op_id = ?1",
                 params![
                     id.0.as_slice(),
-                    state,
-                    state_data,
+                    state.tag,
+                    height(state)?,
+                    state.detail,
                     operation.applied,
                     operation.is_open(),
                     time(operation.last_attempt_at)?,
@@ -483,22 +563,24 @@ impl OutboxStore for SqliteOutboxStore {
                 .query_row("SELECT randomblob(16)", [], |row| row.get(0))
                 .map_err(storage("mint id"))?;
             let id = operation_id(&id)?;
-            let (state, state_data) = OperationState::Recorded.encode();
+            let state = OperationState::Recorded.encode();
             // The partial unique index on open intent keys and the primary
             // key of the gates refuse what the reads above let through.
             tx.execute(
                 "INSERT INTO outbox_operations
-                     (op_id, wallet_id, kind, payload, intent_key, state, state_data, applied,
-                      open, created_at, last_attempt_at, rebroadcasts, closed_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, 1, ?8, NULL, 0, NULL)",
+                     (op_id, wallet_id, kind, payload, intent_key, state, state_height,
+                      state_detail, applied, open, created_at, last_attempt_at, rebroadcasts,
+                      closed_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, 1, ?9, NULL, 0, NULL)",
                 params![
                     id.0.as_slice(),
                     new.wallet_id.as_slice(),
                     new.kind.tag(),
                     new.kind.payload(),
                     new.intent_key.as_str(),
-                    state,
-                    state_data,
+                    state.tag,
+                    height(state)?,
+                    state.detail,
                     as_i64(new.created_at, "time")?,
                 ],
             )
@@ -541,13 +623,11 @@ impl OutboxStore for SqliteOutboxStore {
             Self::read_to_change(tx, id)?
                 .check_withdraw()
                 .map_err(|refused| OutboxStoreError::not_allowed(id, refused))?;
-            for table in ["outbox_attempts", "outbox_gates", "outbox_operations"] {
-                tx.execute(
-                    &format!("DELETE FROM {table} WHERE op_id = ?1"),
-                    params![id.0.as_slice()],
-                )
-                .map_err(storage("withdraw"))?;
-            }
+            tx.execute(
+                "DELETE FROM outbox_operations WHERE op_id = ?1",
+                params![id.0.as_slice()],
+            )
+            .map_err(storage("withdraw"))?;
             Ok(())
         })
     }
@@ -569,7 +649,7 @@ impl OutboxStore for SqliteOutboxStore {
     }
 
     fn get(&self, id: OperationId) -> Result<Option<PendingOperation>, OutboxStoreError> {
-        match Self::read(&*self.conn()?, id)? {
+        match self.snapshot(|conn| Self::read(conn, id))? {
             Some(Stored::Readable(operation)) => Ok(Some(*operation)),
             Some(Stored::Unreadable) => Err(OutboxStoreError::Unreadable(id)),
             None => Ok(None),
@@ -580,7 +660,43 @@ impl OutboxStore for SqliteOutboxStore {
         &self,
         wallet_id: WalletId,
     ) -> Result<Vec<PendingOperation>, OutboxStoreError> {
-        let conn = self.conn()?;
+        self.snapshot(|conn| Self::open_operations_of(conn, wallet_id))
+    }
+
+    fn gate_holder(
+        &self,
+        wallet_id: WalletId,
+        gates: &[Gate],
+    ) -> Result<Option<(Gate, OperationId)>, OutboxStoreError> {
+        self.snapshot(|conn| {
+            for gate in gates {
+                if let Some(holder) = Self::holder_of(conn, wallet_id, gate)? {
+                    return Ok(Some((*gate, holder)));
+                }
+            }
+            Ok(None)
+        })
+    }
+
+    fn purge_wallet(&self, wallet_id: WalletId) -> Result<usize, OutboxStoreError> {
+        self.with_conn(|conn| {
+            // As a wallet's deletion does: the rows' pages are erased, not
+            // only unlinked.
+            raise_secure_delete_for_erase(conn, wallet_id);
+            let purged = Self::write_on(conn, self.steady_synchronous, |tx| {
+                purge_wallet_rows(tx, wallet_id).map_err(storage("purge"))
+            });
+            restore_secure_delete_steady_state(conn, wallet_id);
+            purged
+        })
+    }
+}
+
+impl SqliteOutboxStore {
+    fn open_operations_of(
+        conn: &Connection,
+        wallet_id: WalletId,
+    ) -> Result<Vec<PendingOperation>, OutboxStoreError> {
         let ids: Vec<Vec<u8>> = {
             let mut statement = conn
                 .prepare_cached(
@@ -596,7 +712,7 @@ impl OutboxStore for SqliteOutboxStore {
         };
         let mut open = Vec::with_capacity(ids.len());
         for id in ids {
-            match Self::read(&conn, operation_id(&id)?)? {
+            match Self::read(conn, operation_id(&id)?)? {
                 Some(Stored::Readable(operation)) => open.push(*operation),
                 // It keeps its intent key and its gates; a build that reads
                 // it resolves it.
@@ -605,45 +721,32 @@ impl OutboxStore for SqliteOutboxStore {
         }
         Ok(open)
     }
+}
 
-    fn gate_holder(
-        &self,
-        wallet_id: WalletId,
-        gates: &[Gate],
-    ) -> Result<Option<(Gate, OperationId)>, OutboxStoreError> {
-        let conn = self.conn()?;
-        for gate in gates {
-            if let Some(holder) = Self::holder_of(&conn, wallet_id, gate)? {
-                return Ok(Some((*gate, holder)));
-            }
-        }
-        Ok(None)
-    }
+/// Whether the wallet has pending operations.
+pub(crate) fn wallet_has_rows(conn: &Connection, wallet_id: WalletId) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM outbox_operations WHERE wallet_id = ?1)",
+        params![wallet_id.as_slice()],
+        |row| row.get(0),
+    )
+}
 
-    fn purge_wallet(&self, wallet_id: WalletId) -> Result<usize, OutboxStoreError> {
-        self.write(|tx| {
-            tx.execute(
-                "DELETE FROM outbox_attempts WHERE op_id IN
-                     (SELECT op_id FROM outbox_operations WHERE wallet_id = ?1)",
-                params![wallet_id.as_slice()],
-            )
-            .map_err(storage("purge attempts"))?;
-            tx.execute(
-                "DELETE FROM outbox_gates WHERE wallet_id = ?1",
-                params![wallet_id.as_slice()],
-            )
-            .map_err(storage("purge gates"))?;
-            tx.execute(
-                "DELETE FROM outbox_operations WHERE wallet_id = ?1",
-                params![wallet_id.as_slice()],
-            )
-            .map_err(storage("purge operations"))
-        })
-    }
+/// Delete the wallet's pending operations, and with them their attempts and
+/// gates; the number of operations removed.
+pub(crate) fn purge_wallet_rows(conn: &Connection, wallet_id: WalletId) -> rusqlite::Result<usize> {
+    conn.execute(
+        "DELETE FROM outbox_operations WHERE wallet_id = ?1",
+        params![wallet_id.as_slice()],
+    )
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+
     use super::*;
 
     fn settings(conn: &Connection) -> (i64, i64) {
@@ -674,6 +777,26 @@ mod tests {
         assert_eq!(settings(&conn), (1, 0));
     }
 
+    /// A call in flight when the persister is dropped holds the connection,
+    /// so a later call still finds it: it is the persister's mark that
+    /// refuses that one.
+    #[test]
+    fn should_refuse_a_call_after_its_persister_closed_it_while_the_connection_lives() {
+        let held_by_a_call_in_flight = Arc::new(Mutex::new(connection_at(Synchronous::Normal)));
+        let store = SqliteOutboxStore {
+            conn: Arc::downgrade(&held_by_a_call_in_flight),
+            closed: AtomicBool::new(false),
+            steady_synchronous: Synchronous::Normal,
+        };
+
+        store.close();
+
+        assert!(matches!(
+            store.get(OperationId([1; 16])),
+            Err(OutboxStoreError::Storage(why)) if why.contains("closed")
+        ));
+    }
+
     #[test]
     fn should_put_the_settings_back_when_the_write_fails() {
         let mut conn = connection_at(Synchronous::Normal);
@@ -684,6 +807,36 @@ mod tests {
 
         assert!(failed.is_err());
         assert_eq!(settings(&conn), (1, 0));
+    }
+
+    /// SQLite skips a pragma its authorizer ignores without an error, which
+    /// is what a setting that silently does not take looks like.
+    #[test]
+    fn should_refuse_the_write_when_a_setting_silently_does_not_take() {
+        for ignored in ["fullfsync", "synchronous"] {
+            let mut conn = connection_at(Synchronous::Normal);
+            conn.authorizer(Some(move |context: AuthContext<'_>| match context.action {
+                AuthAction::Pragma {
+                    pragma_name,
+                    pragma_value: Some(_),
+                } if pragma_name == ignored => Authorization::Ignore,
+                _ => Authorization::Allow,
+            }))
+            .expect("set the authorizer");
+            let mut ran = false;
+
+            let refused = with_power_loss_durability(&mut conn, Synchronous::Normal, |_| {
+                ran = true;
+                Ok(())
+            });
+
+            assert!(
+                matches!(&refused, Err(OutboxStoreError::Storage(why)) if why.contains("not be synced")),
+                "{ignored}: {refused:?}"
+            );
+            assert!(!ran, "{ignored}");
+            assert_eq!(settings(&conn), (1, 0), "{ignored}");
+        }
     }
 
     #[test]

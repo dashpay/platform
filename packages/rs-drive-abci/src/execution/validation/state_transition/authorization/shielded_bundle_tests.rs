@@ -90,7 +90,7 @@ fn key_with_proof_of_possession() -> IdentityPublicKeyInCreation {
 /// One transition of each kind and version that carries a shielded bundle of its own, every
 /// bundle with a proof, a binding signature and spend authorization signatures that are not
 /// zero.
-fn transitions_with_a_bundle() -> Vec<StateTransition> {
+pub(super) fn transitions_with_a_bundle() -> Vec<StateTransition> {
     let mut inputs = BTreeMap::new();
     inputs.insert(create_platform_address(1), (1, 1_000));
     vec![
@@ -289,7 +289,7 @@ fn should_take_out_the_witness_of_every_shielded_bundle_and_keep_its_shape() {
     assert_eq!(kinds.len(), 12);
     for transition in transitions {
         let name = transition.name();
-        let input = ExecutionInput::from_legacy_form(&transition, platform_version)
+        let input = ExecutionInput::from_legacy_form(&transition, 0, platform_version)
             .expect("expected the execution input");
         let executed = input.state_transition();
 
@@ -377,7 +377,7 @@ fn should_refuse_a_bundle_witness_of_another_shape() {
         })
         .into()
     };
-    let executed = ExecutionInput::from_legacy_form(&transfer(2, 40), platform_version)
+    let executed = ExecutionInput::from_legacy_form(&transfer(2, 40), 0, platform_version)
         .expect("expected the execution input");
     for other_shape in [transfer(3, 40), transfer(2, 41)] {
         let mut witnessed = executed.state_transition().clone();
@@ -410,7 +410,7 @@ fn should_refuse_a_bundle_witness_of_another_shape() {
     {
         v0.public_keys.push(key_with_proof_of_possession());
     }
-    let executed = ExecutionInput::from_legacy_form(&creation, platform_version)
+    let executed = ExecutionInput::from_legacy_form(&creation, 0, platform_version)
         .expect("expected the execution input");
     let mut witnessed = executed.state_transition().clone();
     assert!(!put_back_shielded_witness(
@@ -435,7 +435,7 @@ fn should_leave_the_transition_unchanged_for_the_witness_of_another_number_of_ke
             )
         })
         .expect("expected an identity create from the shielded pool");
-    let executed = ExecutionInput::from_legacy_form(&creation, platform_version)
+    let executed = ExecutionInput::from_legacy_form(&creation, 0, platform_version)
         .expect("expected the execution input");
     let executed_bytes = executed
         .state_transition()
@@ -505,7 +505,7 @@ fn shields_from_two_identities() -> (StateTransition, StateTransition) {
 fn should_authorize_a_bundle_only_with_its_own_witness() {
     let platform_version = PlatformVersion::latest();
     let (shield, other_shield) = shields_from_two_identities();
-    let input = ExecutionInput::from_legacy_form(&shield, platform_version)
+    let input = ExecutionInput::from_legacy_form(&shield, 0, platform_version)
         .expect("expected the execution input");
     let executed = input.state_transition();
 

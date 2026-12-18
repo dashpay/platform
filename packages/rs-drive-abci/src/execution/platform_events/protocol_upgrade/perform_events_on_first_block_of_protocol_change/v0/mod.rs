@@ -1027,10 +1027,12 @@ where
         platform_version: &PlatformVersion,
     ) -> Result<(), Error> {
         // DashPay contract v4 (v16 note 22): a profile publishes a post-quantum Platform
-        // address. The new property is last in position and every property v3 has keeps its
-        // name, its position and its size, so the profiles written under v1, v2 and v3 read
-        // back unchanged and none is rewritten; the upgrade replaces the contract without the
-        // contract update checks and without storage flags, as the one to v3 did. At this
+        // address, and the private type `privateContactRequestV2` is added. The new property is
+        // last in position and every property v3 has keeps its name, its position and its
+        // size, so the profiles written under v1, v2 and v3 read back unchanged and none is
+        // rewritten; the new private type gets its 256 stores, as a contract update adding a
+        // private type creates them. The upgrade replaces the contract without the contract
+        // update checks and without storage flags, as the one to v3 did. At this
         // version a contract is written as its definitions, so the rewrite below finds this
         // one in the form a chain born at this version stores it in and leaves it.
         let dashpay_contract =
@@ -1075,6 +1077,9 @@ where
         self.drive
             .insert_address_public_keys_tree(Some(transaction), platform_version)?;
 
+        self.drive
+            .insert_archive_fee_pool(Some(transaction), platform_version)?;
+
         // Contracts stored as typed definitions (v16 note 6): from this version a contract
         // registered or updated is stored as its definitions alone, and this rewrites every
         // contract already in state, each revision of a contract keeping its history
@@ -1101,6 +1106,7 @@ mod tests {
     use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
     use dpp::version::PlatformVersion;
     use drive::drive::credit_pools::epochs::epochs_root_tree_key_constants::KEY_LIFETIME_STORAGE_FEE_POOLS;
+    use drive::drive::credit_pools::epochs::operations_factory::EpochOperations;
     use drive::drive::credit_pools::pools_path;
     use drive::drive::document::expiration::paths::DOCUMENTS_EXPIRATIONS_KEY;
     use drive::drive::identity::withdrawals::paths::{
@@ -1114,6 +1120,8 @@ mod tests {
     use drive::drive::tokens::paths::TOKEN_SHIELDED_POOLS_KEY;
     use drive::grovedb::operations::proof::{GroveDBProof, ProofBytes};
     use drive::grovedb::{PathQuery, Query};
+    use drive::util::batch::grovedb_op_batch::GroveDbOpBatchV0Methods;
+    use drive::util::batch::GroveDbOpBatch;
     use drive::util::grove_operations::DirectQueryType;
 
     /// The hash the root tree `root` authenticates to in committed state: the value hash of
@@ -2888,6 +2896,9 @@ mod tests {
         use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
         use dpp::state_transition::batch_transition::BatchTransition;
         use dpp::state_transition::StateTransition;
+        use drive::drive::document::private_document_store::{
+            private_document_store_chunk_power, PRIVATE_DOCUMENT_ENTRY_HEADER_SIZE,
+        };
         use drive::drive::document::query::QueryDocumentsOutcomeV0Methods;
         use drive::query::DriveDocumentQuery;
         use rand::rngs::StdRng;
@@ -3056,6 +3067,38 @@ mod tests {
             .contract
             .clone();
         assert_eq!(dashpay_v4.version(), 4, "the upgrade stores DashPay v4");
+
+        // v4's new private type gets its stores with the upgrade, one per bucket, as a contract
+        // update adding a private type creates them, each at the chunk power Drive's rule gives
+        // its entry size
+        let v2_entry_size = dashpay_v4
+            .document_type_for_name("privateContactRequestV2")
+            .expect("expected the privateContactRequestV2 document type")
+            .private_document()
+            .expect("expected a private type")
+            .entry_size();
+        let v2_chunk_power = private_document_store_chunk_power(
+            v2_entry_size + PRIVATE_DOCUMENT_ENTRY_HEADER_SIZE,
+            platform_version_16,
+        )
+        .expect("expected a chunk power");
+        for bucket in 0..256u16 {
+            assert_eq!(
+                platform
+                    .drive
+                    .private_document_store_chunk_power_taking_entries(
+                        SystemDataContract::Dashpay.id().as_bytes(),
+                        "privateContactRequestV2",
+                        v2_entry_size,
+                        bucket,
+                        None,
+                        platform_version_16,
+                    )
+                    .expect("expected to read the store"),
+                Some(v2_chunk_power),
+                "the upgrade creates the privateContactRequestV2 store of bucket {bucket}"
+            );
+        }
         let dashpay_v4_loaded =
             load_system_data_contract(SystemDataContract::Dashpay, platform_version_16)
                 .expect("expected to load DashPay v4");
@@ -3786,6 +3829,84 @@ mod tests {
             "the trees of the decision proposals contract differ between a chain born at \
              version 15 and one upgraded to it:\n{}",
             diffs.join("\n"),
+        );
+    }
+
+    #[test]
+    fn should_build_the_same_pools_at_genesis_and_on_transition_to_version_16() {
+        let version = PlatformVersion::latest();
+        let genesis = |protocol_version| {
+            TestPlatformBuilder::new()
+                .with_initial_protocol_version(protocol_version)
+                .build_with_mock_rpc()
+                .with_no_core_masternodes()
+                .set_genesis_state()
+        };
+        let fresh = genesis(version.protocol_version);
+        let upgraded = genesis(15);
+        let root = RootTree::Pools as u8;
+        assert_eq!(
+            fresh
+                .drive
+                .get_archive_fees_from_distribution_pool(None, version)
+                .unwrap(),
+            0
+        );
+        assert!(upgraded
+            .drive
+            .get_archive_fees_from_distribution_pool(None, version)
+            .is_err());
+        // Genesis records its own protocol version under [Pools, epoch 0, v].
+        // Give the fresh fixture the same history without touching the upgrade result.
+        let epoch = Epoch::new(0).unwrap();
+        assert_eq!(
+            fresh
+                .drive
+                .get_epoch_protocol_version(&epoch, None, version)
+                .unwrap(),
+            version.protocol_version
+        );
+        fresh
+            .drive
+            .grove_apply_batch(
+                GroveDbOpBatch::from_operations(vec![epoch.update_protocol_version_operation(15)]),
+                false,
+                None,
+                &version.drive,
+            )
+            .unwrap();
+        assert_ne!(
+            committed_subtree_hash(&fresh, root, version),
+            committed_subtree_hash(&upgraded, root, version),
+        );
+
+        let transaction = upgraded.drive.grove.start_transaction();
+        upgraded
+            .transition_to_version_16(&BlockInfo::default(), &transaction, version)
+            .expect("expected the protocol upgrade to succeed");
+        upgraded
+            .drive
+            .grove
+            .commit_transaction(transaction)
+            .value
+            .expect("expected to commit the upgrade");
+        assert_eq!(
+            upgraded
+                .drive
+                .get_archive_fees_from_distribution_pool(None, version)
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            upgraded
+                .drive
+                .get_epoch_protocol_version(&epoch, None, version)
+                .unwrap(),
+            15
+        );
+        assert_eq!(
+            committed_subtree_hash(&fresh, root, version),
+            committed_subtree_hash(&upgraded, root, version),
         );
     }
 

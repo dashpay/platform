@@ -1,11 +1,4 @@
 //! Periodic platform-address balance sync coordinator.
-//!
-//! Runs [`PlatformAddressWallet::sync_balances`] for every registered
-//! wallet on a fixed cadence, and emits a summary event so UI and
-//! persistence layers can react.
-//!
-//! Not auto-started. Call [`PlatformAddressSyncManager::start`] once the
-//! wallets are registered and the SPV runtime is up.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -30,15 +23,10 @@ use crate::wallet::PlatformWallet;
 pub const DEFAULT_SYNC_INTERVAL_SECS: u64 = 15;
 
 /// Outcome of syncing a single wallet in a pass.
-///
-/// Not `Clone` because `AddressSyncResult` isn't. Consumers receive it
-/// by reference through the event-manager dispatch and are expected to
-/// read whatever fields they need without holding onto the value.
 #[derive(Debug)]
 pub enum WalletSyncOutcome {
-    /// Combined sync result across every account on the wallet. The
-    /// unified provider performs one trunk/branch scan and returns a
-    /// single result per wallet.
+    /// Combined sync result across every account on the wallet. The unified provider performs one
+    /// trunk/branch scan and returns a single result per wallet.
     Ok(AddressSyncResult<PlatformAddressTag, PlatformP2PKHAddress>),
     /// Error message from the failed sync.
     Err(String),
@@ -76,9 +64,8 @@ impl PlatformAddressSyncSummary {
 
 /// Periodic platform-address balance sync coordinator.
 ///
-/// Holds a handle to the same `wallets` map owned by
-/// [`PlatformWalletManager`] (via `Arc`), so wallets added after `start`
-/// are picked up on the next tick without any re-registration.
+/// Holds a handle to the same `wallets` map owned by [`PlatformWalletManager`] (via `Arc`), so
+/// wallets added after `start` are picked up on the next tick without any re-registration.
 ///
 /// Each pass:
 /// 1. Snapshots the wallet map (short read lock, no await while held).
@@ -87,28 +74,12 @@ impl PlatformAddressSyncSummary {
 /// 3. Stores the pass timestamp.
 /// 4. Dispatches [`PlatformEventManager::on_platform_address_sync_completed`].
 ///
-/// `sync_now` is re-entrant-safe: if a pass is already running, calling
-/// `sync_now` again returns an empty summary immediately (the caller can
-/// check `is_syncing()` to distinguish).
+/// `sync_now` is re-entrant-safe: if a pass is already running, calling `sync_now` again returns an
+/// empty summary immediately (the caller can check `is_syncing()` to distinguish).
 pub struct PlatformAddressSyncManager {
     wallets: Arc<ArcSwap<BTreeMap<WalletId, Arc<PlatformWallet>>>>,
     event_manager: Arc<PlatformEventManager>,
-    /// The lifecycle shared with the sibling coordinators: the
-    /// registry-owned loop thread, the `is_syncing` slot, the last-pass
-    /// timestamp, and the admission gate. `sync_now` / `sync_wallet` bail
-    /// (after taking the slot) when the gate is closed — by a
-    /// [`quiesce`](Self::quiesce) draining an in-flight pass, by a
-    /// [`QuiesceGuard`] holder mutating state, or terminally once shutdown
-    /// seals it — so once a drain observes `is_syncing == false` no
-    /// further pass can start, giving shutdown a real "no more
-    /// host-visible sync-completed callbacks" barrier that cancel-only
-    /// [`stop`](Self::stop) does not provide.
     sync: SyncLoop,
-    /// Shared config applied uniformly across wallets and accounts.
-    ///
-    /// `ArcSwapOption` instead of a mutex because writes are rare
-    /// (user changes sync config), reads fire every pass, and the
-    /// loop's async state machine dislikes holding a `MutexGuard`.
     config: ArcSwapOption<AddressSyncConfig>,
 }
 
@@ -172,39 +143,11 @@ impl PlatformAddressSyncManager {
 
     /// Start the background sync loop. Idempotent — calling while
     /// already running is a no-op.
-    ///
-    /// The loop runs on a dedicated OS thread, not on a tokio worker.
-    /// This is forced on us by the fact that
-    /// [`Sdk::sync_address_balances`](dash_sdk::Sdk::sync_address_balances)
-    /// returns a `!Send` future (the GRPC client state inside the SDK
-    /// isn't `Send + Sync`), so it can't ride on `tokio::spawn`, which
-    /// demands `Future: Send + 'static`. We use [`Handle::block_on`] so
-    /// the future still has access to the main runtime's reactor for
-    /// network I/O — only the polling thread is dedicated.
-    ///
-    /// The first pass runs immediately; subsequent passes fire every
-    /// [`interval`](Self::interval).
-    ///
-    /// **Blocks briefly on restart**: the shared registry synchronously
-    /// reaps a still-draining prior-generation thread, spinning up to the
-    /// registry reap backstop (default 1 s) before returning. Call it from
-    /// the FFI host thread, not an async task.
     pub fn start(self: Arc<Self>) {
-        // The registry owns the whole lifecycle (see `start_sync_loop`): it
-        // takes the teardown latch, installs the cancellation token, spawns
-        // the thread, and reaps any prior generation under one slot lock.
         start_sync_loop(self, None, "platform-address");
     }
 
     /// Stop the background sync loop. No-op if not running.
-    ///
-    /// **Cancel-only**: requests cancellation and returns immediately. A
-    /// pass already inside `sync_now` keeps running to completion,
-    /// including its `on_platform_address_sync_completed` host-callback
-    /// dispatch. For a real "nothing is running and nothing more will
-    /// fire a host callback" barrier — required by manager shutdown so
-    /// the host can free the event-handler context — use
-    /// [`quiesce`](Self::quiesce).
     pub fn stop(&self) {
         self.sync.cancel_loop();
     }
@@ -253,54 +196,23 @@ impl PlatformAddressSyncManager {
         self.quiesce_held_within(budget).await.is_some()
     }
 
-    /// [`quiesce`](Self::quiesce) that **keeps sync admission shut** until
-    /// the returned guard drops.
-    ///
-    /// `quiesce()` alone reopens the gate the instant it returns, so a
-    /// caller that then mutates state a pass touches (`reset_platform_address_sync_state`'s watermark + balance reset) runs its
-    /// mutation with admission already re-opened — a direct pass on a host
-    /// thread can snapshot pre-mutation state and re-persist it right
-    /// after. Holding the guard across the whole quiesce → mutate section
-    /// closes that window.
-    ///
-    /// `None` means the in-flight pass did not drain within
-    /// `COORDINATOR_DRAIN_BUDGET`; the caller must fail closed.
     #[must_use = "None means the pass did NOT drain; the caller must fail closed"]
     pub(crate) async fn quiesce_held(&self) -> Option<QuiesceGuard<'_>> {
         self.quiesce_held_within(COORDINATOR_DRAIN_BUDGET).await
     }
 
-    /// [`quiesce_held`](Self::quiesce_held) with an explicit drain budget.
     pub(crate) async fn quiesce_held_within(&self, budget: Duration) -> Option<QuiesceGuard<'_>> {
         self.sync.drain(|| self.stop(), budget).await
     }
 
     /// [`quiesce_within`](Self::quiesce_within) that **seals** the gate:
     /// admission never reopens on this coordinator instance.
-    ///
-    /// Used by manager shutdown. Reopening there would let a direct
-    /// `sync_now` that was already dispatched on a host thread — the FFI
-    /// resolves the manager under a shared read guard, so it can be
-    /// mid-flight while `destroy` runs — start a fresh pass *after* the
-    /// drain concluded and fire persister / completion callbacks through
-    /// a context the host has since freed.
     pub(crate) async fn quiesce_sealed_within(&self, budget: Duration) -> bool {
-        // Seals before the drain's guard drops, so its Drop cannot reopen.
         self.sync.drain_sealed(|| self.stop(), budget).await
     }
 
     /// Run one sync pass across every registered wallet.
-    ///
-    /// If a pass is already in flight, returns an empty summary and
-    /// skips — the caller can inspect [`is_syncing`] to distinguish.
     pub async fn sync_now(&self) -> PlatformAddressSyncSummary {
-        // Bail without running a pass when another one holds the slot, or
-        // when a `quiesce()` has closed the gate — so the drain can complete
-        // and shutdown gets a true barrier (no further
-        // `on_platform_address_sync_completed` host callback after quiesce
-        // returns). The permit holds `is_syncing` until it drops at the end
-        // of this function, on panic unwind too, so a failed pass can never
-        // wedge `quiesce()`'s drain.
         let Admission::Admitted(_permit) = self.sync.admit_sweep() else {
             return PlatformAddressSyncSummary::default();
         };
@@ -335,15 +247,6 @@ impl PlatformAddressSyncManager {
         summary.sync_unix_seconds = now;
         self.sync.record_completed(now);
 
-        // Dispatch the completion event BEFORE clearing `is_syncing`.
-        // `quiesce()` drains on the falling edge of `is_syncing`, so if
-        // we cleared the flag first a shutdown caller could unblock and
-        // free the host event-handler context while this completion
-        // event (FFI callback → host handler) is still pending — a
-        // use-after-free. Holding the flag across the dispatch makes
-        // quiesce's barrier cover the host callback too (`_permit` drops —
-        // and clears the flag — only after this dispatch returns).
-        // Mirrors the ordering in `ShieldedSyncManager::sync_now`.
         self.event_manager
             .on_platform_address_sync_completed(&summary);
 
@@ -374,26 +277,11 @@ impl PlatformAddressSyncManager {
     }
 
     /// Sync a single wallet on demand.
-    ///
-    /// Goes through the same admission as [`sync_now`](Self::sync_now) —
-    /// claim the manager-wide `is_syncing` slot, then honor the quiescing
-    /// gate — so a per-wallet sync is covered by the drain barrier too.
-    /// Without that, a reset/teardown that only watched `is_syncing` could
-    /// conclude "nothing is running" while this call was about to take a
-    /// wallet's provider lock and persist a fresh watermark over the state
-    /// just cleared.
-    ///
-    /// Returns [`PlatformWalletError::AddressSync`] when another pass holds
-    /// the slot or admission is shut (a reset/Clear is mutating, or the
-    /// manager is shutting down) — the caller should retry once sync is
-    /// idle rather than treat it as a sync failure.
     pub async fn sync_wallet(
         &self,
         wallet_id: &WalletId,
     ) -> Result<AddressSyncResult<PlatformAddressTag, PlatformP2PKHAddress>, PlatformWalletError>
     {
-        // Same admission as `sync_now`. The permit holds `is_syncing` until
-        // it drops at the end of this function, on panic unwind too.
         let _permit = match self.sync.admit() {
             Admission::Admitted(permit) => permit,
             Admission::Busy => {
@@ -402,8 +290,6 @@ impl PlatformAddressSyncManager {
                         .to_string(),
                 ));
             }
-            // A drain closed the gate; bail so it can complete and its
-            // caller gets a true barrier.
             Admission::Closed => {
                 return Err(PlatformWalletError::AddressSync(
                     "platform-address sync is quiescing; retry once the reset / teardown completes"
