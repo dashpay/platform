@@ -10,7 +10,7 @@ use crate::execution::validation::state_transition::processor::v1::address_witne
 };
 use crate::execution::validation::state_transition::processor::v1::tests::address_funding;
 use crate::execution::validation::state_transition::test_helpers::{
-    insert_nullifier_into_state, test_orchard_recipient, TestOrchardProver,
+    create_output_address_for, insert_nullifier_into_state, test_orchard_recipient, TestOrchardProver,
 };
 use crate::execution::validation::state_transition::shielded_common::SignedBundles;
 use crate::platform_types::check_tx_proof_verifier::IdentityProofVerification;
@@ -18,6 +18,7 @@ use dpp::address_funds::P2pqkhWitnessForm;
 use dpp::consensus::codes::ErrorWithCode;
 use dpp::serialization::PlatformSerializable;
 use dpp::shielded::builder::build_split_shield_from_identity_transition;
+use dpp::state_transition::address_funding_from_asset_lock_transition::AddressFundingFromAssetLockTransition;
 use dpp::state_transition::shield_from_identity_transition::ShieldFromIdentityTransition;
 use dpp::util::hash::hash_single;
 use dpp::version::mocks::v7_test::TEST_PLATFORM_V7;
@@ -469,6 +470,26 @@ async fn should_not_reserve_the_honest_nonce_for_a_mutated_bundle_signature() {
 }
 
 #[tokio::test]
+async fn should_bill_declared_script_bytes_on_check_tx_and_recheck() {
+    let mut p = platform();
+    let addresses = Addresses::funded(&mut p);
+    let st = address_transfer(&addresses.signer, addresses.p2sh[0], 1).await;
+    let raw = RawStateTransition::split(&sign_inputs(st, &addresses).await, None, VERSION).unwrap();
+    // The scheduled script allowance exceeds this particular witness.
+    assert!(raw.witness.as_ref().unwrap().len() < 1_671);
+    let expected = 6_750 * raw.transaction.len() as u64 + 844 * 1_671;
+    for level in [FirstTimeCheck, Recheck] {
+        let result = estimate(&p, &raw, level).unwrap();
+        let fee = result.fee_result.unwrap();
+        assert_eq!(fee.archive_fee, expected);
+        assert_eq!(
+            result.gas_wanted,
+            fee.processing_fee + fee.storage_fee + expected
+        );
+    }
+}
+
+#[tokio::test]
 async fn should_check_address_witnesses_and_recheck_the_input_after_a_spend() {
     let mut p = platform();
     let mut addresses = Addresses::funded(&mut p);
@@ -508,6 +529,41 @@ async fn should_check_address_witnesses_and_recheck_the_input_after_a_spend() {
         .unwrap();
         unpaid(check(&p, &raw, Recheck, VERSION));
     }
+}
+
+#[tokio::test]
+async fn should_estimate_the_penalty_when_split_funding_exceeds_principal() {
+    let p = platform();
+    let mut st = address_funding(926).await;
+    let StateTransition::AddressFundingFromAssetLock(AddressFundingFromAssetLockTransition::V0(
+        funding,
+    )) = &mut st
+    else {
+        panic!("expected address funding")
+    };
+    funding.outputs.insert(
+        create_output_address_for(41, VERSION),
+        Some(dash_to_credits!(2.0)),
+    );
+    let raw = RawStateTransition::split(&sign_lock(st, 926), None, VERSION).unwrap();
+    let result = estimate(&p, &raw, FirstTimeCheck).unwrap();
+    let split = decode(&raw);
+    let (_, paid, _, errors) = apply(
+        &p,
+        &split,
+        &SplitStateTransitionAuthorization::new(&split, VERSION),
+        false,
+        VERSION,
+    )
+    .unwrap();
+    assert_matches!(
+        &errors[0],
+        ConsensusError::StateError(StateError::AddressesNotEnoughFundsError(_))
+    );
+    assert_eq!(paid.storage_fee, 0);
+    assert!(paid.archive_fee > 0);
+    assert_eq!(result.fee_result.unwrap(), paid);
+    assert_eq!(result.gas_wanted, paid.total_base_fee());
 }
 
 #[tokio::test]
