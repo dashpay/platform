@@ -395,7 +395,7 @@ final class ErrorHandlingTests: XCTestCase {
         // Swift mapping: one that starts folding into `errorUnknown` fails.
         // Built in separate statements: one chained `+` expression is too
         // slow for the type checker on CI.
-        var known: Set<Int> = [29, 31, 91, 92, 94, 98, 99]
+        var known: Set<Int> = [29, 31, 91, 92, 94, 98, 99, 100, 105, 106, 107]
         known.formUnion(1...27)
         known.formUnion(34...42)
         known.formUnion(46...61)
@@ -1131,6 +1131,155 @@ final class ErrorHandlingTests: XCTestCase {
         }
     }
 
+    /// Code 107: the manager does not store post-quantum Platform addresses.
+    /// It reads as its own case, with Rust's class and message.
+    func testShouldReportMissingP2pqkhAddressStorageByItsOwnCase() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_P2PQKH_ADDRESS_STORAGE_UNSUPPORTED
+        )
+        XCTAssertEqual(code, .errorP2pqkhAddressStorageUnsupported)
+        XCTAssertEqual(code.rawValue, 107)
+        let notSent = PlatformPaymentClass(delivery: .notSent, isRetryable: false)
+        let error = PlatformWalletError(code: code, message: "not stored", payment: notSent)
+        guard case .p2pqkhAddressStorageUnsupported(let detail, _) = error else {
+            return XCTFail("lost typed missing-storage error, got \(error)")
+        }
+        XCTAssertEqual(detail, "not stored")
+        XCTAssertEqual(error.errorDescription, "not stored")
+        XCTAssertEqual(error.payment, notSent)
+        XCTAssertFalse(error.isRetryable)
+    }
+
+    /// An asset-lock identity registration below its keys' minimum keeps its
+    /// own code (100), and the typed case carries the amount asked for and the
+    /// minimum from the JSON detail, with Rust's class, and shows the minimum.
+    func testShouldReportAnIdentityFundingBelowTheMinimumWithBothAmounts() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_IDENTITY_FUNDING_BELOW_MINIMUM
+        )
+        XCTAssertEqual(code, .errorIdentityFundingBelowMinimum)
+        XCTAssertEqual(code.rawValue, 100)
+        let notSent = PlatformPaymentClass(delivery: .notSent, isRetryable: false)
+        let error = PlatformWalletError(
+            code: code,
+            message: #"{"fundingDuffs":250000,"minimumDuffs":434954}"#,
+            payment: notSent
+        )
+        guard case .identityFundingBelowMinimum(let fundingDuffs, let minimumDuffs, _) = error else {
+            return XCTFail("lost typed identity funding-below-minimum error, got \(error)")
+        }
+        XCTAssertEqual(fundingDuffs, 250_000)
+        XCTAssertEqual(minimumDuffs, 434_954)
+        XCTAssertEqual(error.payment, notSent)
+        XCTAssertFalse(error.isRetryable)
+        XCTAssertEqual(
+            error.errorDescription,
+            "The new identity's keys need an asset lock of at least 434954 duffs; "
+                + "250000 duffs were asked for."
+        )
+        guard case .unknown = PlatformWalletError(code: code, message: "not json") else {
+            return XCTFail("a malformed detail must degrade to unknown")
+        }
+    }
+
+    /// A new identity's keys that carry the classical DashPay pair on a
+    /// network with key exchanges keep their own code (105), and the typed
+    /// case carries the pair's key ids and the network's version from the
+    /// JSON detail, with Rust's class.
+    func testShouldReportTheClassicalDashPayPairOfANewIdentityWithItsKeyIdsAndVersion() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_NEW_IDENTITY_CLASSICAL_DASH_PAY_KEYS
+        )
+        XCTAssertEqual(code, .errorNewIdentityClassicalDashPayKeys)
+        XCTAssertEqual(code.rawValue, 105)
+        let notSent = PlatformPaymentClass(delivery: .notSent, isRetryable: false)
+        let error = PlatformWalletError(
+            code: code,
+            message: #"{"keyIds":[4,5],"networkVersion":16}"#,
+            payment: notSent
+        )
+        guard case .newIdentityClassicalDashPayKeys(let keyIds, let networkVersion, _) = error else {
+            return XCTFail("lost typed new-identity classical DashPay keys error, got \(error)")
+        }
+        XCTAssertEqual(keyIds, [4, 5])
+        XCTAssertEqual(networkVersion, 16)
+        XCTAssertEqual(error.payment, notSent)
+        XCTAssertFalse(error.isRetryable)
+        XCTAssertEqual(
+            error.errorDescription,
+            "A new identity no longer registers the classical DashPay keys 4, 5 "
+                + "on a network with key exchanges (protocol version 16). "
+                + "Nothing was sent; create the identity again."
+        )
+        guard case .unknown = PlatformWalletError(code: code, message: "not json") else {
+            return XCTFail("a malformed detail must degrade to unknown")
+        }
+    }
+
+    /// Code 105 reported under a resumed or already funded lock keeps that
+    /// lock's class, and its text does not say nothing was sent: only the
+    /// error's own class decides that.
+    func testShouldKeepTheHeldLockOfAClassicalDashPayPairRefusalAndNotSayNothingWasSent() {
+        let held = Self.result(
+            PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_NEW_IDENTITY_CLASSICAL_DASH_PAY_KEYS,
+            PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_LOCK_HELD,
+            held: Self.heldOutPoint
+        )
+        let error = PlatformWalletError(
+            code: .errorNewIdentityClassicalDashPayKeys,
+            message: #"{"keyIds":[4,5],"networkVersion":16}"#,
+            payment: held.paymentClass
+        )
+        guard case .newIdentityClassicalDashPayKeys(let keyIds, let networkVersion, _) = error else {
+            return XCTFail("lost typed new-identity classical DashPay keys error, got \(error)")
+        }
+        XCTAssertEqual(keyIds, [4, 5])
+        XCTAssertEqual(networkVersion, 16)
+        XCTAssertEqual(error.delivery, Self.expectedHeldLock)
+        XCTAssertFalse(error.isRetryable)
+        let description = error.errorDescription ?? ""
+        XCTAssertFalse(description.contains("Nothing was sent"), description)
+        XCTAssertEqual(
+            description,
+            "A new identity no longer registers the classical DashPay keys 4, 5 "
+                + "on a network with key exchanges (protocol version 16)."
+        )
+    }
+
+    /// An identity update adding keys that conflict with keys the identity
+    /// already holds keeps its own code (106), and the typed case carries the
+    /// identity's base58 id and the conflicting proposed key ids from the
+    /// JSON detail, with Rust's class.
+    func testShouldReportIdentityUpdateKeysAlreadyHeldWithTheIdentityAndKeyIds() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_IDENTITY_UPDATE_KEYS_ALREADY_HELD
+        )
+        XCTAssertEqual(code, .errorIdentityUpdateKeysAlreadyHeld)
+        XCTAssertEqual(code.rawValue, 106)
+        let identityId = Data(repeating: 7, count: 32).toBase58String()
+        let notSent = PlatformPaymentClass(delivery: .notSent, isRetryable: false)
+        let error = PlatformWalletError(
+            code: code,
+            message: #"{"identityId":"\#(identityId)","keyIds":[3,4]}"#,
+            payment: notSent
+        )
+        guard case .identityUpdateKeysAlreadyHeld(let heldBy, let keyIds, _) = error else {
+            return XCTFail("lost typed identity-update keys-already-held error, got \(error)")
+        }
+        XCTAssertEqual(heldBy, identityId)
+        XCTAssertEqual(keyIds, [3, 4])
+        XCTAssertEqual(error.payment, notSent)
+        XCTAssertFalse(error.isRetryable)
+        XCTAssertEqual(
+            error.errorDescription,
+            "The proposed keys 3, 4 conflict with keys identity \(identityId) already holds. "
+                + "Nothing was sent; plan the keys again."
+        )
+        guard case .unknown = PlatformWalletError(code: code, message: "not json") else {
+            return XCTFail("a malformed detail must degrade to unknown")
+        }
+    }
+
     /// A network on a protocol version this SDK has no tables for keeps its
     /// own code and typed case, apart from a generic shielded build error, so
     /// a host can ask for an app update.
@@ -1399,6 +1548,15 @@ final class ErrorHandlingTests: XCTestCase {
         XCTAssertEqual(
             keychainSignerCompletionErrorCode(
                 for: .storedPrivateKeyUnusable(keyType: 0, message: "not the key's private key")
+            ),
+            KeychainSignerCompletionErrorCode.signingKeyUnavailable
+        )
+        // A breadcrumb that did not sign with nothing stored is the
+        // lookup's "no key" outcome, whatever the breadcrumb's own error.
+        XCTAssertEqual(
+            keychainSignerCompletionErrorCode(
+                for: .noPrivateKeyAfterDerivationFailed(
+                    derivationFailure: .ffiSignFailed(message: "boom"))
             ),
             KeychainSignerCompletionErrorCode.signingKeyUnavailable
         )

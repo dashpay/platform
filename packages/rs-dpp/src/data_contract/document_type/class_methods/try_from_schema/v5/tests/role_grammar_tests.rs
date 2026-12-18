@@ -123,18 +123,20 @@ fn should_round_trip_a_contract_with_a_cross_contract_role() {
     // The form a contract is written in at the version, roles included
     let written_form = DataContractInSerializationFormat::try_from_platform_versioned(
         contract.clone(),
-        &TEST_PLATFORM_V5,
+        PlatformVersion::latest(),
     )
-    .expect("the contract writes at the permission tables");
+    .expect("the contract writes at the latest protocol version");
     let json = serde_json::to_value(&written_form).expect("the contract writes as JSON");
     assert_eq!(
         json["config"]["roles"]["hasProfile"]["contractId"],
         json!(base58(3))
     );
-    let from_json =
-        DataContract::from_json(json, true, &TEST_PLATFORM_V5).expect("the JSON reads back");
+    let from_json = DataContract::from_json(json, true, PlatformVersion::latest())
+        .expect("the JSON reads back");
 
-    let value = contract.to_value(&TEST_PLATFORM_V5).expect("to_value");
+    let value = contract
+        .to_value(PlatformVersion::latest())
+        .expect("to_value");
     // The value writes the other contract's id as text, the form the role grammar reads it in
     let contract_id = value
         .get_value("config")
@@ -143,14 +145,15 @@ fn should_round_trip_a_contract_with_a_cross_contract_role() {
         .and_then(|role| role.get_value("contractId"))
         .expect("the role's contractId");
     assert_eq!(contract_id, &platform_value::Value::Text(base58(3)));
-    let from_value =
-        DataContract::from_value(value, true, &TEST_PLATFORM_V5).expect("the value reads back");
+    let from_value = DataContract::from_value(value, true, PlatformVersion::latest())
+        .expect("the value reads back");
 
     let bytes = contract
-        .serialize_to_bytes_with_platform_version(&TEST_PLATFORM_V5)
+        .serialize_to_bytes_with_platform_version(PlatformVersion::latest())
         .expect("the contract encodes");
-    let from_bytes = DataContract::versioned_deserialize_untrusted(&bytes, true, &TEST_PLATFORM_V5)
-        .expect("the bytes read back");
+    let from_bytes =
+        DataContract::versioned_deserialize_untrusted(&bytes, true, PlatformVersion::latest())
+            .expect("the bytes read back");
 
     for read in [from_json, from_value, from_bytes] {
         assert_eq!(roles_of(&read), roles_of(&contract));
@@ -649,8 +652,9 @@ fn role_nested(levels: usize) -> Value {
 /// The read of a role is refused at the first combinator past the bound the typed definition
 /// holds a reference to, before it reads any deeper: on a thread with the default 2 MiB stack,
 /// a role nested 200 levels gets the normal refusal rather than walking all of them first.
-/// Within that bound, registration refuses the first combinator past the bound the compiled
-/// role is read back from bytes under, before compiling any deeper.
+/// Within that bound, registration refuses it at the protocol version's depth limit before
+/// compiling it, and a parse without validation refuses the first combinator past the bound the
+/// compiled role is read back from bytes under, before compiling any deeper.
 #[test]
 fn should_refuse_a_role_nested_past_the_decode_bound_before_reading_deeper() {
     let mut contract = club();
@@ -679,26 +683,44 @@ fn should_refuse_a_role_nested_past_the_decode_bound_before_reading_deeper() {
 
     let mut contract = club();
     contract["config"]["roles"]["deep"] = versioned_role(role_nested(40));
-    let outcome = std::thread::Builder::new()
-        .stack_size(2 * 1024 * 1024)
-        .spawn(move || {
-            register(&contract)
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        })
-        .expect("a test thread starts")
-        .join()
-        .expect("the read finishes on a default-sized stack");
-    match outcome {
-        Ok(()) => panic!("expected the deep role to be refused"),
-        Err(message) => assert!(
-            message.contains(&format!(
-                "config.roles role \"deep\" declares a reference expression nested {} deep, \
-                 above the maximum of {MAX_ROLE_EXPRESSION_DECODE_DEPTH}",
-                MAX_ROLE_EXPRESSION_DECODE_DEPTH + 1
-            )),
-            "{message}"
+    contract["documentSchemas"]["event"]["permissions"]["deepCancels"] =
+        json!({ "roles": "@deep", "actions": ["delete"] });
+    let max_depth = PlatformVersion::latest()
+        .system_limits
+        .max_reference_expression_depth;
+    for (full_validation, refusal) in [
+        (
+            true,
+            format!(
+                "config.roles role \"deep\" declares a reference expression nested 40 deep, \
+                 above the maximum of {max_depth}"
+            ),
         ),
+        (
+            false,
+            format!(
+                "names the role \"@deep\", which declares a reference expression nested {} \
+                 deep, above the maximum of {MAX_ROLE_EXPRESSION_DECODE_DEPTH}",
+                MAX_ROLE_EXPRESSION_DECODE_DEPTH + 1
+            ),
+        ),
+    ] {
+        let contract = contract.clone();
+        let outcome = std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || {
+                let value = platform_value::to_value(&contract).expect("converts");
+                DataContract::from_value(value, full_validation, PlatformVersion::latest())
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+            })
+            .expect("a test thread starts")
+            .join()
+            .expect("the read finishes on a default-sized stack");
+        match outcome {
+            Ok(()) => panic!("expected the deep role to be refused, {full_validation}"),
+            Err(message) => assert!(message.contains(&refusal), "{message}"),
+        }
     }
 }
 
@@ -706,7 +728,7 @@ fn should_refuse_a_role_nested_past_the_decode_bound_before_reading_deeper() {
 /// refused at registration.
 #[test]
 fn should_refuse_a_role_nested_past_the_protocol_depth_limit() {
-    let max_depth = TEST_PLATFORM_V5
+    let max_depth = PlatformVersion::latest()
         .system_limits
         .max_reference_expression_depth;
     assert!(usize::from(max_depth) < MAX_ROLE_EXPRESSION_DECODE_DEPTH);
@@ -729,13 +751,13 @@ fn should_refuse_a_role_nested_past_the_protocol_depth_limit() {
 fn should_hold_a_role_to_the_protocol_depth_limit_under_full_validation_only() {
     use crate::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
 
-    let max_depth = TEST_PLATFORM_V5
+    let max_depth = PlatformVersion::latest()
         .system_limits
         .max_reference_expression_depth;
     let mut contract = club();
     contract["config"]["roles"]["admin"] = versioned_role(role_nested(usize::from(max_depth) + 1));
     let value = platform_value::to_value(&contract).expect("the contract converts");
-    assert!(DataContract::from_value(value, false, &TEST_PLATFORM_V5).is_ok());
+    assert!(DataContract::from_value(value, false, PlatformVersion::latest()).is_ok());
     refused(
         &contract,
         &format!(
@@ -856,11 +878,12 @@ fn should_refuse_a_one_operand_role_decoded_from_bytes_as_read_from_json() {
     contract.set_config(DataContractConfig::V3(config));
     // The form a contract create transition carries: the schemas, no compiled types
     let bytes = contract
-        .serialize_to_bytes_with_platform_version(&TEST_PLATFORM_V5)
+        .serialize_to_bytes_with_platform_version(PlatformVersion::latest())
         .expect("the contract encodes");
-    let refusal = DataContract::versioned_deserialize_untrusted(&bytes, true, &TEST_PLATFORM_V5)
-        .expect_err("the one-operand anyOf is refused")
-        .to_string();
+    let refusal =
+        DataContract::versioned_deserialize_untrusted(&bytes, true, PlatformVersion::latest())
+            .expect_err("the one-operand anyOf is refused")
+            .to_string();
     assert!(
         refusal.contains(
             "names the role \"@admin\", which at anyOf must list at least two operands: a single \
@@ -899,7 +922,7 @@ fn should_refuse_a_role_read_from_a_value_as_a_contract_structure_error() {
              own"
         );
         let from_value = register(&contract);
-        let from_json = DataContract::from_json(contract.clone(), true, &TEST_PLATFORM_V5);
+        let from_json = DataContract::from_json(contract.clone(), true, PlatformVersion::latest());
         for read in [from_value, from_json] {
             let Err(ProtocolError::ConsensusError(error)) = &read else {
                 panic!("expected a consensus error, {prefix}: {read:?}");
@@ -948,7 +971,7 @@ fn should_refuse_roles_in_a_config_below_version_3_whether_they_read_or_not() {
     for role in [valid.clone(), malformed] {
         let contract = with_config("2", role);
         let from_value = register(&contract);
-        let from_json = DataContract::from_json(contract.clone(), true, &TEST_PLATFORM_V5);
+        let from_json = DataContract::from_json(contract.clone(), true, PlatformVersion::latest());
         for read in [from_value, from_json] {
             assert!(
                 matches!(
@@ -1028,10 +1051,12 @@ fn should_refuse_a_role_bounded_by_a_float_of_2_pow_52_however_the_contract_is_r
     with_admin_rank_bound(&mut contract, 4_503_599_627_370_496.0);
     // The form a contract create transition carries: the schemas, no compiled types
     let bytes = contract
-        .serialize_to_bytes_with_platform_version(&TEST_PLATFORM_V5)
+        .serialize_to_bytes_with_platform_version(PlatformVersion::latest())
         .expect("the contract encodes");
-    let trusted = DataContract::versioned_deserialize_trusted(&bytes, false, &TEST_PLATFORM_V5);
-    let untrusted = DataContract::versioned_deserialize_untrusted(&bytes, true, &TEST_PLATFORM_V5);
+    let trusted =
+        DataContract::versioned_deserialize_trusted(&bytes, false, PlatformVersion::latest());
+    let untrusted =
+        DataContract::versioned_deserialize_untrusted(&bytes, true, PlatformVersion::latest());
     for read in [trusted, untrusted] {
         match &read {
             Err(ProtocolError::ConsensusError(error)) => {
@@ -1044,9 +1069,12 @@ fn should_refuse_a_role_bounded_by_a_float_of_2_pow_52_however_the_contract_is_r
     let mut contract = accepted(&club());
     with_admin_rank_bound(&mut contract, 4_503_599_627_370_495.0);
     let bytes = contract
-        .serialize_to_bytes_with_platform_version(&TEST_PLATFORM_V5)
+        .serialize_to_bytes_with_platform_version(PlatformVersion::latest())
         .expect("the contract encodes");
-    assert!(DataContract::versioned_deserialize_trusted(&bytes, false, &TEST_PLATFORM_V5).is_ok());
+    assert!(
+        DataContract::versioned_deserialize_trusted(&bytes, false, PlatformVersion::latest())
+            .is_ok()
+    );
 }
 
 /// A role's condition bounded by the actor is named as the role writes it, `"$actorId"`, in a
@@ -1127,7 +1155,7 @@ fn should_register_a_role_without_type_whatever_kind_its_type_is() {
         DocumentReferenceKind::Deletable
     );
     let roles = contract.config().roles().expect("a config V3");
-    let admin = compile_role(roles["admin"].declaration(), &TEST_PLATFORM_V5)
+    let admin = compile_role(roles["admin"].declaration(), PlatformVersion::latest())
         .expect("the table compiles roles")
         .expect("the role compiles");
     assert!(
@@ -1229,7 +1257,7 @@ fn should_compile_the_actor_to_its_own_variants() {
     let compiled = |declaration: Value| -> RoleTarget {
         let role = ContractRole::from_json(versioned_role(declaration)).expect("the role reads");
         let ContractRole::V0(role) = role;
-        compile_role(&role.declaration, &TEST_PLATFORM_V5)
+        compile_role(&role.declaration, PlatformVersion::latest())
             .expect("the table compiles roles")
             .expect("the role compiles")
     };
@@ -1331,4 +1359,435 @@ fn should_refuse_a_reference_keyword_no_role_leaf_takes() {
         admin[keyword] = value;
         refused(&club_with_admin_role(admin), fragment);
     }
+}
+
+// ---- the shape of a reference, and one compile per contract build -----------------------------
+
+/// The club with every admin holding a required `rank`, and the `admin` role finding only the
+/// admins whose rank is one of the first `ranks` numbers.
+fn club_with_admin_ranks(ranks: usize) -> Value {
+    let mut contract = club();
+    contract["documentSchemas"]["admin"]["properties"]["rank"] =
+        json!({ "type": "integer", "minimum": 0, "position": 1 });
+    contract["documentSchemas"]["admin"]["required"] = json!(["identityId", "rank"]);
+    contract["config"]["roles"]["admin"]["where"] =
+        json!({ "rank": { "in": (0..ranks).collect::<Vec<usize>>() } });
+    contract
+}
+
+/// The error `contract`'s registration gives, which must be `InvalidContractStructure` (10231)
+/// holding `fragment`, from its schemas and from its definitions alike ([`refused`]).
+fn refused_as_structure(contract: &Value, fragment: &str) {
+    use crate::consensus::codes::ErrorWithCode;
+    let refusal = refused(contract, fragment);
+    let ProtocolError::ConsensusError(error) = &refusal else {
+        panic!("expected a consensus error: {refusal:?}");
+    };
+    assert_eq!(error.code(), 10231, "{error:?}");
+}
+
+/// A role's `where` lists at most 30 values in an `in`, as a reference's does.
+#[test]
+fn should_refuse_a_role_where_in_listing_more_than_30_values() {
+    accepted(&club_with_admin_ranks(30));
+    refused_as_structure(
+        &club_with_admin_ranks(31),
+        "names the role \"@admin\", which breaks the shape of a reference at where.rank.in: 31 \
+         entries are not 2 to 30",
+    );
+}
+
+/// A role leaf takes the shape a reference takes: each shape `ownerRefersTo` may not take, a
+/// role may not take either, refused as the contract structure error a role's refusal is.
+#[test]
+fn should_hold_a_role_leaf_to_the_shape_limits_of_a_reference() {
+    let long_name = "a".repeat(257);
+    let entries = |count: usize| {
+        (0..count)
+            .map(|index| (format!("p{index}"), json!({ "const": index })))
+            .collect::<serde_json::Map<String, Value>>()
+    };
+    let shapes = [
+        (
+            "where",
+            json!({ "rank": { "in": (0..31).collect::<Vec<usize>>() } }),
+        ),
+        ("where", json!({ "rank": { "in": [1, "two"] } })),
+        ("where", json!({ "rank": { "in": [1, 1] } })),
+        // One value written two ways
+        ("where", json!({ "rank": { "in": [1, 1.0] } })),
+        ("where", Value::Object(entries(11))),
+        ("where", json!({ long_name.clone(): { "const": 1 } })),
+        ("where", json!({ "rank": long_name.clone() })),
+        (
+            "findBy",
+            json!({ "identityId": "$actorId", long_name.clone(): "rank" }),
+        ),
+    ];
+    // The forms the shapes are added to: an ownerRefersTo on a type without permissions, and
+    // the club's admin role
+    let notice = |shape: Option<(&str, &Value)>| {
+        let mut contract = club_with_admin_ranks(2);
+        let mut reference = json!({
+            "type": "deletableDocument",
+            "documentType": "admin",
+            "findBy": { "identityId": "." }
+        });
+        if let Some((keyword, value)) = shape {
+            let mut value = value.clone();
+            // The role names the actor where the reference names its own value
+            if keyword == "findBy" {
+                value["identityId"] = json!(".");
+            }
+            reference[keyword] = value;
+        }
+        contract["documentSchemas"]["notice"] = json!({
+            "type": "object",
+            "documentsMutable": false,
+            "canBeDeleted": true,
+            "properties": { "text": { "type": "string", "maxLength": 64, "position": 0 } },
+            "required": ["text"],
+            "additionalProperties": false,
+            "ownerRefersTo": reference
+        });
+        contract
+    };
+    let role = |(keyword, value): (&str, &Value)| {
+        let mut contract = club_with_admin_ranks(2);
+        let admin = &mut contract["config"]["roles"]["admin"];
+        if keyword == "findBy" {
+            admin["findBy"] = value.clone();
+        } else {
+            admin[keyword] = value.clone();
+        }
+        contract
+    };
+    accepted(&notice(None));
+    for (keyword, value) in &shapes {
+        let shape = (*keyword, value);
+        assert!(
+            register(&notice(Some(shape))).is_err(),
+            "ownerRefersTo with {keyword} {value} is refused"
+        );
+        refused_as_structure(
+            &role(shape),
+            "names the role \"@admin\", which breaks the shape of a reference at ",
+        );
+    }
+}
+
+/// How many roles `build` compiles.
+fn compiles_during<T>(build: impl FnOnce() -> T) -> (T, usize) {
+    use crate::data_contract::document_type::class_methods::compile_role::ROLES_COMPILED;
+    ROLES_COMPILED.set(0);
+    let built = build();
+    (built, ROLES_COMPILED.get())
+}
+
+/// The club with `boards` more document types, each granting the club's members a create.
+fn club_with_boards(boards: usize) -> Value {
+    let mut contract = club();
+    for index in 0..boards {
+        contract["documentSchemas"][format!("board{index}")] = json!({
+            "type": "object",
+            "documentsMutable": false,
+            "canBeDeleted": true,
+            "properties": { "text": { "type": "string", "maxLength": 64, "position": 0 } },
+            "required": ["text"],
+            "additionalProperties": false,
+            "permissions": {
+                "membersPost": { "roles": "@member", "actions": ["create"], "fields": ["*"] },
+                "ownerDeletes": { "roles": "$owner", "actions": ["delete"] }
+            }
+        });
+    }
+    contract
+}
+
+/// A build compiles each shared role once, however many document types name it: the first type
+/// naming it compiles it, the types after it and the contract-wide checks read what it compiled,
+/// and a role no type names is compiled once by those checks. So it does from a schema, from a
+/// definition, validating or not.
+#[test]
+fn should_compile_each_shared_role_once_per_contract_build() {
+    let mut contract = club_with_boards(50);
+    // A role no type names
+    contract["config"]["roles"]["spare"] = versioned_role(find_by_identity("member"));
+    let declared = 3;
+    let (registered, compiles) =
+        compiles_during(|| register(&contract).expect("the contract registers"));
+    assert_eq!(compiles, declared, "registered from schemas");
+    let value = platform_value::to_value(&contract).expect("converts");
+    let (read, compiles) =
+        compiles_during(|| DataContract::from_value(value, false, PlatformVersion::latest()));
+    read.expect("the contract reads without registration");
+    // Read without registration, no contract-wide check compiles the role no type names
+    assert_eq!(compiles, declared - 1, "read from schemas");
+    for full_validation in [true, false] {
+        let (built, compiles) =
+            compiles_during(|| built_from_definitions(&registered, full_validation));
+        built.expect("the contract builds from its definitions");
+        let expected = if full_validation {
+            declared
+        } else {
+            declared - 1
+        };
+        assert_eq!(
+            compiles, expected,
+            "built from definitions, full validation {full_validation}"
+        );
+    }
+}
+
+/// The limits of the roles a contract declares, their number and the shape of each expression,
+/// are judged before any role is compiled.
+#[test]
+fn should_refuse_too_many_roles_or_a_role_past_the_expression_limits_before_compiling_one() {
+    let limits = &PlatformVersion::latest().system_limits;
+    let leaf = |seed: u16| {
+        json!({
+            "documentType": "admin",
+            "findBy": { "identityId": "$actorId" },
+            "where": { "identityId": { "notEqual": { "const": base58_of(seed) } } }
+        })
+    };
+    let mut too_many = club();
+    for index in 0..=limits.max_contract_roles {
+        too_many["config"]["roles"][format!("spare{index}")] =
+            versioned_role(find_by_identity("member"));
+    }
+    let mut deep = leaf(0);
+    for level in 0..=limits.max_reference_expression_depth {
+        let combinator = if level % 2 == 0 { "anyOf" } else { "allOf" };
+        deep = json!({ combinator: [deep, leaf(level + 1)] });
+    }
+    let mut too_deep = club();
+    too_deep["config"]["roles"]["admin"] = versioned_role(deep);
+    let mut too_wide = club();
+    too_wide["config"]["roles"]["admin"] = versioned_role(json!({
+        "anyOf": (0..=limits.max_reference_operands).map(leaf).collect::<Vec<Value>>()
+    }));
+    for (contract, fragment) in [
+        (too_many, "above the maximum of 16"),
+        (too_deep, "deep, above the maximum of"),
+        (too_wide, "operands, above the maximum of"),
+    ] {
+        let (refusal, compiles) = compiles_during(|| register(&contract));
+        let refusal = refusal.expect_err("expected the contract to be refused");
+        assert!(refusal.to_string().contains(fragment), "{refusal}");
+        assert_eq!(compiles, 0, "{fragment}");
+    }
+}
+
+/// A lookup leaf finds the acting identity's own membership: its `findBy` names `"$actorId"`
+/// exactly once, as the source of one key. Without it the leaf would hold for whoever writes
+/// whenever the acted-on document names an existing member; twice, it reads one identity for
+/// two keys. The actor named only in `where` is no `findBy` source.
+#[test]
+fn should_refuse_a_lookup_role_leaf_not_naming_the_actor_exactly_once() {
+    accepted(&tasks());
+    for (find_by, where_entries, times) in [
+        (json!({ "teamId": "teamId" }), None, 0),
+        (
+            json!({ "teamId": "$actorId", "memberId": "$actorId" }),
+            None,
+            2,
+        ),
+        (
+            json!({ "teamId": "teamId" }),
+            Some(json!({ "$ownerId": "$actorId" })),
+            0,
+        ),
+    ] {
+        let mut contract = tasks();
+        let role = &mut contract["config"]["roles"]["teamMember"];
+        role["findBy"] = find_by;
+        if let Some(where_entries) = where_entries {
+            role["where"] = where_entries;
+        }
+        refused_as_structure(
+            &contract,
+            &format!(
+                "document type \"task\" names the role \"@teamMember\", which finds by \
+                 \"$actorId\" {times} times: a role's findBy names the acting identity exactly \
+                 once"
+            ),
+        );
+    }
+}
+
+/// Each document type naming a shared role is built with a copy of it, so the size a contract's
+/// document types expand to counts the bytes of each role a type names, once per type: a
+/// contract within the cap by its definitions alone but past it with the copies of its roles is
+/// refused before any document type is built, and by a mempool's check alike.
+#[test]
+fn should_refuse_a_contract_whose_types_copy_roles_past_the_expanded_size_cap_before_building_a_type(
+) {
+    use crate::consensus::basic::BasicError;
+    use crate::consensus::ConsensusError;
+    use crate::data_contract::config::v3::DataContractConfigGettersV3;
+    use crate::data_contract::document_type::definition::expanded_definitions_size;
+
+    let carried = as_definitions(&accepted(&club_with_boards(20)));
+    let document_definitions = carried
+        .document_definitions()
+        .expect("the contract carries definitions");
+    let without_roles =
+        expanded_definitions_size(document_definitions, carried.definitions(), None)
+            .expect("measures");
+    let with_roles = expanded_definitions_size(
+        document_definitions,
+        carried.definitions(),
+        carried.config().roles(),
+    )
+    .expect("measures");
+    let capped_at = |size: u64| {
+        let mut capped = PlatformVersion::latest().clone();
+        capped.system_limits.max_expanded_definitions_size =
+            Some(u32::try_from(size).expect("the size fits"));
+        capped
+    };
+
+    // Within the cap by its definitions alone, past it with the copies of its roles
+    let capped = capped_at(without_roles);
+    let (built, compiles) = compiles_during(|| {
+        DataContract::try_from_platform_versioned(carried.clone(), true, &mut vec![], &capped)
+    });
+    match built {
+        Err(ProtocolError::ConsensusError(error)) => match error.as_ref() {
+            ConsensusError::BasicError(
+                BasicError::DataContractExpandedDefinitionsSizeExceededError(error),
+            ) => {
+                assert_eq!(error.expanded_size(), with_roles);
+                assert!(with_roles > without_roles);
+            }
+            error => panic!("expected the expanded size refusal: {error:?}"),
+        },
+        built => panic!("expected the expanded size refusal: {built:?}"),
+    }
+    assert_eq!(compiles, 0, "refused before any role is compiled");
+    assert!(
+        carried
+            .first_schema_depth_error_for_mempool(&capped)
+            .expect("the mempool check runs")
+            .is_some(),
+        "a mempool refuses it alike"
+    );
+
+    // At the size it expands to, it registers
+    DataContract::try_from_platform_versioned(
+        carried.clone(),
+        true,
+        &mut vec![],
+        &capped_at(with_roles),
+    )
+    .expect("the contract registers at the size it expands to");
+}
+
+/// A role finds its members in a type whose documents it can read at evaluation: not an
+/// indexOnly type, which stores no document, nor a private one.
+#[test]
+fn should_refuse_a_role_finding_an_index_only_or_private_type() {
+    let mut contract = grants();
+    contract["documentSchemas"]["like"] = json!({
+        "type": "object",
+        "indexOnly": true,
+        "documentsMutable": false,
+        "properties": {
+            "postId": { "type": "identifier", "refersTo": { "type": "identity" }, "position": 0 }
+        },
+        "required": ["postId"],
+        "indices": [{ "name": "byPost", "properties": [{ "postId": "asc" }], "countable": true }],
+        "additionalProperties": false
+    });
+    contract["config"]["roles"]["liker"] = versioned_role(json!({
+        "documentType": "like",
+        "findBy": { "postId": "$actorId" }
+    }));
+    refused(&contract, "finds \"like\", an indexOnly or private type");
+
+    let mut contract = grants();
+    contract["documentSchemas"]["contactRequest"] = json!({
+        "type": "object",
+        "private": { "entrySize": 704 },
+        "documentsMutable": false,
+        "canBeDeleted": false,
+        "properties": {
+            "recipientId": { "type": "identifier", "position": 0 },
+            "encryptedPublicKey": { "type": "array", "byteArray": true, "minItems": 96, "maxItems": 96, "position": 1 }
+        },
+        "required": ["recipientId", "encryptedPublicKey"],
+        "additionalProperties": false
+    });
+    contract["config"]["roles"]["contacted"] = versioned_role(json!({
+        "documentType": "contactRequest",
+        "findBy": { "recipientId": "$actorId" }
+    }));
+    refused(
+        &contract,
+        "finds \"contactRequest\", an indexOnly or private type",
+    );
+}
+
+/// A role is a lookup of the acting identity: a key computed by a function is a commitment,
+/// which no role holds.
+#[test]
+fn should_refuse_a_role_computing_a_key_with_a_function() {
+    let mut contract = tasks();
+    contract["config"]["roles"]["teamMember"]["findBy"] = json!({
+        "teamId": { "function": "sys.hash.sha256d", "params": ["title"] },
+        "memberId": "$actorId"
+    });
+    refused(
+        &contract,
+        "computes findBy \"teamId\" with a function: a role is a lookup of the acting identity, \
+         not a commitment",
+    );
+}
+
+/// A role's expression is one combinator of two operands or more with nothing beside it, no
+/// operand directly the same combinator.
+#[test]
+fn should_refuse_a_role_expression_of_another_shape() {
+    let leaf = |seed: u16| {
+        json!({
+            "documentType": "admin",
+            "findBy": { "identityId": "$actorId" },
+            "where": { "identityId": { "notEqual": { "const": base58_of(seed) } } }
+        })
+    };
+    for (role, fragment) in [
+        (
+            json!({ "anyOf": [leaf(1), leaf(2)], "allOf": [leaf(3), leaf(4)] }),
+            "declares both anyOf and allOf: one combinator holds the operands",
+        ),
+        (
+            json!({ "anyOf": [leaf(1), leaf(2)], "documentType": "admin" }),
+            "at anyOf declares nothing beside anyOf",
+        ),
+        (
+            json!({ "anyOf": [{ "anyOf": [leaf(1), leaf(2)] }, leaf(3)] }),
+            "at anyOf[0] is an anyOf directly inside an anyOf",
+        ),
+    ] {
+        let mut contract = club();
+        contract["config"]["roles"]["admin"] = versioned_role(role);
+        refused(&contract, fragment);
+    }
+}
+
+/// A role bounds a value by a creation time of the acted-on document only where the type
+/// records it: one not in `required` is refused.
+#[test]
+fn should_refuse_a_role_bounded_by_a_creation_time_the_type_does_not_record() {
+    let mut contract = tasks();
+    contract["config"]["roles"]["teamMember"]["where"] =
+        json!({ "joinedAt": { "lessThanOrEqual": "$createdAt" } });
+    let membership = &mut contract["documentSchemas"]["membership"];
+    membership["properties"]["joinedAt"] =
+        json!({ "type": "integer", "minimum": 0, "position": 2 });
+    membership["required"] = json!(["teamId", "memberId", "joinedAt"]);
+    contract["documentSchemas"]["task"]["required"] =
+        json!(["teamId", "title", "assignee", "state"]);
+    refused(&contract, "$createdAt");
 }

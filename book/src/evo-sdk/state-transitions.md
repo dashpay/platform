@@ -66,13 +66,32 @@ What the check covers, and what it does not:
 
 An identity registered with `newIdentityKeys` is found from the seed alone: the SDK looks up the
 identity holding the MASTER key of each identity index in turn, by the key's unique hash, and
-stops after `gapLimit` (default 5) indices in a row hold none. Each index costs a key derivation
-and a proved query; a search does as many as the identities it finds plus `gapLimit`.
+stops after `gapLimit` (default 5) indices in a row hold none. An index is looked up by:
 
-The proofs authenticate the answers, not the questions: the node answering learns the hash of
-each MASTER key asked for, the empty indices included, so it can link the identities found in one
-search and recognise an identity registered later at an index it was asked about. An app that
-needs its identities kept apart asks a node it trusts with that.
+- the `ML_DSA_65_ECDSA_P384` MASTER key `newIdentityKeys` registers;
+- the secp256k1 key of a wallet's BIP32 identity path, which every identity a wallet registered
+  before protocol version 16 carries;
+- a MASTER key of each other post-quantum signature type the seed derives and Platform indexes
+  by its hash (`ML_DSA_65`, `SLH_DSA_SHA2_128S`, `ML_DSA_44`).
+
+The Rust wallet finds identities by the same rule, so both agree on which identity indices a
+seed has used. An identity found is one that carries the key as its MASTER key. Identities
+registered at the same index with MASTER keys of different types are all returned, under that
+index.
+
+Finding an identity is not having its keys. `identitySignerFromSeed` signs with the keys of the
+seed's own trees; for an identity registered with the BIP32 secp256k1 keys it holds none, and the
+wallet that derives those keys signs for it. Such an identity is still returned, so that its
+index is known to be used: do not register a new identity at it.
+
+Each index costs a key pair and a proved query for each of those key types, the queries sent
+together. The search looks up every index from `startIndex` to the end of the first run of
+`gapLimit` empty indices, the empty indices between identities included.
+
+The proofs authenticate the answers, not the questions: the nodes answering learn the hash of
+each MASTER key asked for, the empty indices included, so they can link the identities found in
+one search and recognise an identity registered later at an index they were asked about. An app
+that needs its identities kept apart asks a node it trusts with that.
 
 ```typescript
 const found = await sdk.identities.findFromSeed({ seed });
@@ -234,18 +253,21 @@ The `sdk.stateTransitions` facade provides low-level control over a full signed
 strict combined call:
 
 ```typescript
-const result = await sdk.stateTransitions.broadcastAndWait(stateTransition);
+const wait = await sdk.stateTransitions.broadcastAndWait(stateTransition);
+console.log(wait.result, wait.metadata.height, wait.ownerBalance);
 ```
 
 For a transition already submitted with `broadcastStateTransition`, the strict
-wait is `waitForResponse(stateTransition)`. Both strict waits deliberately reject
-an authenticated affected-state snapshot with `ExecutionNotProved`: a snapshot
-establishes neither execution nor failure of that transition.
+wait is `waitForResponse(stateTransition)`. For a multi-item batch, both strict
+waits require a verified success receipt alongside the snapshot. A snapshot
+alone or a V1 error without a receipt returns `ExecutionNotProved`. A verified
+nonzero receipt proves a paid refusal.
 
 If a snapshot is the intended result, choose the affected-state workflow instead:
 
 ```typescript
 const snapshot = await sdk.stateTransitions.broadcastAndWaitForAffectedState(stateTransition);
+console.log(snapshot.result, snapshot.guarantee, snapshot.executionProved);
 ```
 
 For an already submitted transition, including after a strict combined call
@@ -254,10 +276,15 @@ broadcasting it again. These affected-state waits retain GroveDB and trusted
 quorum verification and also accept execution-proved outcomes. Snapshot-only
 families include contract moderation and fee claims, contract updates, and
 creates and deletes of indexOnly documents; the corresponding typed moderation,
-fee-claim and indexOnly document helpers already select this policy. A snapshot
-authenticates state at the proof's block, not execution of the submitted
-transition. The generic JavaScript result does not include proof metadata or
-a height field.
+fee-claim and indexOnly document helpers already select this policy.
+
+All four methods return a `StateTransitionWaitResult`, as does `BatchIntent.wait()`.
+Read the typed payload from `.result` and the state proof's guarantee from
+`.guarantee`. The verified state and optional `.ownerBalance` are snapshots at
+`.metadata.height`. An optional receipt authenticates inclusion and the result
+code at `.receipt.blockHeight`, which can differ from the snapshot height.
+Check `.executionProved` to see whether the proof or a success receipt establishes
+execution of the submitted transition.
 
 `waitForStateTransitionResult(stateTransitionHash)` is a separate status lookup.
 It does not authenticate a returned proof, so use a full-transition wait when

@@ -4,7 +4,7 @@ pub mod utils;
 
 #[cfg(all(
     test,
-    feature = "validation",
+    feature = "legacy-schema-validation",
     feature = "state-transitions",
     feature = "system_contracts",
     feature = "json-conversion"

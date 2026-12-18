@@ -79,6 +79,10 @@ pub enum LoadSite {
     /// pool, so it is not restored. A used or reserved one-time funding key
     /// in that state fails the wallet instead.
     PoolRowBeyondDerivationBudget,
+    /// External contact rows whose address differs from the current key's child.
+    StaleContactPoolRow,
+    /// Unspent outputs on those addresses that no funds account derives; withheld from balances.
+    StaleContactUtxo,
     /// A stored address reservation was taken back by no restored pool: its
     /// row matches no account of the wallet, or was left out above. Counted
     /// per reservation. A one-time funding key in that state fails the
@@ -135,6 +139,8 @@ impl LoadSite {
             Self::UndecodableAddressScript => "undecodable_address_script",
             Self::UsedAddressOwnerConflict => "used_address_owner_conflict",
             Self::PoolRowBeyondDerivationBudget => "pool_row_beyond_derivation_budget",
+            Self::StaleContactPoolRow => "stale_contact_pool_row",
+            Self::StaleContactUtxo => "stale_contact_utxo",
             Self::UnrestoredPoolReservation => "unrestored_pool_reservation",
             Self::MissingIdentityOwner => "missing_identity_owner",
             Self::UnownedIdentityHasRegistrationIndex => "unowned_identity_has_registration_index",
@@ -186,6 +192,12 @@ impl LoadSite {
             }
             Self::PoolRowBeyondDerivationBudget => {
                 "load degraded: leaving out address-pool rows above their pool's derivation budget"
+            }
+            Self::StaleContactPoolRow => {
+                "load degraded: leaving external contact rows from a replaced key on disk"
+            }
+            Self::StaleContactUtxo => {
+                "load degraded: withholding coins on external contact rows from a replaced key"
             }
             Self::UnrestoredPoolReservation => {
                 "load degraded: stored address reservations that no restored pool took back"

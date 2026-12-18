@@ -2,12 +2,16 @@
 mod tests {
     use crate::execution::run_chain_for_strategy;
     use crate::strategy::CoreHeightIncrease::RandomCoreHeightIncrease;
-    use crate::strategy::NetworkStrategy;
+    use crate::strategy::{FailureStrategy, NetworkStrategy};
     use dash_platform_macros::stack_size;
+    use dpp::address_funds::{OrchardAddress, PlatformAddress};
+    use dpp::block::epoch::MAX_EPOCH;
+    use dpp::block::finalized_epoch_info::v1::getters::FinalizedEpochInfoGettersV1;
+    use dpp::block::finalized_epoch_info::FinalizedEpochInfo;
     use dpp::dash_to_credits;
     use dpp::dash_to_duffs;
     use dpp::dashcore::hashes::Hash;
-    use dpp::dashcore::Txid;
+    use dpp::dashcore::{Network, PrivateKey, Txid};
     use dpp::dashcore_rpc::dashcore_rpc_json::{
         AssetUnlockStatus, AssetUnlockStatusResult, QuorumType,
     };
@@ -24,18 +28,25 @@ mod tests {
     use dpp::data_contract::DataContract;
     use dpp::identity::accessors::{IdentityGettersV0, IdentitySettersV0};
     use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
+    use dpp::shielded::builder::{build_shield_from_asset_lock_transition, OrchardProver};
     use dpp::state_transition::StateTransition;
+    use dpp::tests::fixtures::instant_asset_lock_proof_fixture;
     use dpp::tests::json_document::json_document_to_created_contract;
     use dpp::tokens::token_event::TokenEvent;
+    use dpp::voting::emergency_switch::EmergencySwitch;
+    use dpp::voting::votes::emergency_switch_vote::EmergencySwitchVote;
+    use dpp::voting::votes::Vote;
     use drive_abci::config::{
         ChainLockConfig, ExecutionConfig, InstantLockConfig, PlatformConfig, PlatformTestConfig,
         ValidatorSetConfig,
     };
     use drive_abci::test::helpers::setup::TestPlatformBuilder;
+    use grovedb_commitment_tree::{FullViewingKey, ProvingKey, Scope, SpendingKey};
     use platform_version::version::PlatformVersion;
     use rand::prelude::StdRng;
     use rand::SeedableRng;
     use simple_signer::signer::SimpleSigner;
+    use std::collections::BTreeMap;
     use std::num::{NonZeroU16, NonZeroU32};
     use strategy_tests::frequency::Frequency;
     use strategy_tests::operations::DocumentAction::DocumentActionReplaceRandom;
@@ -63,9 +74,71 @@ mod tests {
     /// Not covered here (nightly/push strategy tests still cover them):
     /// shielded operations (separate CI phase), contested-resource voting,
     /// protocol upgrades, failure injection, and masternode list mutations.
+    ///
+    /// The chain is built twice and must end on the same app hash both
+    /// times: every input comes from a fixed seed, so a difference means
+    /// that something in the simulation or in block execution is not
+    /// reproducible. The app hash is compared between the two runs and not
+    /// with a constant, because it is taken at the latest protocol version:
+    /// a constant would have to be re-pinned by every pull request that
+    /// changes what that version executes, and two such pull requests open
+    /// at once would conflict on it.
     #[stack_size(4 * 1024 * 1024)]
     #[test]
     async fn run_chain_comprehensive_mixed_operations_with_epoch_change_and_quorum_rotation() {
+        let first_run = comprehensive_chain_last_app_hash(30).await;
+        let second_run = comprehensive_chain_last_app_hash(30).await;
+        assert_eq!(
+            hex::encode(first_run),
+            hex::encode(second_run),
+            "two runs of the simulation must end on the same app hash"
+        );
+    }
+
+    #[stack_size(8 * 1024 * 1024)]
+    #[test]
+    #[ignore = "long-running archive accounting simulation"]
+    async fn should_conserve_archive_fees_over_2000_blocks() {
+        comprehensive_chain_last_app_hash(2_000).await;
+    }
+
+    fn shield_from_lock(version: &PlatformVersion) -> StateTransition {
+        struct Prover(ProvingKey);
+        impl OrchardProver for Prover {
+            fn proving_key(&self) -> &ProvingKey {
+                &self.0
+            }
+        }
+        let key = [73; 32];
+        let proof = instant_asset_lock_proof_fixture(
+            Some(PrivateKey::from_byte_array(&key, Network::Testnet).unwrap()),
+            None,
+        );
+        let viewing_key = FullViewingKey::from(&SpendingKey::from_bytes([11; 32]).unwrap());
+        let recipient = OrchardAddress::from_raw_bytes(
+            &viewing_key
+                .address_at(0u32, Scope::External)
+                .to_raw_address_bytes(),
+        )
+        .unwrap();
+        build_shield_from_asset_lock_transition(
+            &recipient,
+            1_000_000_000,
+            proof,
+            &key,
+            &Prover(ProvingKey::build()),
+            [0; 36],
+            None,
+            Some(PlatformAddress::P2pqkh([88; 32])),
+            0,
+            version,
+        )
+        .unwrap()
+    }
+
+    /// Builds the chain of the comprehensive simulation, checks what it
+    /// holds, and returns the app hash after its last block.
+    async fn comprehensive_chain_last_app_hash(block_count: u64) -> [u8; 32] {
         let platform_version = PlatformVersion::latest();
 
         // A single hard-coded start identity: contracts deploy at block 2,
@@ -309,10 +382,19 @@ mod tests {
             },
         ];
 
-        let strategy = NetworkStrategy {
+        // A signed but invalid schema update is a paid refusal in block three.
+        let mut invalid = json_document_to_created_contract(
+            "tests/supporting_files/contract/dashpay/dashpay-contract-all-mutable-bad-update-skipped-position.json",
+            2, false, platform_version,
+        ).unwrap();
+        invalid.data_contract_mut().set_version(2);
+        let mut strategy = NetworkStrategy {
             strategy: Strategy {
                 start_contracts: vec![
-                    (dashpay_created_contract, None),
+                    (
+                        dashpay_created_contract,
+                        Some(BTreeMap::from([(3, invalid)])),
+                    ),
                     (token_created_contract, None),
                 ],
                 operations,
@@ -348,7 +430,10 @@ mod tests {
             }),
             proposer_strategy: Default::default(),
             rotate_quorums: true,
-            failure_testing: None,
+            failure_testing: Some(FailureStrategy {
+                expect_specific_block_errors_with_codes: [(3, vec![10411])].into(),
+                ..Default::default()
+            }),
             query_testing: None,
             verify_state_transition_results: true,
             sign_instant_locks: true,
@@ -385,7 +470,33 @@ mod tests {
             testing_configs: PlatformTestConfig::default_minimal_verifications(),
             ..Default::default()
         };
-        let block_count = 30;
+        let mut config = config;
+        if block_count > 30 {
+            // Orchard proofs use fresh randomness, so only the long run includes one.
+            strategy
+                .scheduled_transitions
+                .insert(4, vec![shield_from_lock(platform_version)]);
+            strategy.scheduled_votes.insert(
+                5,
+                Vote::EmergencySwitchVote(EmergencySwitchVote::new(
+                    EmergencySwitch::StopTransfersToCore,
+                    true,
+                )),
+            );
+            // Keep state growth bounded while crossing twenty epoch boundaries.
+            config.block_spacing_ms = 15_768_000;
+            strategy
+                .strategy
+                .identity_inserts
+                .frequency
+                .chance_per_block = Some(0.08);
+            for operation in &mut strategy.strategy.operations {
+                operation.frequency.chance_per_block = Some(match operation.op_type {
+                    OperationType::IdentityUpdate(_) => 0.003,
+                    _ => 0.05,
+                });
+            }
+        }
         let mut platform = TestPlatformBuilder::new()
             .with_config(config.clone())
             .build_with_mock_rpc();
@@ -419,10 +530,54 @@ mod tests {
             strategy,
             config,
             40,
-            &mut None,
+            &mut (block_count > 30).then(SimpleSigner::default),
             &mut None,
         )
         .await;
+
+        assert_eq!(
+            outcome.state_transition_results_per_block.len(),
+            block_count as usize
+        );
+        assert!(outcome.state_transition_results_per_block[&3]
+            .iter()
+            .any(|(_, result)| result.code == 10411 && result.gas_used > 0));
+        if block_count > 30 {
+            assert!(outcome.state_transition_results_per_block[&4].iter().any(
+                |(st, result)| matches!(st, StateTransition::ShieldFromAssetLock(_))
+                    && result.code == 0
+                    && result.gas_used > 0
+            ));
+            assert!(outcome.state_transition_results_per_block[&5].iter().any(
+                |(st, result)| matches!(st, StateTransition::MasternodeVote(_)) && result.code == 0
+            ));
+        }
+        let drive = &outcome.abci_app.platform.drive;
+        let pending = drive
+            .get_archive_fees_from_distribution_pool(None, platform_version)
+            .unwrap();
+        let scheduled = drive
+            .fetch_epoch_archive_fee_items(0, MAX_EPOCH, None, platform_version)
+            .unwrap()
+            .values()
+            .sum::<u64>();
+        let finalized: BTreeMap<u16, FinalizedEpochInfo> = drive
+            .get_finalized_epoch_infos(
+                0,
+                true,
+                outcome.end_epoch_index,
+                true,
+                outcome.end_epoch_index + 1,
+                None,
+                platform_version,
+            )
+            .unwrap();
+        let paid = finalized
+            .values()
+            .map(|epoch| epoch.total_distributed_archive_fees())
+            .sum::<u64>();
+        assert!(paid > 0 && scheduled > 0);
+        assert_eq!(outcome.archive_fees, pending + scheduled + paid);
 
         // The exact counts are deterministic for the fixed seeds above; a
         // change here means block execution behavior changed and should be
@@ -460,5 +615,14 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(" | ")
         );
+
+        outcome
+            .abci_app
+            .platform
+            .drive
+            .grove
+            .root_hash(None, &platform_version.drive.grove_version)
+            .unwrap()
+            .expect("expected the app hash")
     }
 }

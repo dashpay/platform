@@ -14,8 +14,9 @@ import org.junit.Test
  *
  * The facades call `WalletManagerNative` directly, which unit tests cannot
  * load, so the opener is checked in the source, as [GateCoverageLintTest]
- * checks the gate. `IdentityCredits.transferToDestinations` also has a
- * behavioural test (`IdentityTransferToDestinationsTest`).
+ * checks the gate. `IdentityCredits.transferToDestinations` and
+ * `IdentityRegistration.registerFromAddressesAuto` also have behavioural
+ * tests (`IdentityTransferToDestinationsTest`, `NewIdentityKeysTest`).
  */
 class TypedPaymentCompletedResultLintTest {
 
@@ -77,6 +78,7 @@ class TypedPaymentCompletedResultLintTest {
         /** Source file (under the SDK root) to its typed fund-moving methods. */
         val TYPED_PAYMENTS = mapOf(
             "credits/IdentityCredits.kt" to listOf("transferToDestinations"),
+            "identity/IdentityRegistration.kt" to listOf("registerFromAddressesAuto"),
             "wallet/ManagedPlatformWallet.kt" to listOf(
                 "fundFromAssetLockToDestinations",
                 "resumeFundFromAssetLockToDestinations",

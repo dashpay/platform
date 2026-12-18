@@ -63,6 +63,7 @@ pub mod identity_withdrawal;
 pub mod identity_withdrawals;
 pub mod invitation;
 pub mod invitation_persistence;
+pub mod key_exchange_secret_store;
 pub mod logging;
 pub mod managed_identity;
 pub mod manager;
@@ -75,9 +76,11 @@ pub mod masternode_withdrawal;
 pub mod memory_explorer;
 pub mod mnemonic_words;
 pub mod multiple_choice_proposal;
+pub mod new_identity_keys;
 pub mod outpoint_locks;
 pub mod parse_state_transition;
 pub mod persistence;
+pub mod platform_address_p2pqkh_types;
 pub mod platform_address_sync;
 pub mod platform_address_types;
 pub mod platform_addresses;
@@ -98,6 +101,8 @@ pub mod shielded_sync;
 pub mod shielded_tip;
 #[cfg(feature = "shielded")]
 pub mod shielded_token_deposit;
+#[cfg(feature = "shielded")]
+pub mod shielded_token_identity_spend;
 #[cfg(feature = "shielded")]
 pub mod shielded_token_pools;
 pub mod shielded_types;
@@ -174,6 +179,7 @@ pub use identity_withdrawal::*;
 pub use identity_withdrawals::*;
 pub use invitation::*;
 pub use invitation_persistence::*;
+pub use key_exchange_secret_store::*;
 pub use logging::*;
 pub use managed_identity::*;
 pub use manager::*;
@@ -181,6 +187,7 @@ pub use manager_diagnostics::*;
 pub use memory_explorer::*;
 pub use mnemonic_words::*;
 pub use multiple_choice_proposal::*;
+pub use new_identity_keys::*;
 pub use outpoint_locks::*;
 pub use persistence::*;
 pub use platform_address_sync::*;
@@ -200,6 +207,8 @@ pub use shielded_sync::*;
 pub use shielded_tip::*;
 #[cfg(feature = "shielded")]
 pub use shielded_token_deposit::*;
+#[cfg(feature = "shielded")]
+pub use shielded_token_identity_spend::*;
 #[cfg(feature = "shielded")]
 pub use shielded_token_pools::*;
 pub use shielded_types::*;

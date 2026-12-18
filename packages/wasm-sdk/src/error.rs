@@ -1,3 +1,4 @@
+use crate::state_transitions::wait_result::BatchErrorWasm;
 use dash_sdk::dpp::ProtocolError;
 use dash_sdk::error::SDK_AHEAD_OF_NETWORK_ADVICE;
 use dash_sdk::platform::encrypted_for::EncryptedForError;
@@ -61,6 +62,10 @@ pub enum WasmSdkErrorKind {
     /// added the feature; retrying sooner does not help, unless the error is retriable: the
     /// SDK could not learn the network's version, which may serve the query already.
     ProtocolVersionNotActive,
+    /// A data contract is not whole at the protocol version it is written or registered at: a
+    /// reader of its bytes there would hold another contract. The message names the part.
+    /// Use a protocol version that carries it whole, or call the contract's `rebuildAt` first.
+    DataContractNotWhole,
 }
 
 /// Structured error surfaced to JS consumers
@@ -76,11 +81,43 @@ pub struct WasmSdkError {
     code: i32,
     /// Indicates if the operation can be retried safely.
     is_retriable: bool,
+    batch_error: Option<BatchErrorWasm>,
 }
 
 // wasm-bindgen getters defined below in the second impl block
 
 impl WasmSdkError {
+    /// Preserve the typed cause while identifying the phase of a combined call.
+    pub(crate) fn broadcast_and_wait(error: SdkError) -> Self {
+        let cause = match error {
+            SdkError::StateTransitionResultUnconfirmed(cause) => *cause,
+            error @ SdkError::StateTransitionBroadcastError(_) => error,
+            error => return Self::with_context("Failed to broadcast", error),
+        };
+        let mut error = Self::with_context(
+            "Failed to wait for state transition result: broadcast accepted or possibly delivered",
+            cause,
+        );
+        error.is_retriable = false;
+        error
+    }
+
+    pub(crate) fn batch(error: BatchErrorWasm) -> Self {
+        let code = error
+            .refusal()
+            .and_then(|r| r.consensus_error())
+            .map(|e| e.code() as i32);
+        Self {
+            batch_error: Some(error.clone()),
+            ..Self::new(
+                WasmSdkErrorKind::StateTransitionBroadcastError,
+                error.message(),
+                code,
+                false,
+            )
+        }
+    }
+
     fn new<M: Into<String>>(
         kind: WasmSdkErrorKind,
         message: M,
@@ -92,6 +129,7 @@ impl WasmSdkError {
             message: message.into(),
             code: code.unwrap_or(-1),
             is_retriable,
+            batch_error: None,
         }
     }
 
@@ -188,14 +226,14 @@ impl From<SdkError> for WasmSdkError {
                 retriable,
             ),
             Protocol(e) => Self::new(
-                WasmSdkErrorKind::Protocol,
+                protocol_error_kind(&e),
                 e.to_string(),
                 consensus_error_code(&e),
                 retriable,
             ),
             Proof(e) => Self::new(WasmSdkErrorKind::Proof, e.to_string(), None, retriable),
-            // Deterministic for a given transition family: retrying another
-            // node cannot upgrade a snapshot into execution evidence.
+            // The transition may have executed. Never retry a combined
+            // broadcast automatically when the wait lacks evidence.
             ExecutionNotProved(msg) => {
                 Self::new(WasmSdkErrorKind::ExecutionNotProved, msg, None, false)
             }
@@ -380,10 +418,19 @@ impl From<IdentityCreateKeysError> for WasmSdkError {
     }
 }
 
+/// The kind of a protocol error, whichever way it reaches JS: on its own, or carried by an
+/// SDK error.
+fn protocol_error_kind(error: &ProtocolError) -> WasmSdkErrorKind {
+    match error {
+        ProtocolError::DataContractNotWholeError(_) => WasmSdkErrorKind::DataContractNotWhole,
+        _ => WasmSdkErrorKind::Protocol,
+    }
+}
+
 impl From<ProtocolError> for WasmSdkError {
     fn from(err: ProtocolError) -> Self {
         let code = consensus_error_code(&err);
-        Self::new(WasmSdkErrorKind::Protocol, err.to_string(), code, false)
+        Self::new(protocol_error_kind(&err), err.to_string(), code, false)
     }
 }
 
@@ -408,18 +455,26 @@ impl From<WasmDppError> for WasmSdkError {
             WasmDppErrorKind::Serialization => WasmSdkErrorKind::SerializationError,
             WasmDppErrorKind::Conversion => WasmSdkErrorKind::SerializationError,
             WasmDppErrorKind::Generic => WasmSdkErrorKind::Generic,
+            WasmDppErrorKind::DataContractNotWhole => WasmSdkErrorKind::DataContractNotWhole,
         };
         Self {
             kind,
             message: err.to_string(),
             code: err.code(),
             is_retriable: false,
+            batch_error: None,
         }
     }
 }
 
 #[wasm_bindgen]
 impl WasmSdkError {
+    /// Details when a generic affected-state wait returned a batch refusal.
+    #[wasm_bindgen(getter = batchError)]
+    pub fn batch_error(&self) -> Option<BatchErrorWasm> {
+        self.batch_error.clone()
+    }
+
     /// Error kind (enum)
     #[wasm_bindgen(getter)]
     pub fn kind(&self) -> WasmSdkErrorKind {
@@ -464,6 +519,7 @@ impl WasmSdkError {
             K::DecryptionFailed => "DecryptionFailed",
             K::EncryptionKeyNotFound => "EncryptionKeyNotFound",
             K::ProtocolVersionNotActive => "ProtocolVersionNotActive",
+            K::DataContractNotWhole => "DataContractNotWhole",
         }
         .to_string()
     }
@@ -833,6 +889,34 @@ mod tests {
         let error = WasmSdkError::from(ProtocolError::Generic("not consensus".to_string()));
 
         assert_eq!(error.code(), -1);
+    }
+
+    /// A contract not whole at a protocol version keeps its own kind through every path it
+    /// reaches JS by (on its own, from the DPP binding, or carried by an SDK error, as a
+    /// publish gives it), so an app tells it from other protocol errors without reading the
+    /// message.
+    #[test]
+    fn should_keep_the_kind_of_a_data_contract_not_whole_error() {
+        use dash_sdk::dpp::data_contract::errors::{
+            DataContractNotWholeError, DataContractPartNotWhole,
+        };
+        let not_whole = || {
+            ProtocolError::from(DataContractNotWholeError::new(
+                8,
+                DataContractPartNotWhole::Tokens,
+            ))
+        };
+
+        for error in [
+            WasmSdkError::from(not_whole()),
+            WasmSdkError::from(WasmDppError::from(not_whole())),
+            WasmSdkError::from(SdkError::Protocol(not_whole())),
+        ] {
+            assert_eq!(error.kind(), WasmSdkErrorKind::DataContractNotWhole);
+            assert_eq!(error.name(), "DataContractNotWhole");
+            assert!(error.message().contains("tokens"));
+            assert_eq!(error.code(), -1);
+        }
     }
 
     /// A query the network cannot serve yet is refused before it is sent: JS can tell it

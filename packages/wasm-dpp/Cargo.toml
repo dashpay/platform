@@ -33,6 +33,8 @@ dpp = { path = "../rs-dpp", default-features = false, features = [
     "factories",
     "client",
     "validation",
+    # `DataContract` checks a contract at the first protocol version
+    "legacy-schema-validation",
     "state-transition-signing",
     "state-transition-validation",
     "extended-document",

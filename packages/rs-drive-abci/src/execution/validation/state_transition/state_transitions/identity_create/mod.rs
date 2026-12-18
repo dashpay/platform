@@ -2,6 +2,7 @@ mod advanced_structure;
 mod basic_structure;
 pub(crate) mod identity_and_signatures;
 mod state;
+mod transform_into_action;
 
 use crate::error::Error;
 use dpp::dashcore::Network;
@@ -12,6 +13,7 @@ use crate::execution::validation::state_transition::identity_create::basic_struc
 use crate::execution::validation::state_transition::identity_create::basic_structure::v1::IdentityCreateStateTransitionBasicStructureValidationV1;
 use crate::execution::validation::state_transition::identity_create::state::v0::IdentityCreateStateTransitionStateValidationV0;
 use crate::execution::validation::state_transition::identity_create::state::v1::IdentityCreateStateTransitionStateValidationV1;
+use crate::execution::validation::state_transition::identity_create::transform_into_action::v1::IdentityCreateStateTransitionTransformIntoActionV1;
 use crate::platform_types::platform::PlatformRef;
 
 use crate::rpc::core::CoreRPCLike;
@@ -23,9 +25,14 @@ use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersion;
 
 use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
+use crate::execution::validation::state_transition::authorization::{
+    AssetLockSignatureAuthorization, AssetLockSigningMessage, ProofOfPossessionMessage,
+    StateTransitionAuthorization,
+};
 use crate::execution::validation::state_transition::identity_create::advanced_structure::v0::IdentityCreateStateTransitionAdvancedStructureValidationV0;
 use crate::execution::validation::state_transition::identity_create::advanced_structure::v1::IdentityCreateStateTransitionAdvancedStructureValidationV1;
 use crate::execution::validation::state_transition::identity_create::advanced_structure::v2::IdentityCreateStateTransitionAdvancedStructureValidationV2;
+use crate::execution::validation::state_transition::identity_create::advanced_structure::v3::IdentityCreateStateTransitionAdvancedStructureValidationV3;
 use crate::execution::validation::state_transition::processor::basic_structure::StateTransitionBasicStructureValidationV0;
 use crate::execution::validation::state_transition::ValidationMode;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
@@ -35,11 +42,13 @@ use drive::state_transition_action::StateTransitionAction;
 
 /// A trait for transforming into an action for the identity create transition
 pub trait StateTransitionActionTransformerForIdentityCreateTransitionV0 {
-    /// Transforming into the action
+    /// Transforming into the action. `authorization` verifies the asset lock signature from
+    /// generation 1; generation 0 verifies the signature the transition carries.
     fn transform_into_action_for_identity_create_transition<C: CoreRPCLike>(
         &self,
         platform: &PlatformRef<C>,
-        signable_bytes: Vec<u8>,
+        signable_bytes: impl Into<AssetLockSigningMessage>,
+        authorization: &dyn AssetLockSignatureAuthorization,
         validation_mode: ValidationMode,
         execution_context: &mut StateTransitionExecutionContext,
         tx: TransactionArg,
@@ -50,7 +59,8 @@ impl StateTransitionActionTransformerForIdentityCreateTransitionV0 for IdentityC
     fn transform_into_action_for_identity_create_transition<C: CoreRPCLike>(
         &self,
         platform: &PlatformRef<C>,
-        signable_bytes: Vec<u8>,
+        signable_bytes: impl Into<AssetLockSigningMessage>,
+        authorization: &dyn AssetLockSignatureAuthorization,
         validation_mode: ValidationMode,
         execution_context: &mut StateTransitionExecutionContext,
         tx: TransactionArg,
@@ -63,9 +73,20 @@ impl StateTransitionActionTransformerForIdentityCreateTransitionV0 for IdentityC
             .identity_create_state_transition
             .transform_into_action
         {
+            // Generation 0 receives only legacy messages. Into wraps the original
+            // Vec and legacy_bytes returns it unchanged, without re-encoding.
             0 => self.transform_into_action_v0(
                 platform,
-                signable_bytes,
+                signable_bytes.into().legacy_bytes()?,
+                validation_mode,
+                execution_context,
+                tx,
+                platform_version,
+            ),
+            1 => self.transform_into_action_v1(
+                platform,
+                signable_bytes.into(),
+                authorization,
                 validation_mode,
                 execution_context,
                 tx,
@@ -73,7 +94,7 @@ impl StateTransitionActionTransformerForIdentityCreateTransitionV0 for IdentityC
             ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "identity create transition: transform_into_action".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }
@@ -113,11 +134,13 @@ impl StateTransitionBasicStructureValidationV0 for IdentityCreateTransition {
 
 /// A trait for advanced structure validation after transforming into an action
 pub trait StateTransitionStructureKnownInStateValidationForIdentityCreateTransitionV0 {
-    /// Validation of the advanced structure
-    fn validate_advanced_structure_from_state_for_identity_create_transition(
+    /// Validation of the advanced structure. From generation 3 `authorization` verifies the
+    /// proofs of possession of the keys; the earlier generations read them from `self`.
+    fn validate_advanced_structure_from_state_for_identity_create_transition<'a>(
         &self,
         action: &IdentityCreateTransitionAction,
-        signable_bytes: Vec<u8>,
+        message: impl Into<ProofOfPossessionMessage<'a>>,
+        authorization: &dyn StateTransitionAuthorization,
         execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
     ) -> Result<ConsensusValidationResult<StateTransitionAction>, Error>;
@@ -126,13 +149,18 @@ pub trait StateTransitionStructureKnownInStateValidationForIdentityCreateTransit
 impl StateTransitionStructureKnownInStateValidationForIdentityCreateTransitionV0
     for IdentityCreateTransition
 {
-    fn validate_advanced_structure_from_state_for_identity_create_transition(
+    fn validate_advanced_structure_from_state_for_identity_create_transition<'a>(
         &self,
         action: &IdentityCreateTransitionAction,
-        signable_bytes: Vec<u8>,
+        message: impl Into<ProofOfPossessionMessage<'a>>,
+        authorization: &dyn StateTransitionAuthorization,
         execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
     ) -> Result<ConsensusValidationResult<StateTransitionAction>, Error> {
+        let ProofOfPossessionMessage {
+            form,
+            bytes: signable_bytes,
+        } = message.into();
         match platform_version
             .drive_abci
             .validation_and_processing
@@ -142,32 +170,40 @@ impl StateTransitionStructureKnownInStateValidationForIdentityCreateTransitionV0
         {
             Some(0) => self.validate_advanced_structure_from_state_v0(
                 action,
-                signable_bytes,
+                signable_bytes.into_owned(),
                 execution_context,
                 platform_version,
             ),
             Some(1) => self.validate_advanced_structure_from_state_v1(
                 action,
-                signable_bytes,
+                signable_bytes.into_owned(),
                 execution_context,
                 platform_version,
             ),
             Some(2) => self.validate_advanced_structure_from_state_v2(
                 action,
-                signable_bytes,
+                signable_bytes.into_owned(),
+                execution_context,
+                platform_version,
+            ),
+            Some(3) => self.validate_advanced_structure_from_state_v3(
+                action,
+                &signable_bytes,
+                form,
+                authorization,
                 execution_context,
                 platform_version,
             ),
             Some(version) => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "identity create transition: validate_advanced_structure_from_state"
                     .to_string(),
-                known_versions: vec![0, 1, 2],
+                known_versions: vec![0, 1, 2, 3],
                 received: version,
             })),
             None => Err(Error::Execution(ExecutionError::VersionNotActive {
                 method: "identity create transition: validate_advanced_structure_from_state"
                     .to_string(),
-                known_versions: vec![0, 1, 2],
+                known_versions: vec![0, 1, 2, 3],
             })),
         }
     }
@@ -226,17 +262,22 @@ mod tests {
     use crate::config::{PlatformConfig, PlatformTestConfig};
     use crate::test::helpers::setup::TestPlatformBuilder;
     use assert_matches::assert_matches;
+    use dpp::balances::credits::CREDITS_PER_DUFF;
     use dpp::block::block_info::BlockInfo;
     use dpp::consensus::basic::BasicError;
     use dpp::consensus::ConsensusError;
     use dpp::dashcore::{Network, PrivateKey};
     use dpp::identity::accessors::{IdentityGettersV0, IdentitySettersV0};
+    use dpp::identity::contract_bounds::ContractBounds;
+    use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
     use dpp::identity::KeyType::ECDSA_SECP256K1;
-    use dpp::identity::{Identity, IdentityPublicKey, IdentityV0};
+    use dpp::identity::{Identity, IdentityPublicKey, IdentityV0, KeyType, Purpose, SecurityLevel};
     use dpp::native_bls::NativeBlsModule;
+    use dpp::prelude::AssetLockProof;
     use dpp::prelude::Identifier;
     use dpp::serialization::PlatformSerializable;
     use dpp::state_transition::identity_create_transition::methods::IdentityCreateTransitionMethodsV0;
+    use dpp::state_transition::identity_create_transition::v0::IdentityCreateTransitionV0;
     use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
     use dpp::state_transition::StateTransition;
     use dpp::tests::fixtures::instant_asset_lock_proof_fixture;
@@ -369,8 +410,9 @@ mod tests {
             PlatformVersion::latest().protocol_version,
             // From protocol version 16 the identity's keys are ML_DSA_65 keys (a new classical key
             // is refused), whose proofs of possession and 1,952 byte data cost more to process.
-            3976780,
-            99807914220,
+            // Each of the two also pays for the hash it is found by, 161,000 credits.
+            4298780,
+            99733274720,
         )
         .await;
     }
@@ -509,6 +551,267 @@ mod tests {
             .expect("expected there to be an identity balance for this identity");
 
         assert_eq!(identity_balance, expected_identity_balance);
+    }
+
+    /// The credits an asset-lock identity create registering `keys`, submitted with
+    /// `user_fee_increase`, takes from its lock at `protocol_version`, on a chain with the system
+    /// contracts: the lock's value less the new identity's balance.
+    async fn credits_an_identity_create_takes(
+        protocol_version: dpp::version::ProtocolVersion,
+        keys: Vec<(IdentityPublicKey, [u8; 32])>,
+        user_fee_increase: dpp::prelude::UserFeeIncrease,
+    ) -> dpp::fee::Credits {
+        let platform_version = PlatformVersion::get(protocol_version)
+            .expect("expected platform version for the requested protocol_version");
+        let platform = TestPlatformBuilder::new()
+            .with_initial_protocol_version(protocol_version)
+            .with_config(PlatformConfig {
+                testing_configs: PlatformTestConfig {
+                    disable_instant_lock_signature_verification: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .build_with_mock_rpc()
+            .set_genesis_state();
+        let platform_state = platform.state.load();
+
+        let mut signer = SimpleSigner::default();
+        let mut public_keys = BTreeMap::new();
+        for (key, private_key) in keys {
+            signer.add_identity_public_key(key.clone(), private_key);
+            public_keys.insert(key.id(), key);
+        }
+
+        let mut rng = StdRng::seed_from_u64(567);
+        let (_, pk) = ECDSA_SECP256K1
+            .random_public_and_private_key_data(&mut rng, platform_version)
+            .unwrap();
+        let asset_lock_proof = instant_asset_lock_proof_fixture(
+            Some(PrivateKey::from_byte_array(&pk, Network::Testnet).unwrap()),
+            None,
+        );
+        let lock_value = match &asset_lock_proof {
+            AssetLockProof::Instant(instant) => instant
+                .output()
+                .expect("expected the credit output")
+                .value
+                .checked_mul(CREDITS_PER_DUFF)
+                .expect("expected the lock's credits"),
+            AssetLockProof::Chain(_) => panic!("expected an instant proof"),
+        };
+        let identity: Identity = IdentityV0 {
+            id: asset_lock_proof
+                .create_identifier()
+                .expect("expected an identifier"),
+            public_keys,
+            balance: 0,
+            revision: 0,
+        }
+        .into();
+
+        let transition: StateTransition =
+            IdentityCreateTransition::try_from_identity_with_signer_and_private_key(
+                &identity,
+                asset_lock_proof,
+                pk.as_slice(),
+                &signer,
+                &NativeBlsModule,
+                user_fee_increase,
+                platform_version,
+            )
+            .await
+            .expect("expected an identity create transition");
+
+        let transaction = platform.drive.grove.start_transaction();
+        let processing_result = platform
+            .platform
+            .process_raw_state_transitions(
+                &[transition.serialize_to_bytes().expect("serializes")],
+                &platform_state,
+                &BlockInfo::default(),
+                &transaction,
+                platform_version,
+                false,
+                None,
+            )
+            .expect("expected to process state transition");
+        assert_eq!(
+            processing_result.valid_count(),
+            1,
+            "{:?}",
+            processing_result.execution_results()
+        );
+        platform
+            .drive
+            .grove
+            .commit_transaction(transaction)
+            .unwrap()
+            .expect("expected to commit");
+
+        let identity_balance = platform
+            .drive
+            .fetch_identity_balance(identity.id().into_buffer(), None, platform_version)
+            .expect("expected to get identity balance")
+            .expect("expected there to be an identity balance for this identity");
+        lock_value - identity_balance
+    }
+
+    /// The keys of `roles` (purpose, security level, key type, contract bounds) at key ids
+    /// `0..`, each with its private key.
+    fn keys_in_roles(
+        roles: &[(Purpose, SecurityLevel, KeyType, Option<ContractBounds>)],
+        platform_version: &PlatformVersion,
+    ) -> Vec<(IdentityPublicKey, [u8; 32])> {
+        let mut rng = StdRng::seed_from_u64(9);
+        (0u32..)
+            .zip(roles)
+            .map(|(id, (purpose, security_level, key_type, bounds))| {
+                IdentityPublicKey::random_key_with_known_attributes(
+                    id,
+                    &mut rng,
+                    *purpose,
+                    *security_level,
+                    *key_type,
+                    bounds.clone(),
+                    platform_version,
+                )
+                .expect("expected a key")
+            })
+            .collect()
+    }
+
+    /// The estimate a wallet sizes an identity's asset lock by
+    /// (`IdentityCreateTransition::estimated_fee_for_keys`) never falls short of what Drive takes
+    /// from the lock, and errs high by at most a quarter, for the key sets a wallet registers:
+    /// two `ML_DSA_65` keys, the four of a new identity, those four with the DashPay pair, and
+    /// before protocol version 16 the four classical keys, with and without the pair; and for
+    /// the four keys submitted with a user fee increase of 100 percent, which Drive applies to
+    /// the processing component only, before it checks that the lock can pay (an estimate that
+    /// raised the storage too would be twice the fee). Every case checks both bounds, so a
+    /// change to Drive's storage layout that moves the fee past the estimate, or more than a
+    /// quarter below it, fails here. The funding estimate (`estimated_funding_for_keys`) is the
+    /// larger of that and the version's processing floor, which a classical set's fee is below
+    /// and which no fee increase raises.
+    #[tokio::test]
+    async fn should_estimate_at_least_the_fee_an_identity_create_takes_and_at_most_a_quarter_more()
+    {
+        use dpp::data_contracts::SystemDataContract;
+        use dpp::identity::KeyType::{ECDSA_SECP256K1 as SECP256K1, ML_DSA_65};
+        use dpp::identity::Purpose::{AUTHENTICATION, DECRYPTION, ENCRYPTION, TRANSFER};
+        use dpp::identity::SecurityLevel::{CRITICAL, HIGH, MASTER, MEDIUM};
+        use dpp::state_transition::StateTransitionEstimatedFeeValidation;
+
+        let latest = PlatformVersion::latest().protocol_version;
+        let dashpay_pair = [
+            (
+                ENCRYPTION,
+                MEDIUM,
+                SECP256K1,
+                Some(ContractBounds::SingleContractDocumentType {
+                    id: SystemDataContract::Dashpay.id(),
+                    document_type_name: "contactRequest".to_string(),
+                }),
+            ),
+            (
+                DECRYPTION,
+                MEDIUM,
+                SECP256K1,
+                Some(ContractBounds::SingleContractDocumentType {
+                    id: SystemDataContract::Dashpay.id(),
+                    document_type_name: "contactRequest".to_string(),
+                }),
+            ),
+        ];
+        let post_quantum = [
+            (AUTHENTICATION, MASTER, ML_DSA_65, None),
+            (AUTHENTICATION, HIGH, ML_DSA_65, None),
+            (AUTHENTICATION, CRITICAL, ML_DSA_65, None),
+            (TRANSFER, CRITICAL, ML_DSA_65, None),
+        ];
+        let classical = [
+            (AUTHENTICATION, MASTER, SECP256K1, None),
+            (AUTHENTICATION, CRITICAL, SECP256K1, None),
+            (AUTHENTICATION, HIGH, SECP256K1, None),
+            (TRANSFER, CRITICAL, SECP256K1, None),
+        ];
+        let with_pair = |keys: &[_]| -> Vec<_> {
+            keys.iter()
+                .cloned()
+                .chain(dashpay_pair.iter().cloned())
+                .collect()
+        };
+        for (label, protocol_version, roles, user_fee_increase) in [
+            (
+                "two ML_DSA_65 keys",
+                latest,
+                vec![post_quantum[0].clone(), post_quantum[2].clone()],
+                0,
+            ),
+            (
+                "the new identity's four keys",
+                latest,
+                post_quantum.to_vec(),
+                0,
+            ),
+            (
+                "the four keys and the DashPay pair",
+                latest,
+                with_pair(&post_quantum),
+                0,
+            ),
+            (
+                "the four keys with a fee increase of 100 percent",
+                latest,
+                post_quantum.to_vec(),
+                100,
+            ),
+            ("the classical four keys", 15, classical.to_vec(), 0),
+            (
+                "the classical four keys and the DashPay pair",
+                15,
+                with_pair(&classical),
+                0,
+            ),
+        ] {
+            let platform_version = PlatformVersion::get(protocol_version).expect("a version");
+            let keys = keys_in_roles(&roles, platform_version);
+            let public_keys: Vec<IdentityPublicKey> =
+                keys.iter().map(|(key, _)| key.clone()).collect();
+            let taken =
+                credits_an_identity_create_takes(protocol_version, keys, user_fee_increase).await;
+            let estimate = IdentityCreateTransition::estimated_fee_for_keys(
+                &public_keys,
+                user_fee_increase,
+                platform_version,
+            )
+            .expect("an estimate");
+            assert!(
+                estimate >= taken,
+                "{label}: the estimate {estimate} is below the {taken} credits taken"
+            );
+            assert!(
+                estimate <= taken + taken / 4,
+                "{label}: the estimate {estimate} is more than a quarter above the {taken} \
+                 credits taken"
+            );
+            let floor = IdentityCreateTransition::from(IdentityCreateTransitionV0 {
+                public_keys: public_keys.iter().map(Into::into).collect(),
+                ..Default::default()
+            })
+            .calculate_min_required_fee(platform_version)
+            .expect("a floor");
+            assert_eq!(
+                IdentityCreateTransition::estimated_funding_for_keys(
+                    &public_keys,
+                    user_fee_increase,
+                    platform_version
+                )
+                .expect("an estimate"),
+                floor.max(estimate),
+                "{label}"
+            );
+        }
     }
 
     /// The asset lock's one-time key is checked by recovering the public key, which takes any S
@@ -658,7 +961,7 @@ mod tests {
     /// asset-lock payload length prefix, and every node has always read the payload whatever
     /// length the prefix announces. Anyone relaying a pending IdentityCreate can change the
     /// prefix, so the changed transition must execute on every node exactly as the original:
-    /// the same identity, at the same fee, with the same balance.
+    /// the same identity and processing fee. Archive storage bills the actual prefix width.
     #[tokio::test]
     async fn should_create_the_same_identity_from_a_proof_with_another_payload_length_prefix() {
         let original =
@@ -672,7 +975,10 @@ mod tests {
         for (case, prefix) in prefixes {
             assert_eq!(
                 create_identity_with_proof_payload_length_prefix(prefix).await,
-                original,
+                (
+                    original.0,
+                    original.1 - (prefix(1).len() as u64 - 1) * 6_750
+                ),
                 "prefix {case}"
             );
         }
@@ -1443,8 +1749,9 @@ mod tests {
             10555700,
             // From protocol version 16 the identity's keys are ML_DSA_65 keys (a new classical key
             // is refused), whose proofs of possession and 1,952 byte data cost more to process.
-            4182800,
-            99802903500,
+            // Each of the two also pays for the hash it is found by, 161,000 credits.
+            4504800,
+            99653946500,
         )
         .await;
     }
@@ -2024,7 +2331,7 @@ mod tests {
 
         let asset_lock_proof = instant_asset_lock_proof_fixture(
             Some(PrivateKey::from_byte_array(&pk, Network::Testnet).unwrap()),
-            Some(220000 + keys_extra_cost),
+            Some(220000 + keys_extra_cost + 74_318),
         );
 
         let identifier = asset_lock_proof
@@ -2429,8 +2736,9 @@ mod tests {
             10555700,
             // From protocol version 16 the identity's keys are ML_DSA_65 keys (a new classical key
             // is refused), whose proofs of possession and 1,952 byte data cost more to process.
-            4182800,
-            99802903500,
+            // Each of the two also pays for the hash it is found by, 161,000 credits.
+            4504800,
+            99653946500,
         )
         .await;
     }
@@ -2887,7 +3195,7 @@ mod tests {
             /// keys
             MlDsa65,
             /// The valid keys, and an ENCRYPTION key (id 3) and a DECRYPTION key (id 4) of this
-            /// ML-KEM key type
+            /// key type to encrypt to: an ML-KEM key type, or ML_KEM_768_ECDH_P384
             MlKem(KeyType),
             /// The valid keys, except that the master key and the critical key are
             /// SLH_DSA_SHA2_128S keys
@@ -3721,7 +4029,7 @@ mod tests {
             else {
                 panic!("expected a charged key structure failure: {charged:?}");
             };
-            let charged_credits = actual_fees.processing_fee;
+            let charged_credits = actual_fees.total_base_fee();
             assert!(
                 charged_credits
                     > platform_version
@@ -3778,7 +4086,7 @@ mod tests {
                 else {
                     panic!("{size} bytes: expected a charged key structure failure: {charged:?}");
                 };
-                let charged_credits = actual_fees.processing_fee;
+                let charged_credits = actual_fees.total_base_fee();
                 assert!(
                     charged_credits
                         > platform_version
@@ -3807,13 +4115,18 @@ mod tests {
         }
 
         /// An identity is created with ML-KEM keys to encrypt to beside the keys it signs with:
-        /// an ENCRYPTION and a DECRYPTION key of 1,184 bytes (ML_KEM_768) or 1,568 bytes
-        /// (ML_KEM_1024), neither with a proof of possession. check_tx admits it, and a block
+        /// an ENCRYPTION and a DECRYPTION key of 1,184 bytes (ML_KEM_768), 1,568 bytes
+        /// (ML_KEM_1024) or 1,233 bytes (ML_KEM_768_ECDH_P384, the composite with a P-384 key
+        /// exchange), neither with a proof of possession. check_tx admits it, and a block
         /// creates the identity with both keys.
         #[tokio::test]
         async fn should_create_an_identity_with_ml_kem_keys() {
             let platform_version = PlatformVersion::latest();
-            for key_type in [KeyType::ML_KEM_768, KeyType::ML_KEM_1024] {
+            for key_type in [
+                KeyType::ML_KEM_768,
+                KeyType::ML_KEM_1024,
+                KeyType::ML_KEM_768_ECDH_P384,
+            ] {
                 let platform = new_platform(platform_version.protocol_version);
                 let registration = registration(Keys::MlKem(key_type), platform_version).await;
 
@@ -3861,7 +4174,11 @@ mod tests {
         async fn should_refuse_unpaid_an_identity_create_with_ml_kem_keys_before_protocol_version_16(
         ) {
             let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
-            for key_type in [KeyType::ML_KEM_768, KeyType::ML_KEM_1024] {
+            for key_type in [
+                KeyType::ML_KEM_768,
+                KeyType::ML_KEM_1024,
+                KeyType::ML_KEM_768_ECDH_P384,
+            ] {
                 let platform = new_platform(platform_version.protocol_version);
                 let registration = registration(Keys::MlKem(key_type), platform_version).await;
 
@@ -4580,7 +4897,7 @@ mod tests {
                         fault.is_reported_by(error),
                         "{fault:?} at protocol version {protocol_version}: {error:?}"
                     );
-                    let charged_credits = actual_fees.processing_fee;
+                    let charged_credits = actual_fees.total_base_fee();
                     assert!(
                         charged_credits > fault.penalty(platform_version),
                         "{fault:?} at protocol version {protocol_version}: charged {charged_credits}"
@@ -4623,7 +4940,7 @@ mod tests {
             else {
                 panic!("expected a charged failure: {charged:?}");
             };
-            let charged_credits = actual_fees.processing_fee;
+            let charged_credits = actual_fees.total_base_fee();
 
             platform
                 .drive

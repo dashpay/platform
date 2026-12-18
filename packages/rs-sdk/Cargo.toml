@@ -11,6 +11,7 @@ arc-swap = { version = "1.7.1" }
 chrono = { version = "0.4.38" }
 dpp = { path = "../rs-dpp", default-features = false, features = [
   "dash-sdk-features",
+  "fee-distribution",
   # DashPay private contact requests are checked against their type's schema as a document's
   # properties are (`DataContract::validate_document_properties`).
   "validation",
@@ -79,6 +80,10 @@ tracing-subscriber = { version = "0.3.22", features = ["env-filter", "registry"]
 dpp = { path = "../rs-dpp", default-features = false, features = [
   "client",
   "validation",
+  # The tests build contracts under full validation at protocol versions 13 and 14, which
+  # only a build with the schema checks of those versions makes. The SDK itself is built
+  # without them.
+  "legacy-schema-validation",
   "random-documents",
   "dashpay-contract",
 ] }
@@ -150,7 +155,9 @@ generate-test-vectors = ["network-testing"]
 # Have the system data contracts inside the dpp crate
 
 # All system contracts (default behavior)
-all-system-contracts = ["dpp/all-system_contracts"]
+# The SDK's own key exchange code is gated on its feature, which `dpp/all-system_contracts`
+# does not turn on here: without it, a version with the key exchange contract is refused.
+all-system-contracts = ["dpp/all-system_contracts", "key-exchange-contract"]
 
 # Individual contract features - these enable specific contracts in DPP
 withdrawals-contract = ["dpp/withdrawals-contract"]
@@ -164,6 +171,7 @@ app-connect-contract = ["dpp/app-connect-contract"]
 moderation-charters-contract = ["dpp/moderation-charters-contract"]
 decision-proposals-contract = ["dpp/decision-proposals-contract"]
 token-market-contract = ["dpp/token-market-contract"]
+key-exchange-contract = ["dpp/key-exchange-contract"]
 
 token_reward_explanations = ["dpp/token-reward-explanations"]
 

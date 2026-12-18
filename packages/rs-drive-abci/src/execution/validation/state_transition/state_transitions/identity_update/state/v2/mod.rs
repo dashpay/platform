@@ -34,7 +34,7 @@ impl IdentityUpdateStateTransitionStateValidationV2 for IdentityUpdateTransition
     /// v2 refuses an added key that the identity already holds, then runs the v1 checks.
     ///
     /// A key of a type that is not unique (a hash key, and from protocol version 16 an
-    /// ML_KEM_768 or ML_KEM_1024 key) may be registered by any number of identities, and each
+    /// ML_KEM_768, ML_KEM_1024 or ML_KEM_768_ECDH_P384 key) may be registered by any number of identities, and each
     /// identity is listed once under the key's hash. An identity that adds key data it already
     /// holds, under another key id, would be listed twice: Drive cannot write that, so before
     /// this generation the update failed when its keys were written, as an internal error that

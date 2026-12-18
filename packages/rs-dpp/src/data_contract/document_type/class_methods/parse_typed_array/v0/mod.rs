@@ -106,7 +106,6 @@ pub(super) fn parse_typed_array_v0(
 /// elements refer to among them.
 pub(super) fn parse_typed_array_from_definition_v0(
     property: &DefinedProperty,
-    options: &DocumentPropertyTypeParsingOptions,
     platform_version: &PlatformVersion,
 ) -> Result<Option<DocumentPropertyType>, DataContractError> {
     let is_array = matches!(
@@ -130,7 +129,7 @@ pub(super) fn parse_typed_array_from_definition_v0(
         ));
     }
 
-    let item_type = element_type_from_definition(items, options, platform_version)?;
+    let item_type = element_type_from_definition(items, platform_version)?;
     let declared_enum = items
         .allowed_values
         .as_ref()
@@ -169,7 +168,6 @@ pub(super) fn parse_typed_array_from_definition_v0(
 /// [`parse_element_type`] for the `items` of a typed definition.
 fn element_type_from_definition(
     items: &DefinedProperty,
-    options: &DocumentPropertyTypeParsingOptions,
     platform_version: &PlatformVersion,
 ) -> Result<DocumentPropertyType, DataContractError> {
     if items.reference.is_some() {
@@ -195,7 +193,7 @@ fn element_type_from_definition(
         _ => {}
     }
 
-    let element_type = DocumentPropertyType::try_from_definition(items, options)?;
+    let element_type = DocumentPropertyType::try_from_definition(items)?;
     let element_type = apply_defined_element_reference(items, element_type, platform_version)?;
     scalar_element_type(element_type)
 }
@@ -561,6 +559,7 @@ mod tests {
                 &map,
                 &DocumentPropertyTypeParsingOptions {
                     sized_integer_types,
+                    integer_type_names: false,
                 },
                 PlatformVersion::latest(),
             )

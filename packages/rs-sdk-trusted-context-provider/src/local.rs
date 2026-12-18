@@ -193,9 +193,10 @@ impl ContractSource for LocalContextResolver {
 
 #[cfg(all(test, any(feature = "dpns-contract", feature = "all-system-contracts")))]
 mod tests {
-    /// The token marketplace starts with protocol version 16.
+    /// The token marketplace starts with `TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION`, which no
+    /// protocol version of this release reaches: the mock version with the marketplace.
     fn token_marketplace_version() -> &'static dpp::version::PlatformVersion {
-        &dpp::version::v16::PLATFORM_V16
+        &platform_version::version::mocks::v6_test::TEST_PLATFORM_V6
     }
 
     use std::sync::Arc;
@@ -260,11 +261,11 @@ mod tests {
         assert_eq!(resolver.token_configuration(&token_id), Some(config));
     }
 
-    /// The token market contract does not exist before protocol version 16.
+    /// The token market contract does not exist before protocol version 17.
     /// The SPV and adaptive providers read contracts only from the resolver,
     /// so it must refuse a contract preloaded under that id there itself.
     #[test]
-    fn should_refuse_a_preloaded_token_market_contract_before_protocol_16() {
+    fn should_refuse_a_preloaded_token_market_contract_before_protocol_17() {
         let resolver = LocalContextResolver::new();
         let mut contract = app_contract();
         let id = SystemDataContract::TokenMarket.id();
@@ -280,6 +281,31 @@ mod tests {
         assert_eq!(
             resolver
                 .data_contract(&id, marketplace_version)
+                .unwrap()
+                .map(|contract| contract.id()),
+            Some(id)
+        );
+    }
+
+    /// The key exchange contract does not exist before protocol version 16. A contract
+    /// already held under that id, as a client built for 16 preloads it, is not served to a
+    /// lookup at protocol version 15, and is served from 16.
+    #[test]
+    fn should_refuse_a_preloaded_key_exchange_contract_before_protocol_16() {
+        let resolver = LocalContextResolver::new();
+        let mut contract = app_contract();
+        let id = SystemDataContract::KeyExchange.id();
+        contract.set_id(id);
+        resolver.add_known_data_contract(Arc::new(contract));
+        let pv15 = PlatformVersion::get(15).expect("protocol version 15");
+
+        assert!(resolver.data_contract(&id, pv15).unwrap().is_none());
+        assert!(ContractSource::get_data_contract(&resolver, &id, pv15)
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            resolver
+                .data_contract(&id, &dpp::version::v16::PLATFORM_V16)
                 .unwrap()
                 .map(|contract| contract.id()),
             Some(id)

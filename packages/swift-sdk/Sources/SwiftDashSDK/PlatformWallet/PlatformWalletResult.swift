@@ -337,7 +337,10 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     case errorPrivateContactStoreNotRead = 74
     /// The SDK is pinned below the protocol version the request needs, so it
     /// did not send it, whatever the network runs. A network upgrade does not
-    /// lift it; only raising or removing the pin does.
+    /// lift it; only raising or removing the pin does. Also the keys a new
+    /// identity would register at the network's protocol version when the
+    /// SDK's pinned version cannot build them, refused before any key is
+    /// stored or anything is sent.
     case errorSdkPinnedBelowProtocolVersion = 75
     /// A public contact request to that identity was broadcast and may have
     /// been delivered (its own send or accept reported
@@ -449,8 +452,40 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// returning. Distinct from `errorReservationWalletMismatch` (36), where a
     /// *different* live generation answers to the same id. The call did NOT touch
     /// the network and is NOT retryable — the wallet is gone.
+    ///
+    /// New identity keys: the wallet was removed, or re-created under its id,
+    /// while its keys were being stored. No key reached the Keychain after
+    /// that; keys stored before it stay there, and nothing was sent.
     case notFound = 98
+    /// The catch-all. Among the failures it carries: the mnemonic resolver
+    /// gave the seed of another wallet than the one whose new identity keys
+    /// were asked for, refused before any key was derived or sent.
     case errorUnknown = 99
+    /// An asset-lock identity registration was asked to lock fewer duffs than
+    /// the keys it registers need at the network's protocol version, by the
+    /// wallet's estimate. Refused before a lock was built or funded: nothing
+    /// was sent, and it is not retryable as it is. The message is JSON
+    /// (`fundingDuffs`, `minimumDuffs`); the typed case decodes it.
+    case errorIdentityFundingBelowMinimum = 100
+    /// A new identity's keys carry the classical DashPay pair on a network
+    /// with the key exchange contract (protocol version 16 on), where a new
+    /// identity no longer registers it. Refused on every way the wallet
+    /// creates an identity, and not retryable as it is. On a fresh create it
+    /// is refused before anything is funded, as not sent; a resumed or
+    /// already funded lock is reported held, with that lock's class. The
+    /// message is JSON (`keyIds`, `networkVersion`); the typed case decodes
+    /// it.
+    case errorNewIdentityClassicalDashPayKeys = 105
+    /// An identity update would add a key the identity already holds, by its
+    /// key id or as the same key. Refused before anything was signed: nothing
+    /// was sent, and it is not retryable as it is. The message is JSON
+    /// (`identityId`, `keyIds`); the typed case decodes it.
+    case errorIdentityUpdateKeysAlreadyHeld = 106
+    /// The wallet's own post-quantum (P2PQKH) Platform addresses were asked
+    /// for on a manager that does not store them. Refused before the mnemonic
+    /// was read: nothing was derived or sent. Not retryable: only a manager
+    /// configured to store them lifts it.
+    case errorP2pqkhAddressStorageUnsupported = 107
 
     init(ffi: PlatformWalletFFIResultCode) {
         switch ffi {
@@ -622,6 +657,14 @@ public enum PlatformWalletResultCode: Int32, Sendable {
             self = .notFound
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_UNKNOWN:
             self = .errorUnknown
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_IDENTITY_FUNDING_BELOW_MINIMUM:
+            self = .errorIdentityFundingBelowMinimum
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_NEW_IDENTITY_CLASSICAL_DASH_PAY_KEYS:
+            self = .errorNewIdentityClassicalDashPayKeys
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_IDENTITY_UPDATE_KEYS_ALREADY_HELD:
+            self = .errorIdentityUpdateKeysAlreadyHeld
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_P2PQKH_ADDRESS_STORAGE_UNSUPPORTED:
+            self = .errorP2pqkhAddressStorageUnsupported
         default:
             self = .errorUnknown
         }
@@ -900,6 +943,11 @@ public enum PlatformWalletError: LocalizedError {
     case memoryAllocation(String, payment: PlatformPaymentClass? = nil)
     case arithmeticOverflow(String, payment: PlatformPaymentClass? = nil)
     case noSelectableInputs(String, payment: PlatformPaymentClass? = nil)
+    /// A Core build the wallet's coins cannot fund. Two outcomes share this
+    /// case: a real shortfall, and funds that exist and are waiting to be
+    /// confirmed or InstantSend-locked. The message of the second starts with
+    /// "Core funds awaiting finality" and names the waiting duffs; the same
+    /// payment can succeed once those coins are final.
     case coreInsufficientFunds(String, payment: PlatformPaymentClass? = nil)
     case assetLockNotTracked(String, payment: PlatformPaymentClass? = nil)
     /// The one-shot output cannot be reused. This may come from a retained
@@ -929,6 +977,51 @@ public enum PlatformWalletError: LocalizedError {
     /// inputs were released. Show `feeDuffs` and, once the user accepts it,
     /// fund again with it as the ceiling.
     case assetLockFeeAboveCeiling(feeDuffs: UInt64, maxFeeDuffs: UInt64, payment: PlatformPaymentClass? = nil)
+    /// An asset-lock identity registration was asked to lock `fundingDuffs`,
+    /// below `minimumDuffs`, what the keys it registers need at the network's
+    /// protocol version by the wallet's estimate (code 100). For a new lock
+    /// it is refused before a lock was built or funded: nothing was sent, and
+    /// Rust classes it `.notSent`, not retryable as it is. Register again with
+    /// at least `minimumDuffs`;
+    /// `ManagedPlatformWallet.newIdentityFundingMinimumCredits(includeDashPayKeys:)`
+    /// gives the figure ahead of time. When resuming a tracked lock that the
+    /// call would relay with no finality proof (still built, or recorded
+    /// broadcast after an attempt whose outcome was unknown), it means only
+    /// that this call withheld a relay: the outpoint stays tracked, `payment`
+    /// names it as held, and an earlier send of the same lock may still
+    /// confirm. A lock that already has its proof is never refused for its
+    /// amount.
+    case identityFundingBelowMinimum(fundingDuffs: UInt64, minimumDuffs: UInt64, payment: PlatformPaymentClass? = nil)
+    /// A new identity's keys carry the classical DashPay pair (an ENCRYPTION
+    /// or a DECRYPTION secp256k1 key bound to DashPay's `contactRequest`
+    /// documents, at `keyIds`) on a network with the key exchange contract,
+    /// which runs protocol version `networkVersion` (16 on), where a new
+    /// identity no longer registers the pair (code 105). Refused on every way
+    /// the wallet creates an identity (asset lock, Platform addresses,
+    /// shielded pool, invitation claim), not retryable as it is. On a fresh
+    /// create it is refused before anything is funded, and Rust classes it
+    /// `.notSent`: create the identity again without the pair. A resumed or
+    /// already funded lock is reported held, with that lock's class in
+    /// `payment` (`.lockHeld`, or `.maybeSent`): never fund a new one. Read
+    /// `payment`, not this case, for what to offer. A host asks before
+    /// adding the pair
+    /// (`ManagedPlatformWallet.newIdentityTakesClassicalDashPayKeys()`, or
+    /// `NewIdentityKeySet.takesClassicalDashPayKeys`) and never infers it.
+    case newIdentityClassicalDashPayKeys(keyIds: [UInt32], networkVersion: UInt32, payment: PlatformPaymentClass? = nil)
+    /// An identity update would add a key the identity (base58 `identityId`,
+    /// as Rust sends it) already holds, by its key id or as the same key: the
+    /// update's keys at `keyIds` (code 106). Refused before anything was
+    /// signed: Rust classes it `.notSent`, not retryable as it is. Plan the
+    /// keys again from the identity as the network holds it now (for the key
+    /// exchange keys, `ManagedPlatformWallet.prePersistKeyExchangeKeys(identityId:keychain:storage:)`
+    /// again).
+    case identityUpdateKeysAlreadyHeld(identityId: String, keyIds: [UInt32], payment: PlatformPaymentClass? = nil)
+    /// The wallet's own post-quantum (P2PQKH) Platform addresses were asked
+    /// for on a manager that does not store them, so the wallet holds none.
+    /// Refused before the mnemonic was read from the keychain: nothing was
+    /// derived or sent. A manager configured with
+    /// `configure(sdk:modelContainer:storesP2pqkhAddresses:)` stores them.
+    case p2pqkhAddressStorageUnsupported(String, payment: PlatformPaymentClass? = nil)
     /// A shielded fund-from-asset-lock resume (generic outpoint resume or a
     /// repeated-UUID wallet drain) named a different Orchard recipient than
     /// the one the tracked lock recorded when it was built. Nothing was
@@ -1029,7 +1122,12 @@ public enum PlatformWalletError: LocalizedError {
     /// The SDK is pinned below the protocol version the request needs, so it
     /// did not send it, whatever the network runs (code 75). Only raising or
     /// removing the SDK's protocol version pin lifts it: a developer's
-    /// setting, not something the user or a network upgrade changes.
+    /// setting, not something the user or a network upgrade changes. Also
+    /// thrown by `ManagedPlatformWallet.prePersistIdentityKeysForRegistration(identityIndex:)`
+    /// and `newIdentityFundingMinimumCredits(includeDashPayKeys:)` when the
+    /// keys a new identity would register at the network's protocol version
+    /// need a version the pin does not reach: no key was stored and nothing
+    /// was sent.
     case sdkPinnedBelowProtocolVersion(String, payment: PlatformPaymentClass? = nil)
     /// A public contact request to that identity was broadcast and may have
     /// been delivered, and no proof settled its outcome yet (code 76): the
@@ -1062,8 +1160,11 @@ public enum PlatformWalletError: LocalizedError {
     case shieldedWithdrawalAmountOutOfRange(String, payment: PlatformPaymentClass? = nil)
     /// The network runs a protocol version this SDK has no tables for (code
     /// 81), so a shielded transfer, unshield, withdrawal or identity top-up
-    /// from the pool, or its plan, cannot be priced. Nothing is built or
-    /// broadcast and no note stays reserved; only an app update lifts it.
+    /// from the pool, or its plan, cannot be priced, and the keys a new
+    /// identity registers cannot be decided
+    /// (`prePersistIdentityKeysForRegistration(identityIndex:)`). Nothing is
+    /// built or broadcast and no note stays reserved; only an app update
+    /// lifts it.
     case networkProtocolVersionUnsupported(String, payment: PlatformPaymentClass? = nil)
     /// Platform could not be asked for an identity the operation names (code
     /// 80): the lookup itself failed, before anything was signed, reserved or
@@ -1342,6 +1443,11 @@ public enum PlatformWalletError: LocalizedError {
     /// finalize path reconciles the build's reservation before returning. NOT
     /// retryable — unlike `reservationWalletMismatch`, no other generation holds
     /// this payment either.
+    ///
+    /// `ManagedPlatformWallet.prePersistIdentityKeysForRegistration(identityIndex:)`
+    /// throws it, `.notSent`, when the wallet was removed, or re-created under
+    /// its id, while its keys were being stored: no key reached the Keychain
+    /// after that, and keys stored before it stay there.
     case notFound(String, payment: PlatformPaymentClass? = nil)
     /// Platform refused the state transition, and the wallet layer has no
     /// dedicated case for that particular refusal. Carries the rs-dpp
@@ -1358,7 +1464,9 @@ public enum PlatformWalletError: LocalizedError {
     /// The catch-all failure (code 99) with no consensus verdict. Like
     /// `walletOperation`, it carries the payment-delivery class Rust gave
     /// this failure, `nil` when no wallet error classified it or it was
-    /// built from a success result.
+    /// built from a success result. Among its failures: a mnemonic resolver
+    /// that gave another wallet's seed for a new identity's keys, `.notSent`,
+    /// refused before any key was derived or stored.
     case unknown(String, payment: PlatformPaymentClass? = nil)
 
     /// Platform's verdict when this error is a consensus rejection the wallet
@@ -1408,6 +1516,10 @@ public enum PlatformWalletError: LocalizedError {
              .assetLockInsufficientFunds(_, let payment),
              .assetLockTooManyInputs(_, let payment),
              .assetLockFeeAboveCeiling(_, _, let payment),
+             .identityFundingBelowMinimum(_, _, let payment),
+             .newIdentityClassicalDashPayKeys(_, _, let payment),
+             .identityUpdateKeysAlreadyHeld(_, _, let payment),
+             .p2pqkhAddressStorageUnsupported(_, let payment),
              .assetLockRecipientMismatch(_, let payment),
              .assetLockNotChainLocked(_, let payment),
              .invitationKeysAlreadyRegistered(_, _, let payment),
@@ -1504,6 +1616,7 @@ public enum PlatformWalletError: LocalizedError {
              .assetLockNotTracked(let m, _), .assetLockAlreadyConsumed(let m, _),
              .assetLockFundingMismatch(let m, _), .assetLockInsufficientFunds(let m, _),
              .assetLockTooManyInputs(let m, _), .assetLockRecipientMismatch(let m, _),
+             .p2pqkhAddressStorageUnsupported(let m, _),
              .assetLockNotChainLocked(let m, _), .invitationNotReady(let m, _),
              .privateContactRequestNeedsPrivateReply(let m, _),
              .shieldedBuildRequired(let m, _), .protocolVersionNotActive(let m, _),
@@ -1572,6 +1685,24 @@ public enum PlatformWalletError: LocalizedError {
         case .assetLockFeeAboveCeiling(let feeDuffs, let maxFeeDuffs, _):
             return "The asset lock would pay a fee of \(feeDuffs) duffs, above the approved "
                 + "\(maxFeeDuffs) duffs."
+        case .identityFundingBelowMinimum(let fundingDuffs, let minimumDuffs, _):
+            return "The new identity's keys need an asset lock of at least \(minimumDuffs) duffs; "
+                + "\(fundingDuffs) duffs were asked for."
+        // Refused before anything is funded on a fresh create, but reported
+        // under a resumed or already funded lock with that lock's class: say
+        // nothing was sent only when the error's own class says so.
+        case .newIdentityClassicalDashPayKeys(let keyIds, let networkVersion, let payment):
+            let keys = keyIds.map { String($0) }.joined(separator: ", ")
+            let refusal = "A new identity no longer registers the classical DashPay keys \(keys) "
+                + "on a network with key exchanges (protocol version \(networkVersion))."
+            guard case .notSent? = payment?.delivery else {
+                return refusal
+            }
+            return refusal + " Nothing was sent; create the identity again."
+        case .identityUpdateKeysAlreadyHeld(let identityId, let keyIds, _):
+            let keys = keyIds.map { String($0) }.joined(separator: ", ")
+            return "The proposed keys \(keys) conflict with keys identity \(identityId) "
+                + "already holds. Nothing was sent; plan the keys again."
         case .insufficientIdentityCredits(let identityId, let required, let available, _):
             return "Identity \(identityId) has \(available) credits but \(required) are required."
         case .invitationKeysAlreadyRegistered(let identityId, _, _):
@@ -1672,6 +1803,35 @@ public enum PlatformWalletError: LocalizedError {
             } else {
                 self = .unknown(detail, payment: payment)
             }
+        case .errorIdentityFundingBelowMinimum:
+            // JSON detail, decoded like code 94: a malformed payload degrades
+            // to `.unknown(detail)` rather than trapping.
+            if let d = IdentityFundingDetail.decode(detail) {
+                self = .identityFundingBelowMinimum(
+                    fundingDuffs: d.fundingDuffs, minimumDuffs: d.minimumDuffs, payment: payment)
+            } else {
+                self = .unknown(detail, payment: payment)
+            }
+        case .errorNewIdentityClassicalDashPayKeys:
+            // JSON detail, decoded like code 100: a malformed payload
+            // degrades to `.unknown(detail)` rather than trapping.
+            if let d = NewIdentityClassicalDashPayKeysDetail.decode(detail) {
+                self = .newIdentityClassicalDashPayKeys(
+                    keyIds: d.keyIds, networkVersion: d.networkVersion, payment: payment)
+            } else {
+                self = .unknown(detail, payment: payment)
+            }
+        case .errorIdentityUpdateKeysAlreadyHeld:
+            // JSON detail, decoded like code 100: a malformed payload
+            // degrades to `.unknown(detail)` rather than trapping.
+            if let d = IdentityUpdateKeysAlreadyHeldDetail.decode(detail) {
+                self = .identityUpdateKeysAlreadyHeld(
+                    identityId: d.identityId, keyIds: d.keyIds, payment: payment)
+            } else {
+                self = .unknown(detail, payment: payment)
+            }
+        case .errorP2pqkhAddressStorageUnsupported:
+            self = .p2pqkhAddressStorageUnsupported(detail, payment: payment)
         case .errorAssetLockRecipientMismatch:
             self = .assetLockRecipientMismatch(detail, payment: payment)
         case .errorAssetLockNotChainLocked:
@@ -1907,6 +2067,42 @@ private struct AssetLockFeeDetail: Decodable {
     static func decode(_ message: String?) -> AssetLockFeeDetail? {
         guard let data = message?.data(using: .utf8) else { return nil }
         return try? JSONDecoder().decode(AssetLockFeeDetail.self, from: data)
+    }
+}
+
+/// Decoder for the JSON detail FFI result code 100 puts in the result
+/// `message`: `{"fundingDuffs":<u64>,"minimumDuffs":<u64>}`.
+private struct IdentityFundingDetail: Decodable {
+    let fundingDuffs: UInt64
+    let minimumDuffs: UInt64
+
+    static func decode(_ message: String?) -> IdentityFundingDetail? {
+        guard let data = message?.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(IdentityFundingDetail.self, from: data)
+    }
+}
+
+/// Decoder for the JSON detail FFI result code 105 puts in the result
+/// `message`: `{"keyIds":[<u32>,...],"networkVersion":<u32>}`.
+private struct NewIdentityClassicalDashPayKeysDetail: Decodable {
+    let keyIds: [UInt32]
+    let networkVersion: UInt32
+
+    static func decode(_ message: String?) -> NewIdentityClassicalDashPayKeysDetail? {
+        guard let data = message?.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(NewIdentityClassicalDashPayKeysDetail.self, from: data)
+    }
+}
+
+/// Decoder for the JSON detail FFI result code 106 puts in the result
+/// `message`: `{"identityId":"<base58>","keyIds":[<u32>,...]}`.
+private struct IdentityUpdateKeysAlreadyHeldDetail: Decodable {
+    let identityId: String
+    let keyIds: [UInt32]
+
+    static func decode(_ message: String?) -> IdentityUpdateKeysAlreadyHeldDetail? {
+        guard let data = message?.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(IdentityUpdateKeysAlreadyHeldDetail.self, from: data)
     }
 }
 

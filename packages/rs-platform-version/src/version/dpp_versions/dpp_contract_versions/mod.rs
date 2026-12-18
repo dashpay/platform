@@ -116,9 +116,9 @@ pub struct DocumentTypeClassMethodVersions {
     pub create_document_types_from_document_schemas: FeatureVersion,
     /// Builds a document type from its typed definition
     /// (`DocumentType::try_from_definition`). `None` where a document type is registered from
-    /// its schema alone. 0 (protocol version 16) builds through `try_from_schema` 4 and refuses
-    /// a definition declaring `permissions`; 1 builds through `try_from_schema` 5, which reads
-    /// them. A table selecting one selects the schema generation it builds through.
+    /// its schema alone. 0 builds through `try_from_schema` 4 and refuses a definition
+    /// declaring `permissions`; 1 (protocol version 16) builds through `try_from_schema` 5,
+    /// which reads them. A table selecting one selects the schema generation it builds through.
     pub try_from_definition: OptionalFeatureVersion,
     /// Builds the document types of a contract from their typed definitions
     /// (`DocumentType::create_document_types_from_definitions`), as
@@ -202,6 +202,11 @@ pub struct DocumentTypeMethodVersions {
     /// keyword: the method returns an empty result there, so the shipped
     /// `DataContract::validate_document_properties` 0 that calls it is inert.
     pub validate_generated_from: OptionalFeatureVersion,
+    /// `DocumentPermissions::authorize` and `refusal_before_reads`: whether a document type's
+    /// `permissions` permit one document action by one identity. `None` on versions without
+    /// document permissions, where no document type holds any; 0 (protocol version 16) decides
+    /// in the order the method describes.
+    pub authorize_document_action: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -221,10 +226,11 @@ pub struct DocumentTypeSchemaVersions {
     /// that version, an index property name held to 255 bytes, and the type required to have
     /// a typed validation schema, which its documents are checked against
     /// (`validate_document` 2). 3: the rules of 1, with `permissions`
-    /// among the keys of a document schema and `$actorId` naming the writer wherever a
-    /// reference may name `$ownerId`; every other rule keyed on this choice reads 3 as it
-    /// reads 1. No protocol version selects it yet. (2 was a generation no protocol version
-    /// selected; 0 now decides what it decided.)
+    /// among the keys of a document schema, `$actorId` naming the writer wherever a
+    /// reference may name `$ownerId`, and `$actorId` a property a `propertyConstraints` or
+    /// `deleteConstraints` rule reads (never through `$old.`); every other rule keyed on
+    /// this choice reads 3 as it reads 1 (protocol version 16). (2 was a generation no protocol version selected; 0 now
+    /// decides what it decided.)
     pub check_document_type_schema: FeatureVersion,
     pub should_add_creator_id: FeatureVersion,
     pub enrich_with_base_schema: FeatureVersion,
@@ -236,9 +242,9 @@ pub struct DocumentTypeSchemaVersions {
     /// on an identifier property, a permanent or moderated document reference whose target
     /// the referring document names (`contractId` and `documentType` written
     /// `"$self.<property>"`, with `documentTypeRequirements`), and refuses such a
-    /// declaration wherever else a reference sits. 2 (no protocol version yet, only the mock
-    /// version exercising document permissions) is 1 plus `"$actorId"`, the identity that
-    /// signs the transition, read wherever 1 reads the writer as `"$ownerId"`.
+    /// declaration wherever else a reference sits. 2 (protocol version 16) is 1 plus
+    /// `"$actorId"`, the identity that signs the transition, read wherever 1 reads the writer
+    /// as `"$ownerId"`.
     pub apply_property_reference: OptionalFeatureVersion,
     /// Parses the `requiredSince` property keyword (the contract version from
     /// which a property is required). `None` on versions that predate the
@@ -274,7 +280,10 @@ pub struct DocumentTypeSchemaVersions {
     /// read. `None` on versions that predate the keyword: they ignore it
     /// entirely, exactly as they parsed before it existed. 0 matches the
     /// documents a `countOf` or `sumOf` totals by integer, string or
-    /// identifier keys; 1 (protocol version 15) by byte array keys too.
+    /// identifier keys; 1 (protocol version 15) by byte array keys too; 2
+    /// (protocol version 16) also reads `$actorId`, the identity signing the
+    /// write, as an identifier operand of `propertyConstraints`,
+    /// `deleteConstraints` and `immutable` conditions.
     pub parse_property_constraints: OptionalFeatureVersion,
     /// Builds a document type's typed validation schema and its native validator
     /// (`document_type::schema::validation_schema`), which `validate_document` 2 checks
@@ -294,7 +303,8 @@ pub struct DocumentTypeSchemaVersions {
     /// (meta-schemas v1 to v3 close the doctype level), and no stored contract carries it: the
     /// protocol version 12 migration stripped the keys meta-schema v1 does not declare from
     /// the contracts admitted under meta-schema v0, which left the doctype level open. 0
-    /// (protocol version 15).
+    /// (protocol version 15) accepts only `entrySize`. 1 also reads the optional `buckets`
+    /// of a typed definition from a schema, bounded by `max_private_document_buckets`.
     pub parse_private_document: OptionalFeatureVersion,
     /// `ContestedIndexResolution::try_from_schema_value`: reads the `resolution` a contested
     /// index declares. Version 0 also reads 2
@@ -320,6 +330,19 @@ pub struct DocumentTypeSchemaVersions {
     /// the shorthands: the schema is returned as sent, and every earlier
     /// meta-schema refuses both.
     pub expand_property_type_shorthands: OptionalFeatureVersion,
+    /// Reads a property whose `type` names the integer it is stored as: `u8`, `u16`, `u32`,
+    /// `u64`, `i8`, `i16`, `i32` or `i64`. The property is stored as the type named, whatever
+    /// the contract's `sizedIntegerTypes` says, its `minimum`, `maximum`, `enum` and `const`
+    /// lie inside that type, and a document's value is held to its range. `None` on versions
+    /// that predate the names: a document schema naming one is refused as naming no type, as
+    /// before, and an integer property is `"type": "integer"`, stored as the type its bounds
+    /// give. 0 (protocol version 16): the schema parser, the schema check of registration and
+    /// the builder of the document validator read the names, and still read `"type":
+    /// "integer"` as before, for the contracts a node keeps as JSON schemas. A typed
+    /// definition, which only this version carries, takes the name and no bare `"integer"`
+    /// outside `contains` (`DocumentTypeDefinition::try_from_schema`,
+    /// `DocumentPropertyType::try_from_definition`).
+    pub integer_type_names: OptionalFeatureVersion,
     /// Parses the `when` of a document type's `permissions` rules
     /// (`DocumentPermissions`): a `propertyConstraints` condition that may also compare
     /// `$actorId`, the identity signing the transition, whose every read of a value the
@@ -357,22 +380,24 @@ pub struct RecursiveSchemaValidatorVersions {
 mod tests {
     use crate::version::protocol_version::PLATFORM_VERSIONS;
 
-    /// The native schema check (`check_document_type_schema` 1) admits `private` as a key of a
-    /// document schema, and only parser generation 3 under `parse_private_document` reads it:
-    /// a table selecting the check without both would register a public type whose schema
-    /// says it is private.
+    /// The native schema checks (`check_document_type_schema` 1, and 3, its rules with
+    /// `permissions`) admit `private` as a key of a document schema, and only parser
+    /// generation 3 or later under `parse_private_document` reads it: a table selecting either
+    /// check without both would register a public type whose schema says it is private.
     #[test]
     fn should_parse_private_wherever_the_native_schema_check_admits_it() {
         let admitting: Vec<_> = PLATFORM_VERSIONS
             .iter()
             .filter(|platform_version| {
-                platform_version
-                    .dpp
-                    .contract_versions
-                    .document_type_versions
-                    .schema
-                    .check_document_type_schema
-                    == 1
+                matches!(
+                    platform_version
+                        .dpp
+                        .contract_versions
+                        .document_type_versions
+                        .schema
+                        .check_document_type_schema,
+                    1 | 3
+                )
             })
             .collect();
         assert!(

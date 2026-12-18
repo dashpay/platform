@@ -6,7 +6,18 @@
 //! The derivation is dpp's (`identity::hardened_derivation`, key-wallet's Dash hardened and
 //! P-384 trees),
 //! which every wallet follows, so one mnemonic gives the same keys in every client. This module
-//! only decides which keys a new identity registers and how its identities are found again.
+//! only decides which keys a new identity registers and how its identities are found again:
+//! which MASTER keys an identity index is looked up by (`master_key_types`,
+//! `master_key_hashes`), and when the index counts as empty
+//! (`look_up_identity_index`). The Rust wallet (`rs-platform-wallet`) and the
+//! JavaScript SDK both find identities through these, so they agree on which identity indices
+//! a seed has used.
+//!
+//! To find an identity a wallet registered before protocol version 16 with the secp256k1
+//! MASTER key of DIP-9's BIP32 path, `master_key_hash_of_type` derives that key's private key
+//! for the length of the call and hashes its public key. It does not return the private key
+//! or give it to a signer: the keys this module signs with are those of the seed's hardened
+//! and P-384 trees.
 
 use dpp::consensus::ConsensusError;
 use dpp::identity::{IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
@@ -22,26 +33,73 @@ pub use derivation::*;
 /// seed registered (`find_identities_from_seed`) stops.
 pub const IDENTITY_GAP_LIMIT: u32 = 5;
 
-/// The type of every key a new identity registers (`derive_new_identity_keys`). A
-/// post-quantum signing key: from protocol version 16 Platform refuses new classical master
-/// and transfer keys, and `ML_DSA_65` keys are unique, so an identity is found again by its
-/// master key's hash (`find_identities_from_seed`).
-pub const NEW_IDENTITY_KEY_TYPE: KeyType = KeyType::ML_DSA_65;
-
 /// The keys a new identity registers, by key id (which is also the key's index in the
-/// wallet): an AUTHENTICATION MASTER key, which changes the identity's keys and which an
-/// identity is found by, AUTHENTICATION HIGH and CRITICAL keys for documents and contracts,
-/// and a TRANSFER key for credit transfers and withdrawals.
-pub const NEW_IDENTITY_KEYS: [(Purpose, SecurityLevel); 4] = [
-    (Purpose::AUTHENTICATION, SecurityLevel::MASTER),
-    (Purpose::AUTHENTICATION, SecurityLevel::HIGH),
-    (Purpose::AUTHENTICATION, SecurityLevel::CRITICAL),
-    (Purpose::TRANSFER, SecurityLevel::CRITICAL),
+/// wallet), each with its purpose, security level and type. All are post-quantum signing keys:
+/// from protocol version 16 Platform refuses new classical master and transfer keys.
+///
+/// | key id | purpose        | level    | type                   | signs                          |
+/// |--------|----------------|----------|------------------------|--------------------------------|
+/// | 0      | AUTHENTICATION | MASTER   | `ML_DSA_65_ECDSA_P384` | identity updates; finds it     |
+/// | 1      | AUTHENTICATION | HIGH     | `ML_DSA_44`            | documents                      |
+/// | 2      | AUTHENTICATION | CRITICAL | `ML_DSA_65`            | contracts, tokens              |
+/// | 3      | TRANSFER       | CRITICAL | `ML_DSA_65`            | credit transfers, withdrawals  |
+///
+/// The MASTER key is a composite of ML-DSA-65 and ECDSA P-384, both halves verified, and
+/// unique, so an identity is found again by its hash (`find_identities_from_seed`). The HIGH
+/// key signs most often, so it takes the smallest post-quantum signature, ML-DSA-44's 2,420
+/// bytes.
+///
+/// Where the network has the key exchange contract ([`has_key_exchange_contract`]), a new
+/// identity registers after these the two keys it holds for key exchanges, at
+/// [`NEW_IDENTITY_KEY_EXCHANGE_RECIPIENT_KEY_ID`] and [`NEW_IDENTITY_KEY_EXCHANGE_SIGNING_KEY_ID`]
+/// (`derive_new_identity_keys`): six keys, which fill an identity create.
+pub const NEW_IDENTITY_KEYS: [(Purpose, SecurityLevel, KeyType); 4] = [
+    (
+        Purpose::AUTHENTICATION,
+        SecurityLevel::MASTER,
+        KeyType::ML_DSA_65_ECDSA_P384,
+    ),
+    (
+        Purpose::AUTHENTICATION,
+        SecurityLevel::HIGH,
+        KeyType::ML_DSA_44,
+    ),
+    (
+        Purpose::AUTHENTICATION,
+        SecurityLevel::CRITICAL,
+        KeyType::ML_DSA_65,
+    ),
+    (
+        Purpose::TRANSFER,
+        SecurityLevel::CRITICAL,
+        KeyType::ML_DSA_65,
+    ),
 ];
+
+/// The type of the MASTER key a new identity registers ([`NEW_IDENTITY_KEYS`] at
+/// [`MASTER_KEY_ID`]): the type an identity index is looked up by first
+/// (`master_key_types`).
+pub const NEW_IDENTITY_MASTER_KEY_TYPE: KeyType = NEW_IDENTITY_KEYS[MASTER_KEY_ID as usize].2;
 
 /// The key id of the key an identity is found by: the MASTER key of
 /// [`NEW_IDENTITY_KEYS`].
 pub const MASTER_KEY_ID: KeyID = 0;
+
+/// The key id of the key key exchanges are written to, in a new identity that registers its
+/// key exchange keys: the one after [`NEW_IDENTITY_KEYS`].
+pub const NEW_IDENTITY_KEY_EXCHANGE_RECIPIENT_KEY_ID: KeyID = NEW_IDENTITY_KEYS.len() as KeyID;
+
+/// The key id of the key that signs the key exchanges a new identity writes, in a new identity
+/// that registers its key exchange keys: the one after the recipient key.
+pub const NEW_IDENTITY_KEY_EXCHANGE_SIGNING_KEY_ID: KeyID =
+    NEW_IDENTITY_KEY_EXCHANGE_RECIPIENT_KEY_ID + 1;
+
+/// Whether a network at `platform_version` has the key exchange contract, read from that
+/// version's system contracts: where it does, a new identity registers its key exchange keys
+/// (`derive_new_identity_keys`), and an identity created before may add them.
+pub fn has_key_exchange_contract(platform_version: &PlatformVersion) -> bool {
+    platform_version.system_data_contracts.key_exchange != 0
+}
 
 /// Why the keys of an identity create are refused before anything is sent.
 #[derive(Debug, thiserror::Error)]
@@ -157,6 +215,7 @@ pub async fn check_identity_create_keys_now<'a>(
 #[cfg(feature = "core_key_wallet")]
 mod derivation {
     use dpp::dashcore::Network;
+    use dpp::identity::accessors::IdentityGettersV0;
     use dpp::identity::hardened_derivation::{
         derive_seed_tree_identity_private_key, hardened_identity_key_path, p384_identity_key_path,
         SeedDerivationTree,
@@ -165,13 +224,63 @@ mod derivation {
     use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use dpp::identity::{Identity, IdentityPublicKey, KeyType};
+    use dpp::key_wallet::bip32::{
+        ChildIndex, DerivationPath, Error as Bip32Error, ExtendedPrivKey, ExtendedPubKey,
+        KeyDerivationType,
+    };
+    use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
+    use dpp::util::ml_kem_768_ecdh_p384;
+    use dpp::version::PlatformVersion;
     use dpp::ProtocolError;
+    use futures::future::join_all;
     use zeroize::Zeroizing;
 
-    use super::{IDENTITY_GAP_LIMIT, MASTER_KEY_ID, NEW_IDENTITY_KEYS, NEW_IDENTITY_KEY_TYPE};
+    use super::{
+        has_key_exchange_contract, IDENTITY_GAP_LIMIT, MASTER_KEY_ID, NEW_IDENTITY_KEYS,
+        NEW_IDENTITY_MASTER_KEY_TYPE,
+    };
+    #[cfg(feature = "key-exchange-contract")]
+    use super::{
+        NEW_IDENTITY_KEY_EXCHANGE_RECIPIENT_KEY_ID, NEW_IDENTITY_KEY_EXCHANGE_SIGNING_KEY_ID,
+    };
+    #[cfg(feature = "key-exchange-contract")]
+    use crate::platform::key_exchange::{
+        key_exchange_recipient_public_key, key_exchange_signing_public_key,
+    };
+    use crate::platform::proto::ResponseMetadata;
     use crate::platform::types::identity::PublicKeyHash;
     use crate::platform::Fetch;
     use crate::{Error, Sdk};
+    #[cfg(feature = "key-exchange-contract")]
+    use dpp::identity::KeyID;
+
+    /// The path of the sender recovery secret of the identity at `identity_index` on `network`:
+    /// `m/9'/coin_type'/5'/8'/identity_index'`, every level hardened, the coin type 5 on
+    /// mainnet and 1 on every other network, as DIP-9 gives it. The secret is the 32-byte
+    /// private key at that path. It opens every key exchange the identity wrote, so it is as
+    /// sensitive as the seed, and no public key of the path is published.
+    ///
+    /// key-wallet defines the path (`DerivationPath::key_exchange_sender_recovery_path`, under
+    /// the identities feature's sub-feature
+    /// `dip9::FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_KEY_EXCHANGE_SENDER_RECOVERY`, 8): a
+    /// sub-feature of its own, so the secret is no identity key and no child of one, which a
+    /// wallet's export of an identity key slot would hand out. The wallet derives the secret
+    /// here, and a signer that holds the mnemonic answers for this path and no other.
+    /// [`Error::InvalidRequest`] for an identity index a hardened level cannot hold (2^31 or
+    /// more).
+    pub fn sender_recovery_path(
+        network: Network,
+        identity_index: u32,
+    ) -> Result<DerivationPath, Error> {
+        let index = ChildIndex::new(identity_index).map_err(|e| {
+            Error::InvalidRequest(format!(
+                "identity index {identity_index} has no sender recovery path: {e}"
+            ))
+        })?;
+        Ok(DerivationPath::key_exchange_sender_recovery_path(
+            network, index,
+        ))
+    }
 
     /// A private key derived from a wallet's seed and the data an identity holds for its key.
     pub struct DerivedIdentityKey {
@@ -215,6 +324,48 @@ mod derivation {
         pub identity_index: u32,
         /// The identity.
         pub identity: Identity,
+    }
+
+    /// A hash an identity is looked up by: the hash of a MASTER key of `key_type`, a unique
+    /// key, which Platform indexes an identity by.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct MasterKeyHash {
+        /// The type of the MASTER key.
+        pub key_type: KeyType,
+        /// The hash Platform indexes the key by (`IdentityPublicKey::public_key_hash`).
+        pub hash: [u8; 20],
+    }
+
+    /// An identity [`look_up_identity_index`] found at an identity index.
+    #[derive(Debug, Clone)]
+    pub struct IdentityFoundByMasterKey {
+        /// The type of the MASTER key whose hash found the identity (the first one, when
+        /// several of the hashes asked for find it).
+        pub key_type: KeyType,
+        /// The identity.
+        pub identity: Identity,
+        /// The metadata of the answer that carried it.
+        pub metadata: ResponseMetadata,
+    }
+
+    /// What Platform answered when an identity index was looked up by the hashes of the MASTER
+    /// keys an identity registered there may carry ([`look_up_identity_index`]).
+    #[derive(Debug)]
+    pub struct IdentityIndexLookup {
+        /// The identities found, each once, in the order of the hashes that found them. More
+        /// than one when identities were registered at the same index with MASTER keys of
+        /// different types.
+        pub found: Vec<IdentityFoundByMasterKey>,
+        /// The hashes Platform gave no answer for, by key type, each with its error.
+        pub unanswered: Vec<(KeyType, Error)>,
+    }
+
+    impl IdentityIndexLookup {
+        /// Whether the index holds no identity: every hash was answered, and none found one.
+        /// An index with a hash that went unanswered is not known to be empty.
+        pub fn is_empty_index(&self) -> bool {
+            self.found.is_empty() && self.unanswered.is_empty()
+        }
     }
 
     /// The path dpp derives the identity key of `key_type` at `identity_index` and `key_index`
@@ -289,11 +440,112 @@ mod derivation {
         key_type.public_key_data_from_private_key_slice(private_key, network)
     }
 
-    /// The keys the identity at `identity_index` of a wallet registers when it is created, each
-    /// with its private key: the [`NEW_IDENTITY_KEYS`], of [`NEW_IDENTITY_KEY_TYPE`], each
-    /// derived at its key id ([`derive_identity_key`]). Sign the identity create with the
-    /// private keys, which prove possession of each key.
+    /// The keys the identity at `identity_index` of a wallet registers when it is created at
+    /// `platform_version`, each with its private key: the [`NEW_IDENTITY_KEYS`], each of its own
+    /// type and derived at its key id ([`derive_identity_key`]), then, where the version has the
+    /// key exchange contract ([`has_key_exchange_contract`]), the key key exchanges are written
+    /// to ([`derive_key_exchange_recipient_key`]) and the key that signs them
+    /// ([`derive_key_exchange_signing_key`]), at
+    /// [`NEW_IDENTITY_KEY_EXCHANGE_RECIPIENT_KEY_ID`] and
+    /// [`NEW_IDENTITY_KEY_EXCHANGE_SIGNING_KEY_ID`]. Sign the identity create with the private
+    /// keys of the keys that sign, which prove possession of each.
+    ///
+    /// The four keys are the post-quantum set at every version: `platform_version` only decides
+    /// whether the two key exchange keys follow. A network before protocol version 16 refuses
+    /// these keys, and this function has no classical fallback for it; the Rust wallet's
+    /// `new_identity_keys` registers classical keys there instead.
+    ///
+    /// A build without the `key-exchange-contract` feature refuses a version that has the
+    /// contract as [`Error::InvalidRequest`], rather than give a set without the two keys.
     pub fn derive_new_identity_keys(
+        seed: &[u8; 64],
+        network: Network,
+        identity_index: u32,
+        platform_version: &PlatformVersion,
+    ) -> Result<Vec<IdentityKeyWithPrivateKey>, Error> {
+        let keys = derive_base_identity_keys(seed, network, identity_index)?;
+        if !has_key_exchange_contract(platform_version) {
+            return Ok(keys);
+        }
+        #[cfg(feature = "key-exchange-contract")]
+        {
+            let mut keys = keys;
+            keys.push(derive_key_exchange_recipient_key(
+                seed,
+                network,
+                identity_index,
+                NEW_IDENTITY_KEY_EXCHANGE_RECIPIENT_KEY_ID,
+            )?);
+            keys.push(derive_key_exchange_signing_key(
+                seed,
+                network,
+                identity_index,
+                NEW_IDENTITY_KEY_EXCHANGE_SIGNING_KEY_ID,
+            )?);
+            Ok(keys)
+        }
+        #[cfg(not(feature = "key-exchange-contract"))]
+        {
+            drop(keys);
+            Err(Error::InvalidRequest(format!(
+                "a new identity at protocol version {} registers its key exchange keys, which \
+                 this build cannot make: build the SDK with the key-exchange-contract feature",
+                platform_version.protocol_version
+            )))
+        }
+    }
+
+    /// The key `key_id` of the identity at `identity_index` of a wallet that key exchanges are
+    /// written to, with its private key: an `ML_KEM_768_ECDH_P384` key derived at that key id,
+    /// in the role `key_exchange_recipient_public_key` gives it. It signs nothing.
+    #[cfg(feature = "key-exchange-contract")]
+    pub fn derive_key_exchange_recipient_key(
+        seed: &[u8; 64],
+        network: Network,
+        identity_index: u32,
+        key_id: KeyID,
+    ) -> Result<IdentityKeyWithPrivateKey, Error> {
+        let derived = derive_identity_key(
+            seed,
+            network,
+            KeyType::ML_KEM_768_ECDH_P384,
+            identity_index,
+            key_id,
+        )?;
+        Ok(IdentityKeyWithPrivateKey {
+            public_key: key_exchange_recipient_public_key(key_id, derived.public_key_data),
+            private_key: derived.private_key,
+        })
+    }
+
+    /// The key `key_id` of the identity at `identity_index` of a wallet that signs the key
+    /// exchanges it writes, with its private key: an `ML_DSA_65_ECDSA_P384` key derived at
+    /// that key id, in the role `key_exchange_signing_public_key` gives it. Bound to the
+    /// `keyExchange` type, it signs no state transition, only the exchanges, and the identity
+    /// create that registers it.
+    #[cfg(feature = "key-exchange-contract")]
+    pub fn derive_key_exchange_signing_key(
+        seed: &[u8; 64],
+        network: Network,
+        identity_index: u32,
+        key_id: KeyID,
+    ) -> Result<IdentityKeyWithPrivateKey, Error> {
+        let derived = derive_identity_key(
+            seed,
+            network,
+            KeyType::ML_DSA_65_ECDSA_P384,
+            identity_index,
+            key_id,
+        )?;
+        Ok(IdentityKeyWithPrivateKey {
+            public_key: key_exchange_signing_public_key(key_id, derived.public_key_data),
+            private_key: derived.private_key,
+        })
+    }
+
+    /// The [`NEW_IDENTITY_KEYS`] of the identity at `identity_index`, each of its own type and
+    /// derived at its key id.
+    fn derive_base_identity_keys(
         seed: &[u8; 64],
         network: Network,
         identity_index: u32,
@@ -301,21 +553,15 @@ mod derivation {
         NEW_IDENTITY_KEYS
             .iter()
             .zip(0..)
-            .map(|(&(purpose, security_level), key_id)| {
-                let derived = derive_identity_key(
-                    seed,
-                    network,
-                    NEW_IDENTITY_KEY_TYPE,
-                    identity_index,
-                    key_id,
-                )?;
+            .map(|(&(purpose, security_level, key_type), key_id)| {
+                let derived = derive_identity_key(seed, network, key_type, identity_index, key_id)?;
                 Ok(IdentityKeyWithPrivateKey {
                     public_key: IdentityPublicKeyV0 {
                         id: key_id,
                         purpose,
                         security_level,
                         contract_bounds: None,
-                        key_type: NEW_IDENTITY_KEY_TYPE,
+                        key_type,
                         read_only: false,
                         data: derived.public_key_data.into(),
                         disabled_at: None,
@@ -342,7 +588,7 @@ mod derivation {
     ) -> Result<Vec<IdentityKeyWithPrivateKey>, Error> {
         identity_key_path(
             network,
-            NEW_IDENTITY_KEY_TYPE,
+            NEW_IDENTITY_MASTER_KEY_TYPE,
             identity_index,
             MASTER_KEY_ID,
         )?;
@@ -377,51 +623,350 @@ mod derivation {
         Ok(found)
     }
 
-    /// The hash an identity is found by when the seed registered it at `identity_index`: the
-    /// hash of its MASTER key ([`MASTER_KEY_ID`], of [`NEW_IDENTITY_KEY_TYPE`]).
+    /// `data` signed with the private key of `public_key`, a key of the identity at
+    /// `identity_index` of a wallet, when the wallet's seed reproduces that key and a signer
+    /// signs with it: [`derive_identity_signing_keys`]'s rule, for one key. `None` for any
+    /// other key (one added from elsewhere, a key type the seed does not derive or that does
+    /// not sign, a key id of 2^31 or more, a disabled key), so a caller with several
+    /// candidate keys goes on to its next.
+    ///
+    /// The signature is the one Platform checks for a key of the type, made by dpp once the
+    /// derived private key is checked to be the key's
+    /// (`IdentityPublicKey::sign_with_private_key`). The private key is wiped before this
+    /// returns. An identity index of 2^31 or more is refused as [`Error::InvalidRequest`], and a
+    /// signature that fails is the error: neither is "not held".
+    ///
+    /// The one place a seed-holding signer's rule for a single identity key lives: a binding
+    /// resolves the seed, calls this and translates the answer.
+    pub fn sign_with_seed_identity_key(
+        seed: &[u8; 64],
+        network: Network,
+        identity_index: u32,
+        public_key: &IdentityPublicKey,
+        data: &[u8],
+    ) -> Result<Option<Vec<u8>>, Error> {
+        let Some(held) = derive_identity_signing_keys(seed, network, identity_index, [public_key])?
+            .into_iter()
+            .next()
+        else {
+            return Ok(None);
+        };
+        Ok(Some(
+            held.public_key
+                .sign_with_private_key(held.private_key.as_slice(), data, network)?
+                .to_vec(),
+        ))
+    }
+
+    /// What [`decapsulate_with_seed_identity_key`] gives for a ciphertext.
+    pub enum SeedIdentityKeyDecapsulation {
+        /// The secret the ciphertext carries for the key.
+        Secret(Zeroizing<[u8; ml_kem_768_ecdh_p384::SHARED_SECRET_SIZE]>),
+        /// The seed does not derive the key: it is not an `ML_KEM_768_ECDH_P384` key, its key
+        /// id is 2^31 or more, or the identity registered it from another source. Not a fault
+        /// of the ciphertext.
+        NotHeld,
+        /// The ciphertext is not one, which no key changes.
+        InvalidCiphertext,
+    }
+
+    // The secret is not printed
+    impl std::fmt::Debug for SeedIdentityKeyDecapsulation {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(match self {
+                Self::Secret(_) => "Secret(..)",
+                Self::NotHeld => "NotHeld",
+                Self::InvalidCiphertext => "InvalidCiphertext",
+            })
+        }
+    }
+
+    /// `kem_ciphertext` decapsulated with the private key a wallet's seed derives for `key`, an
+    /// `ML_KEM_768_ECDH_P384` key of the identity at `identity_index`: the 112-byte private key
+    /// at the key's id in the hardened tree ([`derive_identity_key`]), checked to be `key`'s
+    /// (its public key data is the registered data, the rule
+    /// [`derive_identity_signing_keys`] holds keys to) before anything is decapsulated, since a
+    /// ciphertext made for another key decapsulates too, to a secret nobody holds.
+    ///
+    /// [`SeedIdentityKeyDecapsulation::NotHeld`] for a key the seed does not derive, and
+    /// [`SeedIdentityKeyDecapsulation::InvalidCiphertext`] for a ciphertext that is not one.
+    /// An identity index of 2^31 or more is refused as [`Error::InvalidRequest`]. The private
+    /// key is wiped before this returns.
+    pub fn decapsulate_with_seed_identity_key(
+        seed: &[u8; 64],
+        network: Network,
+        identity_index: u32,
+        key: &IdentityPublicKey,
+        kem_ciphertext: &[u8; ml_kem_768_ecdh_p384::CIPHERTEXT_SIZE],
+    ) -> Result<SeedIdentityKeyDecapsulation, Error> {
+        identity_key_path(
+            network,
+            KeyType::ML_KEM_768_ECDH_P384,
+            identity_index,
+            MASTER_KEY_ID,
+        )?;
+        if key.key_type() != KeyType::ML_KEM_768_ECDH_P384
+            || identity_key_path(network, key.key_type(), identity_index, key.id()).is_err()
+        {
+            return Ok(SeedIdentityKeyDecapsulation::NotHeld);
+        }
+        let derived = derive_identity_key(seed, network, key.key_type(), identity_index, key.id())?;
+        if derived.public_key_data != key.data().as_slice() {
+            return Ok(SeedIdentityKeyDecapsulation::NotHeld);
+        }
+        let private_key: &[u8; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE] =
+            derived.private_key.as_slice().try_into().map_err(|_| {
+                Error::Protocol(ProtocolError::Generic(format!(
+                    "an ML_KEM_768_ECDH_P384 private key is {} bytes, not {}",
+                    ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE,
+                    derived.private_key.len()
+                )))
+            })?;
+        Ok(
+            match ml_kem_768_ecdh_p384::decapsulate(kem_ciphertext, private_key) {
+                Ok(secret) => SeedIdentityKeyDecapsulation::Secret(secret),
+                Err(_) => SeedIdentityKeyDecapsulation::InvalidCiphertext,
+            },
+        )
+    }
+
+    /// The key types of the MASTER keys an identity a wallet's seed registered is looked up
+    /// by, in the order they are asked for and found in:
+    ///
+    /// 1. [`NEW_IDENTITY_MASTER_KEY_TYPE`], which a new identity registers.
+    /// 2. `ECDSA_SECP256K1`: the key of DIP-9's BIP32 path, which every identity a wallet
+    ///    registered before protocol version 16 carries. Platform takes no new one as a
+    ///    lasting MASTER key from 16, so the rule below does not give it.
+    /// 3. Every other key type the seed alone derives (`KeyType::seed_derivation_tree`), whose
+    ///    keys are unique, so that Platform indexes the identity by the key's hash
+    ///    (`KeyType::is_unique_key_type`), and which Platform at the latest protocol version
+    ///    this build knows takes as a lasting AUTHENTICATION key at MASTER
+    ///    (`IdentityPublicKeyInCreation::key_type_may_be_added`, with no expiry), in dpp's
+    ///    order. The rule is dpp's, so a key type dpp adds is looked up without a change here.
+    ///
+    /// Left out by that rule: `ML_DSA_65_HASH256`, whose keys are not unique (several
+    /// identities may hold the same hash, and the lookup by a unique key's hash does not find
+    /// it), and `ECDSA_P384`, which Platform takes as a MASTER key only with an expiry.
+    pub fn master_key_types() -> Result<Vec<KeyType>, Error> {
+        let platform_version = PlatformVersion::latest();
+        let (purpose, security_level, _) = NEW_IDENTITY_KEYS[MASTER_KEY_ID as usize];
+        let mut key_types = vec![NEW_IDENTITY_MASTER_KEY_TYPE, KeyType::ECDSA_SECP256K1];
+        for key_type in KeyType::all_key_types() {
+            if !key_types.contains(&key_type)
+                && key_type.seed_derivation_tree().is_some()
+                && key_type.is_unique_key_type()
+                && IdentityPublicKeyInCreation::key_type_may_be_added(
+                    key_type,
+                    purpose,
+                    security_level,
+                    false,
+                    platform_version,
+                )?
+            {
+                key_types.push(key_type);
+            }
+        }
+        Ok(key_types)
+    }
+
+    /// The data of the secp256k1 MASTER key of DIP-9's BIP32 path at `identity_index`
+    /// (`m/9'/coin_type'/5'/0'/0'/identity_index'/0'`, key-wallet's
+    /// `DerivationPath::identity_authentication_path`): the compressed public key. An identity
+    /// index of 2^31 or more is refused as [`Error::InvalidRequest`].
+    fn bip32_master_public_key_data(
+        seed: &[u8; 64],
+        network: Network,
+        identity_index: u32,
+    ) -> Result<Vec<u8>, Error> {
+        let invalid = |error: Bip32Error| {
+            Error::InvalidRequest(format!(
+                "the secp256k1 master key at identity index {identity_index} cannot be derived: \
+                 {error}"
+            ))
+        };
+        let path = DerivationPath::identity_authentication_path(
+            network,
+            KeyDerivationType::ECDSA,
+            ChildIndex::new(identity_index).map_err(invalid)?,
+            ChildIndex::new(MASTER_KEY_ID).map_err(invalid)?,
+        );
+        // The master key and the derived private key exist for the length of this call and
+        // wipe their secret when dropped; only the public key leaves it.
+        let derived = ExtendedPrivKey::new_master(network, seed)
+            .and_then(|master| master.derive_priv(&path))
+            .map_err(invalid)?;
+        Ok(ExtendedPubKey::from_priv(&derived)
+            .public_key
+            .to_compressed()
+            .to_vec())
+    }
+
+    /// The MASTER key an identity registered at an identity index carries when its key is of
+    /// `key_type` and has the data `public_key_data`.
+    fn master_key(key_type: KeyType, public_key_data: Vec<u8>) -> IdentityPublicKey {
+        let (purpose, security_level, _) = NEW_IDENTITY_KEYS[MASTER_KEY_ID as usize];
+        IdentityPublicKeyV0 {
+            id: MASTER_KEY_ID,
+            purpose,
+            security_level,
+            contract_bounds: None,
+            key_type,
+            read_only: false,
+            data: public_key_data.into(),
+            disabled_at: None,
+        }
+        .into()
+    }
+
+    /// The hash an identity is found by when the seed registered it at `identity_index` with a
+    /// MASTER key of `key_type`: the hash of the key of that type at [`MASTER_KEY_ID`]. An
+    /// `ECDSA_SECP256K1` key is the one of DIP-9's BIP32 path; a key of another type is the
+    /// one of the seed's trees ([`derive_identity_key`], which refuses a key type the seed
+    /// alone does not derive).
+    pub fn master_key_hash_of_type(
+        seed: &[u8; 64],
+        network: Network,
+        key_type: KeyType,
+        identity_index: u32,
+    ) -> Result<[u8; 20], Error> {
+        let public_key_data = match key_type {
+            KeyType::ECDSA_SECP256K1 => {
+                bip32_master_public_key_data(seed, network, identity_index)?
+            }
+            _ => {
+                derive_identity_key(seed, network, key_type, identity_index, MASTER_KEY_ID)?
+                    .public_key_data
+            }
+        };
+        Ok(master_key(key_type, public_key_data).public_key_hash()?)
+    }
+
+    /// The hash an identity is found by when the seed registered it at `identity_index` the
+    /// way [`derive_new_identity_keys`] does: the hash of its MASTER key ([`MASTER_KEY_ID`],
+    /// of [`NEW_IDENTITY_MASTER_KEY_TYPE`]).
     pub fn master_key_hash(
         seed: &[u8; 64],
         network: Network,
         identity_index: u32,
     ) -> Result<[u8; 20], Error> {
-        let derived = derive_identity_key(
-            seed,
-            network,
-            NEW_IDENTITY_KEY_TYPE,
-            identity_index,
-            MASTER_KEY_ID,
-        )?;
-        let (purpose, security_level) = NEW_IDENTITY_KEYS[MASTER_KEY_ID as usize];
-        let key: IdentityPublicKey = IdentityPublicKeyV0 {
-            id: MASTER_KEY_ID,
-            purpose,
-            security_level,
-            contract_bounds: None,
-            key_type: NEW_IDENTITY_KEY_TYPE,
-            read_only: false,
-            data: derived.public_key_data.into(),
-            disabled_at: None,
-        }
-        .into();
-        Ok(key.public_key_hash()?)
+        master_key_hash_of_type(seed, network, NEW_IDENTITY_MASTER_KEY_TYPE, identity_index)
     }
 
-    /// The identities a wallet's seed registered ([`derive_new_identity_keys`]), found by
-    /// their MASTER key's hash ([`master_key_hash`]), a unique key Platform indexes, from
-    /// identity index `start_index` on, in index order. The search stops after `gap_limit`
-    /// indices in a row hold no identity ([`IDENTITY_GAP_LIMIT`] when `None`); a gap limit of 0
-    /// is refused.
+    /// The hashes an identity the seed registered at `identity_index` is looked up by: one for
+    /// each of the [`master_key_types`], in their order ([`master_key_hash_of_type`]).
     ///
-    /// Each index costs a key derivation and a proved query, one after the other, and an
-    /// identity found starts the count of empty indices again: a search does as many as the
-    /// identities it finds plus `gap_limit`. A caller that wants shorter calls passes a small gap
-    /// limit and goes on from the index after the last identity found.
+    /// Each hash costs a key pair of its type. An `SLH_DSA_SHA2_128S` key pair is by far the
+    /// slowest of them: about ten milliseconds in an optimized build on a desktop, against
+    /// one or two for each of the others, and more on a phone or in a browser.
+    pub fn master_key_hashes(
+        seed: &[u8; 64],
+        network: Network,
+        identity_index: u32,
+    ) -> Result<Vec<MasterKeyHash>, Error> {
+        master_key_types()?
+            .into_iter()
+            .map(|key_type| {
+                master_key_hash_of_type(seed, network, key_type, identity_index)
+                    .map(|hash| MasterKeyHash { key_type, hash })
+            })
+            .collect()
+    }
+
+    /// Whether `identity` carries the MASTER key `asked` is the hash of: an AUTHENTICATION
+    /// key at MASTER, of that type, with that hash. The proof of a lookup by a key's hash
+    /// shows that the identity holds a key with the hash, not what the key is for, and an
+    /// identity that holds the key in another role was not registered with it as its MASTER
+    /// key. A disabled key counts: an identity that replaced its MASTER key was still
+    /// registered at the index.
+    fn carries_master_key(identity: &Identity, asked: &MasterKeyHash) -> bool {
+        let (purpose, security_level, _) = NEW_IDENTITY_KEYS[MASTER_KEY_ID as usize];
+        identity.public_keys().values().any(|key| {
+            key.key_type() == asked.key_type
+                && key.purpose() == purpose
+                && key.security_level() == security_level
+                && key.public_key_hash().ok() == Some(asked.hash)
+        })
+    }
+
+    /// Looks an identity index up by `hashes`, the hashes of the MASTER keys an identity
+    /// registered there may carry ([`master_key_hashes`]): one proved query for each hash, all
+    /// at once.
     ///
-    /// Proofs authenticate the answers, not the questions: the node answering learns the hash
-    /// of each master key asked for, the empty indices at the end included, so it can link the
-    /// identities found in one search, and recognise an identity registered later at an index
-    /// it was asked about. An app that needs its identities kept apart asks a node it trusts
-    /// with that.
+    /// The answer is the rule every client finds identities by. The index holds the identities
+    /// in `found`: those that carry the key asked for as their MASTER key. An identity that
+    /// holds a key with the hash in another role is not one registered at the index, and its
+    /// answer counts as "no identity". The index is empty only when every hash was answered
+    /// and none found an identity ([`IdentityIndexLookup::is_empty_index`]): a hash that went
+    /// unanswered may be the one the identity carries.
+    pub async fn look_up_identity_index(
+        sdk: &Sdk,
+        hashes: &[MasterKeyHash],
+    ) -> IdentityIndexLookup {
+        let answers = join_all(hashes.iter().map(|asked| async move {
+            (
+                asked,
+                Identity::fetch_with_metadata(sdk, PublicKeyHash(asked.hash), None).await,
+            )
+        }))
+        .await;
+        let mut lookup = IdentityIndexLookup {
+            found: Vec::new(),
+            unanswered: Vec::new(),
+        };
+        for (asked, answer) in answers {
+            match answer {
+                Ok((Some(identity), metadata)) => {
+                    if carries_master_key(&identity, asked)
+                        && !lookup
+                            .found
+                            .iter()
+                            .any(|found| found.identity.id() == identity.id())
+                    {
+                        lookup.found.push(IdentityFoundByMasterKey {
+                            key_type: asked.key_type,
+                            identity,
+                            metadata,
+                        });
+                    }
+                }
+                Ok((None, _)) => {}
+                Err(error) => lookup.unanswered.push((asked.key_type, error)),
+            }
+        }
+        lookup
+    }
+
+    /// The identities a wallet's seed registered, found by the hash of their MASTER key, a
+    /// unique key Platform indexes, from identity index `start_index` on, in index order. An
+    /// index is looked up by the MASTER key of each type an identity may carry there
+    /// ([`master_key_types`], [`look_up_identity_index`]), so an identity registered with
+    /// [`derive_new_identity_keys`] is found, and so are one registered with a MASTER key of
+    /// another post-quantum type and one a wallet registered before protocol version 16 with
+    /// the secp256k1 key of DIP-9's BIP32 path. The search stops after `gap_limit` indices in a
+    /// row hold no identity ([`IDENTITY_GAP_LIMIT`] when `None`); a gap limit of 0 is refused.
+    ///
+    /// An index holds one identity when a wallet registered it. Identities registered at the
+    /// same index with MASTER keys of different types are all returned, under that index, in
+    /// the order of [`master_key_types`].
+    ///
+    /// Finding an identity is not having its keys. [`derive_identity_signing_keys`] gives the
+    /// keys of the seed's own trees; for an identity registered with the BIP32 secp256k1 keys
+    /// it gives none, and the wallet that derives those keys signs for it. Such an identity
+    /// is returned so that its index is known to be used: a search that took it for empty
+    /// would stop short of the identities after it, and a registration would reuse it.
+    ///
+    /// Each index costs the key pairs of [`master_key_hashes`] and one proved query for each
+    /// of them, sent together. The search looks up every index from `start_index` to the end
+    /// of the first run of `gap_limit` empty indices, the empty indices between identities
+    /// included. A caller that wants shorter calls passes a small gap limit and goes on from
+    /// the index after the last identity found. A query that fails ends the search with its
+    /// error.
+    ///
+    /// Proofs authenticate the answers, not the questions: the nodes answering learn the
+    /// hashes of the master keys asked for, the empty indices at the end included, so they can
+    /// link the identities found in one search, and recognise an identity registered later at
+    /// an index they were asked about. An app that needs its identities kept apart asks a node
+    /// it trusts with that.
     pub async fn find_identities_from_seed(
         sdk: &Sdk,
         seed: &[u8; 64],
@@ -438,16 +983,19 @@ mod derivation {
         let mut empty_in_a_row = 0;
         let mut identity_index = start_index;
         while empty_in_a_row < gap_limit {
-            let hash = master_key_hash(seed, sdk.network, identity_index)?;
-            match Identity::fetch(sdk, PublicKeyHash(hash)).await? {
-                Some(identity) => {
-                    empty_in_a_row = 0;
-                    found.push(FoundIdentity {
-                        identity_index,
-                        identity,
-                    });
-                }
-                None => empty_in_a_row += 1,
+            let hashes = master_key_hashes(seed, sdk.network, identity_index)?;
+            let lookup = look_up_identity_index(sdk, &hashes).await;
+            if let Some((_, error)) = lookup.unanswered.into_iter().next() {
+                return Err(error);
+            }
+            if lookup.found.is_empty() {
+                empty_in_a_row += 1;
+            } else {
+                empty_in_a_row = 0;
+                found.extend(lookup.found.into_iter().map(|at_index| FoundIdentity {
+                    identity_index,
+                    identity: at_index.identity,
+                }));
             }
             identity_index = identity_index.checked_add(1).ok_or_else(|| {
                 Error::InvalidRequest("the identity search ran out of identity indices".to_string())
@@ -609,9 +1157,14 @@ mod tests {
         ));
     }
 
-    #[cfg(feature = "core_key_wallet")]
+    // A new identity's keys include its key exchange keys at the latest version, which a build
+    // without the key exchange contract refuses to make (`no_key_exchange_contract` below)
+    #[cfg(all(feature = "core_key_wallet", feature = "key-exchange-contract"))]
     mod derivation {
         use super::super::*;
+        use crate::platform::key_exchange::{
+            key_exchange_recipient_public_key, key_exchange_signing_public_key,
+        };
         use dpp::dashcore::Network;
         use dpp::identity::identity_public_key::accessors::v0::{
             IdentityPublicKeyGettersV0, IdentityPublicKeySettersV0,
@@ -628,6 +1181,94 @@ mod tests {
             *Mnemonic::from_phrase(MNEMONIC)
                 .expect("valid mnemonic")
                 .to_seed("")
+        }
+
+        /// The seed's `ML_KEM_768_ECDH_P384` key opens what was encapsulated to it. A key the
+        /// seed does not derive there (registered at another key id, of another type, at a key
+        /// id of 2^31, or of an identity at another index) is not held; a ciphertext that is not
+        /// one is said to be; an identity index of 2^31 is refused.
+        #[test]
+        fn should_decapsulate_only_with_a_key_the_seed_derives() {
+            use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+            use dpp::identity::{IdentityPublicKey, KeyID, Purpose};
+            use dpp::util::ml_kem_768_ecdh_p384;
+
+            use crate::Error as SdkError;
+
+            let network = Network::Testnet;
+            let derived =
+                derive_identity_key(&seed(), network, KeyType::ML_KEM_768_ECDH_P384, 2, 4)
+                    .expect("derives");
+            let key = |key_type: KeyType, id: KeyID| -> IdentityPublicKey {
+                IdentityPublicKeyV0 {
+                    id,
+                    key_type,
+                    purpose: Purpose::DECRYPTION,
+                    security_level: SecurityLevel::MEDIUM,
+                    contract_bounds: None,
+                    read_only: false,
+                    data: derived.public_key_data.clone().into(),
+                    disabled_at: None,
+                }
+                .into()
+            };
+            let registered = key(KeyType::ML_KEM_768_ECDH_P384, 4);
+            let (ciphertext, secret) = ml_kem_768_ecdh_p384::encapsulate_deterministic(
+                &derived.public_key_data,
+                &[7; ml_kem_768_ecdh_p384::ENCAPSULATION_RANDOMNESS_SIZE],
+            )
+            .expect("encapsulates");
+            let ciphertext: [u8; ml_kem_768_ecdh_p384::CIPHERTEXT_SIZE] =
+                ciphertext.try_into().expect("a ciphertext");
+
+            match decapsulate_with_seed_identity_key(&seed(), network, 2, &registered, &ciphertext)
+                .expect("answered")
+            {
+                SeedIdentityKeyDecapsulation::Secret(opened) => assert_eq!(*opened, *secret),
+                other => panic!("the seed's key opens it: {other:?}"),
+            }
+            for (identity_index, not_held) in [
+                (2, key(KeyType::ML_KEM_768_ECDH_P384, 5)),
+                (2, key(KeyType::ML_DSA_65, 4)),
+                (2, key(KeyType::ML_KEM_768_ECDH_P384, 1 << 31)),
+                (3, registered.clone()),
+            ] {
+                assert!(
+                    matches!(
+                        decapsulate_with_seed_identity_key(
+                            &seed(),
+                            network,
+                            identity_index,
+                            &not_held,
+                            &ciphertext
+                        ),
+                        Ok(SeedIdentityKeyDecapsulation::NotHeld)
+                    ),
+                    "{:?} key {} of identity {identity_index}",
+                    not_held.key_type(),
+                    not_held.id()
+                );
+            }
+            assert!(matches!(
+                decapsulate_with_seed_identity_key(
+                    &seed(),
+                    network,
+                    2,
+                    &registered,
+                    &[0xFF; ml_kem_768_ecdh_p384::CIPHERTEXT_SIZE]
+                ),
+                Ok(SeedIdentityKeyDecapsulation::InvalidCiphertext)
+            ));
+            assert!(matches!(
+                decapsulate_with_seed_identity_key(
+                    &seed(),
+                    network,
+                    1 << 31,
+                    &registered,
+                    &ciphertext
+                ),
+                Err(SdkError::InvalidRequest(_))
+            ));
         }
 
         /// The key key-wallet, dpp and the Rust wallet pin: testnet ML_DSA_65 at identity 1,
@@ -688,25 +1329,33 @@ mod tests {
         }
 
         /// A signer rebuilt from the seed holds the signing keys it reproduces and leaves out
-        /// an encryption key, which no private key signs for, though the seed reproduces it.
+        /// the decryption keys, which no private key signs for, though the seed reproduces
+        /// them: the new identity's key exchange recipient key and an ML_KEM_768 key.
         #[test]
         fn should_leave_an_encryption_key_out_of_the_signing_keys() {
-            let keys = derive_new_identity_keys(&seed(), Network::Testnet, 0).expect("derives");
+            let keys =
+                derive_new_identity_keys(&seed(), Network::Testnet, 0, PlatformVersion::latest())
+                    .expect("derives");
             let mut public_keys: Vec<IdentityPublicKey> =
                 keys.iter().map(|key| key.public_key.clone()).collect();
-            let ml_kem = derive_identity_key(&seed(), Network::Testnet, KeyType::ML_KEM_768, 0, 4)
+            let ml_kem = derive_identity_key(&seed(), Network::Testnet, KeyType::ML_KEM_768, 0, 6)
                 .expect("derives");
             let mut encryption = public_keys[1].clone();
-            encryption.set_id(4);
+            encryption.set_id(6);
             encryption.set_key_type(KeyType::ML_KEM_768);
             encryption.set_data(ml_kem.public_key_data.into());
             public_keys.push(encryption);
             let signing = derive_identity_signing_keys(&seed(), Network::Testnet, 0, &public_keys)
                 .expect("derives");
-            assert_eq!(signing.len(), 4);
-            assert!(signing
-                .iter()
-                .all(|key| key.public_key.key_type() == KeyType::ML_DSA_65));
+            assert_eq!(
+                signing
+                    .iter()
+                    .map(|key| key.public_key.clone())
+                    .collect::<Vec<_>>(),
+                [&public_keys[..4], &public_keys[5..6]].concat(),
+                "the new identity's signing keys, the composite MASTER key and the key exchange \
+                 signing key among them"
+            );
         }
 
         #[test]
@@ -717,22 +1366,119 @@ mod tests {
             );
         }
 
-        /// A new identity registers four ML_DSA_65 keys, the key id being the key's index, and
-        /// Platform at the latest protocol version takes them.
+        /// The sender recovery secrets take the identities feature's sub-feature 8, which
+        /// key-wallet gives nothing (its identities sub-features are 0 to 7), at the identity's
+        /// index under it, every level hardened.
+        #[test]
+        fn should_put_the_sender_recovery_path_at_the_identities_sub_feature_8() {
+            use dpp::key_wallet::dip9::{
+                FEATURE_PURPOSE_ASSET_LOCK_SUBFEATURE_ADDRESS_TOPUP,
+                FEATURE_PURPOSE_ASSET_LOCK_SUBFEATURE_SHIELDED_ADDRESS_TOPUP,
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_APPLICATION_ENCRYPTION,
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_APPLICATION_SESSION_AUTHENTICATION,
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_AUTHENTICATION,
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_INVITATIONS,
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_KEY_EXCHANGE_SENDER_RECOVERY,
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_REGISTRATION,
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_TOPUP,
+            };
+            assert_eq!(
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_KEY_EXCHANGE_SENDER_RECOVERY,
+                8
+            );
+            let taken = [
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_AUTHENTICATION,
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_REGISTRATION,
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_TOPUP,
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_INVITATIONS,
+                FEATURE_PURPOSE_ASSET_LOCK_SUBFEATURE_ADDRESS_TOPUP,
+                FEATURE_PURPOSE_ASSET_LOCK_SUBFEATURE_SHIELDED_ADDRESS_TOPUP,
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_APPLICATION_SESSION_AUTHENTICATION,
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_APPLICATION_ENCRYPTION,
+            ];
+            assert_eq!(taken, [0, 1, 2, 3, 4, 5, 6, 7]);
+            assert!(!taken
+                .contains(&FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_KEY_EXCHANGE_SENDER_RECOVERY));
+            assert_eq!(
+                sender_recovery_path(Network::Testnet, 2)
+                    .expect("a path")
+                    .to_string(),
+                "m/9'/1'/5'/8'/2'"
+            );
+            assert_eq!(
+                sender_recovery_path(Network::Mainnet, 2)
+                    .expect("a path")
+                    .to_string(),
+                "m/9'/5'/5'/8'/2'"
+            );
+        }
+
+        /// At a version with the key exchange contract, a new identity registers six keys, the
+        /// key id being the key's index, each of its own type: an ML_DSA_65_ECDSA_P384 MASTER
+        /// key, an ML_DSA_44 HIGH key, two ML_DSA_65 keys, then its two key exchange keys in the
+        /// roles the key exchange module gives them. Platform at the latest protocol version
+        /// takes them.
         #[test]
         fn should_derive_new_identity_keys_platform_takes() {
-            let keys = derive_new_identity_keys(&seed(), Network::Testnet, 1).expect("derives");
-            assert_eq!(keys.len(), 4);
-            for (key, (&(purpose, security_level), key_id)) in
+            let platform_version = PlatformVersion::latest();
+            assert!(has_key_exchange_contract(platform_version));
+            let keys = derive_new_identity_keys(&seed(), Network::Testnet, 1, platform_version)
+                .expect("derives");
+            assert_eq!(keys.len(), 6);
+            assert_eq!(
+                keys.iter()
+                    .map(|key| key.public_key.key_type())
+                    .collect::<Vec<_>>(),
+                vec![
+                    KeyType::ML_DSA_65_ECDSA_P384,
+                    KeyType::ML_DSA_44,
+                    KeyType::ML_DSA_65,
+                    KeyType::ML_DSA_65,
+                    KeyType::ML_KEM_768_ECDH_P384,
+                    KeyType::ML_DSA_65_ECDSA_P384,
+                ]
+            );
+            let recipient = derive_identity_key(
+                &seed(),
+                Network::Testnet,
+                KeyType::ML_KEM_768_ECDH_P384,
+                1,
+                NEW_IDENTITY_KEY_EXCHANGE_RECIPIENT_KEY_ID,
+            )
+            .expect("derives");
+            let signing = derive_identity_key(
+                &seed(),
+                Network::Testnet,
+                KeyType::ML_DSA_65_ECDSA_P384,
+                1,
+                NEW_IDENTITY_KEY_EXCHANGE_SIGNING_KEY_ID,
+            )
+            .expect("derives");
+            assert_eq!(
+                keys[4].public_key,
+                key_exchange_recipient_public_key(
+                    NEW_IDENTITY_KEY_EXCHANGE_RECIPIENT_KEY_ID,
+                    recipient.public_key_data,
+                )
+            );
+            assert_eq!(keys[4].private_key, recipient.private_key);
+            assert_eq!(
+                keys[5].public_key,
+                key_exchange_signing_public_key(
+                    NEW_IDENTITY_KEY_EXCHANGE_SIGNING_KEY_ID,
+                    signing.public_key_data,
+                )
+            );
+            assert_eq!(keys[5].private_key, signing.private_key);
+            for (key, (&(purpose, security_level, key_type), key_id)) in
                 keys.iter().zip(NEW_IDENTITY_KEYS.iter().zip(0u32..))
             {
                 assert_eq!(key.public_key.id(), key_id);
                 assert_eq!(key.public_key.purpose(), purpose);
                 assert_eq!(key.public_key.security_level(), security_level);
-                assert_eq!(key.public_key.key_type(), KeyType::ML_DSA_65);
-                let derived =
-                    derive_identity_key(&seed(), Network::Testnet, KeyType::ML_DSA_65, 1, key_id)
-                        .expect("derives");
+                assert_eq!(key.public_key.key_type(), key_type);
+                let derived = derive_identity_key(&seed(), Network::Testnet, key_type, 1, key_id)
+                    .expect("derives");
                 assert_eq!(key.private_key, derived.private_key);
                 assert_eq!(key.public_key.data().as_slice(), derived.public_key_data);
             }
@@ -743,19 +1489,48 @@ mod tests {
             .expect("Platform takes the keys");
         }
 
-        /// The seed reproduces the keys it registered, and not a key of another identity index
-        /// or a key it did not derive.
+        /// At a version without the key exchange contract, a new identity's keys are the four
+        /// it registered before, with no key exchange key.
+        #[test]
+        fn should_derive_the_four_keys_where_the_network_has_no_key_exchanges() {
+            let platform_version = PlatformVersion::get(15).expect("protocol version 15");
+            assert!(!has_key_exchange_contract(platform_version));
+            let keys = derive_new_identity_keys(&seed(), Network::Testnet, 1, platform_version)
+                .expect("derives");
+            assert_eq!(
+                keys.iter()
+                    .map(|key| key.public_key.clone())
+                    .collect::<Vec<_>>(),
+                derive_new_identity_keys(&seed(), Network::Testnet, 1, PlatformVersion::latest())
+                    .expect("derives")
+                    .into_iter()
+                    .take(NEW_IDENTITY_KEYS.len())
+                    .map(|key| key.public_key)
+                    .collect::<Vec<_>>()
+            );
+        }
+
+        /// The seed reproduces the signing keys it registered (all but the key exchange
+        /// recipient key, which signs nothing), and not a key of another identity index or a
+        /// key it did not derive.
         #[test]
         fn should_reproduce_only_the_keys_the_seed_derived_at_the_identity_index() {
-            let keys = derive_new_identity_keys(&seed(), Network::Testnet, 0).expect("derives");
+            let keys =
+                derive_new_identity_keys(&seed(), Network::Testnet, 0, PlatformVersion::latest())
+                    .expect("derives");
             let public_keys: Vec<IdentityPublicKey> =
                 keys.iter().map(|key| key.public_key.clone()).collect();
 
             let reproduced =
                 derive_identity_signing_keys(&seed(), Network::Testnet, 0, &public_keys)
                     .expect("derives");
-            assert_eq!(reproduced.len(), 4);
-            for (reproduced, key) in reproduced.iter().zip(&keys) {
+            let signing: Vec<&IdentityKeyWithPrivateKey> = keys
+                .iter()
+                .filter(|key| key.public_key.key_type().signs_with_private_key())
+                .collect();
+            assert_eq!(signing.len(), 5);
+            assert_eq!(reproduced.len(), signing.len());
+            for (reproduced, key) in reproduced.iter().zip(signing) {
                 assert_eq!(reproduced.public_key, key.public_key);
                 assert_eq!(reproduced.private_key, key.private_key);
             }
@@ -788,7 +1563,9 @@ mod tests {
         /// hardened child, and a key type the tree does not derive, are invalid requests.
         #[test]
         fn should_skip_a_key_id_the_tree_cannot_reach_and_refuse_invalid_requests() {
-            let keys = derive_new_identity_keys(&seed(), Network::Testnet, 0).expect("derives");
+            let keys =
+                derive_new_identity_keys(&seed(), Network::Testnet, 0, PlatformVersion::latest())
+                    .expect("derives");
             let mut public_keys: Vec<IdentityPublicKey> =
                 keys.iter().map(|key| key.public_key.clone()).collect();
             let mut out_of_reach = public_keys[1].clone();
@@ -797,7 +1574,9 @@ mod tests {
             let reproduced =
                 derive_identity_signing_keys(&seed(), Network::Testnet, 0, &public_keys)
                     .expect("derives");
-            assert_eq!(reproduced.len(), 4);
+            // The six keys of a new identity but its key exchange recipient key, which signs
+            // nothing
+            assert_eq!(reproduced.len(), 5);
 
             assert!(matches!(
                 derive_identity_signing_keys(&seed(), Network::Testnet, 1 << 31, &public_keys),
@@ -813,22 +1592,222 @@ mod tests {
             ));
         }
 
-        /// An identity is found by the hash of the MASTER key it registered.
+        /// One key signs when the seed reproduces it, with the signature Platform checks for
+        /// its type. A key the seed does not reproduce (another identity's, one at a key id the
+        /// tree cannot reach, a disabled one) and a key that signs nothing give `None`, for a
+        /// caller to try its next key. An identity index no seed derives at is a refusal.
+        #[test]
+        fn should_sign_with_one_key_the_seed_reproduces_and_give_none_for_any_other() {
+            let keys =
+                derive_new_identity_keys(&seed(), Network::Testnet, 0, PlatformVersion::latest())
+                    .expect("derives");
+            let data = [0x4D; 32];
+            let sign = |identity_index: u32, public_key: &IdentityPublicKey| {
+                sign_with_seed_identity_key(
+                    &seed(),
+                    Network::Testnet,
+                    identity_index,
+                    public_key,
+                    &data,
+                )
+            };
+            let mut signed = 0;
+            for key in &keys {
+                let signature = sign(0, &key.public_key).expect("no failure");
+                if !key.public_key.key_type().signs_with_private_key() {
+                    assert_eq!(
+                        signature,
+                        None,
+                        "{} signs nothing",
+                        key.public_key.key_type()
+                    );
+                    continue;
+                }
+                let signature = signature.expect("the seed reproduces its own key");
+                assert_eq!(
+                    signature,
+                    key.public_key
+                        .key_type()
+                        .sign_with_private_key(key.private_key.as_slice(), &data)
+                        .expect("dpp signs")
+                );
+                signed += 1;
+                // The same key of another identity of the wallet is not this seed slot's
+                assert_eq!(sign(1, &key.public_key).expect("no failure"), None);
+            }
+            assert!(signed >= 4, "a new identity's signing keys");
+
+            let signing = &keys[0].public_key;
+            let mut out_of_reach = signing.clone();
+            out_of_reach.set_id(1 << 31);
+            assert_eq!(sign(0, &out_of_reach).expect("no failure"), None);
+            let mut disabled = signing.clone();
+            disabled.set_disabled_at(1);
+            assert_eq!(sign(0, &disabled).expect("no failure"), None);
+            assert!(matches!(
+                sign(1 << 31, signing),
+                Err(crate::Error::InvalidRequest(_))
+            ));
+        }
+
+        /// An identity is found by the hash of the MASTER key it registered, which is the
+        /// first hash its index is looked up by.
         #[test]
         fn should_find_an_identity_by_its_registered_master_key_hash() {
             use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
-            let keys = derive_new_identity_keys(&seed(), Network::Testnet, 3).expect("derives");
+            let keys =
+                derive_new_identity_keys(&seed(), Network::Testnet, 3, PlatformVersion::latest())
+                    .expect("derives");
+            let registered = keys[MASTER_KEY_ID as usize]
+                .public_key
+                .public_key_hash()
+                .expect("a hash");
             assert_eq!(
                 master_key_hash(&seed(), Network::Testnet, 3).expect("derives"),
-                keys[MASTER_KEY_ID as usize]
-                    .public_key
-                    .public_key_hash()
-                    .expect("a hash")
+                registered
             );
+            assert_eq!(
+                master_key_hashes(&seed(), Network::Testnet, 3).expect("derives")[0],
+                MasterKeyHash {
+                    key_type: NEW_IDENTITY_MASTER_KEY_TYPE,
+                    hash: registered
+                }
+            );
+        }
+
+        /// An index is looked up by the MASTER key a new identity registers, then by the
+        /// secp256k1 key an identity registered before protocol version 16 carries, then by a
+        /// MASTER key of every other post-quantum signature type the seed derives and Platform
+        /// indexes by its hash. Pinned so that a change of dpp's rules that adds or removes a
+        /// lookup shows here: each one is a key pair and a query for every index searched.
+        #[test]
+        fn should_look_an_index_up_by_every_unique_master_key_type_the_seed_derives() {
+            assert_eq!(
+                master_key_types().expect("the rule of the latest version"),
+                vec![
+                    KeyType::ML_DSA_65_ECDSA_P384,
+                    KeyType::ECDSA_SECP256K1,
+                    KeyType::ML_DSA_65,
+                    KeyType::SLH_DSA_SHA2_128S,
+                    KeyType::ML_DSA_44,
+                ]
+            );
+        }
+
+        /// Each hash of a seed-tree key type is the hash Platform indexes the MASTER key of
+        /// that type by, derived at key 0 of the identity index, and Platform at the latest
+        /// protocol version takes an identity whose MASTER key is of that type.
+        #[test]
+        fn should_hash_the_master_key_of_each_type_at_key_0_of_the_identity_index() {
+            use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
+            let hashes = master_key_hashes(&seed(), Network::Testnet, 2).expect("derives");
+            assert_eq!(
+                hashes.iter().map(|hash| hash.key_type).collect::<Vec<_>>(),
+                master_key_types().expect("the rule")
+            );
+            for MasterKeyHash { key_type, hash } in hashes {
+                if key_type == KeyType::ECDSA_SECP256K1 {
+                    continue;
+                }
+                let derived =
+                    derive_identity_key(&seed(), Network::Testnet, key_type, 2, MASTER_KEY_ID)
+                        .expect("derives");
+                let master = super::key(
+                    MASTER_KEY_ID,
+                    key_type,
+                    SecurityLevel::MASTER,
+                    derived.public_key_data,
+                );
+                assert_eq!(
+                    master.public_key_hash().expect("a hash"),
+                    hash,
+                    "{key_type}"
+                );
+                check_identity_create_keys(PlatformVersion::latest().protocol_version, [&master])
+                    .unwrap_or_else(|error| panic!("{key_type}: {error}"));
+            }
+        }
+
+        /// The secp256k1 hash is the hash of the compressed public key at DIP-9's BIP32
+        /// identity authentication path, `m/9'/coin_type'/5'/0'/0'/identity_index'/0'`, the
+        /// MASTER key a wallet registered an identity with before protocol version 16, which
+        /// Platform took then.
+        #[test]
+        fn should_hash_the_secp256k1_master_key_of_the_bip32_identity_path() {
+            use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
+            use dpp::key_wallet::bip32::{DerivationPath, ExtendedPrivKey, ExtendedPubKey};
+            use std::str::FromStr;
+            for (network, path) in [
+                (Network::Testnet, "m/9'/1'/5'/0'/0'/2'/0'"),
+                (Network::Mainnet, "m/9'/5'/5'/0'/0'/2'/0'"),
+            ] {
+                let path = DerivationPath::from_str(path).expect("a path");
+                let derived = ExtendedPrivKey::new_master(network, &seed())
+                    .expect("a master key")
+                    .derive_priv(&path)
+                    .expect("derives");
+                let master = super::key(
+                    MASTER_KEY_ID,
+                    KeyType::ECDSA_SECP256K1,
+                    SecurityLevel::MASTER,
+                    ExtendedPubKey::from_priv(&derived)
+                        .public_key
+                        .to_compressed()
+                        .to_vec(),
+                );
+                assert_eq!(
+                    master_key_hash_of_type(&seed(), network, KeyType::ECDSA_SECP256K1, 2)
+                        .expect("derives"),
+                    master.public_key_hash().expect("a hash"),
+                    "{network}"
+                );
+                check_identity_create_keys(15, [&master]).expect("taken before version 16");
+            }
+            assert!(matches!(
+                master_key_hash_of_type(
+                    &seed(),
+                    Network::Testnet,
+                    KeyType::ECDSA_SECP256K1,
+                    1 << 31
+                ),
+                Err(crate::Error::InvalidRequest(_))
+            ));
         }
     }
 
-    #[cfg(all(feature = "core_key_wallet", feature = "mocks"))]
+    #[cfg(all(feature = "core_key_wallet", not(feature = "key-exchange-contract")))]
+    mod no_key_exchange_contract {
+        use super::super::*;
+        use crate::Error;
+        use dpp::dashcore::Network;
+        use dpp::version::PlatformVersion;
+
+        /// A build without the key exchange contract refuses a new identity's keys at a version
+        /// that has the contract, rather than give the set without its two key exchange keys,
+        /// and gives the four where the version has none.
+        #[test]
+        fn should_refuse_a_version_with_key_exchanges_without_the_feature() {
+            let seed = [7u8; 64];
+            assert!(matches!(
+                derive_new_identity_keys(&seed, Network::Testnet, 0, PlatformVersion::latest()),
+                Err(Error::InvalidRequest(_))
+            ));
+            let keys = derive_new_identity_keys(
+                &seed,
+                Network::Testnet,
+                0,
+                PlatformVersion::get(15).expect("protocol version 15"),
+            )
+            .expect("derives");
+            assert_eq!(keys.len(), NEW_IDENTITY_KEYS.len());
+        }
+    }
+
+    #[cfg(all(
+        feature = "core_key_wallet",
+        feature = "key-exchange-contract",
+        feature = "mocks"
+    ))]
     mod search {
         use super::super::*;
         use crate::platform::types::identity::PublicKeyHash;
@@ -851,8 +1830,13 @@ mod tests {
         }
 
         fn identity_at(identity_index: u32) -> Identity {
-            let keys = derive_new_identity_keys(&seed(), Network::Testnet, identity_index)
-                .expect("derives");
+            let keys = derive_new_identity_keys(
+                &seed(),
+                Network::Testnet,
+                identity_index,
+                PlatformVersion::latest(),
+            )
+            .expect("derives");
             Identity::V0(IdentityV0 {
                 id: Identifier::new([identity_index as u8 + 1; 32]),
                 public_keys: keys
@@ -864,22 +1848,107 @@ mod tests {
             })
         }
 
-        /// The search finds the identities at indices 0 and 2, steps over the empty index 1,
-        /// and stops after two empty indices in a row (3 and 4); it asks for no index after.
-        #[tokio::test]
-        async fn should_find_the_identities_up_to_the_gap_limit() {
-            let mut sdk = SdkBuilder::new_mock()
-                .with_network(Network::Testnet)
-                .build()
-                .expect("mock sdk");
-            for identity_index in 0..=4 {
-                let hash =
-                    master_key_hash(&seed(), Network::Testnet, identity_index).expect("derives");
-                let answer = matches!(identity_index, 0 | 2).then(|| identity_at(identity_index));
+        /// The data of the MASTER key of `key_type` the seed derives at `identity_index`.
+        fn master_key_data(identity_index: u32, key_type: KeyType) -> Vec<u8> {
+            if key_type == KeyType::ECDSA_SECP256K1 {
+                use dpp::key_wallet::bip32::{DerivationPath, ExtendedPrivKey, ExtendedPubKey};
+                use std::str::FromStr;
+                let path =
+                    DerivationPath::from_str(&format!("m/9'/1'/5'/0'/0'/{identity_index}'/0'"))
+                        .expect("a path");
+                let derived = ExtendedPrivKey::new_master(Network::Testnet, &seed())
+                    .expect("a master key")
+                    .derive_priv(&path)
+                    .expect("derives");
+                return ExtendedPubKey::from_priv(&derived)
+                    .public_key
+                    .to_compressed()
+                    .to_vec();
+            }
+            derive_identity_key(
+                &seed(),
+                Network::Testnet,
+                key_type,
+                identity_index,
+                MASTER_KEY_ID,
+            )
+            .expect("derives")
+            .public_key_data
+        }
+
+        /// An identity whose only key is the key of `key_type` the seed derives at key 0 of
+        /// `identity_index`, held at `security_level`.
+        fn identity_with_key(
+            identity_index: u32,
+            key_type: KeyType,
+            security_level: dpp::identity::SecurityLevel,
+            id: u8,
+        ) -> Identity {
+            let key = super::key(
+                MASTER_KEY_ID,
+                key_type,
+                security_level,
+                master_key_data(identity_index, key_type),
+            );
+            Identity::V0(IdentityV0 {
+                id: Identifier::new([id; 32]),
+                public_keys: [(MASTER_KEY_ID, key)].into(),
+                balance: 0,
+                revision: 0,
+            })
+        }
+
+        /// An identity whose only key is the MASTER key of `key_type` the seed derives at
+        /// `identity_index`.
+        fn identity_with_master(identity_index: u32, key_type: KeyType, id: u8) -> Identity {
+            identity_with_key(
+                identity_index,
+                key_type,
+                dpp::identity::SecurityLevel::MASTER,
+                id,
+            )
+        }
+
+        /// A mock SDK that answers the lookups of `identity_index` by `at_index`: the
+        /// identity registered with a MASTER key of that type, if any, and no identity for
+        /// every other type.
+        async fn expect_lookups(
+            sdk: &mut crate::Sdk,
+            identity_index: u32,
+            at_index: &[(KeyType, Identity)],
+        ) {
+            for MasterKeyHash { key_type, hash } in
+                master_key_hashes(&seed(), Network::Testnet, identity_index).expect("derives")
+            {
+                let answer = at_index
+                    .iter()
+                    .find(|(registered, _)| *registered == key_type)
+                    .map(|(_, identity)| identity.clone());
                 sdk.mock()
                     .expect_fetch(PublicKeyHash(hash), answer)
                     .await
                     .expect("expect the lookup");
+            }
+        }
+
+        fn mock_sdk() -> crate::Sdk {
+            SdkBuilder::new_mock()
+                .with_network(Network::Testnet)
+                .build()
+                .expect("mock sdk")
+        }
+
+        /// The search finds the identities at indices 0 and 2, steps over the empty index 1,
+        /// and stops after two empty indices in a row (3 and 4); it asks for no index after.
+        #[tokio::test]
+        async fn should_find_the_identities_up_to_the_gap_limit() {
+            let mut sdk = mock_sdk();
+            for identity_index in 0..=4 {
+                let at_index: Vec<(KeyType, Identity)> = matches!(identity_index, 0 | 2)
+                    .then(|| (NEW_IDENTITY_MASTER_KEY_TYPE, identity_at(identity_index)))
+                    .into_iter()
+                    .collect();
+                expect_lookups(&mut sdk, identity_index, &at_index).await;
             }
 
             let found = find_identities_from_seed(&sdk, &seed(), 0, Some(2))
@@ -895,12 +1964,146 @@ mod tests {
             );
         }
 
+        /// An identity registered with a MASTER key of another type the seed derives is
+        /// found too, and identities registered at one index with MASTER keys of different
+        /// types are both returned, the one of the type a new identity registers first.
+        #[tokio::test]
+        async fn should_find_an_identity_by_a_master_key_of_any_type_the_seed_derives() {
+            let ml_dsa_44 = identity_with_master(0, KeyType::ML_DSA_44, 0x44);
+            let slh_dsa = identity_with_master(1, KeyType::SLH_DSA_SHA2_128S, 0x08);
+            let ml_dsa_65 = identity_with_master(1, KeyType::ML_DSA_65, 0x65);
+            let mut sdk = mock_sdk();
+            expect_lookups(&mut sdk, 0, &[(KeyType::ML_DSA_44, ml_dsa_44.clone())]).await;
+            expect_lookups(
+                &mut sdk,
+                1,
+                &[
+                    (KeyType::SLH_DSA_SHA2_128S, slh_dsa.clone()),
+                    (KeyType::ML_DSA_65, ml_dsa_65.clone()),
+                ],
+            )
+            .await;
+            expect_lookups(&mut sdk, 2, &[]).await;
+
+            let found = find_identities_from_seed(&sdk, &seed(), 0, Some(1))
+                .await
+                .expect("searches");
+            let found: Vec<(u32, Identifier)> = found
+                .iter()
+                .map(|found| (found.identity_index, found.identity.id()))
+                .collect();
+            assert_eq!(
+                found,
+                vec![(0, ml_dsa_44.id()), (1, ml_dsa_65.id()), (1, slh_dsa.id())]
+            );
+        }
+
+        /// A search goes on past the identities a wallet registered before protocol version
+        /// 16: their indices are used, not empty, so the post-quantum identity registered
+        /// after them is reached with a gap limit of 1.
+        #[tokio::test]
+        async fn should_not_take_the_index_of_a_secp256k1_identity_for_empty() {
+            let first = identity_with_master(0, KeyType::ECDSA_SECP256K1, 0x01);
+            let second = identity_with_master(1, KeyType::ECDSA_SECP256K1, 0x02);
+            let third = identity_at(2);
+            let mut sdk = mock_sdk();
+            expect_lookups(&mut sdk, 0, &[(KeyType::ECDSA_SECP256K1, first.clone())]).await;
+            expect_lookups(&mut sdk, 1, &[(KeyType::ECDSA_SECP256K1, second.clone())]).await;
+            expect_lookups(
+                &mut sdk,
+                2,
+                &[(NEW_IDENTITY_MASTER_KEY_TYPE, third.clone())],
+            )
+            .await;
+            expect_lookups(&mut sdk, 3, &[]).await;
+
+            let found = find_identities_from_seed(&sdk, &seed(), 0, Some(1))
+                .await
+                .expect("searches");
+            let found: Vec<(u32, Identifier)> = found
+                .iter()
+                .map(|found| (found.identity_index, found.identity.id()))
+                .collect();
+            assert_eq!(
+                found,
+                vec![(0, first.id()), (1, second.id()), (2, third.id())]
+            );
+            // The signing keys of the seed's own trees: none for the secp256k1 identity.
+            assert!(derive_identity_signing_keys(
+                &seed(),
+                Network::Testnet,
+                0,
+                first.public_keys().values()
+            )
+            .expect("derives")
+            .is_empty());
+        }
+
+        /// An identity that holds the key asked for in another role (here at HIGH) was not
+        /// registered at the index with it as its MASTER key: the proof shows the key, the
+        /// lookup checks what it is for, and the index is empty.
+        #[tokio::test]
+        async fn should_not_find_an_identity_that_holds_the_key_in_another_role() {
+            let secondary = identity_with_key(
+                0,
+                KeyType::ML_DSA_65,
+                dpp::identity::SecurityLevel::HIGH,
+                0x07,
+            );
+            let mut sdk = mock_sdk();
+            expect_lookups(&mut sdk, 0, &[(KeyType::ML_DSA_65, secondary)]).await;
+            let hashes = master_key_hashes(&seed(), Network::Testnet, 0).expect("derives");
+            let lookup = look_up_identity_index(&sdk, &hashes).await;
+            assert!(lookup.found.is_empty());
+            assert!(lookup.is_empty_index());
+        }
+
+        /// An index is empty only when every hash was answered. One that went unanswered
+        /// may be the one the identity carries: the lookup reports it, and the search fails
+        /// instead of counting the index as empty.
+        #[tokio::test]
+        async fn should_not_count_an_index_as_empty_while_a_hash_went_unanswered() {
+            let hashes = master_key_hashes(&seed(), Network::Testnet, 0).expect("derives");
+            let mut sdk = mock_sdk();
+            // Every hash but the last is answered with no identity; the mock has no answer
+            // for the last one, which fails that query.
+            let (unanswered, answered) = hashes.split_last().expect("at least one hash");
+            for hash in answered {
+                sdk.mock()
+                    .expect_fetch(PublicKeyHash(hash.hash), None::<Identity>)
+                    .await
+                    .expect("expect the lookup");
+            }
+
+            let lookup = look_up_identity_index(&sdk, &hashes).await;
+            assert!(lookup.found.is_empty());
+            assert_eq!(
+                lookup
+                    .unanswered
+                    .iter()
+                    .map(|(key_type, _)| *key_type)
+                    .collect::<Vec<_>>(),
+                vec![unanswered.key_type]
+            );
+            assert!(!lookup.is_empty_index());
+
+            assert!(find_identities_from_seed(&sdk, &seed(), 0, Some(1))
+                .await
+                .is_err());
+        }
+
+        /// Every hash answered with no identity: the index is empty.
+        #[tokio::test]
+        async fn should_count_an_index_as_empty_when_every_hash_found_no_identity() {
+            let mut sdk = mock_sdk();
+            expect_lookups(&mut sdk, 0, &[]).await;
+            let hashes = master_key_hashes(&seed(), Network::Testnet, 0).expect("derives");
+            assert!(look_up_identity_index(&sdk, &hashes).await.is_empty_index());
+        }
+
         #[tokio::test]
         async fn should_refuse_a_gap_limit_of_zero() {
-            let sdk = SdkBuilder::new_mock()
-                .with_network(Network::Testnet)
-                .build()
-                .expect("mock sdk");
+            let sdk = mock_sdk();
             assert!(find_identities_from_seed(&sdk, &seed(), 0, Some(0))
                 .await
                 .is_err());

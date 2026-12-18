@@ -5,12 +5,13 @@ pub(super) mod v0_methods;
 mod version;
 
 use crate::identity::core_script::CoreScript;
-use crate::shielded::SerializedAction;
+use crate::shielded::{SerializedAction, SerializedActionSplitContent};
 use crate::withdrawal::Pooling;
 use crate::ProtocolError;
 use bincode::{Decode, DecodeUntrusted, Encode};
 use platform_serialization_derive::{
     PlatformDeserializeTrusted, PlatformDeserializeUntrusted, PlatformSerialize, PlatformSignable,
+    PlatformSplitContent,
 };
 #[cfg(feature = "serde-conversion")]
 use serde::{Deserialize, Serialize};
@@ -25,6 +26,7 @@ use serde::{Deserialize, Serialize};
     PlatformDeserializeTrusted,
     PlatformDeserializeUntrusted,
     PlatformSignable,
+    PlatformSplitContent,
     PartialEq,
     DecodeUntrusted,
 )]
@@ -36,18 +38,21 @@ use serde::{Deserialize, Serialize};
 #[platform_serialize(unversioned)]
 pub struct ShieldedWithdrawalTransitionV0 {
     /// Orchard actions (spends + change outputs)
+    #[platform_split(into = "Vec<SerializedActionSplitContent>")]
     pub actions: Vec<SerializedAction>,
     /// Total credits leaving the shielded pool (recipient amount + fee)
     pub unshielding_amount: u64,
     /// Sinsemilla root of the note commitment tree (Orchard Anchor)
     pub anchor: [u8; 32],
     /// Halo2 proof bytes
+    #[platform_split(witness)]
     pub proof: Vec<u8>,
     /// RedPallas binding signature
     #[cfg_attr(
         all(feature = "serde-conversion", not(feature = "json-conversion")),
         serde(with = "crate::serialization::serde_bytes")
     )]
+    #[platform_split(witness)]
     pub binding_signature: [u8; 64],
     /// Core transaction fee rate
     pub core_fee_per_byte: u32,

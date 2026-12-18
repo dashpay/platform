@@ -56,6 +56,7 @@ use jni::JNIEnv;
 use platform_wallet_ffi::dashpay_profile::DashPayProfileFFI;
 use platform_wallet_ffi::error::{platform_wallet_ffi_result_free, PlatformWalletFFIResultCode};
 use platform_wallet_ffi::handle::Handle;
+use platform_wallet_ffi::platform_address_bytes;
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::ptr;
@@ -1663,7 +1664,10 @@ pub(crate) fn profile_to_json(profile: &DashPayProfileFFI) -> String {
         (
             "platformPaymentAddress",
             profile.platform_payment_address_is_some,
-            &profile.platform_payment_address,
+            platform_address_bytes(
+                &profile.platform_payment_address,
+                profile.platform_payment_address_len,
+            ),
         ),
         (
             "shieldedAddress",
@@ -2192,7 +2196,8 @@ mod tests {
         let mut profile = DashPayProfileFFI::empty();
         profile.core_payment_address_is_some = true;
         profile.core_payment_address = [0x11; 21];
-        profile.platform_payment_address = [0x22; 21];
+        profile.platform_payment_address = [0x22; 33];
+        profile.platform_payment_address_len = 33;
         profile.shielded_address_is_some = true;
         profile.shielded_address = [0x33; 43];
         let json = profile_to_json(&profile);
@@ -2205,5 +2210,26 @@ mod tests {
             "got {json}"
         );
         assert!(!json.contains("platformPaymentAddress"), "got {json}");
+    }
+
+    /// The Platform address is 21 bytes for a P2PKH or P2SH address and 33
+    /// for a post-quantum one: the JSON carries it at its own length, not the
+    /// whole buffer.
+    #[test]
+    fn should_hex_encode_the_platform_address_at_its_own_length() {
+        for len in [21u8, 33] {
+            let mut profile = DashPayProfileFFI::empty();
+            profile.platform_payment_address_is_some = true;
+            profile.platform_payment_address_len = len;
+            profile.platform_payment_address[..usize::from(len)].fill(0x22);
+            let json = profile_to_json(&profile);
+            assert!(
+                json.contains(&format!(
+                    "\"platformPaymentAddress\":\"{}\"",
+                    "22".repeat(usize::from(len))
+                )),
+                "{len}: got {json}"
+            );
+        }
     }
 }

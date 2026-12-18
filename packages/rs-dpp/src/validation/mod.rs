@@ -7,7 +7,7 @@ pub use validation_result::{
 use crate::version::PlatformVersion;
 #[cfg(feature = "validation")]
 use crate::ProtocolError;
-#[cfg(all(test, feature = "validation"))]
+#[cfg(all(test, feature = "legacy-schema-validation"))]
 pub(crate) mod crate_reference;
 pub mod operations;
 mod validation_result;

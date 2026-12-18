@@ -17,9 +17,9 @@ use std::collections::BTreeMap;
 
 /// Config V3: V2 plus the contract's shared roles.
 ///
-/// From the protocol version whose tables admit it, this is the config of every new contract,
-/// with roles or not; the config version follows the platform version, not the config's
-/// content.
+/// Admitted from protocol version 16, whose default config stays V2: a contract carries a V3
+/// config where it sends one, and a config read without a format version is read as V3 only
+/// where it declares roles.
 #[cfg_attr(feature = "json-conversion", json_safe_fields)]
 #[derive(Serialize, Deserialize, Decode, Encode, Debug, Clone, PartialEq, Eq, DecodeUntrusted)]
 #[serde(rename_all = "camelCase", default)]
@@ -242,7 +242,6 @@ mod tests {
     use crate::data_contract::config::DataContractConfig;
     use crate::version::PlatformVersion;
     use platform_value::platform_value;
-    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
 
     fn with_a_role() -> DataContractConfig {
         DataContractConfig::V3(DataContractConfigV3 {
@@ -258,6 +257,56 @@ mod tests {
             ..DataContractConfigV3::default()
         })
     }
+
+    /// The bytes a config V3 writes, pinned: moderation off and two roles, a lookup bounded by a
+    /// `where` and a by-id leaf in another contract. A field of the config or of a role reordered,
+    /// added before another or removed changes them, which a round trip does not see.
+    #[test]
+    fn should_encode_a_config_v3_as_pinned() {
+        use platform_serialization::PLATFORM_BINCODE_CONFIG;
+        let role = |declaration| {
+            platform_value::from_value::<ContractRole>(declaration).expect("the role reads")
+        };
+        let config = DataContractConfig::V3(DataContractConfigV3 {
+            roles: BTreeMap::from([
+                (
+                    "editor".to_string(),
+                    role(platform_value!({
+                        "$formatVersion": "0",
+                        "documentType": "member",
+                        "findBy": { "identityId": "$actorId" },
+                        "where": { "rank": { "in": [1, 2] } },
+                    })),
+                ),
+                (
+                    "projectOwner".to_string(),
+                    role(platform_value!({
+                        "$formatVersion": "0",
+                        "contractId": "CUjAw7eD64wmaznNrfC5sKdn4Lpr1wBvWKMjGLrmEs5h",
+                        "documentType": "project",
+                        "findBy": { "$id": "projectId" },
+                        "where": { "$ownerId": "$actorId" },
+                    })),
+                ),
+            ]),
+            ..DataContractConfigV3::default()
+        });
+        let bytes = bincode::encode_to_vec(&config, PLATFORM_BINCODE_CONFIG).expect("encodes");
+        assert_eq!(hex::encode(&bytes), GOLDEN_CONFIG_V3);
+        let (decoded, read): (DataContractConfig, usize) =
+            bincode::decode_from_slice(&bytes, PLATFORM_BINCODE_CONFIG).expect("decodes");
+        assert_eq!(read, bytes.len());
+        assert_eq!(decoded, config);
+    }
+
+    /// Format 3 (`03`); V2's fields: not deletable, not readonly, no history, documents not
+    /// keeping history, mutable and deletable by default (`000000000101`), no key requirements
+    /// (`0000`), sized integer types (`01`); no moderation (`00`); two roles by name, `editor`
+    /// then `projectOwner`, each a role of format 0 as `GOLDEN_MEMBER_ROLE` reads one: `editor`
+    /// declares `documentType`, `findBy` and `where` (mask `1c`), its `in` two integers;
+    /// `projectOwner` declares `contractId` too (mask `1e`), written as text (`00`, 44
+    /// characters).
+    const GOLDEN_CONFIG_V3: &str = "03000000000101000001000206656469746f72001c066d656d626572010a6964656e7469747949640008246163746f724964010472616e6b0102020100010100020c70726f6a6563744f776e6572001e002c43556a41773765443634776d617a6e4e72664335734b646e344c707231774276574b4d6a474c726d457335680770726f6a6563740103246964000970726f6a65637449640108246f776e657249640008246163746f724964";
 
     /// A config V3 is tagged `"3"`, and its roles travel by name, each with its own format
     /// version.
@@ -281,29 +330,31 @@ mod tests {
     /// roles may be, since a config with roles is refused first; where it is 3, it stays.
     #[test]
     fn should_lower_a_config_v3_only_where_the_version_cannot_carry_it() {
-        let latest = PlatformVersion::latest();
+        let version_15 = PlatformVersion::get(15).expect("protocol version 15");
         let empty = DataContractConfig::V3(DataContractConfigV3::default());
         assert_eq!(
             empty
                 .clone()
-                .config_valid_for_platform_version(latest)
+                .config_valid_for_platform_version(version_15)
                 .version(),
             2
         );
         assert_eq!(
             empty
-                .config_valid_for_platform_version(&TEST_PLATFORM_V5)
+                .config_valid_for_platform_version(PlatformVersion::latest())
                 .version(),
             3
         );
         let roles = with_a_role();
-        assert!(roles.ensure_admitted_by_platform_version(latest).is_err());
         assert!(roles
-            .ensure_admitted_by_platform_version(&TEST_PLATFORM_V5)
+            .ensure_admitted_by_platform_version(version_15)
+            .is_err());
+        assert!(roles
+            .ensure_admitted_by_platform_version(PlatformVersion::latest())
             .is_ok());
         assert_eq!(
             roles
-                .config_valid_for_platform_version(&TEST_PLATFORM_V5)
+                .config_valid_for_platform_version(PlatformVersion::latest())
                 .version(),
             3
         );
@@ -341,7 +392,7 @@ mod tests {
         };
         assert_structure_error(DataContractConfig::from_value(
             platform_value!({ "roles": { "member": declaration.clone() } }),
-            &TEST_PLATFORM_V5,
+            PlatformVersion::latest(),
         ));
         let contract = BTreeMap::from([(
             config::property::ROLES.to_string(),
@@ -351,6 +402,62 @@ mod tests {
             DataContractConfigV3::get_contract_configuration_properties_v3(&contract)
                 .map(DataContractConfig::V3),
         );
+    }
+
+    /// A config value without a format version, as the contract factory reads one, is read as
+    /// the default config of the platform version, except one declaring roles: from protocol
+    /// version 16 that one is read as a config V3 with its roles, and one declaring none as the
+    /// default, a V2. Protocol version 15, which admits no config V3, refuses the roles.
+    #[test]
+    fn should_read_a_config_value_declaring_roles_as_version_3_where_admitted() {
+        let latest = PlatformVersion::latest();
+        let declaring = platform_value!({
+            "roles": { "member": {
+                "$formatVersion": "0",
+                "documentType": "member",
+                "findBy": { "identityId": "$actorId" },
+            } },
+        });
+        let read = DataContractConfig::from_value(declaring.clone(), latest)
+            .expect("the latest version reads the roles");
+        assert_eq!(read, with_a_role());
+        let plain = DataContractConfig::from_value(platform_value!({}), latest)
+            .expect("the latest version reads a config");
+        assert_eq!(plain.version(), 2);
+        let version_15 = PlatformVersion::get(15).expect("protocol version 15");
+        assert!(matches!(
+            DataContractConfig::from_value(declaring, version_15),
+            Err(ProtocolError::NotSupported(message)) if message.contains("roles")
+        ));
+    }
+
+    /// A contract's map read for its config picks the config version as a config value does:
+    /// from protocol version 16 a map declaring roles is read as a config V3 keeping them, and
+    /// one declaring none as the default, a V2. Protocol version 15 refuses the roles.
+    #[test]
+    fn should_read_a_contract_map_declaring_roles_as_version_3_where_admitted() {
+        let latest = PlatformVersion::latest();
+        let declaring = BTreeMap::from([(
+            config::property::ROLES.to_string(),
+            platform_value!({ "member": {
+                "$formatVersion": "0",
+                "documentType": "member",
+                "findBy": { "identityId": "$actorId" },
+            } }),
+        )]);
+        let read = DataContractConfig::get_contract_configuration_properties(&declaring, latest)
+            .expect("the latest version reads the roles");
+        assert_eq!(read.version(), 3);
+        assert_eq!(read.roles(), with_a_role().roles());
+        let plain =
+            DataContractConfig::get_contract_configuration_properties(&BTreeMap::new(), latest)
+                .expect("the latest version reads a config");
+        assert_eq!(plain.version(), 2);
+        let version_15 = PlatformVersion::get(15).expect("protocol version 15");
+        assert!(matches!(
+            DataContractConfig::get_contract_configuration_properties(&declaring, version_15),
+            Err(ProtocolError::NotSupported(message)) if message.contains("roles")
+        ));
     }
 
     /// A config below version 3 has no place for roles. Every way a config is read refuses one

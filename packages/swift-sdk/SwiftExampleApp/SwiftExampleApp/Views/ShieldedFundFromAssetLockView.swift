@@ -814,7 +814,7 @@ struct ShieldedFundFromAssetLockView: View {
                 let paymentAccount = platformAccountIndex,
                 let credits = platformAmountCredits
             else { return }
-            let signer = KeychainSigner(modelContainer: modelContext.container)
+            let signer = KeychainSigner(modelContainer: modelContext.container, network: wallet.network ?? platformState.currentNetwork)
             let manager = walletManager
             let walletId = wallet.walletId
             platformShieldPhase = .inFlight
@@ -1012,6 +1012,7 @@ struct ShieldedFundFromAssetLockView: View {
             fundingAccountIndex: quote.fundingAccountIndex,
             recipientRaw43: recipient,
             minimumLockDuffs: quote.preview.estimatedLockDuffs,
+            minimumRecipientCredits: quote.preview.estimatedRecipientCredits,
             walletManager: walletManager
         ) {
         case .started(let controller):

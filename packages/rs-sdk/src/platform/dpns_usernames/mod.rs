@@ -148,15 +148,22 @@ fn preorder_hash_properties(
     let choose_first = lookup.choose_first.as_ref().ok_or_else(|| {
         Error::Generic("the DPNS domain's creatorRefersTo declares no chooseFirst".to_string())
     })?;
+    // The owner signs its own create, so it is the actor a key reading `$actorId` hashes too
     let hash = |key: &LookupHashKey| {
-        key.key_value(domain_document_type, None, owner_id, domain_properties)
-            .map(|(hash, _)| Value::Bytes32(hash))
-            .map_err(|error| {
-                Error::Generic(format!(
-                    "cannot compute the DPNS preorder hash: {} {}",
-                    error.param, error.reason
-                ))
-            })
+        key.key_value(
+            domain_document_type,
+            None,
+            owner_id,
+            Some(owner_id),
+            domain_properties,
+        )
+        .map(|(hash, _)| Value::Bytes32(hash))
+        .map_err(|error| {
+            Error::Generic(format!(
+                "cannot compute the DPNS preorder hash: {} {}",
+                error.param, error.reason
+            ))
+        })
     };
     Ok(BTreeMap::from([
         (name_hash_property.to_string(), hash(name_key)?),
@@ -237,6 +244,7 @@ pub struct RegisterDpnsNameResult {
 }
 
 /// The documents a DPNS registration submits, built against one DPNS contract.
+#[derive(Clone)]
 struct DpnsRegistrationDocuments {
     /// The DPNS contract the network stores now, which the documents were built against.
     dpns_contract: DataContract,
@@ -294,6 +302,10 @@ where
 /// key reads its requirement here, then submits through
 /// [`Sdk::submit_dpns_name_registration`], so the key is judged by the contract the
 /// documents are built against and never by another snapshot of it.
+///
+/// A clone submits the same documents, so a caller that tries the next key when the signer
+/// cannot sign with the first submits the registration it prepared, not another one.
+#[derive(Clone)]
 pub struct DpnsNameRegistration {
     identity_id: Identifier,
     documents: DpnsRegistrationDocuments,
@@ -498,6 +510,7 @@ impl Sdk {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         });
 
         // Create domain document
@@ -519,6 +532,7 @@ impl Sdk {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         });
 
         let signing_requirement =
@@ -1280,6 +1294,7 @@ mod tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         })
     }
 
@@ -1601,6 +1616,7 @@ mod tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         })
     }
 
@@ -2142,6 +2158,7 @@ mod tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         })
     }
 

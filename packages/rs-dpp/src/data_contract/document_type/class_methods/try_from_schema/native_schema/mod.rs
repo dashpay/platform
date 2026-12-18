@@ -19,7 +19,8 @@
 //! the list, as the native document validator compares them. A document schema may
 //! declare `private` (`{ "entrySize": n }`, an integer from 1 and no other key), which the
 //! meta-schema refused as an unknown key: a private document type, read by
-//! `parse_private_document` 0. Every version selecting this check parses the key (a test over
+//! `parse_private_document` 0. Generation 1 also permits `buckets` from protocol version 16.
+//! Every version selecting this check parses the key (a test over
 //! the version tables holds them to it), so a type is never registered public with a schema
 //! saying it is private. And no object of a document schema as sent, at its root or below
 //! it, or of the contract's `$defs`, names a key twice ([`refuse_a_repeated_doctype_key`]),
@@ -51,15 +52,18 @@ use crate::consensus::basic::json_schema_error::JsonSchemaError;
 use crate::consensus::basic::BasicError;
 use crate::consensus::ConsensusError;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
+use crate::data_contract::document_type::class_methods::shared_validation::SharedValidation;
 use crate::data_contract::document_type::definition::v0::property::Property;
 use crate::data_contract::document_type::definition::v0::support::SortedMap;
 use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
 use crate::data_contract::document_type::permissions::ACTOR_ID;
+#[cfg(feature = "legacy-schema-validation")]
 use crate::data_contract::document_type::schema::legacy_schema::{
     unique_as_the_meta_schema_check_compared, LegacySchema, REGISTRATION_PATTERN_SIZE_LIMIT,
 };
 use crate::data_contract::document_type::schema::validation_schema::{
-    equal_json, is_unique, validator_regex_within, DocumentSchemaValidator,
+    equal_json, is_unique, reads_integer_type_names, validator_regex_within,
+    DocumentSchemaValidator,
 };
 use crate::data_contract::document_type::DocumentType;
 use crate::data_contract::errors::DataContractError;
@@ -69,10 +73,11 @@ use platform_value::Value;
 use platform_version::version::PlatformVersion;
 use serde_json::{json, Map as JsonMap, Number as JsonNumber, Value as JsonValue};
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(feature = "legacy-schema-validation")]
 use std::sync::OnceLock;
 
 mod constraints;
-#[cfg(test)]
+#[cfg(all(test, feature = "legacy-schema-validation"))]
 mod crate_parity_tests;
 mod document_type;
 mod indexes;
@@ -111,18 +116,9 @@ const OWNER_ID_OR_PATH_PATTERN: &str =
 /// The meta-schema's pattern of what a rule may read of a referenced document.
 const REFERENCED_PROPERTY_PATTERN: &str = "^(\\$id|\\$ownerId|\\$creatorId|\\$(created|updated|transferred)At(BlockHeight|CoreBlockHeight)?|[a-zA-Z0-9_]{1,64}(\\.[a-zA-Z0-9_]{1,64})*)$";
 
-/// The system timestamps a rule or a `where` bound may read.
-pub(super) const TIMESTAMP_PROPERTIES: [&str; 9] = [
-    "$createdAt",
-    "$updatedAt",
-    "$transferredAt",
-    "$createdAtBlockHeight",
-    "$updatedAtBlockHeight",
-    "$transferredAtBlockHeight",
-    "$createdAtCoreBlockHeight",
-    "$updatedAtCoreBlockHeight",
-    "$transferredAtCoreBlockHeight",
-];
+// The system timestamps a rule or a `where` bound may read, and the names a path is made of:
+// limits every build holds, defined once
+pub(super) use super::super::reference_shape::{is_path, is_word, TIMESTAMP_PROPERTIES};
 
 /// Refuses a key an object of the document `schema` of the type `name`, or of the contract's
 /// `schema_defs`, names more than once, at the schema's root or anywhere below it, as full
@@ -265,14 +261,16 @@ fn first_repeated_key_within(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::data_contract) enum SchemaRules {
     /// The rules of document meta-schema v3, as the `jsonschema` crate read them
-    /// (`check_document_type_schema` 0 at protocol version 14).
+    /// (`check_document_type_schema` 0 at protocol version 14). Only a build with the
+    /// `legacy-schema-validation` feature holds a schema to them.
+    #[cfg(feature = "legacy-schema-validation")]
     MetaSchemaV3,
     /// Protocol version 15's (`check_document_type_schema` 1): meta-schema v3's, with the four
     /// rules of its own and the grammar it adds.
     Protocol15,
     /// Protocol version 15's with document permissions (`check_document_type_schema` 3):
-    /// `permissions` among the keys of a document schema, and `$actorId` naming the writer
-    /// wherever a reference may name `$ownerId`.
+    /// `permissions` among the keys of a document schema, `$actorId` naming the writer
+    /// wherever a reference may name `$ownerId`, and `$actorId` a property a rule reads.
     Protocol15WithPermissions,
 }
 
@@ -284,24 +282,26 @@ pub(super) fn check_document_type_schema(
     platform_version: &PlatformVersion,
 ) -> Result<(), ProtocolError> {
     let root = validating_json(root)?;
-    Checker::new(SchemaRules::Protocol15, platform_version).root(&root)
+    Checker::new(SchemaRules::Protocol15, platform_version)?.root(&root)
 }
 
 /// [`check_document_type_schema`] of `check_document_type_schema` 3: the same rules, with
-/// `permissions` among the keys of a document schema and `$actorId` naming the writer wherever
-/// a reference may name `$ownerId` ([`SchemaRules::Protocol15WithPermissions`]).
+/// `permissions` among the keys of a document schema, `$actorId` naming the writer wherever a
+/// reference may name `$ownerId`, and `$actorId` a property a rule reads
+/// ([`SchemaRules::Protocol15WithPermissions`]).
 pub(super) fn check_document_type_schema_admitting_permissions(
     root: &Value,
     platform_version: &PlatformVersion,
 ) -> Result<(), ProtocolError> {
     let root = validating_json(root)?;
-    Checker::new(SchemaRules::Protocol15WithPermissions, platform_version).root(&root)
+    Checker::new(SchemaRules::Protocol15WithPermissions, platform_version)?.root(&root)
 }
 
 /// The document meta-schemas v0 to v2 as written, each with the regex size limit the JSON
 /// Schema validator read a `pattern` of a schema under when it held the schema to that
 /// meta-schema: v0 under the `regex` crate's default, v1 and v2 under
 /// [`REGISTRATION_PATTERN_SIZE_LIMIT`].
+#[cfg(feature = "legacy-schema-validation")]
 const DOCUMENT_META_SCHEMAS: [(&str, Option<usize>); 3] = [
     (
         include_str!("../../../../../../schema/meta_schemas/document/v0/document-meta.json"),
@@ -319,6 +319,7 @@ const DOCUMENT_META_SCHEMAS: [(&str, Option<usize>); 3] = [
 
 /// The document meta-schema v0, v1 or v2, compiled once. One that does not parse or does not
 /// compile is an error of this code, reported each time with the file and the cause.
+#[cfg(feature = "legacy-schema-validation")]
 fn document_meta_schema(version: u16) -> Result<&'static LegacySchema, ProtocolError> {
     static COMPILED: [OnceLock<Result<LegacySchema, String>>; 3] =
         [OnceLock::new(), OnceLock::new(), OnceLock::new()];
@@ -365,6 +366,7 @@ fn document_meta_schema(version: u16) -> Result<&'static LegacySchema, ProtocolE
 ///
 /// [`JsonSchemaError`]: crate::consensus::basic::json_schema_error::JsonSchemaError
 /// [`ValueError`]: crate::consensus::basic::value_error::ValueError
+#[cfg(feature = "legacy-schema-validation")]
 pub(super) fn check_document_type_schema_as_meta_schema(
     root: &Value,
     document_type_schema_version: u16,
@@ -396,17 +398,19 @@ pub(super) fn check_document_type_schema_as_meta_schema(
 ///
 /// [`JsonSchemaError`]: crate::consensus::basic::json_schema_error::JsonSchemaError
 /// [`ValueError`]: crate::consensus::basic::value_error::ValueError
+#[cfg(feature = "legacy-schema-validation")]
 pub(super) fn check_document_type_schema_as_meta_schema_v3(
     root: &Value,
     platform_version: &PlatformVersion,
 ) -> Result<LegacySchema, ProtocolError> {
     let root = validating_json(root)?;
-    Checker::new(SchemaRules::MetaSchemaV3, platform_version).root(&root)?;
+    Checker::new(SchemaRules::MetaSchemaV3, platform_version)?.root(&root)?;
     compiled_as_registration_compiles(root)
 }
 
 /// `root` compiled as registration compiled a schema through protocol version 14, its
 /// patterns under [`REGISTRATION_PATTERN_SIZE_LIMIT`], or the refusal of that compile.
+#[cfg(feature = "legacy-schema-validation")]
 fn compiled_as_registration_compiles(root: JsonValue) -> Result<LegacySchema, ProtocolError> {
     LegacySchema::compile(root, Some(REGISTRATION_PATTERN_SIZE_LIMIT))
         .map_err(|refusal| ProtocolError::ConsensusError(Box::new(refusal.into())))
@@ -451,11 +455,13 @@ pub(super) fn check_validation_schema(
 pub(super) fn check_definition_validation_schema(
     definition: &DocumentTypeDefinitionV0,
     definitions: Option<&SortedMap<Property>>,
+    shared: Option<&mut SharedValidation<'_>>,
     platform_version: &PlatformVersion,
 ) -> Result<DocumentSchemaValidator, ProtocolError> {
     with_compiled_patterns(DocumentSchemaValidator::try_from_definition(
         definition,
         definitions,
+        shared,
         platform_version,
     ))
 }
@@ -491,15 +497,25 @@ struct Checker<'a> {
     /// The longest string a slot's `when` is written with, in characters
     /// (`max_document_type_requirement_condition_text_length`).
     max_requirement_condition_text_length: usize,
+    /// Whether a `type` may name the integer type a value is stored as, `u8` to `i64`
+    /// (`integer_type_names`, from protocol version 16).
+    integer_type_names: bool,
+    /// The private declaration uses the same version slot as its parser.
+    platform_version: &'a PlatformVersion,
 }
 
 type Checked = Result<(), ProtocolError>;
 
-impl Checker<'_> {
+impl<'a> Checker<'a> {
     /// The check of a document schema against `rules`, under the limits of
-    /// `platform_version`.
-    fn new(rules: SchemaRules, platform_version: &PlatformVersion) -> Self {
-        Self {
+    /// `platform_version`. Refuses a generation of `integer_type_names` this check does not
+    /// know, as the parser and the validation schema's builder do.
+    fn new(
+        rules: SchemaRules,
+        platform_version: &'a PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
+        let integer_type_names = reads_integer_type_names(platform_version)?;
+        Ok(Self {
             parent: None,
             rules,
             max_index_property_name_bytes: usize::from(
@@ -510,7 +526,9 @@ impl Checker<'_> {
                     .system_limits
                     .max_document_type_requirement_condition_text_length,
             ),
-        }
+            integer_type_names,
+            platform_version,
+        })
     }
 
     /// Whether `text` names the writer of a reference: `$ownerId`, or `$actorId` under
@@ -520,6 +538,14 @@ impl Checker<'_> {
     fn is_writer_name(&self, text: &str) -> bool {
         text == "$ownerId"
             || (self.rules == SchemaRules::Protocol15WithPermissions && text == ACTOR_ID)
+    }
+
+    /// Whether `text`, a property a rule of `propertyConstraints` or `deleteConstraints` reads,
+    /// is `$actorId`, the identity signing the write, which a rule reads under
+    /// [`SchemaRules::Protocol15WithPermissions`] alone, never through `$old.`: the parse
+    /// selected beside it (`parse_property_constraints` 2) reads it as an identifier.
+    fn is_rule_actor(&self, text: &str) -> bool {
+        self.rules == SchemaRules::Protocol15WithPermissions && text == ACTOR_ID
     }
 }
 
@@ -535,6 +561,8 @@ impl Checker<'_> {
             rules: self.rules,
             max_index_property_name_bytes: self.max_index_property_name_bytes,
             max_requirement_condition_text_length: self.max_requirement_condition_text_length,
+            integer_type_names: self.integer_type_names,
+            platform_version: self.platform_version,
         })
     }
 
@@ -902,6 +930,7 @@ impl Checker<'_> {
     /// `0.0` and `-0.0` one value at every length under [`SchemaRules::Protocol15`].
     fn unique(&self, items: &[JsonValue]) -> Checked {
         let unique = match self.rules {
+            #[cfg(feature = "legacy-schema-validation")]
             SchemaRules::MetaSchemaV3 => unique_as_the_meta_schema_check_compared(items),
             SchemaRules::Protocol15 | SchemaRules::Protocol15WithPermissions => is_unique(items),
         };
@@ -1077,16 +1106,6 @@ const fn concatenated<const A: usize, const B: usize, const N: usize>(
         index += 1;
     }
     keys
-}
-
-/// Words joined by dots, as the meta-schema's property path pattern reads them.
-pub(super) fn is_path(text: &str) -> bool {
-    text.split('.').all(is_word)
-}
-
-/// A name of 1 to 64 ASCII letters, digits and underscores.
-pub(super) fn is_word(text: &str) -> bool {
-    (1..=64).contains(&text.len()) && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// Whether `number` is an integer as the meta-schema check read one: unsigned, signed, or

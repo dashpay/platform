@@ -149,10 +149,10 @@ where
                         // the first error must be present for an invalid result
                         .remove(0);
 
-                    if tracing::enabled!(tracing::Level::ERROR) {
+                    if tracing::enabled!(tracing::Level::WARN) {
                         let st_hash = hex::encode(hash_single(raw_state_transition));
 
-                        tracing::error!(
+                        tracing::warn!(
                             main_error = ?first_consensus_error,
                             payment_error = ?payment_consensus_error,
                             st_hash,

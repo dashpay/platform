@@ -18,10 +18,19 @@ use super::{
 type Key = (u32, PlatformAddress);
 type Result = AddressSyncResult<u32, PlatformAddress>;
 
+/// The address a test names `index`: a `P2pkh` address (a 21 byte key in the address tree)
+/// for an even index and a `P2pqkh` one (33 bytes) for an odd one, so every test of this
+/// file that names more than one address runs over keys of both lengths.
 fn address(index: u32) -> PlatformAddress {
-    let mut hash = [0u8; 20];
-    hash[..4].copy_from_slice(&index.to_be_bytes());
-    PlatformAddress::P2pkh(hash)
+    if index.is_multiple_of(2) {
+        let mut hash = [0u8; 20];
+        hash[..4].copy_from_slice(&index.to_be_bytes());
+        PlatformAddress::P2pkh(hash)
+    } else {
+        let mut hash = [0u8; 32];
+        hash[..4].copy_from_slice(&index.to_be_bytes());
+        PlatformAddress::P2pqkh(hash)
+    }
 }
 
 fn key(index: u32) -> Key {

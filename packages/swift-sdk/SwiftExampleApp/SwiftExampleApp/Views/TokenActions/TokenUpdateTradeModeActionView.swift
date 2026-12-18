@@ -9,7 +9,7 @@ import SwiftDashSDK
 /// The submission is one `TokenConfigChange.marketplaceTradeMode`, which Rust
 /// turns into `TokenConfigurationChangeItem::MarketplaceTradeMode`. Platform
 /// decides whether the token may become tradeable (it must be transferable,
-/// and the network at protocol version 16 or later; setting `NotTradeable`
+/// and the network at protocol version 17 or later; setting `NotTradeable`
 /// has neither condition); this form does not check either and shows
 /// Platform's refusal as it arrives.
 ///
@@ -155,7 +155,7 @@ struct TokenUpdateTradeModeActionView: View {
         isSubmitting = true
         submitGeneration &+= 1
         let gen = submitGeneration
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
         let identityId = identity.identityId
         let contractId = token.contractId
         let change = TokenConfigChange.marketplaceTradeMode(newTradeMode)

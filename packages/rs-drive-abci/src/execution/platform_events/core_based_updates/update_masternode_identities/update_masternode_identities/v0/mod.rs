@@ -1,5 +1,6 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::platform_types::masternode::payout_address::payout_hash;
 use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::PlatformState;
 use crate::rpc::core::CoreRPCLike;
@@ -106,7 +107,12 @@ where
             // masternode identities.
             for update in updated_mns.iter() {
                 let (pro_tx_hash, state_diff) = update;
-                if let Some(new_withdrawal_address) = state_diff.payout_address {
+                // Inert for every protocol version selecting this generation: the 20 bytes of
+                // a payout address are what Core's RPC client gave here before it gave the
+                // address.
+                if let Some(new_withdrawal_address) =
+                    payout_hash(state_diff.payout_address.as_ref())
+                {
                     let owner_identifier: [u8; 32] = pro_tx_hash.to_byte_array();
                     self.update_owner_withdrawal_address(
                         owner_identifier,
@@ -133,7 +139,10 @@ where
                     self.update_operator_identity(
                         pro_tx_hash,
                         state_diff.pub_key_operator.as_ref(),
-                        state_diff.operator_payout_address,
+                        state_diff
+                            .operator_payout_address
+                            .as_ref()
+                            .map(|payout| payout_hash(payout.as_ref())),
                         state_diff.platform_node_id,
                         platform_state,
                         transaction,

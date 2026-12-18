@@ -13,6 +13,15 @@ use crate::data_contract::document_type::definition::v0::reference::Reference;
 use crate::data_contract::document_type::permissions::RoleTarget;
 use crate::version::PlatformVersion;
 use crate::ProtocolError;
+use std::collections::btree_map::Entry;
+use std::collections::BTreeMap;
+
+#[cfg(test)]
+thread_local! {
+    /// How many roles this thread has compiled, for the tests counting the compiles of a build.
+    pub(in crate::data_contract) static ROLES_COMPILED: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
 
 /// The role `declaration`, compiled by the generation of the role compiler `platform_version`
 /// selects (`compile_role`). The inner `Err` is the refusal of a declaration no role takes, the
@@ -30,6 +39,8 @@ pub fn compile_role(
     declaration: &Reference,
     platform_version: &PlatformVersion,
 ) -> Result<Result<RoleTarget, String>, ProtocolError> {
+    #[cfg(test)]
+    ROLES_COMPILED.set(ROLES_COMPILED.get() + 1);
     match platform_version
         .dpp
         .contract_versions
@@ -52,12 +63,45 @@ pub fn compile_role(
     }
 }
 
+/// The shared roles of a contract as one build of it compiles them: each at most once, when the
+/// first document type naming it is parsed, or by the contract-wide checks for a role no type
+/// names. Every later reader takes what that compile gave, a refusal included, so a build
+/// compiles a role once however many document types name it.
+#[derive(Debug, Default)]
+pub(in crate::data_contract) struct RoleCompilations {
+    compiled: BTreeMap<String, Result<RoleTarget, String>>,
+}
+
+impl RoleCompilations {
+    /// The role `name`, declared as `declaration`, compiled ([`compile_role`]): by this call the
+    /// first time the build asks for it, as that compile gave it afterwards. The outer `Err` is
+    /// the internal error of [`compile_role`], which leaves nothing recorded.
+    pub(in crate::data_contract) fn compiled(
+        &mut self,
+        name: &str,
+        declaration: &Reference,
+        platform_version: &PlatformVersion,
+    ) -> Result<Result<&RoleTarget, &str>, ProtocolError> {
+        let compiled = match self.compiled.entry(name.to_string()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(compile_role(declaration, platform_version)?),
+        };
+        Ok(compiled.as_ref().map_err(String::as_str))
+    }
+
+    /// Every role the build compiled, by name, with what its compile gave.
+    pub(in crate::data_contract) fn into_compiled(
+        self,
+    ) -> BTreeMap<String, Result<RoleTarget, String>> {
+        self.compiled
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::data_contract::config::role::accessors::v0::ContractRoleV0Getters;
     use crate::data_contract::config::role::ContractRole;
-    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
     use serde_json::json;
 
     /// A role finding a member document by the actor.
@@ -81,12 +125,7 @@ mod tests {
         use platform_version::version::mocks::v3_test::TEST_PLATFORM_V3;
         use platform_version::version::mocks::v4_test::TEST_PLATFORM_V4;
         use platform_version::version::PLATFORM_VERSIONS;
-        let mocks = [
-            TEST_PLATFORM_V2,
-            TEST_PLATFORM_V3,
-            TEST_PLATFORM_V4,
-            TEST_PLATFORM_V5,
-        ];
+        let mocks = [TEST_PLATFORM_V2, TEST_PLATFORM_V3, TEST_PLATFORM_V4];
         let mut selecting = 0;
         for platform_version in PLATFORM_VERSIONS.iter().chain(mocks.iter()) {
             let schema = &platform_version
@@ -119,11 +158,11 @@ mod tests {
     #[test]
     fn should_compile_a_role_only_where_the_table_selects_a_role_compiler() {
         let role = member_role();
-        compile_role(role.declaration(), &TEST_PLATFORM_V5)
-            .expect("the mock selects a role compiler")
+        compile_role(role.declaration(), PlatformVersion::latest())
+            .expect("the latest protocol version selects a role compiler")
             .expect("the role compiles");
 
-        let mut no_compiler = TEST_PLATFORM_V5.clone();
+        let mut no_compiler = PlatformVersion::latest().clone();
         no_compiler
             .dpp
             .contract_versions
@@ -145,7 +184,7 @@ mod tests {
             Err(ProtocolError::UnknownVersionError(_))
         ));
 
-        let mut unknown = TEST_PLATFORM_V5.clone();
+        let mut unknown = PlatformVersion::latest().clone();
         unknown
             .dpp
             .contract_versions

@@ -38,6 +38,11 @@ pub fn from_dpp_err(pe: ProtocolError) -> JsValue {
              identity key it is to sign for",
         )
         .into(),
+        // A contract a network would not register as it is held: an Error, so the caller
+        // reads the way out (`rebuildAt`) from its message
+        not_whole @ ProtocolError::DataContractNotWholeError(_) => {
+            JsError::new(&not_whole.to_string()).into()
+        }
         _ => JsValue::from_str(&format!("Error conversion not implemented: {pe:#}",)),
     }
 }

@@ -9,11 +9,14 @@ import SwiftUI
 /// The invitee pastes an invitation link; a read-only preview (sender, if the
 /// link carries one) is shown before they commit — the amount isn't in the link
 /// and is only known once the funding tx is fetched during the claim. Claiming
-/// derives the invitee's own
-/// identity keys — including a DashPay Encryption/Decryption pair so the new
-/// identity can send the contact request back — exactly like a normal
-/// registration, but funds the identity from the voucher instead of a wallet
-/// UTXO. Mirrors `AddViaQRSheet`'s paste + async + `KeychainSigner` idiom.
+/// derives the invitee's own identity keys exactly like a normal registration,
+/// the set Rust decides, and adds the classical DashPay Encryption/Decryption
+/// pair after them only where Rust's `takesClassicalDashPayKeys` says the
+/// network takes it (before protocol version 16, where the keys Rust gives
+/// already include the two for key exchanges), so the new identity can send
+/// the contact request back. It funds the identity from the voucher instead
+/// of a wallet UTXO. Mirrors `AddViaQRSheet`'s paste + async +
+/// `KeychainSigner` idiom.
 struct ClaimInvitationSheet: View {
     /// The wallet the new identity is registered under (must be loaded).
     let walletId: Data
@@ -43,10 +46,6 @@ struct ClaimInvitationSheet: View {
         let newIdentityId: Identifier
         let username: String
     }
-
-    /// Default identity auth-key count (mirrors `CreateIdentityView`). The
-    /// DashPay enc/dec pair is appended at ids `authKeyCount` / `authKeyCount+1`.
-    private static let authKeyCount: UInt32 = 4
 
     init(walletId: Data, network: Network, initialURI: String = "") {
         self.walletId = walletId
@@ -199,24 +198,43 @@ struct ClaimInvitationSheet: View {
                     errorMessage = "No wallet loaded."
                     return
                 }
-                let signer = KeychainSigner(modelContainer: modelContext.container)
+                let signer = KeychainSigner(modelContainer: modelContext.container, network: network)
                 let identityIndex = nextUnusedIdentityIndex()
 
                 // Register the invitee's own keys exactly like a normal
-                // registration: master + auth keys, plus a DashPay enc/dec pair
-                // so the new identity can send the contact request back.
-                var keys = try wallet.prePersistIdentityKeysForRegistration(
-                    identityIndex: identityIndex,
-                    keyCount: Self.authKeyCount,
-                    network: network
+                // registration: the set Rust decides from the network's
+                // protocol version, registered as returned. Where the key
+                // set's own answer says the network takes it, a classical
+                // DashPay enc/dec pair follows at the next two key ids so the
+                // new identity can send the contact request back; where it
+                // does not (protocol version 16 on), the keys already hold
+                // the two for key exchanges and no pair is added.
+                let keySet = try await wallet.prePersistIdentityKeysForRegistration(
+                    identityIndex: identityIndex
                 )
-                keys.append(contentsOf: try IdentityRegistrationKeys.makeDashpayKeyPair(
-                    managedWallet: wallet,
-                    walletId: walletId,
-                    identityIndex: identityIndex,
-                    firstKeyId: Self.authKeyCount,
-                    network: network
-                ))
+                var keys = keySet.keys
+                // This view, not Rust's persister, writes the DashPay pair to
+                // the Keychain, so it checks that the wallet was not deleted
+                // (or re-created) while the keys were derived. The check and
+                // the writes run on the main actor with no suspension between
+                // them, as `deleteWallet` does, so a deletion either finished
+                // before the check or sweeps these keys after them.
+                guard walletManager.wallet(for: walletId) === wallet else {
+                    errorMessage = "The wallet was removed while the identity keys were derived."
+                    return
+                }
+                if IdentityRegistrationKeys.registersClassicalDashPayPair(
+                    networkTakesIt: keySet.takesClassicalDashPayKeys,
+                    userChoseIt: true
+                ) {
+                    keys.append(contentsOf: try IdentityRegistrationKeys.makeDashpayKeyPair(
+                        managedWallet: wallet,
+                        walletId: walletId,
+                        identityIndex: identityIndex,
+                        firstKeyId: IdentityRegistrationKeys.dashpayFirstKeyId(after: keys),
+                        network: network
+                    ))
+                }
 
                 let newIdentityId: Identifier
                 do {
@@ -275,7 +293,7 @@ struct ClaimInvitationSheet: View {
                     errorMessage = "Identity claimed, but \(prompt.username) couldn't be found to add."
                     return
                 }
-                let signer = KeychainSigner(modelContainer: modelContext.container)
+                let signer = KeychainSigner(modelContainer: modelContext.container, network: network)
                 _ = try await wallet.sendContactRequest(
                     senderIdentityId: prompt.newIdentityId,
                     recipientIdentityId: inviterId,

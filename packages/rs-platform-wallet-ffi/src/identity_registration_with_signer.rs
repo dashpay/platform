@@ -62,7 +62,7 @@ use dpp::identity::v0::IdentityV0;
 use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::Identifier;
-use platform_wallet::derive_identity_auth_keypair;
+use platform_wallet::{derive_identity_auth_keypair, IdentityFundingInputs};
 use rs_sdk_ffi::{SignerHandle, VTableSigner};
 use std::collections::BTreeMap;
 use std::convert::TryFrom;
@@ -511,7 +511,7 @@ pub unsafe extern "C" fn platform_wallet_register_identity_with_signer(
         identity_pubkeys_count,
         signer_identity_handle,
         signer_address_handle,
-        input_map,
+        IdentityFundingInputs::Explicit(input_map),
         output_map,
         out_identity_id,
         out_identity_handle,
@@ -595,8 +595,69 @@ pub unsafe extern "C" fn platform_wallet_register_identity_with_signer_typed(
         identity_pubkeys_count,
         signer_identity_handle,
         signer_address_handle,
-        input_map,
+        IdentityFundingInputs::Explicit(input_map),
         output_map,
+        out_identity_id,
+        out_identity_handle,
+    )
+}
+
+/// Register a new identity funded by Platform-address balances the wallet
+/// picks: the inputs are chosen among the platform addresses of
+/// `account_index` so that the new identity is created holding
+/// `amount_credits`, and the first input (the lowest address, which pays the
+/// fee under the `[DeductFromInput(0)]` strategy the registration uses) keeps
+/// at least the fee the wallet estimates for the identity's keys at the
+/// network's protocol version. The balances are read from Platform. No change
+/// output.
+///
+/// As [`platform_wallet_register_identity_with_signer`] in every other way:
+/// the keys, both signers, the outputs and the errors. Before anything is
+/// signed, a selection that cannot be made is refused, marked as not sent:
+/// `ErrorNoSelectableInputs` when no address of the account can be an input,
+/// and the wallet's other selection errors (no covering selection whose first
+/// input keeps the fee, more inputs than a transition takes) with their codes.
+///
+/// # Safety
+/// As [`platform_wallet_register_identity_with_signer`], without `inputs`
+/// and `output`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_register_identity_with_signer_auto(
+    wallet_handle: Handle,
+    identity_index: u32,
+    identity_pubkeys: *const IdentityPubkeyFFI,
+    identity_pubkeys_count: usize,
+    signer_identity_handle: *mut SignerHandle,
+    signer_address_handle: *mut SignerHandle,
+    account_index: u32,
+    amount_credits: u64,
+    out_identity_id: *mut [u8; 32],
+    out_identity_handle: *mut Handle,
+) -> PlatformWalletFFIResult {
+    check_ptr!(identity_pubkeys);
+    check_ptr!(signer_identity_handle);
+    check_ptr!(signer_address_handle);
+    check_ptr!(out_identity_id);
+    check_ptr!(out_identity_handle);
+    if identity_pubkeys_count == 0 {
+        return PlatformWalletFFIResult::err(
+            PlatformWalletFFIResultCode::ErrorInvalidParameter,
+            "`identity_pubkeys_count` must be >= 1",
+        );
+    }
+    register_from_addresses(
+        wallet_handle,
+        identity_index,
+        identity_pubkeys,
+        identity_pubkeys_count,
+        signer_identity_handle,
+        signer_address_handle,
+        IdentityFundingInputs::Auto {
+            account_index,
+            amount: amount_credits,
+        },
+        None,
         out_identity_id,
         out_identity_handle,
     )
@@ -646,7 +707,7 @@ unsafe fn register_from_addresses(
     identity_pubkeys_count: usize,
     signer_identity_handle: *mut SignerHandle,
     signer_address_handle: *mut SignerHandle,
-    input_map: BTreeMap<PlatformAddress, Credits>,
+    inputs: IdentityFundingInputs,
     output_map: Option<(PlatformAddress, Credits)>,
     out_identity_id: *mut [u8; 32],
     out_identity_handle: *mut Handle,
@@ -688,7 +749,7 @@ unsafe fn register_from_addresses(
             wallet
                 .register_from_addresses(
                     &placeholder,
-                    input_map,
+                    inputs,
                     output_map,
                     identity_index,
                     identity_signer,

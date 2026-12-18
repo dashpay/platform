@@ -3,6 +3,7 @@ use dpp::balances::total_single_token_balance::TotalSingleTokenBalance;
 use dpp::bincode::config::standard;
 use dpp::address_funds::{AddressPublicKey, PlatformAddress};
 use dpp::data_contract::associated_token::token_perpetual_distribution::reward_distribution_moment::RewardDistributionMoment;
+use dpp::data_contract::full_validation_is_built_in;
 use dpp::data_contract::group::Group;
 use dpp::group::group_action::GroupAction;
 use dpp::tokens::contract_info::TokenContractInfo;
@@ -60,7 +61,7 @@ use drive_proof_verifier::types::token_status::TokenStatuses;
 use drive::grovedb::GroveTrunkQueryResult;
 use drive_proof_verifier::types::{
     AddressInfo, Contenders, ContestedResources, CurrentQuorumsInfo, ElementFetchRequestItem,
-    IdentityBalanceAndRevision, IndexMap, MasternodeProtocolVote, MostRecentShieldedAnchor,
+    IdentityBalanceAndRevision, IdentityKeysPage, IdentityWithKeys, IndexMap, MasternodeProtocolVote, MostRecentShieldedAnchor,
     PlatformAddressTrunkState, PrefundedSpecializedBalance, ProposerBlockCounts,
     RecentAddressBalanceChanges, RecentCompactedAddressBalanceChanges, ResourceVoteWithCount,
     RetrievedValues,
@@ -68,6 +69,9 @@ use drive_proof_verifier::types::{
     ShieldedNullifierStatus, ShieldedNullifierStatuses, ShieldedPoolState,
     TokenPreProgrammedDistributions, TotalCreditsInPlatform, VotePollsGroupedByTimestamp, Voters,
 };
+use dpp::identity::accessors::IdentityGettersV0;
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use dpp::identity::KeyID;
 use std::{collections::BTreeMap, hash::Hash};
 
 static BINCODE_CONFIG: bincode::config::Configuration = bincode::config::standard();
@@ -217,9 +221,20 @@ impl MockResponse for DataContract {
     where
         Self: Sized,
     {
-        DataContract::versioned_deserialize_untrusted(buf, true, sdk.version())
-            .expect("decode data")
+        decode_mocked_contract(sdk, buf)
     }
+}
+
+/// A contract a test mocked, decoded from the bytes [`MockResponse::mock_serialize`] wrote:
+/// checked wherever this build of dpp makes the check, and decoded as written where it does
+/// not (protocol versions 1 to 14 in a build without the schema checks of those versions).
+fn decode_mocked_contract(sdk: &MockDashPlatformSdk, buf: &[u8]) -> DataContract {
+    DataContract::versioned_deserialize_untrusted(
+        buf,
+        full_validation_is_built_in(sdk.version()),
+        sdk.version(),
+    )
+    .expect("decode data")
 }
 
 // FIXME: Seems that DataContract doesn't implement PlatformVersionedDecode + PlatformVersionEncode,
@@ -233,11 +248,7 @@ impl MockResponse for (DataContract, Vec<u8>) {
     where
         Self: Sized,
     {
-        (
-            DataContract::versioned_deserialize_untrusted(buf, true, sdk.version())
-                .expect("decode data"),
-            buf.to_vec(),
-        )
+        (decode_mocked_contract(sdk, buf), buf.to_vec())
     }
 }
 
@@ -1217,6 +1228,155 @@ impl MockResponse for IdentitiesContractKeys {
 }
 
 impl_mock_response!(Identity);
+
+/// The fields of an identity with keys, or of a page of keys, as a mock stores them: the id,
+/// the balance, the revision, the serialized keys and the key the next page starts after.
+type MockedIdentityKeys = (Vec<u8>, Option<u64>, u64, Vec<Vec<u8>>, Option<u32>);
+
+/// What the mocked form of an identity with keys starts with. No encoded [`Identity`] starts
+/// with it, so the two are told apart.
+const MOCKED_IDENTITY_KEYS_MARKER: &[u8] = b"identity-with-keys:";
+
+fn mock_serialize_identity_keys(
+    sdk: &MockDashPlatformSdk,
+    id: &Identifier,
+    balance: Option<u64>,
+    revision: u64,
+    public_keys: &BTreeMap<KeyID, IdentityPublicKey>,
+    next_start_after: Option<KeyID>,
+) -> Vec<u8> {
+    let fields: MockedIdentityKeys = (
+        id.to_vec(),
+        balance,
+        revision,
+        public_keys
+            .values()
+            .map(|key| key.mock_serialize(sdk))
+            .collect(),
+        next_start_after,
+    );
+    let mut encoded = MOCKED_IDENTITY_KEYS_MARKER.to_vec();
+    encoded.extend(bincode::encode_to_vec(fields, BINCODE_CONFIG).expect("encode identity keys"));
+    encoded
+}
+
+fn mock_deserialize_identity_keys(
+    sdk: &MockDashPlatformSdk,
+    buf: &[u8],
+) -> (
+    Identifier,
+    Option<u64>,
+    u64,
+    BTreeMap<KeyID, IdentityPublicKey>,
+    Option<KeyID>,
+) {
+    let buf = buf
+        .strip_prefix(MOCKED_IDENTITY_KEYS_MARKER)
+        .expect("decode identity keys");
+    let ((id, balance, revision, keys, next_start_after), _): (MockedIdentityKeys, _) =
+        bincode::decode_from_slice(buf, BINCODE_CONFIG).expect("decode identity keys");
+    let public_keys = keys
+        .iter()
+        .map(|key| {
+            let key = IdentityPublicKey::mock_deserialize(sdk, key);
+            (key.id(), key)
+        })
+        .collect();
+    (
+        Identifier::from_bytes(&id).expect("decode identity id"),
+        balance,
+        revision,
+        public_keys,
+        next_start_after,
+    )
+}
+
+impl MockResponse for IdentityWithKeys {
+    fn mock_serialize(&self, sdk: &MockDashPlatformSdk) -> Vec<u8> {
+        mock_serialize_identity_keys(
+            sdk,
+            &self.id,
+            self.balance,
+            self.revision,
+            &self.public_keys,
+            self.next_start_after,
+        )
+    }
+
+    /// A whole identity is fetched as its first page of keys and the pages after it once
+    /// the network is known to serve them. A test that registered the whole [`Identity`] for
+    /// the request is answered as a node would answer: with the first page of its keys, and
+    /// the key the next page starts after when that page is full. An identity of less than a
+    /// page is read back whichever way the SDK asks; a larger one needs its other pages
+    /// registered too, as a node would be asked for them.
+    fn mock_deserialize(sdk: &MockDashPlatformSdk, buf: &[u8]) -> Self
+    where
+        Self: Sized,
+    {
+        if !buf.starts_with(MOCKED_IDENTITY_KEYS_MARKER) {
+            let identity = Identity::mock_deserialize(sdk, buf);
+            let page_size = sdk.version().drive_abci.query.max_returned_elements as usize;
+            let whole = Self {
+                id: identity.id(),
+                balance: Some(identity.balance()),
+                revision: identity.revision(),
+                public_keys: identity.public_keys().clone(),
+                next_start_after: None,
+            };
+            let first_page: Vec<IdentityPublicKey> = whole
+                .public_keys_in_storage_order()
+                .into_iter()
+                .take(page_size)
+                .cloned()
+                .collect();
+            let next_start_after = first_page
+                .last()
+                .filter(|_| first_page.len() == page_size)
+                .map(|key| key.id());
+            return Self {
+                public_keys: first_page.into_iter().map(|key| (key.id(), key)).collect(),
+                next_start_after,
+                ..whole
+            };
+        }
+        let (id, balance, revision, public_keys, next_start_after) =
+            mock_deserialize_identity_keys(sdk, buf);
+        Self {
+            id,
+            balance,
+            revision,
+            public_keys,
+            next_start_after,
+        }
+    }
+}
+
+impl MockResponse for IdentityKeysPage {
+    fn mock_serialize(&self, sdk: &MockDashPlatformSdk) -> Vec<u8> {
+        mock_serialize_identity_keys(
+            sdk,
+            &self.identity_id,
+            None,
+            self.revision,
+            &self.public_keys,
+            self.next_start_after,
+        )
+    }
+
+    fn mock_deserialize(sdk: &MockDashPlatformSdk, buf: &[u8]) -> Self
+    where
+        Self: Sized,
+    {
+        let (identity_id, _, revision, public_keys, next_start_after) =
+            mock_deserialize_identity_keys(sdk, buf);
+        Self {
+            identity_id,
+            revision,
+            public_keys,
+            next_start_after,
+        }
+    }
+}
 impl_mock_response!(IdentityPublicKey);
 impl_mock_response!(Identifier);
 impl_mock_response!(MasternodeProtocolVote);

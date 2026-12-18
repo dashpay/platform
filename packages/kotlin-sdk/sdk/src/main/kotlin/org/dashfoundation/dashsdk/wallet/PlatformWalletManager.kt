@@ -48,6 +48,7 @@ import org.dashfoundation.dashsdk.persistence.toBase58String
 import org.dashfoundation.dashsdk.persistence.toHex
 import org.dashfoundation.dashsdk.persistence.txoReconcileOrNull
 import org.json.JSONArray
+import org.dashfoundation.dashsdk.security.AdditionalSigningKey
 import org.dashfoundation.dashsdk.security.BiometricGate
 import org.dashfoundation.dashsdk.security.IdentityKeyPrivateKeyDeriver
 import org.dashfoundation.dashsdk.security.KeystoreSigner
@@ -119,6 +120,17 @@ data class PlatformWalletPersistenceCapabilities(
          */
         const val ASSET_LOCK_OPERATION_IDS: Long =
             NativePersistenceBridge.CAPABILITY_ASSET_LOCK_OPERATION_IDS
+
+        /**
+         * The identity an unbound identity top-up pays survives store and
+         * load with its row. Required before native builds a top-up lock for
+         * an identity this wallet does not manage
+         * ([org.dashfoundation.dashsdk.credits.IdentityCredits.topUpExternalIdentityFromCore])
+         * or assigns one a recipient. Mirrors
+         * `PersistenceCapabilities::ASSET_LOCK_IDENTITY_RECIPIENTS` (bit 18).
+         */
+        const val ASSET_LOCK_IDENTITY_RECIPIENTS: Long =
+            NativePersistenceBridge.CAPABILITY_ASSET_LOCK_IDENTITY_RECIPIENTS
     }
 }
 
@@ -713,6 +725,51 @@ class PlatformWalletManager(
         }
     }
 
+    /**
+     * Runs [block] with the handle of a signer that signs with this manager's identity keys
+     * and, for the whole block, with each of [keys] too — for an operation that has to sign
+     * with keys it is adding, for example an identity update that adds an app's encryption
+     * keys, which Platform has those new keys sign too. Port of dashwallet-ios wrapping such an
+     * update in Swift `KeychainSigner.withAdditionalSigningKeys` (`FFI/KeychainSigner.swift`);
+     * see [KeystoreSigner.withAdditionalSigningKeys] for how a held key signs.
+     *
+     * The signer is made for this call only, through the same factory as this manager's own
+     * identity signers, so what signing learns about a wallet key is recorded as always; nothing
+     * is recorded about a held key. This manager's own signer ([signerHandle]) never holds
+     * [keys], so they cannot change what a concurrent wallet operation signs with. Pass the
+     * handle [block] gets wherever the operation takes a signer handle, for example
+     * `identityUpdates.update(walletHandle, identityId, addKeys, disableKeyIds, signerHandle)`.
+     * When [block] returns or throws, the held keys are zeroed and the signer is freed, so
+     * [block] must not start a signing operation that outlives it.
+     *
+     * The keys are copied; zeroing [keys]' arrays is the caller's. The manager's teardown waits
+     * for the whole call.
+     *
+     * [block]'s result is returned even when the caller is cancelled after [block] completed,
+     * as a paid call's is (`opReturningCompletedResult`), so a confirmed update is not mistaken
+     * for one that never happened and retried. The caller is still cancelled, so it must take
+     * the result before suspending again.
+     *
+     * @throws IllegalStateException once the manager is closing; and whatever [block] throws.
+     */
+    suspend fun <T> withAdditionalSigningKeys(
+        keys: List<AdditionalSigningKey>,
+        block: suspend (signerHandle: Long) -> T,
+    ): T = withAdditionalSigningKeysSigner(keys) { dedicated -> block(dedicated.nativeHandle) }
+
+    /**
+     * [withAdditionalSigningKeys], handing [block] the signer made for the call rather than its
+     * handle, so a test can sign through it and see it freed afterwards.
+     */
+    internal suspend fun <T> withAdditionalSigningKeysSigner(
+        keys: List<AdditionalSigningKey>,
+        block: suspend (signer: KeystoreSigner) -> T,
+    ): T = teardownGate.opReturningCompletedResult {
+        identityKeySigners.newSigner().use { dedicated ->
+            dedicated.withAdditionalSigningKeys(keys) { block(dedicated) }
+        }
+    }
+
     /** This manager's own signer, for tests that check what it can sign. */
     internal val signerForTesting: KeystoreSigner get() = signer
 
@@ -840,7 +897,8 @@ class PlatformWalletManager(
      *
      * @return `privateKey to publicKeyData`: the private key in the form dpp
      *   takes it for the key's type (32 bytes, 48 for `ECDSA_P384`, 64 for the
-     *   ML-KEM types, 80 for `ML_DSA_65_ECDSA_P384`), and the
+     *   ML-KEM types, 80 for `ML_DSA_65_ECDSA_P384`, 112 for
+     *   `ML_KEM_768_ECDH_P384`), and the
      *   key's data as an identity holds it (the HASH160 for `ECDSA_HASH160`,
      *   the SHA-256 for `ML_DSA_65_HASH256`).
      */
@@ -2794,7 +2852,8 @@ class PlatformWalletManager(
      * at validation) from the wallet's bound Orchard pool
      * ([account]) to fund
      * a new identity at [identityIndex]. [keys] are the rich registration rows
-     * (built via `RegistrationKeys.buildRegistrationRows`), encoded to the same
+     * (the new identity's own keys from `IdentityRegistration.newIdentityKeys`,
+     * then any rows `RegistrationKeys.buildRegistrationRows` adds), encoded to the same
      * blob every registration path uses; each row's private half must already
      * be persisted. [fallbackAddress] is the REQUIRED PlatformAddress, as its
      * storage bytes (21 for a P2PKH or P2SH address, 33 for a P2PQKH or
@@ -3762,14 +3821,14 @@ class PlatformWalletManager(
      *   parses it and verifies it matches the wallet's network.
      * @param amount credits to withdraw (1 DASH = 1e11 credits); the
      *   network converts to L1 duffs at the 1000:1 rate.
-     * @param coreFeePerByte the L1 fee rate in duffs/byte (1 is the
-     *   dashmate default, matching the Swift default).
+     * @param coreFeePerByte the L1 fee rate in duffs/byte, a non-zero
+     *   Fibonacci number; defaults to [WithdrawalFees.defaultCoreFeePerByte].
      */
     suspend fun shieldedWithdraw(
         walletId: ByteArray,
         toCoreAddress: String,
         amount: Long,
-        coreFeePerByte: Int = 1,
+        coreFeePerByte: Int = WithdrawalFees.defaultCoreFeePerByte,
         account: Int = 0,
     ): Unit = teardownGate.op {
         require(amount > 0) { "amount must be positive, got $amount" }

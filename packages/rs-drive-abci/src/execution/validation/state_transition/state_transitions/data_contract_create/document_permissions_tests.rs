@@ -1,7 +1,7 @@
 //! Registering and updating contracts with document permissions and shared roles, through
-//! `check_tx` and block processing: the worked examples register at the mock protocol version
-//! selecting the permission tables (`TEST_PLATFORM_V5`) and are refused at the latest protocol
-//! version, which admits neither `permissions` nor `config.roles`.
+//! `check_tx` and block processing: the worked examples register at the latest protocol
+//! version and are refused at protocol version 15, which admits neither `permissions` nor
+//! `config.roles`.
 
 use crate::execution::validation::state_transition::state_transitions::data_contract_common::contract_structure_test_harness::{
     assert_paid_contract_structure_error, assert_paid_contract_structure_error_in_block,
@@ -50,9 +50,8 @@ use dpp::state_transition::data_contract_update_transition::methods::DataContrac
 use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
 use dpp::state_transition::StateTransition;
 use dpp::tests::fixtures::document_permissions::{
-    as_operand, club, dpns_like, forum, grants, versioned_role,
+    as_operand, club, dpns_like, forum, grants, marketplace, versioned_role,
 };
-use platform_version::version::mocks::v5_test::{TEST_PLATFORM_V5, TEST_PROTOCOL_VERSION_5};
 use platform_version::version::PlatformVersion;
 use platform_version::DefaultForPlatformVersion;
 use serde_json::{json, Value};
@@ -80,11 +79,12 @@ fn owner_at(protocol_version: u32) -> Owner {
     }
 }
 
-/// `contract`, parsed with full validation at the permission tables.
+/// `contract`, parsed with full validation at the latest protocol version.
 fn parsed(contract: &Value) -> DataContract {
     let value = dpp::platform_value::to_value(contract).expect("the contract converts");
-    DataContract::from_value(value, true, &TEST_PLATFORM_V5)
-        .unwrap_or_else(|error| panic!("the example parses at the permission tables: {error}"))
+    DataContract::from_value(value, true, PlatformVersion::latest()).unwrap_or_else(|error| {
+        panic!("the example parses at the latest protocol version: {error}")
+    })
 }
 
 /// The create transition of `contract` by `owner`, built at `built_at`, and the id it gives
@@ -112,6 +112,31 @@ async fn create_transition(
     (state_transition, id)
 }
 
+/// The create transition of `contract`, a contract a client refuses to build a transition of
+/// because a node refuses it: the transition of the club, which a client does build, made to
+/// carry `contract` in its place and signed again, and the id it gives the contract.
+async fn create_transition_carrying(
+    owner: &Owner,
+    mut contract: DataContract,
+    built_at: &PlatformVersion,
+) -> (StateTransition, Identifier) {
+    let (mut state_transition, id) = create_transition(owner, parsed(&club()), built_at).await;
+    contract.set_id(id);
+    contract.set_owner_id(owner.identity.id());
+    let carried = DataContractInSerializationFormat::try_from_data_contract_for_transition(
+        &contract, built_at,
+    )
+    .expect("the contract is carried");
+    resign_with_contract(
+        &mut state_transition,
+        |serialized| *serialized = carried,
+        &owner.key,
+        &owner.signer,
+    )
+    .await;
+    (state_transition, id)
+}
+
 fn bytes_of(state_transition: &StateTransition) -> Vec<u8> {
     state_transition
         .serialize_to_bytes()
@@ -136,19 +161,45 @@ fn process_create(owner: &Owner, bytes: Vec<u8>, platform_version: &PlatformVers
 
 /// Sends `contract` as an update signed with the contract nonce `nonce`.
 async fn process_update(owner: &Owner, contract: DataContract, nonce: u64) -> Outcome {
+    process_update_carrying(owner, contract, None, nonce).await
+}
+
+/// Sends an update signed with the contract nonce `nonce`: of `contract`, or, where a client
+/// refuses to build an update of what a node refuses, the update of `contract` made to carry
+/// `carried` in its place and signed again.
+async fn process_update_carrying(
+    owner: &Owner,
+    contract: DataContract,
+    carried: Option<DataContract>,
+    nonce: u64,
+) -> Outcome {
     let contract_id = contract.id();
-    let state_transition = DataContractUpdateTransition::new_from_data_contract(
+    let mut state_transition = DataContractUpdateTransition::new_from_data_contract(
         contract,
         &owner.identity.clone().into_partial_identity_info(),
         owner.key.id(),
         nonce,
         0,
         &owner.signer,
-        &TEST_PLATFORM_V5,
+        PlatformVersion::latest(),
         None,
     )
     .await
     .expect("the update transition is built");
+    if let Some(carried) = carried {
+        let carried = DataContractInSerializationFormat::try_from_data_contract_for_transition(
+            &carried,
+            PlatformVersion::latest(),
+        )
+        .expect("the contract is carried");
+        resign_with_contract(
+            &mut state_transition,
+            |serialized| *serialized = carried,
+            &owner.key,
+            &owner.signer,
+        )
+        .await;
+    }
     let bytes = state_transition
         .serialize_to_bytes()
         .expect("the transition serializes");
@@ -165,11 +216,11 @@ async fn process_update(owner: &Owner, contract: DataContract, nonce: u64) -> Ou
                     contract_id.to_buffer(),
                     true,
                     None,
-                    &TEST_PLATFORM_V5,
+                    PlatformVersion::latest(),
                 )
                 .expect("the contract nonce is read")
         },
-        &TEST_PLATFORM_V5,
+        PlatformVersion::latest(),
     )
 }
 
@@ -185,11 +236,13 @@ fn assert_executed(outcome: &Outcome, what: &str) {
     );
 }
 
-/// The worked examples of the forum, the public grants, the DPNS-like registry and the club.
-fn examples() -> [(&'static str, Value); 4] {
+/// The worked examples of the forum, the public grants, the collectible marketplace, the
+/// DPNS-like registry and the club.
+fn examples() -> [(&'static str, Value); 5] {
     [
         ("forum", forum()),
         ("grants", grants()),
+        ("marketplace", marketplace()),
         ("dpns", dpns_like()),
         ("club", club()),
     ]
@@ -198,18 +251,22 @@ fn examples() -> [(&'static str, Value); 4] {
 #[tokio::test]
 async fn should_register_the_worked_examples_with_their_permissions() {
     for (name, example) in examples() {
-        let owner = owner_at(TEST_PROTOCOL_VERSION_5);
+        let owner = owner_at(PlatformVersion::latest().protocol_version);
         let contract = parsed(&example);
         let (state_transition, id) =
-            create_transition(&owner, contract.clone(), &TEST_PLATFORM_V5).await;
-        let outcome = process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5);
+            create_transition(&owner, contract.clone(), PlatformVersion::latest()).await;
+        let outcome = process_create(
+            &owner,
+            bytes_of(&state_transition),
+            PlatformVersion::latest(),
+        );
         assert_executed(&outcome, name);
 
         // The contract in state keeps the rules and the roles they name
         let fetched = owner
             .platform
             .drive
-            .get_contract_with_fetch_info(id.to_buffer(), true, None, &TEST_PLATFORM_V5)
+            .get_contract_with_fetch_info(id.to_buffer(), true, None, PlatformVersion::latest())
             .expect("the contract is read")
             .unwrap_or_else(|| panic!("{name}: the contract is stored"));
         let stored = &fetched.contract;
@@ -226,30 +283,41 @@ async fn should_register_the_worked_examples_with_their_permissions() {
     }
 }
 
-/// At the latest protocol version a contract declaring shared roles is refused before it is
-/// read, unpaid: its config V3 is active at no protocol version.
+/// At protocol version 15 a contract declaring shared roles is refused: a client building
+/// the transition at that version refuses to, and a node of that version refuses the one a
+/// client builds at the latest version before it is read, unpaid, as not active there.
 #[tokio::test]
-async fn should_refuse_the_worked_examples_at_the_latest_protocol_version() {
+async fn should_refuse_the_worked_examples_at_protocol_version_15() {
+    let protocol_version_15 = PlatformVersion::get(15).expect("protocol version 15");
     for (name, example) in examples() {
-        let owner = owner_at(PlatformVersion::latest().protocol_version);
-        let (state_transition, _) =
-            create_transition(&owner, parsed(&example), &TEST_PLATFORM_V5).await;
-        let outcome = process_create(
-            &owner,
-            bytes_of(&state_transition),
-            PlatformVersion::latest(),
+        let owner = owner_at(protocol_version_15.protocol_version);
+        let built_at_15 = DataContractCreateTransition::new_from_data_contract(
+            parsed(&example),
+            1,
+            &owner.identity.clone().into_partial_identity_info(),
+            owner.key.id(),
+            &owner.signer,
+            protocol_version_15,
+            None,
+        )
+        .await;
+        assert!(
+            matches!(&built_at_15, Err(dpp::ProtocolError::NotSupported(message)) if message.contains("roles")),
+            "{name}: {built_at_15:?}"
         );
+        let (state_transition, _) =
+            create_transition(&owner, parsed(&example), PlatformVersion::latest()).await;
+        let outcome = process_create(&owner, bytes_of(&state_transition), protocol_version_15);
         assert_refused_unpaid_as_not_active(&outcome, "DataContractCreate");
         assert_eq!(outcome.nonce_after, outcome.nonce_before, "{name}");
     }
 }
 
-/// Without shared roles, `permissions` alone is refused at the latest protocol version, whose
-/// transitions carry typed definitions: the build of a definition at that version reads no
-/// permissions and refuses one declaring them on every read, so `check_tx` refuses it and the
-/// block refuses it as a paid error.
+/// Without shared roles, `permissions` alone registers from a typed definition, the form a
+/// transition carries at the latest protocol version: the build of a definition there reads
+/// them, so `check_tx` and the block admit the contract, and state keeps the rule.
 #[tokio::test]
-async fn should_refuse_permissions_without_roles_at_the_latest_protocol_version() {
+async fn should_register_permissions_without_roles_from_a_carried_definition() {
     let owner = owner_at(PlatformVersion::latest().protocol_version);
     let mut example = grants();
     example["config"] = json!({ "$formatVersion": "2" });
@@ -263,7 +331,7 @@ async fn should_refuse_permissions_without_roles_at_the_latest_protocol_version(
             "additionalProperties": false
         }
     });
-    let (mut state_transition, _) =
+    let (mut state_transition, id) =
         create_transition(&owner, parsed(&example), PlatformVersion::latest()).await;
     // `permissions` added to the carried definition, signed again, as a client would send it
     let note = DocumentTypeDefinition::try_from_schema(
@@ -295,38 +363,38 @@ async fn should_refuse_permissions_without_roles_at_the_latest_protocol_version(
     )
     .await;
     let outcome = process_create(&owner, bytes, PlatformVersion::latest());
-    let refused = |error: &ConsensusError| {
-        matches!(
-            error,
-            ConsensusError::BasicError(BasicError::ContractError(
-                DataContractError::InvalidContractStructure(message)
-            )) if message.contains("declares permissions")
-        )
-    };
-    match &outcome.check_tx {
-        Ok(errors) => assert!(
-            errors.iter().any(refused),
-            "check_tx refuses the definition: {errors:?}"
-        ),
-        Err(error) => panic!("expected check_tx to judge the transition, got {error}"),
-    }
-    match &outcome.block {
-        StateTransitionExecutionResult::PaidConsensusError { error, .. } => {
-            assert!(refused(error), "{error:?}")
-        }
-        result => panic!("expected a paid refusal of `permissions`, got {result:?}"),
-    }
+    assert_executed(&outcome, "permissions without roles");
+    let fetched = owner
+        .platform
+        .drive
+        .get_contract_with_fetch_info(id.to_buffer(), true, None, PlatformVersion::latest())
+        .expect("the contract is read")
+        .expect("the contract is stored");
+    let note = fetched
+        .contract
+        .document_type_for_name("note")
+        .expect("the type is stored");
+    let permissions = note.permissions().expect("the type keeps its permissions");
+    assert_eq!(
+        permissions.rules.keys().collect::<Vec<_>>(),
+        vec!["anyone"],
+        "{permissions:?}"
+    );
 }
 
 /// The rules and the roles are frozen: an update keeping them, and adding a type with
 /// permissions, executes; one changing a rule is refused, paid, at its path.
 #[tokio::test]
 async fn should_update_a_contract_only_keeping_its_permissions() {
-    let owner = owner_at(TEST_PROTOCOL_VERSION_5);
+    let owner = owner_at(PlatformVersion::latest().protocol_version);
     let (state_transition, id) =
-        create_transition(&owner, parsed(&club()), &TEST_PLATFORM_V5).await;
+        create_transition(&owner, parsed(&club()), PlatformVersion::latest()).await;
     assert_executed(
-        &process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5),
+        &process_create(
+            &owner,
+            bytes_of(&state_transition),
+            PlatformVersion::latest(),
+        ),
         "club",
     );
 
@@ -391,7 +459,7 @@ async fn create_transition_with_nonce(
         &owner.identity.clone().into_partial_identity_info(),
         owner.key.id(),
         &owner.signer,
-        &TEST_PLATFORM_V5,
+        PlatformVersion::latest(),
         None,
     )
     .await
@@ -472,7 +540,11 @@ async fn register_registry(owner: &Owner) -> Identifier {
     let (state_transition, id) =
         create_transition_with_nonce(owner, parsed(&membership_registry()), 1).await;
     assert_executed(
-        &process_create(owner, bytes_of(&state_transition), &TEST_PLATFORM_V5),
+        &process_create(
+            owner,
+            bytes_of(&state_transition),
+            PlatformVersion::latest(),
+        ),
         "the registry",
     );
     id
@@ -487,7 +559,7 @@ fn profile_by_owner() -> Value {
 /// `refersTo` gets, or as a lookup a role cannot make, when it does not.
 #[tokio::test]
 async fn should_check_a_role_leaf_naming_another_contract_against_its_stored_state() {
-    let owner = owner_at(TEST_PROTOCOL_VERSION_5);
+    let owner = owner_at(PlatformVersion::latest().protocol_version);
     let registry = register_registry(&owner).await;
 
     let (state_transition, _) = create_transition_with_nonce(
@@ -497,7 +569,11 @@ async fn should_check_a_role_leaf_naming_another_contract_against_its_stored_sta
     )
     .await;
     assert_executed(
-        &process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5),
+        &process_create(
+            &owner,
+            bytes_of(&state_transition),
+            PlatformVersion::latest(),
+        ),
         "a role found by its owner's profile",
     );
 
@@ -569,7 +645,11 @@ async fn should_check_a_role_leaf_naming_another_contract_against_its_stored_sta
     ]) {
         let (state_transition, _) =
             create_transition_with_nonce(&owner, parsed(&contract), nonce).await;
-        let outcome = process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5);
+        let outcome = process_create(
+            &owner,
+            bytes_of(&state_transition),
+            PlatformVersion::latest(),
+        );
         match &outcome.block {
             StateTransitionExecutionResult::PaidConsensusError { error, .. } => {
                 assert_eq!(error.code(), code, "{what}: {error:?}")
@@ -585,14 +665,18 @@ async fn should_check_a_role_leaf_naming_another_contract_against_its_stored_sta
 /// club created before still updates.
 #[tokio::test]
 async fn should_not_check_a_role_leaf_naming_another_contract_again_on_update() {
-    let owner = owner_at(TEST_PROTOCOL_VERSION_5);
+    let owner = owner_at(PlatformVersion::latest().protocol_version);
     let registry = register_registry(&owner).await;
     let card_by_owner = json!({ "documentType": "card", "findBy": { "$ownerId": "$actorId" } });
     let club_with_card = club_naming(registry, card_by_owner.clone());
     let (state_transition, club_id) =
         create_transition_with_nonce(&owner, parsed(&club_with_card), 2).await;
     assert_executed(
-        &process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5),
+        &process_create(
+            &owner,
+            bytes_of(&state_transition),
+            PlatformVersion::latest(),
+        ),
         "the club naming the registry's cards",
     );
 
@@ -613,7 +697,11 @@ async fn should_not_check_a_role_leaf_naming_another_contract_again_on_update() 
     let (state_transition, _) =
         create_transition_with_nonce(&owner, parsed(&club_with_card), 3).await;
     assert_executed(
-        &process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5),
+        &process_create(
+            &owner,
+            bytes_of(&state_transition),
+            PlatformVersion::latest(),
+        ),
         "a club naming the registry's cards, now permanent",
     );
 
@@ -646,7 +734,7 @@ async fn should_not_check_a_role_leaf_naming_another_contract_again_on_update() 
 /// `inList` list and the rules of a role.
 #[tokio::test]
 async fn should_check_a_role_no_type_names_against_the_other_contract() {
-    let owner = owner_at(TEST_PROTOCOL_VERSION_5);
+    let owner = owner_at(PlatformVersion::latest().protocol_version);
     let registry = register_registry(&owner).await;
     let unnamed = |leaf: Value| {
         let mut contract = club_naming(registry, leaf);
@@ -686,7 +774,11 @@ async fn should_check_a_role_no_type_names_against_the_other_contract() {
     ]) {
         let (state_transition, _) =
             create_transition_with_nonce(&owner, parsed(&contract), nonce).await;
-        let outcome = process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5);
+        let outcome = process_create(
+            &owner,
+            bytes_of(&state_transition),
+            PlatformVersion::latest(),
+        );
         match &outcome.block {
             StateTransitionExecutionResult::PaidConsensusError { error, .. } => {
                 assert_eq!(error.code(), code, "{what}: {error:?}")
@@ -697,7 +789,11 @@ async fn should_check_a_role_no_type_names_against_the_other_contract() {
     let (state_transition, _) =
         create_transition_with_nonce(&owner, parsed(&unnamed(profile_by_owner())), 6).await;
     assert_executed(
-        &process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5),
+        &process_create(
+            &owner,
+            bytes_of(&state_transition),
+            PlatformVersion::latest(),
+        ),
         "a role no type names, found by its owner's profile",
     );
 }
@@ -715,7 +811,7 @@ fn club_with_senior(where_entries: Value, rule: Option<Value>) -> Value {
         "where": where_entries
     }));
     let event = &mut contract["documentSchemas"]["event"];
-    event["properties"]["minLevel"] = json!({ "type": "integer", "minimum": 0, "position": 2 });
+    event["properties"]["minLevel"] = json!({ "type": "u64", "minimum": 0, "position": 2 });
     event["properties"]["alias"] = json!({ "type": "string", "maxLength": 32, "position": 3 });
     event["required"] = json!(["title", "startsAt", "minLevel", "alias"]);
     event["immutable"] = json!(["minLevel", "alias"]);
@@ -734,7 +830,7 @@ fn seniors_post() -> Option<Value> {
 /// narrowing would mean nothing. What the member type alone decides is the contract parse's.
 #[tokio::test]
 async fn should_check_the_where_of_a_role_in_the_contract_against_its_source() {
-    let owner = owner_at(TEST_PROTOCOL_VERSION_5);
+    let owner = owner_at(PlatformVersion::latest().protocol_version);
     let (state_transition, _) = create_transition_with_nonce(
         &owner,
         parsed(&club_with_senior(
@@ -745,7 +841,11 @@ async fn should_check_the_where_of_a_role_in_the_contract_against_its_source() {
     )
     .await;
     assert_executed(
-        &process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5),
+        &process_create(
+            &owner,
+            bytes_of(&state_transition),
+            PlatformVersion::latest(),
+        ),
         "a nickname compared with the event's alias",
     );
 
@@ -759,7 +859,11 @@ async fn should_check_the_where_of_a_role_in_the_contract_against_its_source() {
             nonce,
         )
         .await;
-        let outcome = process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5);
+        let outcome = process_create(
+            &owner,
+            bytes_of(&state_transition),
+            PlatformVersion::latest(),
+        );
         match &outcome.block {
             StateTransitionExecutionResult::PaidConsensusError { error, .. } => {
                 assert_eq!(error.code(), 40126, "{what}: {error:?}")
@@ -772,12 +876,16 @@ async fn should_check_the_where_of_a_role_in_the_contract_against_its_source() {
 /// A role no type names at the create is judged with the type an update adds to name it.
 #[tokio::test]
 async fn should_check_the_where_of_a_role_in_the_contract_with_a_type_an_update_adds() {
-    let owner = owner_at(TEST_PROTOCOL_VERSION_5);
+    let owner = owner_at(PlatformVersion::latest().protocol_version);
     let unnamed = club_with_senior(json!({ "nickname": { "notEqual": "alias" } }), None);
     let (state_transition, club_id) =
         create_transition_with_nonce(&owner, parsed(&unnamed), 1).await;
     assert_executed(
-        &process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5),
+        &process_create(
+            &owner,
+            bytes_of(&state_transition),
+            PlatformVersion::latest(),
+        ),
         "the club with a role no type names",
     );
 
@@ -808,7 +916,7 @@ async fn should_check_the_where_of_a_role_in_the_contract_with_a_type_an_update_
     // in kind alone
     let outcome = process_update(
         &owner,
-        with_notice(json!({ "type": "integer", "minimum": 0, "position": 0 })),
+        with_notice(json!({ "type": "u64", "minimum": 0, "position": 0 })),
         2,
     )
     .await;
@@ -830,11 +938,11 @@ async fn should_check_the_where_of_a_role_in_the_contract_with_a_type_an_update_
     );
 }
 
-/// The contract fetches the reference checks of `contract`, created at the permission tables,
+/// The contract fetches the reference checks of `contract`, created at the latest protocol version,
 /// bill against `owner`'s platform, and whether they admit it.
 fn billed_fetches(owner: &Owner, contract: &DataContract) -> (usize, bool) {
     let mut execution_context =
-        StateTransitionExecutionContext::default_for_platform_version(&TEST_PLATFORM_V5)
+        StateTransitionExecutionContext::default_for_platform_version(PlatformVersion::latest())
             .expect("an execution context");
     let result = validate_data_contract_references(
         contract,
@@ -842,7 +950,7 @@ fn billed_fetches(owner: &Owner, contract: &DataContract) -> (usize, bool) {
         &BlockInfo::default(),
         &mut execution_context,
         None,
-        &TEST_PLATFORM_V5,
+        PlatformVersion::latest(),
     )
     .expect("the reference checks run");
     let fetches = execution_context
@@ -858,7 +966,7 @@ fn billed_fetches(owner: &Owner, contract: &DataContract) -> (usize, bool) {
 /// it too, share the one fetch.
 #[tokio::test]
 async fn should_bill_one_fetch_of_another_contract_role_leaves_name() {
-    let owner = owner_at(TEST_PROTOCOL_VERSION_5);
+    let owner = owner_at(PlatformVersion::latest().protocol_version);
     let registry = register_registry(&owner).await;
     let registry_text = registry.to_string(dpp::platform_value::string_encoding::Encoding::Base58);
 
@@ -903,7 +1011,7 @@ async fn should_bill_one_fetch_of_another_contract_role_leaves_name() {
 /// A by-id leaf naming another contract is checked as a `refersTo` by id there.
 #[tokio::test]
 async fn should_check_a_by_id_role_leaf_naming_another_contract() {
-    let owner = owner_at(TEST_PROTOCOL_VERSION_5);
+    let owner = owner_at(PlatformVersion::latest().protocol_version);
     let registry = register_registry(&owner).await;
     let with_where = |where_entries: Value| {
         let mut contract = club_naming(
@@ -924,7 +1032,11 @@ async fn should_check_a_by_id_role_leaf_naming_another_contract() {
         create_transition_with_nonce(&owner, with_where(json!({ "$ownerId": "$actorId" })), 2)
             .await;
     assert_executed(
-        &process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5),
+        &process_create(
+            &owner,
+            bytes_of(&state_transition),
+            PlatformVersion::latest(),
+        ),
         "the profile the event names, owned by the actor",
     );
     let (state_transition, _) = create_transition_with_nonce(
@@ -933,7 +1045,11 @@ async fn should_check_a_by_id_role_leaf_naming_another_contract() {
         3,
     )
     .await;
-    let outcome = process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5);
+    let outcome = process_create(
+        &owner,
+        bytes_of(&state_transition),
+        PlatformVersion::latest(),
+    );
     match &outcome.block {
         StateTransitionExecutionResult::PaidConsensusError { error, .. } => {
             assert_eq!(error.code(), 40126, "{error:?}")
@@ -950,7 +1066,7 @@ async fn should_check_a_by_id_role_leaf_naming_another_contract() {
 /// role reading the contract's own types.
 #[tokio::test]
 async fn should_check_the_referenced_side_of_a_role_no_type_names() {
-    let owner = owner_at(TEST_PROTOCOL_VERSION_5);
+    let owner = owner_at(PlatformVersion::latest().protocol_version);
     let registry = register_registry(&owner).await;
     let unnamed = |mut contract: Value| {
         if let Some(permissions) =
@@ -978,7 +1094,11 @@ async fn should_check_the_referenced_side_of_a_role_no_type_names() {
     ]) {
         let (state_transition, _) =
             create_transition_with_nonce(&owner, parsed(&contract), nonce).await;
-        let outcome = process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5);
+        let outcome = process_create(
+            &owner,
+            bytes_of(&state_transition),
+            PlatformVersion::latest(),
+        );
         match &outcome.block {
             StateTransitionExecutionResult::PaidConsensusError { error, .. } => {
                 assert_eq!(error.code(), 40126, "{what}: {error:?}")
@@ -993,7 +1113,11 @@ async fn should_check_the_referenced_side_of_a_role_no_type_names() {
     )
     .await;
     assert_executed(
-        &process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5),
+        &process_create(
+            &owner,
+            bytes_of(&state_transition),
+            PlatformVersion::latest(),
+        ),
         "a role no type names whose where the profile can hold",
     );
 }
@@ -1005,7 +1129,7 @@ async fn should_check_the_referenced_side_of_a_role_no_type_names() {
 /// is never blocked by it.
 #[tokio::test]
 async fn should_check_a_new_use_of_a_role_in_another_contract_on_update() {
-    let owner = owner_at(TEST_PROTOCOL_VERSION_5);
+    let owner = owner_at(PlatformVersion::latest().protocol_version);
     let registry = register_registry(&owner).await;
     let mut leaf = profile_by_owner();
     leaf["where"] = json!({ "name": { "notEqual": "alias" } });
@@ -1017,7 +1141,11 @@ async fn should_check_a_new_use_of_a_role_in_another_contract_on_update() {
     let (state_transition, club_id) =
         create_transition_with_nonce(&owner, parsed(&club_with_alias), 2).await;
     assert_executed(
-        &process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5),
+        &process_create(
+            &owner,
+            bytes_of(&state_transition),
+            PlatformVersion::latest(),
+        ),
         "the club comparing a profile's name with an event's alias",
     );
 
@@ -1051,7 +1179,7 @@ async fn should_check_a_new_use_of_a_role_in_another_contract_on_update() {
         "documentsMutable": false,
         "canBeDeleted": true,
         "properties": {
-            "alias": { "type": "integer", "minimum": 0, "position": 0 },
+            "alias": { "type": "u64", "minimum": 0, "position": 0 },
             "text": { "type": "string", "maxLength": 63, "position": 1 }
         },
         "required": ["alias", "text"],
@@ -1080,7 +1208,7 @@ async fn should_check_a_new_use_of_a_role_in_another_contract_on_update() {
 /// it is, in both.
 #[tokio::test]
 async fn should_name_the_referring_property_alike_whether_a_type_names_the_role_or_not() {
-    let owner = owner_at(TEST_PROTOCOL_VERSION_5);
+    let owner = owner_at(PlatformVersion::latest().protocol_version);
     let registry = register_registry(&owner).await;
     let with_alias = |named: bool| {
         let mut leaf = profile_by_owner();
@@ -1100,7 +1228,11 @@ async fn should_name_the_referring_property_alike_whether_a_type_names_the_role_
     for (nonce, named) in [(2u64, true), (3, false)] {
         let (state_transition, _) =
             create_transition_with_nonce(&owner, parsed(&with_alias(named)), nonce).await;
-        let outcome = process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5);
+        let outcome = process_create(
+            &owner,
+            bytes_of(&state_transition),
+            PlatformVersion::latest(),
+        );
         match &outcome.block {
             StateTransitionExecutionResult::PaidConsensusError {
                 error:
@@ -1121,7 +1253,7 @@ async fn should_name_the_referring_property_alike_whether_a_type_names_the_role_
 /// a where entry another contract's type cannot hold, whether a type names the role or not.
 #[tokio::test]
 async fn should_name_a_role_s_actor_as_written_in_a_refused_where_entry() {
-    let owner = owner_at(TEST_PROTOCOL_VERSION_5);
+    let owner = owner_at(PlatformVersion::latest().protocol_version);
     let registry = register_registry(&owner).await;
     // The registry's profiles never change hands, so they record no creator id
     let by_creator = |named: bool| {
@@ -1147,7 +1279,11 @@ async fn should_name_a_role_s_actor_as_written_in_a_refused_where_entry() {
     for (nonce, named) in [(2u64, true), (3, false)] {
         let (state_transition, _) =
             create_transition_with_nonce(&owner, parsed(&by_creator(named)), nonce).await;
-        let outcome = process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5);
+        let outcome = process_create(
+            &owner,
+            bytes_of(&state_transition),
+            PlatformVersion::latest(),
+        );
         match &outcome.block {
             StateTransitionExecutionResult::PaidConsensusError {
                 error:
@@ -1191,11 +1327,16 @@ async fn should_refuse_a_create_carrying_a_role_the_grammar_refuses_as_a_contrac
     let one_operand =
         "at anyOf must list at least two operands: a single one is declared on its own";
 
-    let owner = owner_at(TEST_PROTOCOL_VERSION_5);
+    let owner = owner_at(PlatformVersion::latest().protocol_version);
     let mut contract = parsed(&club());
     with_one_operand_role(&mut contract, "admin", "admin");
-    let (state_transition, _) = create_transition(&owner, contract, &TEST_PLATFORM_V5).await;
-    let outcome = process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5);
+    let (state_transition, _) =
+        create_transition_carrying(&owner, contract, PlatformVersion::latest()).await;
+    let outcome = process_create(
+        &owner,
+        bytes_of(&state_transition),
+        PlatformVersion::latest(),
+    );
     assert_paid_contract_structure_error(
         &outcome,
         &format!("document type \"event\" names the role \"@admin\", which {one_operand}"),
@@ -1203,11 +1344,16 @@ async fn should_refuse_a_create_carrying_a_role_the_grammar_refuses_as_a_contrac
     );
     assert_structure_error_code(&outcome);
 
-    let owner = owner_at(TEST_PROTOCOL_VERSION_5);
+    let owner = owner_at(PlatformVersion::latest().protocol_version);
     let mut contract = parsed(&club());
     with_one_operand_role(&mut contract, "spare", "member");
-    let (state_transition, _) = create_transition(&owner, contract, &TEST_PLATFORM_V5).await;
-    let outcome = process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5);
+    let (state_transition, _) =
+        create_transition_carrying(&owner, contract, PlatformVersion::latest()).await;
+    let outcome = process_create(
+        &owner,
+        bytes_of(&state_transition),
+        PlatformVersion::latest(),
+    );
     assert_paid_contract_structure_error_in_block(
         &outcome,
         &format!("config.roles role \"spare\" {one_operand}"),
@@ -1221,21 +1367,26 @@ async fn should_refuse_a_create_carrying_a_role_the_grammar_refuses_as_a_contrac
 #[tokio::test]
 async fn should_refuse_an_update_carrying_a_role_the_grammar_refuses_as_a_contract_structure_error()
 {
-    let owner = owner_at(TEST_PROTOCOL_VERSION_5);
+    let owner = owner_at(PlatformVersion::latest().protocol_version);
     let (state_transition, id) =
-        create_transition(&owner, parsed(&club()), &TEST_PLATFORM_V5).await;
+        create_transition(&owner, parsed(&club()), PlatformVersion::latest()).await;
     assert_executed(
-        &process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5),
+        &process_create(
+            &owner,
+            bytes_of(&state_transition),
+            PlatformVersion::latest(),
+        ),
         "club",
     );
 
     let mut next = club();
     next["version"] = json!(2);
-    let mut changed = parsed(&next);
-    changed.set_id(id);
-    changed.set_owner_id(owner.identity.id());
+    let mut next_club = parsed(&next);
+    next_club.set_id(id);
+    next_club.set_owner_id(owner.identity.id());
+    let mut changed = next_club.clone();
     with_one_operand_role(&mut changed, "admin", "admin");
-    let outcome = process_update(&owner, changed, 2).await;
+    let outcome = process_update_carrying(&owner, next_club, Some(changed), 2).await;
     assert_paid_contract_structure_error(
         &outcome,
         "document type \"event\" names the role \"@admin\", which at anyOf must list at least \
@@ -1270,7 +1421,7 @@ async fn should_refuse_a_create_carrying_a_role_bounded_by_a_float_of_2_pow_52()
         Constant, Integer, NameOrConstant, OrderedMap, Whole,
     };
 
-    let owner = owner_at(TEST_PROTOCOL_VERSION_5);
+    let owner = owner_at(PlatformVersion::latest().protocol_version);
     let mut contract = parsed(&club());
     let DataContractConfig::V3(mut config) = contract.config().clone() else {
         panic!("the club's config is a V3");
@@ -1294,8 +1445,13 @@ async fn should_refuse_a_create_carrying_a_role_bounded_by_a_float_of_2_pow_52()
         ContractRole::V0(ContractRoleV0 { declaration }),
     );
     contract.set_config(DataContractConfig::V3(config));
-    let (state_transition, _) = create_transition(&owner, contract, &TEST_PLATFORM_V5).await;
-    let outcome = process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5);
+    let (state_transition, _) =
+        create_transition_carrying(&owner, contract, PlatformVersion::latest()).await;
+    let outcome = process_create(
+        &owner,
+        bytes_of(&state_transition),
+        PlatformVersion::latest(),
+    );
     assert_paid_contract_structure_error(
         &outcome,
         "document type \"event\" names the role \"@admin\", which compares where \"rank\" with \
@@ -1310,7 +1466,7 @@ async fn should_refuse_a_create_carrying_a_role_bounded_by_a_float_of_2_pow_52()
 /// the role or not; so is a `refersTo`'s on a permission type.
 #[tokio::test]
 async fn should_name_a_role_s_actor_as_written_in_a_refused_where_condition() {
-    let owner = owner_at(TEST_PROTOCOL_VERSION_5);
+    let owner = owner_at(PlatformVersion::latest().protocol_version);
     let registry = register_registry(&owner).await;
     let refused_referring = |outcome: &Outcome, what: &str| match &outcome.block {
         StateTransitionExecutionResult::PaidConsensusError {
@@ -1350,7 +1506,11 @@ async fn should_name_a_role_s_actor_as_written_in_a_refused_where_condition() {
             let (state_transition, _) =
                 create_transition_with_nonce(&owner, parsed(&contract), nonce).await;
             nonce += 1;
-            let outcome = process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5);
+            let outcome = process_create(
+                &owner,
+                bytes_of(&state_transition),
+                PlatformVersion::latest(),
+            );
             let what = format!("{written}, named: {named}");
             assert_eq!(refused_referring(&outcome, &what), written, "{what}");
         }
@@ -1371,7 +1531,11 @@ async fn should_name_a_role_s_actor_as_written_in_a_refused_where_condition() {
     });
     let (state_transition, _) =
         create_transition_with_nonce(&owner, parsed(&contract), nonce).await;
-    let outcome = process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5);
+    let outcome = process_create(
+        &owner,
+        bytes_of(&state_transition),
+        PlatformVersion::latest(),
+    );
     assert_eq!(
         refused_referring(&outcome, "a refersTo"),
         r#"{ "notEqual": "$actorId" }"#
@@ -1384,7 +1548,7 @@ async fn should_name_a_role_s_actor_as_written_in_a_refused_where_condition() {
 /// the kind read from that type as state holds it.
 #[tokio::test]
 async fn should_register_a_role_without_type_finding_a_deletable_type_in_another_contract() {
-    let owner = owner_at(TEST_PROTOCOL_VERSION_5);
+    let owner = owner_at(PlatformVersion::latest().protocol_version);
     let registry = register_registry(&owner).await;
     let leaf = profile_by_owner();
     assert!(
@@ -1394,16 +1558,96 @@ async fn should_register_a_role_without_type_finding_a_deletable_type_in_another
     let (state_transition, _) =
         create_transition_with_nonce(&owner, parsed(&club_naming(registry, leaf)), 2).await;
     assert_executed(
-        &process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5),
+        &process_create(
+            &owner,
+            bytes_of(&state_transition),
+            PlatformVersion::latest(),
+        ),
         "a role finding the registry's deletable profiles",
     );
+}
+
+/// An indexOnly or a private type of another contract is no type a role finds its members in:
+/// the create naming either is refused, paid. An indexOnly index is never declared unique, so
+/// no `findBy` finds one document through it; a private type is no reference target at all.
+#[tokio::test]
+async fn should_refuse_a_role_finding_an_index_only_or_private_type_in_another_contract() {
+    let owner = owner_at(PlatformVersion::latest().protocol_version);
+    let mut registry = membership_registry();
+    registry["documentSchemas"]["like"] = json!({
+        "type": "object",
+        "indexOnly": true,
+        "documentsMutable": false,
+        "properties": {
+            "postId": { "type": "identifier", "refersTo": { "type": "identity" }, "position": 0 }
+        },
+        "required": ["postId"],
+        "indices": [{ "name": "byPost", "properties": [{ "postId": "asc" }], "countable": true }],
+        "additionalProperties": false
+    });
+    registry["documentSchemas"]["contactRequest"] = json!({
+        "type": "object",
+        "private": { "entrySize": 704 },
+        "documentsMutable": false,
+        "canBeDeleted": false,
+        "properties": {
+            "recipientId": { "type": "identifier", "position": 0 },
+            "encryptedPublicKey": { "type": "array", "byteArray": true, "minItems": 96, "maxItems": 96, "position": 1 }
+        },
+        "required": ["recipientId", "encryptedPublicKey"],
+        "additionalProperties": false
+    });
+    let (state_transition, registry_id) =
+        create_transition_with_nonce(&owner, parsed(&registry), 1).await;
+    assert_executed(
+        &process_create(
+            &owner,
+            bytes_of(&state_transition),
+            PlatformVersion::latest(),
+        ),
+        "the registry with an indexOnly and a private type",
+    );
+    for (nonce, (document_type, find_by, refusal)) in [
+        (
+            "like",
+            json!({ "postId": "$actorId" }),
+            "findBy must find at most one document",
+        ),
+        (
+            "contactRequest",
+            json!({ "recipientId": "$actorId" }),
+            "a private document type can not be the target of a document reference",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let club = club_naming(
+            registry_id,
+            json!({ "documentType": document_type, "findBy": find_by }),
+        );
+        let (state_transition, _) =
+            create_transition_with_nonce(&owner, parsed(&club), nonce as u64 + 2).await;
+        let outcome = process_create(
+            &owner,
+            bytes_of(&state_transition),
+            PlatformVersion::latest(),
+        );
+        match &outcome.block {
+            StateTransitionExecutionResult::PaidConsensusError { error, .. } => assert!(
+                error.to_string().contains(refusal),
+                "{document_type}: {error}"
+            ),
+            result => panic!("{document_type}: expected a paid refusal, got {result:?}"),
+        }
+    }
 }
 
 /// A type of another contract whose documents leave state only through a moderator's recorded
 /// removal is no type a role finds its members in: the create is refused, paid.
 #[tokio::test]
 async fn should_refuse_a_role_finding_a_moderated_only_type_in_another_contract() {
-    let owner = owner_at(TEST_PROTOCOL_VERSION_5);
+    let owner = owner_at(PlatformVersion::latest().protocol_version);
     let mut registry = membership_registry();
     registry["config"] = json!({
         "$formatVersion": "3",
@@ -1422,7 +1666,11 @@ async fn should_refuse_a_role_finding_a_moderated_only_type_in_another_contract(
     let (state_transition, registry_id) =
         create_transition_with_nonce(&owner, parsed(&registry), 1).await;
     assert_executed(
-        &process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5),
+        &process_create(
+            &owner,
+            bytes_of(&state_transition),
+            PlatformVersion::latest(),
+        ),
         "the registry with a moderated-only type",
     );
     let sealed = club_naming(
@@ -1430,7 +1678,11 @@ async fn should_refuse_a_role_finding_a_moderated_only_type_in_another_contract(
         json!({ "documentType": "seal", "findBy": { "holderId": "$actorId" } }),
     );
     let (state_transition, _) = create_transition_with_nonce(&owner, parsed(&sealed), 2).await;
-    let outcome = process_create(&owner, bytes_of(&state_transition), &TEST_PLATFORM_V5);
+    let outcome = process_create(
+        &owner,
+        bytes_of(&state_transition),
+        PlatformVersion::latest(),
+    );
     match &outcome.block {
         StateTransitionExecutionResult::PaidConsensusError { error, .. } => assert!(
             error.to_string().contains(

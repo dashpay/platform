@@ -155,9 +155,9 @@ pub const PROTOCOL_VERSION_15: ProtocolVersion = 15;
 ///    token's holders list it and make offers for it. This version decodes the mode and admits
 ///    no token that has it: a contract whose token is tradeable, and a `TokenConfigUpdate` that
 ///    makes a token tradeable, are refused unpaid as not active (`StateTransitionNotActiveError`,
-///    10603) below `TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION` (16), the refusal
+///    10603) below `TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION` (17), the refusal
 ///    software older than this version gives by failing to decode the mode. The transitions
-///    that place and fill orders come with protocol version 16, and the stored form of the mode
+///    that place and fill orders come with protocol version 17, and the stored form of the mode
 ///    is not final before them, so no contract stores it under this version. The rules a
 ///    tradeable token is held to are in place for the version that admits one: it must be
 ///    transferable (`NonTransferableTokenTradeableError`, 10281), which contract create and
@@ -479,15 +479,15 @@ pub const PROTOCOL_VERSION_15: ProtocolVersion = 15;
 ///     the complete evidence policy at activation, including a zero byte budget.
 ///     Protocol v14 and earlier retain their existing evidence limits.
 ///
-/// 17. **No token marketplace yet**: the token marketplace starts with protocol version 16
+/// 17. **No token marketplace yet**: the token marketplace starts with protocol version 17
 ///     (`TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION`), and nothing of it is part of this version.
 ///     Its escrow trees are not created (`create_initial_state_structure` stays at 4 and
 ///     `transition_to_version_15` inserts none), the token conservation check does not read an
 ///     escrow (`calculate_total_tokens_balance` stays at 1), the escrow methods (`order_escrow`)
 ///     are `None`, the token market contract does not exist (`token_market: 0`, registered
 ///     neither at genesis nor by the upgrade, and absent from the system contract cache), and
-///     no tradeable token is admitted (note 5). Protocol version 16 selects all of it (v16
-///     note 1). The data trigger `bindings` 3
+///     no tradeable token is admitted (note 5). Protocol version 16 selects none of it either
+///     (v16 note 1). The data trigger `bindings` 3
 ///     (`DRIVE_ABCI_VALIDATION_VERSIONS_V11`), which this version selects for DashPay (note
 ///     24), also list the rejects of a replace or a delete of a token market order: they match
 ///     the token market contract's id only, so nothing reaches them before that contract exists.
@@ -1252,7 +1252,11 @@ pub const PLATFORM_V15: PlatformVersion = PlatformVersion {
     fee_version: FEE_VERSION4, // changed: decision proposals prefund their poll with 0.5 Dash (note 12); a private document entry pays its storage and 10,000,000 credits (note 25); a multiple choice proposal pays a 0.2 Dash processing fee on create (note 40)
     system_limits: SYSTEM_LIMITS_V5, // changed: max_compiled_contract_size caps a contract stored compiled at 1 MiB (note 8); max_private_document_entry_size caps a private type's entries at 4096 bytes, and the private document store limits size its store (note 13); max_private_document_entries_per_transition caps a private document create at 16 entries (note 25); max_document_revisions_erased_per_transition caps an erase at 100 revisions (note 41); max_enum_violation_listed_values and max_enum_violation_listed_bytes list at most 16 of a document enum violation's allowed values, in at most 256 bytes (note 6); max_summed_value_magnitude_without_type_total holds a summed property past ±2^27 to values that are never negative on a type keeping its total (note 46); max_history_migration_batch_operations batches the move of retained document histories
     consensus: ConsensusVersions {
+        segregated_witness_active: false,
+        max_witness_bytes: 0,
+        witness_retention: 0,
         tenderdash_consensus_version: 2, // changed: Tenderdash proposer liveness and round skipping (note 44)
+        block: None,
         evidence: Some(ConsensusEvidenceParams {
             max_bytes: 0,
             max_age_num_blocks: 100_000,

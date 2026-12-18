@@ -181,10 +181,9 @@ impl DataContract {
     /// (`DataContract::validate_compiled_size`). A reader that asks for full validation
     /// would otherwise build a contract whole that no node stores.
     ///
-    /// Kept to the contract's own readers: the walk of registration runs before the first
-    /// document type is counted, and costs the number of document types times the size of
-    /// the definitions, so the caller must have held the bytes the format was decoded from to
-    /// `max_serialized_size`, as the untrusted decoders do.
+    /// Kept to the contract's own readers: registration checks the shared definitions
+    /// before the first document type is counted. The caller must have held the bytes
+    /// the format was decoded from to `max_serialized_size`, as the untrusted decoders do.
     pub(in crate::data_contract) fn try_from_untrusted_format_under_registration_rules(
         value: DataContractInSerializationFormat,
         platform_version: &PlatformVersion,

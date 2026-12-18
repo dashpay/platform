@@ -23,7 +23,7 @@
 //! A definition breaking a rule is refused with an [`InvalidDocumentTypeDefinitionError`],
 //! which says where in the definition the rule is broken, by the keywords an author writes.
 
-use super::native_schema::{is_path, is_word, number_above, number_below, SchemaRules};
+use super::native_schema::{is_word, number_above, number_below, SchemaRules};
 use crate::consensus::basic::data_contract::InvalidDocumentTypeDefinitionError;
 use crate::consensus::ConsensusError;
 use crate::data_contract::document_type::definition::v0::property::Property;
@@ -47,12 +47,12 @@ mod tests;
 
 type Checked = Result<(), ProtocolError>;
 
-// The bounds the schema check writes out where it checks a value, named here.
+// The bounds the schema check writes out where it checks a value, named here; those every
+// build holds too (a shared role's leaf is held to them) live in `reference_shape`.
+use super::super::reference_shape::{
+    is_short_path, MAX_LISTED, MAX_NAME_CHARS, MAX_PARAMS, MAX_SHORT_TEXT_CHARS, MAX_WHERE_IN,
+};
 
-/// The longest property path, a `findBy` or `where` name and the other short strings.
-const MAX_SHORT_TEXT_CHARS: usize = 256;
-/// The longest document type name, slot name and the like.
-const MAX_NAME_CHARS: usize = 64;
 /// The longest index name and `summableOffCountIndex`.
 const MAX_INDEX_NAME_CHARS: usize = 32;
 /// The most properties a document type, an object or the contract's definitions declare.
@@ -60,19 +60,12 @@ const MAX_PROPERTIES: usize = 100;
 /// The most indexes a document type declares. The most properties an index lists is
 /// `MAX_INDEX_PROPERTIES`, beside the typed index, which a reader without this check reads too.
 const MAX_INDEXES: usize = 10;
-/// The most names a ranking's `at`, a `terminal` or a `skipIfAbsent` lists, and the most
-/// entries of a `findBy`, a `where` and a `chooseFirst` ordering.
-const MAX_LISTED: usize = 10;
-/// The most parameters of a function, and the most names of an `entryPayload`.
-const MAX_PARAMS: usize = 16;
 /// The most approvals `deleteSettled` asks.
 const MAX_APPROVALS: u8 = 31;
 /// The largest `maxLength` beside a `pattern` or a `format`.
 const MAX_PATTERNED_LENGTH: u64 = 50000;
 /// The largest token amount a cost names.
 const MAX_TOKEN_AMOUNT: u64 = 281_474_976_710_655;
-/// The most members of a `where` `in`.
-const MAX_WHERE_IN: usize = 30;
 /// The size of an identifier, in bytes.
 const IDENTIFIER_BYTES: u64 = 32;
 
@@ -96,7 +89,8 @@ pub(super) fn check_document_type_definition(
 }
 
 /// [`check_document_type_definition`] of `check_document_type_schema` 3, as the schema check of
-/// that generation: the same rules, with `permissions` a keyword a definition may declare.
+/// that generation: the same rules, with `permissions` a keyword a definition may declare, and
+/// `$actorId` a writer a reference names and a property a rule reads.
 pub(super) fn check_document_type_definition_admitting_permissions(
     name: &str,
     definition: &DocumentTypeDefinitionV0,
@@ -193,7 +187,8 @@ struct Place<'a> {
     /// The name of the document type the definition is of.
     document_type_name: &'a str,
     /// The rules of the generation of the check, chosen by its entry point: under
-    /// [`SchemaRules::Protocol15WithPermissions`] a reference may name the writer `$actorId`.
+    /// [`SchemaRules::Protocol15WithPermissions`] a reference may name the writer `$actorId`,
+    /// and a rule may read it.
     rules: SchemaRules,
     platform_version: &'a PlatformVersion,
 }
@@ -261,6 +256,13 @@ impl<'a> Place<'a> {
     fn is_writer_name(&self, text: &str) -> bool {
         text == "$ownerId"
             || (self.rules == SchemaRules::Protocol15WithPermissions && text == ACTOR_ID)
+    }
+
+    /// Whether `text`, a property a rule reads, is `$actorId`, the identity signing the write,
+    /// as the schema check of the same generation reads it: under
+    /// [`SchemaRules::Protocol15WithPermissions`] alone, never through `$old.`.
+    fn is_rule_actor(&self, text: &str) -> bool {
+        self.rules == SchemaRules::Protocol15WithPermissions && text == ACTOR_ID
     }
 
     // ---- limits ----
@@ -410,11 +412,6 @@ fn rule_is_left_out(site: &'static std::panic::Location<'static>) -> bool {
     let site = (site.file(), site.line(), site.column());
     RULES_APPLIED.with(|applied| applied.borrow_mut().insert(site));
     RULE_LEFT_OUT.get() == Some(site)
-}
-
-/// A property path of at most 256 characters, as the schema check reads one.
-fn is_short_path(text: &str) -> bool {
-    text.chars().count() <= MAX_SHORT_TEXT_CHARS && is_path(text)
 }
 
 /// `number` as the JSON number the schema it writes holds.

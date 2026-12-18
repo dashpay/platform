@@ -586,6 +586,14 @@ ValueType at 3 "boolean"
 ValueType at 4 "array"
 ValueType at 5 "object"
 ValueType at 6 "null"
+ValueType at 7 "u8"
+ValueType at 8 "u16"
+ValueType at 9 "u32"
+ValueType at 10 "u64"
+ValueType at 11 "i8"
+ValueType at 12 "i16"
+ValueType at 13 "i32"
+ValueType at 14 "i64"
 Format at 0 "date"
 Format at 1 "date-time"
 Format at 2 "email"
@@ -875,6 +883,7 @@ Immutable at 1 map When(ImmutableWhen)
 ImmutableWhen always 0 "property": String
 ImmutableWhen always 1 "when": Rule
 PrivateDocument always 0 "entrySize": u32
+PrivateDocument bit 0 "buckets": u16
 Scalar at 0 bool Boolean(bool)
 Scalar at 1 number Integer(Integer)
 Scalar at 2 str Text(String)

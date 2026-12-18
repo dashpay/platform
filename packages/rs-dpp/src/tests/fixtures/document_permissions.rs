@@ -1,11 +1,47 @@
 //! The worked examples of document permissions, as contracts in their JSON form: a forum, public
-//! grants, team tasks, a club, a DPNS-like registry and a forge. Each declares its shared roles in a config
+//! grants, a collectible marketplace, team tasks, a club, a DPNS-like registry and a forge. Each declares its shared roles in a config
 //! V3, so it registers only where the document permission tables are selected. The contract's id
 //! and owner are placeholders a transition constructor replaces.
 
 use platform_value::string_encoding::Encoding;
 use platform_value::Identifier;
+use platform_version::version::PlatformVersion;
 use serde_json::{json, Value};
+
+/// The tables of `platform_version` with the generation that precedes document permissions in
+/// every slot that parses, checks, freezes or stores them, and every other slot as it is: the
+/// parser, the definition build, the native check, the reference parse, the rule parse, the schema diff, the
+/// config range, the compiled form, both update validations and the contract reference
+/// validation. A test comparing a permission generation with its predecessor on what both
+/// read runs the two tables side by side.
+pub fn without_document_permissions(platform_version: &PlatformVersion) -> PlatformVersion {
+    let mut tables = platform_version.clone();
+    let contract_versions = &mut tables.dpp.contract_versions;
+    contract_versions.config.max_version = 2;
+    contract_versions.config.default_current_version = 2;
+    contract_versions.contract_storage_document_type_version = 0;
+    let class_methods = &mut contract_versions
+        .document_type_versions
+        .class_method_versions;
+    class_methods.try_from_schema = 4;
+    class_methods.try_from_definition = Some(0);
+    let schema = &mut contract_versions.document_type_versions.schema;
+    schema.check_document_type_schema = 1;
+    schema.apply_property_reference = Some(1);
+    schema.parse_property_constraints = Some(1);
+    schema.parse_permission_condition = None;
+    schema.validate_permissions = None;
+    schema.compile_role = None;
+    schema.validate_schema_compatibility = 2;
+    tables.dpp.validation.document_type.validate_update = 3;
+    tables.dpp.validation.data_contract.validate_config_update = 2;
+    tables
+        .drive_abci
+        .validation_and_processing
+        .state_transitions
+        .data_contract_reference_validation = 0;
+    tables
+}
 
 /// The base58 text of the identifier of 32 bytes `byte`.
 pub fn base58(byte: u8) -> String {
@@ -144,8 +180,8 @@ pub fn forum() -> Value {
                 "indices": [{ "name": "byStatus", "properties": [{ "status": "asc" }, { "$createdAt": "asc" }] }],
                 "properties": {
                     "postId": { "type": "identifier", "refersTo": { "type": "deletableDocument", "documentType": "posts" }, "position": 0 },
-                    "reason": { "type": "integer", "minimum": 0, "maximum": 8, "position": 1 },
-                    "status": { "type": "integer", "minimum": 1, "maximum": 3, "position": 2 },
+                    "reason": { "type": "u8", "minimum": 0, "maximum": 8, "position": 1 },
+                    "status": { "type": "u8", "minimum": 1, "maximum": 3, "position": 2 },
                     "resolution": { "type": "string", "maxLength": 200, "position": 3 }
                 },
                 "required": ["$createdAt", "postId", "reason"],
@@ -181,7 +217,7 @@ pub fn grants() -> Value {
                 ],
                 "properties": {
                     "projectTitle": { "type": "string", "maxLength": 160, "position": 0 },
-                    "amountCredits": { "type": "integer", "minimum": 1, "maximum": 1000000000, "position": 1 },
+                    "amountCredits": { "type": "u32", "minimum": 1, "maximum": 1000000000, "position": 1 },
                     "decision": { "type": "string", "enum": ["awarded", "withdrawn"], "position": 2 },
                     "publicReason": { "type": "string", "maxLength": 2000, "position": 3 }
                 },
@@ -197,6 +233,61 @@ pub fn grants() -> Value {
                     "boardCorrects": { "roles": "@board", "actions": ["replace"], "fields": ["amountCredits", "decision", "publicReason"] },
                     "boardRemoves":  { "roles": "@board", "actions": ["delete"] },
                     "contractOwnerErases": { "roles": "$contractOwner", "actions": ["erase"] }
+                }
+            }
+        }),
+    )
+}
+
+/// The collectible marketplace: curators appointed by the contract owner clear items, anyone
+/// lists and buys them, their owner transfers and reprices them, and a `propertyConstraints`
+/// rule lets an item change hands only once cleared, guarded by `$old.$revision` so it holds no
+/// create to it.
+pub fn marketplace() -> Value {
+    contract_json(
+        json!({ "curator": versioned_role(find_by_identity("curators")) }),
+        Value::Null,
+        json!({
+            "curators": membership_type(json!({}), json!({
+                "ownerAppoints": { "roles": "$contractOwner", "actions": ["create"], "fields": ["*"] },
+                "ownerRemoves":  { "roles": "$contractOwner", "actions": ["delete"] }
+            })),
+            "item": {
+                "type": "object",
+                "documentsMutable": true,
+                "canBeDeleted": false,
+                "transferable": 1,
+                "tradeMode": 1,
+                "properties": {
+                    "title": { "type": "string", "maxLength": 120, "position": 0 },
+                    "curation": { "type": "string", "enum": ["unreviewed", "cleared", "rejected"], "position": 1 }
+                },
+                "required": ["title", "curation"],
+                "additionalProperties": false,
+                "propertyConstraints": {
+                    "changesHandsOnlyWhenCleared": {
+                        "ifThen": [
+                            { "allOf": [ { "greaterThan": ["$old.$revision", 0] }, { "notEqual": ["$ownerId", "$old.$ownerId"] } ] },
+                            { "equal": ["curation", { "const": "cleared" }] }
+                        ]
+                    }
+                },
+                "permissions": {
+                    "anyoneLists": {
+                        "roles": "$authenticated",
+                        "actions": ["create"],
+                        "fields": ["*"],
+                        "when": { "equal": ["curation", { "const": "unreviewed" }] }
+                    },
+                    "ownerEditsTitle": { "roles": "$owner", "actions": ["replace"], "fields": ["title"] },
+                    "curatorsReview":  { "roles": "@curator", "actions": ["replace"], "fields": ["curation"] },
+                    "ownerTransfers":  { "roles": "$owner", "actions": ["transfer"] },
+                    "ownerReprices": {
+                        "roles": "$owner",
+                        "actions": ["update_price"],
+                        "when": { "equal": ["$old.curation", { "const": "cleared" }] }
+                    },
+                    "anyoneBuys": { "roles": "$authenticated", "actions": ["purchase"] }
                 }
             }
         }),
@@ -302,7 +393,7 @@ pub fn club() -> Value {
                 "canBeDeleted": true,
                 "properties": {
                     "title": { "type": "string", "maxLength": 120, "position": 0 },
-                    "startsAt": { "type": "integer", "minimum": 0, "position": 1 }
+                    "startsAt": { "type": "u64", "minimum": 0, "position": 1 }
                 },
                 "required": ["title", "startsAt"],
                 "additionalProperties": false,

@@ -55,9 +55,14 @@ use crate::block::block_info::BlockInfo;
 use crate::consensus::codes::ErrorWithCode;
 use crate::data_contract::accessors::v0::DataContractV0Getters;
 use crate::data_contract::conversion::json::DataContractJsonConversionMethodsV0;
-use crate::data_contract::document_type::accessors::DocumentTypeV2Getters;
+use crate::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
 use crate::data_contract::document_type::methods::DocumentTypeBasicMethods;
 use crate::data_contract::document_type::property_constraints::DocumentSystemValues;
+use crate::data_contract::document_type::{DocumentProperty, DocumentPropertyType};
+use crate::data_contract::serialized_version::StoredContractAsDefinitions;
+use crate::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted;
+use indexmap::IndexMap;
+use platform_serialization::PLATFORM_BINCODE_CONFIG;
 use crate::data_contract::document_type::schema::allowed_top_level_properties::strip_unknown_properties_from_document_schema;
 use crate::data_contract::serialized_version::DataContractInSerializationFormat;
 use crate::data_contract::validate_document::DataContractDocumentValidationMethodsV0;
@@ -961,9 +966,362 @@ fn should_give_every_historical_input_the_outcome_the_jsonschema_crate_gave_it()
     );
 }
 
+/// The integer properties of `properties`, by path, each with the type it is stored as: a
+/// property, a member of an object at any depth, and the elements of a typed array.
+fn integer_types(
+    properties: &IndexMap<String, DocumentProperty>,
+    prefix: &str,
+    found: &mut Vec<(String, DocumentPropertyType)>,
+) {
+    for (name, property) in properties {
+        let path = format!("{prefix}{name}");
+        match &property.property_type {
+            DocumentPropertyType::Object(members) => {
+                integer_types(members, &format!("{path}."), found)
+            }
+            DocumentPropertyType::TypedArray(array) => {
+                if array.item_type.integer_type_name().is_some() {
+                    found.push((format!("{path}[]"), (*array.item_type).clone()));
+                }
+            }
+            integer if integer.integer_type_name().is_some() => found.push((path, integer.clone())),
+            _ => {}
+        }
+    }
+}
+
+/// Every contract a network's history wrote says `"type": "integer"` and leaves the type to
+/// its bounds. The rewrite of stored contracts to typed definitions, which the first block of
+/// protocol version 16 runs, names each type: every contract write of the history, taken as
+/// a node holds it at that block, is rewritten or kept as stored for a reason that has
+/// nothing to do with its integers, and each integer property of a rewritten contract is
+/// stored as the type it was.
+#[test]
+#[ignore = "replays a network's history: set PLATFORM_HISTORY_CORPUS"]
+fn should_name_the_integer_types_of_every_historical_contract_as_it_stored_them() {
+    let directory = corpus().expect("expected PLATFORM_HISTORY_CORPUS");
+    let latest = PlatformVersion::latest();
+    let mut networks: Vec<PathBuf> = std::fs::read_dir(&directory)
+        .expect("expected the corpus directory")
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.join("transactions.jsonl").exists())
+        .collect();
+    networks.sort();
+    assert!(!networks.is_empty(), "expected a network directory");
+
+    let mut moved: Vec<String> = Vec::new();
+    for path in networks {
+        let network = Network::load(&path);
+        let (mut written, mut rewritten, mut with_integers, mut integers) = (0, 0, 0, 0);
+        // Why a contract write is kept as stored, with how many are and how many of those
+        // declare an integer
+        let mut kept: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+        for transaction in &network.transactions {
+            if !transaction.is_contract_written() {
+                continue;
+            }
+            let Some(bytes) = transaction
+                .data
+                .as_ref()
+                .and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok())
+            else {
+                continue;
+            };
+            let Ok(state_transition) = StateTransition::deserialize_from_bytes_untrusted(&bytes)
+            else {
+                continue;
+            };
+            let mut format = match &state_transition {
+                StateTransition::DataContractCreate(create) => create.data_contract().clone(),
+                StateTransition::DataContractUpdate(update) => update.data_contract().clone(),
+                _ => continue,
+            };
+            // As the upgrade to protocol version 12 left a contract written before it
+            if network.protocol_version_at(transaction.height()) < SCHEMA_STRIP_PROTOCOL_VERSION {
+                strip_as_the_upgrade_to_12_did(&mut format);
+            }
+            written += 1;
+            let stored = bincode::encode_to_vec(&format, PLATFORM_BINCODE_CONFIG)
+                .expect("expected the contract to encode");
+            // The contract as a node reads it before the rewrite, where it reads one
+            let loaded =
+                DataContract::try_from_platform_versioned(format, false, &mut vec![], latest).ok();
+            let mut before = Vec::new();
+            for (name, document_type) in loaded.iter().flat_map(|loaded| loaded.document_types()) {
+                integer_types(document_type.properties(), &format!("{name}."), &mut before);
+            }
+            match DataContract::stored_bytes_as_definitions(&stored, latest)
+                .expect("expected the latest protocol version to store definitions")
+            {
+                StoredContractAsDefinitions::Rewritten(bytes) => {
+                    rewritten += 1;
+                    let read_back =
+                        DataContract::versioned_deserialize_trusted(&bytes, false, latest)
+                            .expect("expected the rewritten contract to load");
+                    let mut after = Vec::new();
+                    for (name, document_type) in read_back.document_types() {
+                        integer_types(document_type.properties(), &format!("{name}."), &mut after);
+                    }
+                    if before != after {
+                        moved.push(format!("{} {}", network.name, transaction.hash));
+                    }
+                    integers += before.len();
+                    if !before.is_empty() {
+                        with_integers += 1;
+                    }
+                }
+                StoredContractAsDefinitions::Kept(reason) => {
+                    let reason: String = reason.to_string().chars().take(90).collect();
+                    let entry = kept.entry(reason).or_default();
+                    entry.0 += 1;
+                    if !before.is_empty() {
+                        entry.1 += 1;
+                    }
+                }
+                StoredContractAsDefinitions::AlreadyDefinitions => {}
+            }
+        }
+        eprintln!(
+            "{}: {written} contract writes, {rewritten} rewritten ({with_integers} with              {integers} integer properties)",
+            network.name
+        );
+        for (reason, (count, declaring_integers)) in &kept {
+            eprintln!(
+                "{}: kept as stored: {count} ({declaring_integers} declaring an integer) x                  {reason}",
+                network.name
+            );
+        }
+        assert!(rewritten > 0 && integers > 0, "{}", network.name);
+        assert!(
+            !kept
+                .keys()
+                .any(|reason| reason.contains("names no type it is stored as")),
+            "{}: a contract was kept as stored for an integer type no name was found for",
+            network.name
+        );
+    }
+    assert!(
+        moved.is_empty(),
+        "{} contract writes store an integer property as another type once rewritten: {:?}",
+        moved.len(),
+        moved.iter().take(20).collect::<Vec<_>>()
+    );
+}
+
 /// A replace the replay judges as a client is judged with what its transition tells: its own
 /// revision, which a rule reading `$revision` is held to, and no stored document, so a rule
 /// reading `$old.` is skipped rather than judged against a document taken as absent.
+/// A contract of the history as a node of the latest protocol version holds it once its
+/// first block has run: read back from the typed definitions it is rewritten to, or `None`
+/// where the rewrite keeps it as it is stored.
+fn rewritten_as_definitions(
+    stored: &DataContract,
+    platform_version: &PlatformVersion,
+) -> Option<DataContract> {
+    let bytes = stored.serialize_to_storage_bytes(platform_version).ok()?;
+    match DataContract::stored_bytes_as_definitions(&bytes, platform_version).ok()? {
+        StoredContractAsDefinitions::Rewritten(rewritten) => {
+            DataContract::versioned_deserialize_trusted(&rewritten, false, platform_version).ok()
+        }
+        _ => None,
+    }
+}
+
+/// The latest protocol version checks a document's properties as the platform values they
+/// are, where it converted them to JSON and checked that. Every document a network's
+/// history wrote, created, replaced or deleted by its values, in a batch that succeeded or
+/// not, gets from the two the same result: the same verdict and, refused, the same error.
+/// Each is checked against its contract as the latest protocol version holds it, read from
+/// its stored schemas and read back from the definitions it is rewritten to.
+#[test]
+#[ignore = "replays a network's history: set PLATFORM_HISTORY_CORPUS"]
+fn should_check_every_historical_document_as_platform_values_as_through_json() {
+    let directory = corpus().expect("expected PLATFORM_HISTORY_CORPUS");
+    let latest = PlatformVersion::latest();
+    let mut networks: Vec<PathBuf> = std::fs::read_dir(&directory)
+        .expect("expected the corpus directory")
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.join("transactions.jsonl").exists())
+        .collect();
+    networks.sort();
+    assert!(!networks.is_empty(), "expected a network directory");
+
+    let mut divergences: Vec<String> = Vec::new();
+    for path in networks {
+        let network = Network::load(&path);
+        let mut contracts = Contracts::default();
+        // Each contract rewritten to definitions, built once for the documents that name it
+        let mut rewritten: HashMap<Identifier, Option<DataContract>> = HashMap::new();
+        // Documents compared, how many of them were refused and how many got no verdict
+        // either way (a rule reading a total only consensus reads), by the form of the
+        // contract
+        let mut compared: BTreeMap<&str, (usize, usize, usize)> = BTreeMap::new();
+        let mut skipped: BTreeMap<&str, usize> = BTreeMap::new();
+        for transaction in &network.transactions {
+            let height = transaction.height();
+            // A contract write that succeeded and cannot be read would leave the documents
+            // after it compared against the contract before it
+            let unread = |what: &str| {
+                assert!(
+                    !transaction.is_contract_written(),
+                    "{} {}: a contract write that succeeded {what}",
+                    network.name,
+                    transaction.hash
+                );
+            };
+            let Some(bytes) = transaction
+                .data
+                .as_ref()
+                .and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok())
+            else {
+                unread("has no bytes that decode");
+                continue;
+            };
+            let Ok(state_transition) = StateTransition::deserialize_from_bytes_untrusted(&bytes)
+            else {
+                unread("does not read as a state transition");
+                continue;
+            };
+            let succeeded = transaction.status == "SUCCESS";
+            let batch = match &state_transition {
+                StateTransition::DataContractCreate(create) if succeeded => {
+                    rewritten.remove(&create.data_contract().id());
+                    contracts.register(create.data_contract(), network.protocol_version_at(height));
+                    continue;
+                }
+                StateTransition::DataContractUpdate(update) if succeeded => {
+                    rewritten.remove(&update.data_contract().id());
+                    contracts.register(update.data_contract(), network.protocol_version_at(height));
+                    continue;
+                }
+                StateTransition::Batch(batch) => batch,
+                _ => continue,
+            };
+            let owner_id = batch.owner_id();
+            let block_time_ms = transaction.block_time_ms();
+            for batched in batch.transitions_iter() {
+                let BatchedTransitionRef::Document(document_transition) = batched else {
+                    continue;
+                };
+                let (written, data) = match document_transition {
+                    DocumentTransition::Create(create) => (Written::Create, create.data().clone()),
+                    DocumentTransition::Replace(replace) => {
+                        (Written::Replace(replace.revision()), replace.data().clone())
+                    }
+                    DocumentTransition::IndexOnlyDelete(delete) => {
+                        (Written::DeleteByValue, delete.data().clone())
+                    }
+                    _ => continue,
+                };
+                let base = document_transition.base();
+                let type_name = base.document_type_name().clone();
+                let contract_id = base.data_contract_id();
+                let stored = match contracts.get(contract_id, latest) {
+                    Ok(contract) => contract,
+                    Err(reason) => {
+                        *skipped.entry(reason).or_default() += 1;
+                        continue;
+                    }
+                };
+                let as_definitions = rewritten
+                    .entry(contract_id)
+                    .or_insert_with(|| rewritten_as_definitions(stored, latest))
+                    .as_ref();
+                // A system contract is held as definitions already, and has no other form
+                for contract in [Some(stored), as_definitions].into_iter().flatten() {
+                    let form = if contract.is_held_as_definitions() {
+                        "held as definitions"
+                    } else {
+                        "held as schemas"
+                    };
+                    let mut data = data.clone();
+                    let mut with_rules = false;
+                    if let Some(document_type) =
+                        contract.document_type_optional_for_name(&type_name)
+                    {
+                        with_rules = !document_type.property_constraints().is_empty();
+                        if document_type
+                            .fill_generated_properties(&mut data, latest)
+                            .is_err()
+                        {
+                            *skipped
+                                .entry("generated properties not filled")
+                                .or_default() += 1;
+                            continue;
+                        }
+                    }
+                    let system = match written {
+                        Written::DeleteByValue => {
+                            data.remove("$createdAt");
+                            DocumentSystemValues::default()
+                        }
+                        Written::Create => document_system_values(
+                            owner_id,
+                            height,
+                            block_time_ms,
+                            None,
+                            !with_rules,
+                        ),
+                        Written::Replace(revision) => document_system_values(
+                            owner_id,
+                            height,
+                            block_time_ms,
+                            Some(revision),
+                            !with_rules,
+                        ),
+                    };
+                    let properties = Value::from(data);
+                    let through_json = contract.validate_document_properties_through_json(
+                        &type_name,
+                        properties.clone(),
+                        &system,
+                        latest,
+                    );
+                    let as_values = contract
+                        .validate_document_properties(&type_name, properties, &system, latest);
+                    let expected = format!("{through_json:?}");
+                    if format!("{as_values:?}") != expected {
+                        divergences.push(format!(
+                            "{} {} {type_name} {form}: through JSON {expected}, as values \
+                             {as_values:?}",
+                            network.name, transaction.hash
+                        ));
+                    }
+                    let tally = compared.entry(form).or_default();
+                    tally.0 += 1;
+                    match &through_json {
+                        Ok(result) => tally.1 += usize::from(!result.is_valid()),
+                        Err(_) => tally.2 += 1,
+                    }
+                }
+            }
+        }
+        for (form, (documents, refused, no_verdict)) in &compared {
+            eprintln!(
+                "{}: {documents} documents compared against their contract {form}: {refused} \
+                 refused, {no_verdict} with no verdict either way",
+                network.name
+            );
+        }
+        for (reason, count) in &skipped {
+            eprintln!("skipped on {}: {count} x {reason}", network.name);
+        }
+        assert!(
+            compared.values().all(|(documents, _, _)| *documents > 0) && compared.len() == 2,
+            "expected documents compared in both forms on {}: {compared:?}",
+            network.name
+        );
+    }
+    for divergence in divergences.iter().take(50) {
+        eprintln!("DIVERGED {divergence}");
+    }
+    assert!(
+        divergences.is_empty(),
+        "{} documents diverged",
+        divergences.len()
+    );
+}
+
 #[test]
 fn should_judge_a_replace_by_its_own_revision_and_skip_what_reads_the_stored_document() {
     let platform_version = PlatformVersion::get(14).expect("expected protocol version 14");
