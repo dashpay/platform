@@ -14,7 +14,7 @@ use crate::{ContextProvider, ContextProviderError};
 use dapi_grpc::platform::v0::get_blocks_response::get_blocks_response_v0::{Block, Transaction};
 use dapi_grpc::platform::v0::get_owner_transactions_in_block_response::get_owner_transactions_in_block_response_v0::OwnerTransaction;
 use dapi_grpc::platform::v0::get_owner_transactions_in_block_response::GetOwnerTransactionsInBlockResponseV0;
-use dapi_grpc::platform::v0::subscribe_to_state_transitions_response::subscribe_to_state_transitions_response_v0::{
+use dapi_grpc::platform::v0::subscribe_to_events_response::subscribe_to_events_response_v0::{
     Checkpoint, StateTransitionMatch,
 };
 use dapi_grpc::platform::v0::tenderdash_block_proof::{BlockId, Header};

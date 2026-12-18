@@ -353,7 +353,7 @@ impl StateTransitionWatch {
                     resume_from = from;
                     continue;
                 }
-                subscribed = self.sdk.subscribe_to_state_transitions(filters, from, None) => subscribed,
+                subscribed = self.sdk.subscribe_to_events(filters, from, None) => subscribed,
             };
             let mut subscription = match subscribed {
                 Ok(subscription) => subscription,

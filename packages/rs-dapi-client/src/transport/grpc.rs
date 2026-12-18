@@ -1160,12 +1160,12 @@ impl_transport_request_grpc!(
     get_shielded_nullifiers
 );
 
-// rpc subscribeToStateTransitions(SubscribeToStateTransitionsRequest) returns (stream SubscribeToStateTransitionsResponse);
+// rpc subscribeToEvents(SubscribeToEventsRequest) returns (stream SubscribeToEventsResponse);
 impl_transport_request_grpc!(
     // A 5.1 node does not know the method.
     needs_protocol_version: |_| Some(PROTOCOL_VERSION_OF_5_2);
-    platform_proto::SubscribeToStateTransitionsRequest,
-    Streaming<platform_proto::SubscribeToStateTransitionsResponse>,
+    platform_proto::SubscribeToEventsRequest,
+    Streaming<platform_proto::SubscribeToEventsResponse>,
     PlatformGrpcClient,
     RequestSettings {
         timeout: Some(STREAMING_TIMEOUT),
@@ -1175,7 +1175,7 @@ impl_transport_request_grpc!(
         ban_busy_address: Some(false),
         ..RequestSettings::default()
     },
-    subscribe_to_state_transitions
+    subscribe_to_events
 );
 
 // Link to each core gRPC request what client and method to use:

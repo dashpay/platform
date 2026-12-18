@@ -131,7 +131,7 @@ const ADDITIONS: &[(&str, Verdict)] = &[
     ),
     // Added in 5.2: a 5.1 node does not know the method.
     (
-        "rpc subscribeToStateTransitions SubscribeToStateTransitionsRequest",
+        "rpc subscribeToEvents SubscribeToEventsRequest",
         Verdict::Gate(16),
     ),
     // Added in 5.2: the identity requests that say which keys they want, and the keys
@@ -279,7 +279,7 @@ requests!(
     GetShieldedPoolStateRequest,
     GetShieldedNotesCountRequest,
     GetShieldedNullifiersRequest,
-    SubscribeToStateTransitionsRequest,
+    SubscribeToEventsRequest,
 );
 
 // ---------------------------------------------------------------------------------------

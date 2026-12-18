@@ -1,5 +1,5 @@
-//! `subscribeToStateTransitions`: stream committed state transitions matching a client's
-//! filters; see `packages/dapi/doc/endpoints/streams/subscribeToStateTransitions.md`.
+//! `subscribeToEvents`: stream committed state transitions matching a client's
+//! filters; see `packages/dapi/doc/endpoints/streams/subscribeToEvents.md`.
 
 mod block_source;
 mod stream;
@@ -9,8 +9,8 @@ pub use stream::{SubscriptionLimits, SubscriptionService, SubscriptionStream, Ti
 
 use crate::services::platform_service::PlatformServiceImpl;
 use crate::services::platform_service::shielded_proof_failure_budget::SourceKey;
-use dapi_grpc::platform::v0::SubscribeToStateTransitionsRequest;
-use dapi_grpc::platform::v0::subscribe_to_state_transitions_request::Version;
+use dapi_grpc::platform::v0::SubscribeToEventsRequest;
+use dapi_grpc::platform::v0::subscribe_to_events_request::Version;
 use dapi_grpc::platform::v0::{
     GetDataContractRequest, get_data_contract_request, get_data_contract_response,
 };
@@ -31,9 +31,9 @@ pub const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(10);
 
 impl PlatformServiceImpl {
     /// Validate a subscription request and start its stream.
-    pub async fn subscribe_to_state_transitions_impl(
+    pub async fn subscribe_to_events_impl(
         &self,
-        request: Request<SubscribeToStateTransitionsRequest>,
+        request: Request<SubscribeToEventsRequest>,
     ) -> Result<stream::SubscriptionStream, Status> {
         let source = SourceKey::of_request(&request);
         let Some(Version::V0(request)) = request.into_inner().version else {

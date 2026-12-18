@@ -883,23 +883,23 @@ goog.exportSymbol('proto.org.dash.platform.dapi.v0.SecurityLevelMap', null, { pr
 goog.exportSymbol('proto.org.dash.platform.dapi.v0.SecurityLevelMap.KeyKindRequestType', null, { proto });
 goog.exportSymbol('proto.org.dash.platform.dapi.v0.SpecificKeys', null, { proto });
 goog.exportSymbol('proto.org.dash.platform.dapi.v0.StateTransitionBroadcastError', null, { proto });
-goog.exportSymbol('proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest', null, { proto });
-goog.exportSymbol('proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter', null, { proto });
-goog.exportSymbol('proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter', null, { proto });
-goog.exportSymbol('proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.Action', null, { proto });
-goog.exportSymbol('proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch', null, { proto });
-goog.exportSymbol('proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause', null, { proto });
-goog.exportSymbol('proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.Role', null, { proto });
-goog.exportSymbol('proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter', null, { proto });
-goog.exportSymbol('proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter.FilterCase', null, { proto });
-goog.exportSymbol('proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0', null, { proto });
-goog.exportSymbol('proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.VersionCase', null, { proto });
-goog.exportSymbol('proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse', null, { proto });
-goog.exportSymbol('proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0', null, { proto });
-goog.exportSymbol('proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint', null, { proto });
-goog.exportSymbol('proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.ResponsesCase', null, { proto });
-goog.exportSymbol('proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch', null, { proto });
-goog.exportSymbol('proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.VersionCase', null, { proto });
+goog.exportSymbol('proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest', null, { proto });
+goog.exportSymbol('proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter', null, { proto });
+goog.exportSymbol('proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter', null, { proto });
+goog.exportSymbol('proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.Action', null, { proto });
+goog.exportSymbol('proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch', null, { proto });
+goog.exportSymbol('proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause', null, { proto });
+goog.exportSymbol('proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.Role', null, { proto });
+goog.exportSymbol('proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter', null, { proto });
+goog.exportSymbol('proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.FilterCase', null, { proto });
+goog.exportSymbol('proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0', null, { proto });
+goog.exportSymbol('proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.VersionCase', null, { proto });
+goog.exportSymbol('proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse', null, { proto });
+goog.exportSymbol('proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0', null, { proto });
+goog.exportSymbol('proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint', null, { proto });
+goog.exportSymbol('proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.ResponsesCase', null, { proto });
+goog.exportSymbol('proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch', null, { proto });
+goog.exportSymbol('proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.VersionCase', null, { proto });
 goog.exportSymbol('proto.org.dash.platform.dapi.v0.TenderdashBlockProof', null, { proto });
 goog.exportSymbol('proto.org.dash.platform.dapi.v0.TenderdashBlockProof.BlockId', null, { proto });
 goog.exportSymbol('proto.org.dash.platform.dapi.v0.TenderdashBlockProof.Header', null, { proto });
@@ -13297,16 +13297,16 @@ if (goog.DEBUG && !COMPILED) {
  * @extends {jspb.Message}
  * @constructor
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest = function(opt_data) {
-  jspb.Message.initialize(this, opt_data, 0, -1, null, proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.oneofGroups_);
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest = function(opt_data) {
+  jspb.Message.initialize(this, opt_data, 0, -1, null, proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.oneofGroups_);
 };
-goog.inherits(proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest, jspb.Message);
+goog.inherits(proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest, jspb.Message);
 if (goog.DEBUG && !COMPILED) {
   /**
    * @public
    * @override
    */
-  proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.displayName = 'proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest';
+  proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.displayName = 'proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest';
 }
 /**
  * Generated by JsPbCodeGenerator.
@@ -13318,16 +13318,16 @@ if (goog.DEBUG && !COMPILED) {
  * @extends {jspb.Message}
  * @constructor
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter = function(opt_data) {
-  jspb.Message.initialize(this, opt_data, 0, -1, proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.repeatedFields_, null);
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter = function(opt_data) {
+  jspb.Message.initialize(this, opt_data, 0, -1, proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.repeatedFields_, null);
 };
-goog.inherits(proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter, jspb.Message);
+goog.inherits(proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter, jspb.Message);
 if (goog.DEBUG && !COMPILED) {
   /**
    * @public
    * @override
    */
-  proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.displayName = 'proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter';
+  proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.displayName = 'proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter';
 }
 /**
  * Generated by JsPbCodeGenerator.
@@ -13339,16 +13339,16 @@ if (goog.DEBUG && !COMPILED) {
  * @extends {jspb.Message}
  * @constructor
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause = function(opt_data) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause = function(opt_data) {
   jspb.Message.initialize(this, opt_data, 0, -1, null, null);
 };
-goog.inherits(proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause, jspb.Message);
+goog.inherits(proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause, jspb.Message);
 if (goog.DEBUG && !COMPILED) {
   /**
    * @public
    * @override
    */
-  proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause.displayName = 'proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause';
+  proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause.displayName = 'proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause';
 }
 /**
  * Generated by JsPbCodeGenerator.
@@ -13360,16 +13360,16 @@ if (goog.DEBUG && !COMPILED) {
  * @extends {jspb.Message}
  * @constructor
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch = function(opt_data) {
-  jspb.Message.initialize(this, opt_data, 0, -1, proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.repeatedFields_, null);
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch = function(opt_data) {
+  jspb.Message.initialize(this, opt_data, 0, -1, proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.repeatedFields_, null);
 };
-goog.inherits(proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch, jspb.Message);
+goog.inherits(proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch, jspb.Message);
 if (goog.DEBUG && !COMPILED) {
   /**
    * @public
    * @override
    */
-  proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.displayName = 'proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch';
+  proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.displayName = 'proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch';
 }
 /**
  * Generated by JsPbCodeGenerator.
@@ -13381,16 +13381,16 @@ if (goog.DEBUG && !COMPILED) {
  * @extends {jspb.Message}
  * @constructor
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter = function(opt_data) {
-  jspb.Message.initialize(this, opt_data, 0, -1, proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter.repeatedFields_, null);
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter = function(opt_data) {
+  jspb.Message.initialize(this, opt_data, 0, -1, proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter.repeatedFields_, null);
 };
-goog.inherits(proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter, jspb.Message);
+goog.inherits(proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter, jspb.Message);
 if (goog.DEBUG && !COMPILED) {
   /**
    * @public
    * @override
    */
-  proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter.displayName = 'proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter';
+  proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter.displayName = 'proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter';
 }
 /**
  * Generated by JsPbCodeGenerator.
@@ -13402,16 +13402,16 @@ if (goog.DEBUG && !COMPILED) {
  * @extends {jspb.Message}
  * @constructor
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter = function(opt_data) {
-  jspb.Message.initialize(this, opt_data, 0, -1, null, proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter.oneofGroups_);
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter = function(opt_data) {
+  jspb.Message.initialize(this, opt_data, 0, -1, null, proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.oneofGroups_);
 };
-goog.inherits(proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter, jspb.Message);
+goog.inherits(proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter, jspb.Message);
 if (goog.DEBUG && !COMPILED) {
   /**
    * @public
    * @override
    */
-  proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter.displayName = 'proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter';
+  proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.displayName = 'proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter';
 }
 /**
  * Generated by JsPbCodeGenerator.
@@ -13423,16 +13423,16 @@ if (goog.DEBUG && !COMPILED) {
  * @extends {jspb.Message}
  * @constructor
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0 = function(opt_data) {
-  jspb.Message.initialize(this, opt_data, 0, -1, proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0.repeatedFields_, null);
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0 = function(opt_data) {
+  jspb.Message.initialize(this, opt_data, 0, -1, proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0.repeatedFields_, null);
 };
-goog.inherits(proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0, jspb.Message);
+goog.inherits(proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0, jspb.Message);
 if (goog.DEBUG && !COMPILED) {
   /**
    * @public
    * @override
    */
-  proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0.displayName = 'proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0';
+  proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0.displayName = 'proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0';
 }
 /**
  * Generated by JsPbCodeGenerator.
@@ -13444,16 +13444,16 @@ if (goog.DEBUG && !COMPILED) {
  * @extends {jspb.Message}
  * @constructor
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse = function(opt_data) {
-  jspb.Message.initialize(this, opt_data, 0, -1, null, proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.oneofGroups_);
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse = function(opt_data) {
+  jspb.Message.initialize(this, opt_data, 0, -1, null, proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.oneofGroups_);
 };
-goog.inherits(proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse, jspb.Message);
+goog.inherits(proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse, jspb.Message);
 if (goog.DEBUG && !COMPILED) {
   /**
    * @public
    * @override
    */
-  proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.displayName = 'proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse';
+  proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.displayName = 'proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse';
 }
 /**
  * Generated by JsPbCodeGenerator.
@@ -13465,16 +13465,16 @@ if (goog.DEBUG && !COMPILED) {
  * @extends {jspb.Message}
  * @constructor
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0 = function(opt_data) {
-  jspb.Message.initialize(this, opt_data, 0, -1, null, proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.oneofGroups_);
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0 = function(opt_data) {
+  jspb.Message.initialize(this, opt_data, 0, -1, null, proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.oneofGroups_);
 };
-goog.inherits(proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0, jspb.Message);
+goog.inherits(proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0, jspb.Message);
 if (goog.DEBUG && !COMPILED) {
   /**
    * @public
    * @override
    */
-  proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.displayName = 'proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0';
+  proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.displayName = 'proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0';
 }
 /**
  * Generated by JsPbCodeGenerator.
@@ -13486,16 +13486,16 @@ if (goog.DEBUG && !COMPILED) {
  * @extends {jspb.Message}
  * @constructor
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch = function(opt_data) {
-  jspb.Message.initialize(this, opt_data, 0, -1, proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.repeatedFields_, null);
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch = function(opt_data) {
+  jspb.Message.initialize(this, opt_data, 0, -1, proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.repeatedFields_, null);
 };
-goog.inherits(proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch, jspb.Message);
+goog.inherits(proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch, jspb.Message);
 if (goog.DEBUG && !COMPILED) {
   /**
    * @public
    * @override
    */
-  proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.displayName = 'proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch';
+  proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.displayName = 'proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch';
 }
 /**
  * Generated by JsPbCodeGenerator.
@@ -13507,16 +13507,16 @@ if (goog.DEBUG && !COMPILED) {
  * @extends {jspb.Message}
  * @constructor
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint = function(opt_data) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint = function(opt_data) {
   jspb.Message.initialize(this, opt_data, 0, -1, null, null);
 };
-goog.inherits(proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint, jspb.Message);
+goog.inherits(proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint, jspb.Message);
 if (goog.DEBUG && !COMPILED) {
   /**
    * @public
    * @override
    */
-  proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint.displayName = 'proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint';
+  proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint.displayName = 'proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint';
 }
 
 
@@ -146351,21 +146351,21 @@ proto.org.dash.platform.dapi.v0.GetBlocksResponse.prototype.hasV0 = function() {
  * @private {!Array<!Array<number>>}
  * @const
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.oneofGroups_ = [[1]];
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.oneofGroups_ = [[1]];
 
 /**
  * @enum {number}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.VersionCase = {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.VersionCase = {
   VERSION_NOT_SET: 0,
   V0: 1
 };
 
 /**
- * @return {proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.VersionCase}
+ * @return {proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.VersionCase}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.prototype.getVersionCase = function() {
-  return /** @type {proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.VersionCase} */(jspb.Message.computeOneofCase(this, proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.oneofGroups_[0]));
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.prototype.getVersionCase = function() {
+  return /** @type {proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.VersionCase} */(jspb.Message.computeOneofCase(this, proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.oneofGroups_[0]));
 };
 
 
@@ -146383,8 +146383,8 @@ if (jspb.Message.GENERATE_TO_OBJECT) {
  *     http://goto/soy-param-migration
  * @return {!Object}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.prototype.toObject = function(opt_includeInstance) {
-  return proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.toObject(opt_includeInstance, this);
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.prototype.toObject = function(opt_includeInstance) {
+  return proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.toObject(opt_includeInstance, this);
 };
 
 
@@ -146393,13 +146393,13 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.prototype.toO
  * @param {boolean|undefined} includeInstance Deprecated. Whether to include
  *     the JSPB instance for transitional soy proto support:
  *     http://goto/soy-param-migration
- * @param {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest} msg The msg instance to transform.
+ * @param {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest} msg The msg instance to transform.
  * @return {!Object}
  * @suppress {unusedLocalVariables} f is only used for nested messages
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.toObject = function(includeInstance, msg) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.toObject = function(includeInstance, msg) {
   var f, obj = {
-    v0: (f = msg.getV0()) && proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0.toObject(includeInstance, f)
+    v0: (f = msg.getV0()) && proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0.toObject(includeInstance, f)
   };
 
   if (includeInstance) {
@@ -146413,23 +146413,23 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.toObject = fu
 /**
  * Deserializes binary data (in protobuf wire format).
  * @param {jspb.ByteSource} bytes The bytes to deserialize.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest}
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.deserializeBinary = function(bytes) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.deserializeBinary = function(bytes) {
   var reader = new jspb.BinaryReader(bytes);
-  var msg = new proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest;
-  return proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.deserializeBinaryFromReader(msg, reader);
+  var msg = new proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest;
+  return proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.deserializeBinaryFromReader(msg, reader);
 };
 
 
 /**
  * Deserializes binary data (in protobuf wire format) from the
  * given reader into the given message object.
- * @param {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest} msg The message object to deserialize into.
+ * @param {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest} msg The message object to deserialize into.
  * @param {!jspb.BinaryReader} reader The BinaryReader to use.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest}
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.deserializeBinaryFromReader = function(msg, reader) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.deserializeBinaryFromReader = function(msg, reader) {
   while (reader.nextField()) {
     if (reader.isEndGroup()) {
       break;
@@ -146437,8 +146437,8 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.deserializeBi
     var field = reader.getFieldNumber();
     switch (field) {
     case 1:
-      var value = new proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0;
-      reader.readMessage(value,proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0.deserializeBinaryFromReader);
+      var value = new proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0;
+      reader.readMessage(value,proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0.deserializeBinaryFromReader);
       msg.setV0(value);
       break;
     default:
@@ -146454,9 +146454,9 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.deserializeBi
  * Serializes the message to binary data (in protobuf wire format).
  * @return {!Uint8Array}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.prototype.serializeBinary = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.prototype.serializeBinary = function() {
   var writer = new jspb.BinaryWriter();
-  proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.serializeBinaryToWriter(this, writer);
+  proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.serializeBinaryToWriter(this, writer);
   return writer.getResultBuffer();
 };
 
@@ -146464,18 +146464,18 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.prototype.ser
 /**
  * Serializes the given message to binary data (in protobuf wire
  * format), writing to the given BinaryWriter.
- * @param {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest} message
+ * @param {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest} message
  * @param {!jspb.BinaryWriter} writer
  * @suppress {unusedLocalVariables} f is only used for nested messages
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.serializeBinaryToWriter = function(message, writer) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.serializeBinaryToWriter = function(message, writer) {
   var f = undefined;
   f = message.getV0();
   if (f != null) {
     writer.writeMessage(
       1,
       f,
-      proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0.serializeBinaryToWriter
+      proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0.serializeBinaryToWriter
     );
   }
 };
@@ -146484,7 +146484,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.serializeBina
 /**
  * @enum {number}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.Role = {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.Role = {
   ANY: 0,
   SENDER: 1,
   RECIPIENT: 2
@@ -146496,7 +146496,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.Role = {
  * @private {!Array<number>}
  * @const
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.repeatedFields_ = [3];
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.repeatedFields_ = [3];
 
 
 
@@ -146513,8 +146513,8 @@ if (jspb.Message.GENERATE_TO_OBJECT) {
  *     http://goto/soy-param-migration
  * @return {!Object}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.prototype.toObject = function(opt_includeInstance) {
-  return proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.toObject(opt_includeInstance, this);
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.prototype.toObject = function(opt_includeInstance) {
+  return proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.toObject(opt_includeInstance, this);
 };
 
 
@@ -146523,16 +146523,16 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
  * @param {boolean|undefined} includeInstance Deprecated. Whether to include
  *     the JSPB instance for transitional soy proto support:
  *     http://goto/soy-param-migration
- * @param {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter} msg The msg instance to transform.
+ * @param {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter} msg The msg instance to transform.
  * @return {!Object}
  * @suppress {unusedLocalVariables} f is only used for nested messages
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.toObject = function(includeInstance, msg) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.toObject = function(includeInstance, msg) {
   var f, obj = {
     dataContractId: msg.getDataContractId_asB64(),
     documentTypeName: jspb.Message.getFieldWithDefault(msg, 2, ""),
     actionsList: jspb.Message.toObjectList(msg.getActionsList(),
-    proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.toObject, includeInstance),
+    proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.toObject, includeInstance),
     batchOwnerId: msg.getBatchOwnerId_asB64()
   };
 
@@ -146547,23 +146547,23 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
 /**
  * Deserializes binary data (in protobuf wire format).
  * @param {jspb.ByteSource} bytes The bytes to deserialize.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter}
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.deserializeBinary = function(bytes) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.deserializeBinary = function(bytes) {
   var reader = new jspb.BinaryReader(bytes);
-  var msg = new proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter;
-  return proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.deserializeBinaryFromReader(msg, reader);
+  var msg = new proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter;
+  return proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.deserializeBinaryFromReader(msg, reader);
 };
 
 
 /**
  * Deserializes binary data (in protobuf wire format) from the
  * given reader into the given message object.
- * @param {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter} msg The message object to deserialize into.
+ * @param {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter} msg The message object to deserialize into.
  * @param {!jspb.BinaryReader} reader The BinaryReader to use.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter}
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.deserializeBinaryFromReader = function(msg, reader) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.deserializeBinaryFromReader = function(msg, reader) {
   while (reader.nextField()) {
     if (reader.isEndGroup()) {
       break;
@@ -146579,8 +146579,8 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
       msg.setDocumentTypeName(value);
       break;
     case 3:
-      var value = new proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch;
-      reader.readMessage(value,proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.deserializeBinaryFromReader);
+      var value = new proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch;
+      reader.readMessage(value,proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.deserializeBinaryFromReader);
       msg.addActions(value);
       break;
     case 4:
@@ -146600,9 +146600,9 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
  * Serializes the message to binary data (in protobuf wire format).
  * @return {!Uint8Array}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.prototype.serializeBinary = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.prototype.serializeBinary = function() {
   var writer = new jspb.BinaryWriter();
-  proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.serializeBinaryToWriter(this, writer);
+  proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.serializeBinaryToWriter(this, writer);
   return writer.getResultBuffer();
 };
 
@@ -146610,11 +146610,11 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
 /**
  * Serializes the given message to binary data (in protobuf wire
  * format), writing to the given BinaryWriter.
- * @param {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter} message
+ * @param {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter} message
  * @param {!jspb.BinaryWriter} writer
  * @suppress {unusedLocalVariables} f is only used for nested messages
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.serializeBinaryToWriter = function(message, writer) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.serializeBinaryToWriter = function(message, writer) {
   var f = undefined;
   f = message.getDataContractId_asU8();
   if (f.length > 0) {
@@ -146635,7 +146635,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
     writer.writeRepeatedMessage(
       3,
       f,
-      proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.serializeBinaryToWriter
+      proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.serializeBinaryToWriter
     );
   }
   f = /** @type {!(string|Uint8Array)} */ (jspb.Message.getField(message, 4));
@@ -146651,7 +146651,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
 /**
  * @enum {number}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.Action = {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.Action = {
   CREATE: 0,
   REPLACE: 1,
   DELETE: 2,
@@ -146676,8 +146676,8 @@ if (jspb.Message.GENERATE_TO_OBJECT) {
  *     http://goto/soy-param-migration
  * @return {!Object}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause.prototype.toObject = function(opt_includeInstance) {
-  return proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause.toObject(opt_includeInstance, this);
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause.prototype.toObject = function(opt_includeInstance) {
+  return proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause.toObject(opt_includeInstance, this);
 };
 
 
@@ -146686,11 +146686,11 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
  * @param {boolean|undefined} includeInstance Deprecated. Whether to include
  *     the JSPB instance for transitional soy proto support:
  *     http://goto/soy-param-migration
- * @param {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause} msg The msg instance to transform.
+ * @param {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause} msg The msg instance to transform.
  * @return {!Object}
  * @suppress {unusedLocalVariables} f is only used for nested messages
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause.toObject = function(includeInstance, msg) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause.toObject = function(includeInstance, msg) {
   var f, obj = {
     operator: jspb.Message.getFieldWithDefault(msg, 1, 0),
     value: (f = msg.getValue()) && proto.org.dash.platform.dapi.v0.GetDocumentsRequest.DocumentFieldValue.toObject(includeInstance, f)
@@ -146707,23 +146707,23 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
 /**
  * Deserializes binary data (in protobuf wire format).
  * @param {jspb.ByteSource} bytes The bytes to deserialize.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause}
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause.deserializeBinary = function(bytes) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause.deserializeBinary = function(bytes) {
   var reader = new jspb.BinaryReader(bytes);
-  var msg = new proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause;
-  return proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause.deserializeBinaryFromReader(msg, reader);
+  var msg = new proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause;
+  return proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause.deserializeBinaryFromReader(msg, reader);
 };
 
 
 /**
  * Deserializes binary data (in protobuf wire format) from the
  * given reader into the given message object.
- * @param {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause} msg The message object to deserialize into.
+ * @param {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause} msg The message object to deserialize into.
  * @param {!jspb.BinaryReader} reader The BinaryReader to use.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause}
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause.deserializeBinaryFromReader = function(msg, reader) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause.deserializeBinaryFromReader = function(msg, reader) {
   while (reader.nextField()) {
     if (reader.isEndGroup()) {
       break;
@@ -146752,9 +146752,9 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
  * Serializes the message to binary data (in protobuf wire format).
  * @return {!Uint8Array}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause.prototype.serializeBinary = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause.prototype.serializeBinary = function() {
   var writer = new jspb.BinaryWriter();
-  proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause.serializeBinaryToWriter(this, writer);
+  proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause.serializeBinaryToWriter(this, writer);
   return writer.getResultBuffer();
 };
 
@@ -146762,11 +146762,11 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
 /**
  * Serializes the given message to binary data (in protobuf wire
  * format), writing to the given BinaryWriter.
- * @param {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause} message
+ * @param {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause} message
  * @param {!jspb.BinaryWriter} writer
  * @suppress {unusedLocalVariables} f is only used for nested messages
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause.serializeBinaryToWriter = function(message, writer) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause.serializeBinaryToWriter = function(message, writer) {
   var f = undefined;
   f = message.getOperator();
   if (f !== 0.0) {
@@ -146790,16 +146790,16 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
  * optional GetDocumentsRequest.WhereOperator operator = 1;
  * @return {!proto.org.dash.platform.dapi.v0.GetDocumentsRequest.WhereOperator}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause.prototype.getOperator = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause.prototype.getOperator = function() {
   return /** @type {!proto.org.dash.platform.dapi.v0.GetDocumentsRequest.WhereOperator} */ (jspb.Message.getFieldWithDefault(this, 1, 0));
 };
 
 
 /**
  * @param {!proto.org.dash.platform.dapi.v0.GetDocumentsRequest.WhereOperator} value
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause.prototype.setOperator = function(value) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause.prototype.setOperator = function(value) {
   return jspb.Message.setProto3EnumField(this, 1, value);
 };
 
@@ -146808,7 +146808,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
  * optional GetDocumentsRequest.DocumentFieldValue value = 2;
  * @return {?proto.org.dash.platform.dapi.v0.GetDocumentsRequest.DocumentFieldValue}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause.prototype.getValue = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause.prototype.getValue = function() {
   return /** @type{?proto.org.dash.platform.dapi.v0.GetDocumentsRequest.DocumentFieldValue} */ (
     jspb.Message.getWrapperField(this, proto.org.dash.platform.dapi.v0.GetDocumentsRequest.DocumentFieldValue, 2));
 };
@@ -146816,18 +146816,18 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
 
 /**
  * @param {?proto.org.dash.platform.dapi.v0.GetDocumentsRequest.DocumentFieldValue|undefined} value
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause} returns this
 */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause.prototype.setValue = function(value) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause.prototype.setValue = function(value) {
   return jspb.Message.setWrapperField(this, 2, value);
 };
 
 
 /**
  * Clears the message field making it undefined.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause.prototype.clearValue = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause.prototype.clearValue = function() {
   return this.setValue(undefined);
 };
 
@@ -146836,7 +146836,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
  * Returns whether this field is set.
  * @return {boolean}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause.prototype.hasValue = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause.prototype.hasValue = function() {
   return jspb.Message.getField(this, 2) != null;
 };
 
@@ -146847,7 +146847,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
  * @private {!Array<number>}
  * @const
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.repeatedFields_ = [2,3,4];
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.repeatedFields_ = [2,3,4];
 
 
 
@@ -146864,8 +146864,8 @@ if (jspb.Message.GENERATE_TO_OBJECT) {
  *     http://goto/soy-param-migration
  * @return {!Object}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.prototype.toObject = function(opt_includeInstance) {
-  return proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.toObject(opt_includeInstance, this);
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.prototype.toObject = function(opt_includeInstance) {
+  return proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.toObject(opt_includeInstance, this);
 };
 
 
@@ -146874,11 +146874,11 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
  * @param {boolean|undefined} includeInstance Deprecated. Whether to include
  *     the JSPB instance for transitional soy proto support:
  *     http://goto/soy-param-migration
- * @param {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch} msg The msg instance to transform.
+ * @param {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch} msg The msg instance to transform.
  * @return {!Object}
  * @suppress {unusedLocalVariables} f is only used for nested messages
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.toObject = function(includeInstance, msg) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.toObject = function(includeInstance, msg) {
   var f, obj = {
     action: jspb.Message.getFieldWithDefault(msg, 1, 0),
     newDocumentWhereList: jspb.Message.toObjectList(msg.getNewDocumentWhereList(),
@@ -146886,7 +146886,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
     originalDocumentWhereList: jspb.Message.toObjectList(msg.getOriginalDocumentWhereList(),
     proto.org.dash.platform.dapi.v0.GetDocumentsRequest.WhereClause.toObject, includeInstance),
     ownerIdsList: msg.getOwnerIdsList_asB64(),
-    price: (f = msg.getPrice()) && proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause.toObject(includeInstance, f)
+    price: (f = msg.getPrice()) && proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause.toObject(includeInstance, f)
   };
 
   if (includeInstance) {
@@ -146900,23 +146900,23 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
 /**
  * Deserializes binary data (in protobuf wire format).
  * @param {jspb.ByteSource} bytes The bytes to deserialize.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch}
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.deserializeBinary = function(bytes) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.deserializeBinary = function(bytes) {
   var reader = new jspb.BinaryReader(bytes);
-  var msg = new proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch;
-  return proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.deserializeBinaryFromReader(msg, reader);
+  var msg = new proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch;
+  return proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.deserializeBinaryFromReader(msg, reader);
 };
 
 
 /**
  * Deserializes binary data (in protobuf wire format) from the
  * given reader into the given message object.
- * @param {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch} msg The message object to deserialize into.
+ * @param {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch} msg The message object to deserialize into.
  * @param {!jspb.BinaryReader} reader The BinaryReader to use.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch}
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.deserializeBinaryFromReader = function(msg, reader) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.deserializeBinaryFromReader = function(msg, reader) {
   while (reader.nextField()) {
     if (reader.isEndGroup()) {
       break;
@@ -146924,7 +146924,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
     var field = reader.getFieldNumber();
     switch (field) {
     case 1:
-      var value = /** @type {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.Action} */ (reader.readEnum());
+      var value = /** @type {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.Action} */ (reader.readEnum());
       msg.setAction(value);
       break;
     case 2:
@@ -146942,8 +146942,8 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
       msg.addOwnerIds(value);
       break;
     case 5:
-      var value = new proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause;
-      reader.readMessage(value,proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause.deserializeBinaryFromReader);
+      var value = new proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause;
+      reader.readMessage(value,proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause.deserializeBinaryFromReader);
       msg.setPrice(value);
       break;
     default:
@@ -146959,9 +146959,9 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
  * Serializes the message to binary data (in protobuf wire format).
  * @return {!Uint8Array}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.prototype.serializeBinary = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.prototype.serializeBinary = function() {
   var writer = new jspb.BinaryWriter();
-  proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.serializeBinaryToWriter(this, writer);
+  proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.serializeBinaryToWriter(this, writer);
   return writer.getResultBuffer();
 };
 
@@ -146969,13 +146969,13 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
 /**
  * Serializes the given message to binary data (in protobuf wire
  * format), writing to the given BinaryWriter.
- * @param {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch} message
+ * @param {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch} message
  * @param {!jspb.BinaryWriter} writer
  * @suppress {unusedLocalVariables} f is only used for nested messages
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.serializeBinaryToWriter = function(message, writer) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.serializeBinaryToWriter = function(message, writer) {
   var f = undefined;
-  f = /** @type {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.Action} */ (jspb.Message.getField(message, 1));
+  f = /** @type {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.Action} */ (jspb.Message.getField(message, 1));
   if (f != null) {
     writer.writeEnum(
       1,
@@ -147010,7 +147010,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
     writer.writeMessage(
       5,
       f,
-      proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause.serializeBinaryToWriter
+      proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause.serializeBinaryToWriter
     );
   }
 };
@@ -147018,27 +147018,27 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
 
 /**
  * optional Action action = 1;
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.Action}
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.Action}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.prototype.getAction = function() {
-  return /** @type {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.Action} */ (jspb.Message.getFieldWithDefault(this, 1, 0));
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.prototype.getAction = function() {
+  return /** @type {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.Action} */ (jspb.Message.getFieldWithDefault(this, 1, 0));
 };
 
 
 /**
- * @param {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.Action} value
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch} returns this
+ * @param {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.Action} value
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.prototype.setAction = function(value) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.prototype.setAction = function(value) {
   return jspb.Message.setField(this, 1, value);
 };
 
 
 /**
  * Clears the field making it undefined.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.prototype.clearAction = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.prototype.clearAction = function() {
   return jspb.Message.setField(this, 1, undefined);
 };
 
@@ -147047,7 +147047,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
  * Returns whether this field is set.
  * @return {boolean}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.prototype.hasAction = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.prototype.hasAction = function() {
   return jspb.Message.getField(this, 1) != null;
 };
 
@@ -147056,7 +147056,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
  * repeated GetDocumentsRequest.WhereClause new_document_where = 2;
  * @return {!Array<!proto.org.dash.platform.dapi.v0.GetDocumentsRequest.WhereClause>}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.prototype.getNewDocumentWhereList = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.prototype.getNewDocumentWhereList = function() {
   return /** @type{!Array<!proto.org.dash.platform.dapi.v0.GetDocumentsRequest.WhereClause>} */ (
     jspb.Message.getRepeatedWrapperField(this, proto.org.dash.platform.dapi.v0.GetDocumentsRequest.WhereClause, 2));
 };
@@ -147064,9 +147064,9 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
 
 /**
  * @param {!Array<!proto.org.dash.platform.dapi.v0.GetDocumentsRequest.WhereClause>} value
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch} returns this
 */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.prototype.setNewDocumentWhereList = function(value) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.prototype.setNewDocumentWhereList = function(value) {
   return jspb.Message.setRepeatedWrapperField(this, 2, value);
 };
 
@@ -147076,16 +147076,16 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
  * @param {number=} opt_index
  * @return {!proto.org.dash.platform.dapi.v0.GetDocumentsRequest.WhereClause}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.prototype.addNewDocumentWhere = function(opt_value, opt_index) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.prototype.addNewDocumentWhere = function(opt_value, opt_index) {
   return jspb.Message.addToRepeatedWrapperField(this, 2, opt_value, proto.org.dash.platform.dapi.v0.GetDocumentsRequest.WhereClause, opt_index);
 };
 
 
 /**
  * Clears the list making it empty but non-null.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.prototype.clearNewDocumentWhereList = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.prototype.clearNewDocumentWhereList = function() {
   return this.setNewDocumentWhereList([]);
 };
 
@@ -147094,7 +147094,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
  * repeated GetDocumentsRequest.WhereClause original_document_where = 3;
  * @return {!Array<!proto.org.dash.platform.dapi.v0.GetDocumentsRequest.WhereClause>}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.prototype.getOriginalDocumentWhereList = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.prototype.getOriginalDocumentWhereList = function() {
   return /** @type{!Array<!proto.org.dash.platform.dapi.v0.GetDocumentsRequest.WhereClause>} */ (
     jspb.Message.getRepeatedWrapperField(this, proto.org.dash.platform.dapi.v0.GetDocumentsRequest.WhereClause, 3));
 };
@@ -147102,9 +147102,9 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
 
 /**
  * @param {!Array<!proto.org.dash.platform.dapi.v0.GetDocumentsRequest.WhereClause>} value
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch} returns this
 */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.prototype.setOriginalDocumentWhereList = function(value) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.prototype.setOriginalDocumentWhereList = function(value) {
   return jspb.Message.setRepeatedWrapperField(this, 3, value);
 };
 
@@ -147114,16 +147114,16 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
  * @param {number=} opt_index
  * @return {!proto.org.dash.platform.dapi.v0.GetDocumentsRequest.WhereClause}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.prototype.addOriginalDocumentWhere = function(opt_value, opt_index) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.prototype.addOriginalDocumentWhere = function(opt_value, opt_index) {
   return jspb.Message.addToRepeatedWrapperField(this, 3, opt_value, proto.org.dash.platform.dapi.v0.GetDocumentsRequest.WhereClause, opt_index);
 };
 
 
 /**
  * Clears the list making it empty but non-null.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.prototype.clearOriginalDocumentWhereList = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.prototype.clearOriginalDocumentWhereList = function() {
   return this.setOriginalDocumentWhereList([]);
 };
 
@@ -147132,7 +147132,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
  * repeated bytes owner_ids = 4;
  * @return {!Array<string>}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.prototype.getOwnerIdsList = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.prototype.getOwnerIdsList = function() {
   return /** @type {!Array<string>} */ (jspb.Message.getRepeatedField(this, 4));
 };
 
@@ -147142,7 +147142,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
  * This is a type-conversion wrapper around `getOwnerIdsList()`
  * @return {!Array<string>}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.prototype.getOwnerIdsList_asB64 = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.prototype.getOwnerIdsList_asB64 = function() {
   return /** @type {!Array<string>} */ (jspb.Message.bytesListAsB64(
       this.getOwnerIdsList()));
 };
@@ -147155,7 +147155,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
  * This is a type-conversion wrapper around `getOwnerIdsList()`
  * @return {!Array<!Uint8Array>}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.prototype.getOwnerIdsList_asU8 = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.prototype.getOwnerIdsList_asU8 = function() {
   return /** @type {!Array<!Uint8Array>} */ (jspb.Message.bytesListAsU8(
       this.getOwnerIdsList()));
 };
@@ -147163,9 +147163,9 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
 
 /**
  * @param {!(Array<!Uint8Array>|Array<string>)} value
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.prototype.setOwnerIdsList = function(value) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.prototype.setOwnerIdsList = function(value) {
   return jspb.Message.setField(this, 4, value || []);
 };
 
@@ -147173,46 +147173,46 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
 /**
  * @param {!(string|Uint8Array)} value
  * @param {number=} opt_index
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.prototype.addOwnerIds = function(value, opt_index) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.prototype.addOwnerIds = function(value, opt_index) {
   return jspb.Message.addToRepeatedField(this, 4, value, opt_index);
 };
 
 
 /**
  * Clears the list making it empty but non-null.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.prototype.clearOwnerIdsList = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.prototype.clearOwnerIdsList = function() {
   return this.setOwnerIdsList([]);
 };
 
 
 /**
  * optional PriceClause price = 5;
- * @return {?proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause}
+ * @return {?proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.prototype.getPrice = function() {
-  return /** @type{?proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause} */ (
-    jspb.Message.getWrapperField(this, proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause, 5));
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.prototype.getPrice = function() {
+  return /** @type{?proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause} */ (
+    jspb.Message.getWrapperField(this, proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause, 5));
 };
 
 
 /**
- * @param {?proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause|undefined} value
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch} returns this
+ * @param {?proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause|undefined} value
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch} returns this
 */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.prototype.setPrice = function(value) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.prototype.setPrice = function(value) {
   return jspb.Message.setWrapperField(this, 5, value);
 };
 
 
 /**
  * Clears the message field making it undefined.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.prototype.clearPrice = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.prototype.clearPrice = function() {
   return this.setPrice(undefined);
 };
 
@@ -147221,7 +147221,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
  * Returns whether this field is set.
  * @return {boolean}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.prototype.hasPrice = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.prototype.hasPrice = function() {
   return jspb.Message.getField(this, 5) != null;
 };
 
@@ -147230,7 +147230,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
  * optional bytes data_contract_id = 1;
  * @return {string}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.prototype.getDataContractId = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.prototype.getDataContractId = function() {
   return /** @type {string} */ (jspb.Message.getFieldWithDefault(this, 1, ""));
 };
 
@@ -147240,7 +147240,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
  * This is a type-conversion wrapper around `getDataContractId()`
  * @return {string}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.prototype.getDataContractId_asB64 = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.prototype.getDataContractId_asB64 = function() {
   return /** @type {string} */ (jspb.Message.bytesAsB64(
       this.getDataContractId()));
 };
@@ -147253,7 +147253,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
  * This is a type-conversion wrapper around `getDataContractId()`
  * @return {!Uint8Array}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.prototype.getDataContractId_asU8 = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.prototype.getDataContractId_asU8 = function() {
   return /** @type {!Uint8Array} */ (jspb.Message.bytesAsU8(
       this.getDataContractId()));
 };
@@ -147261,9 +147261,9 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
 
 /**
  * @param {!(string|Uint8Array)} value
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.prototype.setDataContractId = function(value) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.prototype.setDataContractId = function(value) {
   return jspb.Message.setProto3BytesField(this, 1, value);
 };
 
@@ -147272,25 +147272,25 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
  * optional string document_type_name = 2;
  * @return {string}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.prototype.getDocumentTypeName = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.prototype.getDocumentTypeName = function() {
   return /** @type {string} */ (jspb.Message.getFieldWithDefault(this, 2, ""));
 };
 
 
 /**
  * @param {string} value
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.prototype.setDocumentTypeName = function(value) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.prototype.setDocumentTypeName = function(value) {
   return jspb.Message.setField(this, 2, value);
 };
 
 
 /**
  * Clears the field making it undefined.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.prototype.clearDocumentTypeName = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.prototype.clearDocumentTypeName = function() {
   return jspb.Message.setField(this, 2, undefined);
 };
 
@@ -147299,45 +147299,45 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
  * Returns whether this field is set.
  * @return {boolean}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.prototype.hasDocumentTypeName = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.prototype.hasDocumentTypeName = function() {
   return jspb.Message.getField(this, 2) != null;
 };
 
 
 /**
  * repeated ActionMatch actions = 3;
- * @return {!Array<!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch>}
+ * @return {!Array<!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch>}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.prototype.getActionsList = function() {
-  return /** @type{!Array<!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch>} */ (
-    jspb.Message.getRepeatedWrapperField(this, proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch, 3));
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.prototype.getActionsList = function() {
+  return /** @type{!Array<!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch>} */ (
+    jspb.Message.getRepeatedWrapperField(this, proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch, 3));
 };
 
 
 /**
- * @param {!Array<!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch>} value
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter} returns this
+ * @param {!Array<!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch>} value
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter} returns this
 */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.prototype.setActionsList = function(value) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.prototype.setActionsList = function(value) {
   return jspb.Message.setRepeatedWrapperField(this, 3, value);
 };
 
 
 /**
- * @param {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch=} opt_value
+ * @param {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch=} opt_value
  * @param {number=} opt_index
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch}
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.prototype.addActions = function(opt_value, opt_index) {
-  return jspb.Message.addToRepeatedWrapperField(this, 3, opt_value, proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch, opt_index);
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.prototype.addActions = function(opt_value, opt_index) {
+  return jspb.Message.addToRepeatedWrapperField(this, 3, opt_value, proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch, opt_index);
 };
 
 
 /**
  * Clears the list making it empty but non-null.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.prototype.clearActionsList = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.prototype.clearActionsList = function() {
   return this.setActionsList([]);
 };
 
@@ -147346,7 +147346,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
  * optional bytes batch_owner_id = 4;
  * @return {string}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.prototype.getBatchOwnerId = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.prototype.getBatchOwnerId = function() {
   return /** @type {string} */ (jspb.Message.getFieldWithDefault(this, 4, ""));
 };
 
@@ -147356,7 +147356,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
  * This is a type-conversion wrapper around `getBatchOwnerId()`
  * @return {string}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.prototype.getBatchOwnerId_asB64 = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.prototype.getBatchOwnerId_asB64 = function() {
   return /** @type {string} */ (jspb.Message.bytesAsB64(
       this.getBatchOwnerId()));
 };
@@ -147369,7 +147369,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
  * This is a type-conversion wrapper around `getBatchOwnerId()`
  * @return {!Uint8Array}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.prototype.getBatchOwnerId_asU8 = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.prototype.getBatchOwnerId_asU8 = function() {
   return /** @type {!Uint8Array} */ (jspb.Message.bytesAsU8(
       this.getBatchOwnerId()));
 };
@@ -147377,18 +147377,18 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
 
 /**
  * @param {!(string|Uint8Array)} value
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.prototype.setBatchOwnerId = function(value) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.prototype.setBatchOwnerId = function(value) {
   return jspb.Message.setField(this, 4, value);
 };
 
 
 /**
  * Clears the field making it undefined.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.prototype.clearBatchOwnerId = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.prototype.clearBatchOwnerId = function() {
   return jspb.Message.setField(this, 4, undefined);
 };
 
@@ -147397,7 +147397,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
  * Returns whether this field is set.
  * @return {boolean}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.prototype.hasBatchOwnerId = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.prototype.hasBatchOwnerId = function() {
   return jspb.Message.getField(this, 4) != null;
 };
 
@@ -147408,7 +147408,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilte
  * @private {!Array<number>}
  * @const
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter.repeatedFields_ = [1];
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter.repeatedFields_ = [1];
 
 
 
@@ -147425,8 +147425,8 @@ if (jspb.Message.GENERATE_TO_OBJECT) {
  *     http://goto/soy-param-migration
  * @return {!Object}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter.prototype.toObject = function(opt_includeInstance) {
-  return proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter.toObject(opt_includeInstance, this);
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter.prototype.toObject = function(opt_includeInstance) {
+  return proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter.toObject(opt_includeInstance, this);
 };
 
 
@@ -147435,11 +147435,11 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter
  * @param {boolean|undefined} includeInstance Deprecated. Whether to include
  *     the JSPB instance for transitional soy proto support:
  *     http://goto/soy-param-migration
- * @param {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter} msg The msg instance to transform.
+ * @param {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter} msg The msg instance to transform.
  * @return {!Object}
  * @suppress {unusedLocalVariables} f is only used for nested messages
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter.toObject = function(includeInstance, msg) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter.toObject = function(includeInstance, msg) {
   var f, obj = {
     addressesList: msg.getAddressesList_asB64(),
     role: jspb.Message.getFieldWithDefault(msg, 2, 0)
@@ -147456,23 +147456,23 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter
 /**
  * Deserializes binary data (in protobuf wire format).
  * @param {jspb.ByteSource} bytes The bytes to deserialize.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter}
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter.deserializeBinary = function(bytes) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter.deserializeBinary = function(bytes) {
   var reader = new jspb.BinaryReader(bytes);
-  var msg = new proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter;
-  return proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter.deserializeBinaryFromReader(msg, reader);
+  var msg = new proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter;
+  return proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter.deserializeBinaryFromReader(msg, reader);
 };
 
 
 /**
  * Deserializes binary data (in protobuf wire format) from the
  * given reader into the given message object.
- * @param {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter} msg The message object to deserialize into.
+ * @param {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter} msg The message object to deserialize into.
  * @param {!jspb.BinaryReader} reader The BinaryReader to use.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter}
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter.deserializeBinaryFromReader = function(msg, reader) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter.deserializeBinaryFromReader = function(msg, reader) {
   while (reader.nextField()) {
     if (reader.isEndGroup()) {
       break;
@@ -147484,7 +147484,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter
       msg.addAddresses(value);
       break;
     case 2:
-      var value = /** @type {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.Role} */ (reader.readEnum());
+      var value = /** @type {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.Role} */ (reader.readEnum());
       msg.setRole(value);
       break;
     default:
@@ -147500,9 +147500,9 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter
  * Serializes the message to binary data (in protobuf wire format).
  * @return {!Uint8Array}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter.prototype.serializeBinary = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter.prototype.serializeBinary = function() {
   var writer = new jspb.BinaryWriter();
-  proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter.serializeBinaryToWriter(this, writer);
+  proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter.serializeBinaryToWriter(this, writer);
   return writer.getResultBuffer();
 };
 
@@ -147510,11 +147510,11 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter
 /**
  * Serializes the given message to binary data (in protobuf wire
  * format), writing to the given BinaryWriter.
- * @param {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter} message
+ * @param {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter} message
  * @param {!jspb.BinaryWriter} writer
  * @suppress {unusedLocalVariables} f is only used for nested messages
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter.serializeBinaryToWriter = function(message, writer) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter.serializeBinaryToWriter = function(message, writer) {
   var f = undefined;
   f = message.getAddressesList_asU8();
   if (f.length > 0) {
@@ -147537,7 +147537,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter
  * repeated bytes addresses = 1;
  * @return {!Array<string>}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter.prototype.getAddressesList = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter.prototype.getAddressesList = function() {
   return /** @type {!Array<string>} */ (jspb.Message.getRepeatedField(this, 1));
 };
 
@@ -147547,7 +147547,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter
  * This is a type-conversion wrapper around `getAddressesList()`
  * @return {!Array<string>}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter.prototype.getAddressesList_asB64 = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter.prototype.getAddressesList_asB64 = function() {
   return /** @type {!Array<string>} */ (jspb.Message.bytesListAsB64(
       this.getAddressesList()));
 };
@@ -147560,7 +147560,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter
  * This is a type-conversion wrapper around `getAddressesList()`
  * @return {!Array<!Uint8Array>}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter.prototype.getAddressesList_asU8 = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter.prototype.getAddressesList_asU8 = function() {
   return /** @type {!Array<!Uint8Array>} */ (jspb.Message.bytesListAsU8(
       this.getAddressesList()));
 };
@@ -147568,9 +147568,9 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter
 
 /**
  * @param {!(Array<!Uint8Array>|Array<string>)} value
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter.prototype.setAddressesList = function(value) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter.prototype.setAddressesList = function(value) {
   return jspb.Message.setField(this, 1, value || []);
 };
 
@@ -147578,36 +147578,36 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter
 /**
  * @param {!(string|Uint8Array)} value
  * @param {number=} opt_index
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter.prototype.addAddresses = function(value, opt_index) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter.prototype.addAddresses = function(value, opt_index) {
   return jspb.Message.addToRepeatedField(this, 1, value, opt_index);
 };
 
 
 /**
  * Clears the list making it empty but non-null.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter.prototype.clearAddressesList = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter.prototype.clearAddressesList = function() {
   return this.setAddressesList([]);
 };
 
 
 /**
  * optional Role role = 2;
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.Role}
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.Role}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter.prototype.getRole = function() {
-  return /** @type {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.Role} */ (jspb.Message.getFieldWithDefault(this, 2, 0));
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter.prototype.getRole = function() {
+  return /** @type {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.Role} */ (jspb.Message.getFieldWithDefault(this, 2, 0));
 };
 
 
 /**
- * @param {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.Role} value
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter} returns this
+ * @param {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.Role} value
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter.prototype.setRole = function(value) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter.prototype.setRole = function(value) {
   return jspb.Message.setProto3EnumField(this, 2, value);
 };
 
@@ -147621,22 +147621,22 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter
  * @private {!Array<!Array<number>>}
  * @const
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter.oneofGroups_ = [[1,2]];
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.oneofGroups_ = [[1,2]];
 
 /**
  * @enum {number}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter.FilterCase = {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.FilterCase = {
   FILTER_NOT_SET: 0,
   DOCUMENTS: 1,
   ADDRESSES: 2
 };
 
 /**
- * @return {proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter.FilterCase}
+ * @return {proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.FilterCase}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter.prototype.getFilterCase = function() {
-  return /** @type {proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter.FilterCase} */(jspb.Message.computeOneofCase(this, proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter.oneofGroups_[0]));
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.prototype.getFilterCase = function() {
+  return /** @type {proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.FilterCase} */(jspb.Message.computeOneofCase(this, proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.oneofGroups_[0]));
 };
 
 
@@ -147654,8 +147654,8 @@ if (jspb.Message.GENERATE_TO_OBJECT) {
  *     http://goto/soy-param-migration
  * @return {!Object}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter.prototype.toObject = function(opt_includeInstance) {
-  return proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter.toObject(opt_includeInstance, this);
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.prototype.toObject = function(opt_includeInstance) {
+  return proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.toObject(opt_includeInstance, this);
 };
 
 
@@ -147664,14 +147664,14 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransiti
  * @param {boolean|undefined} includeInstance Deprecated. Whether to include
  *     the JSPB instance for transitional soy proto support:
  *     http://goto/soy-param-migration
- * @param {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter} msg The msg instance to transform.
+ * @param {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter} msg The msg instance to transform.
  * @return {!Object}
  * @suppress {unusedLocalVariables} f is only used for nested messages
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter.toObject = function(includeInstance, msg) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.toObject = function(includeInstance, msg) {
   var f, obj = {
-    documents: (f = msg.getDocuments()) && proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.toObject(includeInstance, f),
-    addresses: (f = msg.getAddresses()) && proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter.toObject(includeInstance, f)
+    documents: (f = msg.getDocuments()) && proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.toObject(includeInstance, f),
+    addresses: (f = msg.getAddresses()) && proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter.toObject(includeInstance, f)
   };
 
   if (includeInstance) {
@@ -147685,23 +147685,23 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransiti
 /**
  * Deserializes binary data (in protobuf wire format).
  * @param {jspb.ByteSource} bytes The bytes to deserialize.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter}
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter.deserializeBinary = function(bytes) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.deserializeBinary = function(bytes) {
   var reader = new jspb.BinaryReader(bytes);
-  var msg = new proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter;
-  return proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter.deserializeBinaryFromReader(msg, reader);
+  var msg = new proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter;
+  return proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.deserializeBinaryFromReader(msg, reader);
 };
 
 
 /**
  * Deserializes binary data (in protobuf wire format) from the
  * given reader into the given message object.
- * @param {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter} msg The message object to deserialize into.
+ * @param {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter} msg The message object to deserialize into.
  * @param {!jspb.BinaryReader} reader The BinaryReader to use.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter}
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter.deserializeBinaryFromReader = function(msg, reader) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.deserializeBinaryFromReader = function(msg, reader) {
   while (reader.nextField()) {
     if (reader.isEndGroup()) {
       break;
@@ -147709,13 +147709,13 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransiti
     var field = reader.getFieldNumber();
     switch (field) {
     case 1:
-      var value = new proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter;
-      reader.readMessage(value,proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.deserializeBinaryFromReader);
+      var value = new proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter;
+      reader.readMessage(value,proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.deserializeBinaryFromReader);
       msg.setDocuments(value);
       break;
     case 2:
-      var value = new proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter;
-      reader.readMessage(value,proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter.deserializeBinaryFromReader);
+      var value = new proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter;
+      reader.readMessage(value,proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter.deserializeBinaryFromReader);
       msg.setAddresses(value);
       break;
     default:
@@ -147731,9 +147731,9 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransiti
  * Serializes the message to binary data (in protobuf wire format).
  * @return {!Uint8Array}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter.prototype.serializeBinary = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.prototype.serializeBinary = function() {
   var writer = new jspb.BinaryWriter();
-  proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter.serializeBinaryToWriter(this, writer);
+  proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.serializeBinaryToWriter(this, writer);
   return writer.getResultBuffer();
 };
 
@@ -147741,18 +147741,18 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransiti
 /**
  * Serializes the given message to binary data (in protobuf wire
  * format), writing to the given BinaryWriter.
- * @param {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter} message
+ * @param {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter} message
  * @param {!jspb.BinaryWriter} writer
  * @suppress {unusedLocalVariables} f is only used for nested messages
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter.serializeBinaryToWriter = function(message, writer) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.serializeBinaryToWriter = function(message, writer) {
   var f = undefined;
   f = message.getDocuments();
   if (f != null) {
     writer.writeMessage(
       1,
       f,
-      proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.serializeBinaryToWriter
+      proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.serializeBinaryToWriter
     );
   }
   f = message.getAddresses();
@@ -147760,7 +147760,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransiti
     writer.writeMessage(
       2,
       f,
-      proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter.serializeBinaryToWriter
+      proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter.serializeBinaryToWriter
     );
   }
 };
@@ -147768,28 +147768,28 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransiti
 
 /**
  * optional DocumentFilter documents = 1;
- * @return {?proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter}
+ * @return {?proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter.prototype.getDocuments = function() {
-  return /** @type{?proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter} */ (
-    jspb.Message.getWrapperField(this, proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter, 1));
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.prototype.getDocuments = function() {
+  return /** @type{?proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter} */ (
+    jspb.Message.getWrapperField(this, proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter, 1));
 };
 
 
 /**
- * @param {?proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter|undefined} value
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter} returns this
+ * @param {?proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter|undefined} value
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter} returns this
 */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter.prototype.setDocuments = function(value) {
-  return jspb.Message.setOneofWrapperField(this, 1, proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter.oneofGroups_[0], value);
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.prototype.setDocuments = function(value) {
+  return jspb.Message.setOneofWrapperField(this, 1, proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.oneofGroups_[0], value);
 };
 
 
 /**
  * Clears the message field making it undefined.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter.prototype.clearDocuments = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.prototype.clearDocuments = function() {
   return this.setDocuments(undefined);
 };
 
@@ -147798,35 +147798,35 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransiti
  * Returns whether this field is set.
  * @return {boolean}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter.prototype.hasDocuments = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.prototype.hasDocuments = function() {
   return jspb.Message.getField(this, 1) != null;
 };
 
 
 /**
  * optional AddressFilter addresses = 2;
- * @return {?proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter}
+ * @return {?proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter.prototype.getAddresses = function() {
-  return /** @type{?proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter} */ (
-    jspb.Message.getWrapperField(this, proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter, 2));
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.prototype.getAddresses = function() {
+  return /** @type{?proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter} */ (
+    jspb.Message.getWrapperField(this, proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter, 2));
 };
 
 
 /**
- * @param {?proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter|undefined} value
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter} returns this
+ * @param {?proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter|undefined} value
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter} returns this
 */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter.prototype.setAddresses = function(value) {
-  return jspb.Message.setOneofWrapperField(this, 2, proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter.oneofGroups_[0], value);
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.prototype.setAddresses = function(value) {
+  return jspb.Message.setOneofWrapperField(this, 2, proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.oneofGroups_[0], value);
 };
 
 
 /**
  * Clears the message field making it undefined.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter.prototype.clearAddresses = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.prototype.clearAddresses = function() {
   return this.setAddresses(undefined);
 };
 
@@ -147835,7 +147835,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransiti
  * Returns whether this field is set.
  * @return {boolean}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter.prototype.hasAddresses = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.prototype.hasAddresses = function() {
   return jspb.Message.getField(this, 2) != null;
 };
 
@@ -147846,7 +147846,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransiti
  * @private {!Array<number>}
  * @const
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0.repeatedFields_ = [1];
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0.repeatedFields_ = [1];
 
 
 
@@ -147863,8 +147863,8 @@ if (jspb.Message.GENERATE_TO_OBJECT) {
  *     http://goto/soy-param-migration
  * @return {!Object}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0.prototype.toObject = function(opt_includeInstance) {
-  return proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0.toObject(opt_includeInstance, this);
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0.prototype.toObject = function(opt_includeInstance) {
+  return proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0.toObject(opt_includeInstance, this);
 };
 
 
@@ -147873,14 +147873,14 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToSt
  * @param {boolean|undefined} includeInstance Deprecated. Whether to include
  *     the JSPB instance for transitional soy proto support:
  *     http://goto/soy-param-migration
- * @param {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0} msg The msg instance to transform.
+ * @param {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0} msg The msg instance to transform.
  * @return {!Object}
  * @suppress {unusedLocalVariables} f is only used for nested messages
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0.toObject = function(includeInstance, msg) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0.toObject = function(includeInstance, msg) {
   var f, obj = {
     filtersList: jspb.Message.toObjectList(msg.getFiltersList(),
-    proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter.toObject, includeInstance),
+    proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.toObject, includeInstance),
     fromBlockHeight: jspb.Message.getFieldWithDefault(msg, 2, "0")
   };
 
@@ -147895,23 +147895,23 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToSt
 /**
  * Deserializes binary data (in protobuf wire format).
  * @param {jspb.ByteSource} bytes The bytes to deserialize.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0}
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0.deserializeBinary = function(bytes) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0.deserializeBinary = function(bytes) {
   var reader = new jspb.BinaryReader(bytes);
-  var msg = new proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0;
-  return proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0.deserializeBinaryFromReader(msg, reader);
+  var msg = new proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0;
+  return proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0.deserializeBinaryFromReader(msg, reader);
 };
 
 
 /**
  * Deserializes binary data (in protobuf wire format) from the
  * given reader into the given message object.
- * @param {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0} msg The message object to deserialize into.
+ * @param {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0} msg The message object to deserialize into.
  * @param {!jspb.BinaryReader} reader The BinaryReader to use.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0}
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0.deserializeBinaryFromReader = function(msg, reader) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0.deserializeBinaryFromReader = function(msg, reader) {
   while (reader.nextField()) {
     if (reader.isEndGroup()) {
       break;
@@ -147919,8 +147919,8 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToSt
     var field = reader.getFieldNumber();
     switch (field) {
     case 1:
-      var value = new proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter;
-      reader.readMessage(value,proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter.deserializeBinaryFromReader);
+      var value = new proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter;
+      reader.readMessage(value,proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.deserializeBinaryFromReader);
       msg.addFilters(value);
       break;
     case 2:
@@ -147940,9 +147940,9 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToSt
  * Serializes the message to binary data (in protobuf wire format).
  * @return {!Uint8Array}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0.prototype.serializeBinary = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0.prototype.serializeBinary = function() {
   var writer = new jspb.BinaryWriter();
-  proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0.serializeBinaryToWriter(this, writer);
+  proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0.serializeBinaryToWriter(this, writer);
   return writer.getResultBuffer();
 };
 
@@ -147950,18 +147950,18 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToSt
 /**
  * Serializes the given message to binary data (in protobuf wire
  * format), writing to the given BinaryWriter.
- * @param {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0} message
+ * @param {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0} message
  * @param {!jspb.BinaryWriter} writer
  * @suppress {unusedLocalVariables} f is only used for nested messages
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0.serializeBinaryToWriter = function(message, writer) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0.serializeBinaryToWriter = function(message, writer) {
   var f = undefined;
   f = message.getFiltersList();
   if (f.length > 0) {
     writer.writeRepeatedMessage(
       1,
       f,
-      proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter.serializeBinaryToWriter
+      proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.serializeBinaryToWriter
     );
   }
   f = /** @type {string} */ (jspb.Message.getField(message, 2));
@@ -147976,38 +147976,38 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToSt
 
 /**
  * repeated StateTransitionFilter filters = 1;
- * @return {!Array<!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter>}
+ * @return {!Array<!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter>}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0.prototype.getFiltersList = function() {
-  return /** @type{!Array<!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter>} */ (
-    jspb.Message.getRepeatedWrapperField(this, proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter, 1));
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0.prototype.getFiltersList = function() {
+  return /** @type{!Array<!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter>} */ (
+    jspb.Message.getRepeatedWrapperField(this, proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter, 1));
 };
 
 
 /**
- * @param {!Array<!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter>} value
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0} returns this
+ * @param {!Array<!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter>} value
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0} returns this
 */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0.prototype.setFiltersList = function(value) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0.prototype.setFiltersList = function(value) {
   return jspb.Message.setRepeatedWrapperField(this, 1, value);
 };
 
 
 /**
- * @param {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter=} opt_value
+ * @param {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter=} opt_value
  * @param {number=} opt_index
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter}
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0.prototype.addFilters = function(opt_value, opt_index) {
-  return jspb.Message.addToRepeatedWrapperField(this, 1, opt_value, proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter, opt_index);
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0.prototype.addFilters = function(opt_value, opt_index) {
+  return jspb.Message.addToRepeatedWrapperField(this, 1, opt_value, proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter, opt_index);
 };
 
 
 /**
  * Clears the list making it empty but non-null.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0.prototype.clearFiltersList = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0.prototype.clearFiltersList = function() {
   return this.setFiltersList([]);
 };
 
@@ -148016,25 +148016,25 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToSt
  * optional uint64 from_block_height = 2;
  * @return {string}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0.prototype.getFromBlockHeight = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0.prototype.getFromBlockHeight = function() {
   return /** @type {string} */ (jspb.Message.getFieldWithDefault(this, 2, "0"));
 };
 
 
 /**
  * @param {string} value
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0.prototype.setFromBlockHeight = function(value) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0.prototype.setFromBlockHeight = function(value) {
   return jspb.Message.setField(this, 2, value);
 };
 
 
 /**
  * Clears the field making it undefined.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0.prototype.clearFromBlockHeight = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0.prototype.clearFromBlockHeight = function() {
   return jspb.Message.setField(this, 2, undefined);
 };
 
@@ -148043,35 +148043,35 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToSt
  * Returns whether this field is set.
  * @return {boolean}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0.prototype.hasFromBlockHeight = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0.prototype.hasFromBlockHeight = function() {
   return jspb.Message.getField(this, 2) != null;
 };
 
 
 /**
- * optional SubscribeToStateTransitionsRequestV0 v0 = 1;
- * @return {?proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0}
+ * optional SubscribeToEventsRequestV0 v0 = 1;
+ * @return {?proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.prototype.getV0 = function() {
-  return /** @type{?proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0} */ (
-    jspb.Message.getWrapperField(this, proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0, 1));
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.prototype.getV0 = function() {
+  return /** @type{?proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0} */ (
+    jspb.Message.getWrapperField(this, proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0, 1));
 };
 
 
 /**
- * @param {?proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0|undefined} value
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest} returns this
+ * @param {?proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0|undefined} value
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest} returns this
 */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.prototype.setV0 = function(value) {
-  return jspb.Message.setOneofWrapperField(this, 1, proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.oneofGroups_[0], value);
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.prototype.setV0 = function(value) {
+  return jspb.Message.setOneofWrapperField(this, 1, proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.oneofGroups_[0], value);
 };
 
 
 /**
  * Clears the message field making it undefined.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.prototype.clearV0 = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.prototype.clearV0 = function() {
   return this.setV0(undefined);
 };
 
@@ -148080,7 +148080,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.prototype.cle
  * Returns whether this field is set.
  * @return {boolean}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.prototype.hasV0 = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsRequest.prototype.hasV0 = function() {
   return jspb.Message.getField(this, 1) != null;
 };
 
@@ -148094,21 +148094,21 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.prototype.has
  * @private {!Array<!Array<number>>}
  * @const
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.oneofGroups_ = [[1]];
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.oneofGroups_ = [[1]];
 
 /**
  * @enum {number}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.VersionCase = {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.VersionCase = {
   VERSION_NOT_SET: 0,
   V0: 1
 };
 
 /**
- * @return {proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.VersionCase}
+ * @return {proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.VersionCase}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.prototype.getVersionCase = function() {
-  return /** @type {proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.VersionCase} */(jspb.Message.computeOneofCase(this, proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.oneofGroups_[0]));
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.prototype.getVersionCase = function() {
+  return /** @type {proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.VersionCase} */(jspb.Message.computeOneofCase(this, proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.oneofGroups_[0]));
 };
 
 
@@ -148126,8 +148126,8 @@ if (jspb.Message.GENERATE_TO_OBJECT) {
  *     http://goto/soy-param-migration
  * @return {!Object}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.prototype.toObject = function(opt_includeInstance) {
-  return proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.toObject(opt_includeInstance, this);
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.prototype.toObject = function(opt_includeInstance) {
+  return proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.toObject(opt_includeInstance, this);
 };
 
 
@@ -148136,13 +148136,13 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.prototype.to
  * @param {boolean|undefined} includeInstance Deprecated. Whether to include
  *     the JSPB instance for transitional soy proto support:
  *     http://goto/soy-param-migration
- * @param {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse} msg The msg instance to transform.
+ * @param {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse} msg The msg instance to transform.
  * @return {!Object}
  * @suppress {unusedLocalVariables} f is only used for nested messages
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.toObject = function(includeInstance, msg) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.toObject = function(includeInstance, msg) {
   var f, obj = {
-    v0: (f = msg.getV0()) && proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.toObject(includeInstance, f)
+    v0: (f = msg.getV0()) && proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.toObject(includeInstance, f)
   };
 
   if (includeInstance) {
@@ -148156,23 +148156,23 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.toObject = f
 /**
  * Deserializes binary data (in protobuf wire format).
  * @param {jspb.ByteSource} bytes The bytes to deserialize.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse}
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.deserializeBinary = function(bytes) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.deserializeBinary = function(bytes) {
   var reader = new jspb.BinaryReader(bytes);
-  var msg = new proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse;
-  return proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.deserializeBinaryFromReader(msg, reader);
+  var msg = new proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse;
+  return proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.deserializeBinaryFromReader(msg, reader);
 };
 
 
 /**
  * Deserializes binary data (in protobuf wire format) from the
  * given reader into the given message object.
- * @param {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse} msg The message object to deserialize into.
+ * @param {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse} msg The message object to deserialize into.
  * @param {!jspb.BinaryReader} reader The BinaryReader to use.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse}
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.deserializeBinaryFromReader = function(msg, reader) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.deserializeBinaryFromReader = function(msg, reader) {
   while (reader.nextField()) {
     if (reader.isEndGroup()) {
       break;
@@ -148180,8 +148180,8 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.deserializeB
     var field = reader.getFieldNumber();
     switch (field) {
     case 1:
-      var value = new proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0;
-      reader.readMessage(value,proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.deserializeBinaryFromReader);
+      var value = new proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0;
+      reader.readMessage(value,proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.deserializeBinaryFromReader);
       msg.setV0(value);
       break;
     default:
@@ -148197,9 +148197,9 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.deserializeB
  * Serializes the message to binary data (in protobuf wire format).
  * @return {!Uint8Array}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.prototype.serializeBinary = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.prototype.serializeBinary = function() {
   var writer = new jspb.BinaryWriter();
-  proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.serializeBinaryToWriter(this, writer);
+  proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.serializeBinaryToWriter(this, writer);
   return writer.getResultBuffer();
 };
 
@@ -148207,18 +148207,18 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.prototype.se
 /**
  * Serializes the given message to binary data (in protobuf wire
  * format), writing to the given BinaryWriter.
- * @param {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse} message
+ * @param {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse} message
  * @param {!jspb.BinaryWriter} writer
  * @suppress {unusedLocalVariables} f is only used for nested messages
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.serializeBinaryToWriter = function(message, writer) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.serializeBinaryToWriter = function(message, writer) {
   var f = undefined;
   f = message.getV0();
   if (f != null) {
     writer.writeMessage(
       1,
       f,
-      proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.serializeBinaryToWriter
+      proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.serializeBinaryToWriter
     );
   }
 };
@@ -148233,22 +148233,22 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.serializeBin
  * @private {!Array<!Array<number>>}
  * @const
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.oneofGroups_ = [[1,2]];
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.oneofGroups_ = [[1,2]];
 
 /**
  * @enum {number}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.ResponsesCase = {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.ResponsesCase = {
   RESPONSES_NOT_SET: 0,
   STATE_TRANSITION: 1,
   CHECKPOINT: 2
 };
 
 /**
- * @return {proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.ResponsesCase}
+ * @return {proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.ResponsesCase}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.prototype.getResponsesCase = function() {
-  return /** @type {proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.ResponsesCase} */(jspb.Message.computeOneofCase(this, proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.oneofGroups_[0]));
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.prototype.getResponsesCase = function() {
+  return /** @type {proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.ResponsesCase} */(jspb.Message.computeOneofCase(this, proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.oneofGroups_[0]));
 };
 
 
@@ -148266,8 +148266,8 @@ if (jspb.Message.GENERATE_TO_OBJECT) {
  *     http://goto/soy-param-migration
  * @return {!Object}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.prototype.toObject = function(opt_includeInstance) {
-  return proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.toObject(opt_includeInstance, this);
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.prototype.toObject = function(opt_includeInstance) {
+  return proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.toObject(opt_includeInstance, this);
 };
 
 
@@ -148276,14 +148276,14 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
  * @param {boolean|undefined} includeInstance Deprecated. Whether to include
  *     the JSPB instance for transitional soy proto support:
  *     http://goto/soy-param-migration
- * @param {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0} msg The msg instance to transform.
+ * @param {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0} msg The msg instance to transform.
  * @return {!Object}
  * @suppress {unusedLocalVariables} f is only used for nested messages
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.toObject = function(includeInstance, msg) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.toObject = function(includeInstance, msg) {
   var f, obj = {
-    stateTransition: (f = msg.getStateTransition()) && proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.toObject(includeInstance, f),
-    checkpoint: (f = msg.getCheckpoint()) && proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint.toObject(includeInstance, f)
+    stateTransition: (f = msg.getStateTransition()) && proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.toObject(includeInstance, f),
+    checkpoint: (f = msg.getCheckpoint()) && proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint.toObject(includeInstance, f)
   };
 
   if (includeInstance) {
@@ -148297,23 +148297,23 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
 /**
  * Deserializes binary data (in protobuf wire format).
  * @param {jspb.ByteSource} bytes The bytes to deserialize.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0}
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.deserializeBinary = function(bytes) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.deserializeBinary = function(bytes) {
   var reader = new jspb.BinaryReader(bytes);
-  var msg = new proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0;
-  return proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.deserializeBinaryFromReader(msg, reader);
+  var msg = new proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0;
+  return proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.deserializeBinaryFromReader(msg, reader);
 };
 
 
 /**
  * Deserializes binary data (in protobuf wire format) from the
  * given reader into the given message object.
- * @param {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0} msg The message object to deserialize into.
+ * @param {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0} msg The message object to deserialize into.
  * @param {!jspb.BinaryReader} reader The BinaryReader to use.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0}
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.deserializeBinaryFromReader = function(msg, reader) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.deserializeBinaryFromReader = function(msg, reader) {
   while (reader.nextField()) {
     if (reader.isEndGroup()) {
       break;
@@ -148321,13 +148321,13 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
     var field = reader.getFieldNumber();
     switch (field) {
     case 1:
-      var value = new proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch;
-      reader.readMessage(value,proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.deserializeBinaryFromReader);
+      var value = new proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch;
+      reader.readMessage(value,proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.deserializeBinaryFromReader);
       msg.setStateTransition(value);
       break;
     case 2:
-      var value = new proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint;
-      reader.readMessage(value,proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint.deserializeBinaryFromReader);
+      var value = new proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint;
+      reader.readMessage(value,proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint.deserializeBinaryFromReader);
       msg.setCheckpoint(value);
       break;
     default:
@@ -148343,9 +148343,9 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
  * Serializes the message to binary data (in protobuf wire format).
  * @return {!Uint8Array}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.prototype.serializeBinary = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.prototype.serializeBinary = function() {
   var writer = new jspb.BinaryWriter();
-  proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.serializeBinaryToWriter(this, writer);
+  proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.serializeBinaryToWriter(this, writer);
   return writer.getResultBuffer();
 };
 
@@ -148353,18 +148353,18 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
 /**
  * Serializes the given message to binary data (in protobuf wire
  * format), writing to the given BinaryWriter.
- * @param {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0} message
+ * @param {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0} message
  * @param {!jspb.BinaryWriter} writer
  * @suppress {unusedLocalVariables} f is only used for nested messages
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.serializeBinaryToWriter = function(message, writer) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.serializeBinaryToWriter = function(message, writer) {
   var f = undefined;
   f = message.getStateTransition();
   if (f != null) {
     writer.writeMessage(
       1,
       f,
-      proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.serializeBinaryToWriter
+      proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.serializeBinaryToWriter
     );
   }
   f = message.getCheckpoint();
@@ -148372,7 +148372,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
     writer.writeMessage(
       2,
       f,
-      proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint.serializeBinaryToWriter
+      proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint.serializeBinaryToWriter
     );
   }
 };
@@ -148384,7 +148384,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
  * @private {!Array<number>}
  * @const
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.repeatedFields_ = [6,7];
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.repeatedFields_ = [6,7];
 
 
 
@@ -148401,8 +148401,8 @@ if (jspb.Message.GENERATE_TO_OBJECT) {
  *     http://goto/soy-param-migration
  * @return {!Object}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.toObject = function(opt_includeInstance) {
-  return proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.toObject(opt_includeInstance, this);
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.prototype.toObject = function(opt_includeInstance) {
+  return proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.toObject(opt_includeInstance, this);
 };
 
 
@@ -148411,11 +148411,11 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
  * @param {boolean|undefined} includeInstance Deprecated. Whether to include
  *     the JSPB instance for transitional soy proto support:
  *     http://goto/soy-param-migration
- * @param {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch} msg The msg instance to transform.
+ * @param {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch} msg The msg instance to transform.
  * @return {!Object}
  * @suppress {unusedLocalVariables} f is only used for nested messages
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.toObject = function(includeInstance, msg) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.toObject = function(includeInstance, msg) {
   var f, obj = {
     blockHeight: jspb.Message.getFieldWithDefault(msg, 1, "0"),
     blockTimeMs: jspb.Message.getFieldWithDefault(msg, 2, "0"),
@@ -148441,23 +148441,23 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
 /**
  * Deserializes binary data (in protobuf wire format).
  * @param {jspb.ByteSource} bytes The bytes to deserialize.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch}
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.deserializeBinary = function(bytes) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.deserializeBinary = function(bytes) {
   var reader = new jspb.BinaryReader(bytes);
-  var msg = new proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch;
-  return proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.deserializeBinaryFromReader(msg, reader);
+  var msg = new proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch;
+  return proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.deserializeBinaryFromReader(msg, reader);
 };
 
 
 /**
  * Deserializes binary data (in protobuf wire format) from the
  * given reader into the given message object.
- * @param {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch} msg The message object to deserialize into.
+ * @param {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch} msg The message object to deserialize into.
  * @param {!jspb.BinaryReader} reader The BinaryReader to use.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch}
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.deserializeBinaryFromReader = function(msg, reader) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.deserializeBinaryFromReader = function(msg, reader) {
   while (reader.nextField()) {
     if (reader.isEndGroup()) {
       break;
@@ -148527,9 +148527,9 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
  * Serializes the message to binary data (in protobuf wire format).
  * @return {!Uint8Array}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.serializeBinary = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.prototype.serializeBinary = function() {
   var writer = new jspb.BinaryWriter();
-  proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.serializeBinaryToWriter(this, writer);
+  proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.serializeBinaryToWriter(this, writer);
   return writer.getResultBuffer();
 };
 
@@ -148537,11 +148537,11 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
 /**
  * Serializes the given message to binary data (in protobuf wire
  * format), writing to the given BinaryWriter.
- * @param {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch} message
+ * @param {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch} message
  * @param {!jspb.BinaryWriter} writer
  * @suppress {unusedLocalVariables} f is only used for nested messages
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.serializeBinaryToWriter = function(message, writer) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.serializeBinaryToWriter = function(message, writer) {
   var f = undefined;
   f = message.getBlockHeight();
   if (parseInt(f, 10) !== 0) {
@@ -148629,16 +148629,16 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
  * optional uint64 block_height = 1;
  * @return {string}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.getBlockHeight = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.prototype.getBlockHeight = function() {
   return /** @type {string} */ (jspb.Message.getFieldWithDefault(this, 1, "0"));
 };
 
 
 /**
  * @param {string} value
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.setBlockHeight = function(value) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.prototype.setBlockHeight = function(value) {
   return jspb.Message.setProto3StringIntField(this, 1, value);
 };
 
@@ -148647,16 +148647,16 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
  * optional uint64 block_time_ms = 2;
  * @return {string}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.getBlockTimeMs = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.prototype.getBlockTimeMs = function() {
   return /** @type {string} */ (jspb.Message.getFieldWithDefault(this, 2, "0"));
 };
 
 
 /**
  * @param {string} value
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.setBlockTimeMs = function(value) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.prototype.setBlockTimeMs = function(value) {
   return jspb.Message.setProto3StringIntField(this, 2, value);
 };
 
@@ -148665,16 +148665,16 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
  * optional uint32 protocol_version = 3;
  * @return {number}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.getProtocolVersion = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.prototype.getProtocolVersion = function() {
   return /** @type {number} */ (jspb.Message.getFieldWithDefault(this, 3, 0));
 };
 
 
 /**
  * @param {number} value
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.setProtocolVersion = function(value) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.prototype.setProtocolVersion = function(value) {
   return jspb.Message.setProto3IntField(this, 3, value);
 };
 
@@ -148683,7 +148683,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
  * optional bytes state_transition_hash = 4;
  * @return {string}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.getStateTransitionHash = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.prototype.getStateTransitionHash = function() {
   return /** @type {string} */ (jspb.Message.getFieldWithDefault(this, 4, ""));
 };
 
@@ -148693,7 +148693,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
  * This is a type-conversion wrapper around `getStateTransitionHash()`
  * @return {string}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.getStateTransitionHash_asB64 = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.prototype.getStateTransitionHash_asB64 = function() {
   return /** @type {string} */ (jspb.Message.bytesAsB64(
       this.getStateTransitionHash()));
 };
@@ -148706,7 +148706,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
  * This is a type-conversion wrapper around `getStateTransitionHash()`
  * @return {!Uint8Array}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.getStateTransitionHash_asU8 = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.prototype.getStateTransitionHash_asU8 = function() {
   return /** @type {!Uint8Array} */ (jspb.Message.bytesAsU8(
       this.getStateTransitionHash()));
 };
@@ -148714,9 +148714,9 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
 
 /**
  * @param {!(string|Uint8Array)} value
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.setStateTransitionHash = function(value) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.prototype.setStateTransitionHash = function(value) {
   return jspb.Message.setProto3BytesField(this, 4, value);
 };
 
@@ -148725,7 +148725,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
  * optional bytes state_transition = 5;
  * @return {string}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.getStateTransition = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.prototype.getStateTransition = function() {
   return /** @type {string} */ (jspb.Message.getFieldWithDefault(this, 5, ""));
 };
 
@@ -148735,7 +148735,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
  * This is a type-conversion wrapper around `getStateTransition()`
  * @return {string}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.getStateTransition_asB64 = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.prototype.getStateTransition_asB64 = function() {
   return /** @type {string} */ (jspb.Message.bytesAsB64(
       this.getStateTransition()));
 };
@@ -148748,7 +148748,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
  * This is a type-conversion wrapper around `getStateTransition()`
  * @return {!Uint8Array}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.getStateTransition_asU8 = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.prototype.getStateTransition_asU8 = function() {
   return /** @type {!Uint8Array} */ (jspb.Message.bytesAsU8(
       this.getStateTransition()));
 };
@@ -148756,9 +148756,9 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
 
 /**
  * @param {!(string|Uint8Array)} value
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.setStateTransition = function(value) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.prototype.setStateTransition = function(value) {
   return jspb.Message.setProto3BytesField(this, 5, value);
 };
 
@@ -148767,16 +148767,16 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
  * repeated uint32 matched_filters = 6;
  * @return {!Array<number>}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.getMatchedFiltersList = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.prototype.getMatchedFiltersList = function() {
   return /** @type {!Array<number>} */ (jspb.Message.getRepeatedField(this, 6));
 };
 
 
 /**
  * @param {!Array<number>} value
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.setMatchedFiltersList = function(value) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.prototype.setMatchedFiltersList = function(value) {
   return jspb.Message.setField(this, 6, value || []);
 };
 
@@ -148784,18 +148784,18 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
 /**
  * @param {number} value
  * @param {number=} opt_index
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.addMatchedFilters = function(value, opt_index) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.prototype.addMatchedFilters = function(value, opt_index) {
   return jspb.Message.addToRepeatedField(this, 6, value, opt_index);
 };
 
 
 /**
  * Clears the list making it empty but non-null.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.clearMatchedFiltersList = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.prototype.clearMatchedFiltersList = function() {
   return this.setMatchedFiltersList([]);
 };
 
@@ -148804,16 +148804,16 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
  * repeated uint32 matched_batch_positions = 7;
  * @return {!Array<number>}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.getMatchedBatchPositionsList = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.prototype.getMatchedBatchPositionsList = function() {
   return /** @type {!Array<number>} */ (jspb.Message.getRepeatedField(this, 7));
 };
 
 
 /**
  * @param {!Array<number>} value
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.setMatchedBatchPositionsList = function(value) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.prototype.setMatchedBatchPositionsList = function(value) {
   return jspb.Message.setField(this, 7, value || []);
 };
 
@@ -148821,18 +148821,18 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
 /**
  * @param {number} value
  * @param {number=} opt_index
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.addMatchedBatchPositions = function(value, opt_index) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.prototype.addMatchedBatchPositions = function(value, opt_index) {
   return jspb.Message.addToRepeatedField(this, 7, value, opt_index);
 };
 
 
 /**
  * Clears the list making it empty but non-null.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.clearMatchedBatchPositionsList = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.prototype.clearMatchedBatchPositionsList = function() {
   return this.setMatchedBatchPositionsList([]);
 };
 
@@ -148841,7 +148841,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
  * optional bytes result_data = 8;
  * @return {string}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.getResultData = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.prototype.getResultData = function() {
   return /** @type {string} */ (jspb.Message.getFieldWithDefault(this, 8, ""));
 };
 
@@ -148851,7 +148851,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
  * This is a type-conversion wrapper around `getResultData()`
  * @return {string}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.getResultData_asB64 = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.prototype.getResultData_asB64 = function() {
   return /** @type {string} */ (jspb.Message.bytesAsB64(
       this.getResultData()));
 };
@@ -148864,7 +148864,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
  * This is a type-conversion wrapper around `getResultData()`
  * @return {!Uint8Array}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.getResultData_asU8 = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.prototype.getResultData_asU8 = function() {
   return /** @type {!Uint8Array} */ (jspb.Message.bytesAsU8(
       this.getResultData()));
 };
@@ -148872,9 +148872,9 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
 
 /**
  * @param {!(string|Uint8Array)} value
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.setResultData = function(value) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.prototype.setResultData = function(value) {
   return jspb.Message.setProto3BytesField(this, 8, value);
 };
 
@@ -148883,16 +148883,16 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
  * optional int64 gas_used = 9;
  * @return {string}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.getGasUsed = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.prototype.getGasUsed = function() {
   return /** @type {string} */ (jspb.Message.getFieldWithDefault(this, 9, "0"));
 };
 
 
 /**
  * @param {string} value
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.setGasUsed = function(value) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.prototype.setGasUsed = function(value) {
   return jspb.Message.setProto3StringIntField(this, 9, value);
 };
 
@@ -148901,7 +148901,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
  * optional TenderdashBlockProof block_proof = 10;
  * @return {?proto.org.dash.platform.dapi.v0.TenderdashBlockProof}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.getBlockProof = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.prototype.getBlockProof = function() {
   return /** @type{?proto.org.dash.platform.dapi.v0.TenderdashBlockProof} */ (
     jspb.Message.getWrapperField(this, proto.org.dash.platform.dapi.v0.TenderdashBlockProof, 10));
 };
@@ -148909,18 +148909,18 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
 
 /**
  * @param {?proto.org.dash.platform.dapi.v0.TenderdashBlockProof|undefined} value
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch} returns this
 */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.setBlockProof = function(value) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.prototype.setBlockProof = function(value) {
   return jspb.Message.setWrapperField(this, 10, value);
 };
 
 
 /**
  * Clears the message field making it undefined.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.clearBlockProof = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.prototype.clearBlockProof = function() {
   return this.setBlockProof(undefined);
 };
 
@@ -148929,7 +148929,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
  * Returns whether this field is set.
  * @return {boolean}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.hasBlockProof = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.prototype.hasBlockProof = function() {
   return jspb.Message.getField(this, 10) != null;
 };
 
@@ -148938,7 +148938,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
  * optional TenderdashTransactionProof transaction_proof = 11;
  * @return {?proto.org.dash.platform.dapi.v0.TenderdashTransactionProof}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.getTransactionProof = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.prototype.getTransactionProof = function() {
   return /** @type{?proto.org.dash.platform.dapi.v0.TenderdashTransactionProof} */ (
     jspb.Message.getWrapperField(this, proto.org.dash.platform.dapi.v0.TenderdashTransactionProof, 11));
 };
@@ -148946,18 +148946,18 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
 
 /**
  * @param {?proto.org.dash.platform.dapi.v0.TenderdashTransactionProof|undefined} value
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch} returns this
 */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.setTransactionProof = function(value) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.prototype.setTransactionProof = function(value) {
   return jspb.Message.setWrapperField(this, 11, value);
 };
 
 
 /**
  * Clears the message field making it undefined.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.clearTransactionProof = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.prototype.clearTransactionProof = function() {
   return this.setTransactionProof(undefined);
 };
 
@@ -148966,7 +148966,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
  * Returns whether this field is set.
  * @return {boolean}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.prototype.hasTransactionProof = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.prototype.hasTransactionProof = function() {
   return jspb.Message.getField(this, 11) != null;
 };
 
@@ -148987,8 +148987,8 @@ if (jspb.Message.GENERATE_TO_OBJECT) {
  *     http://goto/soy-param-migration
  * @return {!Object}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint.prototype.toObject = function(opt_includeInstance) {
-  return proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint.toObject(opt_includeInstance, this);
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint.prototype.toObject = function(opt_includeInstance) {
+  return proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint.toObject(opt_includeInstance, this);
 };
 
 
@@ -148997,11 +148997,11 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
  * @param {boolean|undefined} includeInstance Deprecated. Whether to include
  *     the JSPB instance for transitional soy proto support:
  *     http://goto/soy-param-migration
- * @param {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint} msg The msg instance to transform.
+ * @param {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint} msg The msg instance to transform.
  * @return {!Object}
  * @suppress {unusedLocalVariables} f is only used for nested messages
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint.toObject = function(includeInstance, msg) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint.toObject = function(includeInstance, msg) {
   var f, obj = {
     blockHeight: jspb.Message.getFieldWithDefault(msg, 1, "0"),
     blockProof: (f = msg.getBlockProof()) && proto.org.dash.platform.dapi.v0.TenderdashBlockProof.toObject(includeInstance, f)
@@ -149018,23 +149018,23 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
 /**
  * Deserializes binary data (in protobuf wire format).
  * @param {jspb.ByteSource} bytes The bytes to deserialize.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint}
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint.deserializeBinary = function(bytes) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint.deserializeBinary = function(bytes) {
   var reader = new jspb.BinaryReader(bytes);
-  var msg = new proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint;
-  return proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint.deserializeBinaryFromReader(msg, reader);
+  var msg = new proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint;
+  return proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint.deserializeBinaryFromReader(msg, reader);
 };
 
 
 /**
  * Deserializes binary data (in protobuf wire format) from the
  * given reader into the given message object.
- * @param {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint} msg The message object to deserialize into.
+ * @param {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint} msg The message object to deserialize into.
  * @param {!jspb.BinaryReader} reader The BinaryReader to use.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint}
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint.deserializeBinaryFromReader = function(msg, reader) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint.deserializeBinaryFromReader = function(msg, reader) {
   while (reader.nextField()) {
     if (reader.isEndGroup()) {
       break;
@@ -149063,9 +149063,9 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
  * Serializes the message to binary data (in protobuf wire format).
  * @return {!Uint8Array}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint.prototype.serializeBinary = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint.prototype.serializeBinary = function() {
   var writer = new jspb.BinaryWriter();
-  proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint.serializeBinaryToWriter(this, writer);
+  proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint.serializeBinaryToWriter(this, writer);
   return writer.getResultBuffer();
 };
 
@@ -149073,11 +149073,11 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
 /**
  * Serializes the given message to binary data (in protobuf wire
  * format), writing to the given BinaryWriter.
- * @param {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint} message
+ * @param {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint} message
  * @param {!jspb.BinaryWriter} writer
  * @suppress {unusedLocalVariables} f is only used for nested messages
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint.serializeBinaryToWriter = function(message, writer) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint.serializeBinaryToWriter = function(message, writer) {
   var f = undefined;
   f = message.getBlockHeight();
   if (parseInt(f, 10) !== 0) {
@@ -149101,16 +149101,16 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
  * optional uint64 block_height = 1;
  * @return {string}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint.prototype.getBlockHeight = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint.prototype.getBlockHeight = function() {
   return /** @type {string} */ (jspb.Message.getFieldWithDefault(this, 1, "0"));
 };
 
 
 /**
  * @param {string} value
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint.prototype.setBlockHeight = function(value) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint.prototype.setBlockHeight = function(value) {
   return jspb.Message.setProto3StringIntField(this, 1, value);
 };
 
@@ -149119,7 +149119,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
  * optional TenderdashBlockProof block_proof = 2;
  * @return {?proto.org.dash.platform.dapi.v0.TenderdashBlockProof}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint.prototype.getBlockProof = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint.prototype.getBlockProof = function() {
   return /** @type{?proto.org.dash.platform.dapi.v0.TenderdashBlockProof} */ (
     jspb.Message.getWrapperField(this, proto.org.dash.platform.dapi.v0.TenderdashBlockProof, 2));
 };
@@ -149127,18 +149127,18 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
 
 /**
  * @param {?proto.org.dash.platform.dapi.v0.TenderdashBlockProof|undefined} value
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint} returns this
 */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint.prototype.setBlockProof = function(value) {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint.prototype.setBlockProof = function(value) {
   return jspb.Message.setWrapperField(this, 2, value);
 };
 
 
 /**
  * Clears the message field making it undefined.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint.prototype.clearBlockProof = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint.prototype.clearBlockProof = function() {
   return this.setBlockProof(undefined);
 };
 
@@ -149147,35 +149147,35 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
  * Returns whether this field is set.
  * @return {boolean}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint.prototype.hasBlockProof = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint.prototype.hasBlockProof = function() {
   return jspb.Message.getField(this, 2) != null;
 };
 
 
 /**
  * optional StateTransitionMatch state_transition = 1;
- * @return {?proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch}
+ * @return {?proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.prototype.getStateTransition = function() {
-  return /** @type{?proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch} */ (
-    jspb.Message.getWrapperField(this, proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch, 1));
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.prototype.getStateTransition = function() {
+  return /** @type{?proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch} */ (
+    jspb.Message.getWrapperField(this, proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch, 1));
 };
 
 
 /**
- * @param {?proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch|undefined} value
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0} returns this
+ * @param {?proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch|undefined} value
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0} returns this
 */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.prototype.setStateTransition = function(value) {
-  return jspb.Message.setOneofWrapperField(this, 1, proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.oneofGroups_[0], value);
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.prototype.setStateTransition = function(value) {
+  return jspb.Message.setOneofWrapperField(this, 1, proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.oneofGroups_[0], value);
 };
 
 
 /**
  * Clears the message field making it undefined.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.prototype.clearStateTransition = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.prototype.clearStateTransition = function() {
   return this.setStateTransition(undefined);
 };
 
@@ -149184,35 +149184,35 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
  * Returns whether this field is set.
  * @return {boolean}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.prototype.hasStateTransition = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.prototype.hasStateTransition = function() {
   return jspb.Message.getField(this, 1) != null;
 };
 
 
 /**
  * optional Checkpoint checkpoint = 2;
- * @return {?proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint}
+ * @return {?proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.prototype.getCheckpoint = function() {
-  return /** @type{?proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint} */ (
-    jspb.Message.getWrapperField(this, proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint, 2));
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.prototype.getCheckpoint = function() {
+  return /** @type{?proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint} */ (
+    jspb.Message.getWrapperField(this, proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint, 2));
 };
 
 
 /**
- * @param {?proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint|undefined} value
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0} returns this
+ * @param {?proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint|undefined} value
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0} returns this
 */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.prototype.setCheckpoint = function(value) {
-  return jspb.Message.setOneofWrapperField(this, 2, proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.oneofGroups_[0], value);
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.prototype.setCheckpoint = function(value) {
+  return jspb.Message.setOneofWrapperField(this, 2, proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.oneofGroups_[0], value);
 };
 
 
 /**
  * Clears the message field making it undefined.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.prototype.clearCheckpoint = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.prototype.clearCheckpoint = function() {
   return this.setCheckpoint(undefined);
 };
 
@@ -149221,35 +149221,35 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToS
  * Returns whether this field is set.
  * @return {boolean}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.prototype.hasCheckpoint = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.prototype.hasCheckpoint = function() {
   return jspb.Message.getField(this, 2) != null;
 };
 
 
 /**
- * optional SubscribeToStateTransitionsResponseV0 v0 = 1;
- * @return {?proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0}
+ * optional SubscribeToEventsResponseV0 v0 = 1;
+ * @return {?proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.prototype.getV0 = function() {
-  return /** @type{?proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0} */ (
-    jspb.Message.getWrapperField(this, proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0, 1));
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.prototype.getV0 = function() {
+  return /** @type{?proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0} */ (
+    jspb.Message.getWrapperField(this, proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0, 1));
 };
 
 
 /**
- * @param {?proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0|undefined} value
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse} returns this
+ * @param {?proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0|undefined} value
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse} returns this
 */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.prototype.setV0 = function(value) {
-  return jspb.Message.setOneofWrapperField(this, 1, proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.oneofGroups_[0], value);
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.prototype.setV0 = function(value) {
+  return jspb.Message.setOneofWrapperField(this, 1, proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.oneofGroups_[0], value);
 };
 
 
 /**
  * Clears the message field making it undefined.
- * @return {!proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse} returns this
+ * @return {!proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse} returns this
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.prototype.clearV0 = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.prototype.clearV0 = function() {
   return this.setV0(undefined);
 };
 
@@ -149258,7 +149258,7 @@ proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.prototype.cl
  * Returns whether this field is set.
  * @return {boolean}
  */
-proto.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.prototype.hasV0 = function() {
+proto.org.dash.platform.dapi.v0.SubscribeToEventsResponse.prototype.hasV0 = function() {
   return jspb.Message.getField(this, 1) != null;
 };
 

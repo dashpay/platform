@@ -190,7 +190,7 @@ fn configure_platform(mut platform: MappingConfig) -> MappingConfig {
         "GetPrivateDocumentEntriesRequest",
         "GetOwnerTransactionsInBlockRequest",
         "GetBlocksRequest",
-        "SubscribeToStateTransitionsRequest",
+        "SubscribeToEventsRequest",
     ];
 
     const PROOF_ONLY_VERSIONED_REQUESTS: [&str; 1] = ["GetAddressesTrunkStateRequest"];
@@ -474,7 +474,7 @@ fn configure_platform(mut platform: MappingConfig) -> MappingConfig {
         .field_attribute("Proof.signature", SERDE_WITH_BYTES)
         .field_attribute("Proof.block_id_hash", SERDE_WITH_BYTES)
         // A shared buffer, so DAPI sends one block's transaction to every subscriber uncopied.
-        .bytes(".org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.state_transition");
+        .bytes(".org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.state_transition");
 
     #[allow(clippy::let_and_return)]
     platform
