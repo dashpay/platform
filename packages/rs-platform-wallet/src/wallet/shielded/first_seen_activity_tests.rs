@@ -193,6 +193,40 @@ async fn should_keep_a_pass_sighting_until_its_notes_get_rows() {
 }
 
 #[tokio::test]
+async fn should_forget_the_sightings_of_a_purged_store() {
+    let keys = viewing_keys();
+    let (sdk, _) = chunked_pool_at(&[vec![]], 100).await;
+    let coordinator = coordinator_at(
+        sdk,
+        &tree_path(),
+        &keys,
+        Arc::new(RecordingPersistence::default()),
+    )
+    .await;
+    let sub = SubwalletId::new(WALLET, 0);
+    let other = SubwalletId::new([0xEE; 32], 0);
+    let pass = MultiSyncNotesResult {
+        start_watermarks: [(sub, 5), (other, 5)].into(),
+        per_subwallet_new_notes: [(sub, 1), (other, 1)].into(),
+        committed_at_ms: 1,
+        ..Default::default()
+    };
+    coordinator.record_sightings(&pass, &[sub, other].into());
+    let held = || coordinator.record_sightings(&MultiSyncNotesResult::default(), &BTreeSet::new());
+
+    // Unregistering a wallet purges its store state, and its sightings
+    // with it; another wallet's stay.
+    coordinator.unregister_wallet(WALLET).await;
+    let after_unregister = held();
+    assert!(!after_unregister.contains_key(&sub));
+    assert!(after_unregister.contains_key(&other));
+
+    // Clear purges every subwallet.
+    coordinator.clear().await.expect("clear");
+    assert!(held().is_empty());
+}
+
+#[tokio::test]
 async fn should_date_the_first_payment_after_a_completed_scan_of_an_empty_pool() {
     let keys = viewing_keys();
     let path = tree_path();

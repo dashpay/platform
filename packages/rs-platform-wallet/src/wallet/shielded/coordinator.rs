@@ -948,6 +948,7 @@ impl NetworkShieldedCoordinator {
                 "Failed to purge per-subwallet store state on unregister"
             );
         }
+        self.forget_sightings(|id| id.wallet_id == wallet_id);
     }
 
     /// Watch the shielded pool of the token at `token_contract_position` of
@@ -1499,6 +1500,7 @@ impl NetworkShieldedCoordinator {
         // half-reset store. The generation bump also prevents an in-flight
         // bind from restoring a pre-Clear snapshot afterward.
         self.hydrated.write().await.clear();
+        self.forget_sightings(|_| true);
         self.anchor_cache.invalidate();
         self.clear_generation
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
@@ -2328,6 +2330,15 @@ impl NetworkShieldedCoordinator {
             .filter(|(id, _)| store.has_completed_a_scan(*id))
             .map(|(id, _)| *id)
             .collect()
+    }
+
+    /// Drop the sightings of the subwallets `purged` selects: they belong to
+    /// the store state a Clear or an unregister just removed.
+    pub(super) fn forget_sightings(&self, purged: impl Fn(&SubwalletId) -> bool) {
+        self.undated_sightings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|id, _| !purged(id));
     }
 
     /// Record a completed scan's sightings in [`Self::undated_sightings`]
