@@ -1,3 +1,21 @@
+### [5.1.2-rc.1](https://github.com/dashpay/platform/compare/v5.1.1...v5.1.2-rc.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **dashmate:** send the port check from the node's own IP ([#6407](https://github.com/dashpay/platform/issues/6407))
+* **dashmate:** ship the apt keyring without the withdrawn signing subkey ([#6899](https://github.com/dashpay/platform/issues/6899))
+* **drive-abci,dapi:** bound CheckTx identity-nonce cooldown and map admission refusals ([#7084](https://github.com/dashpay/platform/issues/7084))
+* **drive-abci:** send the quorum key shares Core has when rotating into a validator set first seen without them ([#6358](https://github.com/dashpay/platform/issues/6358))
+* **sdk:** do not blame a node for a trusted quorum service outage ([#6474](https://github.com/dashpay/platform/issues/6474))
+
+
+### Continuous Integration
+
+* move CI Docker images from ECR to GHCR (backport [#6018](https://github.com/dashpay/platform/issues/6018)) ([#6945](https://github.com/dashpay/platform/issues/6945))
+* **sdk:** stop committing the generated parity summary ([#6442](https://github.com/dashpay/platform/issues/6442))
+* sign in to Docker Hub with OIDC and stop using stored credentials (backport [#7004](https://github.com/dashpay/platform/issues/7004)) ([#7057](https://github.com/dashpay/platform/issues/7057))
+
 ### [5.1.1](https://github.com/dashpay/platform/compare/v5.1.0...v5.1.1) (2026-11-27)
 
 
