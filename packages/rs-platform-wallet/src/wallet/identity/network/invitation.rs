@@ -26,6 +26,7 @@ pub use dash_sdk::platform::dashpay::{
 };
 
 use crate::error::PlatformWalletError;
+use crate::wallet::asset_lock::HeldLifecycleGate;
 use crate::wallet::identity::crypto::{encode_invitation_uri, InviterInfo, ParsedInvitation};
 use crate::wallet::identity::network::contact_requests::ContactCryptoProvider;
 use crate::wallet::identity::network::key_admission::refuse_classical_dashpay_keys_now;
@@ -168,21 +169,24 @@ impl IdentityWallet {
         // The quote awaited the network: the wallet may have been removed meanwhile, or removed
         // and loaded again under its id. The funding, its broadcast and its record hold this
         // generation from here, and a generation that is gone funds nothing.
-        let _lifecycle = self.core.generation().payment_guard().await;
+        let lifecycle = self.core.generation().payment_guard().await;
         if !self.is_current_generation().await {
             return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
                 self.core.wallet_id,
             )));
         }
 
+        // The send runs under this permit: a second take would fail behind a teardown queued
+        // during signing, leaving the signed lock for catch-up with no invitation recorded.
         let (path, out_point) = self
             .asset_locks
-            .broadcast_funded_asset_lock(
+            .broadcast_funded_asset_lock_holding_gate(
                 amount_duffs,
                 funding_account_index,
                 AssetLockFundingType::IdentityInvitation,
                 0,
                 asset_lock_signer,
+                HeldLifecycleGate::new(self.core.generation(), &lifecycle),
             )
             .await
             .map_err(PlatformWalletError::without_held_lock)?;

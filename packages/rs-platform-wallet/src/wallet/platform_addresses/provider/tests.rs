@@ -1,5 +1,6 @@
 use super::*;
 use crate::test_support::{prelude::*, RecordingPersister};
+use crate::wallet::core::WalletGeneration;
 use dash_sdk::query_types::AddressInfo;
 use key_wallet::bip32::ExtendedPrivKey;
 
@@ -386,6 +387,8 @@ async fn reconcile_seam_wallet(
         Arc::new(Notify::new()),
         broadcaster,
         persister.clone(),
+        // No wallet is registered under this id; nothing builds here.
+        Arc::new(WalletGeneration::new()),
     ));
     let wallet = PlatformAddressWallet::new_unbound(
         sdk,

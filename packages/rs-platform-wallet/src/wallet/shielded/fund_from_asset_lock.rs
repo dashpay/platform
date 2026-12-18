@@ -6,7 +6,7 @@ use dash_sdk::platform::transition::put_settings::PutSettings;
 use dashcore::OutPoint;
 use dpp::address_funds::{OrchardAddress, PlatformAddress, ORCHARD_ADDRESS_SIZE};
 
-use crate::changeset::{ShieldedRecipientRaw, SHIELDED_RECIPIENT_SIZE};
+use crate::changeset::{AssetLockRecipient, ShieldedRecipientRaw, SHIELDED_RECIPIENT_SIZE};
 use dpp::asset_lock::StoredAssetLockInfo;
 use dpp::balances::credits::CREDITS_PER_DUFF;
 use dpp::fee::Credits;
@@ -248,7 +248,7 @@ impl PlatformWallet {
                     .asset_locks()
                     .tracked_resume_metadata(out_point)
                     .await
-                    .map(|(_, _, status, recipient)| (status, recipient));
+                    .map(|row| (row.status, row.shielded_recipient));
                 match status {
                     Some((status, recorded)) => {
                         resume_recipient(*out_point, &status, recorded, requested_recipient)?
@@ -411,7 +411,7 @@ impl PlatformWallet {
             funding,
             AssetLockFundingType::AssetLockShieldedAddressTopUp,
             /* destination_index */ 0,
-            Some(recipient.to_raw_bytes()),
+            Some(AssetLockRecipient::Shielded(recipient.to_raw_bytes())),
             asset_lock_signer,
             on_asset_lock_built,
             move |out_point| {

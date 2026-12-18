@@ -1,5 +1,6 @@
 //! Identity registration and top-up flows.
 
+use crate::WalletResult;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -108,7 +109,7 @@ impl IdentityWallet {
         asset_lock_signer: &AS,
         key_seed: Option<IdentityKeySeedResolver<'_>>,
         settings: Option<PutSettings>,
-    ) -> Result<Identity, PlatformWalletError>
+    ) -> WalletResult<Identity>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
@@ -227,9 +228,6 @@ impl IdentityWallet {
         let identity = self
             .asset_locks
             .with_funded_lock(tracked_out_point, async {
-                // Again before submitting, at the version the network proves now: waiting for
-                // the lock's proof may have taken it across an upgrade. A refusal here, the
-                // version not being provable included, leaves the lock held for a resume.
                 refuse_keys_the_network_refuses_now(
                     &self.core.sdk,
                     placeholder.public_keys().values(),
@@ -341,7 +339,7 @@ fn keys_minimum_duffs<'a>(
     keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
     network_version: u32,
     user_fee_increase: UserFeeIncrease,
-) -> Result<u64, PlatformWalletError> {
+) -> WalletResult<u64> {
     Ok(
         identity_funding_minimum(keys, network_version, user_fee_increase)?
             .div_ceil(CREDITS_PER_DUFF),
@@ -353,7 +351,7 @@ fn refuse_funding_below_the_keys_minimum<'a>(
     keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
     network_version: u32,
     user_fee_increase: UserFeeIncrease,
-) -> Result<AssetLockFunding, PlatformWalletError> {
+) -> WalletResult<AssetLockFunding> {
     let minimum_duffs = keys_minimum_duffs(keys, network_version, user_fee_increase)?;
     let raised = |floor: Option<u64>| Some(floor.unwrap_or(0).max(minimum_duffs));
     match funding {
@@ -391,7 +389,7 @@ fn refuse_a_lock_below_the_keys_minimum<'a>(
     keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
     network_version: u32,
     user_fee_increase: UserFeeIncrease,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     let minimum_duffs = keys_minimum_duffs(keys, network_version, user_fee_increase)?;
     if amount_duffs < minimum_duffs {
         return Err(PlatformWalletError::IdentityFundingBelowMinimum {
@@ -425,7 +423,7 @@ impl IdentityWallet {
         funding: AssetLockFunding,
         asset_lock_signer: &AS,
         settings: Option<PutSettings>,
-    ) -> Result<u64, PlatformWalletError>
+    ) -> WalletResult<u64>
     where
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
@@ -445,7 +443,7 @@ impl IdentityWallet {
         funding: AssetLockFunding,
         asset_lock_signer: &AS,
         settings: Option<PutSettings>,
-    ) -> Result<(u64, u64), PlatformWalletError>
+    ) -> WalletResult<(u64, u64)>
     where
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
@@ -537,7 +535,7 @@ impl IdentityWallet {
         asset_lock_signer: &AS,
         settings: Option<PutSettings>,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
-    ) -> Result<u64, PlatformWalletError>
+    ) -> WalletResult<u64>
     where
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
@@ -629,7 +627,7 @@ impl IdentityWallet {
         out_point: &dashcore::OutPoint,
         identity_id: &Identifier,
         acknowledge_unknown_consumption: bool,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         self.fetch_identity_to_pay(identity_id).await?;
         self.asset_locks
             .assign_identity_top_up_recipient(
@@ -670,10 +668,7 @@ impl IdentityWallet {
     }
 
     /// Fetch an identity this wallet may not manage, before anything pays it.
-    async fn fetch_identity_to_pay(
-        &self,
-        identity_id: &Identifier,
-    ) -> Result<Identity, PlatformWalletError> {
+    async fn fetch_identity_to_pay(&self, identity_id: &Identifier) -> WalletResult<Identity> {
         Identity::fetch(&self.core.sdk, *identity_id)
             .await
             .map_err(|source| PlatformWalletError::IdentityLookupFailed {
@@ -708,18 +703,15 @@ impl IdentityWallet {
         out_point: dashcore::OutPoint,
         asset_lock_signer: &AS,
         settings: Option<PutSettings>,
-    ) -> Result<(Identifier, u64), PlatformWalletError>
+    ) -> WalletResult<(Identifier, u64)>
     where
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
-        let lock = {
-            let wm = self.core.wallet_manager.read().await;
-            self.core
-                .registered_info(&wm)
-                .and_then(|info| info.tracked_asset_locks.get(&out_point))
-                .cloned()
-                .ok_or(PlatformWalletError::AssetLockNotTracked(out_point))?
-        };
+        let lock = self
+            .asset_locks
+            .tracked_resume_metadata(&out_point)
+            .await
+            .ok_or(PlatformWalletError::AssetLockNotTracked(out_point))?;
         // A consumed lock pays no one, whatever identity it is for; say so
         // first, as the unassigned listing and assignment do.
         if lock.status.is_consumed()
@@ -863,27 +855,21 @@ impl IdentityWallet {
         asset_lock_signer: &AS,
         settings: Option<PutSettings>,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
-    ) -> Result<(u64, ResponseMetadata), PlatformWalletError>
+    ) -> WalletResult<(u64, ResponseMetadata)>
     where
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
-        let recipient = match funding_type {
-            AssetLockFundingType::IdentityTopUpNotBound => {
-                Some(AssetLockRecipient::Identity(identity.id()))
-            }
-            _ => None,
-        };
         let ResolvedFunding {
             proof,
             path,
             tracked_out_point,
         } = match self
             .asset_locks
-            .resolve_funding_with_recipient(
+            .resolve_funding_with_is_timeout_fallback(
                 funding,
                 funding_type,
                 identity_index,
-                recipient,
+                Some(AssetLockRecipient::Identity(identity.id())),
                 asset_lock_signer,
                 on_built,
             )
@@ -898,7 +884,7 @@ impl IdentityWallet {
                 );
                 let (chain_proof, path) = self
                     .asset_locks
-                    .resolve_chain_proof_after_is_timeout(&out_point, None)
+                    .resolve_top_up_chain_proof_after_is_timeout(&out_point, None, identity.id())
                     .await?;
                 ResolvedFunding {
                     proof: chain_proof,
@@ -963,9 +949,7 @@ impl IdentityWallet {
 /// (`DrainWalletBalance`) gets the floor too, but the funding resolver refuses
 /// that form for every funding type but shielded funding, so a top-up never
 /// builds one. An existing lock's amount is already fixed.
-fn apply_top_up_minimum(
-    funding: AssetLockFunding,
-) -> Result<AssetLockFunding, PlatformWalletError> {
+fn apply_top_up_minimum(funding: AssetLockFunding) -> WalletResult<AssetLockFunding> {
     let min_duffs = min_top_up_duffs()?;
     let floor = |minimum: Option<u64>| Some(minimum.unwrap_or(0).max(min_duffs));
     match funding {
