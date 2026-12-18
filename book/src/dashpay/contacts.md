@@ -127,10 +127,12 @@ The JavaScript SDK has the pieces and no contact flow: `wallet.deriveKeyFromSeed
 derives the extended public key a request carries, at the path above,
 `sdk.encryptedFor` encrypts and decrypts the fields, `sdk.documents` writes and queries
 the documents, and `sdk.privateDocuments` seals and scans private requests. Publishing a
-sealed private request is a transition paid from the shielded pool, which needs the Orchard
-prover the JavaScript SDK does not have: a JavaScript wallet appends the sealed entry
-through a native module on the Swift or Kotlin SDK, or the C interface. A JavaScript wallet
-that wants contacts keeps the contact list, the address indexes and the gap itself.
+private request is a transition paid from the shielded pool, which needs the Orchard prover
+the JavaScript SDK does not have, so the JavaScript seal is not enough to send one. A
+JavaScript wallet that sends private requests does it through a native module on the Swift
+or Kotlin SDK, whose `sendPrivateContactRequest` signs, seals and publishes the request in
+one call. A JavaScript wallet that wants contacts keeps the contact list, the address
+indexes and the gap itself.
 
 `wallet.deriveDashpayContactKey` derives one payment key below that path (its
 `addressIndex` is the last segment). Its `xpub` is one level too deep for a request: a

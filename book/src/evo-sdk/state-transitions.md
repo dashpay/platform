@@ -243,18 +243,23 @@ await sdk.tokens.transfer({
 `registerName` submits the preorder, waits for it, then submits the `domain`.
 
 ```typescript
-const identity = await sdk.identities.fetch(identityId);
-if (identity === undefined) throw new Error('no such identity');
+import { EvoSDK, IdentityPublicKey, IdentitySigner } from '@dashevo/evo-sdk';
 
-const result = await sdk.dpns.registerName({
-  label: 'alice', // without .dash
-  identity,
-  identityKey, // see below
-  signer, // holds the private key of identityKey
-});
+async function registerUsername(
+  sdk: EvoSDK,
+  identityId: string,
+  label: string, // without .dash
+  identityKey: IdentityPublicKey, // see below
+  signer: IdentitySigner, // holds the private key of identityKey
+) {
+  const identity = await sdk.identities.fetch(identityId);
+  if (identity === undefined) throw new Error('no such identity');
+
+  return sdk.dpns.registerName({ label, identity, identityKey, signer });
+}
 ```
 
-`identityKey` is one of `identity.publicKeys` that can sign a document: purpose
+`identityKey` is one of the identity's public keys that can sign a document: purpose
 `AUTHENTICATION`, level `HIGH` or `CRITICAL` (never the `MASTER` key), enabled, not bound to
 another contract, and, for a key with a budget or an expiry, with budget left and not
 expired. Pick it from the keys whose private keys the wallet's signer holds; the wallet that
