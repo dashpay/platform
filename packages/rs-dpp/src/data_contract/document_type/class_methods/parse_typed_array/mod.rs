@@ -49,7 +49,6 @@ pub(crate) fn parse_typed_array(
 /// version selects.
 pub(crate) fn parse_typed_array_from_definition(
     property: &DefinedProperty,
-    options: &DocumentPropertyTypeParsingOptions,
     platform_version: &PlatformVersion,
 ) -> Result<Option<DocumentPropertyType>, DataContractError> {
     match platform_version
@@ -60,7 +59,7 @@ pub(crate) fn parse_typed_array_from_definition(
         .parse_typed_array
     {
         None => Ok(None),
-        Some(0) => v0::parse_typed_array_from_definition_v0(property, options, platform_version),
+        Some(0) => v0::parse_typed_array_from_definition_v0(property, platform_version),
         Some(version) => Err(DataContractError::Unsupported(format!(
             "parse_typed_array version {version} is not supported"
         ))),

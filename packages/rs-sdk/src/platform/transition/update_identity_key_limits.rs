@@ -98,22 +98,27 @@ impl UpdateIdentityKeyLimits for Identity {
             Some(key) => key.id(),
             None => signing_key_for_key_limits_update(self, &signer)?,
         };
-        let new_identity_nonce = sdk.get_identity_nonce(self.id(), true, settings).await?;
         let user_fee_increase = settings.and_then(|settings| settings.user_fee_increase);
-        let state_transition = IdentityKeyLimitsUpdateTransition::try_from_identity_with_signer(
-            self,
-            &signing_key_id,
-            key_id,
-            total_budget,
-            expires_at,
-            new_identity_nonce,
-            user_fee_increase.unwrap_or_default(),
-            &signer,
-            sdk.version(),
-            None,
-        )
-        .await?;
-        ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
+        let state_transition = sdk
+            .sign_with_identity_nonce(self.id(), settings, |new_identity_nonce| async move {
+                let state_transition =
+                    IdentityKeyLimitsUpdateTransition::try_from_identity_with_signer(
+                        self,
+                        &signing_key_id,
+                        key_id,
+                        total_budget,
+                        expires_at,
+                        new_identity_nonce,
+                        user_fee_increase.unwrap_or_default(),
+                        &signer,
+                        sdk.version(),
+                        None,
+                    )
+                    .await?;
+                ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
+                Ok(state_transition)
+            })
+            .await?;
 
         // The proof shows the rewritten key, not this exact transition (the nonce is not
         // stored), so it is waited for as affected state.

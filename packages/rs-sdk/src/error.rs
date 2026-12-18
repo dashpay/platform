@@ -1,5 +1,6 @@
 //! Definitions of errors
 use crate::platform::encrypted_for::EncryptedForError;
+use crate::platform::transition::batch::VerifiedTransactionReceipt;
 use dapi_grpc::platform::v0::StateTransitionBroadcastError as StateTransitionBroadcastErrorProto;
 use dapi_grpc::tonic::Code;
 pub use dash_context_provider::ContextProviderError;
@@ -65,11 +66,9 @@ pub enum Error {
     /// Invalid Proved Response error
     #[error("Invalid Proved Response error: {0}")]
     InvalidProvedResponse(String),
-    /// The proof authenticated only the state the transition affects (a
-    /// height-pinned snapshot), while the caller required evidence that this
-    /// specific transition executed. Use the `*_affected_state` wait APIs to
-    /// accept snapshot outcomes explicitly.
-    #[error("proof authenticates the transition's affected state only, not its execution: {0}")]
+    /// A snapshot alone or an unverified batch refusal leaves execution
+    /// unresolved. Check the original transition before resubmitting.
+    #[error("state transition execution was not proved: {0}")]
     ExecutionNotProved(String),
     /// A state transition may have been submitted but its outcome is unresolved.
     /// The cause is diagnostic, not permission to create a replacement operation.
@@ -463,8 +462,23 @@ impl From<dash_platform_queries::Error> for Error {
     }
 }
 
+/// A refusal from a versioned wait. Only the receipt is authenticated.
+/// Keep the hints alongside it until the caller selects its error type.
+#[derive(Debug)]
+pub(crate) struct WaitRefusal {
+    pub error: StateTransitionBroadcastError,
+    pub item_index: Option<u32>,
+    pub receipt: Option<VerifiedTransactionReceipt>,
+}
+
+impl From<WaitRefusal> for Error {
+    fn from(refusal: WaitRefusal) -> Self {
+        refusal.error.into()
+    }
+}
+
 /// State transition broadcast error
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 #[error("state transition broadcast error: {message}")]
 pub struct StateTransitionBroadcastError {
     /// Error code

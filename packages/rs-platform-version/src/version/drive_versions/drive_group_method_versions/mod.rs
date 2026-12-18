@@ -1,4 +1,5 @@
 use grovedb_version::version::FeatureVersion;
+use versioned_feature_core::OptionalFeatureVersion;
 
 pub mod v1;
 
@@ -23,6 +24,13 @@ pub struct DriveAddressFundsMethodVersions {
     pub prove_address_funds_branch_query: FeatureVersion,
     pub address_funds_query_min_depth: u8,
     pub address_funds_query_max_depth: u8,
+    /// Writes the public key of a `P2pqkh` address to the stored keys tree when the address
+    /// has none. `None` before protocol version 16, where the tree does not exist.
+    pub store_address_public_key: OptionalFeatureVersion,
+    /// Reads the stored public keys of addresses. `None` before protocol version 16.
+    pub fetch_address_public_keys: OptionalFeatureVersion,
+    /// Proves the stored public keys of addresses. `None` before protocol version 16.
+    pub prove_address_public_keys: OptionalFeatureVersion,
     pub cost_estimation: DriveAddressFundsCostEstimationMethodVersions,
 }
 
@@ -62,6 +70,8 @@ pub struct DriveGroupCostEstimationMethodVersions {
 #[derive(Clone, Debug, Default)]
 pub struct DriveAddressFundsCostEstimationMethodVersions {
     pub for_address_balance_update: FeatureVersion,
+    /// The layers a stored public key is written through. `None` before protocol version 16.
+    pub for_address_public_key_insert: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]

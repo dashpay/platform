@@ -1,5 +1,8 @@
 //! Common types used across the FFI boundary
 
+use crate::address::queries::public_keys::{
+    dash_sdk_address_public_key_map_free, DashSDKAddressPublicKeyMap,
+};
 use std::os::raw::{c_char, c_void};
 
 /// Opaque handle to an SDK instance
@@ -173,6 +176,8 @@ pub enum DashSDKResultDataType {
     IdentityTransferToAddressesResult = 14,
     /// Identity create from addresses result
     IdentityCreateFromAddressesResult = 15,
+    /// The public keys Platform addresses have stored (`DashSDKAddressPublicKeyMap`)
+    AddressPublicKeyMap = 17,
 }
 
 /// Binary data container for results
@@ -205,7 +210,8 @@ pub struct DashSDKIdentityBalanceMap {
 /// Information about a Platform address including its nonce and balance
 #[repr(C)]
 pub struct DashSDKAddressInfo {
-    /// Address bytes (variable length, typically 20-32 bytes)
+    /// The address in storage form (`PlatformAddress::to_bytes`): the type byte then the
+    /// hash, 21 bytes for P2PKH or P2SH and 33 for P2PQKH or P2PQSH
     pub address: *mut u8,
     /// Length of address bytes
     pub address_len: usize,
@@ -218,7 +224,8 @@ pub struct DashSDKAddressInfo {
 /// Single entry in an address info map
 #[repr(C)]
 pub struct DashSDKAddressInfoEntry {
-    /// Address bytes (variable length, typically 20-32 bytes)
+    /// The address in storage form (`PlatformAddress::to_bytes`): the type byte then the
+    /// hash, 21 bytes for P2PKH or P2SH and 33 for P2PQKH or P2PQSH
     pub address: *mut u8,
     /// Length of address bytes
     pub address_len: usize,
@@ -397,7 +404,8 @@ pub struct DashSDKCompactedBalanceChanges {
 /// Input entry for address transfer (address with amount and private key)
 #[repr(C)]
 pub struct DashSDKAddressTransferInput {
-    /// Address bytes (variable length, typically 21 bytes: 1 type + 20 hash)
+    /// Address bytes: the `PlatformAddress` storage form (type byte + hash),
+    /// 21 bytes for the P2PKH addresses these ECDSA keys sign for
     pub address: *const u8,
     /// Length of address bytes
     pub address_len: usize,
@@ -412,7 +420,10 @@ pub struct DashSDKAddressTransferInput {
 /// Output entry for address transfer (address with amount)
 #[repr(C)]
 pub struct DashSDKAddressTransferOutput {
-    /// Address bytes (variable length, typically 21 bytes: 1 type + 20 hash)
+    /// Address bytes: the `PlatformAddress` storage form (type byte + hash),
+    /// 21 bytes for a P2PKH or P2SH address and 33 for a P2PQKH or P2PQSH
+    /// one. Decoded exactly: bytes past the address are refused. From
+    /// protocol version 16 only a P2PQKH or P2PQSH address may be credited.
     pub address: *const u8,
     /// Length of address bytes
     pub address_len: usize,
@@ -564,6 +575,15 @@ impl DashSDKResult {
         }
     }
 
+    /// Create a success result with the public keys addresses have stored
+    pub fn success_address_public_key_map(map: DashSDKAddressPublicKeyMap) -> Self {
+        DashSDKResult {
+            data_type: DashSDKResultDataType::AddressPublicKeyMap,
+            data: Box::into_raw(Box::new(map)) as *mut c_void,
+            error: std::ptr::null_mut(),
+        }
+    }
+
     /// Create an error result
     pub fn error(error: super::DashSDKError) -> Self {
         DashSDKResult {
@@ -639,6 +659,13 @@ pub struct DashSDKDocumentInfo {
     pub data_fields_count: usize,
     /// Array of data fields
     pub data_fields: *mut DashSDKDocumentField,
+    /// The revision's optional `$editorId` in Base58 (null-terminated), on a document type
+    /// with permissions (protocol version 16): set by a replace, price update or transfer
+    /// whose signer was not the owner before the write, cleared by one the owner then signed
+    /// and by a purchase, and left as it was by a moderator's field change. Null when the
+    /// revision holds none. It is the stored value only: a null editor after a transfer
+    /// means the previous owner signed it, not the owner this info names.
+    pub editor_id: *mut c_char,
 }
 
 /// Put settings for platform operations
@@ -707,6 +734,15 @@ pub struct DashSDKStateTransitionCreationOptions {
     /// Most a contested document create pays into the contest it joins, in credits (0 means
     /// the fund to join read just before the create is signed). Only document creates read it.
     pub contest_fund: u64,
+    /// The identity (32 bytes) signing a replace, delete, erase, transfer or price update of a
+    /// document it does not own, one the document type's permissions grant the action
+    /// (protocol version 16): the transition is signed with its key and identity contract
+    /// nonce. A transfer makes the recipient the owner; the other writes leave the owner as
+    /// it is. Null signs as the document's owner, as does the owner's own id. A create, which
+    /// its owner signs, and a purchase, which its buyer signs, do not sign with it but still
+    /// read a non-null pointer: pass null there. Token transitions do not read it. When
+    /// non-null it must point to 32 readable bytes for the duration of the call.
+    pub signer_identity_id: *const u8,
 }
 
 /// Free a string allocated by the FFI
@@ -776,6 +812,7 @@ pub unsafe extern "C" fn dash_sdk_document_info_free(info: *mut DashSDKDocumentI
     dash_sdk_string_free(info.owner_id);
     dash_sdk_string_free(info.data_contract_id);
     dash_sdk_string_free(info.document_type);
+    dash_sdk_string_free(info.editor_id);
 
     // Free data fields
     if !info.data_fields.is_null() && info.data_fields_count > 0 {
@@ -1472,6 +1509,10 @@ pub unsafe extern "C" fn dash_sdk_result_free(result: *mut DashSDKResult) {
                 // Note: identity_handle inside is intentionally NOT freed here.
                 // The caller must free it separately via dash_sdk_identity_destroy,
                 // consistent with dash_sdk_identity_create_from_addresses_result_free.
+            }
+
+            DashSDKResultDataType::AddressPublicKeyMap => {
+                dash_sdk_address_public_key_map_free(res.data as *mut DashSDKAddressPublicKeyMap);
             }
         }
 

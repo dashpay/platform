@@ -4,9 +4,9 @@ mod tests {
     use crate::execution::validation::state_transition::state_transitions::shielded_common::compute_platform_sighash;
     use crate::execution::validation::state_transition::state_transitions::test_helpers::{
         create_dummy_serialized_action, create_dummy_witness, create_platform_address,
-        get_proving_key, process_transition, serialize_authorized_bundle_with_flags,
-        setup_address_with_balance, setup_address_with_balance_and_system_credits, setup_platform,
-        TestAddressSigner,
+        get_proving_key, process_transition, proved_transfer_fee,
+        serialize_authorized_bundle_with_flags, setup_address_with_balance,
+        setup_address_with_balance_and_system_credits, setup_platform, TestAddressSigner,
     };
     use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
     use assert_matches::assert_matches;
@@ -1537,8 +1537,7 @@ mod tests {
                 .witness(Position::from(position), 0)
                 .expect("witness")
                 .expect("marked note");
-            let amount = note.value().inner()
-                - dpp::shielded::compute_minimum_shielded_fee(2, pv).expect("fee");
+            let amount = note.value().inner() - proved_transfer_fee(2, pv);
             let mut builder = Builder::<DashMemo>::new(BundleType::DEFAULT, anchor);
             builder
                 .add_spend(fvk.clone(), note, witness)
@@ -3339,7 +3338,7 @@ mod tests {
                 &TestOrchardProver,
                 [0u8; 36],
                 None,
-                Some(PlatformAddress::P2pkh([0x33; 20])),
+                Some(PlatformAddress::P2pqkh([0x33; 32])),
                 0,
                 platform_version,
             )

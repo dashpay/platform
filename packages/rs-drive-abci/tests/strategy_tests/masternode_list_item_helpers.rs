@@ -1,4 +1,5 @@
 use crate::BlsPrivateKey;
+use drive_abci::platform_types::masternode::payout_address::stored_payout_address;
 
 use dpp::dashcore_rpc::json::MasternodeListItem;
 use rand::prelude::IteratorRandom;
@@ -33,7 +34,7 @@ impl UpdateMasternodeListItem for MasternodeListItem {
             match field_idx {
                 0 => self.state.owner_address = Some(rng.gen::<[u8; 20]>()),
                 1 => self.state.voting_address = rng.gen::<[u8; 20]>(),
-                2 => self.state.payout_address = Some(rng.gen::<[u8; 20]>()),
+                2 => self.state.payout_address = Some(stored_payout_address(rng.gen::<[u8; 20]>())),
                 3 => {
                     let private_key_operator = BlsPrivateKey::random(&mut *rng);
                     let pub_key_operator = private_key_operator.public_key().to_bytes().to_vec();
@@ -41,7 +42,7 @@ impl UpdateMasternodeListItem for MasternodeListItem {
                 }
                 4 => {
                     if let Some(ref mut address) = self.state.operator_payout_address {
-                        *address = rng.gen::<[u8; 20]>();
+                        *address = stored_payout_address(rng.gen::<[u8; 20]>());
                     }
                 }
                 5 => {
@@ -75,6 +76,7 @@ mod tests {
     use dpp::dashcore::hashes::Hash;
     use dpp::dashcore::{ProTxHash, Txid};
     use dpp::dashcore_rpc::dashcore_rpc_json::{DMNState, MasternodeType};
+    use drive_abci::platform_types::masternode::payout_address::stored_payout_address;
 
     use rand::SeedableRng;
     use std::net::SocketAddr;
@@ -103,7 +105,7 @@ mod tests {
                 revocation_reason: 0,
                 owner_address: Some(rng.gen::<[u8; 20]>()),
                 voting_address: rng.gen::<[u8; 20]>(),
-                payout_address: Some(rng.gen::<[u8; 20]>()),
+                payout_address: Some(stored_payout_address(rng.gen::<[u8; 20]>())),
                 payouts: None,
                 pub_key_operator,
                 operator_payout_address: None,

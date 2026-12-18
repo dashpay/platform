@@ -285,8 +285,8 @@ mod tests {
 
     use dashcore::{Address, Network};
     use key_wallet::account::account_type::StandardAccountType;
-    use key_wallet::wallet::managed_wallet_info::transaction_builder::TransactionBuilder;
     use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
+    use platform_wallet::core_transaction_builder;
     use platform_wallet::test_support::{funded_spv_core_wallet, WalletSigner};
     use platform_wallet::{CoreWallet, SignedCoreTransaction};
 
@@ -298,7 +298,7 @@ mod tests {
     fn finalize(core: &TestCore, signer: &WalletSigner, tag: u8) -> SignedCoreTransaction {
         runtime()
             .block_on(core.finalize_transaction(
-                TransactionBuilder::new().add_output(
+                core_transaction_builder().add_output(
                     &Address::dummy(Network::Testnet, usize::from(tag)),
                     1_000_000,
                 ),
@@ -328,7 +328,7 @@ mod tests {
     /// transferred), so the input must be immediately reselectable.
     fn assert_released_for_rebuild(core: &TestCore, signer: &WalletSigner, tag: u8) {
         let rebuild = runtime().block_on(core.finalize_transaction(
-            TransactionBuilder::new().add_output(
+            core_transaction_builder().add_output(
                 &Address::dummy(Network::Testnet, usize::from(tag)),
                 1_000_000,
             ),

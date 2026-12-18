@@ -412,7 +412,9 @@ export default function getBaseConfigFactory() {
             mempool: {
               cacheSize: 15000,
               size: 5000,
-              maxTxsBytes: 1073741824,
+              // 100 MiB, the bytes of 50 full blocks. See `max-txs-bytes` in the
+              // Tenderdash config template for what this budget is sized against.
+              maxTxsBytes: 104857600,
               timeoutCheckTx: '1s',
               txEnqueueTimeout: '10ms',
               txSendRateLimit: 10,

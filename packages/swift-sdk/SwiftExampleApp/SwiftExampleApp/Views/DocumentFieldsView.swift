@@ -132,7 +132,7 @@ struct DocumentFieldsView: View {
                     .textFieldStyle(RoundedBorderTextFieldStyle())
                     .accessibilityIdentifier("createDocument.field.\(property.name)")
 
-            case "number", "integer":
+            case let type where type == "number" || DocumentIntegerType.isInteger(schemaType: type):
                 TextField(placeholderText(for: property), text: binding(for: property.name, in: $numberFields))
                     .keyboardType(.numberPad)
                     .textFieldStyle(RoundedBorderTextFieldStyle())
@@ -258,7 +258,7 @@ struct DocumentFieldsView: View {
                 switch property.type {
                 case "string", "object":
                     textFields[property.name] = ""
-                case "number", "integer":
+                case let type where type == "number" || DocumentIntegerType.isInteger(schemaType: type):
                     numberFields[property.name] = ""
                 case "boolean":
                     boolFields[property.name] = false
@@ -319,10 +319,21 @@ struct DocumentFieldsView: View {
             }
         }
 
-        // Add number fields
+        // Add number fields. An integer field is read as the SDK reads an
+        // integer element: any whole number from Int64.min to UInt64.max,
+        // sent exactly (a `UInt64` above Int.max). One that is not such a
+        // number is left out, like an invalid number, and is never sent
+        // through `Double`, which would round it.
+        let wholeNumber = DocumentTypedArray.Element.integer(
+            minimum: nil, maximum: nil, allowedValues: nil)
         for (key, value) in numberFields {
             if !value.isEmpty {
-                if let intValue = Int(value) {
+                let type = documentType.propertiesList?.first(where: { $0.name == key })?.type
+                if DocumentIntegerType.isInteger(schemaType: type) {
+                    if case let .success(integer) = wholeNumber.value(fromInput: value) {
+                        values[key] = integer.jsonValue
+                    }
+                } else if let intValue = Int(value) {
                     values[key] = intValue
                 } else if let doubleValue = Double(value) {
                     values[key] = doubleValue
@@ -603,7 +614,7 @@ extension DocumentFieldsView {
                 .accessibilityLabel("\(name)[\(index)]")
                 .accessibilityIdentifier(identifier)
 
-            case let .integer(minimum, _, _):
+            case let .integer(minimum, _, _, _):
                 TextField("Whole number", text: text)
                     // The number pad has no minus key: offer it only when
                     // the element cannot be negative
@@ -703,13 +714,17 @@ extension DocumentFieldsView {
 
 extension DocumentTypedArray.Element {
     /// The element kind with its declared bounds and allowed values, for
-    /// captions and schema detail rows: "integer (1 to 10), one of 1, 5, 10".
+    /// captions and schema detail rows: "u8 (1 to 10), one of 1, 5, 10", or
+    /// "integer (1 to 10)" for an element of a contract written before
+    /// protocol version 16.
     var summary: String {
         typealias Value = DocumentTypedArray.ElementValue
         var text: String
         switch self {
-        case let .integer(minimum, maximum, _):
-            text = "integer" + Self.bounds(
+        case let .integer(minimum, maximum, _, integerType):
+            // A named type shows its name and only the declared bounds;
+            // DPP holds the value to the type's range
+            text = (integerType?.name ?? "integer") + Self.bounds(
                 minimum.map { Value.integer($0).inputText },
                 maximum.map { Value.integer($0).inputText },
                 unit: nil)

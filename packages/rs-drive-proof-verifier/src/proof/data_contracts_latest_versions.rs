@@ -104,9 +104,9 @@ impl FromProof<GetDataContractsLatestVersionsRequest> for DataContractsLatestVer
                 })
                 .collect::<Result<DataContractsLatestVersions, Error>>()?
         } else {
-            let (root_hash, contracts) = Drive::verify_contracts(
+            // Verify the Drive/GroveDB proof, which gives each contract's bytes, not read
+            let (root_hash, contracts_bytes) = Drive::verify_contracts_bytes(
                 proof_bytes,
-                false,
                 ids.as_slice(),
                 response_platform_version,
             )
@@ -114,10 +114,16 @@ impl FromProof<GetDataContractsLatestVersionsRequest> for DataContractsLatestVer
 
             verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
 
-            contracts
+            // The root is the signed one: each contract is built from bytes a node stored,
+            // also where it is built only for its version
+            contracts_bytes
                 .into_iter()
-                .map(|(id, maybe_contract)| {
+                .map(|(id, maybe_bytes)| {
                     let id = identifier_from_bytes(&id)?;
+                    let maybe_contract = maybe_bytes
+                        .map(|bytes| bytes.into_contract(response_platform_version))
+                        .transpose()
+                        .map_drive_error(proof, mtd)?;
                     let entry = maybe_contract.map(|contract| DataContractLatestVersion {
                         version: contract.version(),
                         data_contract: include_contracts.then_some(contract),

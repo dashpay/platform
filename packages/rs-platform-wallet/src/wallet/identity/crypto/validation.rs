@@ -1,9 +1,4 @@
-//! Key validation for DashPay contact requests.
-//!
-//! [`validate_contact_request`] judges a request already on chain: liberal,
-//! because the document is immutable. What DIP-15 asks of a request we are
-//! about to mint on top of it (both keys valid, i.e. not disabled) is
-//! enforced once, by `dash_sdk::Sdk::create_contact_request`.
+//! Pre-send validation for DashPay contact requests.
 
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
@@ -70,8 +65,7 @@ impl ContactRequestValidation {
     }
 
     /// Add an ABSENT-KEY error: the referenced key id does not exist on the
-    /// identity *today*. Sets `is_valid = false` but NOT `hard_error`, because
-    /// identities gain keys — see [`is_permanent`](Self::is_permanent).
+    /// identity *today*.
     pub fn add_absent_key_error(&mut self, error: String) {
         self.errors.push(error);
         self.is_valid = false;
@@ -84,22 +78,6 @@ impl ContactRequestValidation {
 
     /// Whether this failure can never resolve on its own — the only kind that
     /// may permanently break a contact's payment channel.
-    ///
-    /// The distinction is not "did validation fail" but "can the world change
-    /// such that it stops failing". A `contactRequest` clears consensus without
-    /// consensus checking anything about the keys it names, so a document can
-    /// reference a key id our identity does not have *yet*: identities gain
-    /// keys (that is what the DashPay enablement flow does, and what
-    /// dashwallet-ios#981 exists to notice when it happened on another device).
-    /// Recording that as permanent turns a temporary gap into a relationship
-    /// the user cannot repair — only a fresh request from the CONTACT clears
-    /// the flag.
-    ///
-    /// So an absent key is retryable. What stays
-    /// permanent is what immutable facts make impossible: a key whose *type*
-    /// cannot do ECDH. A disabled key is not among them: DIP-11 keeps disabled
-    /// keys usable for verification, and the request named the key while it
-    /// was valid, so the receive validators only warn about it.
     pub fn is_permanent(&self) -> bool {
         self.hard_error
     }
@@ -175,13 +153,6 @@ pub fn validate_contact_request(
     validation
 }
 
-/// The sender half of [`validate_contact_request`] — the checks that need the
-/// **counterparty's** identity.
-///
-/// Crate-private: external callers go through the complete
-/// [`validate_contact_request`] contract. Split out so the deferred-crypto
-/// drain can run the recipient half first — see [`validate_recipient_key`] for
-/// why that ordering matters, and what it changes for a mixed failure.
 pub(crate) fn validate_sender_key(
     sender_identity: &Identity,
     sender_key_index: u32,
@@ -190,7 +161,6 @@ pub(crate) fn validate_sender_key(
 
     match sender_identity.get_public_key_by_id(sender_key_index) {
         Some(key) => {
-            // Must be ECDSA_SECP256K1 for ECDH.
             if key.key_type() != KeyType::ECDSA_SECP256K1 {
                 validation.add_error(format!(
                     "{} key {} has type {:?}, but ECDSA_SECP256K1 is required for ECDH",
@@ -224,35 +194,6 @@ pub(crate) fn validate_sender_key(
     validation
 }
 
-/// The recipient half of [`validate_contact_request`] — the checks that need
-/// only **our own** identity, which is always already resident.
-///
-/// Split out because the deferred-crypto drain would otherwise pay a Platform
-/// round trip (`Identity::fetch` of the contact) before it could discover that
-/// the request is unusable for a reason it could have known locally. An entry
-/// naming a key our identity does not have yet stays queued by design — the
-/// identity can gain it — so that fetch would repeat on every sweep. (Mainnet
-/// logs from one wallet once showed 27 contacts and 396 such
-/// fetch-then-reject cycles in a single session.) Running this half first
-/// costs nothing and removes the network entirely from that loop.
-///
-/// # What this changes for a MIXED failure
-///
-/// Deciding on this half alone is a real policy change, not just a reordering.
-/// When our key is absent AND the sender's key carries a hard fault (a key
-/// type that cannot do ECDH), the composed [`validate_contact_request`] would
-/// merge both, see `hard_error`, and mark the channel permanently broken.
-/// Stopping here classifies it retryable and leaves it queued.
-///
-/// That is the intended outcome. The `hard_error` precedence exists to stop a
-/// genuinely permanent fault from becoming a retry-forever loop — but the
-/// forever-loop it guards against was expensive precisely because each retry
-/// fetched. With the fetch gone, a retryable entry costs a map lookup
-/// per sweep, while marking the channel broken is unappealable by the user:
-/// only a fresh request from the CONTACT clears it. Deferring the broken mark
-/// until the fault is one we can see locally trades a cheap retry for an
-/// irreversible one. A sender-side hard fault still marks the channel broken
-/// the moment our own key stops being the blocker.
 pub(crate) fn validate_recipient_key(
     recipient_identity: &Identity,
     recipient_key_index: u32,
@@ -261,7 +202,6 @@ pub(crate) fn validate_recipient_key(
 
     match recipient_identity.get_public_key_by_id(recipient_key_index) {
         Some(key) => {
-            // Must be an ECDSA variant for ECDH compatibility.
             match key.key_type() {
                 KeyType::ECDSA_SECP256K1 => {
                     // Ideal type for contact requests.
@@ -309,33 +249,39 @@ pub(crate) fn validate_recipient_key(
     validation
 }
 
-/// Decide whether a derived compressed secp256k1 public key binds to the
-/// caller's known on-chain key data — the sign-time / verify-time
-/// public-key-binding policy, shared by every ECDSA key path so it cannot
-/// drift from the discovery-time ownership decision.
+/// Legacy: whether a derived compressed secp256k1 public key binds to the on-chain key data
+/// `expected_key_data`, decided from its length alone. Kept unchanged for Rust callers that hold
+/// only the derived public key; nothing in the workspace calls it any more, and it is not the
+/// rule the wallet applies now.
 ///
-/// `derived_pubkey` is the 33-byte compressed pubkey re-derived at a
-/// breadcrumb path (`ExtendedPubKey::from_priv(..).public_key.to_compressed()`).
-/// `expected_key_data` is the on-chain key's `data`, discriminated by length:
+/// `derived_pubkey` is the 33-byte compressed pubkey re-derived at a breadcrumb path
+/// (`ExtendedPubKey::from_priv(..).public_key.to_compressed()`). `expected_key_data` is
+/// discriminated by length:
 ///
-/// - **33 bytes** → the on-chain key is an `ECDSA_SECP256K1` key whose `data`
-///   is the compressed pubkey; binds iff the two byte strings are equal.
-/// - **20 bytes** → the on-chain key is an `ECDSA_HASH160` key whose `data` is
-///   `ripemd160_sha256` of the compressed pubkey; binds iff that hash equals
-///   the expected bytes.
-/// - **any other length** → fails closed (`false`), never binds.
+/// - **33 bytes** (an `ECDSA_SECP256K1` key stored compressed): binds iff the two byte strings
+///   are equal;
+/// - **20 bytes** (an `ECDSA_HASH160` key): binds iff `ripemd160_sha256` of the compressed
+///   pubkey equals them;
+/// - **any other length**, including an `ECDSA_SECP256K1` key stored uncompressed (65 bytes),
+///   which dpp's ownership checks accept: `false`.
 ///
-/// This is byte-for-byte the same decision
-/// `IdentityPublicKey::validate_private_key_bytes` makes from the secret
-/// scalar: for `ECDSA_SECP256K1` it compares `data` to the compressed pubkey,
-/// and for `ECDSA_HASH160` it compares `data` to `ripemd160_sha256` of that
-/// same compressed pubkey (`identity_public_key/v0/methods/mod.rs`). Length is
-/// the wire discriminator here because the caller (the FFI resolver-signing
-/// binding, `sign_with_mnemonic_resolver.rs`) holds raw expected bytes rather
-/// than a typed `IdentityPublicKey`; the 33/20 split is exactly the ECDSA
-/// arms' two representations, so the policies stay aligned. The
-/// `pubkey_reproduces` / `validate_private_key_bytes` equivalence is pinned in
-/// `discovery.rs::pubkey_verify_matches_scalar_verify_for_every_key`.
+/// Migrating, by the on-chain key's type:
+///
+/// - with the private key, for either type:
+///   `KeyType::private_key_matches_public_key_data`, the rule the resolver's binding applies;
+/// - with only the public point, for `ECDSA_SECP256K1`:
+///   `dpp::identity::identity_public_key::ecdsa_secp256k1_point_matches_key_data`, which also
+///   accepts the uncompressed encoding;
+/// - with only the public point, for `ECDSA_HASH160`: compare `expected_key_data` with
+///   `dpp::util::hash::ripemd160_sha256` of the compressed pubkey, as this function does.
+#[deprecated(
+    since = "5.2.0",
+    note = "decides from the length of `expected_key_data` alone, without the key type, and \
+            refuses an uncompressed (65-byte) ECDSA_SECP256K1 key; use \
+            `KeyType::private_key_matches_public_key_data` with the private key, or, with the \
+            public point, `dpp::identity::identity_public_key::ecdsa_secp256k1_point_matches_key_data` \
+            for ECDSA_SECP256K1 and `ripemd160_sha256` of the compressed point for ECDSA_HASH160"
+)]
 pub fn pubkey_binds_expected_key_data(derived_pubkey: &[u8; 33], expected_key_data: &[u8]) -> bool {
     use dpp::util::hash::ripemd160_sha256;
     match expected_key_data.len() {
@@ -345,419 +291,17 @@ pub fn pubkey_binds_expected_key_data(derived_pubkey: &[u8; 33], expected_key_da
     }
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
+#[cfg(test)]
+mod tests;
 
 #[cfg(test)]
-mod tests {
+#[allow(deprecated)]
+mod pubkey_binding_tests {
     use super::*;
-    use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
+    use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-    use dpp::identity::{IdentityPublicKey, IdentityV0, KeyType, Purpose, SecurityLevel};
-    use dpp::prelude::Identifier;
-    use std::collections::BTreeMap;
+    use dpp::identity::{IdentityPublicKey, Purpose, SecurityLevel};
 
-    fn make_key(id: u32, key_type: KeyType, purpose: Purpose) -> IdentityPublicKey {
-        IdentityPublicKey::V0(IdentityPublicKeyV0 {
-            id,
-            key_type,
-            purpose,
-            security_level: SecurityLevel::MEDIUM,
-            contract_bounds: None,
-            read_only: false,
-            data: dpp::platform_value::BinaryData::new(vec![0x02; 33]),
-            disabled_at: None,
-        })
-    }
-
-    fn make_identity(keys: Vec<IdentityPublicKey>) -> Identity {
-        let mut key_map = BTreeMap::new();
-        for k in keys {
-            key_map.insert(k.id(), k);
-        }
-        Identity::V0(IdentityV0 {
-            id: Identifier::from([0xAA; 32]),
-            public_keys: key_map,
-            balance: 0,
-            revision: 0,
-        })
-    }
-
-    #[test]
-    fn test_valid_request() {
-        let sender = make_identity(vec![make_key(
-            0,
-            KeyType::ECDSA_SECP256K1,
-            Purpose::ENCRYPTION,
-        )]);
-        let recipient = make_identity(vec![make_key(
-            0,
-            KeyType::ECDSA_SECP256K1,
-            Purpose::DECRYPTION,
-        )]);
-
-        let result = validate_contact_request(&sender, 0, &recipient, 0);
-        assert!(result.is_valid, "errors: {:?}", result.errors);
-        assert!(result.errors.is_empty());
-    }
-
-    #[test]
-    fn test_sender_key_missing() {
-        let sender = make_identity(vec![]);
-        let recipient = make_identity(vec![make_key(
-            0,
-            KeyType::ECDSA_SECP256K1,
-            Purpose::DECRYPTION,
-        )]);
-
-        let result = validate_contact_request(&sender, 0, &recipient, 0);
-        assert!(!result.is_valid);
-        assert!(result.errors.iter().any(|e| e.contains("not found")));
-    }
-
-    #[test]
-    fn test_sender_wrong_key_type() {
-        let sender = make_identity(vec![make_key(0, KeyType::BLS12_381, Purpose::ENCRYPTION)]);
-        let recipient = make_identity(vec![make_key(
-            0,
-            KeyType::ECDSA_SECP256K1,
-            Purpose::DECRYPTION,
-        )]);
-
-        let result = validate_contact_request(&sender, 0, &recipient, 0);
-        assert!(!result.is_valid);
-        assert!(result.errors.iter().any(|e| e.contains("ECDSA_SECP256K1")));
-    }
-
-    #[test]
-    fn test_recipient_key_missing() {
-        let sender = make_identity(vec![make_key(
-            0,
-            KeyType::ECDSA_SECP256K1,
-            Purpose::ENCRYPTION,
-        )]);
-        let recipient = make_identity(vec![]);
-
-        let result = validate_contact_request(&sender, 0, &recipient, 5);
-        assert!(!result.is_valid);
-        assert!(result
-            .errors
-            .iter()
-            .any(|e| e.contains("Recipient key index 5")));
-    }
-
-    #[test]
-    fn test_recipient_incompatible_key_type() {
-        let sender = make_identity(vec![make_key(
-            0,
-            KeyType::ECDSA_SECP256K1,
-            Purpose::ENCRYPTION,
-        )]);
-        let recipient = make_identity(vec![make_key(0, KeyType::BLS12_381, Purpose::DECRYPTION)]);
-
-        let result = validate_contact_request(&sender, 0, &recipient, 0);
-        assert!(!result.is_valid);
-        assert!(result
-            .errors
-            .iter()
-            .any(|e| e.contains("not compatible with ECDH")));
-    }
-
-    fn disabled_key(id: u32, purpose: Purpose) -> IdentityPublicKey {
-        let mut key = make_key(id, KeyType::ECDSA_SECP256K1, purpose);
-        key.set_disabled_at(12345);
-        key
-    }
-
-    /// DIP-11: disabled keys "can be used for signature verification". A
-    /// received request is immutable history that named a key valid when it
-    /// was sent; the sender disabling that key since must not lock us out of
-    /// the channel. It is a warning, never a failure.
-    #[test]
-    fn should_accept_a_received_request_naming_a_since_disabled_sender_key() {
-        let sender = make_identity(vec![disabled_key(0, Purpose::ENCRYPTION)]);
-        let recipient = make_identity(vec![make_key(
-            0,
-            KeyType::ECDSA_SECP256K1,
-            Purpose::DECRYPTION,
-        )]);
-
-        let result = validate_contact_request(&sender, 0, &recipient, 0);
-        assert!(result.is_valid, "errors: {:?}", result.errors);
-        assert!(!result.is_permanent());
-        assert!(result.warnings.iter().any(|w| w.contains("disabled")));
-
-        let sender_half = validate_sender_key(&sender, 0);
-        assert!(sender_half.is_valid, "errors: {:?}", sender_half.errors);
-    }
-
-    /// Our own key disabled after the request arrived: we still derive its
-    /// scalar, so the request stays usable.
-    #[test]
-    fn should_accept_a_received_request_naming_our_since_disabled_recipient_key() {
-        let sender = make_identity(vec![make_key(
-            0,
-            KeyType::ECDSA_SECP256K1,
-            Purpose::ENCRYPTION,
-        )]);
-        let recipient = make_identity(vec![disabled_key(0, Purpose::DECRYPTION)]);
-
-        let result = validate_contact_request(&sender, 0, &recipient, 0);
-        assert!(result.is_valid, "errors: {:?}", result.errors);
-        assert!(result.warnings.iter().any(|w| w.contains("disabled")));
-
-        let recipient_half = validate_recipient_key(&recipient, 0);
-        assert!(
-            recipient_half.is_valid,
-            "errors: {:?}",
-            recipient_half.errors
-        );
-        assert!(!recipient_half.is_permanent());
-    }
-
-    #[test]
-    fn test_merge() {
-        let mut a = ContactRequestValidation::new();
-        a.add_warning("warn1".to_string());
-
-        let mut b = ContactRequestValidation::new();
-        b.add_error("err1".to_string());
-
-        a.merge(b);
-        assert!(!a.is_valid);
-        assert_eq!(a.errors.len(), 1);
-        assert_eq!(a.warnings.len(), 1);
-    }
-
-    // -----------------------------------------------------------------------
-    // Key-purpose alignment. The verified testnet reality
-    // (368 on-chain docs): the dominant mobile cohort
-    // references an UNBOUND ENCRYPTION key for BOTH senderKeyIndex and
-    // recipientKeyIndex (mobile identities carry no DECRYPTION key); the
-    // newest cohort uses bound ENCRYPTION(sender)/DECRYPTION(recipient).
-    // Consensus enforces neither purpose nor boundedness, and mainnet adds a
-    // third, legacy Android/dashj cohort referencing AUTHENTICATION/TRANSFER
-    // keys. DIP-15 constrains these keys by type only, so the validator
-    // accepts every purpose on receive and keeps the ECDSA type gate — the
-    // check that actually protects the ECDH.
-    // -----------------------------------------------------------------------
-
-    /// Mobile-cohort shape: sender references an ENCRYPTION key, recipient
-    /// (our key) is ALSO an ENCRYPTION key (mobile identities have no
-    /// DECRYPTION key). This must pass.
-    #[test]
-    fn mobile_cohort_recipient_encryption_key_is_accepted() {
-        let sender = make_identity(vec![make_key(
-            2,
-            KeyType::ECDSA_SECP256K1,
-            Purpose::ENCRYPTION,
-        )]);
-        let recipient = make_identity(vec![make_key(
-            2,
-            KeyType::ECDSA_SECP256K1,
-            Purpose::ENCRYPTION,
-        )]);
-
-        let result = validate_contact_request(&sender, 2, &recipient, 2);
-        assert!(
-            result.is_valid,
-            "mobile-cohort ENC/ENC request must validate, errors: {:?}",
-            result.errors
-        );
-    }
-
-    /// Legacy Android/dashj shape: the inbound request references OUR
-    /// AUTHENTICATION or TRANSFER key. Both must validate.
-    ///
-    /// This is the regression guard for the mainnet bug where 27 of a
-    /// wallet's 29 contacts — every one established before the iOS client
-    /// existed — were permanently unpayable. The deferred account build kept
-    /// failing `key-purpose mismatch`, so `send_payment` found no
-    /// `DashpayExternalAccount` and the user saw "call
-    /// register_external_contact_account first" forever. The documents are
-    /// immutable: no user action could have fixed it.
-    #[test]
-    fn legacy_dashj_recipient_key_purposes_are_accepted() {
-        for purpose in [Purpose::AUTHENTICATION, Purpose::TRANSFER] {
-            let sender = make_identity(vec![make_key(
-                0,
-                KeyType::ECDSA_SECP256K1,
-                Purpose::ENCRYPTION,
-            )]);
-            let recipient = make_identity(vec![make_key(0, KeyType::ECDSA_SECP256K1, purpose)]);
-
-            let result = validate_contact_request(&sender, 0, &recipient, 0);
-            assert!(
-                result.is_valid,
-                "a {purpose:?} recipient key must be accepted from an immutable on-chain \
-                 document, errors: {:?}",
-                result.errors
-            );
-        }
-    }
-
-    /// The whole legacy pair — AUTHENTICATION sender against AUTHENTICATION
-    /// recipient — is the exact shape 15 of the logged mainnet failures took.
-    #[test]
-    fn legacy_dashj_authentication_pair_is_accepted() {
-        let sender = make_identity(vec![make_key(
-            1,
-            KeyType::ECDSA_SECP256K1,
-            Purpose::AUTHENTICATION,
-        )]);
-        let recipient = make_identity(vec![make_key(
-            1,
-            KeyType::ECDSA_SECP256K1,
-            Purpose::AUTHENTICATION,
-        )]);
-
-        let result = validate_contact_request(&sender, 1, &recipient, 1);
-        assert!(result.is_valid, "errors: {:?}", result.errors);
-    }
-
-    /// A key id the identity does not have **yet** must not be permanent.
-    ///
-    /// Identities gain keys — that is what the DashPay enablement flow does,
-    /// and dashwallet-ios#981 exists to notice it happening on another device.
-    /// A `contactRequest` clears consensus without consensus checking anything
-    /// about the keys it names, and it can never be re-minted, so recording
-    /// "we have no key 5 today" as a permanent verdict ends a relationship over
-    /// a gap that may close on its own — and only the CONTACT can clear the
-    /// flag, so the user cannot appeal it.
-    #[test]
-    fn an_absent_key_is_not_a_permanent_fault() {
-        let sender = make_identity(vec![make_key(
-            0,
-            KeyType::ECDSA_SECP256K1,
-            Purpose::ENCRYPTION,
-        )]);
-        let recipient = make_identity(vec![]);
-
-        let result = validate_contact_request(&sender, 0, &recipient, 0);
-        assert!(!result.is_valid, "an absent key still fails validation");
-        assert!(
-            !result.is_permanent(),
-            "but it must be retryable: the identity can gain the key later"
-        );
-    }
-
-    /// A key type that cannot do ECDH is permanent — a key's type is fixed for
-    /// its lifetime, so no future state makes this request usable.
-    #[test]
-    fn a_non_ecdh_key_type_is_a_permanent_fault() {
-        let sender = make_identity(vec![make_key(
-            0,
-            KeyType::ECDSA_SECP256K1,
-            Purpose::ENCRYPTION,
-        )]);
-        let recipient = make_identity(vec![make_key(0, KeyType::BLS12_381, Purpose::ENCRYPTION)]);
-
-        let result = validate_contact_request(&sender, 0, &recipient, 0);
-        assert!(!result.is_valid);
-        assert!(
-            result.is_permanent(),
-            "a BLS key can never do secp256k1 ECDH, so this one may break the channel"
-        );
-    }
-
-    const ALL_PURPOSES: [Purpose; 7] = [
-        Purpose::AUTHENTICATION,
-        Purpose::ENCRYPTION,
-        Purpose::DECRYPTION,
-        Purpose::TRANSFER,
-        Purpose::SYSTEM,
-        Purpose::VOTING,
-        Purpose::OWNER,
-    ];
-
-    /// DIP-15 constrains the keys of a contact request by type only (ECDH
-    /// needs secp256k1), never by purpose, so a received request must not be
-    /// refused for the purpose of either key.
-    #[test]
-    fn should_accept_a_received_request_whatever_the_key_purposes() {
-        for sender_purpose in ALL_PURPOSES {
-            for recipient_purpose in ALL_PURPOSES {
-                let sender =
-                    make_identity(vec![make_key(0, KeyType::ECDSA_SECP256K1, sender_purpose)]);
-                let recipient = make_identity(vec![make_key(
-                    0,
-                    KeyType::ECDSA_SECP256K1,
-                    recipient_purpose,
-                )]);
-
-                let result = validate_contact_request(&sender, 0, &recipient, 0);
-                assert!(
-                    result.is_valid,
-                    "{sender_purpose:?} sender / {recipient_purpose:?} recipient: {:?}",
-                    result.errors
-                );
-            }
-        }
-    }
-
-    /// The type gate is the genuine one and stays: a key that cannot do
-    /// secp256k1 ECDH fails permanently, whatever its purpose.
-    #[test]
-    fn should_still_refuse_a_key_type_that_cannot_do_ecdh() {
-        let enabled = make_identity(vec![make_key(
-            0,
-            KeyType::ECDSA_SECP256K1,
-            Purpose::ENCRYPTION,
-        )]);
-        for purpose in ALL_PURPOSES {
-            let bls = make_identity(vec![make_key(0, KeyType::BLS12_381, purpose)]);
-            for result in [
-                validate_contact_request(&bls, 0, &enabled, 0),
-                validate_contact_request(&enabled, 0, &bls, 0),
-            ] {
-                assert!(!result.is_valid, "{purpose:?}");
-                assert!(result.is_permanent(), "{purpose:?}");
-            }
-        }
-    }
-
-    /// `merge` must carry the `hard_error` flag so a hard fault in a merged
-    /// sub-result can't be lost.
-    #[test]
-    fn should_propagate_a_hard_error_through_merge() {
-        let mut a = ContactRequestValidation::new();
-        a.add_absent_key_error("absent".into());
-        let mut b = ContactRequestValidation::new();
-        b.add_error("hard".into());
-        a.merge(b);
-        assert!(!a.is_valid);
-        assert!(a.is_permanent());
-    }
-
-    /// Sender ENCRYPTION + recipient DECRYPTION (our existing convention,
-    /// the newest 2026 cohort) still validates.
-    #[test]
-    fn bound_convention_enc_dec_still_validates() {
-        let sender = make_identity(vec![make_key(
-            4,
-            KeyType::ECDSA_SECP256K1,
-            Purpose::ENCRYPTION,
-        )]);
-        let recipient = make_identity(vec![make_key(
-            5,
-            KeyType::ECDSA_SECP256K1,
-            Purpose::DECRYPTION,
-        )]);
-
-        let result = validate_contact_request(&sender, 4, &recipient, 5);
-        assert!(result.is_valid, "errors: {:?}", result.errors);
-    }
-
-    // -----------------------------------------------------------------------
-    // Pubkey-binding policy (`pubkey_binds_expected_key_data`). The 33/20 split
-    // is the sign-time / verify-time binding shared by the FFI resolver path;
-    // these pin that it matches AND fails closed on the wrong bytes, and that
-    // it is byte-for-byte identical to `validate_private_key_bytes`.
-    // -----------------------------------------------------------------------
-
-    /// Derive the compressed secp256k1 pubkey (`[u8; 33]`) for a fixed
-    /// in-range scalar — the shape a breadcrumb re-derivation produces.
     fn fixed_scalar_and_compressed_pubkey() -> ([u8; 32], [u8; 33]) {
         use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey as SecretKey;
         let mut scalar = [0u8; 32];
@@ -776,7 +320,6 @@ mod tests {
     #[test]
     fn rejects_wrong_33_byte_pubkey() {
         let (_scalar, pubkey) = fixed_scalar_and_compressed_pubkey();
-        // A syntactically valid compressed-pubkey prefix, wrong key.
         let wrong = [0x02u8; 33];
         assert!(!pubkey_binds_expected_key_data(&pubkey, &wrong));
     }
@@ -793,14 +336,10 @@ mod tests {
     fn rejects_wrong_20_byte_hash() {
         use dpp::util::hash::ripemd160_sha256;
         let (_scalar, pubkey) = fixed_scalar_and_compressed_pubkey();
-        // ripemd160_sha256 of an unrelated pubkey — valid-shaped, wrong hash.
         let wrong = ripemd160_sha256(&[0x03u8; 33]);
         assert!(!pubkey_binds_expected_key_data(&pubkey, &wrong));
     }
 
-    /// An expected length that is neither 33 nor 20 must fail closed — never
-    /// silently bind (guards a caller passing a 32-byte scalar or a 65-byte
-    /// uncompressed key by mistake).
     #[test]
     fn malformed_expected_length_fails_closed() {
         let (_scalar, pubkey) = fixed_scalar_and_compressed_pubkey();
@@ -809,11 +348,6 @@ mod tests {
         assert!(!pubkey_binds_expected_key_data(&pubkey, &[]));
     }
 
-    /// The pubkey-only binding decision is byte-for-byte identical to
-    /// `IdentityPublicKey::validate_private_key_bytes` (which decides from the
-    /// secret scalar) for both ECDSA representations — the guarantee that the
-    /// FFI sign-time binding cannot drift from the discovery-time ownership
-    /// decision. Mirrors `discovery.rs::pubkey_verify_matches_scalar_verify_*`.
     #[test]
     fn binding_matches_validate_private_key_bytes_for_both_ecdsa_types() {
         use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
@@ -822,7 +356,6 @@ mod tests {
         let network = dashcore::Network::Testnet;
         let (scalar, pubkey) = fixed_scalar_and_compressed_pubkey();
 
-        // ECDSA_SECP256K1: on-chain data = the 33-byte compressed pubkey.
         let secp_key = IdentityPublicKey::V0(IdentityPublicKeyV0 {
             id: 0,
             purpose: Purpose::AUTHENTICATION,
@@ -833,7 +366,6 @@ mod tests {
             data: dpp::platform_value::BinaryData::new(pubkey.to_vec()),
             disabled_at: None,
         });
-        // ECDSA_HASH160: on-chain data = ripemd160_sha256 of the pubkey.
         let hash160_key = IdentityPublicKey::V0(IdentityPublicKeyV0 {
             id: 1,
             purpose: Purpose::AUTHENTICATION,

@@ -415,7 +415,7 @@ mod nft_tests {
     async fn test_document_set_price_and_purchase() {
         run_document_set_price_and_purchase_at_protocol_version(
             PlatformVersion::latest().protocol_version,
-            126450900, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
+            128435400, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
             2486340, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
             4093100, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
         )
@@ -531,9 +531,11 @@ mod nft_tests {
                 .aggregated_fees()
                 .clone()
                 .into_balance_change(identity.id())
+                .unwrap()
                 .change(),
             &BalanceChange::RemoveFromBalance {
-                required_removed_balance: 123579000,
+                required_removed_balance: 123579000
+                    + processing_result.aggregated_fees().archive_fee,
                 desired_removed_balance: original_creation_cost,
             }
         );
@@ -673,6 +675,8 @@ mod nft_tests {
             "PROTOCOL_VERSION_{}: set-price processing fee must match the version-specific baseline",
             protocol_version,
         );
+        let expected_set_price_fee =
+            expected_set_price_fee + processing_result.aggregated_fees().archive_fee;
 
         let seller_balance = platform
             .drive
@@ -832,7 +836,10 @@ mod nft_tests {
         // the buyer paid 0.1, but also storage and processing fees
         assert_eq!(
             buyers_balance,
-            dash_to_credits!(0.9) - expected_purchase_fee - 64611000
+            dash_to_credits!(0.9)
+                - expected_purchase_fee
+                - 64611000
+                - processing_result.aggregated_fees().archive_fee
         );
     }
 
@@ -840,7 +847,7 @@ mod nft_tests {
     async fn test_document_set_price_and_purchase_different_epoch_documents_mutable() {
         run_document_set_price_and_purchase_different_epoch_documents_mutable_at_protocol_version(
             PlatformVersion::latest().protocol_version,
-            141249700, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
+            143234200, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
             2729860, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
             2733900, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
             4358180, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
@@ -977,9 +984,11 @@ mod nft_tests {
                 .aggregated_fees()
                 .clone()
                 .into_balance_change(identity.id())
+                .unwrap()
                 .change(),
             &BalanceChange::RemoveFromBalance {
-                required_removed_balance: 138159000,
+                required_removed_balance: 138159000
+                    + processing_result.aggregated_fees().archive_fee,
                 desired_removed_balance: original_creation_cost,
             }
         );
@@ -1139,6 +1148,8 @@ mod nft_tests {
             "PROTOCOL_VERSION_{}: first set-price processing fee must match the version-specific baseline",
             protocol_version,
         );
+        let expected_set_price_fee_1 =
+            expected_set_price_fee_1 + processing_result.aggregated_fees().archive_fee;
 
         let seller_balance = platform
             .drive
@@ -1233,6 +1244,8 @@ mod nft_tests {
             "PROTOCOL_VERSION_{}: second set-price processing fee must match the version-specific baseline",
             protocol_version,
         );
+        let expected_set_price_fee_2 =
+            expected_set_price_fee_2 + processing_result.aggregated_fees().archive_fee;
 
         let seller_balance = platform
             .drive
@@ -1416,7 +1429,10 @@ mod nft_tests {
         // the buyer paid 0.1, but also storage and processing fees
         assert_eq!(
             buyers_balance,
-            dash_to_credits!(0.9) - expected_purchase_fee - 64611000
+            dash_to_credits!(0.9)
+                - expected_purchase_fee
+                - 64611000
+                - processing_result.aggregated_fees().archive_fee
         );
     }
 
@@ -1424,7 +1440,7 @@ mod nft_tests {
     async fn test_document_set_price_and_purchase_different_epoch() {
         run_document_set_price_and_purchase_different_epoch_at_protocol_version(
             PlatformVersion::latest().protocol_version,
-            126450900, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
+            128435400, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
             2486340, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
             4093100, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
         )
@@ -1542,9 +1558,11 @@ mod nft_tests {
                 .aggregated_fees()
                 .clone()
                 .into_balance_change(identity.id())
+                .unwrap()
                 .change(),
             &BalanceChange::RemoveFromBalance {
-                required_removed_balance: 123579000,
+                required_removed_balance: 123579000
+                    + processing_result.aggregated_fees().archive_fee,
                 desired_removed_balance: original_creation_cost,
             }
         );
@@ -1689,6 +1707,8 @@ mod nft_tests {
             protocol_version,
         );
 
+        let expected_set_price_fee =
+            expected_set_price_fee + processing_result.aggregated_fees().archive_fee;
         let seller_balance = platform
             .drive
             .fetch_identity_balance(identity.id().to_buffer(), None, platform_version)
@@ -1849,7 +1869,10 @@ mod nft_tests {
         // the buyer paid 0.1, but also storage and processing fees
         assert_eq!(
             buyers_balance,
-            dash_to_credits!(0.9) - expected_purchase_fee - 64611000
+            dash_to_credits!(0.9)
+                - expected_purchase_fee
+                - 64611000
+                - processing_result.aggregated_fees().archive_fee
         );
     }
 

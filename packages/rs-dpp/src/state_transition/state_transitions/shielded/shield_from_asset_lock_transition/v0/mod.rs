@@ -7,11 +7,12 @@ mod version;
 
 use crate::address_funds::PlatformAddress;
 use crate::identity::state_transition::asset_lock_proof::AssetLockProof;
-use crate::shielded::SerializedAction;
+use crate::shielded::{SerializedAction, SerializedActionSplitContent};
 use crate::ProtocolError;
 use bincode::{Decode, DecodeUntrusted, Encode};
 use platform_serialization_derive::{
     PlatformDeserializeTrusted, PlatformDeserializeUntrusted, PlatformSerialize, PlatformSignable,
+    PlatformSplitContent,
 };
 use platform_value::BinaryData;
 #[cfg(feature = "serde-conversion")]
@@ -27,6 +28,7 @@ use serde::{Deserialize, Serialize};
     PlatformDeserializeTrusted,
     PlatformDeserializeUntrusted,
     PlatformSignable,
+    PlatformSplitContent,
     PartialEq,
     DecodeUntrusted,
 )]
@@ -40,6 +42,7 @@ pub struct ShieldFromAssetLockTransitionV0 {
     /// Asset lock proof from L1
     pub asset_lock_proof: AssetLockProof,
     /// Orchard actions (spend-output pairs)
+    #[platform_split(into = "Vec<SerializedActionSplitContent>")]
     pub actions: Vec<SerializedAction>,
     /// Amount of credits flowing into the shielded pool from the asset lock.
     /// Must be > 0 and <= i64::MAX.
@@ -47,12 +50,14 @@ pub struct ShieldFromAssetLockTransitionV0 {
     /// Sinsemilla root of the note commitment tree (Orchard Anchor)
     pub anchor: [u8; 32],
     /// Halo2 proof bytes
+    #[platform_split(witness)]
     pub proof: Vec<u8>,
     /// RedPallas binding signature
     #[cfg_attr(
         all(feature = "serde-conversion", not(feature = "json-conversion")),
         serde(with = "crate::serialization::serde_bytes")
     )]
+    #[platform_split(witness)]
     pub binding_signature: [u8; 64],
     /// Optional platform-address output that receives the asset-lock surplus
     /// (`asset_lock_value − value_balance − fee`, where `fee = compute_minimum_shielded_fee

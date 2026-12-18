@@ -61,6 +61,12 @@ final class ConnectKeyDerivationTests: XCTestCase {
             mnemonics[walletId] = nil
         }
 
+        // The resolver reads the passphrase after the mnemonic. These
+        // wallets have none, and the base read would go to the Keychain.
+        override func retrievePassphraseUTF8Bytes(for walletId: Data) throws -> Data? {
+            nil
+        }
+
         override func mnemonicAvailability(for walletId: Data) -> MnemonicAvailability {
             lock.lock()
             defer { lock.unlock() }
@@ -187,7 +193,7 @@ final class ConnectKeyDerivationTests: XCTestCase {
                 subFeature: .sessionAuthentication, identityId: identityId, leaf: leaf,
                 network: .testnet, storage: empty)
         ) { error in
-            guard case PlatformWalletError.walletOperation(let message) = error else {
+            guard case PlatformWalletError.walletOperation(let message, _) = error else {
                 return XCTFail("expected walletOperation, got \(error)")
             }
             XCTAssertTrue(message.contains("no mnemonic stored"), message)

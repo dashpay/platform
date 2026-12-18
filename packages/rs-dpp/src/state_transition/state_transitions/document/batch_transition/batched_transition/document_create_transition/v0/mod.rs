@@ -1,7 +1,9 @@
 mod from_document;
 pub mod v0_methods;
 
+use crate::state_transition::batch_transition::document_base_transition::DocumentBaseTransitionSplitContent;
 use bincode::{Decode, DecodeUntrusted, Encode};
+use platform_serialization_derive::PlatformSplitContent;
 
 #[cfg(feature = "value-conversion")]
 use platform_value::btreemap_extensions::BTreeValueRemoveFromMapHelper;
@@ -67,9 +69,11 @@ pub use super::super::document_base_transition::IDENTIFIER_FIELDS;
     serde(rename_all = "camelCase")
 )]
 #[display("Base: {}, Entropy: {:?}, Data: {:?}", "base", "entropy", "data")]
+#[derive(PlatformSplitContent)]
 pub struct DocumentCreateTransitionV0 {
     /// Document Base Transition
     #[cfg_attr(feature = "serde-conversion", serde(flatten))]
+    #[platform_split(nested)]
     pub base: DocumentBaseTransition,
 
     /// Entropy used to create a Document ID.
@@ -414,6 +418,7 @@ impl DocumentFromCreateTransitionV0 for Document {
                 creator_id,
                 moderated_at: None,
                 moderated_by: None,
+                editor_id: None,
             }
             .into()),
             version => Err(ProtocolError::UnknownVersionMismatch {
@@ -531,6 +536,7 @@ impl DocumentFromCreateTransitionV0 for Document {
                 creator_id,
                 moderated_at: None,
                 moderated_by: None,
+                editor_id: None,
             }
             .into()),
             version => Err(ProtocolError::UnknownVersionMismatch {

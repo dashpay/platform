@@ -156,6 +156,7 @@ export default async function archiveSamples(samples, folderPath, config) {
     writeSampleFile(archiveDir, null, 'dockerError', samples.getStringifiedDockerError(), scrub);
     writeSampleFile(archiveDir, null, 'dashmateConfig', samples.getDashmateConfig(), keep);
     writeSampleFile(archiveDir, null, 'dashmateVersion', samples.getDashmateVersion(), keep);
+    writeSampleFile(archiveDir, null, 'activation', samples.getActivation(), keep);
 
     for (const [serviceName, service] of Object.entries(samples.getServices())) {
       for (const [key, data] of Object.entries(service)) {

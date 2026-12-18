@@ -1,4 +1,5 @@
 use super::broadcast::{wait_after_broadcast, BroadcastStateTransition};
+use super::broadcast_request::TransitionSubmission;
 use crate::platform::query::VoteQuery;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::transition::validation::ensure_valid_state_transition_structure;
@@ -131,9 +132,8 @@ impl<S: Signer<IdentityPublicKey>> PutVote<S> for Vote {
         )
         .await?;
         ensure_valid_state_transition_structure(&masternode_vote_transition, sdk.version())?;
-        let broadcast = masternode_vote_transition
-            .broadcast(sdk, Some(settings))
-            .await;
+        let (submission, broadcast) =
+            TransitionSubmission::submit(&masternode_vote_transition, sdk, Some(settings)).await?;
         let duplicate = broadcast
             .as_ref()
             .err()
@@ -173,7 +173,10 @@ impl<S: Signer<IdentityPublicKey>> PutVote<S> for Vote {
             }
             // VoteQuery only reads resource votes; yes/no votes and votes on emergency
             // switches retain their own proof wait.
-            Self::wait_for_response(sdk, masternode_vote_transition, Some(settings)).await
+            submission
+                .wait_for_execution(sdk, Some(settings))
+                .await
+                .map(|(vote, _)| vote)
         })
         .await
     }

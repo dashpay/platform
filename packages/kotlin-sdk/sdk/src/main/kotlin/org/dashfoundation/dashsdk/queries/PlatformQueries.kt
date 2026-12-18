@@ -11,6 +11,7 @@ import kotlinx.serialization.json.JsonObject
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
+import org.dashfoundation.dashsdk.ffi.AddressPublicKeysNative
 import org.dashfoundation.dashsdk.ffi.NativeCleaner
 import org.dashfoundation.dashsdk.ffi.NativeLoader
 import org.dashfoundation.dashsdk.ffi.QueriesNative
@@ -43,6 +44,39 @@ class Identities internal constructor(private val sdk: Sdk) {
     suspend fun fetchPublicKeys(identityId: String): String? = sdk.queryGate.op {
         mapNativeErrors { QueriesNative.identityFetchPublicKeys(sdk.handle, identityId) }
     }
+
+    /**
+     * Read the public keys of [identityId] (32 bytes) from Platform, with the Platform time they
+     * were proved at and whether each key had expired then — port of Swift
+     * `SDK.fetchIdentityPublicKeys(identityId:)` (`SDK+IdentityPublicKeys.swift`), over
+     * `platform_wallet_fetch_identity_public_keys`.
+     *
+     * A read-only, proved query: it loads, reloads and changes no managed identity. Every key is
+     * returned, disabled ones included, with its usage limits where it carries them. [fetchPublicKeys]
+     * runs the same query and answers JSON without the block time.
+     *
+     * [FetchedIdentityPublicKeys.blockTimeMs] is a lower bound on Platform's current time, not
+     * the current time: the SDK accepts a proof up to its time tolerance (31 minutes) old.
+     * [FetchedIdentityPublicKey.expiredAtProofTime] is Rust's decision at that time, not the
+     * key's validity now: a key may since have expired or had its expiry extended.
+     *
+     * An identity always holds at least one key, so Platform answering with no keys means it has
+     * no such identity: [FetchedIdentityPublicKeys.keys] is then null, and the block time is still
+     * the proof's.
+     *
+     * Throws [DashSdkError.InvalidParameter] for an id that is not 32 bytes, before anything is
+     * sent; the SDK's error for a failed query; and [DashSdkError.SerializationError] for a key
+     * whose purpose, security level or type this SDK does not know, rather than returning the
+     * other keys without it.
+     */
+    suspend fun fetchPublicKeysWithBlockTime(identityId: ByteArray): FetchedIdentityPublicKeys =
+        sdk.queryGate.op {
+            decodeFetchedIdentityPublicKeys(
+                mapNativeErrors {
+                    QueriesNative.identityFetchPublicKeysWithBlockTime(sdk.handle, identityId)
+                },
+            )
+        }
 
     /** Fetch an identity's balance + revision as a JSON object, or null. */
     suspend fun fetchBalanceAndRevision(identityId: String): String? =
@@ -153,31 +187,48 @@ class Identities internal constructor(private val sdk: Sdk) {
 
 /**
  * Platform address queries — mirrors Swift's `sdk.addresses`. Inputs are
- * raw address bytes (21 bytes: type byte + 20-byte hash); the caller owns
- * bech32m/hex decoding, matching Swift's `getInfo(addressBytes:)`.
+ * addresses in storage form, of any type: the type byte then the hash, 21
+ * bytes for P2PKH or P2SH and 33 for P2PQKH or P2PQSH, matching Swift's
+ * `getInfo(addressBytes:)`. Rust decodes them and refuses a malformed one.
+ * [PlatformAddressText.storageBytes] turns a bech32m string of any type into
+ * those bytes.
  */
 class Addresses internal constructor(private val sdk: Sdk) {
 
     /**
      * Fetch a single address's balance + nonce as a JSON object
      * `{"addressHex":..,"nonce":..,"balance":..,"found":..}`, or null.
+     * [address] is its storage bytes, of any type.
      */
     suspend fun fetchInfo(address: ByteArray): String? = sdk.queryGate.op {
         mapNativeErrors { QueriesNative.addressFetchInfo(sdk.handle, address) }
     }
 
     /**
-     * Fetch balance + nonce for many addresses as a JSON array. All
-     * [addresses] must share the same length (typically 21). Empty input
-     * short-circuits to `"[]"`.
+     * Fetch balance + nonce for many addresses as a JSON array, in input
+     * order. [addresses] are storage bytes of any type, and may mix 21- and
+     * 33-byte addresses. Empty input short-circuits to `"[]"`. Port of Swift's
+     * `Addresses.getInfos(addressesBytesList:)`.
      */
     suspend fun fetchInfos(addresses: List<ByteArray>): String? = sdk.queryGate.op {
         if (addresses.isEmpty()) return@op "[]"
-        val len = addresses.first().size
-        require(addresses.all { it.size == len }) { "all addresses must be the same length" }
-        val flat = ByteArray(addresses.size * len)
-        addresses.forEachIndexed { i, a -> a.copyInto(flat, i * len) }
-        mapNativeErrors { QueriesNative.addressesFetchInfos(sdk.handle, flat, len) }
+        val rows = encodeAddressRows(addresses)
+        mapNativeErrors { QueriesNative.addressesFetchInfosRows(sdk.handle, rows) }
+    }
+
+    /**
+     * The public keys [addresses] (storage bytes of any type) have stored, verified against a
+     * proof: one entry per distinct address, in Rust's order. Port of Swift's
+     * `Addresses.getPublicKeys(addressesBytesList:)` (`Address/AddressPublicKeys.swift`).
+     *
+     * [addresses] must not be empty: the request is always proved, and a node refuses a proved
+     * request without addresses, so an empty list throws that error instead of returning an
+     * empty list as [fetchInfos] does. Also throws for a malformed address, for more addresses
+     * than a node answers in one request, and on a network below protocol version 16.
+     */
+    suspend fun fetchPublicKeys(addresses: List<ByteArray>): List<AddressPublicKeyEntry> = sdk.queryGate.op {
+        val rows = encodeAddressRows(addresses)
+        decodeAddressPublicKeys(mapNativeErrors { AddressPublicKeysNative.fetchPublicKeys(sdk.handle, rows) })
     }
 }
 
@@ -488,8 +539,10 @@ class SystemQueries internal constructor(private val sdk: Sdk) {
     }
 
     /**
-     * Epochs info as a JSON array. [startEpoch] (decimal string) may be null
-     * to start from the current epoch. Returns JSON, or null.
+     * Epochs info as a JSON array. [startEpoch] (decimal string) may be null,
+     * which starts from epoch 0 when [ascending] (not from the current epoch,
+     * which an unbounded descending proved query cannot read: use
+     * [currentEpoch]). Returns JSON, or null.
      */
     suspend fun epochsInfo(
         startEpoch: String? = null,
@@ -499,6 +552,22 @@ class SystemQueries internal constructor(private val sdk: Sdk) {
         mapNativeErrors {
             QueriesNative.systemGetEpochsInfo(sdk.handle, startEpoch, count, ascending)
         }
+    }
+
+    /**
+     * The current (newest started) epoch, read with proofs — port of Swift `SDK.getCurrentEpoch()`
+     * (`FFI/PlatformQueryExtensions.swift`), over `dash_sdk_system_get_current_epoch`. A JSON
+     * object with the keys [epochsInfo] writes per epoch: `index`, `first_block_time`,
+     * `first_block_height`, `first_core_block_height`, `fee_multiplier_permille` and
+     * `protocol_version`.
+     *
+     * Returns null when Platform has no epoch yet (Swift throws there). Throws when the read
+     * fails, so a caller can tell "the network is at this version" from "nobody answered",
+     * which [refreshProtocolVersion] cannot: it returns the version it already had when its
+     * read fails.
+     */
+    suspend fun currentEpoch(): String? = sdk.queryGate.op {
+        mapNativeErrors { QueriesNative.systemGetCurrentEpoch(sdk.handle) }
     }
 
     /**
@@ -542,6 +611,26 @@ class Groups internal constructor(private val sdk: Sdk) {
             mapNativeErrors {
                 QueriesNative.groupGetInfo(sdk.handle, contractId, groupContractPosition)
             }
+        }
+
+    /**
+     * The owner, admins, name and description of the contract group [contractGroupId]
+     * (base58), read with a proof (`dash_sdk_contract_group_get_info`) — port of Swift
+     * `SDK.getContractGroupInfo` (`FFI/PlatformQueryExtensions.swift`).
+     *
+     * Not [info]: that is a token group's required power and members at a contract position.
+     *
+     * Returns null when the proof shows no such group (Swift throws `SDKError.notFound`).
+     * Throws when the group was not read: a malformed id as [DashSdkError.InvalidParameter]
+     * before anything is sent, a failed fetch as the SDK's error, and an answer that does not
+     * decode as [DashSdkError.SerializationError]. Keep the two apart: a group that could not
+     * be read is not a group that does not exist.
+     */
+    suspend fun contractGroupInfo(contractGroupId: String): ContractGroupInfo? =
+        sdk.queryGate.op {
+            ContractGroupInfo.decode(
+                mapNativeErrors { QueriesNative.contractGroupGetInfo(sdk.handle, contractGroupId) },
+            )
         }
 
     /**
@@ -997,13 +1086,22 @@ class Documents internal constructor(private val sdk: Sdk) {
         val whereJson = """[{"field":"${'$'}id","operator":"=","value":"$documentId"}]"""
         val response = mapNativeErrors {
             QueriesNative.documentSearch(
-                sdk.handle, contract.value, documentType, whereJson, null, 1, 0,
+                sdk.handle, contract.value, documentType, whereJson, null, 1, 0, null,
             )
         } ?: return@op null
         unwrapFirstDocument(response)
     }
 
-    /** Search documents; returns a JSON array. */
+    /**
+     * Search documents; returns the JSON object
+     * `{"documents":[…],"total_count":n}`. The first page of the
+     * cursor-aware [search] overload, kept with its original parameters so
+     * the JVM methods compiled callers link against (this descriptor and its
+     * defaults bridge) stay in place.
+     *
+     * [startAt] is not implemented: any value above 0 is refused. Page with
+     * the overload that takes `startAfter`.
+     */
     suspend fun search(
         contract: DataContractRef,
         documentType: String,
@@ -1011,10 +1109,62 @@ class Documents internal constructor(private val sdk: Sdk) {
         orderByJson: String? = null,
         limit: Int = 0,
         startAt: Int = 0,
+    ): String? = search(contract, documentType, whereJson, orderByJson, limit, startAt, null)
+
+    /**
+     * Search documents; returns the JSON object
+     * `{"documents":[…],"total_count":n}`.
+     *
+     * To page, pass the `${'$'}id` of the last document of the previous page
+     * as [startAfter] (base58), with the same [whereJson], [orderByJson] and
+     * [limit]. The next page starts after that document in the index's
+     * order, so it resumes inside a run of documents that share the ordered
+     * field's value (for example the same `${'$'}updatedAt`), which a
+     * `>`/`>=` on that field cannot do. A page with fewer documents than
+     * [limit] (100 when [limit] is 0) is the last one. [startAfter] null is
+     * the first page.
+     *
+     * Drive places the cursor at the [startAfter] document's current stored
+     * values. If that document changes on an ordered field between pages
+     * (another device updates it, moving its `${'$'}updatedAt`), the next page
+     * starts from its new position, without an error: moved forward, it
+     * skips the documents in between; moved back, it repeats documents
+     * already returned. If it is deleted, the search fails with "startAfter
+     * document not found". Order by a field that never changes and that the
+     * index supports, such as `${'$'}createdAt`, or restart from the first page
+     * when the cursor is gone.
+     *
+     * Not with `containsAny` in [whereJson]: Drive refuses [startAfter] there,
+     * and a document holding several of the elements is counted against
+     * [limit] once per element but returned once, so a short page does not
+     * mean the matches ran out. Page each element with `contains` instead,
+     * and take the array out of [orderByJson]: Drive orders by a typed array
+     * only under `containsAny`. Leave [orderByJson] unset to page in the
+     * index's order, the only choice when the index ends at the array; to
+     * sort, use a field the index has after the array, such as
+     * `${'$'}createdAt`.
+     *
+     * [startAt] is not implemented: any value above 0 is refused. Use
+     * [startAfter].
+     *
+     * A callable reference must name the overload it means by its type, for
+     * example `val page: suspend (DataContractRef, String, String?, String?,
+     * Int, Int, String?) -> String? = sdk.documents::search`; a bare
+     * `sdk.documents::search` matches both overloads.
+     */
+    suspend fun search(
+        contract: DataContractRef,
+        documentType: String,
+        whereJson: String? = null,
+        orderByJson: String? = null,
+        limit: Int = 0,
+        startAt: Int = 0,
+        startAfter: String?,
     ): String? = sdk.queryGate.op {
         mapNativeErrors {
             QueriesNative.documentSearch(
                 sdk.handle, contract.value, documentType, whereJson, orderByJson, limit, startAt,
+                startAfter,
             )
         }
     }

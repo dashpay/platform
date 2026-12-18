@@ -410,6 +410,7 @@ COPY --parents \
     packages/moderation-charters-contract \
     packages/decision-proposals-contract \
     packages/token-market-contract \
+    packages/key-exchange-contract \
     packages/data-contracts \
     packages/strategy-tests \
     packages/simple-signer \
@@ -432,6 +433,8 @@ COPY --parents \
     packages/rs-unified-sdk-ffi \
     packages/rs-unified-sdk-jni \
     packages/check-features \
+    packages/rs-dpp-default-features-tests \
+    packages/rs-sdk-address-scan-tests \
     packages/dash-platform-balance-checker \
     packages/wasm-sdk \
     packages/rs-scripts \
@@ -538,6 +541,7 @@ COPY --parents \
     packages/moderation-charters-contract \
     packages/decision-proposals-contract \
     packages/token-market-contract \
+    packages/key-exchange-contract \
     packages/withdrawals-contract \
     packages/masternode-reward-shares-contract \
     packages/dpns-contract \
@@ -565,6 +569,8 @@ COPY --parents \
     packages/rs-unified-sdk-ffi \
     packages/rs-unified-sdk-jni \
     packages/check-features \
+    packages/rs-dpp-default-features-tests \
+    packages/rs-sdk-address-scan-tests \
     packages/dash-platform-balance-checker \
     packages/wasm-sdk \
     packages/rs-scripts \
@@ -714,6 +720,7 @@ COPY --parents \
     packages/rs-sdk \
     packages/rs-sdk-trusted-context-provider \
     # Common
+    packages/simple-signer \
     packages/wasm-dpp \
     packages/wasm-dpp2 \
     packages/wasm-sdk \
@@ -727,6 +734,7 @@ COPY --parents \
     packages/moderation-charters-contract \
     packages/decision-proposals-contract \
     packages/token-market-contract \
+    packages/key-exchange-contract \
     packages/masternode-reward-shares-contract \
     packages/dpns-contract \
     packages/data-contracts \
@@ -876,6 +884,7 @@ COPY --from=build-dashmate-helper /platform/packages/app-connect-contract packag
 COPY --from=build-dashmate-helper /platform/packages/moderation-charters-contract packages/moderation-charters-contract
 COPY --from=build-dashmate-helper /platform/packages/decision-proposals-contract packages/decision-proposals-contract
 COPY --from=build-dashmate-helper /platform/packages/token-market-contract packages/token-market-contract
+COPY --from=build-dashmate-helper /platform/packages/key-exchange-contract packages/key-exchange-contract
 COPY --from=build-dashmate-helper /platform/packages/withdrawals-contract packages/withdrawals-contract
 COPY --from=build-dashmate-helper /platform/packages/masternode-reward-shares-contract packages/masternode-reward-shares-contract
 COPY --from=build-dashmate-helper /platform/packages/dpns-contract packages/dpns-contract
@@ -983,6 +992,7 @@ COPY --parents \
     packages/moderation-charters-contract \
     packages/decision-proposals-contract \
     packages/token-market-contract \
+    packages/key-exchange-contract \
     packages/withdrawals-contract \
     packages/masternode-reward-shares-contract \
     packages/dpns-contract \
@@ -1008,6 +1018,8 @@ COPY --parents \
     packages/rs-platform-wallet \
     packages/rs-platform-wallet-storage \
     packages/check-features \
+    packages/rs-dpp-default-features-tests \
+    packages/rs-sdk-address-scan-tests \
     packages/dash-platform-balance-checker \
     packages/wasm-sdk \
     packages/rs-scripts \

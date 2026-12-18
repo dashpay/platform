@@ -324,6 +324,43 @@ pub fn platform_value_to_object(value: &platform_value::Value) -> WasmDppResult<
         .map_err(|e| WasmDppError::serialization(format!("platform_value_to_object: {}", e)))
 }
 
+/// [`platform_value_to_object`], every map an object holding its entries as own properties
+/// ([`define_own_property`]), so a key named like an inherited accessor (`__proto__`), which a
+/// contract's declarations may hold as a property name, is a key of the object rather than a
+/// call to the accessor. Every other value is converted as [`platform_value_to_object`]
+/// converts it.
+pub fn platform_value_to_object_with_own_keys(
+    value: &platform_value::Value,
+) -> WasmDppResult<JsValue> {
+    use dpp::platform_value::Value;
+    match value {
+        Value::Map(entries) => {
+            let object = Object::new();
+            for (key, entry) in entries {
+                let Value::Text(key) = stringify_key(key) else {
+                    return Err(WasmDppError::serialization(format!(
+                        "platform_value_to_object_with_own_keys: a map key {key} is not text"
+                    )));
+                };
+                define_own_property(
+                    &object,
+                    &key,
+                    platform_value_to_object_with_own_keys(entry)?,
+                )?;
+            }
+            Ok(object.into())
+        }
+        Value::Array(items) => {
+            let array = js_sys::Array::new();
+            for item in items {
+                array.push(&platform_value_to_object_with_own_keys(item)?);
+            }
+            Ok(array.into())
+        }
+        other => platform_value_to_object(other),
+    }
+}
+
 /// Recursively normalize a `Value` tree so that all `Map` keys are `Value::Text`.
 /// Identifiers become base58 strings (matches the `Identifier` JSON convention),
 /// bytes become base64, integers and bools use their `Display` form. Other
@@ -720,8 +757,17 @@ macro_rules! impl_wasm_conversions_inner {
         }
     };
 
-    // Five-argument form: with typed Object and JSON return types
-    ($wasm_ty:ty, $inner_ty:ty, $js_class:ident, $object_type:ty, $json_type:ty) => {
+    // Six-argument form: the five-argument form, with `fromObject` reading its own input type,
+    // for a type whose reader takes less than `toObject` writes (fields it defaults or takes as
+    // absent)
+    (
+        $wasm_ty:ty,
+        $inner_ty:ty,
+        $js_class:ident,
+        $object_type:ty,
+        $json_type:ty,
+        $object_input_type:ty
+    ) => {
         #[wasm_bindgen::prelude::wasm_bindgen(js_class = $js_class)]
         impl $wasm_ty {
             #[wasm_bindgen::prelude::wasm_bindgen(js_name = "toObject")]
@@ -735,7 +781,9 @@ macro_rules! impl_wasm_conversions_inner {
             }
 
             #[wasm_bindgen::prelude::wasm_bindgen(js_name = "fromObject")]
-            pub fn from_object(obj: $object_type) -> Result<$wasm_ty, $crate::error::WasmDppError> {
+            pub fn from_object(
+                obj: $object_input_type,
+            ) -> Result<$wasm_ty, $crate::error::WasmDppError> {
                 use dpp::serialization::ValueConvertible;
                 let pv =
                     $crate::serialization::conversions::platform_value_from_object(&obj.into())?;
@@ -764,6 +812,19 @@ macro_rules! impl_wasm_conversions_inner {
                 Ok(Self(inner))
             }
         }
+    };
+
+    // Five-argument form: with typed Object and JSON return types, `fromObject` reading what
+    // `toObject` writes
+    ($wasm_ty:ty, $inner_ty:ty, $js_class:ident, $object_type:ty, $json_type:ty) => {
+        $crate::impl_wasm_conversions_inner!(
+            $wasm_ty,
+            $inner_ty,
+            $js_class,
+            $object_type,
+            $json_type,
+            $object_type
+        );
     };
 }
 

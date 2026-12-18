@@ -1,13 +1,24 @@
 #[cfg(feature = "shielded-client")]
 pub mod builder;
 
+#[cfg(feature = "state-transitions")]
+pub mod archive_fee;
+#[cfg(feature = "state-transitions")]
+mod bundle_commitment;
+#[cfg(feature = "state-transitions")]
+pub use archive_fee::shielded_transition_archive_fee;
 mod compute_minimum_shielded_fee;
+#[cfg(feature = "state-transitions")]
+mod group_bundle_digests;
 mod identity_create_denomination;
 mod max_actions_per_transition;
 pub mod memo;
 #[cfg(feature = "state-transitions")]
 mod sighash;
+#[cfg(feature = "state-transitions")]
+mod split_sighash;
 
+use crate::balances::credits::TokenAmount;
 use crate::util::hash::hash_single;
 pub use identity_create_denomination::is_allowed_identity_create_denomination;
 pub use max_actions_per_transition::{
@@ -16,6 +27,8 @@ pub use max_actions_per_transition::{
 pub use memo::{ShieldedMemo, MEMO_PAYLOAD_SIZE, MEMO_SIZE};
 
 use bincode::{Decode, DecodeUntrusted, Encode};
+#[cfg(feature = "state-transitions")]
+use platform_serialization_derive::PlatformSplitContent;
 #[cfg(feature = "serde-conversion")]
 use serde::{Deserialize, Serialize};
 
@@ -68,6 +81,14 @@ pub fn serialized_actions_digest(actions: &[SerializedAction]) -> [u8; 32] {
 }
 
 #[cfg(feature = "state-transitions")]
+pub use bundle_commitment::{
+    orchard_bundle_commitment, ORCHARD_FLAGS_OUTPUTS_ONLY, ORCHARD_FLAGS_SPENDS_AND_OUTPUTS,
+};
+#[cfg(feature = "state-transitions")]
+pub use group_bundle_digests::GroupBundleDigests;
+#[cfg(feature = "state-transitions")]
+pub(crate) use group_bundle_digests::{burn_from_pool_bundle_shape, mint_to_pool_bundle_shape};
+#[cfg(feature = "state-transitions")]
 pub use sighash::{
     compute_platform_sighash, credit_pool_output_only_extra_sighash_data_v0,
     document_token_payment_extra_sighash_data, document_token_payment_extra_sighash_data_v0,
@@ -76,7 +97,9 @@ pub use sighash::{
     identity_top_up_from_shielded_extra_sighash_data,
     identity_top_up_from_shielded_extra_sighash_data_v0,
     private_document_create_from_shielded_pool_extra_sighash_data,
-    private_document_create_from_shielded_pool_extra_sighash_data_v0, shield_extra_sighash_data,
+    private_document_create_from_shielded_pool_extra_sighash_data_v0,
+    private_document_create_in_bucket_extra_sighash_data,
+    private_document_create_in_bucket_extra_sighash_data_v0, shield_extra_sighash_data,
     shield_from_asset_lock_extra_sighash_data, shield_from_identity_extra_sighash_data,
     shielded_withdrawal_extra_sighash_data, shielded_withdrawal_extra_sighash_data_v0,
     token_burn_from_pool_extra_sighash_data, token_burn_from_pool_extra_sighash_data_v0,
@@ -99,6 +122,8 @@ pub use sighash::{
     TOKEN_SHIELDED_TRANSFER_WITH_SHIELDED_FEE_TYPE, TOKEN_SHIELD_BUNDLE_TAG,
     TOKEN_UNSHIELD_WITH_SHIELDED_FEE_TYPE,
 };
+#[cfg(feature = "state-transitions")]
+pub use split_sighash::{split_bundle_sighash, split_group_bundle_sighash};
 
 /// Calibrated effective storage-byte cost of the Core withdrawal document a
 /// `ShieldedWithdrawal` creates.
@@ -121,36 +146,10 @@ pub use sighash::{
 /// [`compute_minimum_shielded_fee::compute_shielded_withdrawal_fee`].
 pub const SHIELDED_WITHDRAWAL_DOCUMENT_STORAGE_BYTES: u64 = 4100;
 
-/// Calibrated effective storage-byte cost of the single `AddBalanceToAddress` write an `Unshield`
-/// performs, crediting the net (`unshielding_amount − fee`) to the output platform address.
-///
-/// Like the other pool-paid transitions, an `Unshield` writes its change notes and nullifiers — but
-/// it ALSO credits a transparent platform address with `AddBalanceToAddress`. In the new-address
-/// worst case that write touches the address subtree (the address path plus its balance/nonce
-/// entries), a real, GroveDB-metered cost of ≈6,239,100 credits (≈222 of those bytes are storage)
-/// that is FLAT regardless of the bundle's action count (the address write is the same size whether
-/// the unshield spends one note or sixteen).
-///
-/// `compute_minimum_shielded_fee` prices only the per-action note/nullifier storage and the
-/// per-bundle ZK compute, so it does NOT cover this address write. We therefore add the address
-/// cost to the Unshield fee as a flat BYTE-BASED component, sized at
-/// `SHIELDED_UNSHIELD_ADDRESS_STORAGE_BYTES` effective bytes priced at the SAME per-byte storage
-/// rate the per-action note storage uses (`disk + processing` credits/byte).
-///
-/// The constant is the **storage** portion of the address write: the metered `AddBalanceToAddress`
-/// op costs ≈6,239,100 credits total, of which the *storage* part is ≈6,075,000 ≈ **222 effective
-/// bytes** at the storage rate. We size the component to that storage figure — because it is a
-/// `bytes × per_byte_rate` term it is booked as storage, so it should match the address write's
-/// storage cost, not its total. The small remaining op-processing (~164K) is already covered by the
-/// per-action processing fee. Pricing it off the same rate means it tracks the storage rate as it
-/// evolves, exactly like the per-action note storage does. See
-/// [`compute_minimum_shielded_fee::compute_shielded_unshield_fee`].
-pub const SHIELDED_UNSHIELD_ADDRESS_STORAGE_BYTES: u64 = 222;
-
 /// Flat component (in effective bytes at the per-byte storage rate) for the identity-side write an
 /// `IdentityTopUpFromShieldedPool` performs on top of its per-action nullifier and note writes:
 /// the single `AddToIdentityBalance` operation, charged as part of the pool-paid flat fee (built
-/// like `SHIELDED_UNSHIELD_ADDRESS_STORAGE_BYTES`).
+/// like the `shielded_unshield_address_storage_bytes` allowance of an `Unshield`).
 ///
 /// What the write does: the identity must already exist, so it adds no storage. It rewrites the
 /// balance element and every Merk node on the path to the root (replaced bytes, charged at the
@@ -199,7 +198,7 @@ pub const SHIELDED_TOKEN_PURCHASE_OWNER_BALANCE_STORAGE_BYTES: u64 = 20;
 /// shielded design exists to deny.
 ///
 /// Pricing the worst case is the standing choice here, not an exception:
-/// `SHIELDED_UNSHIELD_ADDRESS_STORAGE_BYTES` sizes an `AddBalanceToAddress` to its new-address
+/// `shielded_unshield_address_storage_bytes` sizes an `AddBalanceToAddress` to its new-address
 /// worst case, and the estimation branch of `add_to_identity_token_balance_operations` assumes
 /// the insert for the same reason. See
 /// [`compute_minimum_shielded_fee::compute_token_unshield_with_shielded_fee_fee`].
@@ -234,6 +233,24 @@ pub struct OrchardBundleParams {
     pub binding_signature: [u8; 64],
 }
 
+/// A claim bundle and, for version 1, the amount its outputs prove.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TokenClaimToPoolBundle {
+    /// The Orchard bundle creating the claimant's notes in the token pool.
+    pub bundle: OrchardBundleParams,
+    /// The amount signed by a version 1 claim, or `None` for version 0.
+    pub amount: Option<TokenAmount>,
+}
+
+impl From<OrchardBundleParams> for TokenClaimToPoolBundle {
+    fn from(bundle: OrchardBundleParams) -> Self {
+        Self {
+            bundle,
+            amount: None,
+        }
+    }
+}
+
 /// A serialized Orchard action extracted from a bundle.
 ///
 /// Each Orchard action structurally contains one spend and one output. The spend
@@ -260,6 +277,7 @@ pub struct OrchardBundleParams {
     derive(Serialize, Deserialize),
     serde(rename_all = "camelCase")
 )]
+#[cfg_attr(feature = "state-transitions", derive(PlatformSplitContent))]
 pub struct SerializedAction {
     /// Unique tag derived from the spent note's position and spending key.
     /// Published on-chain to prevent double-spends: if this nullifier already
@@ -309,6 +327,7 @@ pub struct SerializedAction {
         all(feature = "serde-conversion", not(feature = "json-conversion")),
         serde(with = "crate::serialization::serde_bytes")
     )]
+    #[cfg_attr(feature = "state-transitions", platform_split(witness))]
     pub spend_auth_sig: [u8; 64],
 }
 

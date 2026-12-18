@@ -32,6 +32,10 @@ pub(crate) const MIN_RATE_LIMIT_BAN_SECS: u64 = 1;
 /// an unreasonably long time.
 pub(crate) const MAX_RATE_LIMIT_BAN_SECS: u64 = 600;
 
+/// The INVALID_ARGUMENT message a request that lacks its version is refused with, without a
+/// node; rs-dapi refuses the requests it serves itself with the same words.
+const MISSING_REQUEST_VERSION: &str = "missing request version";
+
 /// General DAPI request error type.
 #[derive(Debug, thiserror::Error, Clone)]
 #[cfg_attr(feature = "mocks", derive(serde::Serialize, serde::Deserialize))]
@@ -186,6 +190,16 @@ impl DapiClient {
         &self.address_list
     }
 
+    /// A copy of this client that selects its addresses from `address_list`
+    /// instead, with the same settings, certificate and proxy. The original
+    /// client and its address list are not changed.
+    pub fn with_address_list(&self, address_list: AddressList) -> Self {
+        Self {
+            address_list,
+            ..self.clone()
+        }
+    }
+
     /// Get all non-banned addresses from the address list.
     ///
     /// Returns a vector of addresses that are not currently banned or whose ban period has expired.
@@ -327,7 +341,11 @@ mod tests {
         let client = DapiClient::new(AddressList::new(), RequestSettings::default());
         assert!(client.address_list().is_empty());
 
-        let request = dapi_grpc::platform::v0::GetIdentityRequest::default();
+        let request = dapi_grpc::platform::v0::GetIdentityRequest {
+            version: Some(dapi_grpc::platform::v0::get_identity_request::Version::V0(
+                Default::default(),
+            )),
+        };
         let err = client
             .execute(request, RequestSettings::default())
             .await
@@ -487,6 +505,107 @@ mod tests {
         assert!(
             lo >= 44.9 && hi <= 45.1,
             "ban window must be ~45 s, got lo={lo} hi={hi}"
+        );
+    }
+
+    #[test]
+    fn should_not_ban_on_failed_precondition_and_should_respect_ratelimit_reset_bounds() {
+        use dapi_grpc::tonic::metadata::MetadataValue;
+
+        let default_settings = RequestSettings::default().finalize();
+
+        // FailedPrecondition (duplicate sender and cooldown) neither bans nor evicts.
+        for message in [
+            "not accepted: another state transition with the same unique identifier, such as the same identity nonce, is already pending on this node; check the result of the earlier submission before retrying",
+            "not accepted: verification for this identity nonce started on this node recently; check the result of the earlier submission and retry after 42 seconds if it did not succeed",
+        ] {
+            let mut address_list = AddressList::new();
+            let addr = mock_address();
+            address_list.add(addr.clone());
+
+            let result: ExecutionResult<i32, DapiClientError> = Err(ExecutionError {
+                possibly_accepted: false,
+                inner: DapiClientError::Transport(TransportError::Grpc(
+                    dapi_grpc::tonic::Status::failed_precondition(message),
+                )),
+                retries: 0,
+                address: Some(addr.clone()),
+            });
+            update_address_ban_status(&address_list, &result, &default_settings);
+
+            assert!(!address_list.is_banned(&addr));
+            assert_eq!(address_list.get_live_addresses(), vec![addr.clone()]);
+            let info = address_list.ban_info();
+            let entry = info.iter().find(|i| i.uri == addr.to_string()).unwrap();
+            assert!(!entry.banned);
+            assert_eq!(entry.ban_count, 0);
+        }
+
+        // ResourceExhausted + ratelimit-reset: 1 on a clean address bans for ~1 s with ban_count == 1.
+        let mut address_list = AddressList::new();
+        let addr = mock_address();
+        address_list.add(addr.clone());
+
+        let mut busy = dapi_grpc::tonic::Status::resource_exhausted(
+            "state transition verification capacity is temporarily unavailable; retry",
+        );
+        busy.metadata_mut()
+            .insert("ratelimit-reset", MetadataValue::try_from("1").unwrap());
+        let busy_result: ExecutionResult<i32, DapiClientError> = Err(ExecutionError {
+            possibly_accepted: false,
+            inner: DapiClientError::Transport(TransportError::Grpc(busy)),
+            retries: 0,
+            address: Some(addr.clone()),
+        });
+
+        let before = chrono::Utc::now();
+        update_address_ban_status(&address_list, &busy_result, &default_settings);
+        let after = chrono::Utc::now();
+
+        let info = address_list.ban_info();
+        let entry = info.iter().find(|i| i.uri == addr.to_string()).unwrap();
+        assert!(entry.banned);
+        assert_eq!(entry.ban_count, 1);
+        let until = entry.banned_until.expect("banned_until set");
+        let tolerance = chrono::Duration::milliseconds(250);
+        assert!(
+            until >= before + chrono::Duration::seconds(1)
+                && until <= after + chrono::Duration::seconds(1) + tolerance,
+            "expected ban until ~now + 1 s, got {:?}",
+            until - before
+        );
+
+        // On an address already banned for longer, a 1 s reset keeps the longer ban.
+        let mut longer = dapi_grpc::tonic::Status::resource_exhausted("rate limited");
+        longer
+            .metadata_mut()
+            .insert("ratelimit-reset", MetadataValue::try_from("30").unwrap());
+        let longer_result: ExecutionResult<i32, DapiClientError> = Err(ExecutionError {
+            possibly_accepted: false,
+            inner: DapiClientError::Transport(TransportError::Grpc(longer)),
+            retries: 0,
+            address: Some(addr.clone()),
+        });
+        update_address_ban_status(&address_list, &longer_result, &default_settings);
+        let long_until = address_list
+            .ban_info()
+            .into_iter()
+            .find(|i| i.uri == addr.to_string())
+            .unwrap()
+            .banned_until
+            .expect("long ban set");
+
+        update_address_ban_status(&address_list, &busy_result, &default_settings);
+        let after_short_until = address_list
+            .ban_info()
+            .into_iter()
+            .find(|i| i.uri == addr.to_string())
+            .unwrap()
+            .banned_until
+            .expect("ban preserved");
+        assert!(
+            after_short_until >= long_until,
+            "a shorter ratelimit-reset must never shorten an existing longer ban"
         );
     }
 
@@ -1125,9 +1244,15 @@ impl DapiRequestExecutor for DapiClient {
         R::Response: Mockable,
         TransportError: Mockable,
     {
-        // Every node refuses a proof of nothing, so it is refused here, without a node, the
-        // same way; see `TransportRequest::names_nothing`.
-        if let Some(refusal) = request.names_nothing() {
+        // Every node refuses a request that lacks its version, or asks a proof of nothing, so
+        // it is refused here, without a node; see `TransportRequest::lacks_version` and
+        // `TransportRequest::names_nothing`.
+        let refusal = if request.lacks_version() {
+            Some(MISSING_REQUEST_VERSION)
+        } else {
+            request.names_nothing()
+        };
+        if let Some(refusal) = refusal {
             return Err(ExecutionError {
                 possibly_accepted: false,
                 inner: DapiClientError::Transport(TransportError::Grpc(Status::invalid_argument(

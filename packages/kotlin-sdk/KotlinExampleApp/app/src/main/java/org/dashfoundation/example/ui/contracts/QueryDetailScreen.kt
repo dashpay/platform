@@ -40,6 +40,7 @@ import org.dashfoundation.example.navigation.AddressQueries
 import org.dashfoundation.example.navigation.BlockExplorer
 import org.dashfoundation.example.navigation.DecisionProposalsList
 import org.dashfoundation.example.navigation.Diagnostics
+import org.dashfoundation.example.navigation.EmergencySwitchesList
 import org.dashfoundation.example.navigation.GroveDbPathElements
 import org.dashfoundation.example.navigation.MultipleChoiceProposalsList
 import org.dashfoundation.example.navigation.QueryDetail
@@ -138,6 +139,19 @@ fun QueriesListScreen(navController: NavHostController) {
                 modifier = Modifier
                     .clickable { navController.navigate(DecisionProposalsList) }
                     .testTag("votingQueries.decisionProposalsLink"),
+            )
+            ListItem(
+                headlineContent = { Text("Emergency Switches") },
+                supportingContent = {
+                    Text(
+                        "Where each evonode-voted switch that pauses or turns off a Platform " +
+                            "feature stands (protocol version 16)",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                },
+                modifier = Modifier
+                    .clickable { navController.navigate(EmergencySwitchesList) }
+                    .testTag("votingQueries.emergencySwitchesLink"),
             )
             ListItem(
                 headlineContent = { Text("Multiple Choice Proposals") },

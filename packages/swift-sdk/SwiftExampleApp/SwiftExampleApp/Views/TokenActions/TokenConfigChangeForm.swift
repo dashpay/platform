@@ -161,7 +161,7 @@ struct TokenConfigChangeForm<NewValue: View>: View {
         isSubmitting = true
         submitGeneration &+= 1
         let gen = submitGeneration
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
         let identityId = identity.identityId
         let contractId = token.contractId
         let itemName = itemName
@@ -196,12 +196,13 @@ struct TokenConfigChangeForm<NewValue: View>: View {
                         self.dismiss()
                     }
                 }
-            } catch PlatformWalletError.transactionBroadcastUnconfirmed(let detail) {
+            } catch let error where PaymentFailure.holdsSubmission(after: error) {
+                let detail = error.localizedDescription
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
                     self.isSubmitting = false
-                    // The update was broadcast and may have taken effect, so
-                    // sending another one could pay for it twice.
+                    // The update may have been broadcast and taken effect,
+                    // so sending another one could pay for it twice.
                     self.submissionMayHaveLanded = true
                     self.outcomeAlert = .init(
                         kind: .notConfirmed,

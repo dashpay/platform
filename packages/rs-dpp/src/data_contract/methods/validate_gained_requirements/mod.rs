@@ -1,4 +1,5 @@
 mod v0;
+mod v1;
 
 use crate::prelude::DataContract;
 use crate::validation::SimpleConsensusValidationResult;
@@ -29,8 +30,9 @@ impl DataContract {
     ///
     /// # Returns
     ///
-    /// The first refusal, on the document type it is found in, or a valid result; an error only
-    /// for a generation this build does not know.
+    /// The first refusal, on the document type it is found in, or a valid result; an error for
+    /// a generation this build does not know, and for a contract held as definitions whose
+    /// document type holds none.
     pub fn validate_gained_requirements(
         &self,
         stored: Option<&DataContract>,
@@ -44,9 +46,10 @@ impl DataContract {
         {
             None => Ok(SimpleConsensusValidationResult::new()),
             Some(0) => Ok(self.validate_gained_requirements_v0(stored, platform_version)),
+            Some(1) => self.validate_gained_requirements_v1(stored, platform_version),
             Some(version) => Err(ProtocolError::UnknownVersionMismatch {
                 method: "DataContract::validate_gained_requirements".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             }),
         }

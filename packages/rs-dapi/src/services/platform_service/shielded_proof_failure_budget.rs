@@ -179,6 +179,9 @@ pub(super) fn orchard_action_count(
         StateTransition::PrivateDocumentCreateFromShieldedPool(
             PrivateDocumentCreateFromShieldedPoolTransition::V0(v0),
         ) => bundle(v0.actions.len()),
+        StateTransition::PrivateDocumentCreateFromShieldedPool(
+            PrivateDocumentCreateFromShieldedPoolTransition::V1(v1),
+        ) => bundle(v1.actions.len()),
         // A token pool transition carries two bundles, one against the token's
         // pool and one paying the fee from the credit shielded pool; Drive
         // verifies both.
@@ -376,6 +379,17 @@ impl ShieldedProofFailureBudget {
         if proof_failed {
             entry.debt_until = entry.debt_until.max(now) + self.drain_interval * actions;
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn source_debt(&self, source: SourceKey) -> Duration {
+        let sources = self
+            .sources
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        sources
+            .get(&source)
+            .map_or(Duration::ZERO, |entry| entry.debt(Instant::now()))
     }
 }
 

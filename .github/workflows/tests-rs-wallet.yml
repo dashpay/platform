@@ -144,6 +144,11 @@ jobs:
       - name: Verify wallet reverse-dependency closure
         run: python3 .github/scripts/check-wallet-closure.py
 
+      # A wallet-only PR takes this path alone, so the dependency rule of the
+      # full workspace path runs here too.
+      - name: Verify post-quantum primitives come from dashcore-crypto
+        run: python3 .github/scripts/check-crypto-wrappers.py
+
       - name: Check formatting
         run: cargo fmt --check --all
 
