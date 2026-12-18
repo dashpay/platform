@@ -104,6 +104,10 @@ final class PlatformRecipientAddressTests: XCTestCase {
             PlatformRecipientInput.storageBytes(from: hex, network: .testnet),
             Data([0]) + Data(repeating: 0xab, count: 20))
         XCTAssertNil(PlatformRecipientInput.storageBytes(from: hex + "ab", network: .testnet))
+        for signedByte in ["+1", "-0"] {
+            let signedHash = signedByte + String(repeating: "0", count: 38)
+            XCTAssertNil(PlatformRecipientInput.storageBytes(from: signedHash, network: .testnet))
+        }
         XCTAssertNil(
             PlatformRecipientInput.storageBytes(
                 from: String(repeating: "zz", count: 20), network: .testnet))

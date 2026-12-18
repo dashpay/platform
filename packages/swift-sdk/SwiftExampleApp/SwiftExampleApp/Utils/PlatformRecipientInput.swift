@@ -46,7 +46,8 @@ enum PlatformRecipientInput {
     }
 
     private static func hash20(fromHex raw: String) -> Data? {
-        guard raw.count == 40 else { return nil }
+        // UInt8(_:radix:) accepts signs, including "+1" and "-0".
+        guard raw.utf8.count == 40, raw.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
         var bytes = [UInt8]()
         bytes.reserveCapacity(20)
         var idx = raw.startIndex
