@@ -1,6 +1,7 @@
 import type {
   NativeContactLists,
   NativeDashPayProfile,
+  NativeDashPaySyncSummary,
   NativeDpnsSearchResult,
   NativeEvent,
   NativeOpenManagerOptions,
@@ -15,6 +16,7 @@ import type {
 import type {
   ContactLists,
   DashPayProfile,
+  DashPaySyncSummary,
   DashSdkEvent,
   DpnsSearchResult,
   OpenManagerOptions,
@@ -36,6 +38,19 @@ import type {
  */
 type Fits<P, N> = [P] extends [N] ? true : never;
 
+/** Every key of every variant of `T`. `keyof` alone gives a union only its common keys. */
+type KeysOfEveryVariant<T> = T extends unknown ? keyof T : never;
+
+/**
+ * `true` when the public type `P` and the plain native shape `N` name the same
+ * fields. `Fits` alone lets a field stay in `P` after it left `N`, since an
+ * extra property is still assignable; this fails type-checking for a field
+ * either side has and the other lacks.
+ */
+type SameKeys<P, N> = [KeysOfEveryVariant<P>] extends [keyof N]
+  ? ([keyof N] extends [KeysOfEveryVariant<P>] ? true : never)
+  : never;
+
 describe('native shapes', () => {
   it('should keep every public result and event type within its plain native shape', () => {
     const checks: [
@@ -49,7 +64,28 @@ describe('native shapes', () => {
       Fits<PrivateContactInfo, NativePrivateContactInfo>,
       Fits<PrivateContactSyncReport, NativePrivateContactSyncReport>,
       Fits<ShieldedActivityEntry, NativeShieldedActivityEntry>,
-    ] = [true, true, true, true, true, true, true, true, true, true];
+      Fits<DashPaySyncSummary, NativeDashPaySyncSummary>,
+    ] = [true, true, true, true, true, true, true, true, true, true, true];
+
+    expect(checks.every(Boolean)).toBe(true);
+  });
+
+  it('should name the same fields in every public type and its plain native shape', () => {
+    const checks: [
+      SameKeys<DashSdkEvent, NativeEvent>,
+      SameKeys<ShieldedBalanceUpdate, NativeShieldedBalanceUpdate>,
+      SameKeys<ShieldedIdentityBalance, NativeShieldedIdentityBalance>,
+      SameKeys<ShieldedTipReview, NativeShieldedTipReview>,
+      SameKeys<DashPayProfile, NativeDashPayProfile>,
+      SameKeys<DpnsSearchResult, NativeDpnsSearchResult>,
+      SameKeys<ContactLists, NativeContactLists>,
+      SameKeys<PrivateContactInfo, NativePrivateContactInfo>,
+      SameKeys<PrivateContactSyncReport, NativePrivateContactSyncReport>,
+      SameKeys<ShieldedActivityEntry, NativeShieldedActivityEntry>,
+      SameKeys<DashPaySyncSummary, NativeDashPaySyncSummary>,
+      SameKeys<OpenManagerOptions, NativeOpenManagerOptions>,
+      SameKeys<SendShieldedTipArgs, NativeSendShieldedTipArgs>,
+    ] = [true, true, true, true, true, true, true, true, true, true, true, true, true];
 
     expect(checks.every(Boolean)).toBe(true);
   });

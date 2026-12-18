@@ -1,4 +1,5 @@
 import type {
+  ConsensusErrorKind,
   DashSdkErrorDomain,
   DashSdkErrorInfo,
   PaymentDelivery,
@@ -30,6 +31,10 @@ export class DashSdkError extends Error implements DashSdkErrorInfo {
 
   readonly code: number | null;
 
+  readonly consensusCode: number | null;
+
+  readonly consensusKind: ConsensusErrorKind | null;
+
   readonly delivery: PaymentDelivery | null;
 
   readonly retryable: boolean;
@@ -42,6 +47,8 @@ export class DashSdkError extends Error implements DashSdkErrorInfo {
     this.name = 'DashSdkError';
     this.domain = info.domain;
     this.code = info.code;
+    this.consensusCode = info.consensusCode;
+    this.consensusKind = info.consensusKind;
     this.delivery = info.delivery;
     this.retryable = info.retryable;
     this.cause = cause;
@@ -66,6 +73,8 @@ export class DashSdkError extends Error implements DashSdkErrorInfo {
       {
         domain: info.domain,
         code: info.code,
+        consensusCode: info.consensusCode,
+        consensusKind: info.consensusKind,
         delivery: info.delivery,
         retryable: info.retryable,
         message: info.message,
