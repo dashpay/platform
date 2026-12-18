@@ -3940,7 +3940,7 @@ pub(crate) fn resolve_shielded_coordinator(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dpp::version::mocks::v9_test::TEST_PLATFORM_V9;
+    use dpp::version::PlatformVersion;
     use platform_wallet::wallet::shielded::ShieldedNote;
     use std::ptr::{null, null_mut};
 
@@ -4800,9 +4800,9 @@ mod tests {
             (14, 114_140_000),
             (15, 114_140_000),
             (
-                TEST_PLATFORM_V9.protocol_version,
+                PlatformVersion::latest().protocol_version,
                 ShieldedFeeKind::Base
-                    .estimate(2, &TEST_PLATFORM_V9)
+                    .estimate(2, PlatformVersion::latest())
                     .unwrap(),
             ),
         ] {
@@ -4907,13 +4907,14 @@ mod tests {
         assert!(estimate(3, pv).is_ok());
         let error = estimate(4, pv).unwrap_err();
         assert_eq!(map_spend_result(Err(error), "estimate").code as i32, 78);
-        assert!(estimate(4, &TEST_PLATFORM_V9).is_ok());
+        assert!(estimate(4, PlatformVersion::latest()).is_ok());
     }
 
     #[test]
     fn should_report_a_note_limit_before_dispatch_for_estimates_and_spends() {
         for kind in 0..=5 {
-            let error = shielded_fee_formula(kind).unwrap()(17, &TEST_PLATFORM_V9).unwrap_err();
+            let error =
+                shielded_fee_formula(kind).unwrap()(17, PlatformVersion::latest()).unwrap_err();
             let result = map_spend_result(Err(error), "estimate");
             assert_eq!(
                 result.code,
@@ -6735,6 +6736,7 @@ mod tests {
                         operation_id: None,
                         shielded_recipient: None,
                         identity_recipient: None,
+                        minimum_recipient_credits: None,
                         out_point: tracked,
                         transaction: dashcore::Transaction {
                             version: 3,

@@ -24,15 +24,18 @@ use dpp::{
     platform_value::Identifier,
     serialization::PlatformSerializable,
     shielded::{
+        archive_fee::private_document_create_fee,
+        builder::pricing::PoolSpend,
         builder::{
             build_private_document_create_from_shielded_pool_transition,
             build_token_purchase_from_shielded_pool_transition, ShieldedFeePayer, SpendableNote,
         },
-        compute_private_document_create_from_shielded_pool_fee, SerializedAction,
+        SerializedAction,
     },
     state_transition::{
         shield_from_identity_transition::v0::ShieldFromIdentityTransitionV0,
         shielded_transfer_transition::v0::ShieldedTransferTransitionV0,
+        split_form::StateTransitionForm,
         token_purchase_from_shielded_pool_transition::accessors::TokenPurchaseFromShieldedPoolTransitionAccessorsV0,
         StateTransition,
     },
@@ -769,7 +772,22 @@ async fn should_confirm_a_built_token_purchase_from_its_fee_bundle_change() {
     let own = OrchardAddress::from_raw_bytes(&keys.default_address.to_raw_address_bytes()).unwrap();
     let platform_version = PlatformVersion::latest();
     let price = 1_000_000;
-    let fee = compute_token_purchase_from_pool_fee(2, platform_version).unwrap();
+    let flat = compute_token_purchase_from_pool_fee(2, platform_version).unwrap();
+    let fee = PoolSpend::Purchase {
+        actions: 2,
+        position: 0,
+        count: 10,
+        price,
+    }
+    .quote(
+        2,
+        flat,
+        price.into(),
+        StateTransitionForm::Legacy,
+        platform_version,
+    )
+    .unwrap()
+    .fee;
 
     let mut rng = OsRng;
     let (rho, rseed) = loop {
@@ -929,13 +947,8 @@ async fn should_record_a_private_document_create_under_its_own_kind_with_its_fee
     let own = OrchardAddress::from_raw_bytes(&keys.default_address.to_raw_address_bytes()).unwrap();
     let platform_version = PlatformVersion::latest();
     let entry = BinaryData::new(vec![1; 589]);
-    let fee = compute_private_document_create_from_shielded_pool_fee(
-        2,
-        1,
-        entry.len() as u32,
-        platform_version,
-    )
-    .unwrap();
+    let fee =
+        private_document_create_fee(2, "note", 1, entry.len() as u32, platform_version).unwrap();
     let change = 5_000;
 
     let mut rng = OsRng;

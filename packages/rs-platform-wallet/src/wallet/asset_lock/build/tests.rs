@@ -667,6 +667,7 @@ impl PlatformWalletPersistence for CapturingPersistence {
                                 proof: entry.proof.clone(),
                                 shielded_recipient: entry.shielded_recipient,
                                 identity_recipient: entry.identity_recipient,
+                                minimum_recipient_credits: entry.minimum_recipient_credits,
                             },
                         );
                 }
@@ -738,6 +739,7 @@ async fn should_notify_speculation_before_network_acceptance() {
         let funding = if drain {
             manager.begin_wallet_drain(&operation).await.unwrap();
             AssetLockFunding::DrainWalletBalance {
+                minimum_recipient_credits: None,
                 account_index: 0,
                 minimum_lock_duffs: Some(1),
                 operation: operation.clone(),

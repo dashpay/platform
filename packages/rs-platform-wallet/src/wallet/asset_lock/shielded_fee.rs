@@ -40,6 +40,43 @@ pub(crate) fn ensure_shield_batch_fits(
 }
 
 impl PlatformWallet {
+    // Price the confirmed payout in its own varint class. The largest ChainLock
+    // proof bounds the fee for both a fresh drain and a pending Core relay.
+    pub(crate) fn minimum_drain_lock_duffs(
+        num_actions: usize,
+        minimum: Credits,
+        platform_version: &PlatformVersion,
+    ) -> Result<u64, PlatformWalletError> {
+        let minimum = minimum.max(1);
+        let fee = Self::fallback_lock_fee(num_actions, minimum, None, platform_version)?;
+        minimum
+            .checked_add(fee)
+            .map(|credits| credits.div_ceil(CREDITS_PER_DUFF))
+            .ok_or_else(|| {
+                PlatformWalletError::InvalidParameter(
+                    "confirmed shield amount plus fees overflows credits".into(),
+                )
+            })
+    }
+
+    pub(crate) fn check_drain_minimum(
+        num_actions: usize,
+        available: u64,
+        minimum: Option<Credits>,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), PlatformWalletError> {
+        if let Some(minimum) = minimum {
+            let required = Self::minimum_drain_lock_duffs(num_actions, minimum, platform_version)?;
+            if available < required {
+                return Err(PlatformWalletError::AssetLockInsufficientFunds {
+                    available,
+                    required,
+                });
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn checked_lock_floor_fee(
         num_actions: usize,
         amount: Option<u64>,

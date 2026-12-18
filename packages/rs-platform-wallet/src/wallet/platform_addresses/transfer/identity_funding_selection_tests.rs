@@ -48,7 +48,7 @@ fn should_take_a_p2pkh_input_for_a_post_quantum_one_when_the_registration_would_
         .map(|address| (*address, 1_000_000_000))
         .collect();
     candidates.push((p2pkh(1), 990_000_000));
-    let amount = 7_300_000_000;
+    let amount = 7_250_000_000;
     let limit = latest.system_limits.max_state_transition_size as usize;
 
     let preferred = select_identity_funding_inputs(
@@ -103,7 +103,7 @@ fn should_refuse_before_signing_when_no_selection_fits() {
 
     let error = select_identity_funding_inputs_within_limits(
         candidates,
-        9_300_000_000,
+        9_250_000_000,
         &fee_for_inputs,
         |selected| create_size(selected, &key_types),
         &key_types,

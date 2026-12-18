@@ -37,8 +37,8 @@ use crate::broadcaster::TransactionBroadcaster;
 use crate::error::is_asset_lock_already_consumed;
 use crate::wallet::asset_lock::manager::AssetLockManager;
 use crate::wallet::asset_lock::orchestration::{
-    out_point_from_proof, verified_network_version, AssetLockFunding, FundingResolution,
-    ResolvedFunding,
+    hold_resumable_lock, out_point_from_proof, verified_network_version, AssetLockFunding,
+    FundingResolution, ResolvedFunding,
 };
 use crate::wallet::asset_lock::AssetLockBuiltObserver;
 use crate::wallet::shielded::activity::{
@@ -135,9 +135,13 @@ impl PlatformWallet {
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
         P: OrchardProver + Copy + Send + 'static,
     {
-        let operation = match &funding {
-            AssetLockFunding::DrainWalletBalance { operation, .. } => Some(operation.clone()),
-            _ => None,
+        let (operation, confirmed_recipient_minimum) = match &funding {
+            AssetLockFunding::DrainWalletBalance {
+                operation,
+                minimum_recipient_credits,
+                ..
+            } => (Some(operation.clone()), *minimum_recipient_credits),
+            _ => (None, None),
         };
         let _operation_registration = operation
             .as_ref()
@@ -162,6 +166,7 @@ impl PlatformWallet {
         };
         let result = Box::pin(self.shielded_fund_from_asset_lock_inner(
             funding,
+            confirmed_recipient_minimum,
             recipients,
             asset_lock_signer,
             prover,
@@ -197,6 +202,7 @@ impl PlatformWallet {
     async fn shielded_fund_from_asset_lock_inner<AS, P>(
         &self,
         funding: AssetLockFunding,
+        confirmed_recipient_minimum: Option<Credits>,
         recipients: Vec<(OrchardAddress, Option<Credits>)>,
         asset_lock_signer: &AS,
         prover: P,
@@ -298,8 +304,9 @@ impl PlatformWallet {
             _ => requested_recipient,
         };
 
-        let (mut platform_version, floor_fee) =
-            self.shield_lock_floor(&funding, num_actions).await?;
+        let (mut platform_version, floor_fee) = self
+            .shield_lock_floor(&funding, num_actions, confirmed_recipient_minimum)
+            .await?;
 
         let funding = match funding {
             AssetLockFunding::DrainAccountBalance {
@@ -312,6 +319,7 @@ impl PlatformWallet {
             AssetLockFunding::DrainWalletBalance {
                 account_index,
                 operation,
+                minimum_recipient_credits,
                 minimum_lock_duffs,
             } => {
                 // Live history recording and the recoverable `sender_ovk`
@@ -337,10 +345,16 @@ impl PlatformWallet {
                 if !registered {
                     return Err(PlatformWalletError::ShieldedNotBound);
                 }
+                let required_duffs = Self::minimum_drain_lock_duffs(
+                    num_actions,
+                    minimum_recipient_credits.unwrap_or(1),
+                    platform_version,
+                )?;
                 AssetLockFunding::DrainWalletBalance {
                     account_index,
                     operation,
-                    minimum_lock_duffs: Some(drain_lock_floor(minimum_lock_duffs, floor_fee)),
+                    minimum_recipient_credits,
+                    minimum_lock_duffs: Some(minimum_lock_duffs.unwrap_or(0).max(required_duffs)),
                 }
             }
             other => other,
@@ -690,6 +704,7 @@ impl PlatformWallet {
         &self,
         funding: &AssetLockFunding,
         num_actions: usize,
+        confirmed_recipient_minimum: Option<Credits>,
     ) -> Result<(&'static PlatformVersion, Credits), PlatformWalletError> {
         // A Built or Broadcast row may still need a Core relay. Once finality
         // is proven, allow recovery from the actual proof even below today's
@@ -715,6 +730,25 @@ impl PlatformWallet {
         } else {
             self.sdk.version()
         };
+        // A restart may supply only the outpoint. Neither that nor a repeated
+        // UUID with a lower quote may weaken the original payout before relay.
+        if let (AssetLockFunding::FromExistingAssetLock { out_point, .. }, Some(available)) =
+            (funding, amount)
+        {
+            let persisted = self
+                .asset_locks
+                .tracked_minimum_recipient_credits(out_point)
+                .await;
+            Self::check_drain_minimum(
+                num_actions,
+                available,
+                confirmed_recipient_minimum.max(persisted),
+                platform_version,
+            )
+            .map_err(|error| {
+                funding.refused_before_funding(hold_resumable_lock(error, Some(*out_point)))
+            })?;
+        }
         let floor_fee = Self::checked_lock_floor_fee(num_actions, amount, platform_version)
             .map_err(|e| funding.refused_before_funding(e))?;
         let sdk_version = self.sdk.version();
@@ -1099,6 +1133,13 @@ fn proof_attests_full_consumption(result: &StateTransitionProofResult) -> bool {
     )
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    // The signed Orchard transition is randomized, so an exact-request mock cannot
+    // know its bytes in advance. Scope the response to the submitting test.
+    pub(super) static MOCK_SHIELD_BROADCAST: fn(&StateTransition) -> StateTransitionProofResult;
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn build_and_broadcast_shielded<AS>(
     sdk: std::sync::Arc<dash_sdk::Sdk>,
@@ -1138,9 +1179,16 @@ where
         });
     }
 
-    let result = st
-        .broadcast_and_wait_for_affected_state::<StateTransitionProofResult>(&sdk, settings)
-        .await?;
+    let broadcast =
+        st.broadcast_and_wait_for_affected_state::<StateTransitionProofResult>(&sdk, settings);
+    #[cfg(test)]
+    let broadcast = async {
+        match MOCK_SHIELD_BROADCAST.try_with(|reply| reply(&st)) {
+            Ok(result) => Ok(result),
+            Err(_) => broadcast.await,
+        }
+    };
+    let result = broadcast.await?;
     Ok(LandedShield {
         actions,
         shield_amount: quote.amount,

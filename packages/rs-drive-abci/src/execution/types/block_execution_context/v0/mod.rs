@@ -20,6 +20,9 @@ use tenderdash_abci::proto::types::ConsensusParams;
 /// retains.
 #[derive(Debug, Clone)]
 pub struct ProposerResults {
+    /// Archive fees of the prepared results before ABCI folds them into gas.
+    #[cfg(any(test, feature = "mocks"))]
+    pub archive_fees: Credits,
     /// The response `PrepareProposal` returned, replayed verbatim when the block coming back
     /// through `ProcessProposal` is the one that was prepared.
     pub response: ResponsePrepareProposal,

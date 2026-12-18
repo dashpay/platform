@@ -88,7 +88,7 @@ use super::{
 ///   it sets the transfer's.
 /// - the batch `token_claim_to_pool_transition_structure_validation`, 1 rather than 0:
 ///   a version 1 claim signs an amount in `1..=i64::MAX`. Version 0 keeps its structure checks.
-/// - `validate_minimum_shielded_fee` 1 includes archive storage when enabled. The
+/// - `validate_minimum_shielded_fee` 1 includes archive storage. The
 ///   `transform_into_action` generations for `unshield` 1, `identity_top_up_from_shielded_pool` 1,
 ///   `shielded_withdrawal` 2 and `shield_from_asset_lock` 3 reserve the same charge.
 ///   `identity_create_from_shielded_pool.state` 2 adds it before capping the fallback penalty.

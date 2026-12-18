@@ -275,6 +275,7 @@ fn apply_asset_locks_field_rename() {
             operation_id: None,
             shielded_recipient: None,
             identity_recipient: None,
+            minimum_recipient_credits: None,
             out_point,
             transaction: fixtures::transaction(3, vec![], vec![]),
             account_index: 0,
@@ -328,6 +329,7 @@ fn recovery_asset_lock(status: AssetLockStatus, operation_id: Option<[u8; 16]>) 
         proof: None,
         shielded_recipient: None,
         identity_recipient: None,
+        minimum_recipient_credits: None,
     }
 }
 

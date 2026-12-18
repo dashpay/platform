@@ -70,7 +70,7 @@ use drive_proof_verifier::types::{
     IdentityContractNonceFetcher, ShieldedNullifierStatus, ShieldedNullifierStatuses,
     TokenShieldedNullifiersQuery,
 };
-use platform_version::version::mocks::v11_test::TEST_PLATFORM_V11;
+use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
 use rs_dapi_client::transport::TransportError;
 use rs_dapi_client::{DapiClientError, ExecutionResponse, RequestSettings};
 use secp256k1::{PublicKey, SecretKey};
@@ -141,12 +141,10 @@ fn version() -> PlatformVersion {
     version
         .dpp
         .state_transition_serialization_versions
-        .split_form = TEST_PLATFORM_V11
+        .split_form = TEST_PLATFORM_V8
         .dpp
         .state_transition_serialization_versions
         .split_form;
-    version.dpp.methods.archive_fee = TEST_PLATFORM_V11.dpp.methods.archive_fee;
-    version.fee_version = TEST_PLATFORM_V11.fee_version;
     version
 }
 

@@ -13,7 +13,6 @@ use dpp::{
         shielded_withdrawal_transition::v0::ShieldedWithdrawalTransitionV0,
         unshield_transition::v0::UnshieldTransitionV0,
     },
-    version::mocks::v9_test::TEST_PLATFORM_V9,
 };
 
 fn sub() -> SubwalletId {
@@ -152,7 +151,7 @@ async fn should_confirm_gross_spends_at_the_execution_fee() {
         2
     ];
     let metadata = ResponseMetadata {
-        protocol_version: TEST_PLATFORM_V9.protocol_version,
+        protocol_version: PlatformVersion::latest().protocol_version,
         ..Default::default()
     };
     let execution = PlatformVersion::get(metadata.protocol_version).unwrap();

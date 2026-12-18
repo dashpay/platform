@@ -55,8 +55,7 @@ use dpp::state_transition::token_shielded_transfer_with_shielded_fee_transition:
 use dpp::state_transition::token_unshield_with_shielded_fee_transition::TokenUnshieldWithShieldedFeeTransition;
 use dpp::state_transition::StateTransition;
 use grovedb_commitment_tree::{Anchor, MerklePath, Note};
-use platform_version::version::mocks::v11_test::TEST_PLATFORM_V11;
-use platform_version::version::mocks::v9_test::TEST_PLATFORM_V9;
+use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
 use platform_version::version::PlatformVersion;
 
 /// Tokens a payment moves: an unshield credits them to the recipient, a transfer pays them to
@@ -625,7 +624,7 @@ fn with_fee_bundle(
 #[tokio::test]
 async fn should_refuse_a_token_payment_built_for_protocol_version_14_on_the_first_block_after_it() {
     let old_version = PlatformVersion::get(14).expect("protocol version 14");
-    let new_version = PlatformVersion::latest();
+    let new_version = PlatformVersion::get(15).expect("protocol version 15");
     // The first block of a new protocol version reads the masternode list from Core.
     let mut platform =
         setup_platform_at_protocol_version(old_version.protocol_version).with_no_core_masternodes();
@@ -697,7 +696,7 @@ async fn should_refuse_a_token_payment_built_for_protocol_version_14_on_the_firs
 #[tokio::test]
 async fn should_refuse_a_fee_bound_token_payment_at_14_and_execute_the_same_bytes_after_it() {
     let old_version = PlatformVersion::get(14).expect("protocol version 14");
-    let new_version = PlatformVersion::latest();
+    let new_version = PlatformVersion::get(15).expect("protocol version 15");
     // The first block of a new protocol version reads the masternode list from Core.
     let mut platform =
         setup_platform_at_protocol_version(old_version.protocol_version).with_no_core_masternodes();
@@ -750,7 +749,7 @@ async fn should_refuse_a_fee_bound_token_payment_at_14_and_execute_the_same_byte
 
 #[tokio::test]
 async fn should_settle_shielded_token_archive_fees_without_charging_the_price_as_a_fee() {
-    let pv = &TEST_PLATFORM_V9;
+    let pv = PlatformVersion::latest();
     for unshield in [false, true] {
         let mut p = platform_with_latest_version();
         let payment = token_payment(&mut p, 9721, 12, PlatformVersion::latest()).await;
@@ -783,7 +782,7 @@ async fn should_settle_shielded_token_archive_fees_without_charging_the_price_as
 
 #[tokio::test]
 async fn should_settle_shielded_tokens_with_maximum_inputs() {
-    let pv = &TEST_PLATFORM_V9;
+    let pv = PlatformVersion::latest();
     let n = max_shielded_actions_per_transition(pv) as usize;
     let fees = notes(n as u8);
     // Six token actions next to the maximum fee bundle fill the transaction:
@@ -857,7 +856,7 @@ async fn should_settle_shielded_tokens_with_maximum_inputs() {
 
 #[tokio::test]
 async fn should_accept_both_shielded_purchase_encodings_at_the_credit_boundary() {
-    let pv = &TEST_PLATFORM_V9;
+    let pv = PlatformVersion::latest();
     let flat = compute_token_purchase_from_shielded_pool_fee(2, 2, pv).unwrap();
     let boundary = 1u64 << 32;
     let mut p = platform_with_latest_version();
@@ -890,7 +889,7 @@ async fn should_accept_both_shielded_purchase_encodings_at_the_credit_boundary()
     // The original fee table validates both real proofs at the same price.
     let mut p = platform_with_latest_version();
     let (_, contract, token) = token_for_sale(&mut p, 9728, price, PlatformVersion::latest()).await;
-    let mut wide_quote = TEST_PLATFORM_V9;
+    let mut wide_quote = PlatformVersion::latest().clone();
     wide_quote.dpp.methods.archive_fee = None;
     wide_quote
         .drive_abci
@@ -904,7 +903,7 @@ async fn should_accept_both_shielded_purchase_encodings_at_the_credit_boundary()
 
 #[tokio::test]
 async fn should_verify_split_archive_settlement_for_both_token_bundles() {
-    let pv = &TEST_PLATFORM_V11;
+    let pv = &TEST_PLATFORM_V8;
     let (fvk, ask, _) = spend_keys();
     let address = wallet_address();
     let payer = |(note, anchor, path)| ShieldedFeePayer {
