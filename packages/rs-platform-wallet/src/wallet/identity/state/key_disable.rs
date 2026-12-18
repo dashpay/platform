@@ -51,20 +51,26 @@ pub enum KeyDisableRefusal {
 /// authorizes credit withdrawals and transfers.
 const PURPOSES_KEPT_ENABLED: [Purpose; 1] = [Purpose::TRANSFER];
 
-/// Whether identity-signed validation lets `key` sign a credit withdrawal or
-/// transfer, both of which require a CRITICAL key. `ECDSA_HASH160` keys, which
-/// identities created by older Dash Evo Tool versions carry, can.
-fn can_sign_withdrawals_and_transfers(key: &IdentityPublicKey) -> bool {
-    key.security_level() == SecurityLevel::CRITICAL && key.key_type().can_sign_state_transitions()
+/// Whether identity-signed validation at `platform_version` lets `key` sign a
+/// credit withdrawal or transfer, both of which require a CRITICAL key of a
+/// type the version supports. `ECDSA_HASH160` keys, which identities created
+/// by older Dash Evo Tool versions carry, can.
+fn can_sign_withdrawals_and_transfers(
+    key: &IdentityPublicKey,
+    platform_version: &PlatformVersion,
+) -> bool {
+    key.security_level() == SecurityLevel::CRITICAL
+        && key.key_type().can_sign_state_transitions()
+        && key.key_type().initial_protocol_version() <= platform_version.protocol_version
 }
 
 /// Whether an identity update that adds `add_public_keys` and disables
 /// `disable_public_keys` is one this wallet lets through: DIP-11 first (see
 /// [`dpp_check_keys_can_be_disabled`] for what counts as a valid
 /// authentication key), then the last enabled TRANSFER key able to sign. A
-/// TRANSFER key that cannot sign neither counts as remaining nor is protected:
-/// disabling it costs no ability. A key added in the same update counts as
-/// remaining for both.
+/// TRANSFER key that cannot sign at `platform_version` neither counts as
+/// remaining nor is protected: disabling it costs no ability. A key added in
+/// the same update counts as remaining for both.
 ///
 /// No clock, exactly like dpp's identity update builder: an authentication
 /// key with any expiry does not count as remaining. So for the same keys, the
@@ -90,7 +96,7 @@ pub fn check_keys_can_be_disabled(
         let purpose = key.purpose();
         if !PURPOSES_KEPT_ENABLED.contains(&purpose)
             || key.disabled_at().is_some()
-            || !can_sign_withdrawals_and_transfers(key)
+            || !can_sign_withdrawals_and_transfers(key, platform_version)
         {
             continue;
         }
@@ -102,7 +108,7 @@ pub fn check_keys_can_be_disabled(
             .any(|remaining| {
                 remaining.purpose() == purpose
                     && remaining.disabled_at().is_none()
-                    && can_sign_withdrawals_and_transfers(remaining)
+                    && can_sign_withdrawals_and_transfers(remaining, platform_version)
             });
         if !another_remains {
             return Err(LastEnabledKeyError {
@@ -268,6 +274,47 @@ mod tests {
                 refused,
                 "{key_type:?} added in the same update"
             );
+        }
+    }
+
+    #[test]
+    fn should_count_a_protocol_version_16_transfer_key_only_from_protocol_version_16() {
+        let refused = Err(KeyDisableRefusal::LastEnabledKey(LastEnabledKeyError {
+            key_id: 3,
+            purpose: Purpose::TRANSFER,
+        }));
+        for key_type in [
+            KeyType::ML_DSA_65,
+            KeyType::ML_DSA_44,
+            KeyType::SLH_DSA_SHA2_128S,
+            KeyType::ML_DSA_65_HASH256,
+            KeyType::ECDSA_P384,
+            KeyType::ML_DSA_65_ECDSA_P384,
+        ] {
+            let candidate = transfer_key(4, key_type, SecurityLevel::CRITICAL);
+            for (version, expected) in [(15, refused.clone()), (16, Ok(()))] {
+                let platform_version = PlatformVersion::get(version).unwrap();
+                assert_eq!(
+                    check_keys_can_be_disabled(
+                        &identity_with(vec![candidate.clone()]),
+                        &[],
+                        &[3],
+                        platform_version
+                    ),
+                    expected,
+                    "{key_type:?} held by the identity at version {version}"
+                );
+                assert_eq!(
+                    check_keys_can_be_disabled(
+                        &identity_with(vec![]),
+                        std::slice::from_ref(&candidate),
+                        &[3],
+                        platform_version
+                    ),
+                    expected,
+                    "{key_type:?} added in the same update at version {version}"
+                );
+            }
         }
     }
 
