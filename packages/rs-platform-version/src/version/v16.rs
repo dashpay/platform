@@ -996,6 +996,15 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       stand alone and a token mint must name its recipient.
 ///     - The network cap remains one item and `process_batch` is `None`.
 ///       The limit of four paid rewinds per block is therefore unused.
+///
+/// 35. **State before a batch**. Not consensus: it selects what a node proves for a waiting
+///     client and what that client reads. `verify_state_transition_prior_state_with_proof` 1
+///     (`DRIVE_VERIFY_METHOD_VERSIONS_V5`) reads, beside the state before a credit transfer, a
+///     top-up and a credit withdrawal, the state before a batch of one document or token item:
+///     each key the item names as a value or as absent, and the credit balance of the batch's
+///     owner. A node proves the state before a block for the kinds the generation of the
+///     block's protocol version reads, so one at protocol version 15 proves the three kinds
+///     it did, and a client reads a batch only from a node at this version.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     fee_version: FEE_VERSION5,

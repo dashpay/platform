@@ -280,22 +280,27 @@ mod tests {
             .unwrap()
             .into_data()
             .unwrap();
-        let read = Drive::verify_state_transition_prior_state_with_proof(
+        let (root_hash, outcome) = Drive::verify_state_transition_prior_state_with_proof(
             state_transition,
+            &BlockInfo::default(),
             &proof,
+            &|_| panic!("these kinds are read without a contract"),
+            platform_version,
             platform_version,
         )
         .expect("expected the proof to verify")
         .expect("expected the kind to be read");
         assert_eq!(
-            read.0,
+            root_hash,
             drive
                 .grove
                 .root_hash(None, &platform_version.drive.grove_version)
                 .unwrap()
                 .unwrap()
         );
-        read
+        // The state before a transition is no evidence that it executed
+        assert!(!outcome.is_execution_proved());
+        (root_hash, outcome.into_result())
     }
 
     fn top_up_of(identity: &Identity) -> StateTransition {
@@ -369,7 +374,10 @@ mod tests {
 
         let error = Drive::verify_state_transition_prior_state_with_proof(
             &transfer,
+            &BlockInfo::default(),
             &v0_envelope,
+            &|_| panic!("these kinds are read without a contract"),
+            platform_version,
             platform_version,
         )
         .expect_err("a V0 envelope must be refused");
@@ -384,7 +392,10 @@ mod tests {
         // A kind that is not read is answered without decoding the proof at all
         assert!(Drive::verify_state_transition_prior_state_with_proof(
             &contract_update(),
+            &BlockInfo::default(),
             &v0_envelope,
+            &|_| panic!("a kind that is not read looks no contract up"),
+            platform_version,
             platform_version,
         )
         .expect("expected no error")

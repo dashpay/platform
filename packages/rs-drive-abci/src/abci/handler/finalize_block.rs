@@ -1474,20 +1474,34 @@ mod tests {
         };
         use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
         use dpp::dash_to_credits;
+        use dpp::data_contract::accessors::v0::DataContractV0Getters;
+        use dpp::data_contracts::SystemDataContract;
         use dpp::identity::accessors::IdentityGettersV0;
         use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
         use dpp::identity::signer::Signer;
         use dpp::identity::{
             Identity, IdentityPublicKey, IdentityV0, KeyType, Purpose, SecurityLevel,
         };
+        use dpp::platform_value::Value;
         use dpp::prelude::Identifier;
         use dpp::serialization::{PlatformDeserializableUntrusted, PlatformSerializable, Signable};
+        use dpp::state_transition::batch_transition::batched_transition::{
+            BatchedTransition, DocumentTransition,
+        };
+        use dpp::state_transition::batch_transition::document_base_transition::v0::DocumentBaseTransitionV0;
+        use dpp::state_transition::batch_transition::document_base_transition::DocumentBaseTransition;
+        use dpp::state_transition::batch_transition::document_create_transition::{
+            DocumentCreateTransition, DocumentCreateTransitionV0,
+        };
+        use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
         use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
         use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
         use dpp::state_transition::identity_update_transition::v0::IdentityUpdateTransitionV0;
         use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
+        use dpp::state_transition::proof_result::CellState;
         use dpp::state_transition::proof_result::StateTransitionProofResult;
         use dpp::state_transition::StateTransition;
+        use dpp::system_data_contracts::load_system_data_contract;
         use dpp::util::hash::hash_single;
         use drive::drive::Drive;
         use drive::verify::grovedb_proof_envelope::require_supported_grovedb_proof_envelope;
@@ -1969,6 +1983,125 @@ mod tests {
 
             // No side a client would refuse is made, so no pair is kept for it
             assert!(pending.is_empty());
+        }
+
+        /// An unsigned batch of `creates` creates of DPNS preorders, registered: its proof
+        /// needs no signature, only the contract its items name.
+        fn registered_preorder_creates(
+            platform: &TempPlatform<MockCoreRPCLike>,
+            creates: u8,
+        ) -> (StateTransition, Vec<u8>) {
+            let transitions = (1..=creates)
+                .map(|n| {
+                    BatchedTransition::Document(DocumentTransition::Create(
+                        DocumentCreateTransition::V0(DocumentCreateTransitionV0 {
+                            base: DocumentBaseTransition::V0(DocumentBaseTransitionV0 {
+                                id: Identifier::from([n; 32]),
+                                identity_contract_nonce: u64::from(n),
+                                document_type_name: "preorder".to_string(),
+                                data_contract_id: SystemDataContract::DPNS.id(),
+                            }),
+                            entropy: [n; 32],
+                            data: BTreeMap::from([(
+                                "saltedDomainHash".to_string(),
+                                Value::Bytes32([n; 32]),
+                            )]),
+                            prefunded_voting_balance: None,
+                        }),
+                    ))
+                })
+                .collect();
+            let batch = StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
+                owner_id: Identifier::from([6; 32]),
+                transitions,
+                ..Default::default()
+            }));
+            let raw = batch.serialize_to_bytes().expect("expected to serialize");
+            platform
+                .state_transition_execution_proofs
+                .register(hash_single(&raw), lease_of(2_000 + u64::from(creates)))
+                .expect("expected to register");
+            (batch, raw)
+        }
+
+        #[tokio::test]
+        async fn should_prove_the_state_before_a_registered_batch_of_one_item() {
+            let platform = platform();
+            let app = FullAbciApplication::new(&platform.platform);
+            let platform_version = PlatformVersion::latest();
+
+            finalize_real_block(&platform, &app, 1, FIRST_BLOCK_TIME_MS, None)
+                .expect("the first block must finalize");
+
+            let (batch, raw) = registered_preorder_creates(&platform, 1);
+            let root_before_block = committed_root(&platform);
+
+            let pending = platform.prove_registered_state_transitions_before_block(&[raw]);
+            assert_eq!(pending.len(), 1);
+
+            // A client reads it as the state before the create: no preorder yet, and an owner
+            // that does not exist yet has no balance
+            let dpns = Arc::new(
+                load_system_data_contract(SystemDataContract::DPNS, platform_version)
+                    .expect("expected the DPNS contract"),
+            );
+            let (root_hash, outcome) = Drive::verify_state_transition_prior_state_with_proof(
+                &batch,
+                &BlockInfo::default(),
+                pending[0].before_grovedb_proof(),
+                &|id| Ok((*id == dpns.id()).then(|| dpns.clone())),
+                platform_version,
+                platform_version,
+            )
+            .expect("expected the proof to verify")
+            .expect("expected the batch to be read");
+
+            assert_eq!(root_hash, root_before_block);
+            assert_eq!(outcome.owner_balance(), None);
+            let StateTransitionProofResult::VerifiedBatchFinalState(state) = outcome.into_result()
+            else {
+                panic!("expected the keys of a batch");
+            };
+            assert_eq!(state.items.len(), 1);
+            assert_eq!(state.items[0].cells.len(), 1);
+            assert_eq!(state.items[0].cells[0].state, CellState::Absent);
+        }
+
+        #[tokio::test]
+        async fn should_not_prove_the_state_before_a_registered_batch_of_several_items() {
+            let platform = platform();
+            let app = FullAbciApplication::new(&platform.platform);
+
+            finalize_real_block(&platform, &app, 1, FIRST_BLOCK_TIME_MS, None)
+                .expect("the first block must finalize");
+
+            // A wait answers a batch of several items with no state before its block, so
+            // proving one would be for nobody
+            let (_, raw) = registered_preorder_creates(&platform, 2);
+
+            assert!(platform
+                .prove_registered_state_transitions_before_block(&[raw])
+                .is_empty());
+        }
+
+        #[tokio::test]
+        async fn should_not_prove_the_state_before_a_registered_batch_before_protocol_version_16() {
+            let mut platform = platform();
+            let app = FullAbciApplication::new(&platform.platform);
+
+            finalize_real_block(&platform, &app, 1, FIRST_BLOCK_TIME_MS, None)
+                .expect("the first block must finalize");
+
+            let (_, raw) = registered_preorder_creates(&platform, 1);
+
+            let mut platform_state = (**platform.state.load()).clone();
+            platform_state.set_current_protocol_version_in_consensus(15);
+            platform.state.store(Arc::new(platform_state));
+
+            // A node at protocol version 15 proves the three kinds it always proved
+            assert!(platform
+                .prove_registered_state_transitions_before_block(&[raw])
+                .is_empty());
         }
 
         #[tokio::test]

@@ -97,7 +97,7 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
         },
         vote: DRIVE_VOTE_METHOD_VERSIONS_V5, // changed in v11: the emergency switches' flips and statuses; register_identity_vote 2 and remove_all_votes_given_by_identities 2 know a flip
         address_funds: DRIVE_ADDRESS_FUNDS_METHOD_VERSIONS_V3, // changed in v11: the stored public keys of P2pqkh addresses; for_address_balance_update 2 describes their 33 byte keys and the stored keys tree in the layer above
-        verify: DRIVE_VERIFY_METHOD_VERSIONS_V5, // changed in v11: emergency switch proofs and generation 1 of verify_epoch_infos and verify_finalized_epoch_infos
+        verify: DRIVE_VERIFY_METHOD_VERSIONS_V5, // changed in v11: emergency switch proofs and generation 1 of verify_epoch_infos and verify_finalized_epoch_infos; verify_state_transition_prior_state_with_proof 1 reads the state before a batch of one item (protocol v16 note 35)
         contract: DriveContractMethodVersions {
             apply: DriveContractApplyMethodVersions {
                 apply_contract_with_serialization: 2, // changed in v11: an unchanged contract is told by its typed definitions

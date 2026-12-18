@@ -8596,7 +8596,8 @@ GPB_FINAL @interface WaitForStateTransitionResultRequest_WaitForStateTransitionR
  * block before the one that executed it (`state_before_block` in the
  * response). The node can only make it when it is asked before that block
  * is finalized, and only for credit transfers, top-ups and credit
- * withdrawals of an identity. When the node has it, the response's `proof`
+ * withdrawals of an identity and, from protocol version 16, a batch of one
+ * document or token item. When the node has it, the response's `proof`
  * and `metadata` are of the block that executed the transition, which can
  * be behind the node's latest block; without this flag they stay of the
  * node's latest block. While the node keeps the pair, any caller who knows

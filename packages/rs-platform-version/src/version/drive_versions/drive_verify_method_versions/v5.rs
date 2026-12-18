@@ -20,6 +20,10 @@ use crate::version::drive_versions::drive_verify_method_versions::{
 /// on every document type compares the document any other create or replace describes with
 /// the proved one as the type stores each property.
 /// System epoch proofs use the bounded ranges of generation 1.
+/// `state_transition.verify_state_transition_prior_state_with_proof` is 1, which also reads the
+/// state before a batch of one document or token item: each key of the item as a value or as
+/// absent, and the credit balance of the batch's owner. A node proves the state before its
+/// block for the kinds its own generation reads.
 /// Everything else matches `DRIVE_VERIFY_METHOD_VERSIONS_V4`.
 pub const DRIVE_VERIFY_METHOD_VERSIONS_V5: DriveVerifyMethodVersions = DriveVerifyMethodVersions {
     system: DriveVerifySystemMethodVersions {
@@ -43,7 +47,7 @@ pub const DRIVE_VERIFY_METHOD_VERSIONS_V5: DriveVerifyMethodVersions = DriveVeri
     },
     state_transition: DriveVerifyStateTransitionMethodVersions {
         verify_state_transition_was_executed_with_proof: 2,
-        ..DRIVE_VERIFY_METHOD_VERSIONS_V4.state_transition
+        verify_state_transition_prior_state_with_proof: 1,
     },
     ..DRIVE_VERIFY_METHOD_VERSIONS_V4
 };
